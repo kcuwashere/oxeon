@@ -1,0 +1,15 @@
+[package]
+name = "oxeon-compiler"
+description = "Compiler driver tying together the Oxeon compilation pipeline."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+oxeon-diagnostics.workspace = true
+oxeon-syntax.workspace = true
+oxeon-types.workspace = true
+oxeon-mir.workspace = true
+oxeon-codegen.workspace = true

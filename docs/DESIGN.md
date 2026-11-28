@@ -1,0 +1,84 @@
+# Oxeon design
+
+Oxeon is a Rust-like language for modding [Bevy](https://bevyengine.org) games. Mods are `.ox` files. They are compiled to WebAssembly, run sandboxed in Wasmtime, and use Bevy's own ECS and reflection.
+
+This document records the decisions made so far and the reasoning behind them. Change it when a decision changes.
+
+## Goals
+
+1. **Rust-compatible first.** Rust's semantics and a strict subset of Rust's syntax. Bevy developers should be able to write mods without learning a new language.
+2. **Safe to run untrusted mods.** A mod can't crash, freeze or corrupt the game, and can only touch what the game grants it.
+3. **Fast iteration.** Compile time and runtime performance get equal priority. Mods hot-reload while the game runs.
+4. **Easy to adopt.** One `add_plugins(OxeonPlugin::default())` call.
+
+Non-goals for now: being a general-purpose language outside Bevy, self-hosting, and supporting more than one Bevy version per release.
+
+## Architecture
+
+```text
+.ox source ─lex→ tokens ─parse→ AST ─check→ typed HIR ─lower→ MIR ─codegen→ .wasm
+                                                                              │
+                         Bevy app ── OxeonPlugin ── oxeon-runtime (Wasmtime) ◄┘
+```
+
+| Crate | Role | Depends on Bevy |
+|---|---|---|
+| `oxeon-diagnostics` | Spans and diagnostics | no |
+| `oxeon-syntax` | logos lexer, hand-written parser, AST | no |
+| `oxeon-types` | Name resolution, type checking, traits | no |
+| `oxeon-mir` | MIR, borrow checking, drop elaboration | no |
+| `oxeon-codegen` | MIR → WebAssembly (`wasm-encoder`) | no |
+| `oxeon-compiler` | Pipeline driver | no |
+| `oxeon-runtime` | Wasmtime wrapper and sandbox policy | no |
+| `oxeon` | Published crate: `OxeonPlugin`, asset loader, ECS bridge | yes |
+| `oxeon-shim` | The mod API implemented natively in Rust | yes |
+| `oxeon-cli` | `oxeon` binary: lex, check, build | no |
+
+The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, lets the CLI and a future LSP work without Bevy, and keeps Bevy's breaking releases confined to `oxeon` and `oxeon-shim`.
+
+## Language
+
+- **Syntax:** a strict subset of Rust. A mod that uses only the core subset and `oxeon_shim::prelude` also compiles as a native Bevy plugin.
+- **Oxeon-only extensions** are explicit and opt-in. A file that uses them is no longer valid Rust.
+  - Inline WAT, only inside `unsafe` blocks (for example `unsafe { wat! { ... } }`). The ABI it can rely on (locals, linear memory layout, stack pointer) will be specified with codegen.
+  - Procedural macros that are compiled to WASM and run sandboxed in the Oxeon runtime.
+  - Compile-time evaluation beyond `const fn`, which runs on the same sandboxed engine as macros.
+- **Error handling** works like Rust's: `Result`, `Option`, `?`. A panic traps the mod's instance. The host disables that mod and the game keeps running.
+- **Ownership** follows Rust: moves, borrows, lifetimes, and a borrow checker with non-lexical lifetimes, run on the MIR.
+- **Generics and traits** are monomorphized by default. `dyn Trait` gives shared code with vtables in linear memory.
+- **Enums, pattern matching and closures** work as in Rust.
+- **Async:** `async`/`.await` compile to state machines. When a guest awaits a host operation, the guest suspends and the host's executor drives the work. The integration doesn't depend on a particular executor. The default adapter uses `bevy_tasks`; a tokio adapter is optional.
+
+## Bevy integration
+
+- **ECS:** Bevy's. Mod systems use Bevy's API (`Query`, `Res`, `Commands`, messages) and are added to Bevy schedules at runtime. Each system's data access is derived from its parameter types, so Bevy can run mod systems in parallel.
+- **Reflection:** `bevy_reflect`. Only `'static` types are reflected, as in Bevy. Runtime trait queries work like `#[reflect_trait]`.
+- **Bindings** are generated from the host's `TypeRegistry`. Mods see the game's real components, resources and messages with full type checking. Nobody writes bindings by hand.
+- **Component data** stays in the Bevy World, in host memory. For each system run, the host copies matching components into the guest's memory, runs the guest code, and writes back the changes. Values are converted through reflection, because Rust's memory layout isn't stable. Zero-copy access is a possible later optimization.
+- **Mod-defined components** are registered as dynamic Bevy components, with names namespaced by mod ID.
+- **Loading:** `.ox` files are Bevy assets (`OxeonSourceLoader`).
+- **Hot reload:** Bevy's file watcher triggers a reload. Mod state is carried across through reflection: fields are matched by name, new fields get their defaults, removed fields are dropped. If the new version traps, the mod rolls back to the previous one.
+
+## Sandbox
+
+- **Fuel:** each instance gets a fuel budget. A per-frame budget comes later, possibly using epoch interruption. Running out traps that instance only.
+- **Capabilities:** a mod gets no imports by default. Access to resources, messages, assets, time and randomness is granted per mod.
+- **Determinism:** designed in from the start, built when a game needs it. That means no ambient time or randomness, canonical NaNs (on by default), and single-threaded execution in a future deterministic mode.
+- **Isolation:** each mod has its own Wasmtime store and linear memory.
+
+## Runtime
+
+- Use Wasmtime as a dependency; don't fork it. We get Cranelift code generation, the Component Model and WASI 0.3 async, and can still customize through configuration, host functions and custom sections.
+- The host interface uses the Component Model and WIT. The current `call_i32` entry point is a placeholder for this.
+- Compiled modules may be cached between runs, so startup doesn't pay the full JIT cost.
+
+## Licensing
+
+Dual-licensed MIT OR Apache-2.0, the same as Rust and Bevy. More permissive licenses such as 0BSD or CC0 give up Apache's patent grant, so they aren't worth switching to.
+
+## Open questions
+
+- Exact syntax and ABI for inline WAT.
+- Where the per-frame fuel budget is enforced (per system, or per mod).
+- How mod packages and dependencies are described: a manifest format and a registry.
+- Whether to use the Wasmtime Winch baseline compiler for faster startup, and whether it can be tiered with Cranelift.

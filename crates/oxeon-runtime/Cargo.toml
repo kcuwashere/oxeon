@@ -1,0 +1,12 @@
+[package]
+name = "oxeon-runtime"
+description = "Sandboxed WebAssembly runtime for Oxeon modules, built on Wasmtime."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+wasmtime.workspace = true

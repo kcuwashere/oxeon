@@ -1,0 +1,15 @@
+[package]
+name = "oxeon-codegen"
+description = "WebAssembly code generation for Oxeon."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+oxeon-mir.workspace = true
+wasm-encoder.workspace = true
+
+[dev-dependencies]
+wasmparser.workspace = true

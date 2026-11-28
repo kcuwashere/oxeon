@@ -1,0 +1,13 @@
+[package]
+name = "oxeon-shim"
+description = "Native Rust implementation of the Oxeon mod API, so mods can also compile as Bevy plugins."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+bevy_app.workspace = true
+bevy_ecs.workspace = true
+bevy_reflect.workspace = true

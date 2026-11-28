@@ -1,0 +1,46 @@
+//! The Oxeon compiler driver: runs the pipeline from source text to a
+//! WebAssembly module and collects diagnostics from every stage.
+//!
+//! ```text
+//! source ─lex→ tokens ─parse→ AST ─check→ typed HIR ─lower→ MIR ─codegen→ .wasm
+//! ```
+//!
+//! Only lexing is implemented so far.
+
+pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
+pub use oxeon_syntax::{Token, TokenKind};
+
+/// File extension for Oxeon source files.
+pub const SOURCE_EXTENSION: &str = "ox";
+
+pub struct Compiled {
+    pub wasm: Vec<u8>,
+    pub warnings: Vec<Diagnostic>,
+}
+
+/// Compiles one source file to a WebAssembly module.
+///
+/// Today this lexes the source and, if lexing succeeds, returns an empty
+/// placeholder module.
+pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
+    let (_tokens, diagnostics) = oxeon_syntax::lex(source);
+    let (errors, warnings): (Vec<_>, Vec<_>) = diagnostics
+        .into_iter()
+        .partition(|d| d.severity == Severity::Error);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    Ok(Compiled {
+        wasm: oxeon_codegen::emit_empty_module(),
+        warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn lex_errors_fail_compilation() {
+        assert!(super::compile("fn main() {}").is_ok());
+        assert!(super::compile("fn main() { ` }").is_err());
+    }
+}

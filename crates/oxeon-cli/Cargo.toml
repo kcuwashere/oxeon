@@ -1,0 +1,19 @@
+[package]
+name = "oxeon-cli"
+description = "Command-line interface for the Oxeon compiler."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+oxeon-compiler.workspace = true
+oxeon-diagnostics.workspace = true
+oxeon-syntax.workspace = true
+clap.workspace = true
+
+[[bin]]
+name = "oxeon"
+path = "src/main.rs"
+doc = false

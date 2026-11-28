@@ -1,0 +1,25 @@
+[package]
+name = "oxeon"
+description = "Rust-like scripting language for modding Bevy games, compiled to sandboxed WebAssembly."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+readme = "../../README.md"
+keywords = ["bevy", "modding", "scripting", "language", "wasm"]
+categories = ["game-development", "compilers", "wasm"]
+
+[dependencies]
+oxeon-compiler.workspace = true
+oxeon-runtime.workspace = true
+thiserror.workspace = true
+bevy_app.workspace = true
+bevy_asset.workspace = true
+bevy_ecs.workspace = true
+bevy_log.workspace = true
+bevy_reflect.workspace = true
+bevy_tasks.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true

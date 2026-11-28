@@ -1,0 +1,44 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/kcuwashere/oxeon"
+authors = ["The Oxeon Project Developers"]
+
+[workspace.dependencies]
+# Internal crates
+oxeon-diagnostics = { path = "crates/oxeon-diagnostics", version = "0.0.1" }
+oxeon-syntax = { path = "crates/oxeon-syntax", version = "0.0.1" }
+oxeon-types = { path = "crates/oxeon-types", version = "0.0.1" }
+oxeon-mir = { path = "crates/oxeon-mir", version = "0.0.1" }
+oxeon-codegen = { path = "crates/oxeon-codegen", version = "0.0.1" }
+oxeon-compiler = { path = "crates/oxeon-compiler", version = "0.0.1" }
+oxeon-runtime = { path = "crates/oxeon-runtime", version = "0.0.1" }
+
+# Compiler
+logos = "0.16"
+thiserror = "2"
+wasm-encoder = "0.263"
+wasmparser = "0.263"
+
+# Runtime
+wasmtime = "51"
+
+# Bevy integration (one Bevy version per Oxeon release)
+bevy_app = "0.20"
+bevy_asset = "0.20"
+bevy_ecs = "0.20"
+bevy_log = "0.20"
+bevy_reflect = "0.20"
+bevy_tasks = "0.20"
+
+# CLI
+clap = { version = "4", features = ["derive"] }
+
+[profile.dev.package."*"]
+# Bevy and Wasmtime are much faster when optimized; our own crates stay debuggable.
+opt-level = 2

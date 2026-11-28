@@ -1,0 +1,67 @@
+# Oxeon
+
+A Rust-like scripting language for modding [Bevy](https://bevyengine.org) games.
+
+Mods are written in a subset of Rust, compiled to WebAssembly and run sandboxed in [Wasmtime](https://wasmtime.dev). They use Bevy's own ECS and reflection, so a mod's systems and components look like ordinary Bevy code:
+
+```rust
+// mods/regen.ox
+#[derive(Component, Reflect)]
+struct Regen { per_sec: f32 }
+
+fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
+    for (mut hp, regen) in &mut q {
+        hp.0 += regen.per_sec * time.delta_secs();
+    }
+}
+```
+
+```rust
+// In the game
+App::new()
+    .add_plugins(DefaultPlugins)
+    .add_plugins(oxeon::OxeonPlugin::default())
+    .run();
+```
+
+> **Status:** early development. The lexer, sandboxed runtime and Bevy asset loading work. The parser is next. See [docs/ROADMAP.md](docs/ROADMAP.md).
+
+## Features (planned)
+
+- Rust semantics: ownership, borrowing, lifetimes, traits, generics, enums, pattern matching, closures, `Result` and `?`
+- A sandbox that is safe for untrusted mods: fuel limits, per-mod capabilities, and a trapped mod never crashes the game
+- Hot reloading, with mod state carried across reloads through reflection
+- Bindings generated from the game's Bevy `TypeRegistry`
+- `async`/`.await` driven by the host's executor
+- Procedural macros that run sandboxed, and compile-time evaluation
+- Inline WAT inside `unsafe` blocks
+
+The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
+
+## Workspace
+
+| Crate | Purpose |
+|---|---|
+| [`oxeon`](crates/oxeon) | The Bevy plugin, which is the crate games depend on |
+| [`oxeon-shim`](crates/oxeon-shim) | The mod API implemented natively in Rust |
+| [`oxeon-cli`](crates/oxeon-cli) | The `oxeon` command-line tool |
+| [`oxeon-compiler`](crates/oxeon-compiler) | Compiler pipeline driver |
+| [`oxeon-syntax`](crates/oxeon-syntax), [`oxeon-types`](crates/oxeon-types), [`oxeon-mir`](crates/oxeon-mir), [`oxeon-codegen`](crates/oxeon-codegen) | Compiler stages |
+| [`oxeon-runtime`](crates/oxeon-runtime) | Sandboxed Wasmtime runtime |
+| [`oxeon-diagnostics`](crates/oxeon-diagnostics) | Spans and error reporting |
+
+```sh
+cargo test --workspace
+cargo run -p oxeon-cli -- lex examples/mods/regen.ox
+```
+
+## License
+
+Licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT license ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion in this work by you, as defined in the Apache-2.0 license, shall be dual licensed as above, without any additional terms or conditions.

@@ -1,0 +1,12 @@
+[package]
+name = "oxeon-mir"
+description = "Mid-level IR and borrow checking for Oxeon."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+oxeon-diagnostics.workspace = true
+oxeon-types.workspace = true
