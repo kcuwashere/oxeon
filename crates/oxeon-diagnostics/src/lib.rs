@@ -79,6 +79,8 @@ pub struct Diagnostic {
     pub span: Span,
     pub labels: Vec<Label>,
     pub notes: Vec<String>,
+    /// Suggestions for fixing the problem, shown as `= help: ...`.
+    pub help: Vec<String>,
 }
 
 impl Diagnostic {
@@ -97,6 +99,7 @@ impl Diagnostic {
             span,
             labels: Vec::new(),
             notes: Vec::new(),
+            help: Vec::new(),
         }
     }
 
@@ -113,6 +116,11 @@ impl Diagnostic {
         self
     }
 
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.help.push(help.into());
+        self
+    }
+
     /// Plain one-line rendering: `file:line:col: error: message`.
     pub fn render_plain(&self, file_name: &str, source: &str) -> String {
         let (line, col) = line_col(source, self.span.start);
@@ -126,6 +134,9 @@ impl Diagnostic {
         }
         for note in &self.notes {
             out.push_str(&format!("\n  note: {note}"));
+        }
+        for help in &self.help {
+            out.push_str(&format!("\n  help: {help}"));
         }
         out
     }

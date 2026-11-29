@@ -1,0 +1,361 @@
+use super::*;
+use oxeon_syntax::parse;
+
+struct Fixture {
+    src: String,
+    res: Resolution,
+}
+
+fn fixture(src: &str) -> Fixture {
+    let parsed = parse(src);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse errors: {:?}",
+        parsed.diagnostics
+    );
+    Fixture {
+        src: src.to_owned(),
+        res: resolve(&parsed.file, src),
+    }
+}
+
+impl Fixture {
+    /// Byte offset of the `n`th (0-based) occurrence of `needle` as a whole
+    /// word: `n` doesn't match inside `fn`.
+    fn at(&self, needle: &str, n: usize) -> u32 {
+        let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+        self.src
+            .match_indices(needle)
+            .filter(|(i, _)| {
+                let before = self.src[..*i].chars().next_back();
+                let after = self.src[i + needle.len()..].chars().next();
+                !before.is_some_and(is_ident)
+                    && !(needle.ends_with(is_ident) && after.is_some_and(is_ident))
+            })
+            .nth(n)
+            .unwrap_or_else(|| panic!("no occurrence {n} of {needle:?}"))
+            .0 as u32
+    }
+
+    /// The definition the `n`th occurrence of `needle` refers to.
+    fn def_of(&self, needle: &str, n: usize) -> Option<&Def> {
+        self.res
+            .def_at(self.at(needle, n))
+            .map(|id| self.res.def(id))
+    }
+
+    /// Asserts that occurrence `use_n` of `name` resolves to the definition
+    /// whose name is occurrence `def_n`.
+    fn assert_links(&self, name: &str, use_n: usize, def_n: usize) {
+        let def = self
+            .def_of(name, use_n)
+            .unwrap_or_else(|| panic!("occurrence {use_n} of {name:?} is unresolved"));
+        assert_eq!(
+            def.name_span.start,
+            self.at(name, def_n),
+            "occurrence {use_n} of {name:?} resolved to the wrong definition ({:?})",
+            def.kind
+        );
+    }
+
+    fn unresolved(&self, name: &str, n: usize) {
+        let offset = self.at(name, n);
+        assert!(
+            !self
+                .res
+                .references
+                .iter()
+                .any(|r| r.span.start <= offset && offset < r.span.end),
+            "occurrence {n} of {name:?} should not resolve"
+        );
+    }
+
+    fn errors(&self) -> Vec<&str> {
+        self.res
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect()
+    }
+}
+
+#[test]
+fn items_and_locals() {
+    let f = fixture(
+        "fn helper(n: i32) -> i32 { n }\n\
+         fn main() { let total = helper(1); let total = total + 1; total; }",
+    );
+    f.assert_links("helper", 1, 0);
+    f.assert_links("n", 1, 0);
+    // `total + 1` uses the first binding; the last `total` uses the shadowing one.
+    f.assert_links("total", 2, 0);
+    f.assert_links("total", 3, 1);
+    assert!(f.errors().is_empty());
+}
+
+#[test]
+fn let_binding_is_not_visible_in_its_own_initializer() {
+    let f = fixture("fn f(x: i32) { let x = x + 1; x; }");
+    f.assert_links("x", 2, 0); // initializer: the parameter
+    f.assert_links("x", 3, 1); // afterwards: the new binding
+}
+
+#[test]
+fn type_and_value_namespaces_are_separate() {
+    let f = fixture("struct Thing { a: i32 }\nfn Thing() {}\nfn g(t: Thing) { Thing(); }");
+    assert_eq!(f.def_of("Thing", 2).unwrap().kind, DefKind::Struct);
+    assert_eq!(f.def_of("Thing", 3).unwrap().kind, DefKind::Function);
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn modules_and_use() {
+    let f = fixture(
+        "mod combat {\n\
+             pub mod damage { pub fn apply() {} }\n\
+             pub use damage::apply;\n\
+         }\n\
+         use combat::damage::{self, apply as hit};\n\
+         use crate::combat::*;\n\
+         fn f() { hit(); damage::apply(); combat::apply(); apply(); }",
+    );
+    // `hit()` goes to the function itself, not to the `as` rename.
+    f.assert_links("apply", 0, 0);
+    assert_eq!(
+        f.def_of("hit", 1).unwrap().name_span.start,
+        f.at("apply", 0)
+    );
+    f.assert_links("damage", 3, 0); // `damage::apply()` via `{self}`
+    f.assert_links("apply", 3, 0);
+    f.assert_links("apply", 4, 0); // re-export through `pub use`
+    f.assert_links("apply", 5, 0); // glob import
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn super_and_self_paths() {
+    let f = fixture("fn top() {}\nmod m { fn g() { super::top(); self::h(); } fn h() {} }");
+    f.assert_links("top", 1, 0);
+    f.assert_links("h", 0, 1);
+}
+
+#[test]
+fn enums_variants_and_patterns() {
+    let f = fixture(
+        "enum Shape { Circle { radius: f32 }, Empty }\n\
+         use Shape::*;\n\
+         fn area(s: Shape) -> f32 {\n\
+             match s {\n\
+                 Shape::Circle { radius } => radius,\n\
+                 Empty => 0.0,\n\
+             }\n\
+         }",
+    );
+    f.assert_links("Circle", 1, 0);
+    f.assert_links("radius", 1, 0); // struct pattern field -> field definition
+    f.assert_links("radius", 2, 1); // the binding it introduces
+    // `Empty` alone is the unit variant (via the glob), not a new variable.
+    f.assert_links("Empty", 1, 0);
+}
+
+#[test]
+fn match_arms_have_their_own_scope() {
+    let f = fixture("fn f(o: Option<i32>) { match o { Some(v) => v, None => 0 }; }");
+    f.assert_links("v", 1, 0);
+    f.unresolved("Some", 0); // from outside the file
+}
+
+#[test]
+fn if_let_and_closures() {
+    let f = fixture(
+        "fn f(o: Option<i32>) {\n\
+             if let Some(inner) = o { inner; }\n\
+             let add = |a: i32, b| a + b;\n\
+         }",
+    );
+    f.assert_links("inner", 1, 0);
+    f.assert_links("a", 1, 0);
+}
+
+#[test]
+fn impl_items_self_and_struct_fields() {
+    let f = fixture(
+        "/// A point.\nstruct Vec2 { x: f32, y: f32 }\n\
+         impl Vec2 {\n\
+             const ZERO: Vec2 = Vec2 { x: 0.0, y: 0.0 };\n\
+             fn new(x: f32, y: f32) -> Self { Self { x, y } }\n\
+         }\n\
+         fn g() { let v = Vec2::new(1.0, 2.0); let z = Vec2::ZERO; }",
+    );
+    f.assert_links("new", 1, 0);
+    f.assert_links("ZERO", 1, 0);
+    // Both `Self`s (return type and struct literal) are `Vec2`.
+    for n in 0..2 {
+        assert_eq!(
+            f.def_of("Self", n).unwrap().name_span.start,
+            f.at("Vec2", 0)
+        );
+    }
+    // `Self { x, y }`: field names link to the fields, values to the params.
+    let shorthand_x = f.at("x, y }", 0);
+    let ids: Vec<_> = f
+        .res
+        .references
+        .iter()
+        .filter(|r| r.span.start == shorthand_x)
+        .map(|r| f.res.def(r.def).kind)
+        .collect();
+    assert!(
+        ids.contains(&DefKind::Field) && ids.contains(&DefKind::Local),
+        "{ids:?}"
+    );
+    assert_eq!(f.def_of("Vec2", 0).unwrap().docs, [" A point."]);
+}
+
+#[test]
+fn generic_parameters() {
+    let f = fixture("fn largest<T: PartialOrd>(values: &[T]) -> T { values[0] }");
+    f.assert_links("T", 1, 0);
+    f.assert_links("T", 2, 0);
+}
+
+#[test]
+fn block_items_are_visible_throughout_the_block() {
+    let f = fixture("fn f() { early(); fn early() {} }");
+    f.assert_links("early", 0, 1);
+}
+
+#[test]
+fn external_names_are_not_errors() {
+    let f = fixture(
+        "use bevy::prelude::*;\nfn f(q: Query<&Transform>, t: Res<Time>) { Vec::new(); helper(); }",
+    );
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn duplicate_definitions() {
+    let f = fixture("struct S;\nfn f() {}\nstruct S;\nfn f() {}\nstruct P { a: i32, a: u8 }");
+    assert_eq!(
+        f.errors(),
+        [
+            "the name `S` is defined multiple times",
+            "the name `f` is defined multiple times",
+            "the field `a` is defined multiple times",
+        ]
+    );
+    let d = &f.res.diagnostics[0];
+    assert_eq!(d.labels[0].span.start, f.at("S", 0));
+}
+
+#[test]
+fn wrong_variants_and_local_paths_are_errors() {
+    let f = fixture(
+        "enum Shape { Circle }\nmod m { pub fn g() {} }\n\
+         use crate::m::nope;\n\
+         fn f() { Shape::Circel; m::gg(); crate::missing(); }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "unresolved import `crate::m::nope`",
+            "no variant or associated item named `Circel` found for enum `Shape`",
+            "cannot find `gg` in module `m`",
+            "cannot find `missing` in the crate root",
+        ]
+    );
+}
+
+#[test]
+fn self_outside_impls_is_an_error() {
+    let f = fixture("fn f() -> Self { todo!() }");
+    assert_eq!(
+        f.errors(),
+        ["`Self` is only available in impls, traits, and type definitions"]
+    );
+}
+
+#[test]
+fn declarations_for_hover() {
+    let f = fixture(
+        "/// Docs.\n#[derive(Debug)]\npub struct Health(pub f32);\n\
+         const MAX: u32 = 10;\n\
+         fn f(rate: f32) { let total: f32 = rate; }",
+    );
+    let decl = |name: &str| {
+        let d = f.def_of(name, 0).unwrap();
+        &f.src[d.decl.range()]
+    };
+    assert_eq!(decl("Health"), "pub struct Health(pub f32)");
+    assert_eq!(decl("MAX"), "const MAX: u32");
+    assert_eq!(decl("rate"), "rate: f32");
+    assert_eq!(decl("total"), "let total: f32");
+    assert_eq!(decl("f("), "fn f(rate: f32)");
+}
+
+#[test]
+fn every_example_resolves_without_errors() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut files = Vec::new();
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "ox") {
+                files.push(path);
+            }
+        }
+    }
+    assert!(files.len() >= 15);
+    for file in files {
+        let src = std::fs::read_to_string(&file).unwrap();
+        let parsed = parse(&src);
+        let res = resolve(&parsed.file, &src);
+        assert!(
+            res.diagnostics.is_empty(),
+            "{}: {:?}",
+            file.display(),
+            res.diagnostics
+        );
+        assert!(
+            !res.references.is_empty(),
+            "{} resolved nothing",
+            file.display()
+        );
+    }
+}
+
+#[test]
+fn suggestions_for_likely_typos() {
+    let f = fixture(
+        "enum Shape { Circle, Square }\nmod util { pub fn clamp01() {} }\nfn f() { Shape::Sqare; util::clmap01(); Shape::Triangle; }",
+    );
+    let notes: Vec<Vec<&str>> = f
+        .res
+        .diagnostics
+        .iter()
+        .map(|d| d.help.iter().map(String::as_str).collect())
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            vec!["a similar name exists: `Square`"],
+            vec!["a similar name exists: `clamp01`"],
+            vec![], // nothing close to `Triangle`
+        ]
+    );
+}
+
+#[test]
+fn edit_distances() {
+    assert_eq!(edit_distance("kitten", "sitting"), 3);
+    assert_eq!(edit_distance("", "abc"), 3);
+    assert_eq!(edit_distance("same", "same"), 0);
+    assert_eq!(
+        similar_name("Sqare", &["Square".into(), "Circle".into()]),
+        Some("Square")
+    );
+    assert_eq!(similar_name("ab", &["xy".into()]), None);
+}

@@ -60,6 +60,27 @@ impl Client {
         }
     }
 
+    /// Sends a request and returns the raw response, error or not.
+    fn raw_request(&mut self, method: &str, params: Value) -> lsp_server::Response {
+        self.next_id += 1;
+        let id = RequestId::from(self.next_id);
+        self.conn
+            .sender
+            .send(Message::Request(Request::new(
+                id.clone(),
+                method.into(),
+                params,
+            )))
+            .unwrap();
+        loop {
+            if let Message::Response(response) = self.recv()
+                && response.id == id
+            {
+                return response;
+            }
+        }
+    }
+
     fn recv(&self) -> Message {
         self.conn
             .receiver
@@ -206,22 +227,18 @@ fn folding_ranges() {
 #[test]
 fn unknown_requests_get_an_error_not_a_crash() {
     let mut client = Client::start();
-    client.next_id += 1;
-    let id = RequestId::from(client.next_id);
-    client
-        .conn
-        .sender
-        .send(Message::Request(Request::new(
-            id.clone(),
-            "textDocument/hover".into(),
-            json!({}),
-        )))
-        .unwrap();
-    let Message::Response(response) = client.recv() else {
-        panic!("expected a response")
-    };
-    assert_eq!(response.id, id);
-    assert!(response.response_result.is_err());
+    let response = client.raw_request("textDocument/codeLens", json!({}));
+    assert_eq!(response.response_result.unwrap_err().code, -32601); // MethodNotFound
+}
+
+#[test]
+fn invalid_params_get_an_error_and_the_server_keeps_running() {
+    let mut client = Client::start();
+    let response = client.raw_request("textDocument/hover", json!({}));
+    assert_eq!(response.response_result.unwrap_err().code, -32602); // InvalidParams
+    // Still serving afterwards.
+    client.open(URI, "fn f() {}");
+    assert!(client.diagnostics().is_empty());
 }
 
 #[test]
@@ -242,4 +259,154 @@ fn syntax_tree_request() {
         json!({ "textDocument": { "uri": "file:///nope.ox" } }),
     );
     assert!(missing.is_null());
+}
+
+const NAV_SRC: &str = "/// Health regenerated per second.\n\
+struct Regen {\n    per_sec: f32,\n}\n\
+\n\
+mod util {\n    pub fn clamp01(x: f32) -> f32 { x }\n}\n\
+\n\
+fn regen(r: Regen) -> f32 {\n    let rate = util::clamp01(r.per_sec);\n    rate * 2.0\n}\n";
+
+/// LSP position (line, UTF-16 column) of the `n`th whole-word occurrence of
+/// `needle`.
+fn pos(src: &str, needle: &str, n: usize) -> Value {
+    let is_ident = |c: char| c.is_alphanumeric() || c == '_';
+    let offset = src
+        .match_indices(needle)
+        .filter(|(i, _)| {
+            !src[..*i].chars().next_back().is_some_and(is_ident)
+                && !src[i + needle.len()..].chars().next().is_some_and(is_ident)
+        })
+        .nth(n)
+        .expect("needle")
+        .0;
+    let line = src[..offset].matches('\n').count();
+    let col = src[..offset]
+        .rsplit('\n')
+        .next()
+        .unwrap()
+        .encode_utf16()
+        .count();
+    json!({ "line": line, "character": col })
+}
+
+fn at(src: &str, needle: &str, n: usize) -> Value {
+    json!({ "textDocument": { "uri": URI }, "position": pos(src, needle, n) })
+}
+
+#[test]
+fn go_to_definition() {
+    let mut client = Client::start();
+    client.open(URI, NAV_SRC);
+    assert!(client.diagnostics().is_empty());
+
+    // `Regen` in `r: Regen` -> the struct name.
+    let loc = client.request("textDocument/definition", at(NAV_SRC, "Regen", 1));
+    assert_eq!(loc["uri"], URI);
+    assert_eq!(loc["range"]["start"], pos(NAV_SRC, "Regen", 0));
+
+    // `clamp01` in a module path -> the function in `mod util`.
+    let loc = client.request("textDocument/definition", at(NAV_SRC, "clamp01", 1));
+    assert_eq!(loc["range"]["start"], pos(NAV_SRC, "clamp01", 0));
+
+    // A local variable.
+    let loc = client.request("textDocument/definition", at(NAV_SRC, "rate", 1));
+    assert_eq!(loc["range"]["start"], pos(NAV_SRC, "rate", 0));
+
+    // Nothing to resolve: `f32` comes from outside the file.
+    assert!(
+        client
+            .request("textDocument/definition", at(NAV_SRC, "f32", 0))
+            .is_null()
+    );
+}
+
+#[test]
+fn references_and_highlights() {
+    let mut client = Client::start();
+    client.open(URI, NAV_SRC);
+    client.diagnostics();
+
+    let mut params = at(NAV_SRC, "rate", 0);
+    params["context"] = json!({ "includeDeclaration": true });
+    let refs = client.request("textDocument/references", params.clone());
+    let starts: Vec<&Value> = refs
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["range"]["start"])
+        .collect();
+    assert_eq!(starts, [&pos(NAV_SRC, "rate", 0), &pos(NAV_SRC, "rate", 1)]);
+
+    params["context"] = json!({ "includeDeclaration": false });
+    let refs = client.request("textDocument/references", params);
+    assert_eq!(refs.as_array().unwrap().len(), 1);
+
+    let highlights = client.request("textDocument/documentHighlight", at(NAV_SRC, "Regen", 1));
+    let kinds: Vec<&Value> = highlights
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| &h["kind"])
+        .collect();
+    assert_eq!(kinds, [&json!(3), &json!(2)]); // declaration (write), use (read)
+}
+
+#[test]
+fn hover_shows_declaration_and_docs() {
+    let mut client = Client::start();
+    client.open(URI, NAV_SRC);
+    client.diagnostics();
+
+    let hover = client.request("textDocument/hover", at(NAV_SRC, "Regen", 1));
+    assert_eq!(hover["contents"]["kind"], "markdown");
+    assert_eq!(
+        hover["contents"]["value"],
+        "```oxeon\nstruct Regen\n```\n\n---\n\nHealth regenerated per second."
+    );
+    assert_eq!(hover["range"]["start"], pos(NAV_SRC, "Regen", 1));
+
+    let hover = client.request("textDocument/hover", at(NAV_SRC, "clamp01", 1));
+    assert_eq!(
+        hover["contents"]["value"],
+        "```oxeon\npub fn clamp01(x: f32) -> f32\n```"
+    );
+
+    let hover = client.request("textDocument/hover", at(NAV_SRC, "rate", 1));
+    assert_eq!(hover["contents"]["value"], "```oxeon\nlet rate\n```");
+
+    assert!(
+        client
+            .request("textDocument/hover", at(NAV_SRC, "f32", 0))
+            .is_null()
+    );
+}
+
+#[test]
+fn resolution_errors_are_published_once_the_file_parses() {
+    let client = Client::start();
+    client.open(URI, "enum Shape { Circle }\nfn f() { Shape::Circel; }\n");
+    let diags = client.diagnostics();
+    assert_eq!(diags.len(), 1);
+    assert_eq!(
+        diags[0]["message"],
+        "no variant or associated item named `Circel` found for enum `Shape`\nhelp: a similar name exists: `Circle`"
+    );
+
+    // With a syntax error too, only the syntax error is shown.
+    client.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": URI, "version": 2 },
+            "contentChanges": [{ "text": "enum Shape { Circle }\nfn f() { Shape::Circel }\nfn g( {}\n" }],
+        }),
+    );
+    let diags = client.diagnostics();
+    assert!(
+        diags
+            .iter()
+            .all(|d| !d["message"].as_str().unwrap().contains("Circel")),
+        "{diags:?}"
+    );
 }

@@ -5,6 +5,8 @@
 //! - diagnostics from the lexer and parser, updated on every edit
 //! - document outline (`textDocument/documentSymbol`)
 //! - folding ranges
+//! - go to definition, find references, document highlights and hover, from
+//!   name resolution
 //! - `oxeon/syntaxTree`: a debug dump of the parsed syntax tree, used by the
 //!   VS Code extension's "Show Syntax Tree" command
 //!
@@ -12,23 +14,28 @@
 //! that incremental parsing can wait.
 
 mod line_index;
+mod navigation;
 mod symbols;
 
 use std::collections::HashMap;
 use std::error::Error;
 
 use line_index::LineIndex;
-use lsp_server::{Connection, ExtractError, Message, Notification, Request, RequestId, Response};
+use lsp_server::{Connection, ExtractError, Message, Notification, Request, Response};
 use lsp_types::notification::{
     DidChangeTextDocument, DidCloseTextDocument, DidOpenTextDocument, Notification as _,
     PublishDiagnostics,
 };
-use lsp_types::request::{DocumentSymbolRequest, FoldingRangeRequest, Request as _};
+use lsp_types::request::{
+    DocumentHighlightRequest, DocumentSymbolRequest, FoldingRangeRequest, GotoDefinition,
+    HoverRequest, References, Request as _,
+};
 use lsp_types::{
     Diagnostic, DiagnosticSeverity, DocumentSymbolResponse, FoldingRangeProviderCapability, OneOf,
     PublishDiagnosticsParams, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
     TextDocumentSyncKind, Uri,
 };
+use navigation::Analysis;
 use oxeon_diagnostics::Severity;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
@@ -53,6 +60,10 @@ pub fn capabilities() -> ServerCapabilities {
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         document_symbol_provider: Some(OneOf::Left(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
+        definition_provider: Some(OneOf::Left(true)),
+        references_provider: Some(OneOf::Left(true)),
+        document_highlight_provider: Some(OneOf::Left(true)),
+        hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
         ..Default::default()
     }
 }
@@ -102,33 +113,60 @@ impl Server<'_> {
     fn handle_request(&mut self, request: Request) -> Result<()> {
         let response = match request.method.as_str() {
             DocumentSymbolRequest::METHOD => {
-                let (id, params) = extract::<DocumentSymbolRequest>(request)?;
-                let symbols = self.documents.get(&params.text_document.uri).map(|doc| {
+                self.handle::<DocumentSymbolRequest>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
                     let parsed = oxeon_syntax::parse(&doc.text);
-                    DocumentSymbolResponse::Nested(symbols::document_symbols(
+                    let index = LineIndex::new(&doc.text);
+                    Some(DocumentSymbolResponse::Nested(symbols::document_symbols(
                         &parsed.file,
                         &doc.text,
-                        &LineIndex::new(&doc.text),
-                    ))
-                });
-                Response::new_ok(id, symbols)
+                        &index,
+                    )))
+                })
             }
             FoldingRangeRequest::METHOD => {
-                let (id, params) = extract::<FoldingRangeRequest>(request)?;
-                let ranges = self.documents.get(&params.text_document.uri).map(|doc| {
+                self.handle::<FoldingRangeRequest>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
                     let parsed = oxeon_syntax::parse(&doc.text);
-                    symbols::folding_ranges(&parsed.file, &LineIndex::new(&doc.text))
-                });
-                Response::new_ok(id, ranges)
+                    Some(symbols::folding_ranges(
+                        &parsed.file,
+                        &LineIndex::new(&doc.text),
+                    ))
+                })
             }
-            SyntaxTreeRequest::METHOD => {
-                let (id, params) = extract::<SyntaxTreeRequest>(request)?;
-                let tree = self.documents.get(&params.text_document.uri).map(|doc| {
-                    let parsed = oxeon_syntax::parse(&doc.text);
-                    format!("{:#?}", parsed.file)
-                });
-                Response::new_ok(id, tree)
+            GotoDefinition::METHOD => self.handle::<GotoDefinition>(request, |s, params| {
+                let p = params.text_document_position_params;
+                let doc = s.documents.get(&p.text_document.uri)?;
+                let location =
+                    Analysis::new(&doc.text).definition(&p.text_document.uri, p.position)?;
+                Some(lsp_types::GotoDefinitionResponse::Scalar(location))
+            }),
+            References::METHOD => self.handle::<References>(request, |s, params| {
+                let p = params.text_document_position;
+                let doc = s.documents.get(&p.text_document.uri)?;
+                let analysis = Analysis::new(&doc.text);
+                Some(analysis.references(
+                    &p.text_document.uri,
+                    p.position,
+                    params.context.include_declaration,
+                ))
+            }),
+            DocumentHighlightRequest::METHOD => {
+                self.handle::<DocumentHighlightRequest>(request, |s, params| {
+                    let p = params.text_document_position_params;
+                    let doc = s.documents.get(&p.text_document.uri)?;
+                    Some(Analysis::new(&doc.text).highlights(p.position))
+                })
             }
+            HoverRequest::METHOD => self.handle::<HoverRequest>(request, |s, params| {
+                let p = params.text_document_position_params;
+                let doc = s.documents.get(&p.text_document.uri)?;
+                Analysis::new(&doc.text).hover(p.position)
+            }),
+            SyntaxTreeRequest::METHOD => self.handle::<SyntaxTreeRequest>(request, |s, params| {
+                let doc = s.documents.get(&params.text_document.uri)?;
+                Some(format!("{:#?}", oxeon_syntax::parse(&doc.text).file))
+            }),
             _ => Response::new_err(
                 request.id,
                 lsp_server::ErrorCode::MethodNotFound as i32,
@@ -137,6 +175,34 @@ impl Server<'_> {
         };
         self.connection.sender.send(Message::Response(response))?;
         Ok(())
+    }
+
+    /// Runs a request handler. Invalid parameters get an `InvalidParams`
+    /// error response instead of stopping the server.
+    fn handle<R>(
+        &self,
+        request: Request,
+        handler: impl FnOnce(&Self, R::Params) -> R::Result,
+    ) -> Response
+    where
+        R: lsp_types::request::Request,
+        R::Params: serde::de::DeserializeOwned,
+        R::Result: serde::Serialize,
+    {
+        let id = request.id.clone();
+        match request.extract::<R::Params>(R::METHOD) {
+            Ok((id, params)) => Response::new_ok(id, handler(self, params)),
+            Err(ExtractError::JsonError { method, error }) => Response::new_err(
+                id,
+                lsp_server::ErrorCode::InvalidParams as i32,
+                format!("invalid params for {method}: {error}"),
+            ),
+            Err(ExtractError::MethodMismatch(req)) => Response::new_err(
+                id,
+                lsp_server::ErrorCode::InternalError as i32,
+                format!("unexpected method {}", req.method),
+            ),
+        }
     }
 
     fn handle_notification(&mut self, notification: Notification) -> Result<()> {
@@ -180,12 +246,10 @@ impl Server<'_> {
         let Some(doc) = self.documents.get(uri) else {
             return Ok(());
         };
-        let parsed = oxeon_syntax::parse(&doc.text);
-        let index = LineIndex::new(&doc.text);
-        let diagnostics = parsed
-            .diagnostics
-            .iter()
-            .map(|d| to_lsp_diagnostic(d, &index))
+        let analysis = Analysis::new(&doc.text);
+        let diagnostics = analysis
+            .diagnostics()
+            .map(|d| to_lsp_diagnostic(d, &analysis.index))
             .collect();
         self.send_diagnostics(uri.clone(), diagnostics)
     }
@@ -215,6 +279,10 @@ fn to_lsp_diagnostic(d: &oxeon_diagnostics::Diagnostic, index: &LineIndex) -> Di
         message.push_str("\nnote: ");
         message.push_str(note);
     }
+    for help in &d.help {
+        message.push_str("\nhelp: ");
+        message.push_str(help);
+    }
     Diagnostic {
         range: index.range(d.span),
         severity: Some(severity),
@@ -222,17 +290,4 @@ fn to_lsp_diagnostic(d: &oxeon_diagnostics::Diagnostic, index: &LineIndex) -> Di
         message,
         ..Default::default()
     }
-}
-
-fn extract<R>(request: Request) -> Result<(RequestId, R::Params)>
-where
-    R: lsp_types::request::Request,
-    R::Params: serde::de::DeserializeOwned,
-{
-    request.extract(R::METHOD).map_err(|err| match err {
-        ExtractError::JsonError { method, error } => {
-            format!("invalid params for {method}: {error}").into()
-        }
-        ExtractError::MethodMismatch(req) => format!("unexpected method {}", req.method).into(),
-    })
 }

@@ -1,0 +1,1770 @@
+//! Name resolution for a single source file.
+//!
+//! Builds the module tree, records every definition, and links each name
+//! used in the file to the definition it refers to. Follows Rust's rules:
+//! separate type and value namespaces, items visible throughout their
+//! module or block, `use` imports (including globs and renames), lexical
+//! scopes with shadowing for locals.
+//!
+//! Not resolved yet, because they need types or more input: fields and
+//! methods reached with `.`, names inside macro invocations, items in
+//! `mod name;` files, and names from outside the file (the game's bindings,
+//! `std`, other crates). Unknown plain names are therefore *not* errors;
+//! the resolver only reports problems it can be sure about.
+
+use std::collections::{HashMap, HashSet};
+
+use oxeon_diagnostics::{Diagnostic, Span};
+use oxeon_syntax::ast::*;
+
+/// Index of a definition in [`Resolution::defs`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DefId(pub u32);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DefKind {
+    Module,
+    Function,
+    Struct,
+    Enum,
+    Variant,
+    Trait,
+    TypeAlias,
+    Const,
+    Static,
+    Macro,
+    /// A function inside an `impl` or `trait`.
+    Method,
+    AssocConst,
+    AssocType,
+    Field,
+    GenericParam,
+    /// A variable: function or closure parameter, `let`, `match`, `for`, ...
+    Local,
+}
+
+impl DefKind {
+    pub fn describe(self) -> &'static str {
+        match self {
+            DefKind::Module => "module",
+            DefKind::Function => "function",
+            DefKind::Struct => "struct",
+            DefKind::Enum => "enum",
+            DefKind::Variant => "variant",
+            DefKind::Trait => "trait",
+            DefKind::TypeAlias => "type alias",
+            DefKind::Const => "constant",
+            DefKind::Static => "static",
+            DefKind::Macro => "macro",
+            DefKind::Method => "method",
+            DefKind::AssocConst => "associated constant",
+            DefKind::AssocType => "associated type",
+            DefKind::Field => "field",
+            DefKind::GenericParam => "generic parameter",
+            DefKind::Local => "variable",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct Def {
+    pub kind: DefKind,
+    pub name: String,
+    pub name_span: Span,
+    /// The declaration to show for this definition, e.g. a function's
+    /// signature or `let x: u32`.
+    pub decl: Span,
+    /// Doc comment lines, without the `///` markers.
+    pub docs: Vec<String>,
+    /// The item, enum or trait this belongs to, if any.
+    pub parent: Option<DefId>,
+}
+
+/// A use of a name, linked to its definition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reference {
+    pub span: Span,
+    pub def: DefId,
+}
+
+#[derive(Debug, Default)]
+pub struct Resolution {
+    pub defs: Vec<Def>,
+    pub references: Vec<Reference>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+impl Resolution {
+    pub fn def(&self, id: DefId) -> &Def {
+        &self.defs[id.0 as usize]
+    }
+
+    /// The definition named at `offset`: either a use of a name or a
+    /// definition's own name.
+    pub fn def_at(&self, offset: u32) -> Option<DefId> {
+        let hits = |span: Span| span.start <= offset && offset <= span.end;
+        self.references
+            .iter()
+            .filter(|r| hits(r.span))
+            .min_by_key(|r| r.span.len())
+            .map(|r| r.def)
+            .or_else(|| {
+                self.defs
+                    .iter()
+                    .position(|d| hits(d.name_span))
+                    .map(|i| DefId(i as u32))
+            })
+    }
+
+    /// Every use of `def`, in source order. Doesn't include the definition.
+    pub fn references_to(&self, def: DefId) -> Vec<Span> {
+        let mut spans: Vec<Span> = self
+            .references
+            .iter()
+            .filter(|r| r.def == def)
+            .map(|r| r.span)
+            .collect();
+        spans.sort_by_key(|s| s.start);
+        spans.dedup();
+        spans
+    }
+}
+
+/// Resolves the names in one parsed file.
+pub fn resolve(file: &SourceFile, source: &str) -> Resolution {
+    let mut r = Resolver::new(source);
+    let root = r.new_module(None, None, false);
+    r.collect_items(&file.items, root);
+    r.attach_impls();
+    r.check_imports();
+    r.walk_items(&file.items, root);
+    r.out.diagnostics.sort_by_key(|d| d.span.start);
+    r.out
+}
+
+// ---------------------------------------------------------------------------
+// Internal model
+// ---------------------------------------------------------------------------
+
+type ModId = usize;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Ns {
+    Type,
+    Value,
+    Macro,
+}
+
+#[derive(Default)]
+struct Names {
+    types: HashMap<String, DefId>,
+    values: HashMap<String, DefId>,
+    macros: HashMap<String, DefId>,
+}
+
+impl Names {
+    fn get(&self, ns: Ns, name: &str) -> Option<DefId> {
+        match ns {
+            Ns::Type => self.types.get(name),
+            Ns::Value => self.values.get(name),
+            Ns::Macro => self.macros.get(name),
+        }
+        .copied()
+    }
+}
+
+struct Import<'a> {
+    /// The name the import binds: last segment, or the `as` rename.
+    name: String,
+    global: bool,
+    segments: Vec<&'a Ident>,
+    span: Span,
+}
+
+struct GlobImport<'a> {
+    global: bool,
+    segments: Vec<&'a Ident>,
+}
+
+struct Module<'a> {
+    def: Option<DefId>,
+    parent: Option<ModId>,
+    names: Names,
+    imports: Vec<Import<'a>>,
+    globs: Vec<GlobImport<'a>>,
+    /// Declared as `mod name;`: its contents live in another file.
+    external_file: bool,
+}
+
+/// Where a path segment led.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Res {
+    Def(DefId),
+    Module(ModId),
+    /// Outside this file (another crate, std, the game's bindings).
+    External,
+    NotFound,
+}
+
+struct PendingImpl<'a> {
+    module: ModId,
+    item: &'a ImplItem,
+    defs: Vec<(String, Ns, DefId)>,
+}
+
+/// One level of lexical scope inside a body.
+#[derive(Default)]
+struct Frame {
+    names: Names,
+    /// Items declared in a block live in an anonymous module.
+    module: Option<ModId>,
+    /// What `Self` means here.
+    self_ty: Option<Res>,
+}
+
+struct Resolver<'a> {
+    source: &'a str,
+    out: Resolution,
+    modules: Vec<Module<'a>>,
+    module_of_def: HashMap<DefId, ModId>,
+    /// Variants, fields and associated items of a type or trait.
+    members: HashMap<DefId, Names>,
+    impls: Vec<PendingImpl<'a>>,
+    frames: Vec<Frame>,
+    /// The module whose items are visible in the body being walked.
+    current_module: ModId,
+}
+
+fn docs(attrs: &[Attribute]) -> Vec<String> {
+    attrs
+        .iter()
+        .filter_map(|a| a.doc_text())
+        .map(str::to_owned)
+        .collect()
+}
+
+impl<'a> Resolver<'a> {
+    fn new(source: &'a str) -> Self {
+        Self {
+            source,
+            out: Resolution::default(),
+            modules: Vec::new(),
+            module_of_def: HashMap::new(),
+            members: HashMap::new(),
+            impls: Vec::new(),
+            frames: Vec::new(),
+            current_module: 0,
+        }
+    }
+
+    fn new_module(
+        &mut self,
+        def: Option<DefId>,
+        parent: Option<ModId>,
+        external_file: bool,
+    ) -> ModId {
+        self.modules.push(Module {
+            def,
+            parent,
+            names: Names::default(),
+            imports: Vec::new(),
+            globs: Vec::new(),
+            external_file,
+        });
+        let id = self.modules.len() - 1;
+        if let Some(def) = def {
+            self.module_of_def.insert(def, id);
+        }
+        id
+    }
+
+    fn new_def(
+        &mut self,
+        kind: DefKind,
+        name: &Ident,
+        decl: Span,
+        docs: Vec<String>,
+        parent: Option<DefId>,
+    ) -> DefId {
+        self.out.defs.push(Def {
+            kind,
+            name: name.name.clone(),
+            name_span: name.span,
+            decl,
+            docs,
+            parent,
+        });
+        DefId(self.out.defs.len() as u32 - 1)
+    }
+
+    fn refer(&mut self, span: Span, def: DefId) {
+        self.out.references.push(Reference { span, def });
+    }
+
+    /// Adds `def` to a namespace, reporting a clash with an earlier one.
+    fn declare(
+        names: &mut Names,
+        ns: Ns,
+        def: DefId,
+        defs: &[Def],
+        diagnostics: &mut Vec<Diagnostic>,
+    ) {
+        let d = &defs[def.0 as usize];
+        let map = match ns {
+            Ns::Type => &mut names.types,
+            Ns::Value => &mut names.values,
+            Ns::Macro => &mut names.macros,
+        };
+        if let Some(&previous) = map.get(&d.name) {
+            let p = &defs[previous.0 as usize];
+            let what = if d.kind == DefKind::Field {
+                "field"
+            } else {
+                "name"
+            };
+            diagnostics.push(
+                Diagnostic::error(
+                    format!("the {what} `{}` is defined multiple times", d.name),
+                    d.name_span,
+                )
+                .with_label(
+                    p.name_span,
+                    format!("previous definition of `{}` here", d.name),
+                ),
+            );
+            return;
+        }
+        map.insert(d.name.clone(), def);
+    }
+
+    fn declare_in_module(&mut self, module: ModId, ns: Ns, def: DefId) {
+        Self::declare(
+            &mut self.modules[module].names,
+            ns,
+            def,
+            &self.out.defs,
+            &mut self.out.diagnostics,
+        );
+    }
+
+    fn declare_member(&mut self, owner: DefId, ns: Ns, def: DefId) {
+        let names = self.members.entry(owner).or_default();
+        Self::declare(names, ns, def, &self.out.defs, &mut self.out.diagnostics);
+    }
+
+    /// The declaration header of an item: from its first keyword up to its
+    /// body (`{`), terminator (`;`) or initializer (`=`).
+    fn header(
+        &self,
+        item_span: Span,
+        attrs: &[Attribute],
+        name_end: u32,
+        stop_at_eq: bool,
+    ) -> Span {
+        let after_attrs = attrs
+            .iter()
+            .map(|a| a.span.end)
+            .max()
+            .unwrap_or(item_span.start);
+        let text = &self.source[after_attrs as usize..item_span.end as usize];
+        let start = after_attrs + (text.len() - text.trim_start().len()) as u32;
+        let tail = &self.source[name_end as usize..item_span.end as usize];
+        let mut depth = 0i32;
+        let mut end = item_span.end;
+        for (i, c) in tail.char_indices() {
+            match c {
+                '(' | '[' => depth += 1,
+                ')' | ']' => depth -= 1,
+                '{' | ';' if depth <= 0 => {
+                    end = name_end + i as u32;
+                    break;
+                }
+                '=' if stop_at_eq && depth <= 0 && !tail[i..].starts_with("=>") => {
+                    end = name_end + i as u32;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let header = &self.source[start as usize..end as usize];
+        Span::new(start, start + header.trim_end().len() as u32)
+    }
+
+    // ---- Collection ----------------------------------------------------------
+
+    fn collect_items(&mut self, items: &'a [Item], module: ModId) {
+        for item in items {
+            self.collect_item(item, module);
+        }
+    }
+
+    fn collect_item(&mut self, item: &'a Item, module: ModId) {
+        let parent = self.modules[module].def;
+        let doc = docs(&item.attrs);
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                let decl = self.header(item.span, &item.attrs, f.sig.name.span.end, false);
+                let def = self.new_def(DefKind::Function, &f.sig.name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Value, def);
+            }
+            ItemKind::Struct(s) => {
+                let decl = self.header(item.span, &item.attrs, s.name.span.end, false);
+                let def = self.new_def(DefKind::Struct, &s.name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Type, def);
+                if !matches!(s.fields, VariantData::Named(_)) {
+                    // Tuple and unit structs are also constructors. A clash
+                    // there was already reported in the type namespace.
+                    self.modules[module]
+                        .names
+                        .values
+                        .entry(s.name.name.clone())
+                        .or_insert(def);
+                }
+                self.collect_fields(&s.fields, def);
+            }
+            ItemKind::Enum(e) => {
+                let decl = self.header(item.span, &item.attrs, e.name.span.end, false);
+                let def = self.new_def(DefKind::Enum, &e.name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Type, def);
+                for v in &e.variants {
+                    let vdef =
+                        self.new_def(DefKind::Variant, &v.name, v.span, docs(&v.attrs), Some(def));
+                    self.declare_member(def, Ns::Type, vdef);
+                    self.members
+                        .entry(def)
+                        .or_default()
+                        .values
+                        .insert(v.name.name.clone(), vdef);
+                    self.collect_fields(&v.fields, vdef);
+                }
+            }
+            ItemKind::Trait(t) => {
+                let decl = self.header(item.span, &item.attrs, t.name.span.end, false);
+                let def = self.new_def(DefKind::Trait, &t.name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Type, def);
+                for assoc in &t.items {
+                    if let Some((ns, adef)) = self.collect_assoc(assoc, Some(def)) {
+                        self.declare_member(def, ns, adef);
+                    }
+                }
+            }
+            ItemKind::Impl(i) => {
+                // Members are attached to the type once all types are known.
+                let mut defs = Vec::new();
+                for assoc in &i.items {
+                    if let Some((ns, adef)) = self.collect_assoc(assoc, None) {
+                        defs.push((self.out.defs[adef.0 as usize].name.clone(), ns, adef));
+                    }
+                }
+                self.impls.push(PendingImpl {
+                    module,
+                    item: i,
+                    defs,
+                });
+            }
+            ItemKind::Mod(m) => {
+                let decl = self.header(item.span, &item.attrs, m.name.span.end, false);
+                let def = self.new_def(DefKind::Module, &m.name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Type, def);
+                let child = self.new_module(Some(def), Some(module), m.items.is_none());
+                if let Some(items) = &m.items {
+                    self.collect_items(items, child);
+                }
+            }
+            ItemKind::Const(c) => {
+                if let Some(name) = &c.name {
+                    let decl = self.header(item.span, &item.attrs, name.span.end, true);
+                    let def = self.new_def(DefKind::Const, name, decl, doc, parent);
+                    self.declare_in_module(module, Ns::Value, def);
+                }
+            }
+            ItemKind::Static(s) => {
+                let decl = self.header(item.span, &item.attrs, s.name.span.end, true);
+                let def = self.new_def(DefKind::Static, &s.name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Value, def);
+            }
+            ItemKind::TypeAlias(t) => {
+                let decl = self.header(item.span, &item.attrs, t.name.span.end, false);
+                let def = self.new_def(DefKind::TypeAlias, &t.name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Type, def);
+            }
+            ItemKind::MacroRules { name, .. } => {
+                let after_attrs = item
+                    .attrs
+                    .iter()
+                    .map(|a| a.span.end)
+                    .max()
+                    .unwrap_or(item.span.start);
+                let decl = self.trimmed(Span::new(after_attrs, name.span.end));
+                let def = self.new_def(DefKind::Macro, name, decl, doc, parent);
+                self.declare_in_module(module, Ns::Macro, def);
+            }
+            ItemKind::Use(tree) => self.collect_use(tree, module, &[], false),
+            ItemKind::MacroCall(_) => {}
+        }
+    }
+
+    fn trimmed(&self, span: Span) -> Span {
+        let text = &self.source[span.range()];
+        let start = span.start + (text.len() - text.trim_start().len()) as u32;
+        Span::new(start, span.end)
+    }
+
+    fn collect_fields(&mut self, fields: &'a VariantData, owner: DefId) {
+        if let VariantData::Named(fields) = fields {
+            for field in fields {
+                if let Some(name) = &field.name {
+                    let def = self.new_def(
+                        DefKind::Field,
+                        name,
+                        field.span,
+                        docs(&field.attrs),
+                        Some(owner),
+                    );
+                    self.declare_member(owner, Ns::Value, def);
+                }
+            }
+        }
+    }
+
+    fn collect_assoc(&mut self, assoc: &'a AssocItem, owner: Option<DefId>) -> Option<(Ns, DefId)> {
+        let doc = docs(&assoc.attrs);
+        Some(match &assoc.kind {
+            AssocItemKind::Fn(f) => {
+                let decl = self.header(assoc.span, &assoc.attrs, f.sig.name.span.end, false);
+                (
+                    Ns::Value,
+                    self.new_def(DefKind::Method, &f.sig.name, decl, doc, owner),
+                )
+            }
+            AssocItemKind::Const { name, .. } => {
+                let decl = self.header(assoc.span, &assoc.attrs, name.span.end, true);
+                (
+                    Ns::Value,
+                    self.new_def(DefKind::AssocConst, name, decl, doc, owner),
+                )
+            }
+            AssocItemKind::Type { name, .. } => {
+                let decl = self.header(assoc.span, &assoc.attrs, name.span.end, true);
+                (
+                    Ns::Type,
+                    self.new_def(DefKind::AssocType, name, decl, doc, owner),
+                )
+            }
+            AssocItemKind::MacroCall(_) => return None,
+        })
+    }
+
+    fn collect_use(
+        &mut self,
+        tree: &'a UseTree,
+        module: ModId,
+        prefix: &[&'a Ident],
+        prefix_global: bool,
+    ) {
+        let extend = |path: &'a Path| -> (Vec<&'a Ident>, bool) {
+            let mut segments = prefix.to_vec();
+            segments.extend(path.segments.iter().map(|s| &s.ident));
+            (segments, prefix_global || path.global)
+        };
+        match &tree.kind {
+            UseTreeKind::Simple { path, rename } => {
+                let (mut segments, global) = extend(path);
+                // `use a::b::{self}` imports `b` itself.
+                if segments.len() > 1 && segments.last().is_some_and(|s| s.name == "self") {
+                    segments.pop();
+                }
+                let Some(last) = segments.last() else { return };
+                let name = rename
+                    .as_ref()
+                    .map_or(last.name.clone(), |r| r.name.clone());
+                if name == "_" {
+                    return;
+                }
+                self.modules[module].imports.push(Import {
+                    name,
+                    global,
+                    segments,
+                    span: tree.span,
+                });
+            }
+            UseTreeKind::Glob { prefix: p } => {
+                let (segments, global) = extend(p);
+                self.modules[module]
+                    .globs
+                    .push(GlobImport { global, segments });
+            }
+            UseTreeKind::Nested { prefix: p, trees } => {
+                let (segments, global) = extend(p);
+                for t in trees {
+                    self.collect_use(t, module, &segments, global);
+                }
+            }
+        }
+    }
+
+    /// Attaches the items of each `impl` block to the type it implements.
+    fn attach_impls(&mut self) {
+        let impls = std::mem::take(&mut self.impls);
+        for imp in &impls {
+            let TyKind::Path(path) = &imp.item.self_ty.kind else {
+                continue;
+            };
+            let Res::Def(owner) =
+                self.resolve_path_in_module(imp.module, path, Ns::Type, &mut HashSet::new())
+            else {
+                continue;
+            };
+            for (name, ns, def) in &imp.defs {
+                self.out.defs[def.0 as usize].parent = Some(owner);
+                let names = self.members.entry(owner).or_default();
+                let map = if *ns == Ns::Type {
+                    &mut names.types
+                } else {
+                    &mut names.values
+                };
+                // Inherent and trait impls may legitimately repeat names
+                // (e.g. `new` in both); keep the first.
+                map.entry(name.clone()).or_insert(*def);
+            }
+        }
+        self.impls = impls;
+    }
+
+    // ---- Lookup ----------------------------------------------------------------
+
+    /// Looks `name` up as an item of `module`, following imports and globs.
+    fn lookup_in_module(
+        &self,
+        module: ModId,
+        name: &str,
+        ns: Ns,
+        visiting: &mut HashSet<(ModId, String)>,
+    ) -> Res {
+        let m = &self.modules[module];
+        if let Some(def) = m.names.get(ns, name) {
+            return Res::Def(def);
+        }
+        if !visiting.insert((module, name.to_owned())) {
+            return Res::NotFound; // import cycle
+        }
+        let mut result = Res::NotFound;
+        for import in m.imports.iter().filter(|i| i.name == name) {
+            match self.resolve_segments(module, import.global, &import.segments, ns, visiting) {
+                Res::NotFound => {}
+                found => {
+                    result = found;
+                    break;
+                }
+            }
+        }
+        if result == Res::NotFound {
+            for glob in &m.globs {
+                match self.resolve_segments(module, glob.global, &glob.segments, Ns::Type, visiting)
+                {
+                    Res::Module(target) => {
+                        let found = self.lookup_in_module(target, name, ns, visiting);
+                        if found != Res::NotFound {
+                            result = found;
+                            break;
+                        }
+                    }
+                    Res::Def(owner) => {
+                        if let Some(def) = self.members.get(&owner).and_then(|n| n.get(ns, name)) {
+                            result = Res::Def(def);
+                            break;
+                        }
+                    }
+                    Res::External => result = Res::External,
+                    Res::NotFound => {}
+                }
+            }
+        }
+        if result == Res::NotFound && m.external_file {
+            result = Res::External;
+        }
+        visiting.remove(&(module, name.to_owned()));
+        match result {
+            Res::Def(def)
+                if self.out.defs[def.0 as usize].kind == DefKind::Module && ns == Ns::Type =>
+            {
+                Res::Module(self.module_of_def[&def])
+            }
+            other => other,
+        }
+    }
+
+    fn as_module(&self, res: Res) -> Res {
+        match res {
+            Res::Def(def) => self
+                .module_of_def
+                .get(&def)
+                .map_or(res, |&m| Res::Module(m)),
+            other => other,
+        }
+    }
+
+    /// Resolves an item path (as in `use`) relative to `module`.
+    fn resolve_segments(
+        &self,
+        module: ModId,
+        global: bool,
+        segments: &[&Ident],
+        ns: Ns,
+        visiting: &mut HashSet<(ModId, String)>,
+    ) -> Res {
+        let Some((first, rest)) = segments.split_first() else {
+            return Res::NotFound;
+        };
+        let mut current = if global {
+            Res::External // `::name` is always another crate
+        } else {
+            match first.name.as_str() {
+                "crate" => Res::Module(0),
+                "self" => Res::Module(module),
+                "super" => self.modules[module]
+                    .parent
+                    .map_or(Res::NotFound, Res::Module),
+                name => {
+                    let ns_here = if rest.is_empty() { ns } else { Ns::Type };
+                    match self.lookup_in_module(module, name, ns_here, visiting) {
+                        // An unknown first segment names another crate.
+                        Res::NotFound if !rest.is_empty() || ns == Ns::Type => Res::External,
+                        res => self.as_module(res),
+                    }
+                }
+            }
+        };
+        for (i, seg) in rest.iter().enumerate() {
+            let ns_here = if i + 1 == rest.len() { ns } else { Ns::Type };
+            current = self.step(current, &seg.name, ns_here, visiting);
+        }
+        current
+    }
+
+    /// Goes from `current` to its member `name`.
+    fn step(
+        &self,
+        current: Res,
+        name: &str,
+        ns: Ns,
+        visiting: &mut HashSet<(ModId, String)>,
+    ) -> Res {
+        match current {
+            Res::Module(m) => match name {
+                "super" => self.modules[m].parent.map_or(Res::NotFound, Res::Module),
+                "self" => Res::Module(m),
+                _ => self.as_module(self.lookup_in_module(m, name, ns, visiting)),
+            },
+            Res::Def(owner) => match self.members.get(&owner).and_then(|n| n.get(ns, name)) {
+                Some(def) => Res::Def(def),
+                // Traits implemented elsewhere (derives, std) may add members.
+                None if self.out.defs[owner.0 as usize].kind == DefKind::Enum => Res::NotFound,
+                None => Res::External,
+            },
+            Res::External | Res::NotFound => current,
+        }
+    }
+
+    fn resolve_path_in_module(
+        &self,
+        module: ModId,
+        path: &Path,
+        ns: Ns,
+        visiting: &mut HashSet<(ModId, String)>,
+    ) -> Res {
+        let segments: Vec<&Ident> = path.segments.iter().map(|s| &s.ident).collect();
+        self.resolve_segments(module, path.global, &segments, ns, visiting)
+    }
+
+    /// Reports `use` items that point into this file but name nothing.
+    fn check_imports(&mut self) {
+        let mut problems = Vec::new();
+        let mut refs = Vec::new();
+        for module in 0..self.modules.len() {
+            for import in &self.modules[module].imports {
+                let found = [Ns::Type, Ns::Value, Ns::Macro]
+                    .into_iter()
+                    .map(|ns| {
+                        self.resolve_segments(
+                            module,
+                            import.global,
+                            &import.segments,
+                            ns,
+                            &mut HashSet::new(),
+                        )
+                    })
+                    .find(|r| *r != Res::NotFound);
+                match found {
+                    None if self.points_into_file(module, import.global, &import.segments) => {
+                        problems.push((
+                            import.span,
+                            import
+                                .segments
+                                .iter()
+                                .map(|s| s.name.as_str())
+                                .collect::<Vec<_>>()
+                                .join("::"),
+                        ));
+                    }
+                    _ => {}
+                }
+                // Link each segment that names something in this file.
+                self.link_segments(module, import.global, &import.segments, &mut refs);
+            }
+            for glob in &self.modules[module].globs {
+                self.link_segments(module, glob.global, &glob.segments, &mut refs);
+            }
+        }
+        for (span, path) in problems {
+            self.out.diagnostics.push(Diagnostic::error(
+                format!("unresolved import `{path}`"),
+                span,
+            ));
+        }
+        // Imports point at a whole `use` tree; a "did you mean" needs the
+        // missing segment, which the path walk in bodies reports instead.
+        for (span, def) in refs {
+            self.refer(span, def);
+        }
+    }
+
+    /// Whether a path can only refer to items in this file.
+    fn points_into_file(&self, module: ModId, global: bool, segments: &[&Ident]) -> bool {
+        if global || segments.is_empty() {
+            return false;
+        }
+        let first = segments[0].name.as_str();
+        matches!(first, "crate" | "self" | "super")
+            || matches!(
+                self.lookup_in_module(module, first, Ns::Type, &mut HashSet::new()),
+                Res::Def(_) | Res::Module(_)
+            )
+    }
+
+    fn link_segments(
+        &self,
+        module: ModId,
+        global: bool,
+        segments: &[&Ident],
+        refs: &mut Vec<(Span, DefId)>,
+    ) {
+        for i in 0..segments.len() {
+            if matches!(segments[i].name.as_str(), "crate" | "self" | "super") {
+                continue;
+            }
+            for ns in [Ns::Type, Ns::Value, Ns::Macro] {
+                if let Some(def) = self.def_of(self.resolve_segments(
+                    module,
+                    global,
+                    &segments[..=i],
+                    ns,
+                    &mut HashSet::new(),
+                )) {
+                    refs.push((segments[i].span, def));
+                    break;
+                }
+            }
+        }
+    }
+
+    fn def_of(&self, res: Res) -> Option<DefId> {
+        match res {
+            Res::Def(def) => Some(def),
+            Res::Module(m) => self.modules[m].def,
+            _ => None,
+        }
+    }
+
+    // ---- Bodies ----------------------------------------------------------------
+
+    fn walk_items(&mut self, items: &'a [Item], module: ModId) {
+        let saved = self.current_module;
+        self.current_module = module;
+        for item in items {
+            self.walk_item(item);
+        }
+        self.current_module = saved;
+    }
+
+    /// The module an inline `mod` item opened during collection.
+    fn module_for(&self, name: &Ident) -> Option<ModId> {
+        self.out
+            .defs
+            .iter()
+            .position(|d| d.kind == DefKind::Module && d.name_span == name.span)
+            .and_then(|i| self.module_of_def.get(&DefId(i as u32)).copied())
+    }
+
+    fn def_named(&self, name: &Ident) -> Option<DefId> {
+        self.out
+            .defs
+            .iter()
+            .position(|d| d.name_span == name.span)
+            .map(|i| DefId(i as u32))
+    }
+
+    fn walk_item(&mut self, item: &'a Item) {
+        match &item.kind {
+            ItemKind::Fn(f) => self.walk_fn(f),
+            ItemKind::Struct(s) => {
+                let self_ty = self.def_named(&s.name).map(Res::Def);
+                self.with_frame(
+                    Frame {
+                        self_ty,
+                        ..Frame::default()
+                    },
+                    |r| {
+                        r.bind_generics(&s.generics);
+                        r.walk_variant_data(&s.fields);
+                    },
+                );
+            }
+            ItemKind::Enum(e) => {
+                let self_ty = self.def_named(&e.name).map(Res::Def);
+                self.with_frame(
+                    Frame {
+                        self_ty,
+                        ..Frame::default()
+                    },
+                    |r| {
+                        r.bind_generics(&e.generics);
+                        for v in &e.variants {
+                            r.walk_variant_data(&v.fields);
+                            if let Some(d) = &v.discriminant {
+                                r.walk_expr(d);
+                            }
+                        }
+                    },
+                );
+            }
+            ItemKind::Trait(t) => {
+                let self_ty = self.def_named(&t.name).map(Res::Def);
+                self.with_frame(
+                    Frame {
+                        self_ty,
+                        ..Frame::default()
+                    },
+                    |r| {
+                        r.bind_generics(&t.generics);
+                        r.walk_bounds(&t.supertraits);
+                        for assoc in &t.items {
+                            r.walk_assoc(assoc);
+                        }
+                    },
+                );
+            }
+            ItemKind::Impl(i) => {
+                self.with_frame(Frame::default(), |r| {
+                    r.bind_generics(&i.generics);
+                    if let Some(trait_ref) = &i.trait_ref {
+                        r.resolve_path(trait_ref, Ns::Type);
+                    }
+                    r.walk_ty(&i.self_ty);
+                    let self_ty = match &i.self_ty.kind {
+                        TyKind::Path(p) => Some(r.lookup_path(p, Ns::Type)),
+                        _ => None,
+                    };
+                    r.frames.last_mut().expect("frame").self_ty = self_ty;
+                    for assoc in &i.items {
+                        r.walk_assoc(assoc);
+                    }
+                });
+            }
+            ItemKind::Mod(m) => {
+                if let (Some(items), Some(module)) = (&m.items, self.module_for(&m.name)) {
+                    // Items in a module don't see the enclosing body's locals.
+                    let frames = std::mem::take(&mut self.frames);
+                    self.walk_items(items, module);
+                    self.frames = frames;
+                }
+            }
+            ItemKind::Const(c) => {
+                self.walk_ty(&c.ty);
+                if let Some(v) = &c.value {
+                    self.walk_expr(v);
+                }
+            }
+            ItemKind::Static(s) => {
+                self.walk_ty(&s.ty);
+                if let Some(v) = &s.value {
+                    self.walk_expr(v);
+                }
+            }
+            ItemKind::TypeAlias(t) => {
+                self.with_frame(Frame::default(), |r| {
+                    r.bind_generics(&t.generics);
+                    if let Some(ty) = &t.ty {
+                        r.walk_ty(ty);
+                    }
+                });
+            }
+            ItemKind::MacroCall(m) => self.resolve_macro(&m.path),
+            ItemKind::Use(_) | ItemKind::MacroRules { .. } => {}
+        }
+    }
+
+    fn walk_assoc(&mut self, assoc: &'a AssocItem) {
+        match &assoc.kind {
+            AssocItemKind::Fn(f) => self.walk_fn(f),
+            AssocItemKind::Const { ty, value, .. } => {
+                self.walk_ty(ty);
+                if let Some(v) = value {
+                    self.walk_expr(v);
+                }
+            }
+            AssocItemKind::Type {
+                generics,
+                bounds,
+                ty,
+                ..
+            } => {
+                self.with_frame(Frame::default(), |r| {
+                    r.bind_generics(generics);
+                    r.walk_bounds(bounds);
+                    if let Some(ty) = ty {
+                        r.walk_ty(ty);
+                    }
+                });
+            }
+            AssocItemKind::MacroCall(m) => self.resolve_macro(&m.path),
+        }
+    }
+
+    fn walk_fn(&mut self, f: &'a FnItem) {
+        self.with_frame(Frame::default(), |r| {
+            r.bind_generics(&f.sig.generics);
+            if let Some(sp) = &f.sig.self_param {
+                if let SelfKind::Explicit(_, ty) = &sp.kind {
+                    r.walk_ty(ty);
+                }
+                let ident = Ident {
+                    name: "self".to_owned(),
+                    span: sp.span,
+                };
+                let def = r.new_def(DefKind::Local, &ident, sp.span, Vec::new(), None);
+                r.out.defs[def.0 as usize].name_span = self_keyword_span(r.source, sp.span);
+                r.frames
+                    .last_mut()
+                    .expect("frame")
+                    .names
+                    .values
+                    .insert("self".to_owned(), def);
+            }
+            for param in &f.sig.params {
+                r.walk_ty(&param.ty);
+                r.bind_pat(&param.pat, param.span);
+            }
+            if let Some(ret) = &f.sig.ret {
+                r.walk_ty(ret);
+            }
+            if let Some(body) = &f.body {
+                r.walk_block(body);
+            }
+        });
+    }
+
+    fn walk_variant_data(&mut self, data: &'a VariantData) {
+        match data {
+            VariantData::Named(fields) | VariantData::Tuple(fields) => {
+                for f in fields {
+                    self.walk_ty(&f.ty);
+                }
+            }
+            VariantData::Unit => {}
+        }
+    }
+
+    fn with_frame<R>(&mut self, mut frame: Frame, f: impl FnOnce(&mut Self) -> R) -> R {
+        if frame.self_ty.is_none() {
+            frame.self_ty = self.frames.last().and_then(|f| f.self_ty);
+        }
+        self.frames.push(frame);
+        let result = f(self);
+        self.frames.pop();
+        result
+    }
+
+    fn bind_generics(&mut self, generics: &'a Generics) {
+        for param in &generics.params {
+            match param {
+                GenericParam::Type {
+                    name,
+                    bounds,
+                    default,
+                } => {
+                    let def =
+                        self.new_def(DefKind::GenericParam, name, name.span, Vec::new(), None);
+                    self.frames
+                        .last_mut()
+                        .expect("frame")
+                        .names
+                        .types
+                        .insert(name.name.clone(), def);
+                    self.walk_bounds(bounds);
+                    if let Some(d) = default {
+                        self.walk_ty(d);
+                    }
+                }
+                GenericParam::Const { name, ty, default } => {
+                    let def =
+                        self.new_def(DefKind::GenericParam, name, name.span, Vec::new(), None);
+                    let frame = self.frames.last_mut().expect("frame");
+                    frame.names.values.insert(name.name.clone(), def);
+                    frame.names.types.insert(name.name.clone(), def);
+                    self.walk_ty(ty);
+                    if let Some(d) = default {
+                        self.walk_expr(d);
+                    }
+                }
+                GenericParam::Lifetime { .. } => {}
+            }
+        }
+        for predicate in &generics.where_clause {
+            if let WherePredicate::Bound { ty, bounds, .. } = predicate {
+                self.walk_ty(ty);
+                self.walk_bounds(bounds);
+            }
+        }
+    }
+
+    fn walk_bounds(&mut self, bounds: &'a [GenericBound]) {
+        for b in bounds {
+            if let GenericBound::Trait { path, .. } = b {
+                self.resolve_path(path, Ns::Type);
+            }
+        }
+    }
+
+    fn walk_ty(&mut self, ty: &'a Ty) {
+        match &ty.kind {
+            TyKind::Path(p) => self.resolve_path(p, Ns::Type),
+            TyKind::QualifiedPath {
+                self_ty,
+                trait_ref,
+                rest,
+            } => {
+                self.walk_ty(self_ty);
+                if let Some(t) = trait_ref {
+                    self.resolve_path(t, Ns::Type);
+                }
+                for seg in rest {
+                    self.walk_generic_args(seg.args.as_ref());
+                }
+            }
+            TyKind::Ref { ty, .. } | TyKind::Ptr { ty, .. } | TyKind::Slice(ty) => self.walk_ty(ty),
+            TyKind::Array { elem, len } => {
+                self.walk_ty(elem);
+                self.walk_expr(len);
+            }
+            TyKind::Tuple(tys) => tys.iter().for_each(|t| self.walk_ty(t)),
+            TyKind::FnPtr { inputs, output, .. } => {
+                inputs.iter().for_each(|t| self.walk_ty(t));
+                if let Some(o) = output {
+                    self.walk_ty(o);
+                }
+            }
+            TyKind::ImplTrait(b) | TyKind::DynTrait(b) => self.walk_bounds(b),
+            TyKind::MacroCall(m) => self.resolve_macro(&m.path),
+            TyKind::Never | TyKind::Infer => {}
+        }
+    }
+
+    fn walk_generic_args(&mut self, args: Option<&'a GenericArgs>) {
+        match args {
+            Some(GenericArgs::AngleBracketed { args, .. }) => {
+                for arg in args {
+                    match arg {
+                        GenericArg::Type(t) => self.walk_ty(t),
+                        GenericArg::Const(e) => self.walk_expr(e),
+                        GenericArg::Binding { ty, .. } => self.walk_ty(ty),
+                        GenericArg::Lifetime(_) => {}
+                    }
+                }
+            }
+            Some(GenericArgs::Parenthesized { inputs, output, .. }) => {
+                inputs.iter().for_each(|t| self.walk_ty(t));
+                if let Some(o) = output {
+                    self.walk_ty(o);
+                }
+            }
+            None => {}
+        }
+    }
+
+    fn walk_block(&mut self, block: &'a Block) {
+        // Items declared in a block are visible throughout it.
+        let has_items = block
+            .stmts
+            .iter()
+            .any(|s| matches!(s.kind, StmtKind::Item(_)));
+        let module = has_items.then(|| {
+            let parent = self.innermost_module();
+            let m = self.new_module(None, Some(parent), false);
+            for stmt in &block.stmts {
+                if let StmtKind::Item(item) = &stmt.kind {
+                    self.collect_item(item, m);
+                }
+            }
+            self.attach_impls();
+            m
+        });
+        self.with_frame(
+            Frame {
+                module,
+                ..Frame::default()
+            },
+            |r| {
+                for stmt in &block.stmts {
+                    r.walk_stmt(stmt);
+                }
+            },
+        );
+    }
+
+    fn innermost_module(&self) -> ModId {
+        self.frames
+            .iter()
+            .rev()
+            .find_map(|f| f.module)
+            .unwrap_or(self.current_module)
+    }
+
+    fn walk_stmt(&mut self, stmt: &'a Stmt) {
+        match &stmt.kind {
+            StmtKind::Let(l) => {
+                if let Some(ty) = &l.ty {
+                    self.walk_ty(ty);
+                }
+                if let Some(init) = &l.init {
+                    self.walk_expr(init);
+                }
+                if let Some(else_block) = &l.else_block {
+                    self.walk_block(else_block);
+                }
+                // The new bindings are visible after the statement, not in
+                // its own initializer.
+                let end = l.ty.as_ref().map_or(l.pat.span.end, |t| t.span.end);
+                self.bind_pat(&l.pat, Span::new(stmt.span.start, end));
+            }
+            StmtKind::Item(item) => {
+                let module = self.innermost_module();
+                let frames = std::mem::take(&mut self.frames);
+                let saved = self.current_module;
+                self.current_module = module;
+                self.walk_item(item);
+                self.current_module = saved;
+                self.frames = frames;
+            }
+            StmtKind::Expr { expr, .. } => self.walk_expr(expr),
+            StmtKind::Empty => {}
+        }
+    }
+
+    fn walk_expr(&mut self, expr: &'a Expr) {
+        match &expr.kind {
+            ExprKind::Lit(_) => {}
+            ExprKind::Path(p) => self.resolve_path(p, Ns::Value),
+            ExprKind::Unary { expr, .. }
+            | ExprKind::Ref { expr, .. }
+            | ExprKind::Try(expr)
+            | ExprKind::Await(expr)
+            | ExprKind::Paren(expr)
+            | ExprKind::Field { expr, .. } => self.walk_expr(expr),
+            ExprKind::Binary { lhs, rhs, .. }
+            | ExprKind::Assign { lhs, rhs }
+            | ExprKind::AssignOp { lhs, rhs, .. } => {
+                self.walk_expr(lhs);
+                self.walk_expr(rhs);
+            }
+            ExprKind::Cast { expr, ty } => {
+                self.walk_expr(expr);
+                self.walk_ty(ty);
+            }
+            ExprKind::Call { func, args } => {
+                self.walk_expr(func);
+                args.iter().for_each(|a| self.walk_expr(a));
+            }
+            ExprKind::MethodCall {
+                receiver,
+                turbofish,
+                args,
+                ..
+            } => {
+                self.walk_expr(receiver);
+                self.walk_generic_args(turbofish.as_ref());
+                args.iter().for_each(|a| self.walk_expr(a));
+            }
+            ExprKind::Index { expr, index } => {
+                self.walk_expr(expr);
+                self.walk_expr(index);
+            }
+            ExprKind::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.walk_expr(s);
+                }
+                if let Some(e) = end {
+                    self.walk_expr(e);
+                }
+            }
+            ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().for_each(|e| self.walk_expr(e)),
+            ExprKind::ArrayRepeat { value, count } => {
+                self.walk_expr(value);
+                self.walk_expr(count);
+            }
+            ExprKind::Struct { path, fields, base } => {
+                let owner = self.resolve_path_res(path, Ns::Type);
+                for field in fields {
+                    self.link_field(owner, &field.name);
+                    match &field.value {
+                        Some(v) => self.walk_expr(v),
+                        // Shorthand `Point { x }` also uses the local `x`.
+                        None => {
+                            if let Some(def) =
+                                self.lookup_local_or_item(&field.name.name, Ns::Value)
+                            {
+                                self.refer(field.name.span, def);
+                            }
+                        }
+                    }
+                }
+                if let Some(b) = base {
+                    self.walk_expr(b);
+                }
+            }
+            ExprKind::Block { block, .. }
+            | ExprKind::Unsafe(block)
+            | ExprKind::Const(block)
+            | ExprKind::Async { block, .. }
+            | ExprKind::Loop { body: block, .. } => self.walk_block(block),
+            ExprKind::If { cond, then, else_ } => {
+                // `if let` bindings are visible in the `then` block only.
+                self.with_frame(Frame::default(), |r| {
+                    r.walk_expr(cond);
+                    r.walk_block(then);
+                });
+                if let Some(e) = else_ {
+                    self.walk_expr(e);
+                }
+            }
+            ExprKind::Let { pat, expr } => {
+                self.walk_expr(expr);
+                self.bind_pat(pat, pat.span);
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                self.walk_expr(scrutinee);
+                for arm in arms {
+                    self.with_frame(Frame::default(), |r| {
+                        r.bind_pat(&arm.pat, arm.pat.span);
+                        if let Some(g) = &arm.guard {
+                            r.walk_expr(g);
+                        }
+                        r.walk_expr(&arm.body);
+                    });
+                }
+            }
+            ExprKind::While { cond, body, .. } => {
+                self.with_frame(Frame::default(), |r| {
+                    r.walk_expr(cond);
+                    r.walk_block(body);
+                });
+            }
+            ExprKind::For {
+                pat, iter, body, ..
+            } => {
+                self.walk_expr(iter);
+                self.with_frame(Frame::default(), |r| {
+                    r.bind_pat(pat, pat.span);
+                    r.walk_block(body);
+                });
+            }
+            ExprKind::Break { value, .. } => {
+                if let Some(v) = value {
+                    self.walk_expr(v);
+                }
+            }
+            ExprKind::Return(value) => {
+                if let Some(v) = value {
+                    self.walk_expr(v);
+                }
+            }
+            ExprKind::Continue { .. } => {}
+            ExprKind::Closure(c) => {
+                self.with_frame(Frame::default(), |r| {
+                    for p in &c.params {
+                        if let Some(t) = &p.ty {
+                            r.walk_ty(t);
+                        }
+                        r.bind_pat(&p.pat, p.span);
+                    }
+                    if let Some(ret) = &c.ret {
+                        r.walk_ty(ret);
+                    }
+                    r.walk_expr(&c.body);
+                });
+            }
+            ExprKind::MacroCall(m) => self.resolve_macro(&m.path),
+        }
+    }
+
+    fn link_field(&mut self, owner: Res, name: &Ident) {
+        if let Res::Def(owner) = owner
+            && let Some(field) = self
+                .members
+                .get(&owner)
+                .and_then(|n| n.values.get(&name.name))
+                .copied()
+            && self.out.defs[field.0 as usize].kind == DefKind::Field
+        {
+            self.refer(name.span, field);
+        }
+    }
+
+    /// Declares the bindings a pattern introduces in the innermost frame.
+    /// `decl` is the declaration shown for each new variable.
+    fn bind_pat(&mut self, pat: &'a Pat, decl: Span) {
+        match &pat.kind {
+            PatKind::Ident { name, sub, .. } => {
+                // A lone name matching a constant, static, unit struct or
+                // unit variant refers to it instead of binding a variable.
+                if sub.is_none()
+                    && let Some(def) = self.lookup_local_or_item(&name.name, Ns::Value)
+                    && self.is_pattern_constant(def)
+                {
+                    self.refer(name.span, def);
+                    return;
+                }
+                let def = self.new_def(DefKind::Local, name, decl, Vec::new(), None);
+                self.frames
+                    .last_mut()
+                    .expect("frame")
+                    .names
+                    .values
+                    .insert(name.name.clone(), def);
+                if let Some(sub) = sub {
+                    self.bind_pat(sub, sub.span);
+                }
+            }
+            PatKind::Path(p) => self.resolve_path(p, Ns::Value),
+            PatKind::TupleStruct { path, elems } => {
+                self.resolve_path(path, Ns::Value);
+                elems.iter().for_each(|e| self.bind_pat(e, e.span));
+            }
+            PatKind::Struct { path, fields, .. } => {
+                let owner = self.resolve_path_res(path, Ns::Type);
+                for field in fields {
+                    self.link_field(owner, &field.name);
+                    match &field.pat {
+                        Some(p) => self.bind_pat(p, p.span),
+                        None => {
+                            let def = self.new_def(
+                                DefKind::Local,
+                                &field.name,
+                                field.span,
+                                Vec::new(),
+                                None,
+                            );
+                            self.frames
+                                .last_mut()
+                                .expect("frame")
+                                .names
+                                .values
+                                .insert(field.name.name.clone(), def);
+                        }
+                    }
+                }
+            }
+            PatKind::Tuple(ps) | PatKind::Slice(ps) => {
+                ps.iter().for_each(|p| self.bind_pat(p, p.span))
+            }
+            // Every alternative binds the same names; the first defines them.
+            PatKind::Or(ps) => {
+                if let Some((first, rest)) = ps.split_first() {
+                    self.bind_pat(first, first.span);
+                    for p in rest {
+                        self.link_or_alternative(p);
+                    }
+                }
+            }
+            PatKind::Ref { pat, .. } | PatKind::Paren(pat) => self.bind_pat(pat, decl),
+            PatKind::Lit(e) => self.walk_expr(e),
+            PatKind::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    self.walk_expr(s);
+                }
+                if let Some(e) = end {
+                    self.walk_expr(e);
+                }
+            }
+            PatKind::MacroCall(m) => self.resolve_macro(&m.path),
+            PatKind::Wild | PatKind::Rest => {}
+        }
+    }
+
+    /// In `A(x) | B(x)`, the later `x` refers to the variable the first
+    /// alternative bound.
+    fn link_or_alternative(&mut self, pat: &'a Pat) {
+        match &pat.kind {
+            PatKind::Ident { name, sub, .. } => {
+                if let Some(def) = self.lookup_local_or_item(&name.name, Ns::Value) {
+                    self.refer(name.span, def);
+                }
+                if let Some(s) = sub {
+                    self.link_or_alternative(s);
+                }
+            }
+            PatKind::TupleStruct { path, elems } => {
+                self.resolve_path(path, Ns::Value);
+                elems.iter().for_each(|e| self.link_or_alternative(e));
+            }
+            PatKind::Tuple(ps) | PatKind::Slice(ps) | PatKind::Or(ps) => {
+                ps.iter().for_each(|p| self.link_or_alternative(p))
+            }
+            PatKind::Ref { pat, .. } | PatKind::Paren(pat) => self.link_or_alternative(pat),
+            PatKind::Path(p) => self.resolve_path(p, Ns::Value),
+            _ => {}
+        }
+    }
+
+    fn is_pattern_constant(&self, def: DefId) -> bool {
+        let d = &self.out.defs[def.0 as usize];
+        match d.kind {
+            DefKind::Const | DefKind::Static | DefKind::AssocConst => true,
+            // Only unit-like structs and variants: a tuple struct's name
+            // alone can't be a pattern.
+            DefKind::Struct | DefKind::Variant => {
+                !self.members.contains_key(&def) || self.is_unit(def)
+            }
+            _ => false,
+        }
+    }
+
+    fn is_unit(&self, def: DefId) -> bool {
+        self.members
+            .get(&def)
+            .is_none_or(|n| n.values.is_empty() && n.types.is_empty())
+    }
+
+    /// Looks a single name up through the local scopes, then the items
+    /// visible from here.
+    fn lookup_local_or_item(&self, name: &str, ns: Ns) -> Option<DefId> {
+        match self.lookup_name(name, ns) {
+            Res::Def(d) => Some(d),
+            Res::Module(m) => self.modules[m].def,
+            _ => None,
+        }
+    }
+
+    fn lookup_name(&self, name: &str, ns: Ns) -> Res {
+        if name == "Self" && ns == Ns::Type {
+            return self
+                .frames
+                .iter()
+                .rev()
+                .find_map(|f| f.self_ty)
+                .unwrap_or(Res::NotFound);
+        }
+        for frame in self.frames.iter().rev() {
+            if let Some(def) = frame.names.get(ns, name) {
+                return Res::Def(def);
+            }
+            if let Some(m) = frame.module {
+                match self.lookup_in_module(m, name, ns, &mut HashSet::new()) {
+                    Res::NotFound => {}
+                    found => return found,
+                }
+            }
+        }
+        self.lookup_in_module(self.current_module, name, ns, &mut HashSet::new())
+    }
+
+    fn lookup_path(&self, path: &Path, ns: Ns) -> Res {
+        let Some((first, rest)) = path.segments.split_first() else {
+            return Res::NotFound;
+        };
+        if path.global {
+            return Res::External;
+        }
+        let module = self.innermost_module();
+        let first_ns = if rest.is_empty() { ns } else { Ns::Type };
+        let mut current = match first.ident.name.as_str() {
+            "crate" => Res::Module(0),
+            "self" if !rest.is_empty() => Res::Module(module),
+            "super" => self.modules[module]
+                .parent
+                .map_or(Res::NotFound, Res::Module),
+            name => self.as_module(self.lookup_name(name, first_ns)),
+        };
+        for (i, seg) in rest.iter().enumerate() {
+            let ns_here = if i + 1 == rest.len() { ns } else { Ns::Type };
+            current = self.step(current, &seg.ident.name, ns_here, &mut HashSet::new());
+        }
+        current
+    }
+
+    fn resolve_path(&mut self, path: &'a Path, ns: Ns) {
+        self.resolve_path_res(path, ns);
+    }
+
+    /// Resolves a path used in a body or signature: links every segment it
+    /// can, reports the errors it's sure about, and returns the result.
+    fn resolve_path_res(&mut self, path: &'a Path, ns: Ns) -> Res {
+        for seg in &path.segments {
+            self.walk_generic_args(seg.args.as_ref());
+        }
+        if path.global {
+            return Res::External;
+        }
+        let module = self.innermost_module();
+        let mut current = Res::NotFound;
+        let count = path.segments.len();
+        for (i, seg) in path.segments.iter().enumerate() {
+            let last = i + 1 == count;
+            let ns_here = if last { ns } else { Ns::Type };
+            let name = seg.ident.name.as_str();
+            let next = if i == 0 {
+                match name {
+                    "crate" => Res::Module(0),
+                    "self" if !last => Res::Module(module),
+                    "super" => self.modules[module]
+                        .parent
+                        .map_or(Res::NotFound, Res::Module),
+                    "Self" => {
+                        let res = self.lookup_name("Self", Ns::Type);
+                        if res == Res::NotFound {
+                            self.out.diagnostics.push(Diagnostic::error(
+                                "`Self` is only available in impls, traits, and type definitions",
+                                seg.ident.span,
+                            ));
+                        }
+                        res
+                    }
+                    _ => {
+                        let mut res = self.lookup_name(name, ns_here);
+                        // `Struct { .. }` may also name a variant through a
+                        // glob or `Self`; a value path may name a tuple struct.
+                        if res == Res::NotFound && last && ns == Ns::Type {
+                            res = self.lookup_name(name, Ns::Value);
+                        }
+                        self.as_module(res)
+                    }
+                }
+            } else {
+                let res = self.step(current, name, ns_here, &mut HashSet::new());
+                let res = if res == Res::NotFound && last && ns == Ns::Type {
+                    // `Enum::Variant { .. }` is a value-namespace member.
+                    self.step(current, name, Ns::Value, &mut HashSet::new())
+                } else {
+                    res
+                };
+                if res == Res::NotFound {
+                    self.report_missing_member(current, &seg.ident);
+                }
+                res
+            };
+            if let Some(def) = self.def_of(next) {
+                // `Self` refers to the type, but the link belongs to the keyword.
+                self.refer(seg.ident.span, def);
+            }
+            current = next;
+            if matches!(current, Res::External | Res::NotFound) {
+                break;
+            }
+        }
+        current
+    }
+
+    fn report_missing_member(&mut self, owner: Res, name: &Ident) {
+        let candidates: Vec<String> = match owner {
+            Res::Module(m) => {
+                let n = &self.modules[m].names;
+                n.types.keys().chain(n.values.keys()).cloned().collect()
+            }
+            Res::Def(def) => self.members.get(&def).map_or_else(Vec::new, |n| {
+                n.types.keys().chain(n.values.keys()).cloned().collect()
+            }),
+            _ => Vec::new(),
+        };
+        let suggestion = similar_name(&name.name, &candidates);
+        let message = match owner {
+            Res::Module(m) => {
+                if self.modules[m].external_file {
+                    return;
+                }
+                let module_name = self.modules[m].def.map_or("crate".to_owned(), |d| {
+                    format!("`{}`", self.out.defs[d.0 as usize].name)
+                });
+                format!(
+                    "cannot find `{}` in {}",
+                    name.name,
+                    if m == 0 {
+                        "the crate root".to_owned()
+                    } else {
+                        format!("module {module_name}")
+                    }
+                )
+            }
+            Res::Def(def) => {
+                let d = &self.out.defs[def.0 as usize];
+                format!(
+                    "no variant or associated item named `{}` found for enum `{}`",
+                    name.name, d.name
+                )
+            }
+            _ => return,
+        };
+        let mut diagnostic = Diagnostic::error(message, name.span);
+        if let Some(similar) = suggestion {
+            diagnostic = diagnostic.with_help(format!("a similar name exists: `{similar}`"));
+        }
+        self.out.diagnostics.push(diagnostic);
+    }
+
+    fn resolve_macro(&mut self, path: &'a Path) {
+        if let [seg] = path.segments.as_slice()
+            && let Some(def) = self.lookup_local_or_item(&seg.ident.name, Ns::Macro)
+        {
+            self.refer(seg.ident.span, def);
+        }
+    }
+}
+
+/// The candidate closest to `name`, if it's close enough to be a likely typo:
+/// at most one edit for short names, two for longer ones.
+fn similar_name<'c>(name: &str, candidates: &'c [String]) -> Option<&'c str> {
+    let limit = if name.chars().count() <= 4 { 1 } else { 2 };
+    candidates
+        .iter()
+        .map(|c| (edit_distance(&name.to_lowercase(), &c.to_lowercase()), c))
+        .filter(|(d, _)| *d <= limit)
+        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
+        .map(|(_, c)| c.as_str())
+}
+
+/// Levenshtein distance between two strings, counted in chars.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut previous = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let substitute = previous + usize::from(ca != *cb);
+            previous = row[j + 1];
+            row[j + 1] = substitute.min(row[j] + 1).min(previous + 1);
+        }
+    }
+    row[b.len()]
+}
+
+/// The span of the `self` keyword inside a self parameter like `&mut self`.
+fn self_keyword_span(source: &str, param: Span) -> Span {
+    let text = &source[param.range()];
+    match text.find("self") {
+        Some(i) => Span::new(param.start + i as u32, param.start + i as u32 + 4),
+        None => param,
+    }
+}
+
+#[cfg(test)]
+mod tests;

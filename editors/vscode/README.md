@@ -6,6 +6,9 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 
 - **Syntax highlighting** for `.ox` files, including inline WebAssembly text in `wat! { ... }` blocks
 - **Errors as you type**, from the Oxeon parser
+- **Go to definition, find references and highlighting of other uses** for items, fields, variants, modules, imports, generic parameters and local variables
+- **Hover** showing a name's declaration and doc comments
+- **Errors as you type** for duplicate definitions and misspelled variants or module paths, with "did you mean" suggestions
 - **Outline and breadcrumbs** for structs, enums, traits, impls and functions
 - **Code folding** for items and groups of `use` declarations
 - **Highlighting in Markdown:** code blocks fenced with ` ```oxeon ` (or ` ```ox `) are highlighted as Oxeon in the Markdown editor
@@ -41,7 +44,7 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 
 ## Status
 
-This extension is a preview, and Oxeon itself is in early development. The language server currently reports syntax errors only. Type checking, completion, hover and go-to-definition will follow as the compiler grows.
+This extension is a preview, and Oxeon itself is in early development. Names are resolved within a single file; fields and methods reached with `.` (like `hp.0` or `x.len()`) need the type checker, which comes next, as do completion and type information in hovers.
 
 ## Development
 

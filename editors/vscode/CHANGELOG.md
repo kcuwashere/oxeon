@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Go to definition, find references and highlighting of other uses.
+- Hover with the declaration and doc comments.
+- Errors for duplicate definitions and misspelled variants or module paths, with "did you mean" suggestions.
 - Code blocks fenced with ` ```oxeon ` or ` ```ox ` are highlighted as Oxeon in the Markdown editor.
 
 ## 0.0.2 (preview)

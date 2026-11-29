@@ -71,6 +71,30 @@ describe("Oxeon extension", () => {
     assert.deepEqual(symbols.map((s) => s.name), ["Health", "regen"]);
   });
 
+  it("goes to definitions", async () => {
+    const doc = await open("good.ox");
+    // `Health` in `Query<&mut Health>` (line 2) -> `struct Health` (line 0).
+    const position = doc.positionAt(doc.getText().indexOf("Health>"));
+    const locations = await waitFor(async () => {
+      const result = await vscode.commands.executeCommand("vscode.executeDefinitionProvider", doc.uri, position);
+      return result.length > 0 && result;
+    }, "a definition");
+    const target = locations[0].targetRange ?? locations[0].range;
+    assert.equal(target.start.line, 0);
+    assert.equal(doc.getText(target), "Health");
+  });
+
+  it("shows hovers", async () => {
+    const doc = await open("good.ox");
+    const position = doc.positionAt(doc.getText().indexOf("Health>"));
+    const hovers = await waitFor(async () => {
+      const result = await vscode.commands.executeCommand("vscode.executeHoverProvider", doc.uri, position);
+      return result.length > 0 && result;
+    }, "a hover");
+    const text = hovers[0].contents.map((c) => (typeof c === "string" ? c : c.value)).join("\n");
+    assert.match(text, /struct Health\(f32\)/);
+  });
+
   it("shows the syntax tree", async () => {
     await open("good.ox");
     await vscode.commands.executeCommand("oxeon.showSyntaxTree");
