@@ -3,7 +3,7 @@
 import * as monaco from "./monaco.js";
 import { LanguageClient, registerProviders, markers } from "./lsp.js";
 import initGame, {
-  start, load_mod, unload_mod, set_listener, set_paused, reset_hud,
+  start, load_mod, unload_mod, set_listener, set_paused, set_muted, reset_game,
 } from "../../dist/oxeon_playground.js";
 
 // Asset URLs, filled in by the build (their names have content hashes).
@@ -17,24 +17,42 @@ const DESCRIPTIONS = {
   "rain.ox": "Catch the rain with the mouse",
 };
 const STORAGE = "oxeon-play:v1:";
-const NEW_MOD = `// A new mod. Spawn things with a Transform and a Shape, and move them.
+const NEW_MOD = `// A new mod: a square you move with the arrow keys (or WASD), that turns
+// and beeps when you press space. See the other examples for more.
+
+#[derive(Component)]
+struct Player {
+    speed: f32,
+}
 
 fn spawn(mut commands: Commands) {
     commands.spawn((
         Transform::from_xyz(0.0, 0.0, 0.0),
-        Shape { kind: 1, size: 40.0, r: 1.0, g: 0.6, b: 0.2 },
+        Draw::square(40.0).color(1.0, 0.6, 0.2),
+        Player { speed: 300.0 },
     ));
 }
 
-fn spin(time: Res<Time>, mut q: Query<&mut Transform, With<Shape>>) {
-    for mut t in &mut q {
-        t.rotate_z(time.delta_secs());
+fn play(
+    time: Res<Time>,
+    keyboard: Res<Keyboard>,
+    mut sounds: MessageWriter<Sound>,
+    mut q: Query<(&mut Transform, &Player)>,
+) {
+    let dt = time.delta_secs();
+    for (mut t, player) in &mut q {
+        t.translation.x += keyboard.horizontal() * player.speed * dt;
+        t.translation.y += keyboard.vertical() * player.speed * dt;
+        if keyboard.just_pressed(Key::Space) {
+            t.rotate_z(0.5);
+            sounds.write(Sound::tone(660.0, 0.1));
+        }
     }
 }
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn);
-    app.add_systems(Update, spin);
+    app.add_systems(Update, play);
 }
 `;
 
@@ -306,6 +324,9 @@ function renderTabs() {
 }
 
 function select(name) {
+  // Another mod takes over the game: the camera, background and score
+  // start over.
+  if (gameReady && !runAll.checked && name !== current) reset_game();
   current = name ?? null;
   if (current !== null) editor.setModel(files.get(current).model);
   else editor.setModel(null);
@@ -575,11 +596,22 @@ document.getElementById("restart").addEventListener("click", () => {
   if (!gameReady) return;
   // Sending a mod again restarts it: what it spawned goes, and it starts
   // over from its `Startup` systems.
-  reset_hud();
+  reset_game();
   for (const name of running) load_mod(name, files.get(name).model.getValue());
   setPaused(false);
   document.getElementById("game").focus();
 });
+
+const muteButton = document.getElementById("mute");
+function setMuted(m) {
+  muteButton.setAttribute("aria-pressed", String(!m));
+  muteButton.textContent = m ? "Sound off" : "Sound on";
+  localStorage.setItem(STORAGE + "muted", String(m));
+  if (gameReady) set_muted(m);
+}
+const muted = () => muteButton.getAttribute("aria-pressed") !== "true";
+setMuted(localStorage.getItem(STORAGE + "muted") === "true");
+muteButton.addEventListener("click", () => setMuted(!muted()));
 
 document.getElementById("fullscreen").addEventListener("click", () => {
   const box = document.querySelector(".play-canvas");
@@ -629,6 +661,8 @@ function onGameEvent(json) {
   const file = files.get(event.name);
   if (event.type === "loaded") {
     log(`✓ ${event.name} running (${event.systems.join(", ") || "no systems"})`, "ok");
+    // Functions the compiler skipped (the rest runs without them).
+    for (const note of event.notes ?? []) log(withLocations(note), "warn");
     if (file) file.status = "ok";
   } else if (event.type === "compile_failed") {
     const kept = event.kept_previous ? " (the previous version keeps running)" : "";
@@ -679,5 +713,6 @@ try {
 }
 gameReady = true;
 set_paused(paused());
+set_muted(muted());
 document.getElementById("loading").hidden = true;
 syncGame();

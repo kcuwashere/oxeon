@@ -2,7 +2,7 @@
 
 A page on oxeon.dev (`/play/`): a game built for modding, running in the browser, with a mod editor next to it. You write mods, they compile and hot-reload into the running game as you type, and you play the result. Everything runs in the browser: there's no server and no build step for visitors.
 
-Status: the MVP is built (2026-11-29): `playground/` and `scripts/build-playground.sh`. Since then: share links (`#mod=name:deflated text`), downloading a mod, removing and renaming any mod (with undo), an Add menu for examples, pause and restart, a resizable split, links from compile errors to their lines, a breakout example, and a Format button with format on save (Ctrl+S). Not yet: caching the compiled prelude.
+Status: the MVP is built (2026-11-29): `playground/` and `scripts/build-playground.sh`. Since then: share links (`#mod=name:deflated text`), downloading a mod, removing and renaming any mod (with undo), an Add menu for examples, pause and restart, a resizable split, links from compile errors to their lines, a breakout example, and a Format button with format on save (Ctrl+S). The game is general now: mods draw shapes (`Draw`), numbers (`Number`) and outlines for a frame (`Line`, `Circle`, `Rect`), read every key and mouse button (`Keyboard`, `Mouse`, held or just pressed), move the camera (`View`), color the `Background` and play `Sound`s (synthesized in the browser); the game's Oxeon code for them is `playground/game/src/api.ox`. The first API (`Shape`, `Keys`, `Hud`) still works. Not yet: caching the compiled prelude.
 
 ## Why a game and a mod editor
 
