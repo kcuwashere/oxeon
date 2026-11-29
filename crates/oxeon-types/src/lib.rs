@@ -11,6 +11,7 @@
 //! external, opaque-layout declarations.
 
 pub mod check;
+pub mod prelude;
 pub mod resolve;
 
 pub use check::{FloatTy, IntTy, Ty, TypeckResults, check, is_entity};

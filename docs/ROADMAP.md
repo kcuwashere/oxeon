@@ -50,7 +50,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
 - [x] Methods on `Option` and `Result` (`is_some`, `unwrap_or`, `ok_or`, `ok`, ...), written in Oxeon in the prelude; `panic!` traps
 - [ ] Closures, so `map` and `and_then` can join them
-- [ ] The language server knows the built-in prelude (`Option`, `Result`)
+- [x] The language server knows the built-in prelude (`Option`, `Result`, Bevy's types) and the game's types (from the bindings file `OxeonPlugin` writes)
 - [x] Monomorphization
 - [ ] `dyn Trait` vtables
 - [ ] Panics as traps

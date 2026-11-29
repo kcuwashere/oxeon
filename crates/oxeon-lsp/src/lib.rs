@@ -112,8 +112,90 @@ pub fn run(connection: Connection) -> Result<()> {
     .main_loop()
 }
 
+/// An open document, and the preludes it's analyzed with.
 struct Document {
     text: String,
+    /// The text followed by the preludes: what's analyzed.
+    full: String,
+}
+
+/// The name of the file a game writes its bindings to (see
+/// `OxeonPlugin::bindings_file`), looked for next to a mod and in the
+/// folders above it.
+pub const BINDINGS_FILE: &str = "oxeon-bindings.ox";
+
+impl Document {
+    fn new(uri: &Uri, text: String) -> Self {
+        let mut doc = Document {
+            text,
+            full: String::new(),
+        };
+        doc.update(uri);
+        doc
+    }
+
+    /// Recomputes `full` after the text changed.
+    fn update(&mut self, uri: &Uri) {
+        self.full = format!("{}\n{}", self.text, prelude_for(uri));
+    }
+
+    fn analysis(&self) -> Analysis<'_> {
+        Analysis::with_prelude(&self.full, self.text.len())
+    }
+}
+
+/// What a mod is compiled with: the language's prelude, Bevy's types, and
+/// the game's bindings if a bindings file is found.
+fn prelude_for(uri: &Uri) -> String {
+    let mut prelude = format!(
+        "{}{}",
+        oxeon_types::prelude::CORE_PRELUDE,
+        oxeon_types::prelude::BEVY_PRELUDE
+    );
+    if let Some(path) = file_path(uri) {
+        let mut dir = path.parent();
+        while let Some(d) = dir {
+            let candidate = d.join(BINDINGS_FILE);
+            // The bindings file itself isn't analyzed with itself.
+            if candidate != path
+                && let Ok(bindings) = std::fs::read_to_string(&candidate)
+            {
+                prelude.push_str(&bindings);
+                break;
+            }
+            dir = d.parent();
+        }
+    }
+    prelude
+}
+
+/// The local path of a `file:` URI.
+fn file_path(uri: &Uri) -> Option<std::path::PathBuf> {
+    if uri.scheme().map(|s| s.as_str()) != Some("file") {
+        return None;
+    }
+    let raw = uri.path().as_str();
+    // Percent-decoding (`%20` and the like).
+    let mut bytes = Vec::with_capacity(raw.len());
+    let mut iter = raw.bytes();
+    while let Some(b) = iter.next() {
+        if b == b'%' {
+            let hex: Vec<u8> = iter.by_ref().take(2).collect();
+            let value = std::str::from_utf8(&hex)
+                .ok()
+                .and_then(|h| u8::from_str_radix(h, 16).ok())?;
+            bytes.push(value);
+        } else {
+            bytes.push(b);
+        }
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    // `file:///C:/x` on Windows.
+    let path = match path.as_bytes() {
+        [b'/', _, b':', ..] => path[1..].to_owned(),
+        _ => path,
+    };
+    Some(std::path::PathBuf::from(path))
 }
 
 struct Server<'c> {
@@ -165,14 +247,15 @@ impl Server<'_> {
             GotoDefinition::METHOD => self.handle::<GotoDefinition>(request, |s, params| {
                 let p = params.text_document_position_params;
                 let doc = s.documents.get(&p.text_document.uri)?;
-                let location =
-                    Analysis::new(&doc.text).definition(&p.text_document.uri, p.position)?;
+                let location = doc
+                    .analysis()
+                    .definition(&p.text_document.uri, p.position)?;
                 Some(lsp_types::GotoDefinitionResponse::Scalar(location))
             }),
             References::METHOD => self.handle::<References>(request, |s, params| {
                 let p = params.text_document_position;
                 let doc = s.documents.get(&p.text_document.uri)?;
-                let analysis = Analysis::new(&doc.text);
+                let analysis = doc.analysis();
                 Some(analysis.references(
                     &p.text_document.uri,
                     p.position,
@@ -183,46 +266,46 @@ impl Server<'_> {
                 self.handle::<DocumentHighlightRequest>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
-                    Some(Analysis::new(&doc.text).highlights(p.position))
+                    Some(doc.analysis().highlights(p.position))
                 })
             }
             HoverRequest::METHOD => self.handle::<HoverRequest>(request, |s, params| {
                 let p = params.text_document_position_params;
                 let doc = s.documents.get(&p.text_document.uri)?;
-                Analysis::new(&doc.text).hover(p.position)
+                doc.analysis().hover(p.position)
             }),
             lsp_types::request::Completion::METHOD => self
                 .handle::<lsp_types::request::Completion>(request, |s, params| {
                     let p = params.text_document_position;
                     let doc = s.documents.get(&p.text_document.uri)?;
                     Some(lsp_types::CompletionResponse::Array(
-                        completion::completions(&doc.text, p.position),
+                        completion::completions(&doc.full, p.position),
                     ))
                 }),
             lsp_types::request::SignatureHelpRequest::METHOD => {
                 self.handle::<lsp_types::request::SignatureHelpRequest>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
-                    Analysis::new(&doc.text).signature_help(p.position)
+                    doc.analysis().signature_help(p.position)
                 })
             }
             lsp_types::request::PrepareRenameRequest::METHOD => {
                 self.handle::<lsp_types::request::PrepareRenameRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    Analysis::new(&doc.text).prepare_rename(params.position)
+                    doc.analysis().prepare_rename(params.position)
                 })
             }
             lsp_types::request::Rename::METHOD => self.handle_rename(request),
             lsp_types::request::InlayHintRequest::METHOD => {
                 self.handle::<lsp_types::request::InlayHintRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    Some(Analysis::new(&doc.text).inlay_hints(params.range))
+                    Some(doc.analysis().inlay_hints(params.range))
                 })
             }
             lsp_types::request::SelectionRangeRequest::METHOD => {
                 self.handle::<lsp_types::request::SelectionRangeRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    let analysis = Analysis::new(&doc.text);
+                    let analysis = doc.analysis();
                     Some(
                         params
                             .positions
@@ -236,7 +319,7 @@ impl Server<'_> {
                 self.handle::<lsp_types::request::CodeActionRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
                     Some(
-                        Analysis::new(&doc.text)
+                        doc.analysis()
                             .code_actions(&params.text_document.uri, params.range),
                     )
                 })
@@ -245,8 +328,9 @@ impl Server<'_> {
                 self.handle::<lsp_types::request::GotoImplementation>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
-                    let locations =
-                        Analysis::new(&doc.text).implementations(&p.text_document.uri, p.position);
+                    let locations = doc
+                        .analysis()
+                        .implementations(&p.text_document.uri, p.position);
                     Some(lsp_types::GotoDefinitionResponse::Array(locations))
                 })
             }
@@ -255,7 +339,7 @@ impl Server<'_> {
                     request,
                     |s, params| {
                         let doc = s.documents.get(&params.text_document.uri)?;
-                        let data = semantic_tokens::semantic_tokens(&Analysis::new(&doc.text));
+                        let data = semantic_tokens::semantic_tokens(&doc.analysis());
                         Some(lsp_types::SemanticTokensResult::Tokens(
                             lsp_types::SemanticTokens {
                                 result_id: None,
@@ -296,7 +380,10 @@ impl Server<'_> {
         let Some(doc) = self.documents.get(&p.text_document.uri) else {
             return Response::new_ok(id, None::<lsp_types::WorkspaceEdit>);
         };
-        match Analysis::new(&doc.text).rename(&p.text_document.uri, p.position, &params.new_name) {
+        match doc
+            .analysis()
+            .rename(&p.text_document.uri, p.position, &params.new_name)
+        {
             Ok(edit) => Response::new_ok(id, edit),
             Err(message) => {
                 Response::new_err(id, lsp_server::ErrorCode::RequestFailed as i32, message)
@@ -338,12 +425,8 @@ impl Server<'_> {
                 let params: lsp_types::DidOpenTextDocumentParams =
                     serde_json::from_value(notification.params)?;
                 let uri = params.text_document.uri;
-                self.documents.insert(
-                    uri.clone(),
-                    Document {
-                        text: params.text_document.text,
-                    },
-                );
+                let doc = Document::new(&uri, params.text_document.text);
+                self.documents.insert(uri.clone(), doc);
                 self.publish_diagnostics(&uri)?;
             }
             DidChangeTextDocument::METHOD => {
@@ -355,6 +438,7 @@ impl Server<'_> {
                     self.documents.get_mut(&params.text_document.uri),
                 ) {
                     doc.text = change.text;
+                    doc.update(&params.text_document.uri);
                 }
                 self.publish_diagnostics(&params.text_document.uri)?;
             }
@@ -373,7 +457,7 @@ impl Server<'_> {
         let Some(doc) = self.documents.get(uri) else {
             return Ok(());
         };
-        let analysis = Analysis::new(&doc.text);
+        let analysis = doc.analysis();
         let diagnostics = analysis
             .diagnostics()
             .map(|d| to_lsp_diagnostic(d, &analysis.index))

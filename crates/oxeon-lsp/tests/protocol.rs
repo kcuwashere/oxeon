@@ -760,3 +760,102 @@ fn fields_after_a_dot_navigate_and_type_errors_are_reported() {
     let loc = client.request("textDocument/definition", at(src, "level", 1));
     assert_eq!(loc["range"]["start"], pos(src, "level", 0));
 }
+
+const PRELUDE_SRC: &str = "fn half(x: i32) -> Option<i32> {\n    if x % 2 == 0 { Some(x / 2) } else { None }\n}\n\
+\n\
+fn twice(x: i32) -> i32 {\n    let quarter = half(x).unwrap_or(0);\n    quarter * 2\n}\n\
+\n\
+fn wave(mut commands: Commands) {\n    let spawned = commands.spawn(1u8).id();\n}\n";
+
+/// Mods are analyzed with the preludes they're compiled with, so the
+/// editor knows `Option`, its methods and Bevy's types, without pointing
+/// into text that isn't in the file.
+#[test]
+fn built_in_types_are_known() {
+    let mut client = Client::start();
+    client.open(URI, PRELUDE_SRC);
+    let diagnostics = client.diagnostics();
+    assert!(no_errors(&diagnostics), "{diagnostics:?}");
+
+    // Types inferred through prelude methods and types.
+    let hover = client.request("textDocument/hover", at(PRELUDE_SRC, "quarter", 0));
+    assert_eq!(
+        hover["contents"]["value"],
+        "```oxeon\nlet quarter: i32\n```"
+    );
+    let hover = client.request("textDocument/hover", at(PRELUDE_SRC, "spawned", 0));
+    assert_eq!(
+        hover["contents"]["value"],
+        "```oxeon\nlet spawned: Entity\n```"
+    );
+
+    // Hover shows the prelude declaration and its docs...
+    let hover = client.request("textDocument/hover", at(PRELUDE_SRC, "Option", 0));
+    let value = hover["contents"]["value"].as_str().unwrap();
+    assert!(value.starts_with("```oxeon\npub enum Option<T>"), "{value}");
+    assert!(value.contains("An optional value"), "{value}");
+
+    // ...but there's no file to go to, and built-in names can't be renamed.
+    assert!(
+        client
+            .request("textDocument/definition", at(PRELUDE_SRC, "Option", 0))
+            .is_null()
+    );
+    assert!(
+        client
+            .request("textDocument/prepareRename", at(PRELUDE_SRC, "Some", 0))
+            .is_null()
+    );
+    let refs = client.request(
+        "textDocument/references",
+        json!({ "textDocument": { "uri": URI }, "position": pos(PRELUDE_SRC, "half", 0), "context": { "includeDeclaration": true } }),
+    );
+    assert_eq!(
+        refs.as_array().unwrap().len(),
+        2,
+        "only references in the file"
+    );
+
+    // Completion offers prelude names.
+    let items = client.request("textDocument/completion", at(PRELUDE_SRC, "quarter", 1));
+    let names = labels(&items);
+    assert!(names.iter().any(|n| n == "Some"), "{names:?}");
+}
+
+/// A game's generated bindings (`oxeon-bindings.ox`, written by the plugin)
+/// are found in the mod's folder or a folder above it.
+#[test]
+fn game_bindings_file_is_found() {
+    let root = std::env::temp_dir().join(format!("oxeon-lsp-bindings-{}", std::process::id()));
+    let mods = root.join("assets").join("mods");
+    std::fs::create_dir_all(&mods).unwrap();
+    std::fs::write(
+        root.join("assets").join("oxeon-bindings.ox"),
+        "/// The game's `Health` component.\npub struct Health(pub f32);\n",
+    )
+    .unwrap();
+    let path = mods.join("heal.ox");
+    let uri = format!("file://{}", path.display());
+    let src = "fn heal() {\n    let hp = Health(3.0);\n}\n";
+
+    let mut client = Client::start();
+    client.open(&uri, src);
+    assert!(no_errors(&client.diagnostics()));
+    let hover = client.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri }, "position": pos(src, "hp", 0) }),
+    );
+    assert_eq!(hover["contents"]["value"], "```oxeon\nlet hp: Health\n```");
+    let hover = client.request(
+        "textDocument/hover",
+        json!({ "textDocument": { "uri": uri }, "position": pos(src, "Health", 0) }),
+    );
+    assert!(
+        hover["contents"]["value"]
+            .as_str()
+            .unwrap()
+            .contains("The game's `Health` component."),
+        "{hover}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}

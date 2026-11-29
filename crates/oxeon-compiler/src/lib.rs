@@ -37,44 +37,7 @@ pub struct Compiled {
 ///
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
-/// The language's built-in types, compiled with every mod (after its own
-/// source, so the mod's spans are unchanged).
-pub const CORE_PRELUDE: &str = r#"
-/// An optional value: `Some(value)` or `None`.
-pub enum Option<T> { None, Some(T) }
-/// The result of something that can fail: `Ok(value)` or `Err(error)`.
-pub enum Result<T, E> { Ok(T), Err(E) }
-use Option::{None, Some};
-use Result::{Ok, Err};
-
-impl<T> Option<T> {
-    /// Whether this is `Some`.
-    pub fn is_some(&self) -> bool { match self { Some(_) => true, None => false } }
-    /// Whether this is `None`.
-    pub fn is_none(&self) -> bool { match self { Some(_) => false, None => true } }
-    /// The value; stops the mod (traps) if this is `None`.
-    pub fn unwrap(self) -> T { match self { Some(v) => v, None => panic!("called `Option::unwrap()` on a `None` value") } }
-    /// The value, or `default` if this is `None`.
-    pub fn unwrap_or(self, default: T) -> T { match self { Some(v) => v, None => default } }
-    /// `Ok(value)`, or `Err(err)` if this is `None`.
-    pub fn ok_or<E>(self, err: E) -> Result<T, E> { match self { Some(v) => Ok(v), None => Err(err) } }
-}
-
-impl<T, E> Result<T, E> {
-    /// Whether this is `Ok`.
-    pub fn is_ok(&self) -> bool { match self { Ok(_) => true, Err(_) => false } }
-    /// Whether this is `Err`.
-    pub fn is_err(&self) -> bool { match self { Ok(_) => false, Err(_) => true } }
-    /// The value; stops the mod (traps) if this is `Err`.
-    pub fn unwrap(self) -> T { match self { Ok(v) => v, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
-    /// The value, or `default` if this is `Err`.
-    pub fn unwrap_or(self, default: T) -> T { match self { Ok(v) => v, Err(_) => default } }
-    /// The value as an `Option`, dropping the error.
-    pub fn ok(self) -> Option<T> { match self { Ok(v) => Some(v), Err(_) => None } }
-    /// The error as an `Option`.
-    pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(e) => Some(e) } }
-}
-"#;
+pub use oxeon_types::prelude::{BEVY_PRELUDE, CORE_PRELUDE};
 
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     compile_with_prelude(source, "")

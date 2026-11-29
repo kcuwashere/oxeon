@@ -10,8 +10,15 @@ use oxeon_syntax::Parse;
 use oxeon_types::{DefId, DefKind, Resolution, TypeckResults};
 
 /// A document's parse and name resolution, computed on demand.
+///
+/// The document is analyzed together with the preludes mods are compiled
+/// with, appended after it (see [`crate::Document`]), so the editor knows
+/// `Option`, `Commands` and the game's types. `text` is the whole text and
+/// `doc_len` where the document ends: results that point past it (into the
+/// prelude) are left out.
 pub struct Analysis<'a> {
     pub text: &'a str,
+    pub doc_len: u32,
     pub parse: Parse,
     /// Name resolution, plus the field and method uses (`.name`) the type
     /// checker linked, so navigation and rename cover those too.
@@ -21,7 +28,9 @@ pub struct Analysis<'a> {
 }
 
 impl<'a> Analysis<'a> {
-    pub fn new(text: &'a str) -> Self {
+    /// Analyzes `text`, whose first `doc_len` bytes are the document and the
+    /// rest the prelude.
+    pub fn with_prelude(text: &'a str, doc_len: usize) -> Self {
         let parse = oxeon_syntax::parse(text);
         let mut resolution = oxeon_types::resolve(&parse.file, text);
         let types = oxeon_types::check(&parse.file, &resolution);
@@ -30,6 +39,7 @@ impl<'a> Analysis<'a> {
             .extend(types.member_refs.iter().copied());
         Self {
             text,
+            doc_len: doc_len as u32,
             parse,
             resolution,
             types,
@@ -40,6 +50,11 @@ impl<'a> Analysis<'a> {
     /// Diagnostics to show. Name resolution and type errors are only
     /// reported once the file parses, so half-typed code doesn't produce
     /// follow-on noise.
+    /// Whether a span is in the document (not the prelude).
+    pub fn in_doc(&self, span: oxeon_diagnostics::Span) -> bool {
+        span.start < self.doc_len
+    }
+
     pub fn diagnostics(&self) -> impl Iterator<Item = &oxeon_diagnostics::Diagnostic> {
         let clean = self.parse.diagnostics.is_empty();
         let resolution = if clean {
@@ -52,7 +67,12 @@ impl<'a> Analysis<'a> {
         } else {
             &[]
         };
-        self.parse.diagnostics.iter().chain(resolution).chain(types)
+        self.parse
+            .diagnostics
+            .iter()
+            .chain(resolution)
+            .chain(types)
+            .filter(|d| self.in_doc(d.span))
     }
 
     /// The type of a variable or parameter, when it's fully known.
@@ -67,6 +87,10 @@ impl<'a> Analysis<'a> {
 
     pub fn definition(&self, uri: &Uri, position: Position) -> Option<Location> {
         let def = self.resolution.def(self.def_at(position)?);
+        // Prelude definitions have no file to go to; hover shows them.
+        if !self.in_doc(def.name_span) {
+            return None;
+        }
         Some(Location::new(uri.clone(), self.index.range(def.name_span)))
     }
 
@@ -85,6 +109,7 @@ impl<'a> Analysis<'a> {
         }
         spans
             .into_iter()
+            .filter(|s| self.in_doc(*s))
             .map(|s| Location::new(uri.clone(), self.index.range(s)))
             .collect()
     }
@@ -104,6 +129,7 @@ impl<'a> Analysis<'a> {
             .map(|s| (s, DocumentHighlightKind::READ));
         declaration
             .chain(uses)
+            .filter(|(span, _)| self.in_doc(*span))
             .map(|(span, kind)| DocumentHighlight {
                 range: self.index.range(span),
                 kind: Some(kind),
@@ -163,6 +189,7 @@ impl Analysis<'_> {
         self.resolution
             .implementations(id)
             .into_iter()
+            .filter(|span| self.in_doc(*span))
             .map(|span| Location::new(uri.clone(), self.index.range(span)))
             .collect()
     }
