@@ -25,7 +25,7 @@ Oxeon is not Rust and can't use crates from crates.io. A mod uses the language, 
 - [Bevy ECS in a mod](https://oxeon.dev/examples/ecs/): Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game. Status: partly works today.
 - [Reflection](https://oxeon.dev/examples/reflection/): Field access by name and runtime trait queries through bevy_reflect in an Oxeon mod. Status: planned.
 - [Macros](https://oxeon.dev/examples/macros/): macro_rules! and procedural macros that run sandboxed at compile time in Oxeon. Status: planned.
-- [Inline WebAssembly](https://oxeon.dev/examples/inline-wat/): Inline WebAssembly text (wat!) in unsafe blocks, an Oxeon-only extension. Status: planned.
+- [WebAssembly instructions](https://oxeon.dev/examples/wasm-instructions/): WebAssembly instructions in Oxeon through Rust's primitive methods (count_ones, sqrt, rotate_left, to_bits) and core::arch::wasm32. Status: partly works today.
 
 ## Project
 

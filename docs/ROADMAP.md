@@ -64,7 +64,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] `Box<T>` and `Box<dyn Trait>`, `String`, slices; collections in components
 - [ ] Panics as traps
 - [ ] Reflection metadata in a custom section
-- [ ] Inline WAT in `unsafe` blocks
+- [x] Rust's methods on the primitive types, each on its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `trailing_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max`, `clamp`, `wrapping_*` on integers; `sqrt`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, `min`, `max` (Rust's NaN rules), `is_nan`, `powi`, `to_bits`, `from_bits` on floats
+- [ ] Float functions that need a math library: `sin`, `cos`, `exp`, `ln`, `powf`, and `mul_add` (fused, so in software)
+- [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
 
 ## M4: Bevy bridge
 
@@ -96,7 +98,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 ## M6: Tooling
 
 - [x] Language server (`oxeon-lsp`): parser diagnostics, document outline, folding
-- [x] VS Code extension (`editors/vscode`): highlighting with embedded WAT, LSP client
+- [x] VS Code extension (`editors/vscode`): highlighting, LSP client
 - [x] VS Code extension: bundled server builds, snippets, syntax tree view, status bar, icons
 - [x] VS Code extension CI: grammar and end-to-end tests, per-platform `.vsix` artifacts
 - [x] LSP: go to definition, find references, document highlights, hover with docs

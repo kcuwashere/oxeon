@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Rust's methods on numbers (`count_ones`, `sqrt`, `round`, `min`, `to_bits`, ...) are known, with their docs, and `u8::MAX`-style limits have their type.
+- `wat! { .. }` blocks are no longer highlighted as WebAssembly text: Oxeon reaches WebAssembly instructions through Rust's primitive methods instead.
 - `vec![a, b]` and `vec![x; n]` are typed, and `vec![x; n]` with a value that isn't `Copy` is an error.
 - Inlay hints no longer include hints from the built-in prelude.
 - Borrow checker errors point at the value that's used, instead of the start of the file, in more cases.

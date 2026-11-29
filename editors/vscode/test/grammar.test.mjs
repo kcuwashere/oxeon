@@ -101,15 +101,8 @@ test("macros and attributes", () => {
   expectScope("macro_rules! square {}", "square", "entity.name.function.macro.oxeon");
 });
 
-test("embedded WAT", () => {
-  const src = "unsafe {\n    wat! {\n        (local.get {x})\n        i32.popcnt\n        (local.set {result})\n    }\n}";
-  expectScope(src, "local.get", "support.function.instruction.wat");
-  expectScope(src, "i32.popcnt", "support.function.instruction.wat");
-  expectScope(src, "x", "variable.other.oxeon");
-  // The WAT block ends at its own `}`, so Oxeon highlighting resumes after it.
-  const tokens = tokenize(src + "\nfn after() {}");
-  const after = tokens.find(([t]) => t === "after");
-  assert.ok(!after[1].includes("meta.embedded.block.wat"));
+test("wat! is an ordinary macro", () => {
+  expectScope("wat! { x }", "wat", "entity.name.function.macro.oxeon");
 });
 
 test("raw strings", () => {

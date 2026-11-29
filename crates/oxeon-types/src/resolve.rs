@@ -43,6 +43,9 @@ pub enum DefKind {
     Local,
     /// A function or closure parameter, including `self`.
     Param,
+    /// A primitive type (`u32`, `f32`, ...) that the prelude gives methods
+    /// with `impl u32 { .. }`.
+    Primitive,
 }
 
 impl DefKind {
@@ -65,6 +68,7 @@ impl DefKind {
             DefKind::GenericParam => "generic parameter",
             DefKind::Local => "variable",
             DefKind::Param => "parameter",
+            DefKind::Primitive => "primitive type",
         }
     }
 }
@@ -139,9 +143,49 @@ pub struct Resolution {
     /// Structs and enums with `#[derive(Copy)]`: their values are copied,
     /// not moved.
     pub copy_types: std::collections::HashSet<DefId>,
+    /// Indexes into `references` by where each starts, and into `defs` by
+    /// where each name starts, as resolved (references added afterwards,
+    /// like the type checker's member uses, aren't in it).
+    uses_by_start: HashMap<u32, Vec<u32>>,
+    defs_by_start: HashMap<u32, Vec<u32>>,
 }
 
 impl Resolution {
+    fn index(&mut self) {
+        for (i, r) in self.references.iter().enumerate() {
+            self.uses_by_start
+                .entry(r.span.start)
+                .or_default()
+                .push(i as u32);
+        }
+        for (i, d) in self.defs.iter().enumerate() {
+            self.defs_by_start
+                .entry(d.name_span.start)
+                .or_default()
+                .push(i as u32);
+        }
+    }
+
+    /// What the name starting at `offset` refers to, as resolved: the
+    /// shortest reference starting there.
+    pub fn use_at(&self, offset: u32) -> Option<DefId> {
+        self.uses_by_start
+            .get(&offset)?
+            .iter()
+            .map(|&i| self.references[i as usize])
+            .min_by_key(|r| (r.span.len(), self.def(r.def).kind == DefKind::Field))
+            .map(|r| r.def)
+    }
+
+    /// The definition whose name is `name` at `span`.
+    pub fn def_named(&self, name: &str, span: Span) -> Option<DefId> {
+        self.defs_by_start
+            .get(&span.start)?
+            .iter()
+            .map(|&i| DefId(i))
+            .find(|&d| self.def(d).name_span == span && self.def(d).name == name)
+    }
+
     pub fn def(&self, id: DefId) -> &Def {
         &self.defs[id.0 as usize]
     }
@@ -218,6 +262,7 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.report_unused();
     collect_copy_types(&file.items, source, &mut r.out);
     r.out.diagnostics.sort_by_key(|d| d.span.start);
+    r.out.index();
     (r.out, r.completion)
 }
 
@@ -342,6 +387,8 @@ struct Resolver<'a> {
     out: Resolution,
     modules: Vec<Module<'a>>,
     module_of_def: HashMap<DefId, ModId>,
+    /// Primitive types with methods, by name.
+    primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
     members: HashMap<DefId, Names>,
     impls: Vec<PendingImpl<'a>>,
@@ -362,6 +409,29 @@ struct Resolver<'a> {
     completion: Option<Completion>,
 }
 
+/// The names of Rust's primitive types.
+pub fn is_primitive(name: &str) -> bool {
+    matches!(
+        name,
+        "i8" | "i16"
+            | "i32"
+            | "i64"
+            | "i128"
+            | "isize"
+            | "u8"
+            | "u16"
+            | "u32"
+            | "u64"
+            | "u128"
+            | "usize"
+            | "f32"
+            | "f64"
+            | "bool"
+            | "char"
+            | "str"
+    )
+}
+
 fn docs(attrs: &[Attribute]) -> Vec<String> {
     attrs
         .iter()
@@ -377,6 +447,7 @@ impl<'a> Resolver<'a> {
             out: Resolution::default(),
             modules: Vec::new(),
             module_of_def: HashMap::new(),
+            primitives: HashMap::new(),
             members: HashMap::new(),
             impls: Vec::new(),
             frames: Vec::new(),
@@ -431,6 +502,28 @@ impl<'a> Resolver<'a> {
             params: Vec::new(),
         });
         DefId(self.out.defs.len() as u32 - 1)
+    }
+
+    /// `res` for the first segment `name` of a path; when nothing in scope
+    /// has that name and more segments follow (`f32::from_bits`), the
+    /// primitive type's definition. A primitive on its own stays a built-in
+    /// type.
+    fn or_primitive(&self, name: &str, more: bool, res: Res) -> Res {
+        match self.primitives.get(name) {
+            Some(&def) if more && res == Res::NotFound => Res::Def(def),
+            _ => self.as_module(res),
+        }
+    }
+
+    /// The definition standing for a primitive type, created by its first
+    /// `impl`.
+    fn primitive(&mut self, name: &Ident, decl: Span) -> DefId {
+        if let Some(&def) = self.primitives.get(&name.name) {
+            return def;
+        }
+        let def = self.new_def(DefKind::Primitive, name, decl, Vec::new(), None);
+        self.primitives.insert(name.name.clone(), def);
+        def
     }
 
     fn refer(&mut self, span: Span, def: DefId) {
@@ -762,7 +855,11 @@ impl<'a> Resolver<'a> {
                         &mut HashSet::new(),
                     ) {
                         Res::Def(d) => Some(d),
-                        _ => None,
+                        // `impl u32 { .. }` (only the prelude may write it).
+                        _ => path
+                            .as_ident()
+                            .filter(|i| is_primitive(&i.name) && imp.item.trait_ref.is_none())
+                            .map(|i| self.primitive(i, imp.header)),
                     }
                 }
                 _ => None,
@@ -892,6 +989,9 @@ impl<'a> Resolver<'a> {
                     let ns_here = if rest.is_empty() { ns } else { Ns::Type };
                     match self.lookup_in_module(module, name, ns_here, visiting) {
                         // An unknown first segment names another crate.
+                        Res::NotFound if !rest.is_empty() && self.primitives.contains_key(name) => {
+                            Res::Def(self.primitives[name])
+                        }
                         Res::NotFound if !rest.is_empty() || ns == Ns::Type => Res::External,
                         res => self.as_module(res),
                     }
@@ -1778,7 +1878,7 @@ impl<'a> Resolver<'a> {
             "super" => self.modules[module]
                 .parent
                 .map_or(Res::NotFound, Res::Module),
-            name => self.as_module(self.lookup_name(name, first_ns)),
+            name => self.or_primitive(name, !rest.is_empty(), self.lookup_name(name, first_ns)),
         };
         for (i, seg) in rest.iter().enumerate() {
             let ns_here = if i + 1 == rest.len() { ns } else { Ns::Type };
@@ -1838,7 +1938,7 @@ impl<'a> Resolver<'a> {
                         if res == Res::NotFound && last && ns == Ns::Type {
                             res = self.lookup_name(name, Ns::Value);
                         }
-                        self.as_module(res)
+                        self.or_primitive(name, !last, res)
                     }
                 }
             } else {

@@ -62,9 +62,14 @@ impl<'a> Context<'a> {
     }
 }
 
-/// Borrow-checks every function and closure in the file that lowers to
-/// MIR (the rest is reported by code generation as not compiled yet).
-pub fn borrowck_file(cx: &Context, file: &ast::SourceFile) -> Vec<oxeon_diagnostics::Diagnostic> {
+/// Borrow-checks every function and closure in the file's first `own_len`
+/// bytes (the mod's own code, not the prelude after it) that lowers to MIR.
+/// The rest is reported by code generation as not compiled yet.
+pub fn borrowck_file(
+    cx: &Context,
+    file: &ast::SourceFile,
+    own_len: usize,
+) -> Vec<oxeon_diagnostics::Diagnostic> {
     fn fns<'a>(items: &'a [ast::Item], out: &mut Vec<&'a ast::FnItem>) {
         for item in items {
             match &item.kind {
@@ -94,14 +99,19 @@ pub fn borrowck_file(cx: &Context, file: &ast::SourceFile) -> Vec<oxeon_diagnost
     fns(&file.items, &mut items);
     let mut errors = Vec::new();
     for f in items {
-        if f.body.is_none() {
+        if f.body.is_none() || f.sig.name.span.start as usize >= own_len {
             continue;
         }
         if let Ok(body) = build_fn(cx, f) {
             errors.extend(borrowck::check(&body, cx.res, cx.types));
         }
     }
-    let mut closures: Vec<u32> = cx.closures.keys().copied().collect();
+    let mut closures: Vec<u32> = cx
+        .closures
+        .keys()
+        .copied()
+        .filter(|&id| (id as usize) < own_len)
+        .collect();
     closures.sort();
     for id in closures {
         if let Ok(body) = build_closure(cx, id, &HashMap::new()) {
@@ -361,14 +371,39 @@ pub enum Rvalue {
     },
 }
 
-/// Memory operations behind the prelude's `Vec` (and indexing). Addresses
-/// are `usize`s in the mod's memory.
+/// The instructions behind the primitive types' methods.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Op {
+    Popcnt,
+    Clz,
+    Ctz,
+    Rotl,
+    Rotr,
+    Sqrt,
+    Abs,
+    Floor,
+    Ceil,
+    Trunc,
+    Nearest,
+    Min,
+    Max,
+    Copysign,
+}
+
+/// Operations code generation emits directly: memory operations behind the
+/// prelude's `Vec` (and indexing), whose addresses are `usize`s in the mod's
+/// memory, and the instructions behind the primitive types' methods.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Intrinsic {
     /// `__alloc(size, align)`: fresh memory from the call's arena.
     Alloc,
     SizeOf(Ty),
     AlignOf(Ty),
+    /// One WebAssembly instruction on values of this type (`u32`, `u64`,
+    /// `f32` or `f64`): `i32.popcnt`, `f32.sqrt`, ...
+    Op(Op, Ty),
+    /// The same bits as the second type (`f32.reinterpret_i32`, ...).
+    Reinterpret(Ty, Ty),
     /// `__array_bytes::<T>(count)`: the size of `count` values of this
     /// type. A size too large to address traps instead of wrapping around.
     ArrayBytes(Ty),

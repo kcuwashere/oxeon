@@ -16,7 +16,7 @@ fn build(src: &str) -> Output {
         "type errors: {:?}",
         types.diagnostics
     );
-    let out = generate(&parsed.file, &res, &types);
+    let out = generate(&parsed.file, &res, &types, src.len());
     wasmparser::Validator::new()
         .validate_all(&out.wasm)
         .expect("generated module is valid");
@@ -232,7 +232,7 @@ fn every_example_produces_a_valid_module() {
                 let parsed = oxeon_syntax::parse(&src);
                 let res = oxeon_types::resolve(&parsed.file, &src);
                 let types = oxeon_types::check(&parsed.file, &res);
-                let out = generate(&parsed.file, &res, &types);
+                let out = generate(&parsed.file, &res, &types, src.len());
                 wasmparser::Validator::new()
                     .validate_all(&out.wasm)
                     .unwrap_or_else(|e| panic!("{}: invalid module: {e}", path.display()));

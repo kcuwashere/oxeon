@@ -678,6 +678,63 @@ impl Emitter<'_, '_> {
                 self.emit(I::I32Const(v as i32));
                 self.store_result(dest, u32_s)
             }
+            Intrinsic::Op(op, t) => {
+                let s = self
+                    .scalar_of(t)?
+                    .ok_or("uses an instruction on a value that isn't a number")?;
+                for a in args {
+                    self.operand(a)?;
+                }
+                use oxeon_mir::Op as O;
+                let instr = match (s, op) {
+                    (Scalar::I32 { .. }, O::Popcnt) => I::I32Popcnt,
+                    (Scalar::I32 { .. }, O::Clz) => I::I32Clz,
+                    (Scalar::I32 { .. }, O::Ctz) => I::I32Ctz,
+                    (Scalar::I32 { .. }, O::Rotl) => I::I32Rotl,
+                    (Scalar::I32 { .. }, O::Rotr) => I::I32Rotr,
+                    (Scalar::I64 { .. }, O::Popcnt) => I::I64Popcnt,
+                    (Scalar::I64 { .. }, O::Clz) => I::I64Clz,
+                    (Scalar::I64 { .. }, O::Ctz) => I::I64Ctz,
+                    (Scalar::I64 { .. }, O::Rotl) => I::I64Rotl,
+                    (Scalar::I64 { .. }, O::Rotr) => I::I64Rotr,
+                    (Scalar::F32, O::Sqrt) => I::F32Sqrt,
+                    (Scalar::F32, O::Abs) => I::F32Abs,
+                    (Scalar::F32, O::Floor) => I::F32Floor,
+                    (Scalar::F32, O::Ceil) => I::F32Ceil,
+                    (Scalar::F32, O::Trunc) => I::F32Trunc,
+                    (Scalar::F32, O::Nearest) => I::F32Nearest,
+                    (Scalar::F32, O::Min) => I::F32Min,
+                    (Scalar::F32, O::Max) => I::F32Max,
+                    (Scalar::F32, O::Copysign) => I::F32Copysign,
+                    (Scalar::F64, O::Sqrt) => I::F64Sqrt,
+                    (Scalar::F64, O::Abs) => I::F64Abs,
+                    (Scalar::F64, O::Floor) => I::F64Floor,
+                    (Scalar::F64, O::Ceil) => I::F64Ceil,
+                    (Scalar::F64, O::Trunc) => I::F64Trunc,
+                    (Scalar::F64, O::Nearest) => I::F64Nearest,
+                    (Scalar::F64, O::Min) => I::F64Min,
+                    (Scalar::F64, O::Max) => I::F64Max,
+                    (Scalar::F64, O::Copysign) => I::F64Copysign,
+                    _ => return Err(format!("uses `{op:?}` on a type it doesn't apply to")),
+                };
+                self.emit(instr);
+                self.store_result(dest, s)
+            }
+            Intrinsic::Reinterpret(from, to) => {
+                let (Some(a), Some(b)) = (self.scalar_of(from)?, self.scalar_of(to)?) else {
+                    return Err("reinterprets a value that isn't a number".to_owned());
+                };
+                self.operand(&args[0])?;
+                let instr = match (a, b) {
+                    (Scalar::F32, Scalar::I32 { .. }) => I::I32ReinterpretF32,
+                    (Scalar::I32 { .. }, Scalar::F32) => I::F32ReinterpretI32,
+                    (Scalar::F64, Scalar::I64 { .. }) => I::I64ReinterpretF64,
+                    (Scalar::I64 { .. }, Scalar::F64) => I::F64ReinterpretI64,
+                    _ => return Err("reinterprets between types of different sizes".to_owned()),
+                };
+                self.emit(instr);
+                self.store_result(dest, b)
+            }
             Intrinsic::ArrayBytes(t) => {
                 let size = self.lcx.layout(t)?.size;
                 // Values of size 0 take no memory, however many there are.

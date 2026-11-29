@@ -45,7 +45,7 @@ impl<'a> Analysis<'a> {
             && !has_errors(&types.diagnostics)
         {
             let cx = oxeon_mir::Context::new(&parse.file, &resolution, &types);
-            oxeon_mir::borrowck_file(&cx, &parse.file)
+            oxeon_mir::borrowck_file(&cx, &parse.file, doc_len)
         } else {
             Vec::new()
         };

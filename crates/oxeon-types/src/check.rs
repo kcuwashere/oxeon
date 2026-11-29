@@ -459,14 +459,7 @@ impl<'a> Tables<'a> {
     /// What a path refers to, from the name resolver.
     fn path_def(&self, path: &ast::Path) -> Option<DefId> {
         let last = path.segments.last()?;
-        let def = self.res.def_at(last.ident.span.start)?;
-        // `def_at` also finds a definition whose name is here; for a path
-        // that only happens through a reference, so check it's one.
-        self.res
-            .references
-            .iter()
-            .any(|r| r.span.start == last.ident.span.start && r.def == def)
-            .then_some(def)
+        self.res.use_at(last.ident.span.start)
     }
 
     /// Records the `Fn(..) -> ..` bounds of generic parameters.
@@ -722,6 +715,23 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// The definition the prelude's `impl u32 { .. }` gives a primitive type.
+    fn primitive(&self, ty: &Ty) -> Option<DefId> {
+        let name = match ty {
+            Ty::Int(i) => i.name(),
+            Ty::Float(FloatTy::F32) => "f32",
+            Ty::Float(FloatTy::F64) => "f64",
+            Ty::Bool => "bool",
+            Ty::Char => "char",
+            _ => return None,
+        };
+        self.res
+            .defs
+            .iter()
+            .position(|d| d.kind == DefKind::Primitive && d.name == name)
+            .map(|i| DefId(i as u32))
+    }
+
     /// A method on a type: from its impls, or from traits it implements.
     fn method(&self, owner: DefId, name: &str) -> Option<DefId> {
         let find = |parent: DefId| {
@@ -798,7 +808,7 @@ impl Collect<'_, '_> {
 fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
     let allowed: HashSet<DefId> = tables.generics(&item.generics).into_iter().collect();
     match tables.lower(&item.self_ty, &Ty::Unknown, &allowed) {
-        t @ Ty::Adt(..) => t,
+        t @ (Ty::Adt(..) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) => t,
         _ => Ty::Unknown,
     }
 }
@@ -1600,6 +1610,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let found = match base {
                     Ty::Adt(d, _) => self.t.method(d, &method.name),
                     Ty::Dyn(tr) => self.t.method(tr, &method.name),
+                    // `x.count_ones()`: the prelude's `impl u32 { .. }`.
+                    Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => self
+                        .t
+                        .primitive(&base)
+                        .and_then(|p| self.t.method(p, &method.name)),
                     Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
                         self.t.method(tr, &method.name)
                     }
@@ -1917,6 +1932,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     fn path_value(&mut self, path: &ast::Path) -> Ty {
+        // `u8::MAX`, `i32::MIN`: the type's limits.
+        if let [ty, name] = path.segments.as_slice()
+            && matches!(name.ident.name.as_str(), "MAX" | "MIN")
+            && let Some(int) = IntTy::from_name(&ty.ident.name)
+        {
+            return Ty::Int(int);
+        }
         let Some(def) = self.t.path_def(path) else {
             return Ty::Unknown;
         };

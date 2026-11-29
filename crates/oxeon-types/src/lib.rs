@@ -17,5 +17,5 @@ pub mod resolve;
 pub use check::{FloatTy, IntTy, Ty, TypeckResults, check, is_entity};
 pub use resolve::{
     Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,
-    resolve,
+    is_primitive, resolve,
 };

@@ -107,6 +107,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - `Option` and `Result`, with methods such as `is_some`, `unwrap_or`, `ok_or`, `ok`, `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and` and `map_err`, and the `?` operator. `?` doesn't convert errors with `From` yet, so both sides must have the same error type
 - `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range) and `for x in &v` or `&mut v`. Memory comes from an arena that's freed after each system call, and each mod's memory is capped
 - A borrow checker like Rust's: moves (including partial moves) and `Copy` types, `mut` and `&mut`, and conflicting borrows with non-lexical lifetimes. Its errors appear in the editor as you type
+- Rust's methods on the primitive types, each compiled to its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max` and `clamp` on integers; `sqrt`, `floor`, `round`, `copysign`, `min`, `max`, `is_nan`, `powi` and `to_bits` on floats
 - `panic!`, which traps the mod
 - Inline `mod` blocks and `use` declarations within a file
 
@@ -139,7 +140,6 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Traits: associated types, supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
-- Standard library methods on primitive types, such as `f32::sqrt` and `f32::max`
 - Modules in other files (`mod name;`) and the rest of `std`, such as `HashMap`
 - Exhaustiveness checking for `match`. For now, a value that no arm matches traps at run time
 - In Bevy: components, resources and messages whose fields aren't numbers, `bool` or `char` (nested structs, strings, `Vec`); resources defined by mods; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
@@ -147,7 +147,9 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work
 - Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
-- Oxeon-only extensions: inline WebAssembly text in `unsafe` blocks (`wat!`) and compile-time evaluation beyond `const fn`
+- `core::arch::wasm32`: SIMD and memory intrinsics, with Rust's names
+- Float functions that need a math library, such as `sin`, `exp` and `powf`, and `mul_add`
+- Oxeon-only extensions: compile-time evaluation beyond `const fn`
 
 The [examples](https://oxeon.dev/examples/) show what code using these features is meant to look like. Each one says which parts work today.
 
@@ -159,7 +161,7 @@ The [examples](https://oxeon.dev/examples/) show what code using these features 
 - **Panics don't unwind.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going.
 - **Wrapping arithmetic.** Integer overflow wraps, as in Rust's release builds, rather than panicking as in debug builds.
 - **Canonical NaNs.** NaN values are canonicalized, which removes one source of differences between platforms.
-- **Planned extensions** that make a file invalid Rust: inline WAT in `unsafe` blocks, procedural macros that run sandboxed, and wider compile-time evaluation. They're opt-in.
+- **Planned extensions** that make a file invalid Rust: procedural macros that run sandboxed, and wider compile-time evaluation. They're opt-in. WebAssembly instructions don't need one: they're reached through Rust's primitive methods and `core::arch::wasm32`, as in Rust.
 
 ## Sandbox
 
@@ -549,7 +551,7 @@ fn basics() {
 
 Page: https://oxeon.dev/examples/structs-enums/
 
-Status: Partly works today. Structs, enums, `impl` blocks, methods and `match` on enums compile today. `Vec` works too. Not yet: float methods such as `sqrt`, and struct update syntax (`..a`).
+Status: Partly works today. Structs, enums, `impl` blocks, methods and `match` on enums compile today. `Vec` and float methods such as `sqrt` work too. Not yet: struct update syntax (`..a`).
 
 Structs come in three forms: with named fields (`Vec2`), tuple structs (`Meters(pub f32)`) and unit structs (`Marker`). `pub` controls visibility as in Rust.
 
@@ -971,7 +973,7 @@ fn invariant(index: usize, len: usize) {
 
 Page: https://oxeon.dev/examples/modules/
 
-Status: Partly works today. Inline `mod` blocks, `pub`, `pub(crate)` and `use` (with renames, nested lists and globs) work within one file today. Not yet: `mod util;` loading another file, `std` paths such as `HashMap`, and float methods such as `max`.
+Status: Partly works today. Inline `mod` blocks, `pub`, `pub(crate)` and `use` (with renames, nested lists and globs) work within one file today. Float methods such as `max` work too. Not yet: `mod util;` loading another file, and `std` paths such as `HashMap`.
 
 Modules group items and control visibility. Items are private to their module unless marked `pub`; `pub(crate)` makes an item visible to the whole mod and no further.
 
@@ -1365,59 +1367,65 @@ mod macros {
 }
 ```
 
-## Example: Inline WebAssembly
+## Example: WebAssembly instructions
 
-Page: https://oxeon.dev/examples/inline-wat/
+Page: https://oxeon.dev/examples/wasm-instructions/
 
-Status: Planned. Planned, and the syntax is provisional. `wat!` doesn't compile yet.
+Status: Partly works today. Every function here compiles today except `add4`: `core::arch::wasm32` and SIMD are planned.
 
-`wat!` embeds WebAssembly text in a function, the way Rust's `asm!` embeds assembly. `{name}` placeholders bind Oxeon locals.
+Oxeon reaches WebAssembly instructions the way Rust does, so the code stays valid Rust and the type and borrow checkers cover it. Methods on the primitive types compile to one instruction each: `count_ones` is `i32.popcnt`, `sqrt` is `f32.sqrt`, `to_bits` is `i32.reinterpret_f32`.
 
-It's only allowed inside `unsafe` blocks, and it's an Oxeon-only extension: a file that uses it is no longer valid Rust.
+Where Rust's method and the instruction disagree, Rust wins. `f32::min` ignores a NaN argument, while `f32.min` returns NaN, so `min` checks for NaN first. `round` rounds halves away from zero, while `f32.nearest` rounds them to even, which is `round_ties_even`. `mul_add` must round once, and WebAssembly has no instruction for that, so `multiply_add` here is a multiply and an add, rounded twice.
 
-It's meant for operations the language doesn't expose directly, such as `i32.popcnt` or `memory.fill`. It can only reach the mod's own linear memory, so the sandbox still holds.
+The rest, such as SIMD, is planned through `core::arch::wasm32`, with Rust's names and signatures.
 
-### examples/syntax/14_unsafe_wat.ox
+### examples/syntax/14_wasm_instructions.ox
 
 ```rust
-// Inline WebAssembly text, allowed only in `unsafe` blocks. This is an
-// Oxeon-only extension: a file that uses it is no longer valid Rust.
-// Syntax provisional: `{name}` placeholders bind Oxeon locals, like `asm!`.
+// WebAssembly instructions, the way Rust exposes them: methods on the
+// primitive types that compile to one instruction each, and
+// `core::arch::wasm32` for the rest, such as SIMD. It's all plain Rust, so
+// this file compiles with `rustc` for wasm32 too.
 
+/// `i32.popcnt`.
 fn popcount(x: u32) -> u32 {
-    let result: u32;
-    unsafe {
-        wat! {
-            (local.get {x})
-            i32.popcnt
-            (local.set {result})
-        }
-    }
-    result
+    x.count_ones()
 }
 
-// `a * b + c`, rounded after the multiply and again after the add. It isn't
-// a fused multiply-add (one rounding): WebAssembly has no scalar FMA.
+/// `31 - i32.clz`: the position of the highest set bit.
+fn log2(x: u32) -> u32 {
+    31 - x.leading_zeros()
+}
+
+/// `i32.rotl`, in a small hash.
+fn mix(seed: u32, value: u32) -> u32 {
+    (seed ^ value).wrapping_mul(0x9E37_79B9).rotate_left(5)
+}
+
+/// `f32.sqrt`.
+fn length(x: f32, y: f32) -> f32 {
+    (x * x + y * y).sqrt()
+}
+
+/// `f32.floor`.
+fn snap(x: f32, grid: f32) -> f32 {
+    (x / grid).floor() * grid
+}
+
+/// `f32.mul` then `f32.add`: rounded after each. Rust's `f32::mul_add`
+/// rounds once, and WebAssembly has no instruction for that, so Oxeon
+/// doesn't offer `mul_add` yet.
 fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
-    let out: f32;
-    unsafe {
-        wat! {
-            (f32.add
-                (f32.mul (local.get {a}) (local.get {b}))
-                (local.get {c}))
-            (local.set {out})
-        }
-    }
-    out
+    a * b + c
 }
 
-// SAFETY contract: the caller guarantees `ptr..ptr + len` is inside the
-// mod's own linear memory.
-unsafe fn fill(ptr: *mut u8, len: usize, value: u8) {
-    unsafe {
-        wat! {
-            (memory.fill (local.get {ptr}) (local.get {value}) (local.get {len}))
-        }
-    }
+/// `i32.reinterpret_f32` and back: the next float after a positive `x`.
+fn next_up(x: f32) -> f32 {
+    f32::from_bits(x.to_bits() + 1)
+}
+
+/// SIMD (planned): four `f32` additions in one `f32x4.add`.
+fn add4(a: core::arch::wasm32::v128, b: core::arch::wasm32::v128) -> core::arch::wasm32::v128 {
+    core::arch::wasm32::f32x4_add(a, b)
 }
 ```

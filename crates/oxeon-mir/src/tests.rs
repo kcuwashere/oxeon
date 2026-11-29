@@ -179,7 +179,7 @@ fn borrow_errors(src: &str) -> Vec<String> {
         types.diagnostics
     );
     let cx = Context::new(&parsed.file, &res, &types);
-    crate::borrowck_file(&cx, &parsed.file)
+    crate::borrowck_file(&cx, &parsed.file, src.len())
         .into_iter()
         .map(|d| d.message)
         .collect()
@@ -198,7 +198,7 @@ fn a_moved_value_is_reported_where_it_is_used() {
     let res = oxeon_types::resolve(&parsed.file, &src);
     let types = oxeon_types::check(&parsed.file, &res);
     let cx = Context::new(&parsed.file, &res, &types);
-    let errors = crate::borrowck_file(&cx, &parsed.file);
+    let errors = crate::borrowck_file(&cx, &parsed.file, src.len());
     assert_eq!(errors.len(), 1, "{errors:?}");
     // At the `p` in `let q = p`, not at the start of the file.
     let at = src.rfind("= p").unwrap() + 2;
@@ -313,7 +313,7 @@ fn every_example_borrow_checks() {
                 let res = oxeon_types::resolve(&parsed.file, &src);
                 let types = oxeon_types::check(&parsed.file, &res);
                 let cx = Context::new(&parsed.file, &res, &types);
-                let errors: Vec<String> = crate::borrowck_file(&cx, &parsed.file)
+                let errors: Vec<String> = crate::borrowck_file(&cx, &parsed.file, src.len())
                     .into_iter()
                     .map(|d| d.message)
                     .collect();

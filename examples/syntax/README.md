@@ -19,7 +19,7 @@ One file per language feature. Together they show what Oxeon code is meant to lo
 | [11_ecs.ox](11_ecs.ox) | Components, resources, messages, systems, queries, the mod entry point |
 | [12_reflection.ox](12_reflection.ox) | Field access by name, `#[reflect_trait]` runtime trait queries |
 | [13_macros.ox](13_macros.ox) | `macro_rules!`, sandboxed procedural macros (provisional) |
-| [14_unsafe_wat.ox](14_unsafe_wat.ox) | Inline WAT in `unsafe` blocks (provisional, Oxeon-only) |
+| [14_wasm_instructions.ox](14_wasm_instructions.ox) | WebAssembly instructions through Rust's primitive methods and `core::arch::wasm32` |
 
 Files 01–12 use only the Rust-compatible core. The procedural macro in 13 and all of 14 use Oxeon-only extensions, so they would not compile as Rust.
 

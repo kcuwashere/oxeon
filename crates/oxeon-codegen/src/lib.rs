@@ -272,8 +272,16 @@ fn align_to(offset: u32, align: u32) -> u32 {
     offset.div_ceil(align.max(1)) * align.max(1)
 }
 
-/// Generates a module from a type-checked file.
-pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults) -> Output {
+/// Generates a module from a type-checked file. Its first `own_len` bytes
+/// are the mod's own source, and the rest the prelude: the prelude's
+/// functions are compiled only when something calls them, and never
+/// exported.
+pub fn generate(
+    file: &ast::SourceFile,
+    res: &Resolution,
+    types: &TypeckResults,
+    own_len: usize,
+) -> Output {
     let mut layouts = Layouts::new();
     collect_layouts(&file.items, res, &mut layouts);
     let cx = oxeon_mir::Context::new(file, res, types);
@@ -283,6 +291,10 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         types,
         layouts: &layouts,
         lcx: &lcx,
+    };
+    let own = |c: &Candidate| {
+        c.item
+            .is_none_or(|f| (f.sig.name.span.start as usize) < own_len)
     };
     let mut candidates = Vec::new();
     let mut generic_fns = HashMap::new();
@@ -300,6 +312,11 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             keys: Vec::new(),
             index: HashMap::new(),
             generic: generic_fns.keys().copied().collect(),
+            on_demand: candidates
+                .iter()
+                .filter(|c| !own(c))
+                .map(|c| c.def)
+                .collect(),
             skipped: skipped.clone(),
             imports: Vec::new(),
             components: Vec::new(),
@@ -310,7 +327,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             table: Vec::new(),
             indirect_types: Vec::new(),
         });
-        for c in &candidates {
+        for c in candidates.iter().filter(|c| own(c)) {
             let key = (Callee::Fn(c.def), Vec::new());
             if !skipped.contains_key(&key) {
                 calls.borrow_mut().add(key);
@@ -425,7 +442,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         };
         let type_index = type_of(params, results, &mut type_section);
         func_section.function(type_index);
-        if c.exported() {
+        if c.exported() && own(c) {
             export_section.export(&c.export_name, ExportKind::Func, i as u32 + n_imports);
         }
         code_section.function(&body.finish(n_imports, &indirect));
@@ -575,7 +592,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
 
     let functions = compiled
         .iter()
-        .filter(|c| c.exported())
+        .filter(|c| c.exported() && own(c))
         .map(|c| FunctionInfo {
             name: c.export_name.clone(),
             params: c.param_tys.iter().map(|t| t.display(res)).collect(),
@@ -588,7 +605,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         wasm: module.finish(),
         exports: compiled
             .iter()
-            .filter(|c| c.exported())
+            .filter(|c| c.exported() && own(c))
             .map(|c| c.export_name.clone())
             .collect(),
         functions,
@@ -1217,6 +1234,8 @@ struct Instances<'r> {
     keys: Vec<Key>,
     index: HashMap<Key, u32>,
     /// Functions compiled per set of type arguments.
+    /// The prelude's ordinary functions, compiled when something calls them.
+    on_demand: HashSet<DefId>,
     generic: HashSet<DefId>,
     /// Instances that failed, with why.
     skipped: HashMap<Key, String>,
@@ -1398,7 +1417,9 @@ impl Instances<'_> {
         if let Some(&i) = self.index.get(&key) {
             return Ok(i);
         }
-        if !args.is_empty() && self.generic.contains(&def) {
+        if !args.is_empty() && self.generic.contains(&def)
+            || args.is_empty() && self.on_demand.contains(&def)
+        {
             return Ok(self.add(key));
         }
         Err(not_compiled())

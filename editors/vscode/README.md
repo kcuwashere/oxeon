@@ -4,7 +4,7 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 
 ## Features
 
-- **Syntax highlighting** for `.ox` files, including inline WebAssembly text in `wat! { ... }` blocks
+- **Syntax highlighting** for `.ox` files
 - **Errors as you type**, from the Oxeon parser
 - **Go to definition, find references and highlighting of other uses** for items, fields, variants, modules, imports, generic parameters and local variables
 - **Hover** showing a name's declaration and doc comments

@@ -105,6 +105,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - `Option` and `Result`, with methods such as `is_some`, `unwrap_or`, `ok_or`, `ok`, `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and` and `map_err`, and the `?` operator. `?` doesn't convert errors with `From` yet, so both sides must have the same error type
 - `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range) and `for x in &v` or `&mut v`. Memory comes from an arena that's freed after each system call, and each mod's memory is capped
 - A borrow checker like Rust's: moves (including partial moves) and `Copy` types, `mut` and `&mut`, and conflicting borrows with non-lexical lifetimes. Its errors appear in the editor as you type
+- Rust's methods on the primitive types, each compiled to its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max` and `clamp` on integers; `sqrt`, `floor`, `round`, `copysign`, `min`, `max`, `is_nan`, `powi` and `to_bits` on floats
 - `panic!`, which traps the mod
 - Inline `mod` blocks and `use` declarations within a file
 
@@ -137,7 +138,6 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Traits: associated types, supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
-- Standard library methods on primitive types, such as `f32::sqrt` and `f32::max`
 - Modules in other files (`mod name;`) and the rest of `std`, such as `HashMap`
 - Exhaustiveness checking for `match`. For now, a value that no arm matches traps at run time
 - In Bevy: components, resources and messages whose fields aren't numbers, `bool` or `char` (nested structs, strings, `Vec`); resources defined by mods; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
@@ -145,7 +145,9 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work
 - Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
-- Oxeon-only extensions: inline WebAssembly text in `unsafe` blocks (`wat!`) and compile-time evaluation beyond `const fn`
+- `core::arch::wasm32`: SIMD and memory intrinsics, with Rust's names
+- Float functions that need a math library, such as `sin`, `exp` and `powf`, and `mul_add`
+- Oxeon-only extensions: compile-time evaluation beyond `const fn`
 
 The [examples](/examples/) show what code using these features is meant to look like. Each one says which parts work today.
 
@@ -157,7 +159,7 @@ The [examples](/examples/) show what code using these features is meant to look 
 - **Panics don't unwind.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going.
 - **Wrapping arithmetic.** Integer overflow wraps, as in Rust's release builds, rather than panicking as in debug builds.
 - **Canonical NaNs.** NaN values are canonicalized, which removes one source of differences between platforms.
-- **Planned extensions** that make a file invalid Rust: inline WAT in `unsafe` blocks, procedural macros that run sandboxed, and wider compile-time evaluation. They're opt-in.
+- **Planned extensions** that make a file invalid Rust: procedural macros that run sandboxed, and wider compile-time evaluation. They're opt-in. WebAssembly instructions don't need one: they're reached through Rust's primitive methods and `core::arch::wasm32`, as in Rust.
 
 ## Sandbox
 
