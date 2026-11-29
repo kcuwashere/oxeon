@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Code blocks fenced with ` ```oxeon ` or ` ```ox ` are highlighted as Oxeon in the Markdown editor.
+
 ## 0.0.2 (preview)
 
 - The Visual Studio Marketplace now offers the builds with the language server bundled, for Linux (x64, Arm), Windows (x64) and macOS (Intel, Apple Silicon). In 0.0.1 it only offered the build without the server, so the extension couldn't start `oxeon-lsp` unless it was installed separately.

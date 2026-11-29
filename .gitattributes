@@ -1,0 +1,4 @@
+# GitHub's Linguist maps `.ox` to the Ox econometrics language, and doesn't
+# know Oxeon yet (it only adds languages with wide public usage). Oxeon is a
+# Rust subset, so Rust highlighting is the closest fit for .ox files on GitHub.
+*.ox linguist-language=Rust

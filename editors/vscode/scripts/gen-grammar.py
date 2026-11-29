@@ -205,6 +205,39 @@ grammar = {
     },
 }
 
-out = pathlib.Path(__file__).resolve().parent.parent / "syntaxes" / "oxeon.tmLanguage.json"
-out.write_text(json.dumps(grammar, indent=2) + "\n")
-print(f"wrote {out}")
+# Highlights ```oxeon and ```ox fences inside Markdown, the same way VS Code's
+# built-in languages do: injected into text.html.markdown, embedding
+# source.oxeon between the fences.
+markdown_injection = {
+    "fileTypes": [],
+    "injectionSelector": "L:text.html.markdown",
+    "scopeName": "markdown.oxeon.codeblock",
+    "patterns": [{"include": "#oxeon-code-block"}],
+    "repository": {
+        "oxeon-code-block": {
+            "name": "markup.fenced_code.block.markdown",
+            "begin": r"(^|\G)(\s*)(`{3,}|~{3,})\s*(?i:(oxeon|ox)((\s+|:|,|\{|\?)[^`]*)?$)",
+            "beginCaptures": {
+                "3": {"name": "punctuation.definition.markdown"},
+                "4": {"name": "fenced_code.block.language.markdown"},
+                "5": {"name": "fenced_code.block.language.attributes.markdown"},
+            },
+            "end": r"(^|\G)(\2|\s{0,3})(\3)\s*$",
+            "endCaptures": {"3": {"name": "punctuation.definition.markdown"}},
+            "patterns": [
+                {
+                    "begin": r"(^|\G)(\s*)(.*)",
+                    "while": r"(^|\G)(?!\s*([`~]{3,})\s*$)",
+                    "contentName": "meta.embedded.block.oxeon",
+                    "patterns": [{"include": "source.oxeon"}],
+                }
+            ],
+        }
+    },
+}
+
+syntaxes = pathlib.Path(__file__).resolve().parent.parent / "syntaxes"
+for name, data in [("oxeon.tmLanguage.json", grammar), ("oxeon.markdown.tmLanguage.json", markdown_injection)]:
+    out = syntaxes / name
+    out.write_text(json.dumps(data, indent=2) + "\n")
+    print(f"wrote {out}")
