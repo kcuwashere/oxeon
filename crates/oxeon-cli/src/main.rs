@@ -300,13 +300,32 @@ fn run(
     let runtime = Runtime::new(RuntimeConfig::default()).map_err(|e| e.to_string())?;
     let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
     let mut instance = runtime.instantiate(&module).map_err(|e| e.to_string())?;
-    let results = instance
-        .call(function, &values)
-        .map_err(|e| e.to_string())?;
+    let results = instance.call(function, &values);
+    // What it logged, even if it then failed.
+    for call in instance.take_host_calls() {
+        if let oxeon_runtime::HostCall::Log { site, args } = call
+            && let Some(site) = compiled.log_sites.get(site as usize)
+        {
+            print_log(site, &args);
+        }
+    }
+    let results = results.map_err(|e| e.to_string())?;
     Ok(match (results.first(), &info.result) {
         (Some(value), Some(ty)) => Some(format_value(*value, ty)),
         _ => None,
     })
+}
+
+/// A message the function logged: `println!` to stdout, everything else to
+/// stderr, with its level.
+fn print_log(site: &oxeon_compiler::format::Site, args: &[(u32, u64)]) {
+    use oxeon_compiler::format::{Level, render};
+    let text = render(&site.pieces, args);
+    match site.level {
+        Level::Print => println!("{text}"),
+        Level::EPrint => eprintln!("{text}"),
+        level => eprintln!("{}: {text}", level.name()),
+    }
 }
 
 fn parse_value(arg: &str, ty: &str) -> Result<oxeon_runtime::Value, String> {

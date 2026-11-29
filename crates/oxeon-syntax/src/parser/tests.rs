@@ -409,9 +409,71 @@ fn vec_macro_arguments_are_expressions() {
         Some(MacroArgs::List(_))
     ));
     // Other macros keep only their tokens.
-    assert_eq!(args("println!(\"{}\", x)"), None);
+    assert_eq!(args("assert!(x)"), None);
     assert_eq!(
         messages("fn f() { vec![1 2]; }"),
         ["expected `]`, found integer literal"]
+    );
+}
+
+#[test]
+fn logging_macros_take_format_arguments() {
+    use crate::format::Level;
+    let args = |src: &str| match tail_expr(src).kind {
+        ExprKind::MacroCall(m) => m.args,
+        k => panic!("not a macro call: {k:?}"),
+    };
+    let Some(MacroArgs::Format(f)) = args(r#"info!("a {} b {x} {0:?} {n} {x}", y + 1, n = 2)"#)
+    else {
+        panic!("not a format")
+    };
+    let FormatArgs {
+        level,
+        pieces,
+        args: es,
+    } = *f;
+    assert_eq!(level, Level::Info);
+    // `y + 1`, `n = 2`, then the captured `x` (once).
+    assert_eq!(es.len(), 3);
+    assert!(matches!(&es[2].kind, ExprKind::Path(p) if p.as_ident().unwrap().name == "x"));
+    let indexes: Vec<usize> = pieces
+        .iter()
+        .filter_map(|p| match p {
+            FormatPiece::Arg { index, .. } => Some(*index),
+            FormatPiece::Text(_) => None,
+        })
+        .collect();
+    assert_eq!(indexes, [0, 2, 0, 1, 2]);
+    assert!(matches!(
+        args("println!()"),
+        Some(MacroArgs::Format(f)) if f.level == Level::Print && f.pieces.is_empty()
+    ));
+    assert!(matches!(
+        args("bevy::log::warn!(\"hi\")"),
+        Some(MacroArgs::Format(f)) if f.level == Level::Warn
+    ));
+}
+
+#[test]
+fn bad_format_arguments_are_reported() {
+    assert_eq!(
+        messages(r#"fn f() { info!("{} {}", a); }"#),
+        ["invalid reference to positional argument 1 (there is 1 argument)"]
+    );
+    assert_eq!(
+        messages(r#"fn f() { info!("{}", a, b); }"#),
+        ["argument never used"]
+    );
+    assert_eq!(
+        messages(r#"fn f() { info!("", n = 1); }"#),
+        ["named argument never used"]
+    );
+    assert_eq!(
+        messages("fn f() { info!(x); }"),
+        ["format argument must be a string literal"]
+    );
+    assert_eq!(
+        messages(r#"fn f() { println!("{"); }"#),
+        ["unclosed `{` in format string (write `{{` for a `{`)"]
     );
 }

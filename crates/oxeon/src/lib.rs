@@ -75,7 +75,8 @@ use bridge::LoadedMod;
 
 pub mod prelude {
     pub use crate::{
-        LoadModSource, ModReport, OxeonAppExt, OxeonMod, OxeonPlugin, OxeonSource, UnloadMod,
+        LoadModSource, LogLevel, ModLog, ModReport, OxeonAppExt, OxeonMod, OxeonPlugin,
+        OxeonSource, UnloadMod,
     };
 }
 
@@ -107,6 +108,7 @@ impl Plugin for OxeonPlugin {
             .add_message::<LoadModSource>()
             .add_message::<UnloadMod>()
             .add_message::<ModReport>()
+            .add_message::<ModLog>()
             .add_systems(Update, (apply_mod_sources, compile_mods, run_mods).chain());
     }
 
@@ -252,6 +254,18 @@ pub enum ModReport {
         error: String,
     },
 }
+
+/// A message a mod logged with `info!`, `println!` and the like. It's also
+/// written to Bevy's log (`println!` at the info level, `eprintln!` at the
+/// error level), prefixed with the mod's name.
+#[derive(bevy_ecs::message::Message, Clone, Debug, PartialEq)]
+pub struct ModLog {
+    pub name: String,
+    pub level: LogLevel,
+    pub text: String,
+}
+
+pub use oxeon_compiler::format::Level as LogLevel;
 
 /// Mods added from source text, by name.
 #[derive(Resource, Default)]
@@ -404,6 +418,7 @@ fn compile_mods(
                         systems: compiled.systems,
                         layouts,
                         command_components: compiled.command_components,
+                        log_sites: compiled.log_sites,
                         last_run: HashMap::new(),
                         cursors: HashMap::new(),
                         messages_seen: HashMap::new(),

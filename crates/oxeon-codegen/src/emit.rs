@@ -626,6 +626,31 @@ impl Emitter<'_, '_> {
                         self.operand(&args[0])?;
                         self.emit(I::Call(import));
                     }
+                    HostFn::Log { site, kinds } => {
+                        // Each argument as (kind, 64 bits), then the site.
+                        let arg = self.calls.borrow_mut().import("log_arg");
+                        for (a, kind) in args.iter().zip(kinds) {
+                            self.emit(I::I32Const(kind.code() as i32));
+                            self.operand(a)?;
+                            use oxeon_syntax::format::ArgKind as K;
+                            match kind {
+                                K::I64 | K::U64 | K::Entity => {}
+                                // Pointer-sized integers are 32 bits here.
+                                K::Isize => self.emit(I::I64ExtendI32S),
+                                K::F32 => {
+                                    self.emit(I::I32ReinterpretF32);
+                                    self.emit(I::I64ExtendI32U);
+                                }
+                                K::F64 => self.emit(I::I64ReinterpretF64),
+                                _ => self.emit(I::I64ExtendI32U),
+                            }
+                            self.emit(I::Call(arg));
+                        }
+                        let index = self.calls.borrow_mut().log_site(site);
+                        let log = self.calls.borrow_mut().import("log");
+                        self.emit(I::I32Const(index as i32));
+                        self.emit(I::Call(log));
+                    }
                 }
                 self.branch(x, *target)?;
             }

@@ -31,12 +31,16 @@ pub struct Compiled {
     pub layouts: Vec<Layout>,
     /// The component types the module's commands refer to, by index.
     pub command_components: Vec<String>,
+    /// What each logging call fills in, by the index it passes the host
+    /// (see [`format::render`]).
+    pub log_sites: Vec<format::Site>,
 }
 
 /// Compiles one source file to a WebAssembly module.
 ///
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
+pub use oxeon_syntax::format;
 pub use oxeon_types::prelude::{bevy_prelude, core_prelude};
 
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
@@ -227,6 +231,7 @@ fn compile_text(source: &str, own_len: usize) -> Result<Compiled, Vec<Diagnostic
         systems: output.systems,
         layouts: output.layouts,
         command_components: output.command_components,
+        log_sites: output.log_sites,
     })
 }
 

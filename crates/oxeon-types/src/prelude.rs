@@ -537,7 +537,7 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
     };
     let upper = |c: &str| c.to_uppercase();
     let mut t = format!(
-        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy)]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
+        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy, Debug)]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
         each(&|c| format!("pub {c}: f32"), ", ")
     );
     t += &format!(
@@ -743,7 +743,7 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
 /// Bevy's (glam's) `Quat`: a rotation.
 const QUAT: &str = r#"
 /// Bevy's `Quat` (glam's): a rotation, as a unit quaternion.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
 
 impl Quat {

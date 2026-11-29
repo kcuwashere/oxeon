@@ -143,6 +143,8 @@ pub struct Resolution {
     /// Structs and enums with `#[derive(Copy)]`: their values are copied,
     /// not moved.
     pub copy_types: std::collections::HashSet<DefId>,
+    /// The structs and enums that derive `Debug`, so mods can log them.
+    pub debug_types: std::collections::HashSet<DefId>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -260,43 +262,51 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.check_imports();
     r.walk_items(&file.items, root);
     r.report_unused();
-    collect_copy_types(&file.items, source, &mut r.out);
+    collect_derives(&file.items, source, &mut r.out);
     r.out.diagnostics.sort_by_key(|d| d.span.start);
     r.out.index();
     (r.out, r.completion)
 }
 
-/// Records the structs and enums that derive `Copy`.
-fn collect_copy_types(items: &[Item], source: &str, out: &mut Resolution) {
+/// Records the structs and enums that derive `Copy`, and `Debug`.
+fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
     for item in items {
         let name = match &item.kind {
             ItemKind::Struct(s) => &s.name,
             ItemKind::Enum(e) => &e.name,
             ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
-                    collect_copy_types(items, source, out);
+                    collect_derives(items, source, out);
                 }
                 continue;
             }
             _ => continue,
         };
-        let derives_copy = item.attrs.iter().any(|a| {
-            a.path
-                .segments
-                .last()
-                .is_some_and(|s| s.ident.name == "derive")
-                && source.get(a.span.range()).is_some_and(|text| {
-                    text.split(|c: char| !c.is_alphanumeric() && c != '_')
-                        .any(|word| word == "Copy")
-                })
-        });
-        if derives_copy
+        let derives = |name: &str| {
+            item.attrs.iter().any(|a| {
+                a.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident.name == "derive")
+                    && source.get(a.span.range()).is_some_and(|text| {
+                        text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .any(|word| word == name)
+                    })
+            })
+        };
+        let (copy, debug) = (derives("Copy"), derives("Debug"));
+        if (copy || debug)
             && let Some(def) = out
                 .defs
                 .iter()
                 .position(|d| d.name_span == name.span && d.name == name.name)
         {
-            out.copy_types.insert(DefId(def as u32));
+            if copy {
+                out.copy_types.insert(DefId(def as u32));
+            }
+            if debug {
+                out.debug_types.insert(DefId(def as u32));
+            }
         }
     }
 }
@@ -2178,6 +2188,7 @@ impl<'a> Resolver<'a> {
     fn resolve_macro(&mut self, mac: &'a MacroCall) {
         match &mac.args {
             Some(MacroArgs::List(es)) => es.iter().for_each(|e| self.walk_expr(e)),
+            Some(MacroArgs::Format(f)) => f.args.iter().for_each(|e| self.walk_expr(e)),
             Some(MacroArgs::Repeat { value, count }) => {
                 self.walk_expr(value);
                 self.walk_expr(count);

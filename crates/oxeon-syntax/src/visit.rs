@@ -73,6 +73,11 @@ pub fn walk_macro_call<V: Visitor>(v: &mut V, mac: &MacroCall) {
                 v.visit_expr(e);
             }
         }
+        Some(MacroArgs::Format(f)) => {
+            for e in &f.args {
+                v.visit_expr(e);
+            }
+        }
         Some(MacroArgs::Repeat { value, count }) => {
             v.visit_expr(value);
             v.visit_expr(count);

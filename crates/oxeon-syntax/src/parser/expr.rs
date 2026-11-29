@@ -7,7 +7,7 @@ use super::path::PathMode;
 use super::{Parser, T};
 use crate::ast::*;
 use crate::lexer::TokenKind;
-use oxeon_diagnostics::Span;
+use oxeon_diagnostics::{Diagnostic, Span};
 
 /// Context restrictions on expression parsing.
 #[derive(Clone, Copy, Default)]
@@ -643,6 +643,14 @@ impl Parser<'_> {
     /// (`vec!`), parsed from the opening delimiter. The parser then goes
     /// back there, so the call keeps its tokens too.
     fn macro_args(&mut self, path: &Path) -> Option<MacroArgs> {
+        let name = path.segments.last().map(|s| s.ident.name.as_str());
+        if let Some(level) = name.and_then(crate::format::Level::of_macro) {
+            let (pos, prev_end) = (self.pos, self.prev_end);
+            let args = self.format_args(level);
+            self.pos = pos;
+            self.prev_end = prev_end;
+            return args;
+        }
         if path.as_ident().is_none_or(|i| i.name != "vec") {
             return None;
         }
@@ -679,6 +687,158 @@ impl Parser<'_> {
         self.pos = pos;
         self.prev_end = prev_end;
         args
+    }
+
+    /// The arguments of a logging macro, from the opening delimiter:
+    /// `("x = {x}, y = {}", y, z = 1)`.
+    fn format_args(&mut self, level: crate::format::Level) -> Option<MacroArgs> {
+        use crate::format::{self, ArgRef, RawPiece};
+        let close = match self.peek() {
+            Some(T::OpenParen) => T::CloseParen,
+            Some(T::OpenBracket) => T::CloseBracket,
+            Some(T::OpenBrace) => T::CloseBrace,
+            _ => return None,
+        };
+        self.bump();
+        if self.eat(close) {
+            return Some(MacroArgs::Format(Box::new(FormatArgs {
+                level,
+                pieces: Vec::new(),
+                args: Vec::new(),
+            })));
+        }
+        if !self.at(T::Str) {
+            let span = self.current_span();
+            self.error("format argument must be a string literal", span);
+            return None;
+        }
+        let literal = self.current_span();
+        let raw = format::parse(self.current_text(), literal.start);
+        self.bump();
+        // The arguments after the string: positional ones, then `name = ..`.
+        let mut args: Vec<Expr> = Vec::new();
+        let mut names: Vec<(String, Span)> = Vec::new();
+        while self.eat(T::Comma) {
+            if self.at(close) {
+                break;
+            }
+            if self.at(T::Ident) && self.nth_at(1, T::Eq) {
+                let name = self.ident()?;
+                self.bump();
+                names.push((name.name, name.span));
+                args.push(self.expr()?);
+            } else {
+                if !names.is_empty() {
+                    let span = self.current_span();
+                    self.error("positional arguments can't follow named arguments", span);
+                    return None;
+                }
+                args.push(self.expr()?);
+            }
+        }
+        self.expect(close)?;
+        let raw = match raw {
+            Ok(raw) => raw,
+            Err(e) => {
+                self.diagnostics.push(Diagnostic::error(e.message, e.span));
+                return None;
+            }
+        };
+        let positional = args.len() - names.len();
+        let explicit = args.len();
+        let mut used = vec![false; explicit];
+        let mut next = 0;
+        let mut pieces = Vec::new();
+        let mut errors = Vec::new();
+        for piece in raw {
+            let (arg, spec, span) = match piece {
+                RawPiece::Text(t) => {
+                    pieces.push(FormatPiece::Text(t));
+                    continue;
+                }
+                RawPiece::Arg { arg, spec, span } => (arg, spec, span),
+            };
+            // Captures come after the explicit arguments; `{}` and `{0}`
+            // can only take explicit ones.
+            let index = match arg {
+                ArgRef::Next => {
+                    next += 1;
+                    next - 1
+                }
+                ArgRef::Index(i) => i,
+                ArgRef::Name(name, name_span) => match names.iter().position(|(n, _)| *n == name) {
+                    Some(i) => positional + i,
+                    None => {
+                        let found = args[explicit..].iter().position(|a| {
+                            matches!(&a.kind, ExprKind::Path(p)
+                                    if p.as_ident().is_some_and(|i| i.name == name))
+                        });
+                        let index = found.map_or(args.len(), |i| explicit + i);
+                        if found.is_none() {
+                            let ident = Ident {
+                                name,
+                                span: name_span,
+                            };
+                            let path = Path {
+                                global: false,
+                                segments: vec![PathSegment { ident, args: None }],
+                                span: name_span,
+                            };
+                            args.push(expr(ExprKind::Path(path), name_span));
+                        }
+                        pieces.push(FormatPiece::Arg { index, spec, span });
+                        continue;
+                    }
+                },
+            };
+            match used.get_mut(index) {
+                Some(u) => *u = true,
+                None => errors.push((index, span)),
+            }
+            pieces.push(FormatPiece::Arg { index, spec, span });
+        }
+        let count = |n: usize| match n {
+            0 => "no arguments were given".to_owned(),
+            1 => "there is 1 argument".to_owned(),
+            n => format!("there are {n} arguments"),
+        };
+        let ok = errors.is_empty();
+        for (index, span) in errors {
+            self.diagnostics.push(Diagnostic::error(
+                format!(
+                    "invalid reference to positional argument {index} ({})",
+                    count(explicit)
+                ),
+                span,
+            ));
+        }
+        let mut ok = ok;
+        for (i, used) in used.iter().enumerate() {
+            if !used {
+                ok = false;
+                let message = if i < positional {
+                    "argument never used"
+                } else {
+                    "named argument never used"
+                };
+                let span = if i < positional {
+                    args[i].span
+                } else {
+                    names[i - positional].1.to(args[i].span)
+                };
+                self.diagnostics.push(
+                    Diagnostic::error(message, span)
+                        .with_help("add a placeholder for it to the format string, like `{}`"),
+                );
+            }
+        }
+        ok.then(|| {
+            MacroArgs::Format(Box::new(FormatArgs {
+                level,
+                pieces,
+                args,
+            }))
+        })
     }
 
     /// `async move |x| ..` and `async |x| ..` are closures, not async blocks.

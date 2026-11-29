@@ -99,7 +99,7 @@ pub struct MacroCall {
     pub body: TokenTree,
     pub span: Span,
     /// The arguments, for the built-in macros whose arguments are
-    /// expressions (`vec![a, b]`, `vec![x; n]`).
+    /// expressions (`vec![a, b]`, `vec![x; n]`, `info!("{}", x)`).
     pub args: Option<MacroArgs>,
 }
 
@@ -110,6 +110,29 @@ pub enum MacroArgs {
     List(Vec<Expr>),
     /// `vec![value; count]`.
     Repeat { value: Box<Expr>, count: Box<Expr> },
+    /// `info!("x = {x}, y = {}", y)` and the other logging macros.
+    Format(Box<FormatArgs>),
+}
+
+/// A logging macro's arguments: the format string's pieces, and the
+/// arguments they take (`x` too, in `"{x}"`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct FormatArgs {
+    pub level: crate::format::Level,
+    pub pieces: Vec<FormatPiece>,
+    pub args: Vec<Expr>,
+}
+
+/// A piece of a logging macro's format string.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FormatPiece {
+    Text(String),
+    /// Argument `index`, formatted with `spec`; `span` is the placeholder.
+    Arg {
+        index: usize,
+        spec: crate::format::Spec,
+        span: Span,
+    },
 }
 
 // ---------------------------------------------------------------------------

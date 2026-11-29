@@ -87,7 +87,16 @@ pub enum HostCall {
         ty: u32,
         bytes: Vec<u8>,
     },
+    /// Logs the message at index `site` (in the module's list), filled in
+    /// with `args`: each a kind and a value's bits.
+    Log {
+        site: u32,
+        args: Vec<(u32, u64)>,
+    },
 }
+
+/// The most arguments one log message can have; more are dropped.
+pub const MAX_LOG_ARGS: usize = 1024;
 
 /// A WebAssembly value passed to or returned from a mod.
 #[derive(Debug, Clone, Copy, PartialEq)]

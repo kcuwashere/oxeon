@@ -2,7 +2,9 @@
 
 use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Store, Trap, Val, ValType};
 
-use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
+use crate::{
+    FUEL_GLOBAL, HostCall, MAX_LOG_ARGS, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind,
+};
 
 /// Wasmtime's own fuel, a backstop for modules without [`FUEL_GLOBAL`]:
 /// this many times the budget, so a metered module's own count runs out
@@ -173,6 +175,7 @@ impl ModInstance {
     pub fn take_host_calls(&mut self) -> Vec<HostCall> {
         let state = self.store.data_mut();
         state.next_provisional = 0;
+        state.log_args.clear();
         std::mem::take(&mut state.calls)
     }
 
@@ -209,6 +212,8 @@ impl ModInstance {
 pub struct HostState {
     calls: Vec<HostCall>,
     next_provisional: u64,
+    /// The arguments of the log message being sent.
+    log_args: Vec<(u32, u64)>,
     limits: wasmtime::StoreLimits,
 }
 
@@ -267,6 +272,25 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             let bytes = copy_out(&mut caller, ptr, len)?;
             caller.data_mut().calls.push(HostCall::Write { ty, bytes });
             Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "log_arg",
+        |mut caller: Caller<'_, HostState>, kind: u32, bits: u64| {
+            let args = &mut caller.data_mut().log_args;
+            if args.len() < MAX_LOG_ARGS {
+                args.push((kind, bits));
+            }
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "log",
+        |mut caller: Caller<'_, HostState>, site: u32| {
+            let state = caller.data_mut();
+            let args = std::mem::take(&mut state.log_args);
+            state.calls.push(HostCall::Log { site, args });
         },
     )?;
     linker.func_wrap(

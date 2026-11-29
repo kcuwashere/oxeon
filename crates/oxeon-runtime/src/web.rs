@@ -11,7 +11,9 @@ use js_sys::{Array, Function, Object, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
+use crate::{
+    FUEL_GLOBAL, HostCall, MAX_LOG_ARGS, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind,
+};
 
 /// The browser compiles modules itself; this only holds the policy.
 #[derive(Clone)]
@@ -296,6 +298,7 @@ impl ModInstance {
     pub fn take_host_calls(&mut self) -> Vec<HostCall> {
         let mut state = self.state.borrow_mut();
         state.next_provisional = 0;
+        state.log_args.clear();
         std::mem::take(&mut state.calls)
     }
 
@@ -345,6 +348,8 @@ impl ModInstance {
 struct HostState {
     calls: Vec<HostCall>,
     next_provisional: u64,
+    /// The arguments of the log message being sent.
+    log_args: Vec<(u32, u64)>,
     memory: Option<WebAssembly::Memory>,
     /// A host function's failure (a pointer outside memory, say), reported
     /// as a trap when the call returns.
@@ -414,6 +419,27 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             if let Some(bytes) = state.copy_out(ptr, len) {
                 state.calls.push(HostCall::Write { ty, bytes });
             }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "log_arg",
+        Closure::<dyn FnMut(u32, u64)>::new(move |kind, bits| {
+            let args = &mut s.borrow_mut().log_args;
+            if args.len() < MAX_LOG_ARGS {
+                args.push((kind, bits));
+            }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "log",
+        Closure::<dyn FnMut(u32)>::new(move |site| {
+            let mut state = s.borrow_mut();
+            let args = std::mem::take(&mut state.log_args);
+            state.calls.push(HostCall::Log { site, args });
         })
         .into_js_value(),
     );

@@ -14,6 +14,7 @@ struct Drop {
 fn setup(mut commands: Commands, mut hud: ResMut<Hud>) {
     commands.spawn(Cloud { wait: 0.0 });
     hud.lives = 5;
+    println!("Catch the rain with the mouse.");
 }
 
 fn rain(
@@ -56,6 +57,9 @@ fn fall(
         } else if t.translation.y < -arena.height * 0.5 - 20.0 {
             if hud.lives > 0 {
                 hud.lives -= 1;
+                if hud.lives == 0 {
+                    info!("Game over! You caught {} drops.", hud.score);
+                }
             }
             commands.entity(e).despawn();
         }
