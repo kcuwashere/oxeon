@@ -7,6 +7,8 @@ on:
   pull_request:
     paths: ["editors/vscode/**", "crates/oxeon-lsp/**", "crates/oxeon-syntax/**", "crates/oxeon-diagnostics/**", ".github/workflows/vscode.yml"]
   workflow_dispatch:
+  # Also run as the build stage of release-vscode.yml.
+  workflow_call:
 
 defaults:
   run:

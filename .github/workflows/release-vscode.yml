@@ -1,0 +1,107 @@
+name: Release VS Code extension
+
+# Started by hand (Actions → Release VS Code extension → Run workflow).
+# Tests and builds every package through vscode.yml, then publishes the
+# version in editors/vscode/package.json.
+#
+# One-time setup:
+# - Visual Studio Marketplace: in the publisher's "Trusted Publishing" tab,
+#   add a policy for repository kcuwashere/oxeon and workflow
+#   release-vscode.yml. No secret is needed.
+# - Open VSX: add the repository secret OVSX_PAT (an open-vsx.org access
+#   token). Without it, ovsx tries Open VSX trusted publishing instead.
+on:
+  workflow_dispatch:
+    inputs:
+      marketplace:
+        description: Publish to the Visual Studio Marketplace
+        type: boolean
+        default: true
+      openvsx:
+        description: Publish to Open VSX
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-vscode
+  cancel-in-progress: false
+
+jobs:
+  build:
+    uses: ./.github/workflows/vscode.yml
+
+  marketplace:
+    if: inputs.marketplace
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          path: editors/vscode/dist
+          merge-multiple: true
+      - name: Publish (universal package first, then platform packages)
+        run: |
+          version=$(node -p "require('./package.json').version")
+          universal="dist/oxeon-$version.vsix"
+          test -f "$universal"
+          platform=$(ls dist/oxeon-*-"$version".vsix)
+          echo "Publishing $universal"; echo "$platform"
+          npx vsce publish --oidc --packagePath "$universal" $platform
+
+  openvsx:
+    if: inputs.openvsx
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: editors/vscode
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          path: editors/vscode/dist
+          merge-multiple: true
+      - name: Publish each package with its target
+        env:
+          OVSX_TOKEN: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ -n "$OVSX_TOKEN" ]; then export OVSX_PAT="$OVSX_TOKEN"; fi
+          publisher=$(node -p "require('./package.json').publisher")
+          if ! curl -fsS "https://open-vsx.org/api/$publisher" >/dev/null 2>&1; then
+            echo "Creating Open VSX namespace $publisher"
+            npx ovsx create-namespace "$publisher"
+          fi
+          version=$(node -p "require('./package.json').version")
+          npx ovsx publish --packagePath "dist/oxeon-$version.vsix"
+          for f in dist/oxeon-*-"$version".vsix; do
+            target=$(basename "$f" | sed -E "s/^oxeon-(.+)-$version\.vsix$/\1/")
+            echo "Publishing $f for $target"
+            npx ovsx publish --packagePath "$f" --target "$target"
+          done
