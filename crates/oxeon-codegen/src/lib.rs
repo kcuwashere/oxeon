@@ -54,7 +54,7 @@ use oxeon_diagnostics::Diagnostic;
 use oxeon_mir::adt::lower_ty;
 use oxeon_mir::build::def_named;
 use oxeon_syntax::ast::{self, ExprKind, PatKind};
-use oxeon_types::{DefId, FloatTy, IntTy, Resolution, Ty, TypeckResults};
+use oxeon_types::{DefId, DefKind, FloatTy, IntTy, Resolution, Ty, TypeckResults};
 use wasm_encoder::{
     CodeSection, ConstExpr, EntityType, ExportKind, ExportSection, FunctionSection, GlobalSection,
     GlobalType, ImportSection, MemorySection, MemoryType, Module, TypeSection, ValType,
@@ -731,6 +731,27 @@ fn collect_fns<'a>(
                     }
                 }
             }
+            // A trait's default methods are generic over `Self`: one instance
+            // per type that uses the default.
+            ast::ItemKind::Trait(t) => {
+                let Some(trait_def) = def_named(cx.res, &t.name) else {
+                    continue;
+                };
+                for assoc in &t.items {
+                    if let ast::AssocItemKind::Fn(f) = &assoc.kind
+                        && f.body.is_some()
+                    {
+                        add_fn(
+                            f,
+                            format!("{prefix}{}::", t.name.name),
+                            &[trait_def],
+                            cx,
+                            out,
+                            generic,
+                        );
+                    }
+                }
+            }
             ast::ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
                     collect_fns(
@@ -1207,8 +1228,41 @@ impl Instances<'_> {
         })
     }
 
+    /// A call of a trait method for a concrete type (`Self`, the first type
+    /// argument): that type's `impl` method, or else the trait's default
+    /// method for that type.
+    fn resolve_trait_method(&self, def: DefId, args: &[Ty]) -> (DefId, Vec<Ty>) {
+        let d = self.res.def(def);
+        let in_trait = d
+            .parent
+            .is_some_and(|p| self.res.def(p).kind == DefKind::Trait);
+        let Some(Ty::Adt(self_def, self_args)) = args.first().filter(|_| in_trait) else {
+            return (def, args.to_vec());
+        };
+        let method = self.res.defs.iter().position(|m| {
+            m.kind == DefKind::Method && m.parent == Some(*self_def) && m.name == d.name
+        });
+        match method {
+            Some(m) => {
+                let m = DefId(m as u32);
+                // A generic impl (`impl<T> Shape for Wrapper<T>`) takes the
+                // type's arguments, then the method's own.
+                let mut impl_args = if self.generic.contains(&m) {
+                    self_args.clone()
+                } else {
+                    Vec::new()
+                };
+                impl_args.extend(args[1..].iter().cloned());
+                (m, impl_args)
+            }
+            None => (def, args.to_vec()),
+        }
+    }
+
     /// The function index to call for `def` with `args`.
     fn callee(&mut self, def: DefId, args: &[Ty]) -> Result<u32> {
+        let (def, args) = self.resolve_trait_method(def, args);
+        let args = &args[..];
         let key = (Callee::Fn(def), args.to_vec());
         let not_compiled = || {
             format!(

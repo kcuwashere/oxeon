@@ -347,6 +347,8 @@ struct Tables<'a> {
     /// Generic parameters bounded by `Fn(A, B) -> C` (or `FnMut`,
     /// `FnOnce`): the argument and result types.
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
+    /// The traits (defined in the file) each generic parameter is bounded by.
+    trait_bounds: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
 }
 
@@ -365,6 +367,7 @@ impl<'a> Tables<'a> {
             adts: HashMap::new(),
             adt_generics: HashMap::new(),
             fn_bounds: HashMap::new(),
+            trait_bounds: HashMap::new(),
             consts: HashMap::new(),
         }
     }
@@ -402,6 +405,11 @@ impl<'a> Tables<'a> {
                 let ast::GenericBound::Trait { path, .. } = b else {
                     continue;
                 };
+                if let Some(tr) = self.path_def(path)
+                    && self.res.def(tr).kind == DefKind::Trait
+                {
+                    self.trait_bounds.entry(def).or_default().push(tr);
+                }
                 let Some(last) = path.segments.last() else {
                     continue;
                 };
@@ -762,6 +770,7 @@ impl Visitor for Collect<'_, '_> {
                 }
             }
             ast::ItemKind::Impl(i) => {
+                self.tables.record_fn_bounds(&i.generics);
                 let ctx = Ctx {
                     self_ty: impl_self(self.tables, i),
                     generics: self.tables.generics(&i.generics),
@@ -772,11 +781,13 @@ impl Visitor for Collect<'_, '_> {
                 return;
             }
             ast::ItemKind::Trait(t) => {
-                let self_ty = self.tables.named(&t.name).map_or(Ty::Unknown, Ty::Param);
-                self.ctx.push(Ctx {
-                    self_ty,
-                    generics: self.tables.generics(&t.generics),
-                });
+                let trait_def = self.tables.named(&t.name);
+                let self_ty = trait_def.map_or(Ty::Unknown, Ty::Param);
+                // `Self` is a generic parameter of the trait's methods: each
+                // call says which type it's for (`describe::<Circle>`).
+                let mut generics: Vec<DefId> = trait_def.into_iter().collect();
+                generics.extend(self.tables.generics(&t.generics));
+                self.ctx.push(Ctx { self_ty, generics });
                 visit::walk_item(self, item);
                 self.ctx.pop();
                 return;
@@ -1377,6 +1388,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
                         self.t.method(tr, &method.name)
                     }
+                    // `s.area()` on `T: Shape`: the bound's method.
+                    Ty::Param(g) => self
+                        .t
+                        .trait_bounds
+                        .get(&g)
+                        .into_iter()
+                        .flatten()
+                        .find_map(|tr| self.t.method(*tr, &method.name)),
                     _ => None,
                 };
                 match found {
@@ -1819,7 +1838,41 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.unify(&info.ret, &bret);
             }
         }
+        self.check_trait_bounds(&generics, &map, span);
         ret
+    }
+
+    /// Reports type arguments that don't implement a bound's trait. Only
+    /// the file's own types are checked (others may have impls elsewhere).
+    fn check_trait_bounds(&mut self, generics: &[DefId], map: &HashMap<DefId, Ty>, span: Span) {
+        for g in generics {
+            let Some(traits) = self.t.trait_bounds.get(g).cloned() else {
+                continue;
+            };
+            let Ty::Adt(d, _) = self.deep(&map[g]) else {
+                continue;
+            };
+            for tr in traits {
+                let implemented = self
+                    .t
+                    .res
+                    .impls
+                    .iter()
+                    .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
+                if !implemented {
+                    let ty = self.t.res.def(d).name.clone();
+                    let trait_name = self.t.res.def(tr).name.clone();
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!("the trait `{trait_name}` isn't implemented for `{ty}`"),
+                            span,
+                        )
+                        .with_code("trait_not_implemented")
+                        .with_help(format!("add `impl {trait_name} for {ty} {{ ... }}`")),
+                    );
+                }
+            }
+        }
     }
 
     /// A call of a closure or `Fn`-bounded value with this signature.
