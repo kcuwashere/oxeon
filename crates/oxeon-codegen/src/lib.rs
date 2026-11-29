@@ -76,7 +76,7 @@ pub struct Output {
     pub systems: Vec<SystemInfo>,
     /// Memory layouts of the structs the module uses.
     pub layouts: Vec<Layout>,
-    /// The component types `oxeon.insert` refers to, by index.
+    /// The types `oxeon.insert` and `oxeon.write` refer to, by index.
     pub command_components: Vec<String>,
     /// Notes about functions that couldn't be compiled yet.
     pub notes: Vec<Diagnostic>,
@@ -143,6 +143,17 @@ pub enum SystemParam {
     /// `Commands`: a pointer the system doesn't use (commands go through
     /// the `oxeon` imports).
     Commands,
+    /// `MessageReader<M>`: the messages of type `ty` sent since the system
+    /// last ran, passed like a query's rows (`row_size` bytes each).
+    Messages {
+        ty: String,
+        row_size: u32,
+    },
+    /// `MessageWriter<M>`: a pointer the system doesn't use (messages go
+    /// through `oxeon.write`).
+    MessageWriter {
+        ty: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -374,6 +385,8 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
                 vec![],
             ),
             "despawn" => (vec![ValType::I64], vec![]),
+            // type index, address, size
+            "write" => (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
             _ => unreachable!("emit only imports these"),
         };
         let t = type_of(params, results, &mut type_section);
@@ -766,7 +779,11 @@ fn bevy_param_kind(ty: &ast::Ty) -> Option<&str> {
         return None;
     };
     let name = path.segments.last()?.ident.name.as_str();
-    matches!(name, "Res" | "ResMut" | "Query" | "Commands").then_some(name)
+    matches!(
+        name,
+        "Res" | "ResMut" | "Query" | "Commands" | "MessageReader" | "MessageWriter"
+    )
+    .then_some(name)
 }
 
 /// The filters of `Query<D, F>`, by component name.
@@ -906,6 +923,15 @@ fn candidate<'a>(
             }
             q.row_size = align_to(q.row_size, row_align);
             let filters = query_filters(&p.ty);
+            if kind == Some("MessageReader") {
+                system.push(SystemParam::Messages {
+                    ty: components[0].ty.clone(),
+                    row_size: q.row_size,
+                });
+                params.push((pdef, ParamRepr::Query(q)));
+                param_tys.push(ty.clone());
+                continue;
+            }
             system.push(SystemParam::Query {
                 row_size: q.row_size,
                 components,
@@ -925,6 +951,11 @@ fn candidate<'a>(
                     });
                 }
                 (Some("Commands"), Ty::Adt(..)) => system.push(SystemParam::Commands),
+                (Some("MessageWriter"), Ty::Adt(_, args)) => {
+                    system.push(SystemParam::MessageWriter {
+                        ty: args.first().map_or_else(String::new, |t| t.display(res)),
+                    })
+                }
                 _ => is_system = false,
             }
             params.push((pdef, repr));

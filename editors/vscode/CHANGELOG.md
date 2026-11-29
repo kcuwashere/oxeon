@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- `Option`, `Result` and their methods, and Bevy's `Time`, `Entity` and `Commands`, are known: hover shows them with their docs, completion offers them, and types are inferred through them (`let quarter: i32` from `half(x).unwrap_or(0)`).
+- `Option`, `Result` and their methods, and Bevy's `Time`, `Entity`, `Commands` and `MessageWriter`, are known: hover shows them with their docs, completion offers them, and types are inferred through them (`let quarter: i32` from `half(x).unwrap_or(0)`).
 - The game's own types: a game using `OxeonPlugin { bindings_file: Some(..) }` writes `oxeon-bindings.ox`, which the editor reads from the mod's folder or a folder above it.
 - Built-in and game names can't be renamed from a mod, and go to definition, references and highlights stay inside the file.
 

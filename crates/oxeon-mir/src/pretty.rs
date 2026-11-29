@@ -192,6 +192,7 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 crate::HostFn::Spawn => "host::spawn".to_owned(),
                 crate::HostFn::Insert(t) => format!("host::insert::<{}>", t.display(res)),
                 crate::HostFn::Despawn => "host::despawn".to_owned(),
+                crate::HostFn::Write(t) => format!("host::write::<{}>", t.display(res)),
             };
             format!(
                 "{} = {name}({}) -> bb{}",

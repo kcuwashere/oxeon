@@ -81,4 +81,13 @@ impl EntityCommands {
     /// Removes the entity and its components.
     pub fn despawn(self) { panic!() }
 }
+
+/// Sends messages of type `M` (Bevy's `MessageWriter`). Systems that take a
+/// `MessageReader<M>` see them; read them with `for m in reader.read()`.
+pub struct MessageWriter<M> { unused: u8 }
+
+impl<M> MessageWriter<M> {
+    /// Sends a message. Like commands, it's sent after the system returns.
+    pub fn write(&mut self, message: M) { panic!() }
+}
 "#;

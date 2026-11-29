@@ -18,6 +18,16 @@ struct Score {
     added: u32,
 }
 
+#[derive(Message, Reflect, Clone)]
+struct Hit {
+    damage: f32,
+}
+
+#[derive(Message, Reflect, Clone, Debug, PartialEq)]
+struct Scored {
+    total: u32,
+}
+
 #[derive(Component, Reflect)]
 #[reflect(Component)]
 struct Regen {
@@ -40,6 +50,10 @@ fn game(assets: &str) -> App {
     .expose_to_mods::<Regen>()
     .expose_to_mods::<Score>()
     .init_resource::<Score>()
+    .add_message::<Hit>()
+    .add_message::<Scored>()
+    .expose_message_to_mods::<Hit>()
+    .expose_message_to_mods::<Scored>()
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         100,
     )));
@@ -279,4 +293,31 @@ fn writes_the_bindings_file_for_editors() {
     assert!(!text.contains("struct Commands"), "{text}");
     assert!(oxeon_compiler::compile(&text).is_ok(), "{text}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn mods_read_and_send_messages() {
+    let mut app = game("tests");
+    let target = app.world_mut().spawn(Health(5.0)).id();
+    load(&mut app, "mods/messages.ox");
+    assert_eq!(health(&app, target), 5.0, "no hits yet");
+
+    app.world_mut().write_message(Hit { damage: 2.0 });
+    app.update();
+    assert_eq!(health(&app, target), 3.0, "each hit is read once");
+    app.update();
+    assert_eq!(health(&app, target), 3.0);
+
+    // A killing hit: the mod's own `Killed` message reaches its `score`
+    // system, which reports back with the game's `Scored`.
+    app.world_mut().write_message(Hit { damage: 4.0 });
+    app.update();
+    assert_eq!(health(&app, target), -1.0);
+    assert_eq!(app.world().resource::<Score>().added, 10);
+    let scored: Vec<Scored> = app
+        .world_mut()
+        .resource_mut::<Messages<Scored>>()
+        .drain()
+        .collect();
+    assert_eq!(scored, [Scored { total: 10 }]);
 }

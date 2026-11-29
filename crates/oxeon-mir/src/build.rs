@@ -744,6 +744,7 @@ impl Builder<'_> {
             ("Commands", "spawn") => Some("spawn"),
             ("EntityCommands", "insert") => Some("insert"),
             ("EntityCommands", "despawn") => Some("despawn"),
+            ("MessageWriter", "write") => Some("write"),
             _ => None,
         }
     }
@@ -855,6 +856,13 @@ impl Builder<'_> {
                     self.insert_bundle(&bits, bundle)?;
                     Ok(Operand::Copy(ec))
                 }
+            }
+            "write" => {
+                let message = args.first().ok_or("writes no message")?;
+                let ty = self.ty(message)?;
+                let place = self.place_or_temp(message)?;
+                self.host_call(HostFn::Write(ty), vec![Operand::Copy(place)], Ty::Unit);
+                Ok(Operand::unit())
             }
             _ => unreachable!("host_method only returns these"),
         }
@@ -1081,7 +1089,11 @@ impl Builder<'_> {
                 method,
                 args,
                 ..
-            } if args.is_empty() && matches!(method.name.as_str(), "iter" | "iter_mut") => receiver,
+            } if args.is_empty()
+                && matches!(method.name.as_str(), "iter" | "iter_mut" | "read") =>
+            {
+                receiver
+            }
             ExprKind::Paren(inner) => return self.query_of(inner),
             _ => return None,
         };

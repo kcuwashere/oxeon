@@ -26,31 +26,44 @@ pub struct OxeonBindings {
     pub declarations: String,
     /// Exposed component types by their name in Oxeon.
     pub components: HashMap<String, TypeId>,
+    /// Exposed message types by their name in Oxeon.
+    pub messages: HashMap<String, TypeId>,
 }
 
 /// Types the game opted in with [`crate::OxeonAppExt::expose_to_mods`].
 #[derive(Resource, Default)]
 pub(crate) struct ExposedTypes(pub Vec<TypeId>);
 
+/// Message types the game opted in with
+/// [`crate::OxeonAppExt::expose_message_to_mods`].
+#[derive(Resource, Default)]
+pub(crate) struct ExposedMessages(pub Vec<TypeId>);
+
 /// Builds bindings for `exposed` types. Returns problems with types that
 /// can't be exposed (they're left out).
 pub(crate) fn generate(
     registry: &TypeRegistry,
     exposed: &[TypeId],
+    messages: &[TypeId],
 ) -> (OxeonBindings, Vec<String>) {
     let mut bindings = OxeonBindings {
         prelude: oxeon_compiler::BEVY_PRELUDE.to_owned(),
         declarations: String::new(),
         components: HashMap::new(),
+        messages: HashMap::new(),
     };
     let mut problems = Vec::new();
-    for id in exposed {
+    let kinds = exposed
+        .iter()
+        .map(|id| (id, false))
+        .chain(messages.iter().map(|id| (id, true)));
+    for (id, is_message) in kinds {
         let Some(registration) = registry.get(*id) else {
             continue;
         };
         let info = registration.type_info();
         let name = info.type_path_table().short_path().to_owned();
-        if registration.data::<ReflectComponent>().is_none() {
+        if !is_message && registration.data::<ReflectComponent>().is_none() {
             problems.push(format!(
                 "`{name}` is exposed to mods but isn't reflected as a component; add `#[reflect(Component)]`"
             ));
@@ -77,7 +90,11 @@ pub(crate) fn generate(
                 let declaration = format!("/// The game's `{name}`.\n{text}");
                 bindings.prelude.push_str(&declaration);
                 bindings.declarations.push_str(&declaration);
-                bindings.components.insert(name, *id);
+                if is_message {
+                    bindings.messages.insert(name, *id);
+                } else {
+                    bindings.components.insert(name, *id);
+                }
             }
             Err(why) => problems.push(format!("`{name}` can't be exposed to mods yet: {why}")),
         }

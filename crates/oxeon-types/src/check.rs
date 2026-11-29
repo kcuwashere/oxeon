@@ -458,6 +458,12 @@ impl<'a> Tables<'a> {
                 Box::new(self.lower(first, self_ty, allowed)),
             )),
             "ResMut" => Some(Ty::Ref(true, Box::new(self.lower(first, self_ty, allowed)))),
+            // A reader is a read-only query over the messages sent since the
+            // system last ran: `for hit in reader.read()`.
+            "MessageReader" => Some(Ty::Query(vec![(
+                false,
+                self.lower(first, self_ty, allowed),
+            )])),
             "Query" => {
                 let items = match &first.kind {
                     TyKind::Tuple(ts) => ts.iter().collect(),
@@ -1254,9 +1260,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             } => {
                 let recv = self.expr(receiver);
                 let base = self.deep(&recv).strip_refs().clone();
-                // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` / `&mut q`.
+                // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` /
+                // `&mut q`, and so does `reader.read()` on a message reader.
                 if let Ty::Query(_) = base
-                    && matches!(method.name.as_str(), "iter" | "iter_mut")
+                    && matches!(method.name.as_str(), "iter" | "iter_mut" | "read")
                     && args.is_empty()
                 {
                     return Ty::Ref(method.name == "iter_mut", Box::new(base));

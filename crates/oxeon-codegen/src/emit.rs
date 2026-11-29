@@ -459,6 +459,26 @@ impl Emitter<'_, '_> {
                         self.emit(I::I32Const(layout.size as i32));
                         self.emit(I::Call(import));
                     }
+                    HostFn::Write(message) => {
+                        let index = self.calls.borrow_mut().component(message)?;
+                        let import = self.calls.borrow_mut().import("write");
+                        // (type index, address, size)
+                        let Operand::Copy(place) = &args[0] else {
+                            return Err("writes a constant message".to_owned());
+                        };
+                        let Access::Memory {
+                            base,
+                            offset,
+                            layout,
+                        } = self.access(place)?
+                        else {
+                            return Err("writes a message it can't address".to_owned());
+                        };
+                        self.emit(I::I32Const(index as i32));
+                        self.push_address(base, offset);
+                        self.emit(I::I32Const(layout.size as i32));
+                        self.emit(I::Call(import));
+                    }
                     HostFn::Despawn => {
                         let import = self.calls.borrow_mut().import("despawn");
                         self.operand(&args[0])?;
