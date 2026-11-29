@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Oxeon: Rust-like mods for Bevy games</title>
+  <meta name="description" content="Oxeon is a scripting language for modding Bevy games. Rust's syntax and ownership, compiled to WebAssembly and run in a sandbox, using Bevy's own ECS and reflection.">
+  <link rel="canonical" href="https://oxeon.dev/">
+  <meta name="theme-color" content="#16141f">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://oxeon.dev/">
+  <meta property="og:title" content="Oxeon: Rust-like mods for Bevy games">
+  <meta property="og:description" content="Rust's syntax and ownership, compiled to WebAssembly and run in a sandbox, using Bevy's own ECS and reflection.">
+  <meta property="og:image" content="https://oxeon.dev/og.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="/" aria-label="Oxeon home">
+        <img src="/logo.svg" alt="" width="32" height="32">
+        <span>Oxeon</span>
+      </a>
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#how">How it works</a></li>
+          <li><a href="#start">Get started</a></li>
+          <li><a href="#roadmap">Roadmap</a></li>
+          <li><a class="nav-gh" href="https://github.com/kcuwashere/oxeon">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero">
+      <div class="wrap hero-inner">
+        <div class="hero-copy">
+          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; v0.0.1</p>
+          <h1>Rust-like mods<br>for <span class="grad">Bevy games</span></h1>
+          <p class="lede">
+            Oxeon is a scripting language with Rust&rsquo;s syntax and ownership model.
+            Mods compile to WebAssembly, run in a sandbox, and use Bevy&rsquo;s own ECS
+            and reflection, so a mod looks just like Bevy code.
+          </p>
+          <div class="cta">
+            <a class="btn btn-primary" href="#start">Get started</a>
+            <a class="btn btn-ghost" href="https://github.com/kcuwashere/oxeon">View on GitHub</a>
+          </div>
+        </div>
+
+        <figure class="code-window" aria-label="An example Oxeon mod">
+          <div class="code-bar">
+            <span class="lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span class="code-file">mods/regen.ox</span>
+          </div>
+<pre><code><span class="c">// Regenerate health over time.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="k">struct</span> <span class="t">Regen</span> {
+    per_sec: <span class="t">f32</span>,
+}
+
+<span class="k">fn</span> <span class="f">regen</span>(
+    time: <span class="t">Res</span>&lt;<span class="t">Time</span>&gt;,
+    <span class="k">mut</span> q: <span class="t">Query</span>&lt;(&amp;<span class="k">mut</span> <span class="t">Health</span>, &amp;<span class="t">Regen</span>)&gt;,
+) {
+    <span class="k">for</span> (<span class="k">mut</span> hp, regen) <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        hp.<span class="n">0</span> += regen.per_sec * time.<span class="f">delta_secs</span>();
+    }
+}
+
+<span class="k">pub fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, regen);
+}</code></pre>
+        </figure>
+      </div>
+    </section>
+
+    <section id="features" class="section">
+      <div class="wrap">
+        <h2>Why Oxeon</h2>
+        <p class="section-lede">Modding should feel like writing the game itself, without letting a mod take the game down.</p>
+        <ul class="features">
+          <li class="feature">
+            <div class="feature-head"><h3>Rust you already know</h3><span class="pill pill-done">Parser works</span></div>
+            <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, pattern matching and <code>?</code>. A mod that sticks to the core also compiles as a native Bevy plugin.</p>
+          </li>
+          <li class="feature">
+            <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">In progress</span></div>
+            <p>Each mod runs in its own WebAssembly instance with a fuel budget. It can only touch what the game grants it, and a mod that traps is disabled while the game keeps running.</p>
+          </li>
+          <li class="feature">
+            <div class="feature-head"><h3>Bevy-native</h3><span class="pill pill-wip">In progress</span></div>
+            <p>Mods use Bevy&rsquo;s own ECS and reflection. Bindings come from the game&rsquo;s type registry, so mods see its real components and resources, fully type-checked.</p>
+          </li>
+          <li class="feature">
+            <div class="feature-head"><h3>Hot reload</h3><span class="pill pill-plan">Planned</span></div>
+            <p>Edit a mod while the game runs. Mods are Bevy assets, and their state carries across reloads through reflection.</p>
+          </li>
+          <li class="feature">
+            <div class="feature-head"><h3>Fast to compile, fast to run</h3><span class="pill pill-plan">Planned</span></div>
+            <p>Oxeon compiles to WebAssembly, and Wasmtime turns it into native code. Compile time and runtime speed get equal priority.</p>
+          </li>
+          <li class="feature">
+            <div class="feature-head"><h3>Editor support</h3><span class="pill pill-wip">In progress</span></div>
+            <p>A language server and a VS Code extension: highlighting, errors as you type, outline and snippets. Smarter features arrive with the type checker.</p>
+          </li>
+        </ul>
+      </div>
+    </section>
+
+    <section id="how" class="section section-alt">
+      <div class="wrap">
+        <h2>How it works</h2>
+        <p class="section-lede">Your game stays native Rust. Oxeon adds a compiler and a sandbox between the mod and your world. This is the design; the <a href="#roadmap">roadmap</a> shows which parts exist today.</p>
+        <ol class="pipeline">
+          <li><span class="step">1</span><strong><code>.ox</code> source</strong><span>Loaded as a Bevy asset</span></li>
+          <li><span class="step">2</span><strong>Oxeon compiler</strong><span>Parses, type-checks and borrow-checks</span></li>
+          <li><span class="step">3</span><strong>WebAssembly</strong><span>Compiled to native code by Wasmtime</span></li>
+          <li><span class="step">4</span><strong>Sandbox</strong><span>Fuel limits and granted capabilities only</span></li>
+          <li><span class="step">5</span><strong>Bevy World</strong><span>Mod systems run in your schedules</span></li>
+        </ol>
+      </div>
+    </section>
+
+    <section id="start" class="section">
+      <div class="wrap start">
+        <div>
+          <h2>Get started</h2>
+          <p class="section-lede">Add the plugin to your Bevy app, then drop <code>.ox</code> files into your assets folder.</p>
+          <p class="note">
+            Oxeon is in early development. Today the plugin loads and checks mods, but doesn&rsquo;t run them yet.
+            Follow along on <a href="https://github.com/kcuwashere/oxeon">GitHub</a>.
+          </p>
+        </div>
+        <div class="start-code">
+          <figure class="code-window code-small" aria-label="Adding Oxeon to a project">
+            <div class="code-bar"><span class="code-file">Terminal</span></div>
+<pre><code><span class="p">$</span> cargo add oxeon</code></pre>
+          </figure>
+          <figure class="code-window code-small" aria-label="Registering the Oxeon plugin">
+            <div class="code-bar"><span class="code-file">src/main.rs</span></div>
+<pre><code><span class="k">use</span> bevy::prelude::*;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>(<span class="t">DefaultPlugins</span>)
+        .<span class="f">add_plugins</span>(<span class="t">OxeonPlugin</span>::<span class="f">default</span>())
+        .<span class="f">run</span>();
+}</code></pre>
+          </figure>
+        </div>
+      </div>
+    </section>
+
+    <section id="roadmap" class="section section-alt">
+      <div class="wrap">
+        <h2>Roadmap</h2>
+        <p class="section-lede">Oxeon is built in the open. Here&rsquo;s where it stands.</p>
+        <ol class="roadmap">
+          <li class="done"><strong>Foundations</strong><span>Workspace, lexer, sandboxed runtime, Bevy asset loading</span></li>
+          <li class="done"><strong>Parser</strong><span>The full Rust subset, with error recovery</span></li>
+          <li class="done"><strong>Editor tooling</strong><span>Language server and VS Code extension</span></li>
+          <li class="current"><strong>Semantics</strong><span>Name resolution, type checking, borrow checking</span></li>
+          <li><strong>Code generation</strong><span>WebAssembly output, monomorphized generics, inline WAT</span></li>
+          <li><strong>Bevy bridge</strong><span>Generated bindings, mod systems in Bevy schedules</span></li>
+          <li><strong>Mod features</strong><span>Hot reload, async, sandboxed macros</span></li>
+        </ol>
+        <p class="roadmap-more"><a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">Full roadmap on GitHub &rarr;</a></p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-inner">
+      <div class="footer-brand">
+        <img src="/logo.svg" alt="" width="24" height="24">
+        <span>Oxeon</span>
+      </div>
+      <ul class="footer-links">
+        <li><a href="https://github.com/kcuwashere/oxeon">GitHub</a></li>
+        <li><a href="https://crates.io/crates/oxeon">crates.io</a></li>
+        <li><a href="https://docs.rs/oxeon">docs.rs</a></li>
+      </ul>
+      <p class="footer-fine">
+        Open source under MIT or Apache-2.0.
+        Oxeon is an independent project and is not affiliated with or endorsed by the Bevy project.
+      </p>
+    </div>
+  </footer>
+</body>
+</html>

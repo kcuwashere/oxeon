@@ -1,0 +1,28 @@
+[Unit]
+Description=oxeon.dev website (standalone nginx on :8443 behind Cloudflare)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=forking
+PIDFile=/run/oxeon-web/nginx.pid
+RuntimeDirectory=oxeon-web
+StateDirectory=oxeon-web
+LogsDirectory=oxeon-web
+ExecStartPre=/usr/sbin/nginx -e /var/log/oxeon-web/error.log -t -q -c /etc/oxeon-web/nginx.conf
+ExecStart=/usr/sbin/nginx -e /var/log/oxeon-web/error.log -c /etc/oxeon-web/nginx.conf
+ExecReload=/usr/sbin/nginx -e /var/log/oxeon-web/error.log -t -q -c /etc/oxeon-web/nginx.conf
+ExecReload=/bin/kill -HUP $MAINPID
+ExecStop=/bin/kill -QUIT $MAINPID
+Restart=on-failure
+RestartSec=2s
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target
