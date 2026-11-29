@@ -328,6 +328,13 @@ pub struct TypeckResults {
     /// Where a reference becomes a `&dyn Trait` (by the expression's span):
     /// the referenced type and the trait.
     pub dyn_coercions: HashMap<Span, (Ty, DefId)>,
+    /// Operators on structs and enums (`a + b`, `-a`, `a += b`), by the
+    /// expression's span: the method they call (`Add::add` of the type's
+    /// impl). Its type arguments are in [`TypeckResults::call_type_args`].
+    pub operator_methods: HashMap<Span, DefId>,
+    /// Each function's return type, as the checker lowered it (it knows
+    /// `Self::Output` in an impl).
+    pub fn_returns: HashMap<DefId, Ty>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -431,6 +438,9 @@ struct Tables<'a> {
     vec_def: Option<DefId>,
     /// The prelude's `Box`, which is [`Ty::Box`].
     box_def: Option<DefId>,
+    /// Associated types an impl defines (`type Output = Vec3;`), with the
+    /// impl's `Self` and generic parameters.
+    assoc_types: HashMap<DefId, (ast::Ty, Ty, HashSet<DefId>)>,
 }
 
 impl<'a> Tables<'a> {
@@ -450,6 +460,7 @@ impl<'a> Tables<'a> {
             fn_bounds: HashMap::new(),
             trait_bounds: HashMap::new(),
             consts: HashMap::new(),
+            assoc_types: HashMap::new(),
             vec_def: prelude_struct(res, "Vec"),
             box_def: prelude_struct(res, "Box"),
         }
@@ -575,6 +586,11 @@ impl<'a> Tables<'a> {
                             }
                         }
                         DefKind::GenericParam if allowed.contains(&d) => Ty::Param(d),
+                        // `Self::Output` in an impl that says `type Output = Vec3;`.
+                        DefKind::AssocType => match self.assoc_types.get(&d) {
+                            Some((ty, self_ty, allowed)) => self.lower(ty, self_ty, allowed),
+                            None => Ty::Unknown,
+                        },
                         _ => Ty::Unknown,
                     },
                     None if path.segments.len() == 1 && path.segments[0].ident.name == "Self" => {
@@ -890,6 +906,18 @@ impl Visitor for Collect<'_, '_> {
                     self_ty: impl_self(self.tables, i),
                     generics: self.tables.generics(&i.generics),
                 };
+                for assoc in &i.items {
+                    if let ast::AssocItemKind::Type {
+                        name, ty: Some(ty), ..
+                    } = &assoc.kind
+                        && let Some(def) = self.tables.named(name)
+                    {
+                        let allowed = ctx.generics.iter().copied().collect();
+                        self.tables
+                            .assoc_types
+                            .insert(def, (ty.clone(), ctx.self_ty.clone(), allowed));
+                    }
+                }
                 self.ctx.push(ctx);
                 visit::walk_item(self, item);
                 self.ctx.pop();
@@ -1043,6 +1071,8 @@ struct FnCx<'t, 'a> {
     expr_types: Vec<(Span, Ty)>,
     member_refs: Vec<Reference>,
     call_type_args: Vec<(Span, Vec<Ty>)>,
+    operator_methods: Vec<(Span, DefId)>,
+    fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,
     /// The type the next expression is expected to have (a function's
@@ -1077,6 +1107,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             expr_types: Vec::new(),
             member_refs: Vec::new(),
             call_type_args: Vec::new(),
+            operator_methods: Vec::new(),
+            fn_returns: Vec::new(),
             closures: HashMap::new(),
             dyn_coercions: Vec::new(),
             copy_checks: Vec::new(),
@@ -1384,6 +1416,109 @@ impl<'t, 'a> FnCx<'t, 'a> {
         Ty::Adt(vec, vec![elem])
     }
 
+    /// Whether an operator on these operands is a method call: one of them
+    /// is a struct or enum (`Vec3 + Vec3`, or `f32 * Vec3`).
+    fn has_operator_impls(&self, l: &Ty, r: &Ty) -> bool {
+        matches!(self.shallow(l), Ty::Adt(..)) || matches!(self.shallow(r), Ty::Adt(..))
+    }
+
+    /// The type an operator method may be on, for a left-hand operand of
+    /// type `ty`: its struct or enum, or its primitive type (a float
+    /// literal could be either float type).
+    fn operator_owners(&self, ty: &Ty) -> Vec<DefId> {
+        match self.shallow(ty) {
+            Ty::Adt(d, _) => vec![d],
+            Ty::Ref(_, inner) => self.operator_owners(&inner),
+            Ty::Infer(v) if self.vars[v as usize].0 == VarKind::Float => {
+                [FloatTy::F32, FloatTy::F64]
+                    .iter()
+                    .filter_map(|f| self.t.primitive(&Ty::Float(*f)))
+                    .collect()
+            }
+            t => self.t.primitive(&t).into_iter().collect(),
+        }
+    }
+
+    /// Whether a value of type `arg` could be passed where `param` is
+    /// expected, without inferring anything (to choose between impls such
+    /// as `Mul<f32>` and `Mul<Vec3>`).
+    fn could_pass(&self, arg: &Ty, param: &Ty) -> bool {
+        match (self.shallow(arg), param) {
+            (_, Ty::Param(_) | Ty::Unknown) | (Ty::Unknown, _) => true,
+            (Ty::Infer(v), p) => match self.vars[v as usize].0 {
+                VarKind::Int => matches!(p, Ty::Int(_)),
+                VarKind::Float => matches!(p, Ty::Float(_)),
+                VarKind::General => true,
+            },
+            (Ty::Adt(a, _), Ty::Adt(b, _)) => a == *b,
+            (Ty::Ref(_, a), Ty::Ref(_, b)) => self.could_pass(&a, b),
+            (a, b) => {
+                std::mem::discriminant(&a) == std::mem::discriminant(b)
+                    && !matches!(a, Ty::Adt(..) | Ty::Ref(..))
+            }
+        }
+    }
+
+    /// An operator on a struct or enum: a call of its method `name`
+    /// (`add`, `add_assign`, `neg`, ...), chosen among the impls by the
+    /// other operand's type. `operands` are the method's arguments, `self`
+    /// first.
+    fn operator(&mut self, name: &str, symbol: &str, operands: &[(Ty, Span)], span: Span) -> Ty {
+        let self_ty = match &operands[0].0 {
+            Ty::Ref(true, inner) => (**inner).clone(),
+            t => t.clone(),
+        };
+        let found = self
+            .operator_owners(&self_ty)
+            .into_iter()
+            .find_map(|owner| {
+                self.t.res.defs.iter().enumerate().find_map(|(i, d)| {
+                    let def = DefId(i as u32);
+                    if d.kind != DefKind::Method || d.parent != Some(owner) || d.name != name {
+                        return None;
+                    }
+                    let (params, ..) = self.t.signature(def)?;
+                    let fits = operands
+                        .iter()
+                        .skip(1)
+                        .zip(params.iter().skip(1))
+                        .all(|((arg, _), p)| self.could_pass(arg, p));
+                    fits.then_some(def)
+                })
+            });
+        let Some(def) = found else {
+            let other = operands
+                .get(1)
+                .map(|(t, _)| format!(" and `{}`", self.describe(t)))
+                .unwrap_or_default();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!("no `{symbol}` for `{}`{other}", self.describe(&self_ty)),
+                    span,
+                )
+                .with_note(format!(
+                    "implement the operator's trait for the type: `impl {} for {} {{ fn {name}(..) }}`",
+                    operator_trait(name),
+                    self.describe(&self_ty)
+                ))
+                .with_code("no_operator_impl"),
+            );
+            return Ty::Unknown;
+        };
+        let Some((params, ret, _, generics)) = self.t.signature(def) else {
+            return Ty::Unknown;
+        };
+        let map = self.instantiate(&generics);
+        for ((arg, arg_span), param) in operands.iter().zip(&params) {
+            self.coerce(arg, &param.subst(&map), *arg_span);
+        }
+        self.call_type_args
+            .push((span, generics.iter().map(|g| map[g].clone()).collect()));
+        self.member_refs.push(Reference { span, def });
+        self.operator_methods.push((span, def));
+        ret.subst(&map)
+    }
+
     fn finish(self, out: &mut TypeckResults) {
         for (span, ty) in &self.expr_types {
             out.expr_types.insert(*span, self.finalize(ty));
@@ -1408,6 +1543,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         for (span, ty, tr) in &self.dyn_coercions {
             out.dyn_coercions.insert(*span, (self.finalize(ty), *tr));
+        }
+        out.operator_methods
+            .extend(self.operator_methods.iter().copied());
+        for (def, ty) in &self.fn_returns {
+            out.fn_returns.insert(*def, self.finalize(ty));
         }
         for (span, args) in &self.call_type_args {
             let args = args.iter().map(|t| self.finalize(t)).collect();
@@ -1485,6 +1625,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             f.sig.ret.as_ref().map_or(Ty::Unit, |r| self.lower(r))
         };
         let ret = self.ret.clone();
+        if let Some(def) = self.t.named(&f.sig.name) {
+            self.fn_returns.push((def, ret.clone()));
+        }
         self.expected = Some(ret.clone());
         let body_ty = self.block(body);
         let span = body.tail().map_or(body.span, |e| e.span);
@@ -1581,6 +1724,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         Ty::Ref(_, inner) | Ty::Box(inner) => *inner,
                         _ => Ty::Unknown,
                     },
+                    UnaryOp::Neg | UnaryOp::Not if self.has_operator_impls(&t, &Ty::Unit) => {
+                        let (name, symbol) = if *op == UnaryOp::Neg {
+                            ("neg", "-")
+                        } else {
+                            ("not", "!")
+                        };
+                        self.operator(name, symbol, &[(t, expr.span)], e.span)
+                    }
                     UnaryOp::Not => {
                         let t = self.shallow(&t);
                         if matches!(t, Ty::Ref(..)) {
@@ -1605,6 +1756,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::AssignOp { op, lhs, rhs } => {
                 let l = self.expr(lhs);
                 let r = self.expr(rhs);
+                if self.has_operator_impls(&l, &r) {
+                    // `a += b` is `AddAssign::add_assign(&mut a, b)`.
+                    let name = operator_name(*op)
+                        .map(|n| format!("{n}_assign"))
+                        .unwrap_or_default();
+                    let symbol = format!("{}=", op.symbol());
+                    let target = Ty::Ref(true, Box::new(l));
+                    self.operator(&name, &symbol, &[(target, lhs.span), (r, rhs.span)], e.span);
+                    return Ty::Unit;
+                }
                 if !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
                     let (l, r) = (
                         self.shallow(&l).strip_refs().clone(),
@@ -2504,6 +2665,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 Ty::Bool
             }
+            _ if self.has_operator_impls(&l, &r) => {
+                let name = operator_name(op).unwrap_or("");
+                self.operator(name, op.symbol(), &[(l, lhs.span), (r, rhs.span)], span)
+            }
             BinaryOp::Shl | BinaryOp::Shr => self.shallow(&l).strip_refs().clone(),
             _ => {
                 // Arithmetic and bit operators: both sides the same numeric
@@ -2671,3 +2836,42 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
 #[cfg(test)]
 mod tests;
+
+/// The method a binary operator calls on a struct or enum (`+` is
+/// `Add::add`).
+fn operator_name(op: BinaryOp) -> Option<&'static str> {
+    Some(match op {
+        BinaryOp::Add => "add",
+        BinaryOp::Sub => "sub",
+        BinaryOp::Mul => "mul",
+        BinaryOp::Div => "div",
+        BinaryOp::Rem => "rem",
+        BinaryOp::BitAnd => "bitand",
+        BinaryOp::BitOr => "bitor",
+        BinaryOp::BitXor => "bitxor",
+        BinaryOp::Shl => "shl",
+        BinaryOp::Shr => "shr",
+        _ => return None,
+    })
+}
+
+/// The trait of an operator method (`add` is `Add`, `add_assign` is
+/// `AddAssign`).
+fn operator_trait(method: &str) -> String {
+    let (base, assign) = match method.strip_suffix("_assign") {
+        Some(b) => (b, "Assign"),
+        None => (method, ""),
+    };
+    let base = match base {
+        "bitand" => "BitAnd".to_owned(),
+        "bitor" => "BitOr".to_owned(),
+        "bitxor" => "BitXor".to_owned(),
+        b => {
+            let mut c = b.chars();
+            c.next()
+                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                .unwrap_or_default()
+        }
+    };
+    format!("{base}{assign}")
+}

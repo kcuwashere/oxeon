@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Operators on your own types are typed through their `std::ops` impls (`a + b`, `-a`, `a += b`), and a missing impl is an error.
 ## 0.0.6 (preview)
 
 The editor knows more of the language: the borrow checker, traits, `Vec`, `Box` and Rust's methods on numbers.

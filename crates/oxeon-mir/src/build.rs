@@ -107,8 +107,20 @@ pub fn build_fn(cx: &Context, f: &ast::FnItem) -> Result<Body> {
             .ok_or("has an untyped parameter")?;
         params.push((def, ty.clone()));
     }
-    let ret = f.sig.ret.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res));
+    let ret = return_type(f, res, types);
     build(cx, body, &params, ret, &HashMap::new())
+}
+
+/// A function's return type: as written, or as the type checker lowered it
+/// when only it knows (`-> Self::Output` in an impl).
+pub fn return_type(f: &ast::FnItem, res: &Resolution, types: &TypeckResults) -> Ty {
+    let written = f.sig.ret.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res));
+    if written.is_known() {
+        return written;
+    }
+    def_named(res, &f.sig.name)
+        .and_then(|d| types.fn_returns.get(&d).cloned())
+        .unwrap_or(written)
 }
 
 /// The definition of a function's `self` parameter.
@@ -499,9 +511,24 @@ impl Builder<'_> {
                 op: UnaryOp::Deref, ..
             }
             | ExprKind::Field { .. } => Ok(Operand::Copy(self.place(e)?)),
+            // `-v` on a struct: `Neg::neg(v)`.
+            ExprKind::Unary { expr, .. } if self.types.operator_methods.contains_key(&e.span) => {
+                let def = self.types.operator_methods[&e.span];
+                let v = self.expr(expr)?;
+                Ok(self.call(def, vec![v], ty, e.span))
+            }
             ExprKind::Unary { op, expr } => {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty, Rvalue::Unary(*op, v)))
+            }
+            // `a + b` on a struct: `Add::add(a, b)`.
+            ExprKind::Binary { lhs, rhs, .. }
+                if self.types.operator_methods.contains_key(&e.span) =>
+            {
+                let def = self.types.operator_methods[&e.span];
+                let a = self.expr(lhs)?;
+                let b = self.expr(rhs)?;
+                Ok(self.call(def, vec![a, b], ty, e.span))
             }
             ExprKind::Binary { op, lhs, rhs } => match op {
                 BinaryOp::And | BinaryOp::Or => self.short_circuit(*op, lhs, rhs),
@@ -515,6 +542,28 @@ impl Builder<'_> {
                 let v = self.expr(rhs)?;
                 let place = self.place_for_write(lhs)?;
                 self.assign_as(place, Rvalue::Use(v), StatementKind::User);
+                Ok(Operand::unit())
+            }
+            // `a += b` on a struct: `AddAssign::add_assign(&mut a, b)`.
+            ExprKind::AssignOp { lhs, rhs, .. }
+                if self.types.operator_methods.contains_key(&e.span) =>
+            {
+                let def = self.types.operator_methods[&e.span];
+                let v = self.expr(rhs)?;
+                let place = self.place_for_write(lhs)?;
+                let target = Ty::Ref(true, Box::new(self.ty(lhs)?));
+                let r = self.temp(target);
+                self.assign_as(
+                    Place::local(r),
+                    Rvalue::Ref(true, place),
+                    StatementKind::TwoPhaseBorrow,
+                );
+                self.call(
+                    def,
+                    vec![Operand::Copy(Place::local(r)), v],
+                    Ty::Unit,
+                    e.span,
+                );
                 Ok(Operand::unit())
             }
             ExprKind::AssignOp { op, lhs, rhs } => {

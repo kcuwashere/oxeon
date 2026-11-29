@@ -143,6 +143,54 @@ impl<T> Box<T> {
     }
 }
 
+
+// Operators: `a + b` on a struct or enum calls `Add::add` of its impl, and
+// so on. As in Rust's `std::ops`.
+/// `a + b`.
+pub trait Add<Rhs = Self> { type Output; fn add(self, rhs: Rhs) -> Self::Output; }
+/// `a += b`.
+pub trait AddAssign<Rhs = Self> { fn add_assign(&mut self, rhs: Rhs); }
+/// `a - b`.
+pub trait Sub<Rhs = Self> { type Output; fn sub(self, rhs: Rhs) -> Self::Output; }
+/// `a -= b`.
+pub trait SubAssign<Rhs = Self> { fn sub_assign(&mut self, rhs: Rhs); }
+/// `a * b`.
+pub trait Mul<Rhs = Self> { type Output; fn mul(self, rhs: Rhs) -> Self::Output; }
+/// `a *= b`.
+pub trait MulAssign<Rhs = Self> { fn mul_assign(&mut self, rhs: Rhs); }
+/// `a / b`.
+pub trait Div<Rhs = Self> { type Output; fn div(self, rhs: Rhs) -> Self::Output; }
+/// `a /= b`.
+pub trait DivAssign<Rhs = Self> { fn div_assign(&mut self, rhs: Rhs); }
+/// `a % b`.
+pub trait Rem<Rhs = Self> { type Output; fn rem(self, rhs: Rhs) -> Self::Output; }
+/// `a %= b`.
+pub trait RemAssign<Rhs = Self> { fn rem_assign(&mut self, rhs: Rhs); }
+/// `a & b`.
+pub trait BitAnd<Rhs = Self> { type Output; fn bitand(self, rhs: Rhs) -> Self::Output; }
+/// `a &= b`.
+pub trait BitAndAssign<Rhs = Self> { fn bitand_assign(&mut self, rhs: Rhs); }
+/// `a | b`.
+pub trait BitOr<Rhs = Self> { type Output; fn bitor(self, rhs: Rhs) -> Self::Output; }
+/// `a |= b`.
+pub trait BitOrAssign<Rhs = Self> { fn bitor_assign(&mut self, rhs: Rhs); }
+/// `a ^ b`.
+pub trait BitXor<Rhs = Self> { type Output; fn bitxor(self, rhs: Rhs) -> Self::Output; }
+/// `a ^= b`.
+pub trait BitXorAssign<Rhs = Self> { fn bitxor_assign(&mut self, rhs: Rhs); }
+/// `a << b`.
+pub trait Shl<Rhs = Self> { type Output; fn shl(self, rhs: Rhs) -> Self::Output; }
+/// `a <<= b`.
+pub trait ShlAssign<Rhs = Self> { fn shl_assign(&mut self, rhs: Rhs); }
+/// `a >> b`.
+pub trait Shr<Rhs = Self> { type Output; fn shr(self, rhs: Rhs) -> Self::Output; }
+/// `a >>= b`.
+pub trait ShrAssign<Rhs = Self> { fn shr_assign(&mut self, rhs: Rhs); }
+/// `-a`.
+pub trait Neg { type Output; fn neg(self) -> Self::Output; }
+/// `!a`.
+pub trait Not { type Output; fn not(self) -> Self::Output; }
+
 // Memory intrinsics, for the prelude's own types. Code generation does
 // these directly; their bodies never run.
 pub fn __alloc(size: usize, align: usize) -> usize { panic!() }

@@ -764,6 +764,64 @@ mod tests {
     }
 
     #[test]
+    fn operators_on_your_own_types() {
+        use oxeon_runtime::Value::F32;
+        let src = "use std::ops::Add;\n\
+                   #[derive(Clone, Copy)] struct V { x: f32, y: f32 }\n\
+                   impl Add for V { type Output = V; fn add(self, o: V) -> V { V { x: self.x + o.x, y: self.y + o.y } } }\n\
+                   impl Sub for V { type Output = Self; fn sub(self, o: V) -> Self::Output { V { x: self.x - o.x, y: self.y - o.y } } }\n\
+                   impl Mul<f32> for V { type Output = V; fn mul(self, k: f32) -> V { V { x: self.x * k, y: self.y * k } } }\n\
+                   impl Mul<V> for V { type Output = f32; fn mul(self, o: V) -> f32 { self.x * o.x + self.y * o.y } }\n\
+                   impl Mul<V> for f32 { type Output = V; fn mul(self, v: V) -> V { V { x: self * v.x, y: self * v.y } } }\n\
+                   impl Neg for V { type Output = V; fn neg(self) -> V { V { x: -self.x, y: -self.y } } }\n\
+                   impl AddAssign for V { fn add_assign(&mut self, o: V) { self.x += o.x; self.y += o.y; } }\n\
+                   #[derive(Clone, Copy)] struct W<T> { v: T }\n\
+                   impl<T: Add<Output = T>> Add for W<T> { type Output = W<T>; fn add(self, o: W<T>) -> W<T> { W { v: self.v + o.v } } }\n\
+                   fn arithmetic() -> f32 { let a = V { x: 1.0, y: 2.0 }; let c = a + V { x: 3.0, y: 4.0 } - V { x: 0.5, y: 0.5 }; c.x * 10.0 + c.y }\n\
+                   fn by_type() -> f32 { let a = V { x: 1.0, y: 2.0 }; let b = a * 3.0; let c = 2.0 * a; let d = a * a; b.y * 100.0 + c.x * 10.0 + d }\n\
+                   fn unary_and_assign() -> f32 { let mut a = V { x: 1.0, y: 2.0 }; a += V { x: 1.0, y: 1.0 }; a += -a * 0.5; a.x * 10.0 + a.y }\n\
+                   fn generic() -> f32 { (W { v: 2.0 } + W { v: 40.0 }).v }";
+        let call = |f: &str| run(src, f, &[]).unwrap();
+        assert_eq!(call("arithmetic"), [F32(40.5)]);
+        // `Mul<f32>`, `Mul<V> for f32` and `Mul<V>`, chosen by the operand types.
+        assert_eq!(call("by_type"), [F32(600.0 + 20.0 + 5.0)]);
+        assert_eq!(call("unary_and_assign"), [F32(10.0 + 1.5)]);
+        assert_eq!(call("generic"), [F32(42.0)]);
+    }
+
+    #[test]
+    fn operators_need_an_impl_and_follow_ownership() {
+        let errors = |body: &str| {
+            super::compile(&format!(
+                "struct P {{ x: i32 }}\n\
+                 impl Add for P {{ type Output = P; fn add(self, o: P) -> P {{ P {{ x: self.x + o.x }} }} }}\n\
+                 impl AddAssign for P {{ fn add_assign(&mut self, o: P) {{ self.x += o.x; }} }}\n\
+                 fn f() {{ {body} }}"
+            ))
+            .err()
+            .map(|e| e.into_iter().map(|d| d.message).collect::<Vec<_>>())
+            .unwrap_or_default()
+        };
+        assert_eq!(
+            errors("let a = P { x: 1 }; let c = a * 2;"),
+            ["no `*` for `P` and `{integer}`"]
+        );
+        assert_eq!(
+            errors("let a = P { x: 1 }; let c = -a;"),
+            ["no `-` for `P`"]
+        );
+        // `a + b` takes both by value.
+        assert_eq!(
+            errors("let a = P { x: 1 }; let b = P { x: 2 }; let c = a + b; let d = a;"),
+            ["use of moved value `a`"]
+        );
+        assert_eq!(
+            errors("let a = P { x: 1 }; a += P { x: 2 };"),
+            ["cannot borrow `a` as mutable, as `a` isn't declared `mut`"]
+        );
+    }
+
+    #[test]
     fn vec_macro() {
         use oxeon_runtime::Value::{I32, I64};
         let src = "#[derive(Clone, Copy)] struct Point { x: i32, y: i32 }\n\

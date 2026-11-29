@@ -105,6 +105,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Traits, implemented with `impl Trait for Type`: methods through bounds (`T: Shape`, `T: A + B`), default methods, and `&dyn Trait` for values of different types behind one reference type, with a check that the trait can be used that way
 - Closures, which capture by reference (`&`, or `&mut` for variables they change) or by value with `move`. They can be called directly or passed to generic functions with `Fn`, `FnMut` and `FnOnce` bounds, and their parameter types are inferred from those bounds, so `|v| v + 1` needs no annotations
 - `Option` and `Result`, with methods such as `is_some`, `unwrap_or`, `ok_or`, `ok`, `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and` and `map_err`, and the `?` operator. `?` doesn't convert errors with `From` yet, so both sides must have the same error type
+- Operators on your own types, through Rust's `std::ops` traits: `impl Add for Vec2 { type Output = Vec2; fn add(self, o: Vec2) -> Vec2 { .. } }` makes `a + b` work, and `impl Mul<f32> for Vec2` next to `impl Mul<Vec2> for Vec2` are told apart by the operand types. `+=` and the other compound assignments use `AddAssign` and so on, and `-v` uses `Neg`
 - `Box<T>` and `Box<dyn Trait>`, so a list can own values of different types: `Vec<Box<dyn Shape>>`. Branches of `if` and `match`, and function arguments, become a `Box<dyn Trait>` where one is expected, as in Rust
 - `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range) and `for x in &v` or `&mut v`. Memory comes from an arena that's freed after each system call, and each mod's memory is capped
 - A borrow checker like Rust's: moves (including partial moves) and `Copy` types, `mut` and `&mut`, and conflicting borrows with non-lexical lifetimes. Its errors appear in the editor as you type
@@ -1149,7 +1150,7 @@ fn start_loading(commands: &mut Commands, reader: AssetReader) {
 
 Page: https://oxeon.dev/examples/ecs/
 
-Status: Partly works today. Most of this works today: components the mod defines, `Commands`, `Entity`, `Without` and other filters, messages, `Res<Time>`, game resources, and systems added in `Startup` and `Update`, including with `.chain()`; see [Mods that run today](https://oxeon.dev/examples/mods/). `Transform` works too: its fields are structs. Not yet: resources the mod defines (`ModSettings`), `Vec3` methods such as `Vec3::new` and operators such as `+` on vectors, float methods such as `cos`, and `info!`.
+Status: Partly works today. Most of this works today: components the mod defines, `Commands`, `Entity`, `Without` and other filters, messages, `Res<Time>`, game resources, and systems added in `Startup` and `Update`, including with `.chain()`; see [Mods that run today](https://oxeon.dev/examples/mods/). `Transform` works too: its fields are structs. Not yet: resources the mod defines (`ModSettings`), `Vec3` methods such as `Vec3::new` and operators such as `+` on vectors (operators work on a mod's own types), float methods such as `cos`, and `info!`.
 
 A mod is a Bevy plugin. It exports `pub fn plugin(app: &mut App)`, and in it registers its resources, messages and systems with Bevy's own API.
 
