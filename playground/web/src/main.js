@@ -2,11 +2,20 @@
 // in a worker), and the game they run in (Bevy, built for the web).
 import * as monaco from "./monaco.js";
 import { LanguageClient, registerProviders, markers } from "./lsp.js";
-import initGame, { start, load_mod, unload_mod, set_listener } from "../../dist/oxeon_playground.js";
+import initGame, {
+  start, load_mod, unload_mod, set_listener, set_paused, reset_hud,
+} from "../../dist/oxeon_playground.js";
 
 // Asset URLs, filled in by the build (their names have content hashes).
 const ASSETS = __ASSETS__;
-const TEMPLATES = ["ship.ox", "orbit.ox", "rain.ox"];
+// The examples, in the order a new visitor sees them.
+const TEMPLATES = ["breakout.ox", "ship.ox", "orbit.ox", "rain.ox"];
+const DESCRIPTIONS = {
+  "breakout.ox": "Bricks, a paddle and a ball",
+  "ship.ox": "A ship that flies and shoots",
+  "orbit.ox": "Circles in orbit, changing color",
+  "rain.ox": "Catch the rain with the mouse",
+};
 const STORAGE = "oxeon-play:v1:";
 const NEW_MOD = `// A new mod. Spawn things with a Transform and a Shape, and move them.
 
@@ -102,22 +111,57 @@ const editor = monaco.editor.create(document.getElementById("editor"), {
   minimap: { enabled: false },
   scrollBeyondLastLine: false,
   "semanticHighlighting.enabled": true,
+  "bracketPairColorization.enabled": true,
+  guides: { bracketPairs: "active", indentation: true },
+  stickyScroll: { enabled: true },
+  inlayHints: { enabled: "on" },
+  fixedOverflowWidgets: true,
   tabSize: 4,
 });
+
+// ---- The console.
 
 const consoleEl = document.getElementById("console");
 // A mod that logs every frame would fill the page: keep the newest lines.
 const MAX_CONSOLE_LINES = 500;
-function log(text, kind = "") {
+
+/** Adds a line: text, or nodes (links and buttons). */
+function log(content, kind = "") {
   const atBottom = consoleEl.scrollHeight - consoleEl.scrollTop - consoleEl.clientHeight < 8;
   const line = document.createElement("div");
-  line.textContent = text;
+  if (typeof content === "string") line.textContent = content;
+  else line.append(...content);
   if (kind) line.className = kind;
   consoleEl.append(line);
   while (consoleEl.childElementCount > MAX_CONSOLE_LINES) consoleEl.firstElementChild.remove();
   if (atBottom) consoleEl.scrollTop = consoleEl.scrollHeight;
+  return line;
 }
 document.getElementById("clear-console").addEventListener("click", () => consoleEl.replaceChildren());
+
+/** A button that looks like a link, for the console. */
+function consoleButton(text, onClick) {
+  const b = document.createElement("button");
+  b.type = "button";
+  b.className = "play-link";
+  b.textContent = text;
+  b.addEventListener("click", onClick);
+  return b;
+}
+
+/** Compiler output, with each `--> file:line:col` a link to that place. */
+function withLocations(text) {
+  const nodes = [];
+  let last = 0;
+  for (const m of text.matchAll(/([\w.-]+\.ox):(\d+):(\d+)/g)) {
+    nodes.push(text.slice(last, m.index));
+    const [, name, line, column] = m;
+    nodes.push(consoleButton(m[0], () => reveal(name, Number(line), Number(column))));
+    last = m.index + m[0].length;
+  }
+  nodes.push(text.slice(last));
+  return nodes;
+}
 
 // How each logging macro's lines look.
 const LOG_STYLES = {
@@ -130,20 +174,26 @@ const LOG_STYLES = {
   eprint: ["", "error"],
 };
 
+// ---- Mods: one editor model per file, saved in this browser.
+
 const files = new Map(); // name -> { model, template, status }
 let current = null;
 let gameReady = false;
 
-function savedNames() {
+function stored(key, fallback) {
   try {
-    return JSON.parse(localStorage.getItem(STORAGE + "files")) ?? TEMPLATES;
+    return JSON.parse(localStorage.getItem(STORAGE + key)) ?? fallback;
   } catch {
-    return TEMPLATES;
+    return fallback;
   }
 }
 
 function saveNames() {
   localStorage.setItem(STORAGE + "files", JSON.stringify([...files.keys()]));
+}
+
+async function templateText(name) {
+  return (await fetch(ASSETS.templates[name])).text();
 }
 
 function addFile(name, text, template) {
@@ -159,10 +209,14 @@ function addFile(name, text, template) {
     clearTimeout(timer);
     timer = setTimeout(() => sendToGame(name), 600);
   });
+  files.get(name).runNow = () => {
+    clearTimeout(timer);
+    sendToGame(name);
+  };
+  localStorage.setItem(STORAGE + name, text);
   client.notify("textDocument/didOpen", {
     textDocument: { uri: model.uri.toString(), languageId: "oxeon", version: model.getVersionId(), text },
   });
-  if (gameReady) sendToGame(name);
 }
 
 const runAll = document.getElementById("run-all");
@@ -207,65 +261,334 @@ function renderTabs() {
   const tabs = document.querySelector(".play-tabs");
   tabs.replaceChildren();
   for (const [name, file] of files) {
-    const tab = document.createElement("button");
-    tab.type = "button";
+    const tab = document.createElement("div");
     tab.className = "play-tab";
     tab.setAttribute("role", "tab");
     tab.setAttribute("aria-selected", String(name === current));
+    tab.tabIndex = name === current ? 0 : -1;
+    tab.title = `${name}: double-click to rename`;
     const dot = document.createElement("span");
     dot.className = "dot " + file.status;
-    tab.append(dot, name);
-    if (!TEMPLATES.includes(name)) {
-      const close = document.createElement("span");
-      close.className = "close";
-      close.textContent = "×";
-      close.title = "Remove this mod";
-      close.addEventListener("click", (e) => {
-        e.stopPropagation();
-        removeFile(name);
-      });
-      tab.append(close);
-    }
+    const label = document.createElement("span");
+    label.textContent = name;
+    const close = document.createElement("button");
+    close.type = "button";
+    close.className = "close";
+    close.textContent = "×";
+    close.title = `Remove ${name}`;
+    close.setAttribute("aria-label", `Remove ${name}`);
+    close.addEventListener("click", (e) => {
+      e.stopPropagation();
+      removeFile(name);
+    });
+    tab.append(dot, label, close);
     tab.addEventListener("click", () => select(name));
+    tab.addEventListener("dblclick", () => rename(name));
+    tab.addEventListener("keydown", (e) => {
+      const names = [...files.keys()];
+      const i = names.indexOf(name);
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        const next = names[(i + (e.key === "ArrowRight" ? 1 : names.length - 1)) % names.length];
+        select(next);
+        document.querySelector('.play-tab[aria-selected="true"]')?.focus();
+      } else if (e.key === "F2") {
+        rename(name);
+      } else if (e.key === "Delete") {
+        removeFile(name);
+      }
+    });
     tabs.append(tab);
+  }
+  document.getElementById("empty").hidden = files.size > 0;
+  for (const id of ["reset-mod", "download-mod", "share-mod"]) {
+    document.getElementById(id).disabled = current === null;
   }
 }
 
 function select(name) {
-  current = name;
-  editor.setModel(files.get(name).model);
+  current = name ?? null;
+  if (current !== null) editor.setModel(files.get(current).model);
+  else editor.setModel(null);
   syncGame();
   renderTabs();
 }
 
-function removeFile(name) {
+/** Jumps to a place in a mod (from an error in the console). */
+function reveal(name, line, column) {
+  if (!files.has(name)) return;
+  if (name !== current) select(name);
+  editor.revealPositionInCenter({ lineNumber: line, column });
+  editor.setPosition({ lineNumber: line, column });
+  editor.focus();
+}
+
+function closeFile(name) {
   const file = files.get(name);
-  if (!file) return;
   if (running.delete(name)) unload_mod(name);
   client.notify("textDocument/didClose", { textDocument: { uri: file.model.uri.toString() } });
   file.model.dispose();
   files.delete(name);
   localStorage.removeItem(STORAGE + name);
   saveNames();
-  log(`${name} removed`);
-  select(files.keys().next().value);
 }
 
-document.getElementById("new-mod").addEventListener("click", () => {
-  let n = 1;
-  while (files.has(`mod${n}.ox`)) n++;
-  const name = `mod${n}.ox`;
-  addFile(name, NEW_MOD, NEW_MOD);
+function removeFile(name) {
+  const file = files.get(name);
+  if (!file) return;
+  const text = file.model.getValue();
+  const { template } = file;
+  const names = [...files.keys()];
+  const index = names.indexOf(name);
+  closeFile(name);
+  if (current === name) select(names[index + 1] ?? names[index - 1] ?? null);
+  else renderTabs();
+  const line = log([
+    `${name} removed. `,
+    consoleButton("Undo", () => {
+      line.remove();
+      if (files.has(name)) return;
+      addFile(name, text, template);
+      moveTo(name, index);
+      saveNames();
+      select(name);
+    }),
+  ]);
+}
+
+/** Moves the tab `name` to position `index`. */
+function moveTo(name, index) {
+  const entries = [...files.entries()].filter(([n]) => n !== name);
+  entries.splice(index, 0, [name, files.get(name)]);
+  files.clear();
+  for (const [n, f] of entries) files.set(n, f);
+}
+
+/** A name for a new mod that isn't taken: `base.ox`, `base2.ox`, ... */
+function freeName(base) {
+  const stem = base.replace(/\.ox$/, "");
+  let name = `${stem}.ox`;
+  for (let n = 2; files.has(name); n++) name = `${stem}${n}.ox`;
+  return name;
+}
+
+function rename(name) {
+  const file = files.get(name);
+  if (!file) return;
+  let next = prompt("Rename the mod", name)?.trim();
+  if (!next || next === name) return;
+  if (!next.endsWith(".ox")) next += ".ox";
+  if (!/^[\w.-]+\.ox$/.test(next)) {
+    log(`✗ "${next}" isn't a valid name: use letters, digits, "_", "-" and "."`, "error");
+    return;
+  }
+  if (files.has(next)) {
+    log(`✗ There's already a mod named ${next}`, "error");
+    return;
+  }
+  // Keep the tab where it is.
+  const index = [...files.keys()].indexOf(name);
+  const text = file.model.getValue();
+  closeFile(name);
+  addFile(next, text, file.template);
+  moveTo(next, index);
   saveNames();
-  select(name);
+  select(next);
+}
+
+function newFile(name, text, template) {
+  const fresh = freeName(name);
+  addFile(fresh, text, template);
+  saveNames();
+  select(fresh);
+}
+
+// The "+ Add" menu: an empty mod, or one of the examples.
+const addButton = document.getElementById("add-mod");
+const addMenu = document.getElementById("add-menu");
+function closeMenu() {
+  addMenu.hidden = true;
+  addButton.setAttribute("aria-expanded", "false");
+}
+function openMenu() {
+  addMenu.replaceChildren();
+  const item = (title, detail, onClick) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.setAttribute("role", "menuitem");
+    const strong = document.createElement("strong");
+    strong.textContent = title;
+    const small = document.createElement("small");
+    small.textContent = detail;
+    b.append(strong, small);
+    b.addEventListener("click", () => {
+      closeMenu();
+      onClick();
+    });
+    addMenu.append(b);
+  };
+  item("Empty mod", "A square that spins, to start from", () => newFile("mod.ox", NEW_MOD, NEW_MOD));
+  for (const name of TEMPLATES) {
+    item(name, DESCRIPTIONS[name] + (files.has(name) ? " (a fresh copy)" : ""), async () => {
+      const text = await templateText(name);
+      newFile(name, text, text);
+    });
+  }
+  addMenu.hidden = false;
+  addButton.setAttribute("aria-expanded", "true");
+  addMenu.querySelector("button")?.focus();
+}
+addButton.addEventListener("click", () => (addMenu.hidden ? openMenu() : closeMenu()));
+addMenu.addEventListener("keydown", (e) => {
+  const items = [...addMenu.querySelectorAll("button")];
+  const i = items.indexOf(document.activeElement);
+  if (e.key === "Escape") {
+    closeMenu();
+    addButton.focus();
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    items[(i + (e.key === "ArrowDown" ? 1 : items.length - 1)) % items.length].focus();
+  }
+});
+document.addEventListener("click", (e) => {
+  if (!addMenu.hidden && !e.target.closest(".play-menu")) closeMenu();
 });
 
 document.getElementById("reset-mod").addEventListener("click", () => {
   const file = files.get(current);
-  if (file && file.model.getValue() !== file.template) file.model.setValue(file.template);
+  if (file && file.model.getValue() !== file.template) {
+    // An edit, so Ctrl+Z brings the changes back.
+    file.model.pushEditOperations([], [{ range: file.model.getFullModelRange(), text: file.template }], () => null);
+  }
+});
+
+document.getElementById("download-mod").addEventListener("click", () => {
+  const file = files.get(current);
+  if (!file) return;
+  const url = URL.createObjectURL(new Blob([file.model.getValue()], { type: "text/plain" }));
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = current;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+});
+
+// ---- Share links: the mod, compressed, after `#mod=`.
+
+const toBase64Url = (bytes) =>
+  btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
+const fromBase64Url = (text) =>
+  Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
+
+async function compress(text) {
+  const stream = new Blob([text]).stream().pipeThrough(new CompressionStream("deflate-raw"));
+  return toBase64Url(new Uint8Array(await new Response(stream).arrayBuffer()));
+}
+
+async function decompress(data) {
+  const stream = new Blob([fromBase64Url(data)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
+  return new Response(stream).text();
+}
+
+document.getElementById("share-mod").addEventListener("click", async () => {
+  const file = files.get(current);
+  if (!file) return;
+  const data = await compress(file.model.getValue());
+  const url = `${location.origin}${location.pathname}#mod=${encodeURIComponent(current)}:${data}`;
+  try {
+    await navigator.clipboard.writeText(url);
+    log(`Copied a link to ${current}. Whoever opens it gets their own copy.`, "ok");
+  } catch {
+    log([`A link to ${current}: `, Object.assign(document.createElement("a"), { href: url, textContent: "share link" })]);
+  }
+});
+
+/** Opens a mod from a share link, as a new tab. */
+async function openShared() {
+  const m = /^#mod=([^:]+):(.+)$/.exec(location.hash);
+  if (!m) return false;
+  history.replaceState(null, "", location.pathname);
+  try {
+    const name = decodeURIComponent(m[1]).replace(/[^\w.-]/g, "_");
+    const text = await decompress(m[2]);
+    // The same mod again (a link opened twice) isn't added twice.
+    for (const [n, f] of files) {
+      if (f.model.getValue() === text) {
+        select(n);
+        return true;
+      }
+    }
+    newFile(name.endsWith(".ox") ? name : `${name}.ox`, text, text);
+    log(`Opened ${current} from a link.`, "ok");
+    return true;
+  } catch {
+    log("✗ That link's mod couldn't be read: the link may be cut short.", "error");
+    return false;
+  }
+}
+
+// ---- Keys.
+
+// Ctrl+S (or Cmd+S) runs the mod now, instead of the browser saving the page.
+editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => files.get(current)?.runNow());
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key === "s") e.preventDefault();
 });
 
 // ---- The game.
+
+const pauseButton = document.getElementById("pause");
+const paused = () => pauseButton.getAttribute("aria-pressed") === "true";
+function setPaused(p) {
+  pauseButton.setAttribute("aria-pressed", String(p));
+  pauseButton.textContent = p ? "Resume" : "Pause";
+  document.getElementById("paused").hidden = !p;
+  if (gameReady) set_paused(p);
+}
+pauseButton.addEventListener("click", () => setPaused(!paused()));
+document.getElementById("paused").addEventListener("click", () => setPaused(false));
+
+document.getElementById("restart").addEventListener("click", () => {
+  if (!gameReady) return;
+  // Sending a mod again restarts it: what it spawned goes, and it starts
+  // over from its `Startup` systems.
+  reset_hud();
+  for (const name of running) load_mod(name, files.get(name).model.getValue());
+  setPaused(false);
+  document.getElementById("game").focus();
+});
+
+document.getElementById("fullscreen").addEventListener("click", () => {
+  const box = document.querySelector(".play-canvas");
+  if (document.fullscreenElement) document.exitFullscreen();
+  else box.requestFullscreen?.().then(() => document.getElementById("game").focus());
+});
+
+// The split between the editor and the game, dragged or moved with the
+// arrow keys; remembered.
+const play = document.querySelector(".play");
+const split = document.getElementById("split");
+function setSplit(fraction) {
+  const f = Math.min(0.8, Math.max(0.2, fraction));
+  play.style.setProperty("--left", `${f}fr`);
+  play.style.setProperty("--right", `${1 - f}fr`);
+  split.setAttribute("aria-valuenow", String(Math.round(f * 100)));
+  localStorage.setItem(STORAGE + "split", String(f));
+}
+setSplit(Number(localStorage.getItem(STORAGE + "split")) || 0.5);
+split.addEventListener("pointerdown", (e) => {
+  split.setPointerCapture(e.pointerId);
+  const move = (ev) => {
+    const box = play.getBoundingClientRect();
+    setSplit((ev.clientX - box.left) / box.width);
+  };
+  split.addEventListener("pointermove", move);
+  split.addEventListener("pointerup", () => split.removeEventListener("pointermove", move), { once: true });
+});
+split.addEventListener("keydown", (e) => {
+  const now = Number(split.getAttribute("aria-valuenow")) / 100;
+  if (e.key === "ArrowLeft") setSplit(now - 0.05);
+  if (e.key === "ArrowRight") setSplit(now + 0.05);
+});
 
 function onGameEvent(json) {
   const event = JSON.parse(json);
@@ -275,7 +598,7 @@ function onGameEvent(json) {
   }
   if (event.type === "log") {
     const [label, kind] = LOG_STYLES[event.level] ?? ["", ""];
-    const many = runAll.checked && files.size > 1 ? `${event.name}: ` : "";
+    const many = running.size > 1 ? `${event.name}: ` : "";
     log(`${label ? `${label} ` : ""}${many}${event.text}`, kind);
     return;
   }
@@ -285,7 +608,7 @@ function onGameEvent(json) {
     if (file) file.status = "ok";
   } else if (event.type === "compile_failed") {
     const kept = event.kept_previous ? " (the previous version keeps running)" : "";
-    log(`✗ ${event.name} doesn't compile${kept}:\n  ${event.errors.join("\n  ")}`, "error");
+    log(withLocations(`✗ ${event.name} doesn't compile${kept}:\n  ${event.errors.join("\n  ")}`), "error");
     if (file) file.status = "error";
   } else if (event.type === "disabled") {
     log(`✗ ${event.name} stopped: \`${event.system}\` ${event.error}`, "error");
@@ -303,15 +626,23 @@ client.onDiagnostics = ({ uri, diagnostics }) => {
 await client.initialize();
 registerProviders("oxeon", client);
 
-for (const name of savedNames()) {
-  let template = NEW_MOD;
-  if (TEMPLATES.includes(name)) template = await (await fetch(ASSETS.templates[name])).text();
+// The mods from last time; examples added since then join them once.
+// (Visitors from before this list was kept had the first three.)
+const seen = stored("examples-seen", stored("files", null) ? ["ship.ox", "orbit.ox", "rain.ox"] : null);
+const names = stored("files", null) ?? TEMPLATES;
+for (const name of TEMPLATES) {
+  if (seen !== null && !seen.includes(name) && !names.includes(name)) names.unshift(name);
+}
+localStorage.setItem(STORAGE + "examples-seen", JSON.stringify(TEMPLATES));
+for (const name of names) {
+  const template = TEMPLATES.includes(name) ? await templateText(name) : NEW_MOD;
   addFile(name, localStorage.getItem(STORAGE + name) ?? template, template);
 }
-if (files.size === 0) {
-  for (const name of TEMPLATES) addFile(name, await (await fetch(ASSETS.templates[name])).text(), "");
-}
-select(files.keys().next().value);
+saveNames();
+const shared = await openShared();
+if (!shared) select(files.keys().next().value ?? null);
+// A link opened while the page is open only changes the hash.
+window.addEventListener("hashchange", () => openShared());
 
 log("Loading the game…");
 await initGame({ module_or_path: ASSETS.gameWasm });
@@ -323,5 +654,6 @@ try {
   if (!String(e).includes("Using exceptions for control flow")) throw e;
 }
 gameReady = true;
+set_paused(paused());
 document.getElementById("loading").hidden = true;
 syncGame();

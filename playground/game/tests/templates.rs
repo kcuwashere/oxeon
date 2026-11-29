@@ -118,3 +118,26 @@ fn rain_falls_and_counts_lives() {
     assert!(hud.lives < 5, "{hud:?}");
     assert_eq!(hud.score, 0);
 }
+
+#[test]
+fn breakout_serves_and_breaks_bricks() {
+    let mut app = game();
+    run(&mut app, "breakout.ox", 5);
+    let bricks = |app: &mut App| {
+        shapes(app)
+            .iter()
+            .filter(|(t, s)| s.kind == 1 && t.scale.y > 20.0)
+            .count()
+    };
+    assert_eq!(bricks(&mut app), 50);
+    assert_eq!(app.world().resource::<Hud>().lives, 3);
+    // Serve straight up from the middle: the ball reaches the wall.
+    app.world_mut().resource_mut::<Keys>().space = true;
+    app.update();
+    app.world_mut().resource_mut::<Keys>().space = false;
+    for _ in 0..240 {
+        app.update();
+    }
+    assert!(bricks(&mut app) < 50, "no brick broke");
+    assert!(app.world().resource::<Hud>().score > 0);
+}

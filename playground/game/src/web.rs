@@ -2,7 +2,8 @@
 //! back the game's bindings and what happened to each mod, as JSON.
 //!
 //! ```js
-//! import init, { start, load_mod, set_listener } from "./oxeon_playground.js";
+//! import init, { start, load_mod, unload_mod, set_paused, reset_hud, set_listener }
+//!     from "./oxeon_playground.js";
 //! await init();
 //! set_listener((json) => console.log(JSON.parse(json)));
 //! start("#game");
@@ -26,6 +27,8 @@ use wasm_bindgen::prelude::*;
 enum Request {
     Load { name: String, source: String },
     Unload { name: String },
+    Pause(bool),
+    ResetHud,
 }
 
 thread_local! {
@@ -57,6 +60,18 @@ pub fn unload_mod(name: String) {
     INBOX.with(|inbox| inbox.borrow_mut().push(Request::Unload { name }));
 }
 
+/// Pauses or resumes the game: time stands still and mods see no input.
+#[wasm_bindgen]
+pub fn set_paused(paused: bool) {
+    INBOX.with(|inbox| inbox.borrow_mut().push(Request::Pause(paused)));
+}
+
+/// Clears the score and lives, for starting over.
+#[wasm_bindgen]
+pub fn reset_hud() {
+    INBOX.with(|inbox| inbox.borrow_mut().push(Request::ResetHud));
+}
+
 /// The function the game calls with each event, as JSON text.
 #[wasm_bindgen]
 pub fn set_listener(listener: js_sys::Function) {
@@ -71,7 +86,13 @@ fn emit(event: serde_json::Value) {
     });
 }
 
-fn apply_requests(mut loads: MessageWriter<LoadModSource>, mut unloads: MessageWriter<UnloadMod>) {
+fn apply_requests(
+    mut loads: MessageWriter<LoadModSource>,
+    mut unloads: MessageWriter<UnloadMod>,
+    mut paused: ResMut<crate::Paused>,
+    mut time: ResMut<Time<Virtual>>,
+    mut hud: ResMut<crate::Hud>,
+) {
     for request in INBOX.with(|inbox| std::mem::take(&mut *inbox.borrow_mut())) {
         match request {
             Request::Load { name, source } => {
@@ -80,6 +101,15 @@ fn apply_requests(mut loads: MessageWriter<LoadModSource>, mut unloads: MessageW
             Request::Unload { name } => {
                 unloads.write(UnloadMod { name });
             }
+            Request::Pause(p) => {
+                paused.0 = p;
+                if p {
+                    time.pause();
+                } else {
+                    time.unpause();
+                }
+            }
+            Request::ResetHud => *hud = crate::Hud::default(),
         }
     }
 }

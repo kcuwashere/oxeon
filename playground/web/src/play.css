@@ -11,10 +11,28 @@ body.play-page {
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, var(--left, 1fr)) 12px minmax(0, var(--right, 1fr));
   padding: 12px;
 }
+
+/* The handle between the editor and the game. */
+.play-split {
+  cursor: col-resize;
+  touch-action: none;
+  position: relative;
+}
+
+.play-split::after {
+  content: "";
+  position: absolute;
+  inset: 40% 5px;
+  border-radius: 2px;
+  background: var(--ink-700);
+}
+
+.play-split:hover::after,
+.play-split:focus-visible::after { background: var(--teal); }
+.play-split:focus-visible { outline: none; }
 
 .play-editor,
 .play-game {
@@ -44,6 +62,7 @@ body.play-page {
 }
 
 .play-tab {
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -73,12 +92,22 @@ body.play-page {
 .play-tab .dot.ok { background: var(--teal); }
 .play-tab .dot.error { background: #f87171; }
 
+.play-tab:focus-visible { outline: 2px solid var(--teal); outline-offset: -2px; }
+
 .play-tab .close {
+  border: 0;
+  background: none;
   color: var(--text-faint);
   padding: 0 2px;
+  font: inherit;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.6;
 }
 
-.play-tab .close:hover { color: var(--text); }
+.play-tab:hover .close,
+.play-tab[aria-selected="true"] .close { opacity: 1; }
+.play-tab .close:hover { color: #f87171; }
 
 .play-button {
   padding: 4px 10px;
@@ -90,7 +119,59 @@ body.play-page {
   cursor: pointer;
 }
 
-.play-button:hover { border-color: var(--teal); }
+.play-button:hover:not(:disabled) { border-color: var(--teal); }
+.play-button:disabled { opacity: 0.45; cursor: default; }
+.play-button[aria-pressed="true"] { border-color: var(--teal); color: var(--teal); }
+
+.play-actions { padding: 4px 8px; gap: 6px; }
+.play-spacer { flex: 1; }
+
+.play-keys { font-size: 12px; color: var(--text-faint); white-space: nowrap; }
+.play-keys kbd {
+  font: 11px var(--mono);
+  padding: 0 4px;
+  border: 1px solid var(--ink-700);
+  border-radius: 4px;
+}
+
+/* The "+ Add" menu. */
+.play-menu { position: relative; }
+
+.play-menu-list {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 260px;
+  padding: 4px;
+  display: flex;
+  flex-direction: column;
+  background: var(--ink-850);
+  border: 1px solid var(--ink-700);
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 45%);
+}
+
+.play-menu-list[hidden] { display: none; }
+
+.play-menu-list button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.play-menu-list button:hover,
+.play-menu-list button:focus-visible { background: var(--ink-800); outline: none; }
+.play-menu-list strong { font: 14px var(--mono); font-weight: 600; }
+.play-menu-list small { font-size: 12px; color: var(--text-dim); }
 
 .play-toggle {
   display: inline-flex;
@@ -102,10 +183,27 @@ body.play-page {
   cursor: pointer;
 }
 
-.play-code {
+.play-code-box {
+  position: relative;
   flex: 1;
   min-height: 0;
 }
+
+.play-code { position: absolute; inset: 0; }
+
+.play-empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  gap: 4px;
+  text-align: center;
+  color: var(--text-dim);
+  background: var(--ink-950);
+}
+
+.play-empty[hidden] { display: none; }
+.play-empty p { margin: 0; }
 
 .play-canvas {
   position: relative;
@@ -132,6 +230,20 @@ body.play-page {
 }
 
 .play-loading[hidden] { display: none; }
+
+.play-paused {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: rgb(10 9 16 / 55%);
+  color: var(--text);
+  font: 600 18px var(--font);
+  cursor: pointer;
+}
+
+.play-paused[hidden] { display: none; }
+
+.play-canvas:fullscreen { background: var(--ink-950); }
 
 .play-hint {
   display: flex;
@@ -168,6 +280,16 @@ body.play-page {
 .play-console .warn { color: #fbbf24; }
 .play-console .dim { color: var(--text-faint); }
 
+.play-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--teal);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .play-noscript {
   padding: 24px;
   text-align: center;
@@ -175,7 +297,8 @@ body.play-page {
 
 @media (max-width: 900px) {
   body.play-page { height: auto; overflow: auto; }
-  .play { grid-template-columns: 1fr; }
+  .play { grid-template-columns: 1fr; gap: 12px; }
+  .play-split, .play-keys { display: none; }
   .play-editor { height: 60vh; }
   .play-game { height: 80vh; }
 }
