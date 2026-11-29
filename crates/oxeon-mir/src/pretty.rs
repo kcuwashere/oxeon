@@ -121,6 +121,7 @@ fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
                 .collect();
             let name = match kind {
                 crate::AggregateKind::Tuple => String::new(),
+                crate::AggregateKind::Closure(id) => format!("closure@{id}"),
                 crate::AggregateKind::Struct(d) | crate::AggregateKind::Variant(d, _) => {
                     res.def(*d).name.clone()
                 }
@@ -196,6 +197,20 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
             };
             format!(
                 "{} = {name}({}) -> bb{}",
+                place_str(dest),
+                args.join(", "),
+                target.0
+            )
+        }
+        Terminator::CallClosure {
+            closure,
+            args,
+            dest,
+            target,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
+            format!(
+                "{} = closure@{closure}({}) -> bb{}",
                 place_str(dest),
                 args.join(", "),
                 target.0

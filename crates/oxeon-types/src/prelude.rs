@@ -23,6 +23,18 @@ impl<T> Option<T> {
     pub fn unwrap_or(self, default: T) -> T { match self { Some(v) => v, None => default } }
     /// `Ok(value)`, or `Err(err)` if this is `None`.
     pub fn ok_or<E>(self, err: E) -> Result<T, E> { match self { Some(v) => Ok(v), None => Err(err) } }
+    /// `Some(f(value))`, or `None`.
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> { match self { Some(v) => Some(f(v)), None => None } }
+    /// `f(value)` (itself an `Option`), or `None`.
+    pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> { match self { Some(v) => f(v), None => None } }
+    /// The value, or `f()` if this is `None`.
+    pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T { match self { Some(v) => v, None => f() } }
+    /// `f(value)`, or `default` if this is `None`.
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Some(v) => f(v), None => default } }
+    /// Whether this is `Some` and `f(value)` holds.
+    pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Some(v) => f(v), None => false } }
+    /// This, or `f()` if this is `None`.
+    pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> { match self { Some(v) => Some(v), None => f() } }
 }
 
 impl<T, E> Result<T, E> {
@@ -38,6 +50,14 @@ impl<T, E> Result<T, E> {
     pub fn ok(self) -> Option<T> { match self { Ok(v) => Some(v), Err(_) => None } }
     /// The error as an `Option`.
     pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(e) => Some(e) } }
+    /// `Ok(f(value))`, or the error.
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(v) => Ok(f(v)), Err(e) => Err(e) } }
+    /// The value, or `Err(f(error))`.
+    pub fn map_err<G, F: FnOnce(E) -> G>(self, f: F) -> Result<T, G> { match self { Ok(v) => Ok(v), Err(e) => Err(f(e)) } }
+    /// `f(value)` (itself a `Result`), or the error.
+    pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, f: F) -> Result<U, E> { match self { Ok(v) => f(v), Err(e) => Err(e) } }
+    /// The value, or `f(error)`.
+    pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T { match self { Ok(v) => v, Err(e) => f(e) } }
 }
 "#;
 

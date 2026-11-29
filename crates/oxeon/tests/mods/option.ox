@@ -1,12 +1,13 @@
-// Tops health up to 10 using `Option` and its methods, which come with the
-// language.
+// Tops health up to 10 using `Option`, its methods and a closure, which come
+// with the language.
 fn missing(hp: f32) -> Option<f32> {
     if hp < 10.0 { Some(10.0 - hp) } else { None }
 }
 
 fn top_up(mut q: Query<&mut Health>) {
     for mut hp in &mut q {
-        hp.0 += missing(hp.0).unwrap_or(0.0);
+        let scale = 1.0;
+        hp.0 += missing(hp.0).map(|amount| amount * scale).unwrap_or(0.0);
     }
 }
 

@@ -21,7 +21,7 @@ pub mod build;
 mod pretty;
 
 pub use adt::AdtTable;
-pub use build::{build, build_fn, collect_consts};
+pub use build::{build, build_closure, build_fn, collect_consts};
 
 use std::collections::HashMap;
 
@@ -35,6 +35,9 @@ pub struct Context<'a> {
     /// The values of the file's constants, inlined where they're used.
     pub consts: HashMap<DefId, &'a ast::Expr>,
     pub adts: AdtTable,
+    /// Every closure expression, by the start of its span (its id, as in
+    /// `Ty::Closure`).
+    pub closures: HashMap<u32, ast::Closure>,
 }
 
 impl<'a> Context<'a> {
@@ -44,8 +47,26 @@ impl<'a> Context<'a> {
             types,
             consts: collect_consts(&file.items, res),
             adts: AdtTable::new(&file.items, res),
+            closures: collect_closures(file),
         }
     }
+}
+
+/// The closure expressions in a file (copied out of the syntax tree).
+fn collect_closures(file: &ast::SourceFile) -> HashMap<u32, ast::Closure> {
+    use oxeon_syntax::visit::{self, Visitor};
+    struct Find(HashMap<u32, ast::Closure>);
+    impl Visitor for Find {
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if let ast::ExprKind::Closure(c) = &e.kind {
+                self.0.insert(e.span.start, c.clone());
+            }
+            visit::walk_expr(self, e);
+        }
+    }
+    let mut find = Find(HashMap::new());
+    find.visit_file(file);
+    find.0
 }
 
 use oxeon_syntax::ast::{BinaryOp, UnaryOp};
@@ -201,6 +222,8 @@ pub enum HostFn {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AggregateKind {
     Tuple,
+    /// A closure value: its captures, as fields `0`, `1`, ...
+    Closure(u32),
     Struct(DefId),
     /// A variant, and its index in the enum.
     Variant(DefId, usize),
@@ -218,6 +241,14 @@ pub enum Terminator {
     },
     /// Calls a function of this file, stores the result in `dest`, then
     /// continues at `target`. `None` for functions that never return.
+    /// Calls the body of the closure with this id. The first argument is
+    /// the closure value (its captures).
+    CallClosure {
+        closure: u32,
+        args: Vec<Operand>,
+        dest: Place,
+        target: BasicBlock,
+    },
     Call {
         func: DefId,
         /// Type arguments, for a generic function or method.
@@ -251,7 +282,9 @@ impl Terminator {
                 .chain(std::iter::once(*otherwise))
                 .collect(),
             Terminator::Call { target, .. } => target.iter().copied().collect(),
-            Terminator::HostCall { target, .. } => vec![*target],
+            Terminator::HostCall { target, .. } | Terminator::CallClosure { target, .. } => {
+                vec![*target]
+            }
             Terminator::Return | Terminator::Unreachable => Vec::new(),
         }
     }

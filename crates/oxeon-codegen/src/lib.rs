@@ -276,7 +276,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     let mut layouts = Layouts::new();
     collect_layouts(&file.items, res, &mut layouts);
     let cx = oxeon_mir::Context::new(file, res, types);
-    let lcx = LayoutCx::new(res, &cx.adts);
+    let lcx = LayoutCx::new(res, &cx.adts, &types.closures);
     let fns_cx = FnsCx {
         res,
         types,
@@ -305,7 +305,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             host_layouts: layouts.keys().copied().collect(),
         });
         for c in &candidates {
-            let key = (c.def, Vec::new());
+            let key = (Callee::Fn(c.def), Vec::new());
             if !skipped.contains_key(&key) {
                 calls.borrow_mut().add(key);
             }
@@ -317,26 +317,32 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         while i < calls.borrow().keys.len() {
             let key = calls.borrow().keys[i].clone();
             i += 1;
-            let candidate = match generic_fns.get(&key.0) {
-                Some(g) => {
-                    let subst: HashMap<DefId, Ty> = g
-                        .params
+            let candidate = match key.0 {
+                Callee::Closure(id) => closure_candidate(id, types, &lcx),
+                Callee::Fn(def) => match generic_fns.get(&def) {
+                    Some(g) => {
+                        let subst: HashMap<DefId, Ty> = g
+                            .params
+                            .iter()
+                            .copied()
+                            .zip(key.1.iter().cloned())
+                            .collect();
+                        candidate(g.item, &g.prefix, res, types, &layouts, &lcx, &subst).map(
+                            |mut c| {
+                                let tys: Vec<String> =
+                                    key.1.iter().map(|t| t.display(res)).collect();
+                                c.export_name = format!("{}::<{}>", c.export_name, tys.join(", "));
+                                c.type_args = key.1.clone();
+                                c
+                            },
+                        )
+                    }
+                    None => Ok(candidates
                         .iter()
-                        .copied()
-                        .zip(key.1.iter().cloned())
-                        .collect();
-                    candidate(g.item, &g.prefix, res, types, &layouts, &lcx, &subst).map(|mut c| {
-                        let tys: Vec<String> = key.1.iter().map(|t| t.display(res)).collect();
-                        c.export_name = format!("{}::<{}>", c.export_name, tys.join(", "));
-                        c.type_args = key.1.clone();
-                        c
-                    })
-                }
-                None => Ok(candidates
-                    .iter()
-                    .find(|c| c.def == key.0)
-                    .expect("ordinary functions are candidates")
-                    .clone()),
+                        .find(|c| c.def == def)
+                        .expect("ordinary functions are candidates")
+                        .clone()),
+                },
             };
             match candidate.and_then(|c| compile_fn(&c, &cx, &lcx, &calls).map(|f| (c, f))) {
                 Ok((c, f)) => {
@@ -447,7 +453,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     let mut notes: Vec<Diagnostic> = candidates
         .iter()
         .filter_map(|c| {
-            let reason = skipped.get(&(c.def, Vec::new()))?;
+            let reason = skipped.get(&(Callee::Fn(c.def), Vec::new()))?;
             Some(Diagnostic::note(
                 format!(
                     "`{}` isn't compiled to WebAssembly yet: it {reason}",
@@ -457,7 +463,18 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             ))
         })
         .collect();
-    for ((def, args), reason) in &skipped {
+    for ((callee, args), reason) in &skipped {
+        let def = match callee {
+            Callee::Fn(def) => def,
+            // A closure that can't be compiled: its caller's note says so too.
+            Callee::Closure(id) => {
+                notes.push(Diagnostic::note(
+                    format!("a closure isn't compiled to WebAssembly yet: it {reason}"),
+                    oxeon_diagnostics::Span::new(*id, *id + 1),
+                ));
+                continue;
+            }
+        };
         if args.is_empty() {
             continue;
         }
@@ -631,8 +648,11 @@ struct Candidate<'a> {
     type_args: Vec<Ty>,
     subst: HashMap<DefId, Ty>,
     export_name: String,
-    item: &'a ast::FnItem,
-    /// Including `self`.
+    /// The function, or `None` for a closure body.
+    item: Option<&'a ast::FnItem>,
+    /// For a closure body: the closure's id.
+    closure: Option<u32>,
+    /// Including `self` (and a closure's environment).
     params: Vec<(DefId, ParamRepr)>,
     param_tys: Vec<Ty>,
     ret: RetRepr,
@@ -982,7 +1002,8 @@ fn candidate<'a>(
         type_args: Vec::new(),
         subst: subst.clone(),
         export_name: format!("{prefix}{}", f.sig.name.name),
-        item: f,
+        item: Some(f),
+        closure: None,
         params,
         param_tys,
         ret,
@@ -1100,7 +1121,15 @@ type Result<T> = std::result::Result<T, String>;
 
 /// A function instance: a function and its type arguments (none for
 /// ordinary functions).
-type Key = (DefId, Vec<Ty>);
+type Key = (Callee, Vec<Ty>);
+
+/// What a function instance is the body of.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Callee {
+    Fn(DefId),
+    /// A closure, by id.
+    Closure(u32),
+}
 
 /// The functions in the module, in function-index order. Generic functions
 /// get an instance per set of type arguments, added when a call first
@@ -1166,9 +1195,21 @@ impl Instances<'_> {
         })
     }
 
+    /// The function index of a closure's body.
+    fn closure(&mut self, id: u32) -> Result<u32> {
+        let key = (Callee::Closure(id), Vec::new());
+        if self.skipped.contains_key(&key) {
+            return Err("calls a closure that isn't compiled yet".to_owned());
+        }
+        Ok(match self.index.get(&key) {
+            Some(&i) => i,
+            None => self.add(key),
+        })
+    }
+
     /// The function index to call for `def` with `args`.
     fn callee(&mut self, def: DefId, args: &[Ty]) -> Result<u32> {
-        let key = (def, args.to_vec());
+        let key = (Callee::Fn(def), args.to_vec());
         let not_compiled = || {
             format!(
                 "calls `{}`, which isn't compiled yet",
@@ -1195,7 +1236,13 @@ fn compile_fn(
     lcx: &LayoutCx,
     calls: &RefCell<Instances>,
 ) -> Result<emit::Emitted> {
-    let body = c.item.body.as_ref().expect("candidates have bodies");
+    let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
+    if let Some(id) = c.closure {
+        let mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
+        return emit::function(&mir, &reprs, c.ret, lcx, calls);
+    }
+    let item = c.item.expect("functions have items");
+    let body = item.body.as_ref().expect("candidates have bodies");
     let params: Vec<(DefId, Ty)> = c
         .params
         .iter()
@@ -1203,8 +1250,39 @@ fn compile_fn(
         .map(|((def, _), ty)| (*def, ty.clone()))
         .collect();
     let mir = oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?;
-    let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
     emit::function(&mir, &reprs, c.ret, lcx, calls)
+}
+
+/// A closure body, compiled as a function: its environment (the closure
+/// value) by pointer, then its parameters.
+fn closure_candidate<'a>(id: u32, types: &TypeckResults, lcx: &LayoutCx) -> Result<Candidate<'a>> {
+    let info = types.closures.get(&id).ok_or("has an untyped closure")?;
+    // Closures aren't functions with definitions; this one is never used.
+    let none = DefId(u32::MAX);
+    let mut params = vec![(none, ParamRepr::Memory)];
+    let mut param_tys = vec![Ty::Closure(id)];
+    for t in &info.params {
+        params.push((none, param_repr(lcx, t)?));
+        param_tys.push(t.clone());
+    }
+    let ret = match lcx.class(&info.ret)? {
+        Class::None => RetRepr::None,
+        Class::Scalar(s) => RetRepr::Value(s),
+        Class::Memory(_) => RetRepr::Memory,
+    };
+    Ok(Candidate {
+        def: none,
+        type_args: Vec::new(),
+        subst: HashMap::new(),
+        export_name: format!("{{closure@{id}}}"),
+        item: None,
+        closure: Some(id),
+        params,
+        param_tys,
+        ret,
+        ret_ty: info.ret.clone(),
+        system: None,
+    })
 }
 
 fn scalar_name(s: Scalar) -> &'static str {
