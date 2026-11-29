@@ -1,0 +1,287 @@
+# Example pages for oxeon.dev/examples/. scripts/build-website.py turns each
+# entry into a page that shows the explanation and then the source files.
+#
+#   status = "works"    everything shown compiles and runs today
+#            "partial"  some of it does; `works` says which
+#            "planned"  shows the intended design; little or none compiles yet
+#
+# Keep `works` honest: check with `oxeon build <file>`, which prints a note for
+# every function it can't compile yet.
+
+[[example]]
+slug = "mods"
+title = "Mods that run today"
+summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
+status = "works"
+works = "Every mod on this page runs in Bevy today. They're the mods Oxeon's own test suite runs (`crates/oxeon/tests/plugin.rs`), and the regen mod is the `cargo run -p oxeon --example regen` demo."
+files = [
+  "crates/oxeon/examples/assets/mods/regen.ox",
+  "crates/oxeon/tests/mods/commands.ox",
+  "crates/oxeon/tests/mods/changes.ox",
+  "crates/oxeon/tests/mods/messages.ox",
+  "crates/oxeon/tests/mods/poison.ox",
+  "crates/oxeon/tests/mods/tiers.ox",
+  "crates/oxeon/tests/mods/option.ox",
+  "crates/oxeon/tests/mods/spin.ox",
+  "crates/oxeon/tests/mods/broken.ox",
+]
+body = '''
+In these mods, `Health`, `Regen`, `Score`, `Hit`, `Scored` and `Time` are types from the game. The game makes components and resources available with `app.expose_to_mods::<T>()`, and message types with `app.expose_message_to_mods::<M>()`. In the demo game, `Health` has `current` and `max` fields; in the test game it's a tuple struct, `Health(f32)`, so those mods write `hp.0`.
+
+## regen.ox: the demo
+
+Heals every entity that has both `Health` and `Regen`, scaled by the frame time and capped at `max`. The query only matches entities with both components, so the demo's statue, which has no `Regen`, isn't touched. With `--features hot-reload`, changing the mod while the demo runs takes effect within a frame.
+
+## commands.ox: spawning and despawning
+
+`Commands` spawns entities, from one component or a tuple, and `.insert(..)` adds components to them. Queries take filters such as `Without<Regen>`, and `Entity` in a query gives each entity's ID, which `commands.entity(entity).despawn()` uses. Commands are applied after the system returns, as in Bevy.
+
+## changes.ox: resources and change detection
+
+`ResMut<Score>` changes a game resource, and `Res<Score>` reads one. `Changed<Health>` and `Added<Health>` filters match only entities whose component changed or was added since the system last ran. Oxeon only writes back values that actually changed, so a system that takes `&mut Health` without changing it doesn't trigger `Changed`.
+
+## messages.ox: messages
+
+`MessageReader<Hit>` reads the game's messages, and `MessageWriter<Scored>` sends one back. `Killed` is a message type the mod declares itself, to pass kills from one of its systems to another. Mods that declare the same message type the same way share it.
+
+## poison.ox: a component the mod defines
+
+`Poisoned` is declared in the mod with `#[derive(Component)]`. Oxeon registers it as a dynamic Bevy component named after the mod, so it lives in the game's world like any other component, can be inserted with `Commands` and queried, and survives a hot reload as long as its fields don't change. The query in `infect` combines filters in a tuple: `(With<Health>, Without<Poisoned>)`.
+
+## tiers.ox: enums and match in a system
+
+`tier` returns an enum whose variants carry data, and the system matches on it. Enums live in the mod's linear memory, and the compiler passes them between functions by value.
+
+## option.ox: Option and a closure
+
+`Option` and its methods, such as `map` and `unwrap_or`, come with the language. They're written in Oxeon in a small prelude that's compiled with every mod. The closure passed to `map` captures `scale` by value.
+
+## spin.ox: a mod that never returns
+
+The `loop` never exits. Each call into a mod gets a fuel budget, so this one runs out of fuel and traps. Oxeon disables the mod and writes nothing back from the failed call, and the game keeps running.
+
+## broken.ox: a type error
+
+`hp.0 += true` adds a `bool` to an `f32`. The compiler rejects the mod with a rustc-style error that points at the expression, and the mod never runs. During hot reload, a version with errors leaves the previous version running.
+'''
+
+[[example]]
+slug = "basics"
+title = "Basics"
+file = "examples/syntax/01_basics.ox"
+summary = "Bindings, functions, literals, control flow, loops and labels in Oxeon, a Rust-like language for Bevy mods."
+status = "partial"
+works = "`add` compiles and runs today. `basics` doesn't compile yet: strings, arrays, `.rev()` and open-ended ranges (`0..`) aren't supported yet. Without them, the rest of it compiles: bindings, shadowing, numeric literals, tuples, `if`/`else`, `while`, `for` over `a..b` and `a..=b`, and labelled loops that break with a value."
+body = '''
+Oxeon's basics are Rust's. `let` bindings are immutable unless marked `mut`, and a binding can be shadowed by another with the same name. The last expression in a block is its value, so `add` needs no `return`.
+
+Numeric literals take type suffixes (`3.14159_f32`, `1_000_000u64`) and underscores, and can be written in hex or binary. Tuples are destructured with patterns, and `[0u8; 16]` creates an array of 16 zeros.
+
+`if` is an expression, which `parity` uses. `for` loops run over ranges (`0..10`, `0..=10`, and `.rev()`). A labelled `loop` can return a value with `break 'label value`, which `found` uses to leave two loops at once.
+
+Integer arithmetic wraps on overflow, as in Rust's release builds.
+'''
+
+[[example]]
+slug = "structs-enums"
+title = "Structs and enums"
+file = "examples/syntax/02_structs_enums.ox"
+summary = "Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon."
+status = "partial"
+works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today. Not yet: `Vec`, float methods such as `sqrt`, and struct update syntax (`..a`)."
+body = '''
+Structs come in three forms: with named fields (`Vec2`), tuple structs (`Meters(pub f32)`) and unit structs (`Marker`). `pub` controls visibility as in Rust.
+
+An `impl` block holds associated constants (`Vec2::ZERO`), associated functions (`Vec2::new`) and methods. A method takes `&self` to read and `&mut self` to modify.
+
+Enum variants can carry data, either as named fields (`Circle { radius }`) or as a tuple (`Polygon(Vec<Vec2>)`). `match` takes them apart, and `|` combines arms.
+
+In compiled code, structs, enums and tuples live in the mod's linear memory and are passed by value. An enum is stored as a tag, the variant's index, followed by that variant's fields.
+'''
+
+[[example]]
+slug = "pattern-matching"
+title = "Pattern matching"
+file = "examples/syntax/03_pattern_matching.ox"
+summary = "match, guards, @ bindings, ranges, slice patterns, if let and let-else in Oxeon."
+status = "partial"
+works = "`match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Not yet: slice patterns, `String`, `&str` and `format!`. `match` exhaustiveness isn't checked yet: a value that no arm matches traps at run time."
+body = '''
+Patterns work as in Rust. `describe` matches on enum variants and their fields: a literal field (`dx: 0`) only matches that value, `..` ignores the remaining fields, and an `if` guard adds a condition to an arm.
+
+`classify` matches integer ranges. `x @ 10..=99` binds the value while also testing it.
+
+`slices` matches on the length and contents of a slice, and `[first, .., last]` binds the first and last elements.
+
+`if let` runs code only when a pattern matches. `let ... else` binds the pattern's variables for the rest of the function, and its `else` block must leave the function.
+'''
+
+[[example]]
+slug = "traits-generics"
+title = "Traits and generics"
+file = "examples/syntax/04_traits_generics.ox"
+summary = "Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon."
+status = "planned"
+works = "Generic functions, structs and enums compile today, monomorphized for each set of type arguments they're used with, and so do methods from `impl Trait for Type` called on a concrete type. Not yet: trait bounds, default methods, associated types, `impl Trait`, `dyn Trait` and blanket impls."
+body = '''
+A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
+
+Bounds restrict generic parameters, either inline (`T: PartialOrd + Copy`) or in a `where` clause. Generics are monomorphized: each set of type arguments gets its own compiled copy, so there's no runtime cost.
+
+`impl Trait` in return position hides the concrete type. `dyn Trait` is planned to compile to a vtable in linear memory, for shared code over values of different types.
+
+`impl<T: Named> Greeter for T {}` is a blanket implementation: every type that implements `Named` also gets `Greeter`.
+'''
+
+[[example]]
+slug = "ownership"
+title = "Ownership and borrowing"
+file = "examples/syntax/05_ownership.ox"
+summary = "Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules."
+status = "planned"
+works = "References compile today. Not yet: the borrow checker, so ownership and borrowing rules aren't enforced; lifetime checking; `Drop`; and `String`."
+body = '''
+Oxeon follows Rust's ownership model, checked at compile time. Passing a `String` by value moves it: after `let b = a;`, using `a` is an error. `&T` borrows a value to read it, and `&mut T` borrows it exclusively to change it.
+
+Lifetimes connect borrows. In `longest`, `'a` says the result borrows from the inputs, so it can't outlive them. A struct can hold borrows too (`Parser<'src>`).
+
+`Drop` runs code when a value goes out of scope, at a predictable point.
+
+The borrow checker is planned to use non-lexical lifetimes, as Rust's does, and to run on Oxeon's MIR.
+'''
+
+[[example]]
+slug = "closures-iterators"
+title = "Closures and iterators"
+file = "examples/syntax/06_closures_iterators.ox"
+summary = "Closures, move closures, Fn bounds and iterator chains in Oxeon."
+status = "partial"
+works = "Closures that capture by value work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Not yet: closures that change a captured variable (`bump`), iterators and `Vec`, returning `impl Fn`, and `Box<dyn FnMut()>`."
+body = '''
+Closures capture variables from their surroundings. `add_offset` borrows `offset`, `bump` borrows `count` mutably, and a `move` closure takes ownership of what it captures.
+
+Iterator adaptors chain as in Rust: `map`, `filter`, `enumerate`, `sum` and `collect`.
+
+Functions accept closures through `Fn`, `FnMut` and `FnOnce` bounds, and return them with `impl Fn(...)`. `Box<dyn FnMut()>` stores closures of different types together.
+'''
+
+[[example]]
+slug = "error-handling"
+title = "Error handling"
+file = "examples/syntax/07_error_handling.ox"
+summary = "Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod."
+status = "partial"
+works = "`Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. Not yet: `&str`, `String`, slices, `Display` and `assert!`. `?` doesn't convert errors with `From` yet, so both sides need the same error type."
+body = '''
+Errors are values, as in Rust. A function that can fail returns `Result<T, E>`, and a value that may be missing is an `Option<T>`. Both are ordinary generic enums, defined in Oxeon in a small prelude that's compiled with every mod.
+
+`?` returns early: on an `Err` or `None` it returns that from the function, and otherwise it unwraps the value.
+
+A custom error type is usually an enum, and implementing `Display` describes it for people.
+
+`panic!` and failed assertions trap the mod. The game disables that one mod and keeps running, so a bug in a mod can't take the game down.
+'''
+
+[[example]]
+slug = "modules"
+title = "Modules"
+file = "examples/syntax/08_modules.ox"
+extra_files = ["examples/syntax/util.ox"]
+summary = "Modules, visibility, use imports and file modules in Oxeon."
+status = "partial"
+works = "Inline `mod` blocks, `pub`, `pub(crate)` and `use` (with renames, nested lists and globs) work within one file today. Not yet: `mod util;` loading another file, `std` paths such as `HashMap`, and float methods such as `max`."
+body = '''
+Modules group items and control visibility. Items are private to their module unless marked `pub`; `pub(crate)` makes an item visible to the whole mod and no further.
+
+`use` brings names into scope. It accepts nested lists (`{self, apply as apply_damage}`), renames with `as`, and globs (`*`). `pub use` re-exports a name from another module.
+
+`mod util;` is meant to load `util.ox` from the mod's directory, as Rust loads `util.rs`.
+'''
+
+[[example]]
+slug = "const-eval"
+title = "Compile-time evaluation"
+file = "examples/syntax/09_const_eval.ox"
+summary = "const, static, const fn, const blocks and const generics in Oxeon."
+status = "partial"
+works = "Every function here compiles today, including `const fn` and constants that call it. `oxeon run 09_const_eval.ox inline_const` prints 832040. Not yet: compile-time evaluation beyond what Rust's `const fn` does."
+body = '''
+`const` items are values known at compile time, and `static` items have a fixed address. A `const fn` can be called in constant expressions, such as `FIB_20`.
+
+A block in a `const` can compute a lookup table, like `SQUARES`. `const { ... }` inside a function forces an expression to be evaluated at compile time.
+
+Const generics make a value part of a type: `Ring<T, const N: usize>` has a capacity fixed at compile time.
+
+The design adds wider compile-time evaluation than Rust's. It's planned to run on the same sandboxed engine as procedural macros, so code evaluated at compile time can't do I/O.
+'''
+
+[[example]]
+slug = "async"
+title = "Async and await"
+file = "examples/syntax/10_async.ox"
+summary = "async functions, .await on host operations and background tasks in Oxeon mods, driven by the game's executor."
+status = "planned"
+works = "Planned. Async functions don't compile yet, and the `oxeon::assets` and `oxeon::net` APIs shown here are placeholders for the mod standard library."
+body = '''
+`async fn` and `async` blocks are planned to compile to state machines, as in Rust. When a mod awaits a host operation, such as reading an asset, the mod is suspended and the game's executor does the work. By default that's `bevy_tasks`, and a tokio adapter is planned.
+
+Network access needs the `net` capability. A mod gets no capabilities unless the game grants them.
+
+`commands.spawn_task` runs an async block in the background.
+'''
+
+[[example]]
+slug = "ecs"
+title = "Bevy ECS in a mod"
+file = "examples/syntax/11_ecs.ox"
+summary = "Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game."
+status = "partial"
+works = "Most of this works today: components the mod defines, `Commands`, `Entity`, `Without` and other filters, messages, `Res<Time>`, game resources, and systems added in `Startup` and `Update`, including with `.chain()`; see [Mods that run today](/examples/mods/). Not yet: resources the mod defines (`ModSettings`), `Transform` (its fields are structs), float methods such as `cos`, and `info!`."
+body = '''
+A mod is a Bevy plugin. It exports `pub fn plugin(app: &mut App)`, and in it registers its resources, messages and systems with Bevy's own API.
+
+Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. For now a mod's systems run one at a time; the plan is for Bevy to derive each system's data access from these types, so mod systems can run in parallel with the game's.
+
+`Health`, `Transform` and `Time` belong to the game, and `Regen`, `Orbit`, `ModSettings` and `Healed` belong to the mod. Components a mod defines are registered as dynamic Bevy components, with names namespaced by the mod.
+'''
+
+[[example]]
+slug = "reflection"
+title = "Reflection"
+file = "examples/syntax/12_reflection.ox"
+summary = "Field access by name and runtime trait queries through bevy_reflect in an Oxeon mod."
+status = "planned"
+works = "Planned. Oxeon already uses `bevy_reflect` inside the host to generate bindings and to move component data in and out of mods, but mods can't call the reflection API yet."
+body = '''
+Oxeon uses Bevy's own reflection, `bevy_reflect`. A mod can read and write a field by name (`get_field_mut`), walk a struct's fields generically, and ask at run time whether a value implements a trait marked `#[reflect_trait]`.
+
+Reflection is also how the host works: Oxeon generates bindings from the game's `TypeRegistry` and converts component data through reflection, because Rust's memory layout isn't stable. Hot reloading is planned to use it as well, carrying a mod's state across versions by matching fields by name.
+'''
+
+[[example]]
+slug = "macros"
+title = "Macros"
+file = "examples/syntax/13_macros.ox"
+summary = "macro_rules! and procedural macros that run sandboxed at compile time in Oxeon."
+status = "planned"
+works = "Planned. Macros parse but don't expand yet, and the procedural macro syntax is provisional."
+body = '''
+`macro_rules!` declarative macros work as in Rust, matching token patterns and expanding repetitions. `components!` generates several component structs from one short description.
+
+Procedural macros are an Oxeon extension. They're compiled to WebAssembly and run sandboxed at compile time, so a macro sees only its input tokens and can't do I/O. That makes them safe to use in mods from untrusted sources.
+'''
+
+[[example]]
+slug = "inline-wat"
+title = "Inline WebAssembly"
+file = "examples/syntax/14_unsafe_wat.ox"
+summary = "Inline WebAssembly text (wat!) in unsafe blocks, an Oxeon-only extension."
+status = "planned"
+works = "Planned, and the syntax is provisional. `wat!` doesn't compile yet."
+body = '''
+`wat!` embeds WebAssembly text in a function, the way Rust's `asm!` embeds assembly. `{name}` placeholders bind Oxeon locals.
+
+It's only allowed inside `unsafe` blocks, and it's an Oxeon-only extension: a file that uses it is no longer valid Rust.
+
+It's meant for operations the language doesn't expose directly, such as `i32.popcnt` or `memory.fill`. It can only reach the mod's own linear memory, so the sandbox still holds.
+'''

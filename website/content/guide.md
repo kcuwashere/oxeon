@@ -1,0 +1,186 @@
+# Oxeon language guide
+
+Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
+
+Oxeon is open source (MIT or Apache-2.0) and in early development. This guide describes the language as it works today and marks the parts that are still planned.
+
+## At a glance
+
+| | |
+|---|---|
+| What it is | A Rust-like language for writing mods for Bevy games |
+| File extension | `.ox` |
+| Compiles to | WebAssembly, run by Wasmtime with fuel limits |
+| Used from a game through | The `oxeon` crate, a Bevy plugin (`OxeonPlugin`) |
+| Bevy version | 0.20 |
+| Implemented in | Rust |
+| License | MIT OR Apache-2.0 |
+| Source code | [github.com/kcuwashere/oxeon](https://github.com/kcuwashere/oxeon) |
+| Editor support | A VS Code extension (`oxeon.oxeon`) and a language server (`oxeon-lsp`) |
+| Status | Early development (version 0.0.x); not ready for production use |
+
+Oxeon isn't a Rust compiler, and it can't use crates from crates.io. A mod can use the language, its small built-in prelude, and whatever types the game exposes. Oxeon is an independent project, not affiliated with or endorsed by the Bevy project.
+
+## A first mod
+
+The game adds the plugin and chooses which of its components mods may use:
+
+```rust
+use bevy::prelude::*;
+use oxeon::prelude::*;
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Health {
+    current: f32,
+    max: f32,
+}
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Regen {
+    per_sec: f32,
+}
+
+fn main() {
+    App::new()
+        .add_plugins(DefaultPlugins)
+        .add_plugins(OxeonPlugin::default())
+        .expose_to_mods::<Health>()
+        .expose_to_mods::<Regen>()
+        .add_systems(Startup, load_mods)
+        .run();
+}
+
+fn load_mods(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.spawn(OxeonMod(assets.load("mods/regen.ox")));
+}
+```
+
+The mod uses `Health`, `Regen` and `Time` without declaring them. They come from the game, and the compiler type-checks the mod against their real fields:
+
+```oxeon
+// assets/mods/regen.ox
+fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
+    for (mut hp, regen) in &mut q {
+        if hp.current < hp.max {
+            hp.current += regen.per_sec * time.delta_secs();
+            if hp.current > hp.max {
+                hp.current = hp.max;
+            }
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, regen);
+}
+```
+
+Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a Bevy plugin function. Systems are ordinary functions whose parameters are system parameters, registered with `add_systems`. The repository has this as a runnable demo: `cargo run -p oxeon --example regen`.
+
+## How a mod runs
+
+1. **Loading.** A `.ox` file is a Bevy asset. Spawning an entity with `OxeonMod(handle)` loads a mod. The asset loader only reads the source text.
+2. **Bindings.** Once every plugin is added, Oxeon reads the game's `TypeRegistry` and generates Oxeon declarations for each component and resource exposed with `expose_to_mods`, and each message type exposed with `expose_message_to_mods`. Nobody writes bindings by hand. An exposed type needs `#[derive(Reflect)]` (with `#[reflect(Component)]` or `#[reflect(Resource)]`), and for now its fields must be numbers, `bool` or `char`. With `OxeonPlugin`'s `bindings_file` set, the plugin also writes the bindings to a file, so editors know the game's types.
+3. **Compiling.** Each mod is compiled together with the bindings. Errors are reported with source snippets, like rustc's. An error inside the bindings is reported as a problem with the game, not with the mod.
+4. **Running.** Each frame, in `Update`, Oxeon copies the system's resources, messages and the rows each `Query` matches into the mod's WebAssembly memory, converting values through reflection. It calls each system with a fresh fuel budget, then writes back what the system took as `&mut` (only values that actually changed, so `Changed` filters stay accurate), sends the messages it wrote and applies its `Commands`. `Startup` systems run once each time the mod loads.
+5. **Failures.** A mod that traps or runs out of fuel is disabled, and the game keeps running. A call that fails writes nothing back.
+6. **Hot reload.** With the `hot-reload` feature, editing a `.ox` file recompiles the mod. If the new version has errors, the previous one keeps running. Game state lives in the ECS, so nothing is lost, and components the mod defines are kept if their layout didn't change.
+
+## What works today
+
+### Language
+
+- Integer types, `f32`, `f64`, `bool` and `char`
+- `let`, `mut`, shadowing, assignment and compound assignment (`+=` and others). Integer arithmetic wraps on overflow, like Rust's release builds
+- `if`/`else` as an expression, `while`, `loop` with break values and labels, and `for` over ranges
+- Functions, constants and `const fn`
+- Structs (named, tuple and unit), enums whose variants carry data, and tuples, all passed by value; references
+- `impl` blocks with associated functions and methods
+- `match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`. Every pattern form works except slice patterns
+- Generic functions, structs and enums, compiled once for each set of type arguments they're used with (monomorphization)
+- Closures, which capture by value. They can be called directly or passed to generic functions with `Fn`, `FnMut` and `FnOnce` bounds, and their parameter types are inferred from those bounds, so `|v| v + 1` needs no annotations
+- `Option` and `Result`, with methods such as `is_some`, `unwrap_or`, `ok_or`, `ok`, `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and` and `map_err`, and the `?` operator. `?` doesn't convert errors with `From` yet, so both sides must have the same error type
+- `panic!`, which traps the mod
+- Inline `mod` blocks and `use` declarations within a file
+
+### Bevy
+
+- `Res<Time>` (`delta_secs()` and `elapsed_secs()`), and `Res<T>` and `ResMut<T>` for the game's exposed resources
+- `Query` parameters over exposed components and components the mod defines, such as `Query<&mut Health>` or `Query<(Entity, &mut Health, &Regen)>`, iterated with `for ... in &mut q` or `for ... in &q`
+- Query filters: `With<T>`, `Without<T>`, `Changed<T>` and `Added<T>`, alone or in a tuple
+- `Commands`: `commands.spawn(component)` or `spawn((a, b))`, `.insert(..)`, `commands.entity(e).insert(..)` and `commands.entity(e).despawn()`, applied after the system returns
+- Messages: `MessageReader<M>` (`for m in reader.read()`) and `MessageWriter<M>` (`writer.write(m)`), for the game's exposed message types and for message structs the mod declares. Mods that declare the same message type the same way share it
+- Components defined by the mod with `#[derive(Component)]`. They become dynamic Bevy components named after the mod
+- `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A mod's systems run one at a time, not in parallel
+- A fuel limit on every call, disabling of mods that trap, and hot reloading
+
+### Tools
+
+- The `oxeon` command-line tool: `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging
+- `oxeon-lsp`, a language server with diagnostics, go to definition, find references, completion, rename, hover with types and docs, signature help, inlay hints, semantic tokens and quick fixes. It knows the built-in prelude and Bevy's types, and the game's types from an `oxeon-bindings.ox` file next to the mod or in a folder above it
+- A VS Code extension, on the VS Code Marketplace and Open VSX, which includes the language server
+
+When the compiler can't compile a function yet, it skips it with a note that says why, such as "isn't compiled to WebAssembly yet: it uses a string". The rest of the mod still compiles.
+
+## Not yet implemented
+
+These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
+
+- Strings and slices: `&str`, `String`, `&[T]` and `Vec<T>`
+- Closures that change a variable they captured (capturing by reference), such as `|| count += 1`
+- Iterators and iterator chains such as `(1..=5).map(..).collect()`
+- Traits: bounds on generic parameters with your own traits, default methods, associated types, `impl Trait` and `dyn Trait`
+- The borrow checker. Ownership and borrowing rules aren't enforced yet
+- `Drop`
+- Standard library methods on primitive types, such as `f32::sqrt` and `f32::max`
+- Modules in other files (`mod name;`) and the rest of `std`, such as `HashMap`
+- Exhaustiveness checking for `match`. For now, a value that no arm matches traps at run time
+- In Bevy: components, resources and messages whose fields aren't numbers, `bool` or `char` (nested structs, strings, `Vec`); resources defined by mods; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
+- Sandbox: per-mod capabilities and a fuel budget per frame
+- Mod state carried across hot reloads, through reflection
+- `async`/`.await`, with the host's executor doing the work
+- Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
+- Oxeon-only extensions: inline WebAssembly text in `unsafe` blocks (`wat!`) and compile-time evaluation beyond `const fn`
+
+The [examples](/examples/) show what code using these features is meant to look like. Each one says which parts work today.
+
+## How Oxeon differs from Rust
+
+- **A subset of Rust.** Oxeon's syntax is a strict subset of Rust's. A mod that sticks to the core language and the mod API is meant to also compile as a native Bevy plugin, through the `oxeon-shim` crate.
+- **The game's types come from bindings.** A mod doesn't declare or import the game's components. It uses them by name, and the compiler gets their definitions from the game's type registry.
+- **No crates.** A mod can't depend on crates from crates.io or link native code. Everything it can reach is the language, its prelude and what the game exposes.
+- **Panics don't unwind.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going.
+- **Wrapping arithmetic.** Integer overflow wraps, as in Rust's release builds, rather than panicking as in debug builds.
+- **Canonical NaNs.** NaN values are canonicalized, which removes one source of differences between platforms.
+- **Planned extensions** that make a file invalid Rust: inline WAT in `unsafe` blocks, procedural macros that run sandboxed, and wider compile-time evaluation. They're opt-in.
+
+## Sandbox
+
+- **Isolation.** Each mod has its own Wasmtime store and linear memory.
+- **Fuel.** Each call into a mod gets a fuel budget. A mod in an infinite loop runs out of fuel and is disabled, instead of freezing the game.
+- **Capabilities.** A mod gets no imports by default. It sees only the components the game exposes and the data passed to its systems. Granting access to other resources, messages, assets, time and randomness per mod is planned.
+- **Determinism.** Designed in from the start: no ambient time or randomness, and canonical NaNs.
+
+## Architecture
+
+```text
+.ox source ─lex→ tokens ─parse→ AST ─check→ typed AST ─lower→ MIR ─codegen→ .wasm
+                                                                              │
+                         Bevy app ── OxeonPlugin ── oxeon-runtime (Wasmtime) ◄┘
+```
+
+The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lexer built with logos and a hand-written parser), `oxeon-types` (name resolution and type checking), `oxeon-mir` (a control-flow graph per function), `oxeon-codegen` (WebAssembly through `wasm-encoder`, with structured control flow rebuilt using Ramsey's "Beyond Relooper" algorithm) and `oxeon-compiler`, which drives them. `oxeon-runtime` wraps Wasmtime. Only the `oxeon` crate, the Bevy plugin, depends on Bevy. Keeping Bevy out of the compiler keeps it fast to build, lets the CLI and language server work without Bevy, and confines Bevy's breaking changes to one crate.
+
+## Frequently asked questions
+
+**Is Oxeon just Rust?** No. It looks like Rust and follows Rust's semantics, but it's a separate language with its own compiler, and it runs sandboxed as WebAssembly. Code written for Oxeon uses the game's exposed types and Oxeon's prelude, not Rust's standard library or crates.
+
+**Why not embed Lua or another existing scripting language?** Mods written in Oxeon are statically typed against the game's real Bevy types, and they use the same ECS concepts as the game's own code. Bevy developers don't need to learn a second language or write bindings by hand.
+
+**Can a mod crash or freeze the game?** It's designed not to. A trap, a panic or running out of fuel disables that mod, and the game keeps running.
+
+**Can Oxeon be used outside Bevy?** Not as a goal. The compiler and runtime don't depend on Bevy, but the language and its mod API are designed around Bevy's ECS.
+
+**Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.

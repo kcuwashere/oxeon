@@ -13,7 +13,14 @@ if [ -n "${OXEON_SSH_KEY:-}" ]; then
   ssh_cmd="$ssh_cmd -i $OXEON_SSH_KEY"
 fi
 
-rsync -rlptz --delete --chmod=D755,F644 --exclude README.md -e "$ssh_cmd" website/ "$host:/srv/oxeon/site/"
+python3 scripts/build-website.py --check  # generated pages must be current
+
+# Upload a minified copy; the files in website/ stay readable.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+python3 scripts/minify-website.py "$stage/site"
+
+rsync -rlptz --delete --chmod=D755,F644 -e "$ssh_cmd" "$stage/site/" "$host:/srv/oxeon/site/"
 echo "Deployed website/ to $host:/srv/oxeon/site/"
 
 # Tell IndexNow search engines (Bing, Yandex, Seznam, Naver, Yep; Bing's index

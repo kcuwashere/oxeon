@@ -4,10 +4,10 @@ name: Release sync
 # See docs/RELEASING.md.
 on:
   pull_request:
-    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", ".github/workflows/release-sync.yml"]
+    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", "scripts/build-website.py", "scripts/minify-website.py", "examples/syntax/**", "crates/oxeon/examples/assets/mods/**", "crates/oxeon/tests/mods/**", ".github/workflows/release-sync.yml"]
   push:
     branches: [main]
-    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", ".github/workflows/release-sync.yml"]
+    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", "scripts/build-website.py", "scripts/minify-website.py", "examples/syntax/**", "crates/oxeon/examples/assets/mods/**", "crates/oxeon/tests/mods/**", ".github/workflows/release-sync.yml"]
 
 jobs:
   website-versions:
@@ -18,3 +18,5 @@ jobs:
         with:
           python-version: "3.12"
       - run: python scripts/check-website-versions.py
+      - run: python scripts/build-website.py --check
+      - run: python scripts/minify-website.py "$RUNNER_TEMP/site"
