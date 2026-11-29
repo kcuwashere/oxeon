@@ -9,3 +9,5 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+oxeon-syntax.workspace = true
+oxeon-types.workspace = true

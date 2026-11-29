@@ -23,6 +23,8 @@ enum Command {
     Parse { file: PathBuf },
     /// Check a source file for errors without producing output.
     Check { file: PathBuf },
+    /// Print the MIR of each function (debugging aid).
+    Mir { file: PathBuf },
     /// Compile a source file to a WebAssembly module.
     Build {
         file: PathBuf,
@@ -47,6 +49,7 @@ fn main() -> ExitCode {
         Command::Lex { file }
         | Command::Parse { file }
         | Command::Check { file }
+        | Command::Mir { file }
         | Command::Build { file, .. }
         | Command::Run { file, .. } => file,
     };
@@ -75,6 +78,13 @@ fn main() -> ExitCode {
         }
         Command::Check { .. } => match oxeon_compiler::compile(&source) {
             Ok(compiled) => report(&name, &source, &compiled.warnings),
+            Err(errors) => report(&name, &source, &errors),
+        },
+        Command::Mir { .. } => match oxeon_compiler::mir(&source) {
+            Ok(text) => {
+                print!("{text}");
+                ExitCode::SUCCESS
+            }
             Err(errors) => report(&name, &source, &errors),
         },
         Command::Build { file, output } => match oxeon_compiler::compile(&source) {

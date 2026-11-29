@@ -15,6 +15,7 @@ authors = ["The Oxeon Project Developers"]
 oxeon-diagnostics = { path = "crates/oxeon-diagnostics", version = "0.0.2" }
 oxeon-syntax = { path = "crates/oxeon-syntax", version = "0.0.2" }
 oxeon-types = { path = "crates/oxeon-types", version = "0.0.2" }
+oxeon-mir = { path = "crates/oxeon-mir", version = "0.0.2" }
 oxeon-codegen = { path = "crates/oxeon-codegen", version = "0.0.2" }
 oxeon-compiler = { path = "crates/oxeon-compiler", version = "0.0.2" }
 oxeon-runtime = { path = "crates/oxeon-runtime", version = "0.0.2" }

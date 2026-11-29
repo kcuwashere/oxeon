@@ -1,0 +1,165 @@
+//! Text form of a body, in the style of rustc's `-Zunpretty=mir`.
+
+use std::fmt::Write;
+
+use oxeon_syntax::ast::{BinaryOp, UnaryOp};
+use oxeon_types::Resolution;
+
+use crate::{Body, ConstValue, Operand, Place, Projection, Rvalue, Statement, Terminator};
+
+impl Body {
+    /// Renders the body, naming functions and types through `res`.
+    pub fn pretty(&self, name: &str, res: &Resolution) -> String {
+        let mut out = String::new();
+        let params: Vec<String> = self
+            .args()
+            .map(|l| format!("_{}: {}", l.0, self.local_ty(l).display(res)))
+            .collect();
+        let _ = writeln!(
+            out,
+            "fn {name}({}) -> {} {{",
+            params.join(", "),
+            self.locals[0].ty.display(res)
+        );
+        for (i, decl) in self.locals.iter().enumerate() {
+            let _ = write!(out, "    let _{i}: {};", decl.ty.display(res));
+            if let Some(name) = &decl.name {
+                let _ = write!(out, " // {name}");
+            }
+            out.push('\n');
+        }
+        for (i, block) in self.blocks.iter().enumerate() {
+            let _ = writeln!(out, "    bb{i}: {{");
+            for Statement::Assign(place, rvalue) in &block.statements {
+                let _ = writeln!(
+                    out,
+                    "        {} = {};",
+                    place_str(place),
+                    rvalue_str(rvalue, res)
+                );
+            }
+            let _ = writeln!(out, "        {};", terminator_str(&block.terminator, res));
+            out.push_str("    }\n");
+        }
+        out.push_str("}\n");
+        out
+    }
+}
+
+fn place_str(place: &Place) -> String {
+    let mut s = format!("_{}", place.local.0);
+    for p in &place.projection {
+        s = match p {
+            Projection::Deref => format!("(*{s})"),
+            Projection::Field { name, .. } => format!("{s}.{name}"),
+        };
+    }
+    s
+}
+
+fn operand_str(op: &Operand, res: &Resolution) -> String {
+    match op {
+        Operand::Copy(place) => format!("copy {}", place_str(place)),
+        Operand::Const(c) => match c.value {
+            ConstValue::Int(v) => format!("const {v}_{}", c.ty.display(res)),
+            ConstValue::Float(v) => format!("const {v:?}_{}", c.ty.display(res)),
+            ConstValue::Unit => "const ()".to_owned(),
+        },
+    }
+}
+
+fn binary_name(op: BinaryOp) -> &'static str {
+    match op {
+        BinaryOp::Add => "Add",
+        BinaryOp::Sub => "Sub",
+        BinaryOp::Mul => "Mul",
+        BinaryOp::Div => "Div",
+        BinaryOp::Rem => "Rem",
+        BinaryOp::BitAnd => "BitAnd",
+        BinaryOp::BitOr => "BitOr",
+        BinaryOp::BitXor => "BitXor",
+        BinaryOp::Shl => "Shl",
+        BinaryOp::Shr => "Shr",
+        BinaryOp::Eq => "Eq",
+        BinaryOp::Ne => "Ne",
+        BinaryOp::Lt => "Lt",
+        BinaryOp::Le => "Le",
+        BinaryOp::Gt => "Gt",
+        BinaryOp::Ge => "Ge",
+        BinaryOp::And => "And",
+        BinaryOp::Or => "Or",
+    }
+}
+
+fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
+    match rvalue {
+        Rvalue::Use(op) => operand_str(op, res),
+        Rvalue::Binary(op, a, b) => format!(
+            "{}({}, {})",
+            binary_name(*op),
+            operand_str(a, res),
+            operand_str(b, res)
+        ),
+        Rvalue::Unary(op, a) => {
+            let name = match op {
+                UnaryOp::Neg => "Neg",
+                UnaryOp::Not => "Not",
+                UnaryOp::Deref => "Deref",
+            };
+            format!("{name}({})", operand_str(a, res))
+        }
+        Rvalue::Cast(op, ty) => format!("{} as {}", operand_str(op, res), ty.display(res)),
+        Rvalue::Ref(true, place) => format!("&mut {}", place_str(place)),
+        Rvalue::Ref(false, place) => format!("&{}", place_str(place)),
+        Rvalue::QueryLen(q) => format!("query_len(_{})", q.0),
+        Rvalue::QueryItem { query, index, item } => {
+            format!(
+                "query_item(_{}, {}, {item})",
+                query.0,
+                operand_str(index, res)
+            )
+        }
+    }
+}
+
+fn terminator_str(t: &Terminator, res: &Resolution) -> String {
+    match t {
+        Terminator::Goto(b) => format!("goto -> bb{}", b.0),
+        Terminator::SwitchInt {
+            discr,
+            targets,
+            otherwise,
+        } => {
+            let mut arms: Vec<String> = targets
+                .iter()
+                .map(|(v, b)| format!("{v}: bb{}", b.0))
+                .collect();
+            arms.push(format!("otherwise: bb{}", otherwise.0));
+            format!(
+                "switchInt({}) -> [{}]",
+                operand_str(discr, res),
+                arms.join(", ")
+            )
+        }
+        Terminator::Call {
+            func,
+            args,
+            dest,
+            target,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
+            let call = format!(
+                "{} = {}({})",
+                place_str(dest),
+                res.def(*func).name,
+                args.join(", ")
+            );
+            match target {
+                Some(b) => format!("{call} -> bb{}", b.0),
+                None => format!("{call} -> unreachable"),
+            }
+        }
+        Terminator::Return => "return".to_owned(),
+        Terminator::Unreachable => "unreachable".to_owned(),
+    }
+}

@@ -26,8 +26,8 @@ Non-goals for now: being a general-purpose language outside Bevy, self-hosting, 
 | `oxeon-diagnostics` | Spans and diagnostics | no |
 | `oxeon-syntax` | logos lexer, hand-written parser, AST | no |
 | `oxeon-types` | Name resolution, type checking, traits | no |
-| `oxeon-mir` | MIR, borrow checking, drop elaboration | no |
-| `oxeon-codegen` | WebAssembly (`wasm-encoder`); from the typed AST for now, from MIR once it exists | no |
+| `oxeon-mir` | MIR (a control-flow graph per function, built from the typed AST); later borrow checking and drop elaboration | no |
+| `oxeon-codegen` | WebAssembly from MIR (`wasm-encoder`); structured control flow rebuilt with Ramsey's "Beyond Relooper" algorithm | no |
 | `oxeon-compiler` | Pipeline driver | no |
 | `oxeon-runtime` | Wasmtime wrapper and sandbox policy | no |
 | `oxeon` | Published crate: `OxeonPlugin`, asset loader, ECS bridge | yes |
