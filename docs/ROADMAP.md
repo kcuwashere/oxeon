@@ -8,7 +8,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Diagnostics data model with plain rendering
 - [x] logos lexer: keywords, literals, operators, nested comments, error recovery
 - [x] `oxeon-runtime`: Wasmtime engine, fuel limits, NaN canonicalization
-- [x] `OxeonPlugin`: `.ox` asset loader that compiles each mod on load
+- [x] `OxeonPlugin`: `.ox` asset loader
 - [x] `oxeon` CLI: `lex`, `check`, `build`
 - [x] Syntax examples for every feature (`examples/syntax`), checked by a lexing test
 
@@ -49,16 +49,21 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M4: Bevy bridge
 
-- [ ] Generate Oxeon bindings from a `TypeRegistry`
-- [ ] Batched copy of query data in and out of guest memory, converted through reflection
-- [ ] Mod systems registered in Bevy schedules, with access derived from parameter types
-- [ ] `Res`, `ResMut`, `Commands` and messages
+- [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool` or `char`)
+- [x] Batched copy of query data in and out of guest memory, converted through reflection
+- [x] `Res<T>`, `ResMut<T>` and `Query<..>` as built-in system parameter types; `Res<Time>`
+- [x] Mod systems run in `Startup` and `Update`, from `add_systems` in the mod's `plugin` function
+- [x] A trapped mod, or one out of fuel, is disabled without affecting the game
+- [x] Demo: `cargo run -p oxeon --example regen`
+- [ ] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
+- [ ] Other resources, nested and non-primitive fields, `Commands` and messages
+- [ ] Query filters (`With`, `Without`, `Changed`) and `Entity`
 - [ ] Per-mod capabilities and a fuel budget per frame
-- [ ] A trapped mod is disabled without affecting the game
 
 ## M5: Mod features
 
-- [ ] Hot reload with state carried over through reflection
+- [x] Hot reload (`hot-reload` feature): a mod is recompiled on change; a version with errors leaves the previous one running
+- [ ] Hot reload: mod state carried over through reflection
 - [ ] Mod-defined dynamic components
 - [ ] `async`/`.await` with a `bevy_tasks` adapter
 - [ ] Procedural macros compiled to WASM and run sandboxed
