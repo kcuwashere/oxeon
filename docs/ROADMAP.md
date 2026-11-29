@@ -38,6 +38,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M3: Codegen
 
+- [x] First slice, from the typed AST: integers, floats, `bool`, `char`; `let`, assignment, arithmetic (wrapping), comparisons, short-circuit `&&`/`||`, casts; `if`, `while`, `loop` with break values and labels, `for` over ranges; calls, `return`, constants. Unsupported functions are skipped with a note
+- [x] `oxeon run file.ox function args...` runs compiled functions in the sandbox
+
 - [ ] MIR → WebAssembly: scalars, structs, enums, control flow, calls
 - [ ] Monomorphization; `dyn Trait` vtables
 - [ ] Panics as traps

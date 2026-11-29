@@ -30,6 +30,15 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
+    /// Compile a source file and call one of its functions in the sandbox.
+    Run {
+        file: PathBuf,
+        /// The function to call, e.g. `fib` or `math::double`.
+        function: String,
+        /// Arguments, e.g. `10`, `2.5`, `true` or `'x'`.
+        #[arg(allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -38,7 +47,8 @@ fn main() -> ExitCode {
         Command::Lex { file }
         | Command::Parse { file }
         | Command::Check { file }
-        | Command::Build { file, .. } => file,
+        | Command::Build { file, .. }
+        | Command::Run { file, .. } => file,
     };
     let source = match std::fs::read_to_string(file) {
         Ok(source) => source,
@@ -79,6 +89,133 @@ fn main() -> ExitCode {
             }
             Err(errors) => report(&name, &source, &errors),
         },
+        Command::Run { function, args, .. } => match oxeon_compiler::compile(&source) {
+            Ok(compiled) => {
+                print_diagnostics(&name, &source, &compiled.warnings);
+                match run(&compiled, &function, &args) {
+                    Ok(output) => {
+                        if let Some(output) = output {
+                            println!("{output}");
+                        }
+                        ExitCode::SUCCESS
+                    }
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        ExitCode::FAILURE
+                    }
+                }
+            }
+            Err(errors) => report(&name, &source, &errors),
+        },
+    }
+}
+
+/// Calls `function` with `args` (parsed according to its Oxeon parameter
+/// types) and formats the result the same way.
+fn run(
+    compiled: &oxeon_compiler::Compiled,
+    function: &str,
+    args: &[String],
+) -> Result<Option<String>, String> {
+    use oxeon_runtime::{Runtime, RuntimeConfig, Value};
+    let Some(info) = compiled.functions.iter().find(|f| f.name == function) else {
+        let available: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
+        return Err(if available.is_empty() {
+            format!("`{function}` isn't a compiled function (nothing in this file is compiled yet)")
+        } else {
+            format!(
+                "`{function}` isn't a compiled function; available: {}",
+                available.join(", ")
+            )
+        });
+    };
+    if args.len() != info.params.len() {
+        return Err(format!(
+            "`{function}` takes {} argument(s) ({}) but {} were given",
+            info.params.len(),
+            info.params.join(", "),
+            args.len()
+        ));
+    }
+    let values = args
+        .iter()
+        .zip(&info.params)
+        .map(|(arg, ty)| parse_value(arg, ty))
+        .collect::<Result<Vec<Value>, String>>()?;
+    let runtime = Runtime::new(RuntimeConfig::default()).map_err(|e| e.to_string())?;
+    let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
+    let mut instance = runtime.instantiate(&module).map_err(|e| e.to_string())?;
+    let results = instance
+        .call(function, &values)
+        .map_err(|e| e.to_string())?;
+    Ok(match (results.first(), &info.result) {
+        (Some(value), Some(ty)) => Some(format_value(*value, ty)),
+        _ => None,
+    })
+}
+
+fn parse_value(arg: &str, ty: &str) -> Result<oxeon_runtime::Value, String> {
+    use oxeon_runtime::Value;
+    let bad = || format!("`{arg}` isn't a valid `{ty}`");
+    Ok(match ty {
+        "bool" => Value::I32(match arg {
+            "true" => 1,
+            "false" => 0,
+            _ => return Err(bad()),
+        }),
+        "char" => {
+            let mut chars = arg.trim_matches('\'').chars();
+            let c = chars.next().ok_or_else(bad)?;
+            if chars.next().is_some() {
+                return Err(bad());
+            }
+            Value::I32(c as i32)
+        }
+        "f32" => Value::F32(arg.parse().map_err(|_| bad())?),
+        "f64" => Value::F64(arg.parse().map_err(|_| bad())?),
+        "i64" => Value::I64(arg.parse().map_err(|_| bad())?),
+        "u64" => Value::I64(arg.parse::<u64>().map_err(|_| bad())? as i64),
+        "i8" | "i16" | "i32" | "isize" => {
+            let v: i64 = arg.parse().map_err(|_| bad())?;
+            let (min, max) = match ty {
+                "i8" => (i8::MIN as i64, i8::MAX as i64),
+                "i16" => (i16::MIN as i64, i16::MAX as i64),
+                _ => (i32::MIN as i64, i32::MAX as i64),
+            };
+            if v < min || v > max {
+                return Err(bad());
+            }
+            Value::I32(v as i32)
+        }
+        "u8" | "u16" | "u32" | "usize" => {
+            let v: u64 = arg.parse().map_err(|_| bad())?;
+            let max = match ty {
+                "u8" => u8::MAX as u64,
+                "u16" => u16::MAX as u64,
+                _ => u32::MAX as u64,
+            };
+            if v > max {
+                return Err(bad());
+            }
+            Value::I32(v as u32 as i32)
+        }
+        _ => return Err(format!("can't pass a `{ty}` from the command line")),
+    })
+}
+
+fn format_value(value: oxeon_runtime::Value, ty: &str) -> String {
+    use oxeon_runtime::Value;
+    match (value, ty) {
+        (Value::I32(v), "bool") => (v != 0).to_string(),
+        (Value::I32(v), "char") => {
+            char::from_u32(v as u32).map_or(v.to_string(), |c| format!("'{c}'"))
+        }
+        (Value::I32(v), "u8" | "u16" | "u32" | "usize") => (v as u32).to_string(),
+        (Value::I32(v), _) => v.to_string(),
+        (Value::I64(v), "u64") => (v as u64).to_string(),
+        (Value::I64(v), _) => v.to_string(),
+        (Value::F32(v), _) => v.to_string(),
+        (Value::F64(v), _) => v.to_string(),
     }
 }
 

@@ -110,6 +110,10 @@ impl Diagnostic {
         Self::new(Severity::Warning, message, span)
     }
 
+    pub fn note(message: impl Into<String>, span: Span) -> Self {
+        Self::new(Severity::Note, message, span)
+    }
+
     fn new(severity: Severity, message: impl Into<String>, span: Span) -> Self {
         Self {
             severity,
