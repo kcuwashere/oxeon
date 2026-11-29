@@ -61,7 +61,7 @@ The game exposes everything a mod needs to make a game. Most of the work is in t
 
 | Phase | What ships | Main work |
 |---|---|---|
-| **0. Groundwork** | The bridge covers what the game needs, and the crates build and are tested for the web. | Struct fields (done); the web runtime backend with metered fuel and a memory maximum, and `oxeon` building for wasm32 (done); math; shapes, labels and input in the game's vocabulary; mod resources; the language server's transport-free core; an in-memory asset source; bindings and logs sent to the page; headless-browser tests in CI. |
+| **0. Groundwork** | The bridge covers what the game needs, and the crates build and are tested for the web. | Struct fields (done); the web runtime backend with metered fuel and a memory maximum, and `oxeon` building for wasm32 (done); mods from source text and reports on them (done); math; shapes, labels and input in the game's vocabulary; mod resources; the language server's transport-free core; bindings and logs sent to the page; headless-browser tests in CI. |
 | **1. Playground** | `/play/` with the game, the editor, templates, sharing and download. | The 2D sandbox game; the front end; template mods (an asteroid field, a particle toy, a snake-like game); deploy changes. |
 | **Later** | Editing the game's Rust side. | An in-browser Rust toolchain once one can build Bevy, or a build service if that's worth its cost. |
 

@@ -125,6 +125,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Components defined by the mod with `#[derive(Component)]`. They become dynamic Bevy components named after the mod
 - `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A mod's systems run one at a time, not in parallel
 - A fuel limit on every call, disabling of mods that trap, and hot reloading
+- Mods from source text instead of files (`LoadModSource`), for an editor inside the game, with a `ModReport` message for each: loaded, doesn't compile, or disabled, and why
 
 ### Tools
 

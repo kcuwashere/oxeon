@@ -7,6 +7,9 @@ use bevy_reflect::TypePath;
 #[derive(Asset, TypePath, Debug)]
 pub struct OxeonSource {
     pub source: String,
+    /// The mod's name, for a source that isn't a file (see
+    /// [`crate::LoadModSource`]); a file's name is its asset path.
+    pub name: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +40,7 @@ impl AssetLoader for OxeonSourceLoader {
         reader.read_to_end(&mut bytes).await?;
         Ok(OxeonSource {
             source: String::from_utf8(bytes)?,
+            name: None,
         })
     }
 
