@@ -125,12 +125,13 @@ impl ModType {
             .ok_or_else(|| format!("`{}` isn't a component", self.path))?;
         let existing = read_bytes(world, entity, id, self.size);
         let mut bytes = existing.clone().unwrap_or_else(|| vec![0; self.size]);
-        let layouts = self.layouts_in(world);
+        let fit = Fit::of(world, &self.mod_path);
+        let value = migrated(world, &self.path, value);
         let mut report = LoadReport::default();
         from_saved(
             &self.mod_layout(),
-            &layouts,
-            value,
+            &fit,
+            &value,
             &mut bytes,
             &self.path,
             entities,
@@ -155,12 +156,13 @@ impl ModType {
         let mut bytes = mod_resource(world, &self.mod_path, &self.bevy_name())
             .and_then(|r| read_bytes(world, r.entity, r.id, r.size))
             .unwrap_or_else(|| vec![0; self.size]);
-        let layouts = self.layouts_in(world);
+        let fit = Fit::of(world, &self.mod_path);
+        let value = migrated(world, &self.path, value);
         let mut report = LoadReport::default();
         from_saved(
             &layout,
-            &layouts,
-            value,
+            &fit,
+            &value,
             &mut bytes,
             &self.path,
             entities,
@@ -174,14 +176,6 @@ impl ModType {
             Some(&bytes),
         )?;
         Ok(report)
-    }
-
-    fn layouts_in(&self, world: &World) -> HashMap<String, Layout> {
-        world
-            .resource::<ModTypes>()
-            .layouts(&self.mod_path)
-            .cloned()
-            .unwrap_or_default()
     }
 }
 
@@ -324,11 +318,60 @@ fn scalar(ty: &str, b: &[u8]) -> Option<SavedValue> {
     })
 }
 
+/// What loading needs to know about a mod's types: their layouts, and
+/// their fields' earlier names.
+pub(crate) struct Fit {
+    pub layouts: HashMap<String, Layout>,
+    /// By type name, then field: the field's earlier names.
+    pub aliases: HashMap<String, HashMap<String, Vec<String>>>,
+}
+
+impl Fit {
+    /// For the types of the mod `mod_path`, as they are now.
+    pub(crate) fn of(world: &World, mod_path: &str) -> Fit {
+        let types = world.resource::<ModTypes>();
+        Fit {
+            layouts: types.layouts(mod_path).cloned().unwrap_or_default(),
+            aliases: types.aliases(mod_path),
+        }
+    }
+
+    fn aliases(&self, ty: &str, field: &str) -> &[String] {
+        self.aliases
+            .get(ty)
+            .and_then(|fields| fields.get(field))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// A function that updates saved values of a type whose fields changed in
+/// ways matching by name can't follow (see
+/// [`crate::OxeonAppExt::add_mod_migration`]).
+pub type Migration = Box<dyn Fn(&mut SavedValue) + Send + Sync>;
+
+/// The game's migrations, by type path.
+#[derive(Resource, Default)]
+pub(crate) struct ModMigrations(pub HashMap<String, Vec<Migration>>);
+
+/// `value`, after the game's migrations for the type `path`.
+pub(crate) fn migrated(world: &World, path: &str, value: &SavedValue) -> SavedValue {
+    let mut value = value.clone();
+    if let Some(migrations) = world
+        .get_resource::<ModMigrations>()
+        .and_then(|m| m.0.get(path))
+    {
+        for m in migrations {
+            m(&mut value);
+        }
+    }
+    value
+}
+
 /// Writes the fields of `value` into `bytes`, laid out as `layout`,
 /// matching them by name.
 pub(crate) fn from_saved(
     layout: &Layout,
-    layouts: &HashMap<String, Layout>,
+    fit: &Fit,
     value: &SavedValue,
     bytes: &mut [u8],
     path: &str,
@@ -339,23 +382,32 @@ pub(crate) fn from_saved(
         report.mismatched.push(path.to_owned());
         return;
     };
+    let aliases = |field: &str| fit.aliases(&layout.name, field);
     for name in given.keys() {
-        if !layout.fields.iter().any(|f| &f.name == name) {
+        if !layout
+            .fields
+            .iter()
+            .any(|f| &f.name == name || aliases(&f.name).iter().any(|a| a == name))
+        {
             report.unknown.push(format!("{path}.{name}"));
         }
     }
     for f in &layout.fields {
         let field_path = format!("{path}.{}", f.name);
-        let Some(v) = given.get(&f.name) else {
+        // Under its name, or a name it had (`#[oxeon(was = "..")]`).
+        let found = given
+            .get(&f.name)
+            .or_else(|| aliases(&f.name).iter().find_map(|a| given.get(a)));
+        let Some(v) = found else {
             report.missing.push(field_path);
             continue;
         };
         let at = f.offset as usize;
-        if let Some(inner) = layouts.get(&f.ty) {
+        if let Some(inner) = fit.layouts.get(&f.ty) {
             let Some(slice) = bytes.get_mut(at..at + inner.size as usize) else {
                 continue;
             };
-            from_saved(inner, layouts, v, slice, &field_path, entities, report);
+            from_saved(inner, fit, v, slice, &field_path, entities, report);
             // An entity saved in another world: this world's entity.
             if f.ty == "Entity"
                 && let Some(bits) = slice
