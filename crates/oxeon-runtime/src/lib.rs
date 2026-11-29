@@ -29,6 +29,9 @@ pub struct RuntimeConfig {
     /// Fuel given to a module instance when it is created.
     pub fuel_per_instance: u64,
     pub canonicalize_nans: bool,
+    /// The most linear memory one instance may use, in bytes. Growing past
+    /// it traps the mod (it doesn't touch the game).
+    pub max_memory_bytes: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -36,6 +39,7 @@ impl Default for RuntimeConfig {
         Self {
             fuel_per_instance: 10_000_000,
             canonicalize_nans: true,
+            max_memory_bytes: 64 << 20,
         }
     }
 }
@@ -65,7 +69,15 @@ impl Runtime {
 
     /// Creates an isolated instance with its own memory and fuel budget.
     pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
-        let mut store = Store::new(&self.engine, HostState::default());
+        let state = HostState {
+            limits: wasmtime::StoreLimitsBuilder::new()
+                .memory_size(self.config.max_memory_bytes)
+                .trap_on_grow_failure(true)
+                .build(),
+            ..HostState::default()
+        };
+        let mut store = Store::new(&self.engine, state);
+        store.limiter(|state| &mut state.limits);
         store
             .set_fuel(self.config.fuel_per_instance)
             .map_err(RuntimeError::Instantiate)?;
@@ -182,6 +194,14 @@ impl ModInstance {
         std::mem::take(&mut state.calls)
     }
 
+    /// Sets an exported mutable `i32` global; false if the module has none.
+    pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
+        match self.instance.get_global(&mut self.store, name) {
+            Some(global) => global.set(&mut self.store, Val::I32(value)).is_ok(),
+            None => false,
+        }
+    }
+
     /// The value of an exported `i32` global, if the module has one.
     pub fn global_i32(&mut self, name: &str) -> Option<i32> {
         let global = self.instance.get_global(&mut self.store, name)?;
@@ -223,6 +243,7 @@ pub enum HostCall {
 pub struct HostState {
     calls: Vec<HostCall>,
     next_provisional: u64,
+    limits: wasmtime::StoreLimits,
 }
 
 /// Copies `len` bytes at `ptr` out of the calling mod's memory.
@@ -362,6 +383,30 @@ impl Value {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn memory_is_limited() {
+        let runtime = Runtime::new(RuntimeConfig {
+            max_memory_bytes: 4 << 16,
+            ..Default::default()
+        })
+        .unwrap();
+        // Grows memory by one page per call; the limit is four pages.
+        let module = runtime
+            .load(
+                br#"(module (memory (export "memory") 1)
+                (func (export "grow") (result i32) (memory.grow (i32.const 1))))"#,
+            )
+            .unwrap();
+        let mut instance = runtime.instantiate(&module).unwrap();
+        for _ in 0..3 {
+            assert!(instance.call("grow", &[]).is_ok());
+        }
+        assert!(
+            instance.call("grow", &[]).is_err(),
+            "growing past the limit traps"
+        );
+    }
     use super::*;
 
     const ANSWER: &str = r#"(module (func (export "answer") (result i32) i32.const 42))"#;

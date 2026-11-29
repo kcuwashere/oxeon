@@ -1009,6 +1009,8 @@ struct FnCx<'t, 'a> {
     call_type_args: Vec<(Span, Vec<Ty>)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,
+    /// Explicit type arguments of the call being checked (`f::<T>()`).
+    explicit_type_args: Vec<Ty>,
     /// The signature a closure argument is expected to have, from the
     /// callee's `Fn` bound (so `|v| v + 1` gets its parameter types).
     expected_closure: Option<(Vec<Ty>, Ty)>,
@@ -1031,6 +1033,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             call_type_args: Vec::new(),
             closures: HashMap::new(),
             dyn_coercions: Vec::new(),
+            explicit_type_args: Vec::new(),
             expected_closure: None,
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
@@ -1465,8 +1468,25 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             ExprKind::Call { func, args } => {
                 let callee = self.expr(func);
+                // `f::<T>(..)`: explicit type arguments.
+                let explicit: Vec<Ty> = match &func.kind {
+                    ExprKind::Path(p) => match p.segments.last().and_then(|s| s.args.as_ref()) {
+                        Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) => targs
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
                 match self.shallow(&callee) {
-                    Ty::FnDef(def) => self.call(def, args, None, e.span),
+                    Ty::FnDef(def) => {
+                        self.explicit_type_args = explicit;
+                        self.call(def, args, None, e.span)
+                    }
                     Ty::Closure(id) => {
                         let (params, ret) = match self.closures.get(&id) {
                             Some(info) => (info.params.clone(), info.ret.clone()),
@@ -1548,6 +1568,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let is_range = matches!(self.shallow(&idx), Ty::Range(_));
                 match base {
                     Ty::Array(t) | Ty::Slice(t) if is_range => Ty::Slice(t),
+                    // `v[i]` on a `Vec<T>`.
+                    Ty::Adt(d, targs) if self.t.res.def(d).name == "Vec" && !targs.is_empty() => {
+                        if let Ty::Infer(v) = self.shallow(&idx)
+                            && self.vars[v as usize].0 == VarKind::Int
+                        {
+                            self.unify(&idx, &Ty::Int(IntTy::Usize));
+                        }
+                        targs[0].clone()
+                    }
                     Ty::Array(t) | Ty::Slice(t) => {
                         // Integer literals used as indexes are `usize`.
                         if let Ty::Infer(v) = self.shallow(&idx)
@@ -1699,6 +1728,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         }
                     }
                     Ty::Range(t) | Ty::Array(t) => *t,
+                    // `for x in &v` / `&mut v` on a `Vec<T>`: references to
+                    // its elements.
+                    Ty::Ref(m, t) if matches!(&*t, Ty::Adt(d, a) if self.t.res.def(*d).name == "Vec" && !a.is_empty()) =>
+                    {
+                        let Ty::Adt(_, a) = *t else { unreachable!() };
+                        Ty::Ref(m, Box::new(a[0].clone()))
+                    }
                     Ty::Ref(m, t) => match *t {
                         Ty::Array(e) | Ty::Slice(e) => Ty::Ref(m, e),
                         _ => Ty::Unknown,
@@ -1881,8 +1917,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             return Ty::Unknown;
         };
-        // Each call has its own type arguments.
+        // Each call has its own type arguments; `f::<T>` gives the last ones.
         let map = self.instantiate(&generics);
+        let explicit = std::mem::take(&mut self.explicit_type_args);
+        if explicit.len() <= generics.len() {
+            let own = &generics[generics.len() - explicit.len()..];
+            for (g, t) in own.iter().zip(&explicit) {
+                let v = map[g].clone();
+                self.unify(&v, t);
+            }
+        }
         if !generics.is_empty() {
             let args = generics.iter().map(|g| map[g].clone()).collect();
             self.call_type_args.push((span, args));

@@ -345,6 +345,10 @@ pub(crate) fn run_system(
     instance.refuel().map_err(|e| e.to_string())?;
     // Commands left over from a call that failed are never applied.
     instance.take_host_calls();
+    // The call's heap starts after the data: everything a previous call
+    // allocated is free again.
+    let heap = (base + buf.len()).div_ceil(8) * 8;
+    instance.set_global_i32("oxeon_heap", heap as i32);
     instance
         .call(&system.name, &args)
         .map_err(|e| e.to_string())?;

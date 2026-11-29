@@ -239,6 +239,12 @@ impl Checker<'_> {
                     }
                     dest = Some(d);
                 }
+                Terminator::Intrinsic { args, dest: d, .. } => {
+                    for a in args {
+                        self.operand_access(a, span, &mut acc);
+                    }
+                    dest = Some(d);
+                }
                 Terminator::HostCall { args, dest: d, .. } => {
                     for a in args {
                         Self::read_operand(a, span, &mut acc);
@@ -610,7 +616,8 @@ impl Checker<'_> {
             match &block.terminator {
                 Terminator::Call { args, dest, .. }
                 | Terminator::CallClosure { args, dest, .. }
-                | Terminator::CallDyn { args, dest, .. } => {
+                | Terminator::CallDyn { args, dest, .. }
+                | Terminator::Intrinsic { args, dest, .. } => {
                     flows.push((dest.local, roots(&mut args.iter())));
                 }
                 _ => {}
