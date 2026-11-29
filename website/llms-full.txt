@@ -1,6 +1,7 @@
 # Oxeon documentation
 
 Source: https://oxeon.dev/ . This file is generated from the pages of oxeon.dev, for AI tools and offline reading.
+Version: Oxeon 0.0.6 (the `oxeon` crates), VS Code extension 0.0.8. Repository: https://github.com/kcuwashere/oxeon
 
 Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
 
