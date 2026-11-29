@@ -63,6 +63,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
 - [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
 - [x] Logging: `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!` with Rust's format strings (captures, positions, names, fill, alignment, width, precision, `+`, `#`, `0`, `?`, `x`, `X`, `b`, `o`, `e`, `E`), checked at compile time; structs (`#[derive(Debug)]`) and tuples are taken apart into their scalars at compile time and the host formats them
+- [x] Random numbers: `rand::random::<T>()`, `rand::random_range(a..b)` / `a..=b` (the range written in the call, until ranges are values), `rand::random_bool(p)`; 64 bits at a time from the host's SplitMix64 (`oxeon.random`), seeded per instance or with `RuntimeConfig::random_seed`
+- [x] Trait associated functions through generic bounds (`T::make(..)`), for ADTs and primitive types
+- [ ] Ranges as values outside `for` loops; `for _ in ..`
 - [ ] Logging text arguments, `format!`, widths and precisions from arguments (`{:1$}`, `{:.*}`), enums with `{:?}`
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`

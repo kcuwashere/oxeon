@@ -55,7 +55,10 @@ impl Runtime {
 
     /// Creates an isolated instance with its own memory and fuel budget.
     pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
-        let state = Rc::new(RefCell::new(HostState::default()));
+        let state = Rc::new(RefCell::new(HostState {
+            rng: Some(crate::Rng::new(self.config.random_seed)),
+            ..HostState::default()
+        }));
         let (imports, closures) = host_functions(&state);
         let instance = WebAssembly::Instance::new(&module.module, &imports)
             .map_err(|e| RuntimeError::Instantiate(message(&e)))?;
@@ -350,6 +353,7 @@ struct HostState {
     next_provisional: u64,
     /// The arguments of the log message being sent.
     log_args: Vec<(u32, u64)>,
+    rng: Option<crate::Rng>,
     memory: Option<WebAssembly::Memory>,
     /// A host function's failure (a pointer outside memory, say), reported
     /// as a trap when the call returns.
@@ -438,6 +442,17 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             if let Some(bytes) = state.copy_out(ptr, len) {
                 state.calls.push(HostCall::InsertResource { ty, bytes });
             }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "random",
+        Closure::<dyn FnMut() -> u64>::new(move || {
+            s.borrow_mut()
+                .rng
+                .get_or_insert_with(|| crate::Rng::new(None))
+                .next()
         })
         .into_js_value(),
     );

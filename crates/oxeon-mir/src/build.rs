@@ -620,9 +620,23 @@ impl Builder<'_> {
                 let ExprKind::Path(path) = &func.kind else {
                     return Err("calls something that isn't a function name".to_owned());
                 };
+                // `T::make(..)` on a generic parameter: the checker found
+                // the bound's method.
+                let assoc = || {
+                    let last = path.segments.last()?;
+                    self.types
+                        .member_refs
+                        .iter()
+                        .find(|r| r.span == last.ident.span)
+                        .map(|r| r.def)
+                };
                 let def = self
                     .path_def(path)
+                    .or_else(assoc)
                     .ok_or("calls a function that isn't defined in this file")?;
+                if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
+                    return op;
+                }
                 if let Some(kind) = self.intrinsic(def, e.span) {
                     let mut operands = Vec::new();
                     for a in args {
@@ -1239,6 +1253,49 @@ impl Builder<'_> {
         }
     }
 
+    /// `rand::random_range(low..high)` (or `low..=high`): ranges are only
+    /// values in `for` loops so far, so the call takes the range apart and
+    /// calls `rand::sample_between(low, high, inclusive)`.
+    fn random_range(
+        &mut self,
+        def: DefId,
+        args: &[ast::Expr],
+        ty: Ty,
+        span: oxeon_diagnostics::Span,
+    ) -> Option<Result<Operand>> {
+        let d = self.res.def(def);
+        let parent = d.parent?;
+        if d.name != "random_range" || self.res.def(parent).name != "rand" {
+            return None;
+        }
+        let sample = self
+            .res
+            .defs
+            .iter()
+            .position(|s| s.parent == Some(parent) && s.name == "sample_between")
+            .map(|i| DefId(i as u32))?;
+        Some((|| {
+            let [arg] = args else {
+                return Err("calls `random_range` without a range".to_owned());
+            };
+            let ExprKind::Range {
+                start: Some(low),
+                end: Some(high),
+                inclusive,
+            } = &arg.kind
+            else {
+                return Err(
+                    "passes `random_range` a range that isn't written in the call (`random_range(a..b)`)"
+                        .to_owned(),
+                );
+            };
+            let low = self.expr(low)?;
+            let high = self.expr(high)?;
+            let inclusive = Self::int_const(Ty::Bool, u128::from(*inclusive));
+            Ok(self.call(sample, vec![low, high, inclusive], ty, span))
+        })())
+    }
+
     /// A call of one of the prelude's memory intrinsics, by name.
     fn intrinsic(&self, def: DefId, span: oxeon_diagnostics::Span) -> Option<Intrinsic> {
         let d = self.res.def(def);
@@ -1255,6 +1312,7 @@ impl Builder<'_> {
         };
         Some(match d.name.as_str() {
             "__alloc" => Intrinsic::Alloc,
+            "__random" => Intrinsic::Random,
             "__size_of" => Intrinsic::SizeOf(ty_arg()),
             "__align_of" => Intrinsic::AlignOf(ty_arg()),
             "__array_bytes" => Intrinsic::ArrayBytes(ty_arg()),
