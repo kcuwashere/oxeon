@@ -91,6 +91,11 @@ pub struct OxeonPlugin {
     /// it, so `assets/oxeon-bindings.ox` covers every mod under `assets/`
     /// (keep it out of a folder you load mods from as a whole).
     pub bindings_file: Option<std::path::PathBuf>,
+    /// Reloading or removing a mod despawns the entities it spawned and
+    /// removes its resources, so each version starts from scratch, with its
+    /// `Startup` systems on an empty slate. For editors and playgrounds;
+    /// off by default, so a game's state survives hot reloads.
+    pub restart_on_reload: bool,
 }
 
 impl Plugin for OxeonPlugin {
@@ -98,6 +103,8 @@ impl Plugin for OxeonPlugin {
         let runtime =
             Runtime::new(self.runtime.clone()).expect("failed to create the Oxeon runtime");
         app.insert_resource(OxeonRuntime(runtime))
+            .insert_resource(RestartOnReload(self.restart_on_reload))
+            .init_resource::<ModSpawns>()
             .init_resource::<ExposedTypes>()
             .init_resource::<OxeonBindings>()
             .init_resource::<LoadedMods>()
@@ -267,6 +274,42 @@ pub struct ModLog {
 
 pub use oxeon_compiler::format::Level as LogLevel;
 
+/// [`OxeonPlugin::restart_on_reload`].
+#[derive(Resource)]
+struct RestartOnReload(bool);
+
+/// The entities each mod spawned (that may still exist), by mod path.
+#[derive(Resource, Default)]
+pub(crate) struct ModSpawns(pub HashMap<String, Vec<Entity>>);
+
+impl ModSpawns {
+    /// Records an entity a mod spawned.
+    pub(crate) fn add(&mut self, world_has: impl Fn(Entity) -> bool, path: &str, e: Entity) {
+        let list = self.0.entry(path.to_owned()).or_default();
+        // Mods that spawn and despawn all the time (bullets) would grow the
+        // list forever: drop the ones that are gone now and then.
+        if list.len() >= 256 && list.len().is_power_of_two() {
+            list.retain(|e| world_has(*e));
+        }
+        list.push(e);
+    }
+}
+
+/// Despawns what a mod spawned and removes its resources.
+fn restart_mod(world: &mut World, path: &str) {
+    let spawned = world
+        .resource_mut::<ModSpawns>()
+        .0
+        .remove(path)
+        .unwrap_or_default();
+    for e in spawned {
+        if world.get_entity(e).is_ok() {
+            world.despawn(e);
+        }
+    }
+    components::remove_mod_resources(world, path);
+}
+
 /// Mods added from source text, by name.
 #[derive(Resource, Default)]
 struct SourceMods(HashMap<String, (Handle<OxeonSource>, Entity)>);
@@ -315,7 +358,9 @@ fn compile_mods(
     mut mods: ResMut<LoadedMods>,
     mut reports: MessageWriter<ModReport>,
     mut commands: Commands,
+    restart: Res<RestartOnReload>,
 ) {
+    let restart = restart.0;
     // A change can arrive as several events; handle each mod once.
     let mut changed = Vec::new();
     for event in events.read() {
@@ -337,7 +382,11 @@ fn compile_mods(
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
                 if let Some(m) = mods.0.remove(id) {
                     commands.queue(move |world: &mut World| {
-                        components::remove_mod_resources(world, &m.path);
+                        if restart {
+                            restart_mod(world, &m.path);
+                        } else {
+                            components::remove_mod_resources(world, &m.path);
+                        }
                     });
                 }
                 changed.retain(|c| c != id);
@@ -417,6 +466,10 @@ fn compile_mods(
                     .iter()
                     .map(|l| (l.name.clone(), l.clone()))
                     .collect();
+                if restart && let Some(old) = mods.0.get(&id) {
+                    let path = old.path.clone();
+                    commands.queue(move |world: &mut World| restart_mod(world, &path));
+                }
                 mods.0.insert(
                     id,
                     LoadedMod {

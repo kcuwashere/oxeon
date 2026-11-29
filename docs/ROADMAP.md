@@ -98,6 +98,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 ## M5: Mod features
 
 - [x] Hot reload (`hot-reload` feature): a mod is recompiled on change; a version with errors leaves the previous one running
+- [x] `OxeonPlugin::restart_on_reload`: reloading or removing a mod despawns what it spawned and removes its resources, so each version starts from scratch (for editors and playgrounds)
 - [ ] Hot reload: mod state carried over through reflection
 - [x] Bevy's math types in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat` with glam's constants, methods and operators (`Copy`, as in glam), and `Transform`'s methods when the game exposes it
 - [x] Mods from source text (`LoadModSource`, `UnloadMod`), for editors and playgrounds, and a `ModReport` message for each mod: loaded (with its systems), doesn't compile (with the errors, and whether the previous version keeps running) or disabled (with the system and why)

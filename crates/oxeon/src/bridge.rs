@@ -493,6 +493,9 @@ fn apply_commands(
             HostCall::Spawn(id) => {
                 let entity = world.spawn_empty().id();
                 spawned.insert(id, entity);
+                world.resource_scope(|world, mut spawns: Mut<crate::ModSpawns>| {
+                    spawns.add(|e| world.get_entity(e).is_ok(), &m.path, entity);
+                });
             }
             HostCall::Insert {
                 entity,

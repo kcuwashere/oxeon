@@ -797,3 +797,69 @@ fn mods_get_random_numbers() {
     assert_eq!(a, rolls(1), "the same seed gives the same numbers");
     assert_ne!(a, rolls(2));
 }
+
+/// With `restart_on_reload`, a new version of a mod starts from scratch:
+/// what the old one spawned is gone, and so are its resources. Without it,
+/// they stay (a game's state survives hot reloads).
+#[test]
+fn restart_on_reload_clears_what_a_mod_made() {
+    let app_with = |restart: bool| {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            TimePlugin,
+            AssetPlugin::default(),
+            OxeonPlugin {
+                restart_on_reload: restart,
+                ..Default::default()
+            },
+        ))
+        .expose_to_mods::<Health>();
+        app.finish();
+        app.cleanup();
+        app
+    };
+    let source = |hp: &str| {
+        format!(
+            "#[derive(Resource, Default)] struct Spawned {{ n: u32 }}\n\
+             fn spawn(mut commands: Commands, mut s: ResMut<Spawned>) {{ commands.spawn(Health({hp})); s.n += 1; println!(\"{{}}\", s.n); }}\n\
+             pub fn plugin(app: &mut App) {{ app.init_resource::<Spawned>().add_systems(Startup, spawn); }}"
+        )
+    };
+    let healths = |app: &mut App| {
+        let mut q = app.world_mut().query::<&Health>();
+        let mut v: Vec<f32> = q.iter(app.world()).map(|h| h.0).collect();
+        v.sort_by(f32::total_cmp);
+        v
+    };
+    for restart in [true, false] {
+        let mut app = app_with(restart);
+        load_source(&mut app, &source("1.0"));
+        next_reports(&mut app);
+        load_source(&mut app, &source("2.0"));
+        next_reports(&mut app);
+        let logs: Vec<String> = drain_logs(&mut app).into_iter().map(|l| l.1).collect();
+        if restart {
+            assert_eq!(healths(&mut app), [2.0]);
+            assert_eq!(
+                logs.last().map(String::as_str),
+                Some("1"),
+                "the resource started over"
+            );
+        } else {
+            assert_eq!(healths(&mut app), [1.0, 2.0]);
+            assert_eq!(
+                logs.last().map(String::as_str),
+                Some("2"),
+                "the resource was kept"
+            );
+        }
+        app.world_mut().write_message(UnloadMod {
+            name: "playground/heal.ox".to_owned(),
+        });
+        for _ in 0..3 {
+            app.update();
+        }
+        assert_eq!(healths(&mut app).len(), if restart { 0 } else { 2 });
+    }
+}
