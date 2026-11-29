@@ -306,6 +306,59 @@ mod tests {
     }
 
     #[test]
+    fn traits() {
+        use oxeon_runtime::Value::I32;
+        let src = "trait Shape {\n\
+                       fn area(&self) -> i32;\n\
+                       fn twice(&self) -> i32 { self.area() * 2 }\n\
+                       fn named(&self) -> i32 { 0 }\n\
+                   }\n\
+                   trait Scale { fn scale(self, k: i32) -> Self; }\n\
+                   struct Square { s: i32 }\n\
+                   struct Rect { w: i32, h: i32 }\n\
+                   impl Shape for Square {\n\
+                       fn area(&self) -> i32 { self.s * self.s }\n\
+                       fn named(&self) -> i32 { 1 }\n\
+                   }\n\
+                   impl Shape for Rect { fn area(&self) -> i32 { self.w * self.h } }\n\
+                   impl Scale for Square { fn scale(self, k: i32) -> Square { Square { s: self.s * k } } }\n\
+                   fn total<T: Shape>(a: &T, b: &T) -> i32 { a.area() + b.twice() }\n\
+                   fn sum_both<A: Shape, B: Shape>(a: A, b: B) -> i32 {\n\
+                       a.area() + b.area() + a.named() * 1000 + b.named() * 100\n\
+                   }\n\
+                   fn grow<T: Scale + Shape>(x: T) -> i32 { x.scale(3).area() }\n\
+                   fn squares(n: i32) -> i32 { let s = Square { s: n }; total(&s, &s) }\n\
+                   fn rects(w: i32, h: i32) -> i32 { let r = Rect { w, h }; r.twice() + r.named() }\n\
+                   fn mixed(n: i32) -> i32 { sum_both(Square { s: n }, Rect { w: n, h: 2 }) }\n\
+                   fn grown(n: i32) -> i32 { grow(Square { s: n }) }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args).unwrap();
+        // 9 + 2 * 9
+        assert_eq!(call("squares", &[I32(3)]), [I32(27)]);
+        // The default `twice` and `named` for `Rect`.
+        assert_eq!(call("rects", &[I32(2), I32(5)]), [I32(20)]);
+        // `Square` overrides `named`; `Rect` uses the default.
+        assert_eq!(call("mixed", &[I32(4)]), [I32(16 + 8 + 1000)]);
+        // `scale` returns `Self`.
+        assert_eq!(call("grown", &[I32(2)]), [I32(36)]);
+    }
+
+    #[test]
+    fn missing_impls_are_errors() {
+        let errors = super::compile(
+            "trait Shape { fn area(&self) -> i32; }\n\
+             struct Blob;\n\
+             fn area_of<T: Shape>(x: &T) -> i32 { x.area() }\n\
+             fn f() -> i32 { area_of(&Blob) }",
+        )
+        .err()
+        .expect("an error");
+        assert_eq!(
+            errors[0].message,
+            "the trait `Shape` isn't implemented for `Blob`"
+        );
+    }
+
+    #[test]
     fn compiles_supported_functions() {
         let compiled =
             super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: Vec<u8>) {}").unwrap();

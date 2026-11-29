@@ -405,3 +405,31 @@ fn closures_and_fn_bounds() {
     assert_eq!(add.captures.len(), 1, "captures `base`");
     assert_eq!(add.captures[0].1, Ty::Int(IntTy::U8));
 }
+
+#[test]
+fn traits_bounds_and_default_methods() {
+    let f = fixture(
+        "trait Shape {\n\
+             fn area(&self) -> f32;\n\
+             fn twice(&self) -> f32 { self.area() * 2.0 }\n\
+         }\n\
+         struct Circle { r: f32 }\n\
+         struct Blob;\n\
+         impl Shape for Circle { fn area(&self) -> f32 { self.r * self.r * 3.0 } }\n\
+         fn total<T: Shape>(a: &T, b: &T) -> f32 { a.area() + b.twice() }\n\
+         fn f() {\n\
+             let c = Circle { r: 1.0 };\n\
+             let t = total(&c, &c);\n\
+             let d = c.twice();\n\
+             let direct = c.area();\n\
+             let bad = total(&Blob, &Blob);\n\
+         }",
+    );
+    assert_eq!(f.ty("t"), "f32");
+    assert_eq!(f.ty("d"), "f32");
+    assert_eq!(f.ty("direct"), "f32");
+    assert_eq!(
+        f.errors(),
+        ["the trait `Shape` isn't implemented for `Blob`"]
+    );
+}
