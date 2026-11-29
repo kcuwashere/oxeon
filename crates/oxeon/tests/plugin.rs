@@ -340,7 +340,7 @@ fn transform_bindings_declare_its_field_types() {
     let app = game("tests");
     let bindings = app.world().resource::<oxeon::OxeonBindings>();
     let text = &bindings.declarations;
-    assert!(text.contains("#[derive(Clone, Copy)]\npub struct Transform {\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}"), "{text}");
+    assert!(text.contains("#[derive(Clone, Copy, Debug)]\npub struct Transform {\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}"), "{text}");
     assert!(
         text.contains("pub fn rotate_z(&mut self, angle: f32)"),
         "{text}"
@@ -508,4 +508,77 @@ fn mods_load_from_source_text_and_report() {
     app.update();
     app.update();
     assert_eq!(health(&app, e), unloaded);
+}
+
+fn drain_logs(app: &mut App) -> Vec<(LogLevel, String)> {
+    app.world_mut()
+        .resource_mut::<bevy_ecs::message::Messages<ModLog>>()
+        .drain()
+        .map(|l| (l.level, l.text))
+        .collect()
+}
+
+/// `info!`, `println!` and the rest reach the game as `ModLog`s, filled in
+/// on the host; what a failing system logged before failing too.
+#[test]
+fn mods_log_messages() {
+    let mut app = game("tests");
+    app.world_mut().spawn(Health(2.5));
+    app.world_mut()
+        .spawn((Health(7.0), Transform::from_xyz(1.0, 2.0, 3.0)));
+    load_source(
+        &mut app,
+        r#"
+        #[derive(Debug, Clone, Copy)]
+        struct Pair { a: u8, b: (bool, char) }
+
+        fn report(q: Query<&Health>, t: Query<&Transform>) {
+            let n = 3;
+            for h in &q {
+                info!("health {:.1}, {h:?}", h.0);
+            }
+            for t in &t {
+                warn!("at {} / {:?}", t.translation, t.translation);
+            }
+            let p = Pair { a: 7, b: (true, 'x') };
+            println!("{p:?} {n:>4} {:#x} {:+.2e}", 255u32, 1500.0f64);
+            debug!("{:#?}", p);
+            error!("{{literal}} {0} {0}", n);
+            if n == 3 {
+                panic!("stop");
+            }
+        }
+        pub fn plugin(app: &mut App) { app.add_systems(Update, report); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        matches!(
+            &reports[..],
+            [ModReport::Loaded { .. }, ModReport::Disabled { .. }]
+        ),
+        "{reports:?}"
+    );
+    let mut logs = drain_logs(&mut app);
+    logs.sort_by_key(|(level, _)| *level as u8);
+    assert_eq!(
+        logs,
+        [
+            (
+                LogLevel::Debug,
+                "Pair {\n    a: 7,\n    b: (\n        true,\n        'x',\n    ),\n}".to_owned()
+            ),
+            (LogLevel::Info, "health 2.5, Health(2.5)".to_owned()),
+            (LogLevel::Info, "health 7.0, Health(7.0)".to_owned()),
+            (
+                LogLevel::Warn,
+                "at [1, 2, 3] / Vec3(1.0, 2.0, 3.0)".to_owned()
+            ),
+            (LogLevel::Error, "{literal} 3 3".to_owned()),
+            (
+                LogLevel::Print,
+                "Pair { a: 7, b: (true, 'x') }    3 0xff +1.50e3".to_owned()
+            ),
+        ]
+    );
 }

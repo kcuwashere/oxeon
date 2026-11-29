@@ -433,6 +433,13 @@ pub enum HostFn {
     /// `writer.write(message)`: sends a message of this type (args: the
     /// message).
     Write(Ty),
+    /// `info!(..)` and the other logging macros: fills in `site` with the
+    /// args (numbers, `bool`s and `char`s of these kinds, one per
+    /// placeholder).
+    Log {
+        site: oxeon_syntax::format::Site,
+        kinds: Vec<oxeon_syntax::format::ArgKind>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

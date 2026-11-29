@@ -106,13 +106,29 @@ const editor = monaco.editor.create(document.getElementById("editor"), {
 });
 
 const consoleEl = document.getElementById("console");
+// A mod that logs every frame would fill the page: keep the newest lines.
+const MAX_CONSOLE_LINES = 500;
 function log(text, kind = "") {
+  const atBottom = consoleEl.scrollHeight - consoleEl.scrollTop - consoleEl.clientHeight < 8;
   const line = document.createElement("div");
   line.textContent = text;
   if (kind) line.className = kind;
   consoleEl.append(line);
-  consoleEl.scrollTop = consoleEl.scrollHeight;
+  while (consoleEl.childElementCount > MAX_CONSOLE_LINES) consoleEl.firstElementChild.remove();
+  if (atBottom) consoleEl.scrollTop = consoleEl.scrollHeight;
 }
+document.getElementById("clear-console").addEventListener("click", () => consoleEl.replaceChildren());
+
+// How each logging macro's lines look.
+const LOG_STYLES = {
+  trace: ["trace", "dim"],
+  debug: ["debug", "dim"],
+  info: ["info", ""],
+  warn: ["warn", "warn"],
+  error: ["error", "error"],
+  print: ["", ""],
+  eprint: ["", "error"],
+};
 
 const files = new Map(); // name -> { model, template, status }
 let current = null;
@@ -255,6 +271,12 @@ function onGameEvent(json) {
   const event = JSON.parse(json);
   if (event.type === "bindings") {
     client.notify("oxeon/setBindings", { text: event.text });
+    return;
+  }
+  if (event.type === "log") {
+    const [label, kind] = LOG_STYLES[event.level] ?? ["", ""];
+    const many = runAll.checked && files.size > 1 ? `${event.name}: ` : "";
+    log(`${label ? `${label} ` : ""}${many}${event.text}`, kind);
     return;
   }
   const file = files.get(event.name);

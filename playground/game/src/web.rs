@@ -12,12 +12,14 @@
 //! Events: `{"type": "bindings", "text": ..}` once, then for each mod
 //! `{"type": "loaded", "name", "systems"}`, `{"type": "compile_failed",
 //! "name", "errors", "kept_previous"}` or `{"type": "disabled", "name",
-//! "system", "error"}`.
+//! "system", "error"}`, and `{"type": "log", "name", "level", "text"}` for
+//! each message a mod logs (`level` is `trace`, `debug`, `info`, `warn`,
+//! `error`, `print` or `eprint`).
 
 use std::cell::RefCell;
 
 use bevy::prelude::*;
-use oxeon::{LoadModSource, ModReport, OxeonBindings, UnloadMod};
+use oxeon::{LoadModSource, ModLog, ModReport, OxeonBindings, UnloadMod};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
@@ -39,7 +41,7 @@ thread_local! {
 pub fn start(canvas: String) {
     let mut app = crate::app(Some(canvas));
     app.add_systems(PreUpdate, apply_requests)
-        .add_systems(Last, (send_bindings, send_reports));
+        .add_systems(Last, (send_bindings, send_reports, send_logs).chain());
     app.run();
 }
 
@@ -109,5 +111,11 @@ fn send_reports(mut reports: MessageReader<ModReport>) {
                 error,
             } => json!({"type": "disabled", "name": name, "system": system, "error": error}),
         });
+    }
+}
+
+fn send_logs(mut logs: MessageReader<ModLog>) {
+    for l in logs.read() {
+        emit(json!({"type": "log", "name": l.name, "level": l.level.name(), "text": l.text}));
     }
 }

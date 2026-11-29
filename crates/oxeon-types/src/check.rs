@@ -20,6 +20,7 @@ use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_syntax::ast::{
     self, BinaryOp, ExprKind, LitKind, Mutability, PatKind, StmtKind, TyKind, UnaryOp,
 };
+use oxeon_syntax::format;
 use oxeon_syntax::visit::{self, Visitor};
 
 use crate::resolve::{DefId, DefKind, Reference, Resolution};
@@ -740,6 +741,81 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// The types of a struct's fields, in order, with `args` for its
+    /// generic parameters. `None` for enums.
+    pub(crate) fn struct_fields(&self, def: DefId, args: &[Ty]) -> Option<Vec<Ty>> {
+        if self.res.def(def).kind != DefKind::Struct {
+            return None;
+        }
+        let adt = self.adts.get(&def)?;
+        let none: HashSet<DefId> = adt.generics.iter().copied().collect();
+        let map: HashMap<DefId, Ty> = adt
+            .generics
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        let lower = |t: &ast::Ty| self.lower(t, &adt.owner, &none).subst(&map);
+        Some(match &adt.fields {
+            Fields::Named(fields) => fields.iter().map(|(_, _, t)| lower(t)).collect(),
+            Fields::Tuple(tys) => tys.iter().map(lower).collect(),
+            Fields::Unit => Vec::new(),
+        })
+    }
+
+    /// Whether a logging macro can format a value of type `ty` with `kind`
+    /// (`{}`, `{:?}`, `{:x}`, ..): numbers, `bool` and `char`, and for
+    /// `{:?}` tuples and structs that derive `Debug` (and glam's vectors for
+    /// `{}`), all through references.
+    fn printable(&self, ty: &Ty, kind: format::Kind) -> Result<(), NotPrintable> {
+        let scalar = |k: format::ArgKind| {
+            if k.supports(kind) {
+                Ok(())
+            } else {
+                Err(NotPrintable::Trait(ty.display(self.res), kind))
+            }
+        };
+        match ty {
+            Ty::Ref(_, t) => self.printable(t, kind),
+            Ty::Int(IntTy::I128 | IntTy::U128) => Err(NotPrintable::Unsupported(
+                "logging 128-bit integers isn't supported yet",
+            )),
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
+                scalar(arg_kind(ty).expect("a scalar"))
+            }
+            Ty::Unknown | Ty::Never => Ok(()),
+            Ty::Str => Err(NotPrintable::Unsupported(
+                "logging text values isn't supported yet; write the text in the format string",
+            )),
+            Ty::Unit | Ty::Tuple(_) if kind != format::Kind::Debug => {
+                Err(NotPrintable::Trait(ty.display(self.res), kind))
+            }
+            Ty::Unit => Ok(()),
+            Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.printable(t, kind)),
+            Ty::Adt(d, args) => {
+                let glam = is_glam(self.res, *d);
+                let traits_ok = match kind {
+                    format::Kind::Debug => self.res.debug_types.contains(d),
+                    format::Kind::Display => glam,
+                    _ => false,
+                };
+                if !traits_ok {
+                    return Err(NotPrintable::Trait(ty.display(self.res), kind));
+                }
+                let Some(fields) = self.struct_fields(*d, args) else {
+                    return Err(NotPrintable::Unsupported(
+                        "logging enums isn't supported yet",
+                    ));
+                };
+                let field_kind = if glam { kind } else { format::Kind::Debug };
+                fields
+                    .iter()
+                    .try_for_each(|t| self.printable(t, field_kind))
+            }
+            _ => Err(NotPrintable::Trait(ty.display(self.res), kind)),
+        }
+    }
+
     /// The definition the prelude's `impl u32 { .. }` gives a primitive type.
     fn primitive(&self, ty: &Ty) -> Option<DefId> {
         let name = match ty {
@@ -832,6 +908,78 @@ impl Collect<'_, '_> {
 /// with the impl's generic parameters (`impl<T> Wrapper<T>`).
 /// A struct the prelude defines. The prelude comes after the file, so it's
 /// the last top-level struct with that name.
+/// Whether `def` is one of the prelude's glam types (`Vec2`, `Vec3`,
+/// `Vec4`, `Quat`), which print like glam's: `[1, 2, 3]` with `{}`,
+/// `Vec3(1.0, 2.0, 3.0)` with `{:?}`.
+pub fn is_glam(res: &Resolution, def: DefId) -> bool {
+    ["Vec2", "Vec3", "Vec4", "Quat"]
+        .iter()
+        .any(|name| res.def(def).name == *name && prelude_struct(res, name) == Some(def))
+}
+
+/// How a logging macro sends a value of this type to the host, if it's a
+/// number (up to 64 bits), `bool` or `char`.
+pub fn arg_kind(ty: &Ty) -> Option<format::ArgKind> {
+    use format::ArgKind as K;
+    Some(match ty {
+        Ty::Int(IntTy::I8) => K::I8,
+        Ty::Int(IntTy::I16) => K::I16,
+        Ty::Int(IntTy::I32) => K::I32,
+        Ty::Int(IntTy::I64) => K::I64,
+        Ty::Int(IntTy::Isize) => K::Isize,
+        Ty::Int(IntTy::U8) => K::U8,
+        Ty::Int(IntTy::U16) => K::U16,
+        Ty::Int(IntTy::U32) => K::U32,
+        Ty::Int(IntTy::U64) => K::U64,
+        Ty::Int(IntTy::Usize) => K::Usize,
+        Ty::Float(FloatTy::F32) => K::F32,
+        Ty::Float(FloatTy::F64) => K::F64,
+        Ty::Bool => K::Bool,
+        Ty::Char => K::Char,
+        _ => return None,
+    })
+}
+
+/// Why a logging macro can't format a value.
+enum NotPrintable {
+    /// The type doesn't implement the formatting trait.
+    Trait(String, format::Kind),
+    Unsupported(&'static str),
+}
+
+impl NotPrintable {
+    fn diagnostic(self, span: Span) -> Diagnostic {
+        match self {
+            NotPrintable::Trait(ty, kind) => {
+                let d = Diagnostic::error(
+                    format!("`{ty}` doesn't implement `{}`", kind.trait_name()),
+                    span,
+                )
+                .with_code("not_printable");
+                match kind {
+                    format::Kind::Display => d.with_help(format!(
+                        "use `{{:?}}` to print it with `Debug`{}",
+                        if ty.starts_with(['(', '&'])
+                            || ty.chars().next().is_some_and(char::is_lowercase)
+                        {
+                            ""
+                        } else {
+                            ", after adding `#[derive(Debug)]` to it"
+                        }
+                    )),
+                    format::Kind::Debug => {
+                        d.with_help("add `#[derive(Debug)]` to it, or log its fields")
+                    }
+                    _ => d,
+                }
+            }
+            NotPrintable::Unsupported(what) => {
+                Diagnostic::error(what, span).with_code("not_printable")
+            }
+        }
+    }
+}
+
 pub fn prelude_struct(res: &Resolution, name: &str) -> Option<DefId> {
     res.defs
         .iter()
@@ -1085,6 +1233,9 @@ struct FnCx<'t, 'a> {
     /// Values `vec![value; n]` copies, checked to be `Copy` once their
     /// types are known.
     copy_checks: Vec<(Span, Ty)>,
+    /// Arguments of logging macros and how they're formatted, checked to
+    /// be printable once their types are known.
+    format_checks: Vec<(Span, Ty, format::Kind)>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
     /// The signature a closure argument is expected to have, from the
@@ -1112,6 +1263,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             closures: HashMap::new(),
             dyn_coercions: Vec::new(),
             copy_checks: Vec::new(),
+            format_checks: Vec::new(),
             expected: None,
             branches: None,
             explicit_type_args: Vec::new(),
@@ -1392,8 +1544,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
-    /// `vec![a, b]` and `vec![x; n]` are a `Vec`; other macros aren't typed.
+    /// `vec![a, b]` and `vec![x; n]` are a `Vec`, and logging macros are
+    /// `()`; other macros aren't typed.
     fn macro_call(&mut self, m: &ast::MacroCall) -> Ty {
+        if let Some(ast::MacroArgs::Format(f)) = &m.args {
+            let (pieces, args) = (&f.pieces, &f.args);
+            let tys: Vec<Ty> = args.iter().map(|e| self.expr(e)).collect();
+            for piece in pieces {
+                if let ast::FormatPiece::Arg { index, spec, .. } = piece
+                    && let (Some(e), Some(ty)) = (args.get(*index), tys.get(*index))
+                {
+                    self.format_checks.push((e.span, ty.clone(), spec.kind));
+                }
+            }
+            return Ty::Unit;
+        }
         let (Some(args), Some(vec)) = (&m.args, self.t.vec_def) else {
             return Ty::Unknown;
         };
@@ -1412,6 +1577,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.coerce(&c, &Ty::Int(IntTy::Usize), count.span);
                 self.copy_checks.push((value.span, elem.clone()));
             }
+            ast::MacroArgs::Format(_) => unreachable!("handled above"),
         }
         Ty::Adt(vec, vec![elem])
     }
@@ -1557,6 +1723,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let ty = self.finalize(ty);
             if !self.is_copy(&ty) {
                 self.diagnostics_for_copy(&ty, *span, out);
+            }
+        }
+        for (span, ty, kind) in &self.format_checks {
+            let ty = self.finalize(ty);
+            if let Err(problem) = self.t.printable(&ty, *kind) {
+                out.diagnostics.push(problem.diagnostic(*span));
             }
         }
         out.member_refs.extend(self.member_refs);

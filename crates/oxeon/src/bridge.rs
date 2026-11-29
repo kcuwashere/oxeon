@@ -15,6 +15,7 @@ use bevy_time::Time;
 use oxeon_compiler::{Layout, SystemInfo, SystemParam};
 use oxeon_runtime::{HostCall, ModInstance, PROVISIONAL, Value};
 
+use crate::ModLog;
 use crate::bindings::OxeonBindings;
 use crate::components::{ComponentRef, insert_bytes, read_bytes, write_bytes};
 use crate::messages::{Cursor, MessageFnsMap, ModMessages};
@@ -27,6 +28,8 @@ pub(crate) struct LoadedMod {
     pub layouts: HashMap<String, Layout>,
     /// The component types the mod's commands refer to, by index.
     pub command_components: Vec<String>,
+    /// What each of the mod's logging calls says, by index.
+    pub log_sites: Vec<oxeon_compiler::format::Site>,
     /// When each system last ran, for `Changed` and `Added` filters.
     pub last_run: HashMap<String, Tick>,
     /// Each message reader's position in the game's messages, by system
@@ -351,9 +354,16 @@ pub(crate) fn run_system(
     // allocated is free again.
     let heap = (base + buf.len()).div_ceil(8) * 8;
     instance.set_global_i32("oxeon_heap", heap as i32);
-    instance
-        .call(&system.name, &args)
-        .map_err(|e| e.to_string())?;
+    if let Err(e) = instance.call(&system.name, &args) {
+        // What it logged before failing explains the failure, so it's
+        // still shown; its other commands are dropped.
+        for call in instance.take_host_calls() {
+            if let HostCall::Log { site, args } = call {
+                log(world, m, site, &args);
+            }
+        }
+        return Err(e.to_string());
+    }
 
     for wb in write_backs {
         let bytes = instance
@@ -484,9 +494,32 @@ fn apply_commands(
                     world.despawn(e);
                 }
             }
+            HostCall::Log { site, args } => log(world, m, site, &args),
         }
     }
     Ok(())
+}
+
+/// Writes a message the mod logged to Bevy's log, and as a [`ModLog`].
+fn log(world: &mut World, m: &LoadedMod, site: u32, args: &[(u32, u64)]) {
+    use oxeon_compiler::format::{Level, render};
+    let Some(site) = m.log_sites.get(site as usize) else {
+        return;
+    };
+    let text = render(&site.pieces, args);
+    let name = &m.path;
+    match site.level {
+        Level::Trace => bevy_log::trace!("[{name}] {text}"),
+        Level::Debug => bevy_log::debug!("[{name}] {text}"),
+        Level::Info | Level::Print => bevy_log::info!("[{name}] {text}"),
+        Level::Warn => bevy_log::warn!("[{name}] {text}"),
+        Level::Error | Level::EPrint => bevy_log::error!("[{name}] {text}"),
+    }
+    world.write_message(ModLog {
+        name: name.clone(),
+        level: site.level,
+        text,
+    });
 }
 
 /// Builds a component from the bytes a mod wrote, laid out as `layout`.

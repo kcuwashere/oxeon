@@ -140,10 +140,11 @@ fn declare(
         }
         Ok(short)
     };
+    // Mods can log every type the game gives them.
     let derive = if COPY_TYPES.contains(&info.type_path()) {
-        "#[derive(Clone, Copy)]\n"
+        "#[derive(Clone, Copy, Debug)]\n"
     } else {
-        ""
+        "#[derive(Debug)]\n"
     };
     let extras = extras(info.type_path());
     let declaration = match info {

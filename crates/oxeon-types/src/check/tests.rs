@@ -434,3 +434,39 @@ fn traits_bounds_and_default_methods() {
         ["the trait `Shape` isn't implemented for `Blob`"]
     );
 }
+
+#[test]
+fn logged_values_must_be_printable() {
+    let f = fixture(
+        "#[derive(Debug)]\n\
+         struct Shown { a: u32, b: (f32, bool) }\n\
+         struct Hidden { a: u32 }\n\
+         #[derive(Debug)]\n\
+         struct HasHidden { h: Hidden }\n\
+         #[derive(Debug)]\n\
+         enum E { A }\n\
+         fn f(s: &Shown, h: Hidden, hh: HasHidden, e: E) {\n\
+             let x = 1;\n\
+             info!(\"{x} {x:x} {:?} {:?} {:e}\", s, (1u8, 'c'), 2.5);\n\
+             info!(\"{}\", s);\n\
+             info!(\"{:?}\", h);\n\
+             info!(\"{:?}\", hh);\n\
+             info!(\"{:x}\", 1.5);\n\
+             info!(\"{:?}\", e);\n\
+             info!(\"{}\", 1u128);\n\
+             info!(\"{}\", \"text\");\n\
+         }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "`Shown` doesn't implement `Display`",
+            "`Hidden` doesn't implement `Debug`",
+            "`Hidden` doesn't implement `Debug`",
+            "`f64` doesn't implement `LowerHex`",
+            "logging enums isn't supported yet",
+            "logging 128-bit integers isn't supported yet",
+            "logging text values isn't supported yet; write the text in the format string",
+        ]
+    );
+}

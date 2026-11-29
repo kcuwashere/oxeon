@@ -9,6 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use oxeon_syntax::ast::{self, BinaryOp, ExprKind, LitKind, PatKind, StmtKind, UnaryOp};
+use oxeon_syntax::format;
 use oxeon_types::{DefId, DefKind, IntTy, Resolution, Ty, TypeckResults};
 
 use oxeon_diagnostics::Span;
@@ -871,6 +872,10 @@ impl Builder<'_> {
                 Ok(Operand::unit())
             }
             ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) => self.log_macro(f.level, &f.pieces, &f.args),
+            ExprKind::MacroCall(ast::MacroCall {
                 args: Some(args), ..
             }) => self.vec_macro(e, args),
             ExprKind::MacroCall(m) => Err(format!(
@@ -1269,6 +1274,146 @@ impl Builder<'_> {
     /// `vec![a, b]` (a `Vec` with room for them, and a `push` of each) and
     /// `vec![x; n]` (`x` is `Copy`, which the type checker checks: `n`
     /// pushes of it).
+    /// A logging macro: asks the host to fill in the format string. Each
+    /// argument is evaluated once; structs and tuples are taken apart into
+    /// the numbers in them, with their names and punctuation as text.
+    fn log_macro(
+        &mut self,
+        level: format::Level,
+        pieces: &[ast::FormatPiece],
+        args: &[ast::Expr],
+    ) -> Result<Operand> {
+        let mut places = Vec::new();
+        for e in args {
+            places.push((self.place_or_temp(e)?, self.ty(e)?));
+        }
+        let mut out = LogArgs::default();
+        for piece in pieces {
+            match piece {
+                ast::FormatPiece::Text(t) => out.text(t),
+                ast::FormatPiece::Arg { index, spec, .. } => {
+                    let (place, ty) = places
+                        .get(*index)
+                        .ok_or("logs an argument it wasn't given")?;
+                    self.log_value(place.clone(), ty, spec, 0, &mut out)?;
+                }
+            }
+        }
+        let site = format::Site {
+            level,
+            pieces: out.pieces,
+        };
+        let kinds = out.kinds;
+        self.host_call(HostFn::Log { site, kinds }, out.operands, Ty::Unit);
+        Ok(Operand::unit())
+    }
+
+    /// Adds `place` (of type `ty`) to a log message. `indent` is how deep
+    /// in a pretty-printed (`{:#?}`) value it is.
+    fn log_value(
+        &self,
+        place: Place,
+        ty: &Ty,
+        spec: &format::Spec,
+        indent: usize,
+        out: &mut LogArgs,
+    ) -> Result<()> {
+        if let Some(kind) = oxeon_types::arg_kind(ty) {
+            out.pieces.push(format::Piece::Arg(*spec));
+            out.operands.push(Operand::Copy(place));
+            out.kinds.push(kind);
+            return Ok(());
+        }
+        let (name, fields, named) = match ty {
+            Ty::Ref(_, inner) => {
+                let mut p = place;
+                p.projection.push(Projection::Deref);
+                return self.log_value(p, inner, spec, indent, out);
+            }
+            Ty::Unit => {
+                out.text("()");
+                return Ok(());
+            }
+            Ty::Tuple(ts) => {
+                let fields = ts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (i.to_string(), t.clone()));
+                (String::new(), fields.collect::<Vec<_>>(), false)
+            }
+            Ty::Adt(d, targs) => {
+                let fields = self
+                    .adts
+                    .fields_in(*d, targs)
+                    .ok_or("logs a value it can't take apart")?;
+                if oxeon_types::is_glam(self.res, *d) && spec.kind == format::Kind::Display {
+                    // glam's `Display`: `[1, 2, 3]`.
+                    out.text("[");
+                    for (i, (field, t)) in fields.iter().enumerate() {
+                        if i > 0 {
+                            out.text(", ");
+                        }
+                        let p = Self::field_place(&place, field, t.clone());
+                        self.log_value(p, t, spec, indent, out)?;
+                    }
+                    out.text("]");
+                    return Ok(());
+                }
+                let named = fields
+                    .first()
+                    .is_some_and(|(n, _)| n.parse::<usize>().is_err())
+                    && !oxeon_types::is_glam(self.res, *d);
+                (self.res.def(*d).name.clone(), fields, named)
+            }
+            _ => {
+                return Err(format!(
+                    "logs a value of type `{}`, which it can't print",
+                    ty.display(self.res)
+                ));
+            }
+        };
+        // `Debug`, as `#[derive(Debug)]` writes it.
+        let spec = format::Spec {
+            kind: format::Kind::Debug,
+            ..*spec
+        };
+        let pretty = spec.alternate;
+        let inner = "    ".repeat(indent + 1);
+        let (open, close) = if named { (" {", "}") } else { ("(", ")") };
+        if fields.is_empty() {
+            out.text(if name.is_empty() { "()" } else { &name });
+            return Ok(());
+        }
+        out.text(&name);
+        out.text(open);
+        for (i, (field, t)) in fields.iter().enumerate() {
+            match (pretty, i) {
+                (true, _) => out.text(&format!("\n{inner}")),
+                (false, 0) if named => out.text(" "),
+                (false, 0) => {}
+                (false, _) => out.text(", "),
+            }
+            if named {
+                out.text(&format!("{field}: "));
+            }
+            let p = Self::field_place(&place, field, t.clone());
+            self.log_value(p, t, &spec, indent + 1, out)?;
+            if pretty {
+                out.text(",");
+            }
+        }
+        if pretty {
+            out.text(&format!("\n{}", "    ".repeat(indent)));
+        } else if named {
+            out.text(" ");
+        } else if fields.len() == 1 && name.is_empty() {
+            // A one-element tuple: `(1,)`.
+            out.text(",");
+        }
+        out.text(close);
+        Ok(())
+    }
+
     fn vec_macro(&mut self, e: &ast::Expr, args: &ast::MacroArgs) -> Result<Operand> {
         let vec_ty = self.ty(e)?;
         let Ty::Adt(vec_def, targs) = &vec_ty else {
@@ -1304,6 +1449,7 @@ impl Builder<'_> {
                     push_value(self, value);
                 }
             }
+            ast::MacroArgs::Format(_) => unreachable!("lowered by `log_macro`"),
             ast::MacroArgs::Repeat { value, count } => {
                 let value = self.expr(value)?;
                 let x = self.temp(elem.clone());
@@ -2532,5 +2678,25 @@ pub fn unescape_char(text: &str) -> Option<char> {
             _ => None,
         },
         c => Some(c),
+    }
+}
+
+/// A log message being built: its pieces, and the scalars that fill them.
+#[derive(Default)]
+struct LogArgs {
+    pieces: Vec<format::Piece>,
+    operands: Vec<Operand>,
+    kinds: Vec<format::ArgKind>,
+}
+
+impl LogArgs {
+    fn text(&mut self, t: &str) {
+        if t.is_empty() {
+            return;
+        }
+        match self.pieces.last_mut() {
+            Some(format::Piece::Text(last)) => last.push_str(t),
+            _ => self.pieces.push(format::Piece::Text(t.to_owned())),
+        }
     }
 }

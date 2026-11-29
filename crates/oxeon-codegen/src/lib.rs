@@ -79,6 +79,8 @@ pub struct Output {
     pub layouts: Vec<Layout>,
     /// The types `oxeon.insert` and `oxeon.write` refer to, by index.
     pub command_components: Vec<String>,
+    /// What each `oxeon.log` call fills in, by the site index it passes.
+    pub log_sites: Vec<oxeon_syntax::format::Site>,
     /// Notes about functions that couldn't be compiled yet.
     pub notes: Vec<Diagnostic>,
 }
@@ -307,7 +309,7 @@ pub fn generate(
     // it (and, on the next round, its callers) and start over, until
     // nothing fails.
     let mut skipped: HashMap<Key, String> = HashMap::new();
-    let (bodies, compiled, imports, command_components, table, indirect_types) = loop {
+    let (bodies, compiled, imports, command_components, log_sites, table, indirect_types) = loop {
         let calls = RefCell::new(Instances {
             res,
             keys: Vec::new(),
@@ -321,6 +323,7 @@ pub fn generate(
             skipped: skipped.clone(),
             imports: Vec::new(),
             components: Vec::new(),
+            log_sites: Vec::new(),
             host_layouts: layouts.keys().copied().collect(),
             types,
             traits: &cx.traits,
@@ -386,6 +389,7 @@ pub fn generate(
                 compiled,
                 calls.imports,
                 calls.components,
+                calls.log_sites,
                 calls.table,
                 calls.indirect_types,
             );
@@ -424,6 +428,10 @@ pub fn generate(
             "despawn" => (vec![ValType::I64], vec![]),
             // type index, address, size
             "write" => (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
+            // kind, value bits
+            "log_arg" => (vec![ValType::I32, ValType::I64], vec![]),
+            // site index
+            "log" => (vec![ValType::I32], vec![]),
             _ => unreachable!("emit only imports these"),
         };
         let t = type_of(params, results, &mut type_section);
@@ -624,6 +632,7 @@ pub fn generate(
         systems,
         layouts,
         command_components,
+        log_sites,
         notes,
     }
 }
@@ -1296,6 +1305,8 @@ struct Instances<'r> {
     imports: Vec<&'static str>,
     /// Component types used in commands, by the index `oxeon.insert` gets.
     components: Vec<String>,
+    /// The logging calls, by the index `oxeon.log` gets.
+    log_sites: Vec<oxeon_syntax::format::Site>,
     /// Structs the host can build: those with a host [`Layout`].
     host_layouts: HashSet<DefId>,
     types: &'r TypeckResults,
@@ -1330,6 +1341,12 @@ impl Instances<'_> {
             }
         };
         emit::IMPORT_BASE + i as u32
+    }
+
+    /// The index of a logging call, for `oxeon.log`.
+    fn log_site(&mut self, site: &oxeon_syntax::format::Site) -> u32 {
+        self.log_sites.push(site.clone());
+        self.log_sites.len() as u32 - 1
     }
 
     /// The index of a component type used in a command.

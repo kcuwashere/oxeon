@@ -46,7 +46,10 @@
         <canvas id="game" tabindex="0" aria-label="The game. Click it to use the keyboard."></canvas>
         <div class="play-loading" id="loading">Loading the game…</div>
       </div>
-      <p class="play-hint">Click the game to give it the keyboard. Your changes run as you type, and stay in this browser.</p>
+      <div class="play-hint">
+        <p>Click the game to give it the keyboard. Your changes run as you type, and stay in this browser. <code>info!</code> and <code>println!</code> print below.</p>
+        <button type="button" class="play-button play-small" id="clear-console" title="Clear the console">Clear</button>
+      </div>
       <div class="play-console" id="console" role="log" aria-live="polite"></div>
     </section>
   </main>

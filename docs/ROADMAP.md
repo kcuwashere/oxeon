@@ -62,6 +62,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
 - [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
 - [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
+- [x] Logging: `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!` with Rust's format strings (captures, positions, names, fill, alignment, width, precision, `+`, `#`, `0`, `?`, `x`, `X`, `b`, `o`, `e`, `E`), checked at compile time; structs (`#[derive(Debug)]`) and tuples are taken apart into their scalars at compile time and the host formats them
+- [ ] Logging text arguments, `format!`, widths and precisions from arguments (`{:1$}`, `{:.*}`), enums with `{:?}`
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`
 - [ ] `String`, slices; collections and boxes in components
@@ -96,6 +98,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Bevy's math types in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat` with glam's constants, methods and operators (`Copy`, as in glam), and `Transform`'s methods when the game exposes it
 - [x] Mods from source text (`LoadModSource`, `UnloadMod`), for editors and playgrounds, and a `ModReport` message for each mod: loaded (with its systems), doesn't compile (with the errors, and whether the previous version keeps running) or disabled (with the system and why)
 - [x] Mod-defined components: dynamic Bevy components named `{mod path}::{Name}`, kept across reloads with the same layout
+- [x] Mod logs reach Bevy's log (prefixed with the mod's name) and a `ModLog` message; the playground shows them in its console, and `oxeon run` prints them
 - [ ] `async`/`.await` with a `bevy_tasks` adapter
 - [ ] Procedural macros compiled to WASM and run sandboxed
 - [ ] Compile-time evaluation

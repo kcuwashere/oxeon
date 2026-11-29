@@ -2,7 +2,7 @@
 
 A page on oxeon.dev (`/play/`): a game built for modding, running in the browser, with a mod editor next to it. You write mods, they compile and hot-reload into the running game as you type, and you play the result. Everything runs in the browser: there's no server and no build step for visitors.
 
-Status: the MVP is built (2026-11-29): `playground/` and `scripts/build-playground.sh`. Not yet: share links, project download, mod-defined resources, `info!` and random numbers in the language, and caching the compiled prelude.
+Status: the MVP is built (2026-11-29): `playground/` and `scripts/build-playground.sh`. Not yet: share links, project download, mod-defined resources and random numbers in the language, and caching the compiled prelude.
 
 ## Why a game and a mod editor
 
@@ -55,7 +55,7 @@ The game exposes everything a mod needs to make a game. Most of the work is in t
   - `sin`, `cos`, `atan2`, `sqrt` and friends, as software implementations, since WebAssembly has no instructions for them (done).
 - **Drawing without asset handles:** the game defines simple components (`Shape { kind, size, color }`, `Label`) and turns them into sprites, meshes and text itself.
 - **Input:** keys and the mouse, exposed like `Time` (`keys.pressed(Key::Space)`, `mouse.position()`).
-- **Mod-defined resources**, for score and game state; random numbers; and `info!` logging.
+- **Mod-defined resources**, for score and game state; random numbers; and `info!` logging (done: logging, shown in the console panel).
 
 ## Phases
 

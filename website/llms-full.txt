@@ -113,6 +113,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Rust's methods on the primitive types, each compiled to its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max` and `clamp` on integers; `sqrt`, `floor`, `round`, `copysign`, `min`, `max`, `is_nan`, `powi` and `to_bits` on floats
 - The float functions WebAssembly has no instructions for, in software: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `ln`, `log2`, `log10`, `powf`, `cbrt`, `hypot`, the hyperbolic functions and more. `f32` results match Rust's, and `f64` results are within 2 ULP of them
 - `panic!`, which traps the mod
+- Logging with Rust's format strings: `info!`, `warn!`, `error!`, `debug!` and `trace!` go to the game's log, and `println!` and `eprintln!` too. Arguments can be numbers, `bool`, `char`, tuples and structs with `#[derive(Debug)]` (which includes the game's types and the math types), with captured variables (`"{x}"`), positions (`{0}`), names (`{n}` with `n = ..`) and formatting options (`{:>8.2}`, `{:#x}`, `{:?}`, `{:#?}`). The game formats the message, and it also sees it as a `ModLog` message. Text arguments and `format!` need strings, which come later
 - Inline `mod` blocks and `use` declarations within a file
 
 ### Bevy
@@ -125,12 +126,12 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Components defined by the mod with `#[derive(Component)]`. They become dynamic Bevy components named after the mod
 - `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A mod's systems run one at a time, not in parallel
 - A fuel limit on every call, disabling of mods that trap, and hot reloading
-- Mods from source text instead of files (`LoadModSource`), for an editor inside the game, with a `ModReport` message for each: loaded, doesn't compile, or disabled, and why
+- Mods from source text instead of files (`LoadModSource`), for an editor inside the game, with a `ModReport` message for each: loaded, doesn't compile, or disabled, and why, and a `ModLog` message for each line a mod logs
 
 ### Tools
 
 - The [playground](https://oxeon.dev/play/): write mods for a small game and play it in your browser. The compiler, the sandbox, the language server and the game all run on the page
-- The `oxeon` command-line tool: `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
+- The `oxeon` command-line tool: `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`, printing what it logs), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
 - `oxeon-lsp`, a language server with diagnostics, go to definition, find references, completion, rename, hover with types and docs, signature help, inlay hints, semantic tokens and quick fixes. It knows the built-in prelude and Bevy's types, and the game's types from an `oxeon-bindings.ox` file next to the mod or in a folder above it
 - A VS Code extension, on the VS Code Marketplace and Open VSX, which includes the language server
 

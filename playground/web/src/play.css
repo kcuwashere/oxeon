@@ -134,11 +134,21 @@ body.play-page {
 .play-loading[hidden] { display: none; }
 
 .play-hint {
-  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
   padding: 6px 12px;
   font-size: 13px;
   color: var(--text-faint);
   border-top: 1px solid var(--ink-800);
+}
+
+.play-hint p { flex: 1; margin: 0; }
+.play-hint code { font: 12px var(--mono); color: var(--text-dim); }
+
+.play-button.play-small {
+  padding: 2px 8px;
+  font-size: 13px;
 }
 
 .play-console {
@@ -155,6 +165,8 @@ body.play-page {
 
 .play-console .ok { color: var(--teal); }
 .play-console .error { color: #f87171; }
+.play-console .warn { color: #fbbf24; }
+.play-console .dim { color: var(--text-faint); }
 
 .play-noscript {
   padding: 24px;
