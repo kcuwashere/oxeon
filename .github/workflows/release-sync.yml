@@ -1,0 +1,20 @@
+name: Release sync
+
+# Fails when a version bump lands without the website showing it.
+# See docs/RELEASING.md.
+on:
+  pull_request:
+    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", ".github/workflows/release-sync.yml"]
+  push:
+    branches: [main]
+    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", ".github/workflows/release-sync.yml"]
+
+jobs:
+  website-versions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python scripts/check-website-versions.py
