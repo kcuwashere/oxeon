@@ -29,10 +29,13 @@ const TARGETS = {
 
 const args = process.argv.slice(2);
 const run = (cmd, cmdArgs, cwd = extensionDir) => execFileSync(cmd, cmdArgs, { cwd, stdio: "inherit" });
-const vsce = (extra) => run("npx", ["--no-install", "vsce", "package", "--no-dependencies", ...extra]);
+// Run npm tools through Node itself: on Windows, `npx` and the scripts in
+// node_modules/.bin are .cmd files, which can't be started without a shell.
+const nodeTool = (entry, toolArgs) => run(process.execPath, [join(extensionDir, "node_modules", entry), ...toolArgs]);
+const vsce = (extra) => nodeTool("@vscode/vsce/vsce", ["package", "--no-dependencies", ...extra]);
 
 mkdirSync(join(extensionDir, "dist"), { recursive: true });
-run("npx", ["--no-install", "tsc", "--noEmit"]);
+nodeTool("typescript/bin/tsc", ["--noEmit"]);
 
 if (args.includes("--universal")) {
   rmSync(join(extensionDir, "server"), { recursive: true, force: true });
