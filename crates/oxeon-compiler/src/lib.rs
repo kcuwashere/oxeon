@@ -29,6 +29,8 @@ pub struct Compiled {
     pub systems: Vec<SystemInfo>,
     /// Memory layouts of the structs the module uses.
     pub layouts: Vec<Layout>,
+    /// The component types the module's commands refer to, by index.
+    pub command_components: Vec<String>,
 }
 
 /// Compiles one source file to a WebAssembly module.
@@ -220,6 +222,7 @@ fn compile_text(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
         functions: output.functions,
         systems: output.systems,
         layouts: output.layouts,
+        command_components: output.command_components,
     })
 }
 

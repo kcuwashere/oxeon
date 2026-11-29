@@ -13,8 +13,8 @@ use oxeon_types::{DefId, DefKind, IntTy, Resolution, Ty, TypeckResults};
 
 use crate::adt::{AdtTable, lower_ty};
 use crate::{
-    AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, Local, LocalDecl,
-    Operand, Place, Projection, Rvalue, Statement, Terminator,
+    AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, HostFn, Local,
+    LocalDecl, Operand, Place, Projection, Rvalue, Statement, Terminator,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -430,6 +430,9 @@ impl Builder<'_> {
                             method.name
                         )
                     })?;
+                if let Some(host) = self.host_method(def) {
+                    return self.host_command(host, receiver, args, ty);
+                }
                 // Borrow the receiver when the method takes `&self` or
                 // `&mut self` and it isn't a reference already.
                 let receiver_op = match (self.self_ty(def), self.ty(receiver)?) {
@@ -732,6 +735,131 @@ impl Builder<'_> {
         Ok(Operand::Copy(value))
     }
 
+    /// `Commands::spawn`, `EntityCommands::insert` and
+    /// `EntityCommands::despawn`: done by the host, not compiled.
+    fn host_method(&self, def: DefId) -> Option<&'static str> {
+        let d = self.res.def(def);
+        let owner = self.res.def(d.parent?).name.as_str();
+        match (owner, d.name.as_str()) {
+            ("Commands", "spawn") => Some("spawn"),
+            ("EntityCommands", "insert") => Some("insert"),
+            ("EntityCommands", "despawn") => Some("despawn"),
+            _ => None,
+        }
+    }
+
+    fn host_call(&mut self, func: HostFn, args: Vec<Operand>, ty: Ty) -> Operand {
+        let dest = self.temp(ty);
+        let target = self.new_block();
+        self.terminate(Terminator::HostCall {
+            func,
+            args,
+            dest: Place::local(dest),
+            target,
+        });
+        self.current = target;
+        Operand::Copy(Place::local(dest))
+    }
+
+    /// Asks the host to add each component of `bundle` (one component, or a
+    /// tuple of them) to the entity `bits`.
+    fn insert_bundle(&mut self, bits: &Operand, bundle: &ast::Expr) -> Result<()> {
+        let bundle_ty = self.ty(bundle)?;
+        let place = self.place_or_temp(bundle)?;
+        let components: Vec<(Place, Ty)> = match &bundle_ty {
+            Ty::Tuple(ts) => ts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    (
+                        Self::field_place(&place, &i.to_string(), t.clone()),
+                        t.clone(),
+                    )
+                })
+                .collect(),
+            t @ Ty::Adt(..) => vec![(place, t.clone())],
+            _ => {
+                return Err("spawns something that isn't a component or a tuple of them".to_owned());
+            }
+        };
+        for (p, t) in components {
+            self.host_call(
+                HostFn::Insert(t),
+                vec![bits.clone(), Operand::Copy(p)],
+                Ty::Unit,
+            );
+        }
+        Ok(())
+    }
+
+    fn host_command(
+        &mut self,
+        host: &str,
+        receiver: &ast::Expr,
+        args: &[ast::Expr],
+        ty: Ty,
+    ) -> Result<Operand> {
+        let u64_ty = Ty::Int(IntTy::U64);
+        match host {
+            "spawn" => {
+                let bundle = args.first().ok_or("spawns nothing")?;
+                let bits = self.host_call(HostFn::Spawn, Vec::new(), u64_ty);
+                self.insert_bundle(&bits, bundle)?;
+                // `EntityCommands { entity: Entity { bits } }`
+                let Ty::Adt(ec_def, _) = ty else {
+                    return Err("spawns with an unusual `EntityCommands`".to_owned());
+                };
+                let entity_ty = self
+                    .adts
+                    .fields_of(ec_def)
+                    .and_then(|f| f.first())
+                    .map(|(_, t)| t.clone())
+                    .ok_or("spawns with an unusual `EntityCommands`")?;
+                let Ty::Adt(entity_def, _) = entity_ty else {
+                    return Err("spawns with an unusual `Entity`".to_owned());
+                };
+                let entity = self.rvalue_temp(
+                    entity_ty,
+                    Rvalue::Aggregate(
+                        AggregateKind::Struct(entity_def),
+                        vec![("bits".to_owned(), bits)],
+                    ),
+                );
+                Ok(self.rvalue_temp(
+                    ty,
+                    Rvalue::Aggregate(
+                        AggregateKind::Struct(ec_def),
+                        vec![("entity".to_owned(), entity)],
+                    ),
+                ))
+            }
+            "insert" | "despawn" => {
+                let receiver_ty = self.ty(receiver)?;
+                let ec = self.place_or_temp(receiver)?;
+                let entity_ty = match &receiver_ty {
+                    Ty::Adt(d, _) => self
+                        .adts
+                        .fields_of(*d)
+                        .and_then(|f| f.first())
+                        .map(|(_, t)| t.clone()),
+                    _ => None,
+                }
+                .ok_or("uses an unusual `EntityCommands`")?;
+                let entity = Self::field_place(&ec, "entity", entity_ty);
+                let bits = Operand::Copy(Self::field_place(&entity, "bits", u64_ty));
+                if host == "despawn" {
+                    self.host_call(HostFn::Despawn, vec![bits], Ty::Unit);
+                    Ok(Operand::unit())
+                } else {
+                    let bundle = args.first().ok_or("inserts nothing")?;
+                    self.insert_bundle(&bits, bundle)?;
+                    Ok(Operand::Copy(ec))
+                }
+            }
+            _ => unreachable!("host_method only returns these"),
+        }
+    }
+
     /// How to build a value of the struct or variant `def`.
     fn constructor(&self, def: DefId) -> Option<AggregateKind> {
         if self.adts.structs.contains_key(&def) {
@@ -1022,14 +1150,22 @@ impl Builder<'_> {
         for (item, name) in names.iter().enumerate() {
             if let Some(name) = name {
                 let local = self.bind(name)?;
-                self.assign(
-                    Place::local(local),
-                    Rvalue::QueryItem {
-                        query: q,
-                        index: Operand::Copy(Place::local(i)),
-                        item,
-                    },
-                );
+                let query_item = Rvalue::QueryItem {
+                    query: q,
+                    index: Operand::Copy(Place::local(i)),
+                    item,
+                };
+                if oxeon_types::is_entity(&items[item].1, self.res) {
+                    // `Entity` items are copied out of the row.
+                    let ty = items[item].1.clone();
+                    let r = self.temp(Ty::Ref(false, Box::new(ty)));
+                    self.assign(Place::local(r), query_item);
+                    let mut row = Place::local(r);
+                    row.projection.push(Projection::Deref);
+                    self.assign(Place::local(local), Rvalue::Use(Operand::Copy(row)));
+                } else {
+                    self.assign(Place::local(local), query_item);
+                }
             }
         }
         self.loops.push(LoopScope {

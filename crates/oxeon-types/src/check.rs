@@ -194,6 +194,12 @@ impl Ty {
     }
 }
 
+/// Whether `ty` is Bevy's `Entity` (from the host bindings), which queries
+/// yield by value rather than by reference.
+pub fn is_entity(ty: &Ty, res: &Resolution) -> bool {
+    matches!(ty, Ty::Adt(d, _) if res.def(*d).name == "Entity")
+}
+
 /// What the checker learned about a file.
 #[derive(Debug, Default)]
 pub struct TypeckResults {
@@ -465,8 +471,9 @@ impl<'a> Tables<'a> {
                                 *mutability == Mutability::Mut,
                                 self.lower(ty, self_ty, allowed),
                             ),
-                            // `Entity` and other non-component items.
-                            _ => (false, Ty::Unknown),
+                            // `Entity` is yielded by value; it's the only
+                            // non-reference item mods can query so far.
+                            _ => (false, self.lower(t, self_ty, allowed)),
                         })
                         .collect(),
                 ))
@@ -1422,9 +1429,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     // components; `&q` / `q.iter()` only reads them.
                     Ty::Ref(m, q) if matches!(*q, Ty::Query(_)) => {
                         let Ty::Query(items) = *q else { unreachable!() };
+                        let res = self.t.res;
                         let mut refs: Vec<Ty> = items
                             .into_iter()
-                            .map(|(im, t)| Ty::Ref(im && m, Box::new(t)))
+                            .map(|(im, t)| {
+                                if is_entity(&t, res) {
+                                    t
+                                } else {
+                                    Ty::Ref(im && m, Box::new(t))
+                                }
+                            })
                             .collect();
                         if refs.len() == 1 {
                             refs.remove(0)

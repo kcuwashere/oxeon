@@ -340,6 +340,10 @@ fn systems_are_described_for_the_host() {
                         offset: 4
                     },
                 ],
+                with: vec![],
+                without: vec![],
+                changed: vec![],
+                added: vec![],
             },
         ]
     );
@@ -350,6 +354,71 @@ fn systems_are_described_for_the_host() {
         n.message
             .contains("`report` is a system, but `plugin` doesn't add it")
     }));
+}
+
+/// `Commands` parameters, `Entity` in queries and query filters, and the
+/// host imports a module uses only when it needs them.
+#[test]
+fn commands_entities_and_filters() {
+    let src = "struct Health(f32);\n\
+         struct Regen { per_sec: f32 }\n\
+         struct Boss;\n\
+         #[derive(Clone, Copy)] struct Entity { bits: u64 }\n\
+         struct Commands { unused: u8 }\n\
+         struct EntityCommands { entity: Entity }\n\
+         impl Commands {\n\
+             fn spawn<B>(&mut self, bundle: B) -> EntityCommands { panic!() }\n\
+             fn entity(&mut self, entity: Entity) -> EntityCommands { EntityCommands { entity } }\n\
+         }\n\
+         impl EntityCommands {\n\
+             fn insert<B>(self, bundle: B) -> EntityCommands { panic!() }\n\
+             fn despawn(self) { panic!() }\n\
+         }\n\
+         fn wave(mut commands: Commands) { commands.spawn((Health(1.0), Regen { per_sec: 2.0 })).insert(Boss); }\n\
+         fn reap(mut commands: Commands, q: Query<(Entity, &Health), (With<Regen>, Without<Boss>)>) {\n\
+             for (e, hp) in &q { if hp.0 <= 0.0 { commands.entity(e).despawn(); } }\n\
+         }\n\
+         fn plain(x: i32) -> i32 { x }";
+    let out = build(src);
+    assert!(
+        out.notes.is_empty(),
+        "{:?}",
+        out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
+    );
+    assert_eq!(out.command_components, ["Health", "Regen", "Boss"]);
+    let reap = out.systems.iter().find(|s| s.name == "reap").unwrap();
+    assert_eq!(
+        reap.params,
+        [
+            SystemParam::Commands,
+            SystemParam::Query {
+                row_size: 16,
+                components: vec![
+                    QueryComponent {
+                        ty: "Entity".into(),
+                        mutable: false,
+                        offset: 0
+                    },
+                    QueryComponent {
+                        ty: "Health".into(),
+                        mutable: false,
+                        offset: 8
+                    },
+                ],
+                with: vec!["Regen".into()],
+                without: vec!["Boss".into()],
+                changed: vec![],
+                added: vec![],
+            },
+        ]
+    );
+    // The module imports exactly the host functions it calls.
+    let module = wasmtime::Module::new(&Engine::default(), &out.wasm).unwrap();
+    let imports: Vec<String> = module.imports().map(|i| i.name().to_owned()).collect();
+    assert_eq!(imports, ["spawn", "insert", "despawn"]);
+    // A module without commands imports nothing, so it runs without a host.
+    let mut run = Run::new("fn plain(x: i32) -> i32 { x * 2 }");
+    assert_eq!(run.call::<i32, i32>("plain", 4), 8);
 }
 
 #[test]

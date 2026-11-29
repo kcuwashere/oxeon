@@ -56,8 +56,8 @@ use oxeon_mir::build::def_named;
 use oxeon_syntax::ast::{self, ExprKind, PatKind};
 use oxeon_types::{DefId, FloatTy, IntTy, Resolution, Ty, TypeckResults};
 use wasm_encoder::{
-    CodeSection, ConstExpr, ExportKind, ExportSection, Function, FunctionSection, GlobalSection,
-    GlobalType, MemorySection, MemoryType, Module, TypeSection, ValType,
+    CodeSection, ConstExpr, EntityType, ExportKind, ExportSection, FunctionSection, GlobalSection,
+    GlobalType, ImportSection, MemorySection, MemoryType, Module, TypeSection, ValType,
 };
 
 /// Emits an empty but valid WebAssembly module.
@@ -76,6 +76,8 @@ pub struct Output {
     pub systems: Vec<SystemInfo>,
     /// Memory layouts of the structs the module uses.
     pub layouts: Vec<Layout>,
+    /// The component types `oxeon.insert` refers to, by index.
+    pub command_components: Vec<String>,
     /// Notes about functions that couldn't be compiled yet.
     pub notes: Vec<Diagnostic>,
 }
@@ -130,7 +132,17 @@ pub enum SystemParam {
     Query {
         row_size: u32,
         components: Vec<QueryComponent>,
+        /// Components entities must have (`With<T>`) or lack (`Without<T>`).
+        with: Vec<String>,
+        without: Vec<String>,
+        /// Components that must have changed (`Changed<T>`) or been added
+        /// (`Added<T>`) since the system last ran.
+        changed: Vec<String>,
+        added: Vec<String>,
     },
+    /// `Commands`: a pointer the system doesn't use (commands go through
+    /// the `oxeon` imports).
+    Commands,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -270,13 +282,16 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     // it (and, on the next round, its callers) and start over, until
     // nothing fails.
     let mut skipped: HashMap<Key, String> = HashMap::new();
-    let (bodies, compiled) = loop {
+    let (bodies, compiled, imports, command_components) = loop {
         let calls = RefCell::new(Instances {
             res,
             keys: Vec::new(),
             index: HashMap::new(),
             generic: generic_fns.keys().copied().collect(),
             skipped: skipped.clone(),
+            imports: Vec::new(),
+            components: Vec::new(),
+            host_layouts: layouts.keys().copied().collect(),
         });
         for c in &candidates {
             let key = (c.def, Vec::new());
@@ -324,7 +339,8 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             }
         }
         if !failed {
-            break (bodies, compiled);
+            let calls = calls.into_inner();
+            break (bodies, compiled, calls.imports, calls.components);
         }
     };
 
@@ -335,28 +351,47 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     let mut export_section = ExportSection::new();
     let mut code_section = CodeSection::new();
     let mut signatures: Vec<(Vec<ValType>, Vec<ValType>)> = Vec::new();
+    let mut type_of =
+        |params: Vec<ValType>, results: Vec<ValType>, types: &mut TypeSection| match signatures
+            .iter()
+            .position(|(p, r)| *p == params && *r == results)
+        {
+            Some(t) => t as u32,
+            None => {
+                types.ty().function(params.clone(), results.clone());
+                signatures.push((params, results));
+                signatures.len() as u32 - 1
+            }
+        };
+    // Host functions, imported from `oxeon` (only those used).
+    let mut import_section = ImportSection::new();
+    for name in &imports {
+        let (params, results) = match *name {
+            "spawn" => (vec![], vec![ValType::I64]),
+            // entity, component index, address, size
+            "insert" => (
+                vec![ValType::I64, ValType::I32, ValType::I32, ValType::I32],
+                vec![],
+            ),
+            "despawn" => (vec![ValType::I64], vec![]),
+            _ => unreachable!("emit only imports these"),
+        };
+        let t = type_of(params, results, &mut type_section);
+        import_section.import("oxeon", name, EntityType::Function(t));
+    }
+    let n_imports = imports.len() as u32;
     for (i, (c, body)) in compiled.iter().zip(&bodies).enumerate() {
         let params = c.wasm_params();
         let results: Vec<ValType> = match c.ret {
             RetRepr::Value(s) => vec![s.val_type()],
             RetRepr::None | RetRepr::Memory => Vec::new(),
         };
-        let type_index = match signatures
-            .iter()
-            .position(|(p, r)| *p == params && *r == results)
-        {
-            Some(t) => t,
-            None => {
-                type_section.ty().function(params.clone(), results.clone());
-                signatures.push((params, results));
-                signatures.len() - 1
-            }
-        };
-        func_section.function(type_index as u32);
+        let type_index = type_of(params, results, &mut type_section);
+        func_section.function(type_index);
         if c.exported() {
-            export_section.export(&c.export_name, ExportKind::Func, i as u32);
+            export_section.export(&c.export_name, ExportKind::Func, i as u32 + n_imports);
         }
-        code_section.function(body);
+        code_section.function(&body.finish(n_imports));
     }
     // The stack takes the first page, growing down from its end; the host's
     // data goes after it. The host grows memory when it needs more room.
@@ -387,6 +422,9 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     );
     export_section.export("oxeon_data_base", ExportKind::Global, 1);
     module.section(&type_section);
+    if n_imports > 0 {
+        module.section(&import_section);
+    }
     module.section(&func_section);
     module.section(&memory_section);
     module.section(&global_section);
@@ -474,6 +512,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         functions,
         systems,
         layouts,
+        command_components,
         notes,
     }
 }
@@ -601,8 +640,14 @@ impl Candidate<'_> {
             .collect()
     }
 
-    /// Whether the host can call it: only numbers in and out (and systems).
+    /// Whether the host can call it: systems, and functions with only numbers
+    /// in and out.
     fn exported(&self) -> bool {
+        // Systems are called by the host however their parameters are
+        // passed (`Commands` is a pointer).
+        if self.system.is_some() {
+            return true;
+        }
         self.type_args.is_empty()
             && self.ret != RetRepr::Memory
             && self
@@ -721,7 +766,72 @@ fn bevy_param_kind(ty: &ast::Ty) -> Option<&str> {
         return None;
     };
     let name = path.segments.last()?.ident.name.as_str();
-    matches!(name, "Res" | "ResMut" | "Query").then_some(name)
+    matches!(name, "Res" | "ResMut" | "Query" | "Commands").then_some(name)
+}
+
+/// The filters of `Query<D, F>`, by component name.
+#[derive(Default)]
+struct Filters {
+    with: Vec<String>,
+    without: Vec<String>,
+    changed: Vec<String>,
+    added: Vec<String>,
+}
+
+/// The `With`, `Without`, `Changed` and `Added` filters of `Query<D, F>`.
+/// `F` is one filter or a tuple of them.
+fn query_filters(ty: &ast::Ty) -> Filters {
+    let mut out = Filters::default();
+    let ast::TyKind::Path(path) = &ty.kind else {
+        return out;
+    };
+    let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+        path.segments.last().and_then(|s| s.args.as_ref())
+    else {
+        return out;
+    };
+    let types: Vec<&ast::Ty> = args
+        .iter()
+        .filter_map(|a| match a {
+            ast::GenericArg::Type(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let Some(filter) = types.get(1) else {
+        return out;
+    };
+    let filters: Vec<&ast::Ty> = match &filter.kind {
+        ast::TyKind::Tuple(ts) => ts.iter().collect(),
+        _ => vec![filter],
+    };
+    for f in filters {
+        let ast::TyKind::Path(p) = &f.kind else {
+            continue;
+        };
+        let Some(last) = p.segments.last() else {
+            continue;
+        };
+        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args else {
+            continue;
+        };
+        let Some(ast::GenericArg::Type(t)) = args.first() else {
+            continue;
+        };
+        let ast::TyKind::Path(cp) = &t.kind else {
+            continue;
+        };
+        let Some(component) = cp.segments.last().map(|s| s.ident.name.clone()) else {
+            continue;
+        };
+        match last.ident.name.as_str() {
+            "With" => out.with.push(component),
+            "Without" => out.without.push(component),
+            "Changed" => out.changed.push(component),
+            "Added" => out.added.push(component),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn candidate<'a>(
@@ -795,9 +905,14 @@ fn candidate<'a>(
                 });
             }
             q.row_size = align_to(q.row_size, row_align);
+            let filters = query_filters(&p.ty);
             system.push(SystemParam::Query {
                 row_size: q.row_size,
                 components,
+                with: filters.with,
+                without: filters.without,
+                changed: filters.changed,
+                added: filters.added,
             });
             params.push((pdef, ParamRepr::Query(q)));
         } else {
@@ -809,6 +924,7 @@ fn candidate<'a>(
                         mutable: *mutable,
                     });
                 }
+                (Some("Commands"), Ty::Adt(..)) => system.push(SystemParam::Commands),
                 _ => is_system = false,
             }
             params.push((pdef, repr));
@@ -966,6 +1082,12 @@ struct Instances<'r> {
     generic: HashSet<DefId>,
     /// Instances that failed, with why.
     skipped: HashMap<Key, String>,
+    /// The host functions used, in import order.
+    imports: Vec<&'static str>,
+    /// Component types used in commands, by the index `oxeon.insert` gets.
+    components: Vec<String>,
+    /// Structs the host can build: those with a host [`Layout`].
+    host_layouts: HashSet<DefId>,
 }
 
 impl Instances<'_> {
@@ -974,6 +1096,43 @@ impl Instances<'_> {
         self.index.insert(key.clone(), i);
         self.keys.push(key);
         i
+    }
+
+    /// The provisional function index for a host import (see
+    /// [`emit::IMPORT_BASE`]).
+    fn import(&mut self, name: &'static str) -> u32 {
+        let i = match self.imports.iter().position(|n| *n == name) {
+            Some(i) => i,
+            None => {
+                self.imports.push(name);
+                self.imports.len() - 1
+            }
+        };
+        emit::IMPORT_BASE + i as u32
+    }
+
+    /// The index of a component type used in a command.
+    fn component(&mut self, ty: &Ty) -> Result<u32> {
+        let Ty::Adt(d, _) = ty else {
+            return Err(format!(
+                "spawns `{}`, which isn't a component",
+                ty.display(self.res)
+            ));
+        };
+        if !self.host_layouts.contains(d) {
+            return Err(format!(
+                "spawns `{}`, which the game can't build (only components with number, `bool` or `char` fields)",
+                self.res.def(*d).name
+            ));
+        }
+        let name = self.res.def(*d).name.clone();
+        Ok(match self.components.iter().position(|n| *n == name) {
+            Some(i) => i as u32,
+            None => {
+                self.components.push(name);
+                self.components.len() as u32 - 1
+            }
+        })
     }
 
     /// The function index to call for `def` with `args`.
@@ -1004,7 +1163,7 @@ fn compile_fn(
     cx: &oxeon_mir::Context,
     lcx: &LayoutCx,
     calls: &RefCell<Instances>,
-) -> Result<Function> {
+) -> Result<emit::Emitted> {
     let body = c.item.body.as_ref().expect("candidates have bodies");
     let params: Vec<(DefId, Ty)> = c
         .params

@@ -9,7 +9,8 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::ReflectComponent;
 use bevy_reflect::{TypeInfo, TypeRegistry};
 
-/// The game's clock. The host fills it from Bevy's `Time` before each call.
+/// Built-in declarations: the game's clock (filled from Bevy's `Time` before
+/// each call), entities and commands.
 const TIME: &str = "\
 /// The game's clock (Bevy's `Time`).
 pub struct Time { delta: f32, elapsed: f32 }
@@ -18,6 +19,34 @@ impl Time {
     pub fn delta_secs(&self) -> f32 { self.delta }
     /// Seconds since the game started.
     pub fn elapsed_secs(&self) -> f32 { self.elapsed }
+}
+
+/// An entity (Bevy's `Entity`). Query it like a component, by value:
+/// `Query<(Entity, &Health)>`.
+#[derive(Clone, Copy)]
+pub struct Entity { bits: u64 }
+
+/// Queues changes to the world (Bevy's `Commands`). They're applied after
+/// the system returns.
+pub struct Commands { unused: u8 }
+
+/// Commands for one entity (Bevy's `EntityCommands`).
+pub struct EntityCommands { entity: Entity }
+
+impl Commands {
+    /// Spawns an entity with a component, or a tuple of components.
+    pub fn spawn<B>(&mut self, bundle: B) -> EntityCommands { panic!() }
+    /// Commands for an existing entity.
+    pub fn entity(&mut self, entity: Entity) -> EntityCommands { EntityCommands { entity } }
+}
+
+impl EntityCommands {
+    /// The entity these commands are for.
+    pub fn id(&self) -> Entity { self.entity }
+    /// Adds a component, or a tuple of components (replacing ones it has).
+    pub fn insert<B>(self, bundle: B) -> EntityCommands { panic!() }
+    /// Removes the entity and its components.
+    pub fn despawn(self) { panic!() }
 }
 ";
 

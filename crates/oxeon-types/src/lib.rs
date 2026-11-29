@@ -13,7 +13,7 @@
 pub mod check;
 pub mod resolve;
 
-pub use check::{FloatTy, IntTy, Ty, TypeckResults, check};
+pub use check::{FloatTy, IntTy, Ty, TypeckResults, check, is_entity};
 pub use resolve::{
     Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,
     resolve,
