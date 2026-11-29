@@ -3,6 +3,7 @@
   "displayName": "Oxeon",
   "description": "Language support for Oxeon, the Rust-like scripting language for modding Bevy games",
   "version": "0.0.1",
+  "preview": true,
   "publisher": "oxeon",
   "license": "MIT OR Apache-2.0",
   "homepage": "https://oxeon.dev",

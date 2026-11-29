@@ -18,7 +18,11 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 
 1. The `oxeon.server.path` setting
 2. The server bundled with the extension. Platform-specific builds (Linux, Windows, macOS) include it, so no setup is needed.
-3. `oxeon-lsp` on your `PATH`, for example after `cargo install oxeon-lsp`
+3. `oxeon-lsp` on your `PATH`. On platforms without a bundled server, install it from source:
+
+   ```sh
+   cargo install --git https://github.com/kcuwashere/oxeon oxeon-lsp
+   ```
 
 ## Settings
 
@@ -36,7 +40,7 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 
 ## Status
 
-Oxeon is in early development. The language server currently reports syntax errors only. Type checking, completion, hover and go-to-definition will follow as the compiler grows.
+This extension is a preview, and Oxeon itself is in early development. The language server currently reports syntax errors only. Type checking, completion, hover and go-to-definition will follow as the compiler grows.
 
 ## Development
 

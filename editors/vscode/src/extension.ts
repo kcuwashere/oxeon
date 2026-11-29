@@ -91,7 +91,8 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
 async function reportStartFailure(command: string): Promise<void> {
   const choice = await vscode.window.showErrorMessage(
     `Oxeon: could not start the language server (\`${command}\`). ` +
-      "Install it with `cargo install oxeon-lsp`, or set `oxeon.server.path`.",
+      "Install it with `cargo install --git https://github.com/kcuwashere/oxeon oxeon-lsp`, " +
+        "or set `oxeon.server.path`.",
     "Open Settings",
     "Show Output",
   );
