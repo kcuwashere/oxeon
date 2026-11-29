@@ -264,6 +264,12 @@ impl Time {
 #[derive(Clone, Copy)]
 pub struct Entity { bits: u64 }
 
+impl Entity {
+    /// An entity that's never in the world: a stand-in until there's a
+    /// real one.
+    pub const PLACEHOLDER: Entity = Entity { bits: 1 };
+}
+
 /// Queues changes to the world (Bevy's `Commands`). They're applied after
 /// the system returns.
 pub struct Commands { unused: u8 }
