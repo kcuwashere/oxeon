@@ -731,8 +731,69 @@ fn mod_resources_need_their_derives() {
         [ModReport::CompileFailed { errors, .. }] => {
             let text = errors.join("\n");
             assert!(text.contains("`Plain` isn't a resource"), "{text}");
-            assert!(text.contains("`NoDefault` doesn't implement `Default`"), "{text}");
+            assert!(
+                text.contains("`NoDefault` doesn't implement `Default`"),
+                "{text}"
+            );
         }
         r => panic!("{r:?}"),
     }
+}
+
+/// `rand::random` and friends: in range, and the same for the same seed.
+#[test]
+fn mods_get_random_numbers() {
+    let rolls = |seed: u64| {
+        let mut app = App::new();
+        app.add_plugins((
+            TaskPoolPlugin::default(),
+            TimePlugin,
+            AssetPlugin::default(),
+            OxeonPlugin {
+                runtime: oxeon_runtime::RuntimeConfig {
+                    random_seed: Some(seed),
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ));
+        app.finish();
+        app.cleanup();
+        load_source(
+            &mut app,
+            r#"
+            fn roll() {
+                let d: u8 = rand::random_range(1..=6);
+                let x = rand::random_range(-2.0..2.0f32);
+                let unit: f64 = rand::random();
+                let big: u64 = rand::random();
+                println!("{d} {x} {unit} {big} {}", rand::random_bool(0.5));
+            }
+            pub fn plugin(app: &mut App) { app.add_systems(Update, roll); }
+            "#,
+        );
+        // Every line from the first roll on, however many frames loading
+        // takes: the same seed gives the same lines.
+        let mut lines = Vec::new();
+        for _ in 0..100 {
+            app.update();
+            lines.extend(drain_logs(&mut app).into_iter().map(|(_, text)| text));
+            if lines.len() >= 12 {
+                break;
+            }
+        }
+        lines.truncate(12);
+        lines
+    };
+    let a = rolls(1);
+    assert_eq!(a.len(), 12, "{a:?}");
+    for line in &a {
+        let parts: Vec<&str> = line.split(' ').collect();
+        let d: u8 = parts[0].parse().unwrap();
+        let x: f32 = parts[1].parse().unwrap();
+        let unit: f64 = parts[2].parse().unwrap();
+        assert!((1..=6).contains(&d) && (-2.0..2.0).contains(&x) && (0.0..1.0).contains(&unit));
+    }
+    assert_eq!(a, rolls(1), "the same seed gives the same numbers");
+    assert_ne!(a, rolls(2));
 }

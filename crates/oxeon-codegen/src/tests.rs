@@ -926,3 +926,21 @@ fn fuel_costs_count_each_stretch() {
     ];
     assert_eq!(emit::fuel_costs(&code), [2, 3, 1]);
 }
+
+/// `T::make(..)`: a trait's associated function through a generic bound,
+/// for structs and primitive types.
+#[test]
+fn associated_functions_through_bounds() {
+    let mut r = Run::new(
+        "trait Make { fn make(n: u32) -> Self; fn size(&self) -> u32; }\n\
+         struct Pair { a: u32, b: u32 }\n\
+         impl Make for Pair { fn make(n: u32) -> Pair { Pair { a: n, b: n * 2 } } fn size(&self) -> u32 { self.a + self.b } }\n\
+         impl Make for u32 { fn make(n: u32) -> u32 { n + 100 } fn size(&self) -> u32 { *self } }\n\
+         fn build<T: Make>(n: u32) -> T { T::make(n) }\n\
+         fn total<T: Make>(n: u32) -> u32 { let t: T = build(n); t.size() }\n\
+         pub fn pair(n: u32) -> u32 { total::<Pair>(n) }\n\
+         pub fn number(n: u32) -> u32 { build::<u32>(n) }",
+    );
+    assert_eq!(r.call::<u32, u32>("pair", 5), 15);
+    assert_eq!(r.call::<u32, u32>("number", 5), 105);
+}

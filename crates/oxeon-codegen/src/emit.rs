@@ -893,6 +893,11 @@ impl Emitter<'_, '_> {
                 self.operand(&args[0])?;
                 self.store_result(dest, POINTER)
             }
+            Intrinsic::Random => {
+                let import = self.calls.borrow_mut().import("random");
+                self.emit(I::Call(import));
+                self.store_result(dest, Scalar::I64 { signed: false })
+            }
             Intrinsic::Copy => {
                 for a in args {
                     self.operand(a)?;

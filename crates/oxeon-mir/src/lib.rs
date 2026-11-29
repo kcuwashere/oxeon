@@ -397,6 +397,8 @@ pub enum Op {
 pub enum Intrinsic {
     /// `__alloc(size, align)`: fresh memory from the call's arena.
     Alloc,
+    /// `__random()`: 64 random bits from the host (`oxeon.random`).
+    Random,
     SizeOf(Ty),
     AlignOf(Ty),
     /// One WebAssembly instruction on values of this type (`u32`, `u64`,

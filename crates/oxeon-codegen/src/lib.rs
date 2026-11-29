@@ -431,6 +431,8 @@ pub fn generate(
             "write" | "insert_resource" => (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
             // type index
             "init_resource" => (vec![ValType::I32], vec![]),
+            // 64 random bits
+            "random" => (vec![], vec![ValType::I64]),
             // kind, value bits
             "log_arg" => (vec![ValType::I32, ValType::I64], vec![]),
             // site index
@@ -591,7 +593,24 @@ pub fn generate(
 
     let mut systems = Vec::new();
     for c in &compiled {
-        let Some(params) = &c.system else { continue };
+        // A function without parameters is a system too when `plugin` adds
+        // it to a schedule (`fn tick() { .. }`).
+        let no_params = Vec::new();
+        let params = match &c.system {
+            Some(params) => params,
+            None if c.params.is_empty()
+                && c.ret == RetRepr::None
+                && c.closure.is_none()
+                && c.subst.is_empty()
+                && own(c)
+                && schedules
+                    .as_ref()
+                    .is_some_and(|map| map.contains_key(&c.export_name)) =>
+            {
+                &no_params
+            }
+            None => continue,
+        };
         let schedule = match &schedules {
             Some(map) => map.get(&c.export_name).cloned(),
             None => Some("Update".to_owned()),
@@ -1450,9 +1469,24 @@ impl Instances<'_> {
         let in_trait = d
             .parent
             .is_some_and(|p| self.res.def(p).kind == DefKind::Trait);
-        let Some(Ty::Adt(self_def, self_args)) = args.first().filter(|_| in_trait) else {
-            return (def, args.to_vec());
+        let (self_def, self_args) = match args.first().filter(|_| in_trait) {
+            Some(Ty::Adt(d, a)) => (*d, a.clone()),
+            // `impl Trait for u32`: methods on the primitive's definition.
+            Some(t @ (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)) => {
+                let name = t.display(self.res);
+                match self
+                    .res
+                    .defs
+                    .iter()
+                    .position(|p| p.kind == DefKind::Primitive && p.name == name)
+                {
+                    Some(p) => (DefId(p as u32), Vec::new()),
+                    None => return (def, args.to_vec()),
+                }
+            }
+            _ => return (def, args.to_vec()),
         };
+        let (self_def, self_args) = (&self_def, &self_args);
         let method = self.res.defs.iter().position(|m| {
             m.kind == DefKind::Method && m.parent == Some(*self_def) && m.name == d.name
         });

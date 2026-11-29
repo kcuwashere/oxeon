@@ -52,6 +52,10 @@ pub struct RuntimeConfig {
     /// The most linear memory one instance may use, in bytes. Growing past
     /// it traps the mod (it doesn't touch the game).
     pub max_memory_bytes: usize,
+    /// Where mods' random numbers (`rand::random`) start; `None` seeds each
+    /// instance differently. A fixed seed gives every instance the same
+    /// numbers, for tests and replays.
+    pub random_seed: Option<u64>,
 }
 
 impl Default for RuntimeConfig {
@@ -60,8 +64,42 @@ impl Default for RuntimeConfig {
             fuel_per_instance: 10_000_000,
             canonicalize_nans: true,
             max_memory_bytes: 64 << 20,
+            random_seed: None,
         }
     }
+}
+
+/// The random bits a mod gets from `oxeon.random`: SplitMix64.
+#[derive(Debug, Clone)]
+pub(crate) struct Rng(u64);
+
+impl Rng {
+    pub(crate) fn new(seed: Option<u64>) -> Rng {
+        Rng(seed.unwrap_or_else(fresh_seed))
+    }
+
+    pub(crate) fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// A seed that differs between instances and runs.
+fn fresh_seed() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+    #[cfg(not(target_arch = "wasm32"))]
+    let time = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    #[cfg(target_arch = "wasm32")]
+    let time = js_sys::Date::now().to_bits() ^ (js_sys::Math::random() * 9007199254740992.0) as u64;
+    let mut rng = Rng(time ^ n.wrapping_mul(0xD1B5_4A32_D192_ED03));
+    rng.next()
 }
 
 /// Entity ids handed out by `oxeon.spawn` have this bit set until the host

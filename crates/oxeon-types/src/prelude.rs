@@ -16,6 +16,7 @@ pub fn core_prelude() -> &'static str {
         text.push_str(&float_methods("f64", "u64"));
         text.push_str(LIBM);
         text.push_str(&f32_libm());
+        text.push_str(&rand_module());
         text
     })
 }
@@ -196,6 +197,8 @@ pub trait Not { type Output; fn not(self) -> Self::Output; }
 // Memory intrinsics, for the prelude's own types. Code generation does
 // these directly; their bodies never run.
 pub fn __alloc(size: usize, align: usize) -> usize { panic!() }
+/// 64 random bits from the host.
+pub fn __random() -> u64 { panic!() }
 pub fn __size_of<T>() -> usize { panic!() }
 pub fn __align_of<T>() -> usize { panic!() }
 /// The size of `count` values of `T`; too many to address traps.
@@ -312,6 +315,80 @@ impl App {
 
 /// The integer types: name, width in bits (`usize` is 32 bits on wasm32),
 /// and whether they're signed.
+/// `rand::random`, `rand::random_range` and `rand::random_bool`, on 64
+/// random bits from the host at a time.
+fn rand_module() -> String {
+    let mut t = String::from(
+        r#"
+/// Random numbers, like the `rand` crate's: `rand::random::<f32>()`,
+/// `rand::random_range(1..=6)`, `rand::random_bool(0.25)`. The game seeds
+/// them.
+pub mod rand {
+    /// The types `random` makes: integers (any value), `f32` and `f64` (at
+    /// least 0 and less than 1), and `bool`.
+    pub trait Random { fn from_random_bits(bits: u64) -> Self; }
+    /// The types `random_range` picks from: integers and floats.
+    pub trait SampleUniform {
+        fn sample_from_bits(low: Self, high: Self, inclusive: bool, bits: u64) -> Self;
+    }
+    /// A random value of type `T`.
+    pub fn random<T: Random>() -> T { T::from_random_bits(super::__random()) }
+    /// A random value in `range`, written in the call (`a..b` or `a..=b`).
+    /// Stops the mod if the range is empty.
+    pub fn random_range<T: SampleUniform>(range: Range<T>) -> T { panic!() }
+    /// What `random_range(low..high)` calls.
+    pub fn sample_between<T: SampleUniform>(low: T, high: T, inclusive: bool) -> T {
+        T::sample_from_bits(low, high, inclusive, super::__random())
+    }
+    /// `true` with probability `p` (from 0 to 1).
+    pub fn random_bool(p: f64) -> bool { random::<f64>() < p }
+    impl Random for bool { fn from_random_bits(bits: u64) -> bool { bits >> 63 == 1 } }
+    impl Random for f32 {
+        fn from_random_bits(bits: u64) -> f32 { (bits >> 40) as f32 * (1.0 / 16777216.0) }
+    }
+    impl Random for f64 {
+        fn from_random_bits(bits: u64) -> f64 { (bits >> 11) as f64 * (1.0 / 9007199254740992.0) }
+    }
+"#,
+    );
+    for (ty, bits, signed) in INTEGERS {
+        let unsigned = match (*ty, bits) {
+            ("usize" | "isize", _) => "usize",
+            (_, 8) => "u8",
+            (_, 16) => "u16",
+            (_, 32) => "u32",
+            _ => "u64",
+        };
+        let _ = signed;
+        t.push_str(&format!(
+            r#"    impl Random for {ty} {{ fn from_random_bits(bits: u64) -> {ty} {{ bits as {ty} }} }}
+    impl SampleUniform for {ty} {{
+        fn sample_from_bits(low: {ty}, high: {ty}, inclusive: bool, bits: u64) -> {ty} {{
+            if high < low || !inclusive && high == low {{ panic!("cannot sample empty range") }}
+            let extra: u64 = if inclusive {{ 1 }} else {{ 0 }};
+            let span = ((high as {unsigned}).wrapping_sub(low as {unsigned}) as u64).wrapping_add(extra);
+            if span == 0 {{ return bits as {ty}; }}
+            (low as {unsigned}).wrapping_add((bits % span) as {unsigned}) as {ty}
+        }}
+    }}
+"#
+        ));
+    }
+    for ty in ["f32", "f64"] {
+        t.push_str(&format!(
+            r#"    impl SampleUniform for {ty} {{
+        fn sample_from_bits(low: {ty}, high: {ty}, inclusive: bool, bits: u64) -> {ty} {{
+            if !(low < high || inclusive && low == high) {{ panic!("cannot sample empty range") }}
+            low + (high - low) * {ty}::from_random_bits(bits)
+        }}
+    }}
+"#
+        ));
+    }
+    t.push_str("}\n");
+    t
+}
+
 const INTEGERS: &[(&str, u32, bool)] = &[
     ("u8", 8, false),
     ("u16", 16, false),

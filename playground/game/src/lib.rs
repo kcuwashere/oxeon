@@ -66,7 +66,8 @@ pub struct Hud {
     pub lives: i32,
 }
 
-/// A new random number each frame, for mods to seed their own generator.
+/// A new random number each frame. Mods can use `rand::random()` and
+/// `rand::random_range(..)` instead.
 #[derive(Resource, Reflect, Default, Debug)]
 #[reflect(Resource)]
 pub struct Random {

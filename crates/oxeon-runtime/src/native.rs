@@ -43,6 +43,7 @@ impl Runtime {
                 .memory_size(self.config.max_memory_bytes)
                 .trap_on_grow_failure(true)
                 .build(),
+            rng: Some(crate::Rng::new(self.config.random_seed)),
             ..HostState::default()
         };
         let mut store = Store::new(&self.engine, state);
@@ -214,6 +215,7 @@ pub struct HostState {
     next_provisional: u64,
     /// The arguments of the log message being sent.
     log_args: Vec<(u32, u64)>,
+    rng: Option<crate::Rng>,
     limits: wasmtime::StoreLimits,
 }
 
@@ -291,6 +293,17 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 .calls
                 .push(HostCall::InsertResource { ty, bytes });
             Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "random",
+        |mut caller: Caller<'_, HostState>| -> u64 {
+            caller
+                .data_mut()
+                .rng
+                .get_or_insert_with(|| crate::Rng::new(None))
+                .next()
         },
     )?;
     linker.func_wrap(

@@ -108,7 +108,9 @@ fn rain_falls_and_counts_lives() {
     let mut app = game();
     run(&mut app, "rain.ox", 5);
     assert_eq!(app.world().resource::<Hud>().lives, 5);
-    // Nobody catches anything: the squares fall past the bottom.
+    // Nobody catches anything (the mouse is far away): the squares fall
+    // past the bottom.
+    app.world_mut().resource_mut::<Keys>().mouse_x = 10_000.0;
     for _ in 0..400 {
         app.update();
     }

@@ -554,6 +554,15 @@ impl<'a> Tables<'a> {
                         _ => Ty::Unknown,
                     };
                 }
+                // `Range<T>` (and `std::ops::Range<T>`, `RangeInclusive<T>`).
+                if self.path_def(path).is_none()
+                    && let Some(last) = path.segments.last()
+                    && matches!(last.ident.name.as_str(), "Range" | "RangeInclusive")
+                    && let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args
+                    && let [ast::GenericArg::Type(t)] = args.as_slice()
+                {
+                    return Ty::Range(Box::new(self.lower(t, self_ty, allowed)));
+                }
                 if self.path_def(path).is_none()
                     && let Some(bevy) = self.lower_bevy(path, self_ty, allowed)
                 {
@@ -1275,6 +1284,8 @@ struct FnCx<'t, 'a> {
     resource_checks: Vec<(Span, Ty, bool)>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
+    /// The `Self` type of a trait method called as `T::f(..)`.
+    explicit_self: Option<Ty>,
     /// The signature a closure argument is expected to have, from the
     /// callee's `Fn` bound (so `|v| v + 1` gets its parameter types).
     expected_closure: Option<(Vec<Ty>, Ty)>,
@@ -1305,6 +1316,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             expected: None,
             branches: None,
             explicit_type_args: Vec::new(),
+            explicit_self: None,
             expected_closure: None,
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
@@ -1999,6 +2011,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.lower(ty)
             }
             ExprKind::Call { func, args } => {
+                // `T::make(..)` on a generic parameter: its bound's method,
+                // with `T` as `Self`.
+                if let ExprKind::Path(p) = &func.kind
+                    && let Some((m, self_ty)) = self.param_assoc_fn(p)
+                {
+                    self.expr_types.push((func.span, Ty::FnDef(m)));
+                    self.explicit_self = Some(self_ty);
+                    return self.call(m, args, None, e.span);
+                }
                 let callee = self.expr(func);
                 // `f::<T>(..)`: explicit type arguments.
                 let explicit: Vec<Ty> = match &func.kind {
@@ -2409,6 +2430,29 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// `T::name` where `T` is a generic parameter: the method `name` of one
+    /// of `T`'s trait bounds, and `T`. Records the method's use.
+    fn param_assoc_fn(&mut self, path: &ast::Path) -> Option<(DefId, Ty)> {
+        let [param, name] = path.segments.as_slice() else {
+            return None;
+        };
+        let g = self.t.res.use_at(param.ident.span.start)?;
+        if self.t.res.def(g).kind != DefKind::GenericParam {
+            return None;
+        }
+        let m = self
+            .t
+            .trait_bounds
+            .get(&g)?
+            .iter()
+            .find_map(|tr| self.t.method(*tr, &name.ident.name))?;
+        self.member_refs.push(Reference {
+            span: name.ident.span,
+            def: m,
+        });
+        Some((m, Ty::Param(g)))
+    }
+
     fn path_value(&mut self, path: &ast::Path) -> Ty {
         // `u8::MAX`, `i32::MIN`: the type's limits.
         if let [ty, name] = path.segments.as_slice()
@@ -2482,8 +2526,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// Checks a call. `receiver` is the receiver's type for method calls.
     fn call(&mut self, def: DefId, args: &[ast::Expr], receiver: Option<&Ty>, span: Span) -> Ty {
-        // Explicit type arguments (`f::<T>`) are for this call only.
+        // Explicit type arguments (`f::<T>`), and `Self` for `T::f(..)`,
+        // are for this call only.
         let explicit = std::mem::take(&mut self.explicit_type_args);
+        let explicit_self = self.explicit_self.take();
         let raw_params = self.t.signature(def).map(|s| s.0).unwrap_or_default();
         let is_method = receiver.is_some();
         let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
@@ -2494,6 +2540,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
         };
         // Each call has its own type arguments; `f::<T>` gives the last ones.
         let map = self.instantiate(&generics);
+        if let (Some(st), Some(first)) = (explicit_self, generics.first())
+            && self.t.res.def(*first).kind == DefKind::Trait
+        {
+            let v = map[first].clone();
+            self.unify(&v, &st);
+        }
         if explicit.len() <= generics.len() {
             let own = &generics[generics.len() - explicit.len()..];
             for (g, t) in own.iter().zip(&explicit) {

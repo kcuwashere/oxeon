@@ -19,7 +19,6 @@ fn setup(mut hud: ResMut<Hud>) {
 
 fn rain(
     time: Res<Time>,
-    random: Res<Random>,
     arena: Res<Arena>,
     mut commands: Commands,
     mut cloud: ResMut<Cloud>,
@@ -27,12 +26,11 @@ fn rain(
     cloud.wait -= time.delta_secs();
     if cloud.wait <= 0.0 {
         cloud.wait = 0.5;
-        let r = random.seed;
-        let x = ((r % 1000) as f32 / 1000.0 - 0.5) * arena.width * 0.9;
+        let x = rand::random_range(-0.45..0.45) * arena.width;
         commands.spawn((
             Transform::from_xyz(x, arena.height * 0.5 + 20.0, 0.0),
-            Shape { kind: 1, size: 22.0, r: 0.3, g: 0.6 + ((r >> 10) % 40) as f32 / 100.0, b: 1.0 },
-            Drop { speed: 120.0 + ((r >> 4) % 120) as f32 },
+            Shape { kind: 1, size: 22.0, r: 0.3, g: rand::random_range(0.6..1.0), b: 1.0 },
+            Drop { speed: rand::random_range(120.0..240.0) },
         ));
     }
 }

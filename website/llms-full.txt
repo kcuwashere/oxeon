@@ -113,6 +113,8 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Rust's methods on the primitive types, each compiled to its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max` and `clamp` on integers; `sqrt`, `floor`, `round`, `copysign`, `min`, `max`, `is_nan`, `powi` and `to_bits` on floats
 - The float functions WebAssembly has no instructions for, in software: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `ln`, `log2`, `log10`, `powf`, `cbrt`, `hypot`, the hyperbolic functions and more. `f32` results match Rust's, and `f64` results are within 2 ULP of them
 - `panic!`, which traps the mod
+- Random numbers, like the `rand` crate's: `rand::random::<T>()` for integers, `f32` and `f64` (at least 0 and less than 1) and `bool`; `rand::random_range(1..=6)` and `rand::random_range(-1.0..1.0)`, with the range written in the call; and `rand::random_bool(p)`. The game seeds them, differently for each mod unless it sets `RuntimeConfig::random_seed`
+- Traits' associated functions through a generic bound: `T::new(..)` in `fn make<T: Shape>() -> T`, for your own types and for primitive types with an `impl`
 - Logging with Rust's format strings: `info!`, `warn!`, `error!`, `debug!` and `trace!` go to the game's log, and `println!` and `eprintln!` too. Arguments can be numbers, `bool`, `char`, `Entity`, tuples and structs with `#[derive(Debug)]` (which includes the game's types and the math types), with captured variables (`"{x}"`), positions (`{0}`), names (`{n}` with `n = ..`) and formatting options (`{:>8.2}`, `{:#x}`, `{:?}`, `{:#?}`). The game formats the message, and it also sees it as a `ModLog` message. Text arguments and `format!` need strings, which come later
 - Inline `mod` blocks and `use` declarations within a file
 
@@ -125,7 +127,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Messages: `MessageReader<M>` (`for m in reader.read()`) and `MessageWriter<M>` (`writer.write(m)`), for the game's exposed message types and for message structs the mod declares. Mods that declare the same message type the same way share it
 - Components defined by the mod with `#[derive(Component)]`. They become dynamic Bevy components named after the mod
 - Resources defined by the mod with `#[derive(Resource)]`, added in `plugin` with `app.init_resource::<T>()` (which needs `#[derive(Default)]` and starts at zero) or `app.insert_resource(T { .. })`, and used with `Res<T>` and `ResMut<T>`. Only the mod that declares a resource sees it. A hot reload keeps a resource that `init_resource` added and replaces one that `insert_resource` added, as in Bevy
-- `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A mod's systems run one at a time, not in parallel
+- `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A system can have no parameters. A mod's systems run one at a time, not in parallel
 - A fuel limit on every call, disabling of mods that trap, and hot reloading
 - Mods from source text instead of files (`LoadModSource`), for an editor inside the game, with a `ModReport` message for each: loaded, doesn't compile, or disabled, and why, and a `ModLog` message for each line a mod logs
 
