@@ -29,7 +29,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Name resolution within a file: modules, `use` (globs, renames, nested), type and value namespaces, local scopes, `Self`, enum variants, impl items, struct fields
 - [x] Errors for duplicate definitions and unknown variants or local paths, with suggestions
 - [ ] `mod name;` loading other files; resolving names from host bindings and `std`
-- [ ] Type inference and checking
+- [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
+- [ ] Type checking: generic instantiation, traits, closures, types from host bindings and `std`
 - [ ] Traits, impls, generics, associated types
 - [ ] MIR construction
 - [ ] Borrow checker with non-lexical lifetimes
@@ -69,7 +70,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] VS Code extension CI: grammar and end-to-end tests, per-platform `.vsix` artifacts
 - [x] LSP: go to definition, find references, document highlights, hover with docs
 - [x] LSP: completion (scope, `::` members, keywords), rename, signature help, parameter inlay hints, semantic tokens, unused-variable warnings and quick fixes, go to implementation, expand selection
-- [ ] LSP, needs the type checker: completion after `.`, types in hover, type inlay hints, go to type definition, method resolution, refactoring assists
+- [x] LSP from the type checker: completion after `.`, types in hover, type inlay hints, navigation and rename for fields and methods
+- [ ] LSP, needs more of the type checker: go to type definition, refactoring assists
 - [ ] LSP, needs multi-file support: workspace symbols, cross-file references and rename, call hierarchy
 - [ ] Formatter (`oxeon fmt`) and document formatting
 - [ ] Publish the extension to the VS Code Marketplace and Open VSX

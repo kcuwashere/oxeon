@@ -7,37 +7,58 @@ use lsp_types::{
     MarkupKind, Position, Uri,
 };
 use oxeon_syntax::Parse;
-use oxeon_types::{DefId, Resolution};
+use oxeon_types::{DefId, DefKind, Resolution, TypeckResults};
 
 /// A document's parse and name resolution, computed on demand.
 pub struct Analysis<'a> {
     pub text: &'a str,
     pub parse: Parse,
+    /// Name resolution, plus the field and method uses (`.name`) the type
+    /// checker linked, so navigation and rename cover those too.
     pub resolution: Resolution,
+    pub types: TypeckResults,
     pub index: LineIndex<'a>,
 }
 
 impl<'a> Analysis<'a> {
     pub fn new(text: &'a str) -> Self {
         let parse = oxeon_syntax::parse(text);
-        let resolution = oxeon_types::resolve(&parse.file, text);
+        let mut resolution = oxeon_types::resolve(&parse.file, text);
+        let types = oxeon_types::check(&parse.file, &resolution);
+        resolution
+            .references
+            .extend(types.member_refs.iter().copied());
         Self {
             text,
             parse,
             resolution,
+            types,
             index: LineIndex::new(text),
         }
     }
 
-    /// Diagnostics to show. Name resolution errors are only reported once
-    /// the file parses, so half-typed code doesn't produce follow-on noise.
+    /// Diagnostics to show. Name resolution and type errors are only
+    /// reported once the file parses, so half-typed code doesn't produce
+    /// follow-on noise.
     pub fn diagnostics(&self) -> impl Iterator<Item = &oxeon_diagnostics::Diagnostic> {
-        let resolution = if self.parse.diagnostics.is_empty() {
+        let clean = self.parse.diagnostics.is_empty();
+        let resolution = if clean {
             &self.resolution.diagnostics[..]
         } else {
             &[]
         };
-        self.parse.diagnostics.iter().chain(resolution)
+        let types = if clean {
+            &self.types.diagnostics[..]
+        } else {
+            &[]
+        };
+        self.parse.diagnostics.iter().chain(resolution).chain(types)
+    }
+
+    /// The type of a variable or parameter, when it's fully known.
+    pub fn binding_type(&self, def: DefId) -> Option<String> {
+        let ty = self.types.binding_types.get(&def)?;
+        ty.is_known().then(|| ty.display(&self.resolution))
     }
 
     fn def_at(&self, position: Position) -> Option<DefId> {
@@ -95,10 +116,17 @@ impl<'a> Analysis<'a> {
         let offset = self.index.offset(position);
         let id = self.resolution.def_at(offset)?;
         let def = self.resolution.def(id);
-        let decl = self.text[def.decl.range()]
+        let mut decl = self.text[def.decl.range()]
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
+        // `let total` becomes `let total: u64` when the type was inferred.
+        if matches!(def.kind, DefKind::Local | DefKind::Param)
+            && !decl.contains(':')
+            && let Some(ty) = self.binding_type(id)
+        {
+            decl = format!("{decl}: {ty}");
+        }
         let mut value = format!("```oxeon\n{decl}\n```");
         if !def.docs.is_empty() {
             let docs: Vec<&str> = def

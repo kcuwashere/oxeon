@@ -1,0 +1,1699 @@
+//! Type checking, first slice.
+//!
+//! Infers and checks types inside function bodies for the core language:
+//! primitives, structs, enums, tuples, references, arrays and slices,
+//! functions and methods on types defined in the file, `let`, operators,
+//! `if`/`match`/loops, struct literals and field access.
+//!
+//! Anything defined outside the file (the game's bindings, `std`, other
+//! crates) gets [`Ty::Unknown`], which is compatible with every type. So,
+//! like the name resolver, the checker only reports what it can be sure
+//! about; unknown types never cause errors.
+//!
+//! Not yet: generic instantiation (generic parameters seen from outside a
+//! function are unknown), traits beyond method lookup, closures (their
+//! bodies are checked, their types are unknown), and the borrow checker.
+
+use std::collections::{HashMap, HashSet};
+
+use oxeon_diagnostics::{Diagnostic, Span};
+use oxeon_syntax::ast::{
+    self, BinaryOp, ExprKind, LitKind, Mutability, PatKind, StmtKind, TyKind, UnaryOp,
+};
+use oxeon_syntax::visit::{self, Visitor};
+
+use crate::resolve::{DefId, DefKind, Reference, Resolution};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntTy {
+    I8,
+    I16,
+    I32,
+    I64,
+    I128,
+    Isize,
+    U8,
+    U16,
+    U32,
+    U64,
+    U128,
+    Usize,
+}
+
+const INT_NAMES: &[(IntTy, &str)] = &[
+    (IntTy::I8, "i8"),
+    (IntTy::I16, "i16"),
+    (IntTy::I32, "i32"),
+    (IntTy::I64, "i64"),
+    (IntTy::I128, "i128"),
+    (IntTy::Isize, "isize"),
+    (IntTy::U8, "u8"),
+    (IntTy::U16, "u16"),
+    (IntTy::U32, "u32"),
+    (IntTy::U64, "u64"),
+    (IntTy::U128, "u128"),
+    (IntTy::Usize, "usize"),
+];
+
+impl IntTy {
+    pub fn name(self) -> &'static str {
+        INT_NAMES
+            .iter()
+            .find(|(t, _)| *t == self)
+            .map(|(_, n)| *n)
+            .expect("every int type is named")
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        INT_NAMES.iter().find(|(_, n)| *n == name).map(|(t, _)| *t)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum FloatTy {
+    F32,
+    F64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Ty {
+    Int(IntTy),
+    Float(FloatTy),
+    Bool,
+    Char,
+    Str,
+    Unit,
+    /// The type of expressions that never finish: `return`, `break`, ...
+    Never,
+    /// A struct or enum defined in the file.
+    Adt(DefId),
+    Tuple(Vec<Ty>),
+    Ref(bool, Box<Ty>),
+    Array(Box<Ty>),
+    Slice(Box<Ty>),
+    /// `a..b` and friends, with their element type.
+    Range(Box<Ty>),
+    /// A function, method or tuple constructor, as a value.
+    FnDef(DefId),
+    /// A generic parameter, or `Self` inside a trait.
+    Param(DefId),
+    /// An inference variable (only during checking).
+    Infer(u32),
+    /// Defined outside the file, or not inferable yet. Compatible with
+    /// everything.
+    Unknown,
+}
+
+impl Ty {
+    /// Whether the type contains no [`Ty::Unknown`] or unsolved variables.
+    pub fn is_known(&self) -> bool {
+        match self {
+            Ty::Unknown | Ty::Infer(_) => false,
+            Ty::Tuple(ts) => ts.iter().all(Ty::is_known),
+            Ty::Ref(_, t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => t.is_known(),
+            _ => true,
+        }
+    }
+
+    pub fn display(&self, res: &Resolution) -> String {
+        match self {
+            Ty::Int(i) => i.name().to_owned(),
+            Ty::Float(FloatTy::F32) => "f32".to_owned(),
+            Ty::Float(FloatTy::F64) => "f64".to_owned(),
+            Ty::Bool => "bool".to_owned(),
+            Ty::Char => "char".to_owned(),
+            Ty::Str => "str".to_owned(),
+            Ty::Unit => "()".to_owned(),
+            Ty::Never => "!".to_owned(),
+            Ty::Adt(d) | Ty::Param(d) => res.def(*d).name.clone(),
+            Ty::FnDef(d) => format!("fn {}", res.def(*d).name),
+            Ty::Tuple(ts) if ts.len() == 1 => format!("({},)", ts[0].display(res)),
+            Ty::Tuple(ts) => format!(
+                "({})",
+                ts.iter()
+                    .map(|t| t.display(res))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Ty::Ref(true, t) => format!("&mut {}", t.display(res)),
+            Ty::Ref(false, t) => format!("&{}", t.display(res)),
+            Ty::Array(t) => format!("[{}; _]", t.display(res)),
+            Ty::Slice(t) => format!("[{}]", t.display(res)),
+            Ty::Range(t) => format!("Range<{}>", t.display(res)),
+            Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
+        }
+    }
+
+    fn strip_refs(&self) -> &Ty {
+        match self {
+            Ty::Ref(_, t) => t.strip_refs(),
+            t => t,
+        }
+    }
+}
+
+/// What the checker learned about a file.
+#[derive(Debug, Default)]
+pub struct TypeckResults {
+    /// The type of each expression, by span.
+    pub expr_types: HashMap<Span, Ty>,
+    /// The type of each variable and parameter.
+    pub binding_types: HashMap<DefId, Ty>,
+    /// Field accesses and method calls (`.name`) linked to their definitions.
+    pub member_refs: Vec<Reference>,
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Type-checks every function body in the file.
+pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
+    let mut tables = Tables::new(res);
+    let mut collect = Collect {
+        tables: &mut tables,
+        ctx: Vec::new(),
+    };
+    collect.visit_file(file);
+    let mut out = TypeckResults::default();
+    let mut bodies = Bodies {
+        tables: &tables,
+        out: &mut out,
+        ctx: Vec::new(),
+    };
+    bodies.visit_file(file);
+    out.diagnostics.sort_by_key(|d| d.span.start);
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Signatures
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct FnInfo {
+    sig: ast::FnSig,
+    /// `Self` in the signature.
+    self_ty: Ty,
+    is_async: bool,
+}
+
+#[derive(Clone)]
+enum Fields {
+    Named(Vec<(String, Option<DefId>, ast::Ty)>),
+    Tuple(Vec<ast::Ty>),
+    Unit,
+}
+
+#[derive(Clone)]
+struct AdtInfo {
+    fields: Fields,
+    /// What a constructor produces: the struct, or the variant's enum.
+    owner: Ty,
+}
+
+/// What `Self` means and which generic parameters are in scope.
+#[derive(Clone)]
+struct Ctx {
+    self_ty: Ty,
+    generics: Vec<DefId>,
+}
+
+struct Tables<'a> {
+    res: &'a Resolution,
+    /// Definitions by the start of their name.
+    def_named: HashMap<u32, DefId>,
+    fns: HashMap<DefId, FnInfo>,
+    adts: HashMap<DefId, AdtInfo>,
+    consts: HashMap<DefId, (ast::Ty, Ty)>,
+}
+
+impl<'a> Tables<'a> {
+    fn new(res: &'a Resolution) -> Self {
+        let def_named = res
+            .defs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.name_span.start, DefId(i as u32)))
+            .collect();
+        Self {
+            res,
+            def_named,
+            fns: HashMap::new(),
+            adts: HashMap::new(),
+            consts: HashMap::new(),
+        }
+    }
+
+    fn named(&self, ident: &ast::Ident) -> Option<DefId> {
+        self.def_named
+            .get(&ident.span.start)
+            .copied()
+            .filter(|d| self.res.def(*d).name == ident.name)
+    }
+
+    /// What a path refers to, from the name resolver.
+    fn path_def(&self, path: &ast::Path) -> Option<DefId> {
+        let last = path.segments.last()?;
+        let def = self.res.def_at(last.ident.span.start)?;
+        // `def_at` also finds a definition whose name is here; for a path
+        // that only happens through a reference, so check it's one.
+        self.res
+            .references
+            .iter()
+            .any(|r| r.span.start == last.ident.span.start && r.def == def)
+            .then_some(def)
+    }
+
+    fn generics(&self, generics: &ast::Generics) -> Vec<DefId> {
+        generics
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                ast::GenericParam::Type { name, .. } | ast::GenericParam::Const { name, .. } => {
+                    self.named(name)
+                }
+                ast::GenericParam::Lifetime { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Converts a written type. Generic parameters outside `allowed` (seen
+    /// from outside their function) become unknown.
+    fn lower(&self, ty: &ast::Ty, self_ty: &Ty, allowed: &HashSet<DefId>) -> Ty {
+        match &ty.kind {
+            TyKind::Path(path) => {
+                if let [seg] = path.segments.as_slice()
+                    && seg.ident.name == "Self"
+                {
+                    return self_ty.clone();
+                }
+                if let [seg] = path.segments.as_slice()
+                    && seg.args.is_none()
+                    && self.path_def(path).is_none()
+                {
+                    let name = seg.ident.name.as_str();
+                    if let Some(i) = IntTy::from_name(name) {
+                        return Ty::Int(i);
+                    }
+                    return match name {
+                        "f32" => Ty::Float(FloatTy::F32),
+                        "f64" => Ty::Float(FloatTy::F64),
+                        "bool" => Ty::Bool,
+                        "char" => Ty::Char,
+                        "str" => Ty::Str,
+                        "Self" => self_ty.clone(),
+                        _ => Ty::Unknown,
+                    };
+                }
+                match self.path_def(path) {
+                    Some(d) => match self.res.def(d).kind {
+                        DefKind::Struct | DefKind::Enum => Ty::Adt(d),
+                        DefKind::GenericParam if allowed.contains(&d) => Ty::Param(d),
+                        _ => Ty::Unknown,
+                    },
+                    None if path.segments.len() == 1 && path.segments[0].ident.name == "Self" => {
+                        self_ty.clone()
+                    }
+                    None => Ty::Unknown,
+                }
+            }
+            TyKind::Ref { mutability, ty, .. } => Ty::Ref(
+                *mutability == Mutability::Mut,
+                Box::new(self.lower(ty, self_ty, allowed)),
+            ),
+            TyKind::Tuple(ts) if ts.is_empty() => Ty::Unit,
+            TyKind::Tuple(ts) => {
+                Ty::Tuple(ts.iter().map(|t| self.lower(t, self_ty, allowed)).collect())
+            }
+            TyKind::Array { elem, .. } => Ty::Array(Box::new(self.lower(elem, self_ty, allowed))),
+            TyKind::Slice(t) => Ty::Slice(Box::new(self.lower(t, self_ty, allowed))),
+            TyKind::Never => Ty::Never,
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// Parameter and return types of something callable. `None` when it
+    /// isn't defined in the file.
+    fn signature(&self, def: DefId) -> Option<(Vec<Ty>, Ty, bool)> {
+        let none = HashSet::new();
+        if let Some(info) = self.fns.get(&def) {
+            let mut params = Vec::new();
+            let has_self = info.sig.self_param.is_some();
+            if let Some(sp) = &info.sig.self_param {
+                params.push(match &sp.kind {
+                    ast::SelfKind::Value(_) => info.self_ty.clone(),
+                    ast::SelfKind::Ref(_, m) => {
+                        Ty::Ref(*m == Mutability::Mut, Box::new(info.self_ty.clone()))
+                    }
+                    ast::SelfKind::Explicit(_, ty) => self.lower(ty, &info.self_ty, &none),
+                });
+            }
+            params.extend(
+                info.sig
+                    .params
+                    .iter()
+                    .map(|p| self.lower(&p.ty, &info.self_ty, &none)),
+            );
+            let ret = if info.is_async {
+                Ty::Unknown
+            } else {
+                info.sig
+                    .ret
+                    .as_ref()
+                    .map_or(Ty::Unit, |r| self.lower(r, &info.self_ty, &none))
+            };
+            return Some((params, ret, has_self));
+        }
+        let adt = self.adts.get(&def)?;
+        match &adt.fields {
+            Fields::Tuple(tys) => Some((
+                tys.iter()
+                    .map(|t| self.lower(t, &adt.owner, &none))
+                    .collect(),
+                adt.owner.clone(),
+                false,
+            )),
+            _ => None,
+        }
+    }
+
+    fn field(&self, owner: DefId, name: &str) -> Option<(Option<DefId>, Ty)> {
+        let none = HashSet::new();
+        let adt = self.adts.get(&owner)?;
+        match &adt.fields {
+            Fields::Named(fields) => fields
+                .iter()
+                .find(|(n, ..)| n == name)
+                .map(|(_, def, ty)| (*def, self.lower(ty, &adt.owner, &none))),
+            Fields::Tuple(tys) => {
+                let i: usize = name.parse().ok()?;
+                tys.get(i).map(|t| (None, self.lower(t, &adt.owner, &none)))
+            }
+            Fields::Unit => None,
+        }
+    }
+
+    /// A method on a type: from its impls, or from traits it implements.
+    fn method(&self, owner: DefId, name: &str) -> Option<DefId> {
+        let find = |parent: DefId| {
+            self.res.defs.iter().enumerate().find_map(|(i, d)| {
+                (d.kind == DefKind::Method && d.parent == Some(parent) && d.name == name)
+                    .then_some(DefId(i as u32))
+            })
+        };
+        find(owner).or_else(|| {
+            self.res
+                .impls
+                .iter()
+                .filter(|i| i.self_ty == Some(owner))
+                .filter_map(|i| i.trait_)
+                .find_map(find)
+        })
+    }
+}
+
+/// Records signatures, fields and constants before bodies are checked.
+struct Collect<'t, 'a> {
+    tables: &'t mut Tables<'a>,
+    ctx: Vec<Ctx>,
+}
+
+impl Collect<'_, '_> {
+    fn self_ty(&self) -> Ty {
+        self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone())
+    }
+
+    fn fields(&self, data: &ast::VariantData, owner: DefId) -> Fields {
+        match data {
+            ast::VariantData::Named(fields) => Fields::Named(
+                fields
+                    .iter()
+                    .filter_map(|f| {
+                        let name = f.name.as_ref()?;
+                        let def = self
+                            .tables
+                            .named(name)
+                            .filter(|d| self.tables.res.def(*d).parent == Some(owner));
+                        Some((name.name.clone(), def, f.ty.clone()))
+                    })
+                    .collect(),
+            ),
+            ast::VariantData::Tuple(fields) => {
+                Fields::Tuple(fields.iter().map(|f| f.ty.clone()).collect())
+            }
+            ast::VariantData::Unit => Fields::Unit,
+        }
+    }
+
+    fn record_fn(&mut self, f: &ast::FnItem) {
+        if let Some(def) = self.tables.named(&f.sig.name) {
+            let info = FnInfo {
+                sig: f.sig.clone(),
+                self_ty: self.self_ty(),
+                is_async: f.sig.is_async,
+            };
+            self.tables.fns.insert(def, info);
+        }
+    }
+}
+
+/// `Self` for an impl block: the implementing type, if it's in the file.
+fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
+    match &item.self_ty.kind {
+        TyKind::Path(p) => match tables.path_def(p) {
+            Some(d) if matches!(tables.res.def(d).kind, DefKind::Struct | DefKind::Enum) => {
+                Ty::Adt(d)
+            }
+            _ => Ty::Unknown,
+        },
+        _ => Ty::Unknown,
+    }
+}
+
+impl Visitor for Collect<'_, '_> {
+    fn visit_item(&mut self, item: &ast::Item) {
+        match &item.kind {
+            ast::ItemKind::Fn(f) => self.record_fn(f),
+            ast::ItemKind::Struct(s) => {
+                if let Some(def) = self.tables.named(&s.name) {
+                    let fields = self.fields(&s.fields, def);
+                    self.tables.adts.insert(
+                        def,
+                        AdtInfo {
+                            fields,
+                            owner: Ty::Adt(def),
+                        },
+                    );
+                }
+            }
+            ast::ItemKind::Enum(e) => {
+                if let Some(def) = self.tables.named(&e.name) {
+                    for v in &e.variants {
+                        if let Some(vdef) = self.tables.named(&v.name) {
+                            let fields = self.fields(&v.fields, vdef);
+                            self.tables.adts.insert(
+                                vdef,
+                                AdtInfo {
+                                    fields,
+                                    owner: Ty::Adt(def),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            ast::ItemKind::Const(c) => {
+                if let Some(def) = c.name.as_ref().and_then(|n| self.tables.named(n)) {
+                    self.tables
+                        .consts
+                        .insert(def, (c.ty.clone(), self.self_ty()));
+                }
+            }
+            ast::ItemKind::Static(s) => {
+                if let Some(def) = self.tables.named(&s.name) {
+                    self.tables
+                        .consts
+                        .insert(def, (s.ty.clone(), self.self_ty()));
+                }
+            }
+            ast::ItemKind::Impl(i) => {
+                let ctx = Ctx {
+                    self_ty: impl_self(self.tables, i),
+                    generics: self.tables.generics(&i.generics),
+                };
+                self.ctx.push(ctx);
+                visit::walk_item(self, item);
+                self.ctx.pop();
+                return;
+            }
+            ast::ItemKind::Trait(t) => {
+                let self_ty = self.tables.named(&t.name).map_or(Ty::Unknown, Ty::Param);
+                self.ctx.push(Ctx {
+                    self_ty,
+                    generics: self.tables.generics(&t.generics),
+                });
+                visit::walk_item(self, item);
+                self.ctx.pop();
+                return;
+            }
+            _ => {}
+        }
+        visit::walk_item(self, item);
+    }
+
+    fn visit_assoc_item(&mut self, item: &ast::AssocItem) {
+        match &item.kind {
+            ast::AssocItemKind::Fn(f) => self.record_fn(f),
+            ast::AssocItemKind::Const { name, ty, .. } => {
+                if let Some(def) = self.tables.named(name) {
+                    self.tables.consts.insert(def, (ty.clone(), self.self_ty()));
+                }
+            }
+            _ => {}
+        }
+        visit::walk_assoc_item(self, item);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Bodies
+// ---------------------------------------------------------------------------
+
+/// Finds every function body and checks it.
+struct Bodies<'t, 'a> {
+    tables: &'t Tables<'a>,
+    out: &'t mut TypeckResults,
+    ctx: Vec<Ctx>,
+}
+
+impl Visitor for Bodies<'_, '_> {
+    fn visit_item(&mut self, item: &ast::Item) {
+        match &item.kind {
+            ast::ItemKind::Impl(i) => {
+                self.ctx.push(Ctx {
+                    self_ty: impl_self(self.tables, i),
+                    generics: self.tables.generics(&i.generics),
+                });
+                visit::walk_item(self, item);
+                self.ctx.pop();
+            }
+            ast::ItemKind::Trait(t) => {
+                let self_ty = self.tables.named(&t.name).map_or(Ty::Unknown, Ty::Param);
+                self.ctx.push(Ctx {
+                    self_ty,
+                    generics: self.tables.generics(&t.generics),
+                });
+                visit::walk_item(self, item);
+                self.ctx.pop();
+            }
+            ast::ItemKind::Const(c) => self.check_const(&c.ty, c.value.as_ref()),
+            ast::ItemKind::Static(s) => self.check_const(&s.ty, s.value.as_ref()),
+            _ => visit::walk_item(self, item),
+        }
+    }
+
+    fn visit_assoc_item(&mut self, item: &ast::AssocItem) {
+        if let ast::AssocItemKind::Const { ty, value, .. } = &item.kind {
+            self.check_const(ty, value.as_ref());
+            return;
+        }
+        visit::walk_assoc_item(self, item);
+    }
+
+    fn visit_fn(&mut self, f: &ast::FnItem) {
+        if let Some(body) = &f.body {
+            let ctx = self.ctx.last().cloned().unwrap_or(Ctx {
+                self_ty: Ty::Unknown,
+                generics: Vec::new(),
+            });
+            let mut allowed: HashSet<DefId> = ctx.generics.iter().copied().collect();
+            allowed.extend(self.tables.generics(&f.sig.generics));
+            let mut cx = FnCx::new(self.tables, ctx.self_ty.clone(), allowed);
+            cx.check_fn(f, body);
+            cx.finish(self.out);
+        }
+        // Items nested in the body (functions in blocks) are checked on
+        // their own.
+        if let Some(body) = &f.body {
+            let mut nested = NestedItems { bodies: self };
+            nested.visit_block(body);
+        }
+    }
+}
+
+impl Bodies<'_, '_> {
+    fn check_const(&mut self, ty: &ast::Ty, value: Option<&ast::Expr>) {
+        let Some(value) = value else { return };
+        let self_ty = self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone());
+        let mut cx = FnCx::new(self.tables, self_ty.clone(), HashSet::new());
+        let expected = self.tables.lower(ty, &self_ty, &HashSet::new());
+        let actual = cx.expr(value);
+        cx.coerce(&actual, &expected, value.span);
+        cx.finish(self.out);
+    }
+}
+
+/// Walks a function body only to find the items declared inside it.
+struct NestedItems<'b, 't, 'a> {
+    bodies: &'b mut Bodies<'t, 'a>,
+}
+
+impl Visitor for NestedItems<'_, '_, '_> {
+    fn visit_item(&mut self, item: &ast::Item) {
+        // Items inside a function don't see the enclosing impl's `Self`.
+        let saved = std::mem::take(&mut self.bodies.ctx);
+        self.bodies.visit_item(item);
+        self.bodies.ctx = saved;
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum VarKind {
+    General,
+    Int,
+    Float,
+}
+
+struct LoopCx {
+    label: Option<String>,
+    /// `loop` (which can produce a value with `break`), not `while`/`for`.
+    is_loop: bool,
+    break_ty: Ty,
+    broke: bool,
+}
+
+/// Checks one function body (or constant initializer).
+struct FnCx<'t, 'a> {
+    t: &'t Tables<'a>,
+    self_ty: Ty,
+    allowed: HashSet<DefId>,
+    vars: Vec<(VarKind, Option<Ty>)>,
+    locals: HashMap<DefId, Ty>,
+    expr_types: Vec<(Span, Ty)>,
+    member_refs: Vec<Reference>,
+    diagnostics: Vec<Diagnostic>,
+    ret: Ty,
+    loops: Vec<LoopCx>,
+    diverges: bool,
+}
+
+impl<'t, 'a> FnCx<'t, 'a> {
+    fn new(t: &'t Tables<'a>, self_ty: Ty, allowed: HashSet<DefId>) -> Self {
+        Self {
+            t,
+            self_ty,
+            allowed,
+            vars: Vec::new(),
+            locals: HashMap::new(),
+            expr_types: Vec::new(),
+            member_refs: Vec::new(),
+            diagnostics: Vec::new(),
+            ret: Ty::Unknown,
+            loops: Vec::new(),
+            diverges: false,
+        }
+    }
+
+    fn lower(&self, ty: &ast::Ty) -> Ty {
+        self.t.lower(ty, &self.self_ty, &self.allowed)
+    }
+
+    // ---- Inference ---------------------------------------------------------
+
+    fn fresh(&mut self, kind: VarKind) -> Ty {
+        self.vars.push((kind, None));
+        Ty::Infer(self.vars.len() as u32 - 1)
+    }
+
+    fn shallow(&self, ty: &Ty) -> Ty {
+        let mut ty = ty.clone();
+        while let Ty::Infer(v) = ty {
+            match &self.vars[v as usize].1 {
+                Some(t) => ty = t.clone(),
+                None => break,
+            }
+        }
+        ty
+    }
+
+    fn deep(&self, ty: &Ty) -> Ty {
+        match self.shallow(ty) {
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.deep(t)).collect()),
+            Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.deep(&t))),
+            Ty::Array(t) => Ty::Array(Box::new(self.deep(&t))),
+            Ty::Slice(t) => Ty::Slice(Box::new(self.deep(&t))),
+            Ty::Range(t) => Ty::Range(Box::new(self.deep(&t))),
+            t => t,
+        }
+    }
+
+    /// The final type: integer and float variables default like Rust's.
+    fn finalize(&self, ty: &Ty) -> Ty {
+        match self.deep(ty) {
+            Ty::Infer(v) => match self.vars[v as usize].0 {
+                VarKind::Int => Ty::Int(IntTy::I32),
+                VarKind::Float => Ty::Float(FloatTy::F64),
+                VarKind::General => Ty::Unknown,
+            },
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.finalize(t)).collect()),
+            Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.finalize(&t))),
+            Ty::Array(t) => Ty::Array(Box::new(self.finalize(&t))),
+            Ty::Slice(t) => Ty::Slice(Box::new(self.finalize(&t))),
+            Ty::Range(t) => Ty::Range(Box::new(self.finalize(&t))),
+            t => t,
+        }
+    }
+
+    fn unify(&mut self, a: &Ty, b: &Ty) -> bool {
+        let (a, b) = (self.shallow(a), self.shallow(b));
+        match (&a, &b) {
+            (Ty::Unknown, _) | (_, Ty::Unknown) | (Ty::Never, _) | (_, Ty::Never) => true,
+            (Ty::Infer(x), Ty::Infer(y)) => {
+                if x == y {
+                    return true;
+                }
+                let (kx, ky) = (self.vars[*x as usize].0, self.vars[*y as usize].0);
+                let kind = match (kx, ky) {
+                    (VarKind::General, k) | (k, VarKind::General) => k,
+                    (k1, k2) if k1 == k2 => k1,
+                    _ => return false,
+                };
+                self.vars[*y as usize].0 = kind;
+                self.vars[*x as usize].1 = Some(b.clone());
+                true
+            }
+            (Ty::Infer(v), t) | (t, Ty::Infer(v)) => {
+                let ok = match self.vars[*v as usize].0 {
+                    VarKind::General => true,
+                    VarKind::Int => matches!(t, Ty::Int(_)),
+                    VarKind::Float => matches!(t, Ty::Float(_)),
+                };
+                if ok {
+                    self.vars[*v as usize].1 = Some(t.clone());
+                }
+                ok
+            }
+            (Ty::Int(x), Ty::Int(y)) => x == y,
+            (Ty::Float(x), Ty::Float(y)) => x == y,
+            (Ty::Bool, Ty::Bool)
+            | (Ty::Char, Ty::Char)
+            | (Ty::Str, Ty::Str)
+            | (Ty::Unit, Ty::Unit) => true,
+            (Ty::Adt(x), Ty::Adt(y))
+            | (Ty::FnDef(x), Ty::FnDef(y))
+            | (Ty::Param(x), Ty::Param(y)) => x == y,
+            (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && self.unify(x, y),
+            (Ty::Tuple(xs), Ty::Tuple(ys)) => {
+                xs.len() == ys.len()
+                    && xs
+                        .clone()
+                        .iter()
+                        .zip(ys.clone().iter())
+                        .all(|(x, y)| self.unify(x, y))
+            }
+            (Ty::Array(x), Ty::Array(y))
+            | (Ty::Slice(x), Ty::Slice(y))
+            | (Ty::Range(x), Ty::Range(y)) => self.unify(x, y),
+            _ => false,
+        }
+    }
+
+    /// Checks that a value of type `actual` can be used where `expected` is
+    /// needed, allowing Rust's simple coercions.
+    fn coerce(&mut self, actual: &Ty, expected: &Ty, span: Span) {
+        let (a, e) = (self.shallow(actual), self.shallow(expected));
+        let ok = match (&a, &e) {
+            // `&mut T` where `&T` is expected.
+            (Ty::Ref(true, ai), Ty::Ref(false, ei)) => self.unify(ai, ei),
+            // `&[T; N]` where `&[T]` is expected.
+            (Ty::Ref(_, ai), Ty::Ref(_, ei)) => match (self.shallow(ai), self.shallow(ei)) {
+                (Ty::Array(x), Ty::Slice(y)) => self.unify(&x, &y),
+                _ => self.unify(&e, &a),
+            },
+            _ => self.unify(&e, &a),
+        };
+        if !ok {
+            self.mismatch(&e, &a, span);
+        }
+    }
+
+    fn mismatch(&mut self, expected: &Ty, actual: &Ty, span: Span) {
+        let (e, a) = (self.deep(expected), self.deep(actual));
+        // Only report what's certain: both sides fully known.
+        let certain = |t: &Ty, cx: &Self| {
+            let mut ok = true;
+            cx.walk_ty(t, &mut |t| match t {
+                Ty::Unknown => ok = false,
+                Ty::Infer(v) if cx.vars[*v as usize].0 == VarKind::General => ok = false,
+                _ => {}
+            });
+            ok
+        };
+        if certain(&e, self) && certain(&a, self) {
+            let (es, as_) = (self.describe(&e), self.describe(&a));
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!("mismatched types: expected `{es}`, found `{as_}`"),
+                    span,
+                )
+                .with_code("mismatched_types"),
+            );
+        }
+    }
+
+    fn walk_ty(&self, ty: &Ty, f: &mut impl FnMut(&Ty)) {
+        f(ty);
+        match ty {
+            Ty::Tuple(ts) => ts.iter().for_each(|t| self.walk_ty(t, f)),
+            Ty::Ref(_, t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => self.walk_ty(t, f),
+            _ => {}
+        }
+    }
+
+    /// Like [`Ty::display`], but unsolved literals show as `{integer}`.
+    fn describe(&self, ty: &Ty) -> String {
+        match self.deep(ty) {
+            Ty::Infer(v) => match self.vars[v as usize].0 {
+                VarKind::Int => "{integer}".to_owned(),
+                VarKind::Float => "{float}".to_owned(),
+                VarKind::General => "_".to_owned(),
+            },
+            Ty::Ref(m, t) => format!("&{}{}", if m { "mut " } else { "" }, self.describe(&t)),
+            t => t.display(self.t.res),
+        }
+    }
+
+    fn finish(self, out: &mut TypeckResults) {
+        for (span, ty) in &self.expr_types {
+            out.expr_types.insert(*span, self.finalize(ty));
+        }
+        for (def, ty) in &self.locals {
+            out.binding_types.insert(*def, self.finalize(ty));
+        }
+        out.member_refs.extend(self.member_refs);
+        out.diagnostics.extend(self.diagnostics);
+    }
+
+    // ---- Functions -------------------------------------------------------------
+
+    fn check_fn(&mut self, f: &ast::FnItem, body: &ast::Block) {
+        if let Some(sp) = &f.sig.self_param {
+            let ty = match &sp.kind {
+                ast::SelfKind::Value(_) => self.self_ty.clone(),
+                ast::SelfKind::Ref(_, m) => {
+                    Ty::Ref(*m == Mutability::Mut, Box::new(self.self_ty.clone()))
+                }
+                ast::SelfKind::Explicit(_, ty) => self.lower(ty),
+            };
+            let self_def = self.t.res.defs.iter().position(|d| {
+                d.kind == DefKind::Param
+                    && d.name == "self"
+                    && sp.span.start <= d.name_span.start
+                    && d.name_span.end <= sp.span.end
+            });
+            if let Some(i) = self_def {
+                self.locals.insert(DefId(i as u32), ty);
+            }
+        }
+        for p in &f.sig.params {
+            let ty = self.lower(&p.ty);
+            self.pat(&p.pat, &ty, None);
+        }
+        self.ret = if f.sig.is_async {
+            Ty::Unknown
+        } else {
+            f.sig.ret.as_ref().map_or(Ty::Unit, |r| self.lower(r))
+        };
+        let ret = self.ret.clone();
+        let body_ty = self.block(body);
+        let span = body.tail().map_or(body.span, |e| e.span);
+        self.coerce(&body_ty, &ret, span);
+    }
+
+    // ---- Statements --------------------------------------------------------
+
+    fn block(&mut self, block: &ast::Block) -> Ty {
+        let saved = self.diverges;
+        self.diverges = false;
+        let mut ty = Ty::Unit;
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            let last = i + 1 == block.stmts.len();
+            match &stmt.kind {
+                StmtKind::Let(l) => {
+                    let declared = match &l.ty {
+                        Some(t) => self.lower(t),
+                        None => self.fresh(VarKind::General),
+                    };
+                    if let Some(init) = &l.init {
+                        let t = self.expr(init);
+                        self.coerce(&t, &declared, init.span);
+                    }
+                    if let Some(e) = &l.else_block {
+                        self.block(e);
+                    }
+                    self.pat(&l.pat, &declared, None);
+                }
+                StmtKind::Expr { expr, semi } => {
+                    let t = self.expr(expr);
+                    if matches!(self.shallow(&t), Ty::Never) {
+                        self.diverges = true;
+                    }
+                    if last && !semi {
+                        ty = t;
+                    }
+                }
+                StmtKind::Item(_) | StmtKind::Empty => {}
+            }
+        }
+        let has_tail = block.tail().is_some();
+        let result = if !has_tail && self.diverges {
+            Ty::Never
+        } else {
+            ty
+        };
+        self.diverges = saved || self.diverges;
+        result
+    }
+
+    // ---- Expressions -------------------------------------------------------
+
+    fn expr(&mut self, e: &ast::Expr) -> Ty {
+        let ty = self.expr_inner(e);
+        self.expr_types.push((e.span, ty.clone()));
+        ty
+    }
+
+    fn expr_inner(&mut self, e: &ast::Expr) -> Ty {
+        match &e.kind {
+            ExprKind::Lit(lit) => self.lit(lit),
+            ExprKind::Path(path) => self.path_value(path),
+            ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Unary { op, expr } => {
+                let t = self.expr(expr);
+                match op {
+                    UnaryOp::Deref => match self.shallow(&t) {
+                        Ty::Ref(_, inner) => *inner,
+                        _ => Ty::Unknown,
+                    },
+                    UnaryOp::Not => {
+                        let t = self.shallow(&t);
+                        if matches!(t, Ty::Ref(..)) {
+                            Ty::Unknown
+                        } else {
+                            t
+                        }
+                    }
+                    UnaryOp::Neg => self.shallow(&t).strip_refs().clone(),
+                }
+            }
+            ExprKind::Ref { mutability, expr } => {
+                Ty::Ref(*mutability == Mutability::Mut, Box::new(self.expr(expr)))
+            }
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e.span),
+            ExprKind::Assign { lhs, rhs } => {
+                let l = self.expr(lhs);
+                let r = self.expr(rhs);
+                self.coerce(&r, &l, rhs.span);
+                Ty::Unit
+            }
+            ExprKind::AssignOp { op, lhs, rhs } => {
+                let l = self.expr(lhs);
+                let r = self.expr(rhs);
+                if !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    let (l, r) = (
+                        self.shallow(&l).strip_refs().clone(),
+                        self.shallow(&r).strip_refs().clone(),
+                    );
+                    if !self.unify(&l, &r) {
+                        self.mismatch(&l, &r, rhs.span);
+                    }
+                }
+                Ty::Unit
+            }
+            ExprKind::Cast { expr, ty } => {
+                self.expr(expr);
+                self.lower(ty)
+            }
+            ExprKind::Call { func, args } => {
+                let callee = self.expr(func);
+                match self.shallow(&callee) {
+                    Ty::FnDef(def) => self.call(def, args, false, e.span),
+                    _ => {
+                        for a in args {
+                            self.expr(a);
+                        }
+                        Ty::Unknown
+                    }
+                }
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                let recv = self.expr(receiver);
+                let base = self.deep(&recv).strip_refs().clone();
+                let found = match base {
+                    Ty::Adt(d) => self.t.method(d, &method.name),
+                    Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
+                        self.t.method(tr, &method.name)
+                    }
+                    _ => None,
+                };
+                match found {
+                    Some(m) => {
+                        self.member_refs.push(Reference {
+                            span: method.span,
+                            def: m,
+                        });
+                        self.call(m, args, true, e.span)
+                    }
+                    None => {
+                        for a in args {
+                            self.expr(a);
+                        }
+                        Ty::Unknown
+                    }
+                }
+            }
+            ExprKind::Field { expr, name } => {
+                let recv = self.expr(expr);
+                let base = self.deep(&recv).strip_refs().clone();
+                self.field(&base, name)
+            }
+            ExprKind::Index { expr, index } => {
+                let base = self.expr(expr);
+                let idx = self.expr(index);
+                let base = self.deep(&base).strip_refs().clone();
+                let is_range = matches!(self.shallow(&idx), Ty::Range(_));
+                match base {
+                    Ty::Array(t) | Ty::Slice(t) if is_range => Ty::Slice(t),
+                    Ty::Array(t) | Ty::Slice(t) => {
+                        // Integer literals used as indexes are `usize`.
+                        if let Ty::Infer(v) = self.shallow(&idx)
+                            && self.vars[v as usize].0 == VarKind::Int
+                        {
+                            self.unify(&idx, &Ty::Int(IntTy::Usize));
+                        }
+                        *t
+                    }
+                    _ => Ty::Unknown,
+                }
+            }
+            ExprKind::Range { start, end, .. } => {
+                let elem = self.fresh(VarKind::General);
+                for part in [start, end].into_iter().flatten() {
+                    let t = self.expr(part);
+                    self.coerce(&t, &elem, part.span);
+                }
+                Ty::Range(Box::new(elem))
+            }
+            ExprKind::Tuple(es) if es.is_empty() => Ty::Unit,
+            ExprKind::Tuple(es) => Ty::Tuple(es.iter().map(|e| self.expr(e)).collect()),
+            ExprKind::Array(es) => {
+                let elem = self.fresh(VarKind::General);
+                for e in es {
+                    let t = self.expr(e);
+                    self.coerce(&t, &elem, e.span);
+                }
+                Ty::Array(Box::new(elem))
+            }
+            ExprKind::ArrayRepeat { value, count } => {
+                let t = self.expr(value);
+                let c = self.expr(count);
+                if let Ty::Infer(_) = self.shallow(&c) {
+                    self.unify(&c, &Ty::Int(IntTy::Usize));
+                }
+                Ty::Array(Box::new(t))
+            }
+            ExprKind::Struct { path, fields, base } => {
+                self.struct_lit(path, fields, base.as_deref(), e.span)
+            }
+            ExprKind::Block { label, block } => match label {
+                // A labeled block can `break 'label value`.
+                Some(l) => {
+                    let break_ty = self.fresh(VarKind::General);
+                    self.loops.push(LoopCx {
+                        label: Some(l.name.clone()),
+                        is_loop: true,
+                        break_ty: break_ty.clone(),
+                        broke: false,
+                    });
+                    let t = self.block(block);
+                    self.loops.pop();
+                    self.coerce(&t, &break_ty, block.span);
+                    break_ty
+                }
+                None => self.block(block),
+            },
+            ExprKind::Unsafe(b) | ExprKind::Const(b) => self.block(b),
+            ExprKind::Async { block, .. } => {
+                let saved = std::mem::replace(&mut self.ret, Ty::Unknown);
+                self.block(block);
+                self.ret = saved;
+                Ty::Unknown
+            }
+            ExprKind::If { cond, then, else_ } => {
+                let c = self.expr(cond);
+                self.coerce(&c, &Ty::Bool, cond.span);
+                let then_ty = self.block(then);
+                match else_ {
+                    Some(else_) => {
+                        let else_ty = self.expr(else_);
+                        let span = else_.span;
+                        // The branch that finishes decides the type.
+                        if matches!(self.shallow(&then_ty), Ty::Never) {
+                            else_ty
+                        } else {
+                            self.coerce(&else_ty, &then_ty, span);
+                            then_ty
+                        }
+                    }
+                    None => {
+                        let span = then.tail().map_or(then.span, |t| t.span);
+                        self.coerce(&then_ty, &Ty::Unit, span);
+                        Ty::Unit
+                    }
+                }
+            }
+            ExprKind::Let { pat, expr } => {
+                let t = self.expr(expr);
+                self.pat(pat, &t, None);
+                Ty::Bool
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let s = self.expr(scrutinee);
+                let result = self.fresh(VarKind::General);
+                for arm in arms {
+                    self.pat(&arm.pat, &s, None);
+                    if let Some(g) = &arm.guard {
+                        let t = self.expr(g);
+                        self.coerce(&t, &Ty::Bool, g.span);
+                    }
+                    let t = self.expr(&arm.body);
+                    self.coerce(&t, &result, arm.body.span);
+                }
+                if arms.is_empty() { Ty::Never } else { result }
+            }
+            ExprKind::While { label, cond, body } => {
+                let c = self.expr(cond);
+                self.coerce(&c, &Ty::Bool, cond.span);
+                self.in_loop(label.as_ref(), false, |cx| {
+                    cx.block(body);
+                });
+                Ty::Unit
+            }
+            ExprKind::Loop { label, body } => {
+                let (broke, ty) = self.in_loop(label.as_ref(), true, |cx| {
+                    cx.block(body);
+                });
+                if broke { ty } else { Ty::Never }
+            }
+            ExprKind::For {
+                label,
+                pat,
+                iter,
+                body,
+            } => {
+                let it = self.expr(iter);
+                let elem = match self.deep(&it) {
+                    Ty::Range(t) | Ty::Array(t) => *t,
+                    Ty::Ref(m, t) => match *t {
+                        Ty::Array(e) | Ty::Slice(e) => Ty::Ref(m, e),
+                        _ => Ty::Unknown,
+                    },
+                    _ => Ty::Unknown,
+                };
+                self.pat(pat, &elem, None);
+                self.in_loop(label.as_ref(), false, |cx| {
+                    cx.block(body);
+                });
+                Ty::Unit
+            }
+            ExprKind::Break { label, value } => {
+                let t = match value {
+                    Some(v) => self.expr(v),
+                    None => Ty::Unit,
+                };
+                let target = match label {
+                    Some(l) => self
+                        .loops
+                        .iter()
+                        .rposition(|lp| lp.label.as_deref() == Some(l.name.as_str())),
+                    None => self
+                        .loops
+                        .iter()
+                        .rposition(|lp| lp.label.is_none() || lp.is_loop),
+                };
+                if let Some(i) = target {
+                    self.loops[i].broke = true;
+                    if self.loops[i].is_loop {
+                        let break_ty = self.loops[i].break_ty.clone();
+                        self.coerce(
+                            &t,
+                            &break_ty,
+                            value.as_ref().map_or(Span::default(), |v| v.span),
+                        );
+                    }
+                }
+                Ty::Never
+            }
+            ExprKind::Continue { .. } => Ty::Never,
+            ExprKind::Return(value) => {
+                let t = match value {
+                    Some(v) => self.expr(v),
+                    None => Ty::Unit,
+                };
+                let ret = self.ret.clone();
+                self.coerce(&t, &ret, value.as_ref().map_or(Span::default(), |v| v.span));
+                Ty::Never
+            }
+            ExprKind::Closure(c) => {
+                let saved = std::mem::replace(&mut self.ret, Ty::Unknown);
+                for p in &c.params {
+                    let ty = p.ty.as_ref().map_or(Ty::Unknown, |t| self.lower(t));
+                    self.pat(&p.pat, &ty, None);
+                }
+                self.expr(&c.body);
+                self.ret = saved;
+                Ty::Unknown
+            }
+            ExprKind::Try(inner) | ExprKind::Await(inner) => {
+                self.expr(inner);
+                Ty::Unknown
+            }
+            ExprKind::MacroCall(_) => Ty::Unknown,
+        }
+    }
+
+    /// Runs `body` inside a loop context; returns whether it broke out, and
+    /// the type of its `break` values.
+    fn in_loop(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        is_loop: bool,
+        body: impl FnOnce(&mut Self),
+    ) -> (bool, Ty) {
+        let break_ty = self.fresh(VarKind::General);
+        self.loops.push(LoopCx {
+            label: label.map(|l| l.name.clone()),
+            is_loop,
+            break_ty: break_ty.clone(),
+            broke: false,
+        });
+        let saved = self.diverges;
+        body(self);
+        self.diverges = saved;
+        let lp = self.loops.pop().expect("pushed above");
+        (lp.broke, if lp.broke { lp.break_ty } else { Ty::Unit })
+    }
+
+    fn lit(&mut self, lit: &ast::Lit) -> Ty {
+        match lit.kind {
+            LitKind::Int => INT_NAMES
+                .iter()
+                .find(|(_, n)| lit.text.ends_with(n))
+                .map_or_else(|| self.fresh(VarKind::Int), |(t, _)| Ty::Int(*t)),
+            LitKind::Float => {
+                if lit.text.ends_with("f32") {
+                    Ty::Float(FloatTy::F32)
+                } else if lit.text.ends_with("f64") {
+                    Ty::Float(FloatTy::F64)
+                } else {
+                    self.fresh(VarKind::Float)
+                }
+            }
+            LitKind::Bool => Ty::Bool,
+            LitKind::Char => Ty::Char,
+            LitKind::Byte => Ty::Int(IntTy::U8),
+            LitKind::Str => Ty::Ref(false, Box::new(Ty::Str)),
+            LitKind::ByteStr => Ty::Unknown,
+        }
+    }
+
+    fn path_value(&mut self, path: &ast::Path) -> Ty {
+        let Some(def) = self.t.path_def(path) else {
+            return Ty::Unknown;
+        };
+        let d = self.t.res.def(def);
+        match d.kind {
+            DefKind::Local | DefKind::Param => {
+                self.locals.get(&def).cloned().unwrap_or(Ty::Unknown)
+            }
+            DefKind::Const | DefKind::Static | DefKind::AssocConst => match self.t.consts.get(&def)
+            {
+                Some((ty, self_ty)) => self.t.lower(ty, self_ty, &HashSet::new()),
+                None => Ty::Unknown,
+            },
+            DefKind::Function | DefKind::Method => Ty::FnDef(def),
+            DefKind::Struct | DefKind::Variant => {
+                match self.t.adts.get(&def).map(|a| (&a.fields, a.owner.clone())) {
+                    Some((Fields::Tuple(_), _)) => Ty::FnDef(def),
+                    Some((_, owner)) => owner,
+                    None => Ty::Unknown,
+                }
+            }
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn call(&mut self, def: DefId, args: &[ast::Expr], is_method: bool, span: Span) -> Ty {
+        let Some((params, ret, has_self)) = self.t.signature(def) else {
+            for a in args {
+                self.expr(a);
+            }
+            return Ty::Unknown;
+        };
+        // A method call's receiver is the `self` argument.
+        let params = if is_method && has_self {
+            &params[1..]
+        } else {
+            &params[..]
+        };
+        if params.len() != args.len() {
+            let n = params.len();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "this {} takes {n} argument{} but {} {} supplied",
+                        if is_method { "method" } else { "function" },
+                        if n == 1 { "" } else { "s" },
+                        args.len(),
+                        if args.len() == 1 { "was" } else { "were" }
+                    ),
+                    span,
+                )
+                .with_code("wrong_argument_count"),
+            );
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let t = self.expr(arg);
+            if let Some(p) = params.get(i) {
+                self.coerce(&t, p, arg.span);
+            }
+        }
+        ret
+    }
+
+    fn field(&mut self, base: &Ty, name: &ast::Ident) -> Ty {
+        match base {
+            Ty::Tuple(ts) => name
+                .name
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| ts.get(i).cloned())
+                .unwrap_or(Ty::Unknown),
+            Ty::Adt(d) => match self.t.field(*d, &name.name) {
+                Some((def, ty)) => {
+                    if let Some(def) = def {
+                        self.member_refs.push(Reference {
+                            span: name.span,
+                            def,
+                        });
+                    }
+                    ty
+                }
+                None => {
+                    if let Some(Fields::Named(fields)) = self.t.adts.get(d).map(|a| &a.fields) {
+                        let names: Vec<String> = fields.iter().map(|(n, ..)| n.clone()).collect();
+                        let ty_name = self.t.res.def(*d).name.clone();
+                        let mut diag = Diagnostic::error(
+                            format!("no field `{}` on type `{ty_name}`", name.name),
+                            name.span,
+                        )
+                        .with_code("unknown_field");
+                        if let Some(similar) = crate::resolve::similar_name(&name.name, &names) {
+                            diag = diag
+                                .with_help(format!(
+                                    "a field with a similar name exists: `{similar}`"
+                                ))
+                                .with_fix(format!("Replace with `{similar}`"), name.span, similar);
+                        }
+                        self.diagnostics.push(diag);
+                    }
+                    Ty::Unknown
+                }
+            },
+            _ => Ty::Unknown,
+        }
+    }
+
+    fn struct_lit(
+        &mut self,
+        path: &ast::Path,
+        fields: &[ast::FieldInit],
+        base: Option<&ast::Expr>,
+        span: Span,
+    ) -> Ty {
+        let info = self
+            .t
+            .path_def(path)
+            .and_then(|d| self.t.adts.get(&d).map(|a| (d, a.clone())));
+        let Some((def, info)) = info else {
+            for f in fields {
+                if let Some(v) = &f.value {
+                    self.expr(v);
+                }
+            }
+            if let Some(b) = base {
+                self.expr(b);
+            }
+            return Ty::Unknown;
+        };
+        let none = HashSet::new();
+        let declared: Vec<(String, Ty)> = match &info.fields {
+            Fields::Named(fs) => fs
+                .iter()
+                .map(|(n, _, t)| (n.clone(), self.t.lower(t, &info.owner, &none)))
+                .collect(),
+            _ => Vec::new(),
+        };
+        let type_name = self.t.res.def(def).name.clone();
+        let mut given = HashSet::new();
+        for f in fields {
+            let value_ty = match &f.value {
+                Some(v) => self.expr(v),
+                // Shorthand `Point { x }`: the variable `x`.
+                None => match self.t.res.def_at(f.name.span.start) {
+                    Some(d)
+                        if matches!(self.t.res.def(d).kind, DefKind::Local | DefKind::Param) =>
+                    {
+                        self.locals.get(&d).cloned().unwrap_or(Ty::Unknown)
+                    }
+                    _ => Ty::Unknown,
+                },
+            };
+            given.insert(f.name.name.clone());
+            match declared.iter().find(|(n, _)| *n == f.name.name) {
+                Some((_, ty)) => {
+                    let ty = ty.clone();
+                    self.coerce(
+                        &value_ty,
+                        &ty,
+                        f.value.as_ref().map_or(f.name.span, |v| v.span),
+                    );
+                }
+                None if matches!(info.fields, Fields::Named(_)) => {
+                    let names: Vec<String> = declared.iter().map(|(n, _)| n.clone()).collect();
+                    let mut diag = Diagnostic::error(
+                        format!("`{type_name}` has no field named `{}`", f.name.name),
+                        f.name.span,
+                    )
+                    .with_code("unknown_field");
+                    if let Some(similar) = crate::resolve::similar_name(&f.name.name, &names) {
+                        diag = diag
+                            .with_help(format!("a field with a similar name exists: `{similar}`"))
+                            .with_fix(format!("Replace with `{similar}`"), f.name.span, similar);
+                    }
+                    self.diagnostics.push(diag);
+                }
+                None => {}
+            }
+        }
+        match base {
+            Some(b) => {
+                let t = self.expr(b);
+                self.coerce(&t, &info.owner, b.span);
+            }
+            None => {
+                let missing: Vec<String> = declared
+                    .iter()
+                    .filter(|(n, _)| !given.contains(n))
+                    .map(|(n, _)| format!("`{n}`"))
+                    .collect();
+                if !missing.is_empty() {
+                    let list = match missing.as_slice() {
+                        [one] => format!("field {one}"),
+                        [init @ .., last] => format!("fields {} and {last}", init.join(", ")),
+                        [] => unreachable!(),
+                    };
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!("missing {list} in initializer of `{type_name}`"),
+                            span,
+                        )
+                        .with_code("missing_fields"),
+                    );
+                }
+            }
+        }
+        info.owner
+    }
+
+    fn binary(&mut self, op: BinaryOp, lhs: &ast::Expr, rhs: &ast::Expr, span: Span) -> Ty {
+        let l = self.expr(lhs);
+        let r = self.expr(rhs);
+        match op {
+            BinaryOp::And | BinaryOp::Or => {
+                self.coerce(&l, &Ty::Bool, lhs.span);
+                self.coerce(&r, &Ty::Bool, rhs.span);
+                Ty::Bool
+            }
+            BinaryOp::Eq
+            | BinaryOp::Ne
+            | BinaryOp::Lt
+            | BinaryOp::Le
+            | BinaryOp::Gt
+            | BinaryOp::Ge => {
+                let (l, r) = (
+                    self.shallow(&l).strip_refs().clone(),
+                    self.shallow(&r).strip_refs().clone(),
+                );
+                if !self.unify(&l, &r) {
+                    self.mismatch(&l, &r, rhs.span);
+                }
+                Ty::Bool
+            }
+            BinaryOp::Shl | BinaryOp::Shr => self.shallow(&l).strip_refs().clone(),
+            _ => {
+                // Arithmetic and bit operators: both sides the same numeric
+                // type (Rust also allows references to numbers).
+                let (l, r) = (
+                    self.shallow(&l).strip_refs().clone(),
+                    self.shallow(&r).strip_refs().clone(),
+                );
+                if !self.unify(&l, &r) {
+                    self.mismatch(&l, &r, span);
+                    return Ty::Unknown;
+                }
+                match self.shallow(&l) {
+                    Ty::Unknown => r,
+                    l => l,
+                }
+            }
+        }
+    }
+
+    // ---- Patterns ------------------------------------------------------------
+
+    /// Binds the variables in `pat`, matched against a value of `expected`.
+    /// `by_ref` is set once matching goes through a reference (Rust's
+    /// default binding modes): the variables then hold references.
+    fn pat(&mut self, pat: &ast::Pat, expected: &Ty, by_ref: Option<bool>) {
+        // Structural patterns look through references.
+        let mut expected = self.shallow(expected);
+        let mut by_ref = by_ref;
+        if !matches!(
+            pat.kind,
+            PatKind::Ident { .. } | PatKind::Wild | PatKind::Ref { .. } | PatKind::Rest
+        ) {
+            while let Ty::Ref(m, inner) = expected {
+                by_ref = Some(by_ref.map_or(m, |b| b && m));
+                expected = self.shallow(&inner);
+            }
+        }
+        match &pat.kind {
+            PatKind::Wild | PatKind::Rest | PatKind::MacroCall(_) => {}
+            PatKind::Ident { name, sub, .. } => {
+                if let Some(def) = self.t.named(name)
+                    && matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param)
+                {
+                    let ty = match by_ref {
+                        Some(m) => Ty::Ref(m, Box::new(expected.clone())),
+                        None => expected.clone(),
+                    };
+                    self.locals.insert(def, ty);
+                }
+                if let Some(s) = sub {
+                    self.pat(s, &expected, by_ref);
+                }
+            }
+            PatKind::Ref { pat, .. } => {
+                let inner = match expected {
+                    Ty::Ref(_, t) => *t,
+                    _ => Ty::Unknown,
+                };
+                self.pat(pat, &inner, None);
+            }
+            PatKind::Paren(p) => self.pat(p, &expected, by_ref),
+            PatKind::Or(ps) => {
+                for p in ps {
+                    self.pat(p, &expected, by_ref);
+                }
+            }
+            PatKind::Tuple(ps) => {
+                let tys = match &expected {
+                    Ty::Tuple(ts) => ts.clone(),
+                    _ => Vec::new(),
+                };
+                self.sequence(ps, &tys, by_ref);
+            }
+            PatKind::Slice(ps) => {
+                let elem = match &expected {
+                    Ty::Array(t) | Ty::Slice(t) => (**t).clone(),
+                    _ => Ty::Unknown,
+                };
+                for p in ps {
+                    self.pat(p, &elem, by_ref);
+                }
+            }
+            PatKind::TupleStruct { path, elems } => {
+                let tys = self
+                    .t
+                    .path_def(path)
+                    .and_then(|d| self.t.signature(d))
+                    .map(|(params, ..)| params)
+                    .unwrap_or_default();
+                self.sequence(elems, &tys, by_ref);
+            }
+            PatKind::Struct { path, fields, .. } => {
+                let owner = self.t.path_def(path);
+                for f in fields {
+                    let ty = owner
+                        .and_then(|d| self.t.field(d, &f.name.name))
+                        .map_or(Ty::Unknown, |(_, t)| t);
+                    match &f.pat {
+                        Some(p) => self.pat(p, &ty, by_ref),
+                        None => {
+                            // Shorthand `Point { x }` binds `x`.
+                            if let Some(def) = self
+                                .t
+                                .res
+                                .defs
+                                .iter()
+                                .position(|d| d.shorthand && d.name_span == f.name.span)
+                            {
+                                let ty = match by_ref {
+                                    Some(m) => Ty::Ref(m, Box::new(ty)),
+                                    None => ty,
+                                };
+                                self.locals.insert(DefId(def as u32), ty);
+                            }
+                        }
+                    }
+                }
+            }
+            PatKind::Lit(e) => {
+                let t = self.expr(e);
+                let t = self.shallow(&t).strip_refs().clone();
+                let e2 = expected.strip_refs().clone();
+                self.unify(&t, &e2);
+            }
+            PatKind::Range { start, end, .. } => {
+                for part in [start, end].into_iter().flatten() {
+                    let t = self.expr(part);
+                    self.unify(&t, &expected);
+                }
+            }
+            PatKind::Path(_) => {}
+        }
+    }
+
+    /// Element patterns against element types; `..` skips the middle.
+    fn sequence(&mut self, pats: &[ast::Pat], tys: &[Ty], by_ref: Option<bool>) {
+        let rest = pats.iter().position(|p| matches!(p.kind, PatKind::Rest));
+        for (i, p) in pats.iter().enumerate() {
+            let ty = match rest {
+                Some(r) if i > r => tys
+                    .len()
+                    .checked_sub(pats.len() - i)
+                    .and_then(|j| tys.get(j)),
+                _ => tys.get(i),
+            };
+            let ty = ty.cloned().unwrap_or(Ty::Unknown);
+            self.pat(p, &ty, by_ref);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

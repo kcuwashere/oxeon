@@ -8,7 +8,8 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 - **Errors as you type**, from the Oxeon parser
 - **Go to definition, find references and highlighting of other uses** for items, fields, variants, modules, imports, generic parameters and local variables
 - **Hover** showing a name's declaration and doc comments
-- **Completion** of names in scope, module and enum members after `::`, keywords and primitive types
+- **Completion** of names in scope, members after `::`, fields and methods after `.`, keywords and primitive types
+- **Type checking** as you type, with inferred types in hovers and as inlay hints
 - **Rename**, keeping shorthand fields (`Point { x }`) and imported aliases correct
 - **Signature help** and **parameter-name inlay hints** at call sites
 - **Semantic highlighting**: parameters, variables, fields, constants and mutable bindings are told apart
@@ -50,7 +51,7 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 
 ## Status
 
-This extension is a preview, and Oxeon itself is in early development. Names are resolved within a single file. Fields and methods reached with `.` (like `hp.0` or `x.len()`) need the type checker, which comes next, as do completion after `.`, type information in hovers and type hints.
+This extension is a preview, and Oxeon itself is in early development. Names and types are checked within a single file. Types from outside the file (the game's bindings, `std`) are treated as unknown for now, so they never cause errors, but completion after `.` on them has nothing to offer yet.
 
 ## Development
 

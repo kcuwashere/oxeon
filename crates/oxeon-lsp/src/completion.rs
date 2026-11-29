@@ -34,10 +34,7 @@ pub fn completions(text: &str, position: Position) -> Vec<CompletionItem> {
     let offset = LineIndex::new(text).offset(position) as usize;
     let before = &text[..offset];
     let word_start = before.trim_end_matches(is_ident_char).len();
-    // `value.` needs the value's type.
-    if before[..word_start].ends_with('.') && !before[..word_start].ends_with("..") {
-        return Vec::new();
-    }
+    let after_dot = before[..word_start].ends_with('.') && !before[..word_start].ends_with("..");
     let (probe_text, probe_offset) = if word_start < offset {
         (text.to_owned(), word_start)
     } else {
@@ -45,6 +42,9 @@ pub fn completions(text: &str, position: Position) -> Vec<CompletionItem> {
     };
 
     let parsed = oxeon_syntax::parse(&probe_text);
+    if after_dot {
+        return member_completions(&parsed, &probe_text, probe_offset as u32);
+    }
     let (resolution, completion) =
         oxeon_types::complete_at(&parsed.file, &probe_text, probe_offset as u32);
     let Some(completion) = completion else {
@@ -135,4 +135,103 @@ fn item_kind(kind: DefKind) -> CompletionItemKind {
         DefKind::Field => CompletionItemKind::FIELD,
         DefKind::Local | DefKind::Param => CompletionItemKind::VARIABLE,
     }
+}
+
+/// After `value.`: the fields and methods of the value's type.
+fn member_completions(
+    parsed: &oxeon_syntax::Parse,
+    text: &str,
+    offset: u32,
+) -> Vec<CompletionItem> {
+    use oxeon_syntax::ast::{Expr, ExprKind};
+    use oxeon_syntax::visit::{self, Visitor};
+    use oxeon_types::Ty;
+
+    /// The receiver of the `.name` being typed.
+    struct Receiver {
+        offset: u32,
+        span: Option<oxeon_diagnostics::Span>,
+    }
+    impl Visitor for Receiver {
+        fn visit_expr(&mut self, e: &Expr) {
+            let (receiver, name) = match &e.kind {
+                ExprKind::Field { expr, name } => (expr, name),
+                ExprKind::MethodCall {
+                    receiver, method, ..
+                } => (receiver, method),
+                _ => return visit::walk_expr(self, e),
+            };
+            if name.span.start <= self.offset && self.offset <= name.span.end {
+                self.span = Some(receiver.span);
+            }
+            visit::walk_expr(self, e);
+        }
+    }
+
+    let resolution = oxeon_types::resolve(&parsed.file, text);
+    let types = oxeon_types::check(&parsed.file, &resolution);
+    let mut finder = Receiver { offset, span: None };
+    finder.visit_file(&parsed.file);
+    let Some(mut ty) = finder.span.and_then(|s| types.expr_types.get(&s)) else {
+        return Vec::new();
+    };
+    while let Ty::Ref(_, inner) = ty {
+        ty = inner;
+    }
+    let owner = match ty {
+        Ty::Adt(d) | Ty::Param(d) => *d,
+        Ty::Tuple(ts) => {
+            return (0..ts.len())
+                .map(|i| CompletionItem {
+                    label: i.to_string(),
+                    kind: Some(CompletionItemKind::FIELD),
+                    detail: Some(ts[i].display(&resolution)),
+                    ..Default::default()
+                })
+                .collect();
+        }
+        _ => return Vec::new(),
+    };
+    // Fields and methods of the type, and methods of traits it implements.
+    let mut owners = vec![owner];
+    owners.extend(
+        resolution
+            .impls
+            .iter()
+            .filter(|i| i.self_ty == Some(owner))
+            .filter_map(|i| i.trait_),
+    );
+    let mut seen = std::collections::HashSet::new();
+    resolution
+        .defs
+        .iter()
+        .filter(|d| d.parent.is_some_and(|p| owners.contains(&p)))
+        .filter(|d| matches!(d.kind, DefKind::Field | DefKind::Method))
+        // Only methods that take `self` can be called with `.`.
+        .filter(|d| {
+            d.kind == DefKind::Field
+                || d.params
+                    .first()
+                    .is_some_and(|p| p.name.as_deref() == Some("self"))
+        })
+        .filter(|d| seen.insert(d.name.clone()))
+        .map(|d| {
+            let decl = text[d.decl.range()]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let is_field = d.kind == DefKind::Field;
+            CompletionItem {
+                label: d.name.clone(),
+                kind: Some(if is_field {
+                    CompletionItemKind::FIELD
+                } else {
+                    CompletionItemKind::METHOD
+                }),
+                detail: Some(decl),
+                sort_text: Some(format!("{}{}", if is_field { 0 } else { 1 }, d.name)),
+                ..Default::default()
+            }
+        })
+        .collect()
 }

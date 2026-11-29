@@ -63,7 +63,7 @@ pub fn capabilities() -> ServerCapabilities {
     use lsp_types::*;
     ServerCapabilities {
         completion_provider: Some(CompletionOptions {
-            trigger_characters: Some(vec![":".to_owned()]),
+            trigger_characters: Some(vec![":".to_owned(), ".".to_owned()]),
             ..Default::default()
         }),
         signature_help_provider: Some(SignatureHelpOptions {

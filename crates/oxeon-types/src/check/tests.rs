@@ -1,0 +1,280 @@
+use super::*;
+use oxeon_syntax::parse;
+
+struct Fixture {
+    res: Resolution,
+    tc: TypeckResults,
+}
+
+fn fixture(src: &str) -> Fixture {
+    let parsed = parse(src);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "parse errors: {:?}",
+        parsed.diagnostics
+    );
+    let res = crate::resolve(&parsed.file, src);
+    let tc = check(&parsed.file, &res);
+    Fixture { res, tc }
+}
+
+impl Fixture {
+    /// The inferred type of the variable whose `n`th declaration is `name`.
+    fn ty(&self, name: &str) -> String {
+        let def = self
+            .res
+            .defs
+            .iter()
+            .position(|d| d.name == name && matches!(d.kind, DefKind::Local | DefKind::Param))
+            .unwrap_or_else(|| panic!("no variable {name}"));
+        let ty = self
+            .tc
+            .binding_types
+            .get(&DefId(def as u32))
+            .unwrap_or_else(|| panic!("{name} has no type"));
+        ty.display(&self.res)
+    }
+
+    fn errors(&self) -> Vec<&str> {
+        self.tc
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect()
+    }
+}
+
+#[test]
+fn literals_and_inference() {
+    let f = fixture(
+        "fn f() {\n\
+             let a = 1;\n\
+             let b = 2.5;\n\
+             let c: u64 = 3;\n\
+             let d = c + 1;\n\
+             let e = 1.0f32 * 2.0;\n\
+             let s = \"hi\";\n\
+             let t = (true, 'x');\n\
+             let arr = [1u8; 4];\n\
+             let first = arr[0];\n\
+         }",
+    );
+    assert_eq!(f.ty("a"), "i32");
+    assert_eq!(f.ty("b"), "f64");
+    assert_eq!(f.ty("d"), "u64");
+    assert_eq!(f.ty("e"), "f32");
+    assert_eq!(f.ty("s"), "&str");
+    assert_eq!(f.ty("t"), "(bool, char)");
+    assert_eq!(f.ty("arr"), "[u8; _]");
+    assert_eq!(f.ty("first"), "u8");
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn structs_methods_and_fields() {
+    let f = fixture(
+        "struct Vec2 { x: f32, y: f32 }\n\
+         impl Vec2 {\n\
+             fn new(x: f32, y: f32) -> Self { Self { x, y } }\n\
+             fn length(&self) -> f32 { self.x * self.x + self.y * self.y }\n\
+             fn scale(&mut self, k: f32) { self.x *= k; }\n\
+         }\n\
+         fn g() {\n\
+             let mut v = Vec2::new(1.0, 2.0);\n\
+             let len = v.length();\n\
+             let x = v.x;\n\
+             v.scale(2.0);\n\
+             let r = &v;\n\
+             let ry = r.y;\n\
+         }",
+    );
+    assert_eq!(f.ty("v"), "Vec2");
+    assert_eq!(f.ty("len"), "f32");
+    assert_eq!(f.ty("x"), "f32");
+    assert_eq!(f.ty("r"), "&Vec2");
+    assert_eq!(f.ty("ry"), "f32", "auto-deref through the reference");
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+    // `.length()` and `.x` are linked to their definitions.
+    let linked: Vec<&str> =
+        f.tc.member_refs
+            .iter()
+            .map(|r| f.res.def(r.def).name.as_str())
+            .collect();
+    for name in ["length", "x", "scale", "y"] {
+        assert!(linked.contains(&name), "{name} not linked: {linked:?}");
+    }
+}
+
+#[test]
+fn enums_match_and_binding_modes() {
+    let f = fixture(
+        "enum Shape { Circle { radius: f32 }, Square(f32), Empty }\n\
+         fn area(s: &Shape) -> f32 {\n\
+             match s {\n\
+                 Shape::Circle { radius } => 3.14 * radius * radius,\n\
+                 Shape::Square(side) => side * side,\n\
+                 Shape::Empty => 0.0,\n\
+             }\n\
+         }\n\
+         fn make() -> Shape { Shape::Square(2.0) }",
+    );
+    // Matching through `&Shape` binds by reference.
+    assert_eq!(f.ty("radius"), "&f32");
+    assert_eq!(f.ty("side"), "&f32");
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn loops_and_control_flow() {
+    let f = fixture(
+        "fn f(n: u32) -> u64 {\n\
+             let mut total = 0;\n\
+             for i in 0..n { total += 1; }\n\
+             let found = loop { break 5u8; };\n\
+             let mut a = 0;\n\
+             while a < 10 { a += 1; }\n\
+             let pick = if n > 1 { 1.5 } else { 2.5f32 };\n\
+             total\n\
+         }",
+    );
+    assert_eq!(f.ty("i"), "u32");
+    assert_eq!(f.ty("total"), "u64", "inferred from the return type");
+    assert_eq!(f.ty("found"), "u8");
+    assert_eq!(f.ty("pick"), "f32");
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn generic_bodies() {
+    let f = fixture(
+        "fn largest<T: PartialOrd>(values: &[T]) -> T {\n\
+             let mut best = values[0];\n\
+             for &v in values { if v > best { best = v; } }\n\
+             best\n\
+         }",
+    );
+    assert_eq!(f.ty("best"), "T");
+    assert_eq!(f.ty("v"), "T");
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn external_types_never_cause_errors() {
+    let f = fixture(
+        "struct Regen { per_sec: f32 }\n\
+         fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {\n\
+             for (mut hp, regen) in &mut q {\n\
+                 hp.0 += regen.per_sec * time.delta_secs();\n\
+                 let v: Vec<u8> = Vec::new();\n\
+                 let s = format!(\"{}\", 1);\n\
+             }\n\
+         }",
+    );
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn mismatches_and_arity() {
+    let f = fixture(
+        "struct P { x: f32 }\n\
+         fn takes(a: u8, b: bool) {}\n\
+         fn f() -> bool {\n\
+             let a: f32 = 1;\n\
+             let b: u8 = true;\n\
+             takes(1);\n\
+             takes(1, 2);\n\
+             let p = P { x: 1 };\n\
+             if true { 1 }\n\
+             3\n\
+         }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "mismatched types: expected `f32`, found `{integer}`",
+            "mismatched types: expected `u8`, found `bool`",
+            "this function takes 2 arguments but 1 was supplied",
+            "mismatched types: expected `bool`, found `{integer}`",
+            "mismatched types: expected `f32`, found `{integer}`",
+            "mismatched types: expected `()`, found `{integer}`",
+            "mismatched types: expected `bool`, found `{integer}`",
+        ]
+    );
+}
+
+#[test]
+fn field_errors_with_suggestions() {
+    let f = fixture(
+        "struct Vec2 { x: f32, y: f32 }\n\
+         fn f(v: Vec2) {\n\
+             let a = v.z;\n\
+             let b = v.xx;\n\
+             let c = Vec2 { x: 1.0 };\n\
+             let d = Vec2 { x: 1.0, y: 2.0, w: 3.0 };\n\
+             let e = Vec2 { x: 1.0, ..v };\n\
+         }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "no field `z` on type `Vec2`",
+            "no field `xx` on type `Vec2`",
+            "missing field `y` in initializer of `Vec2`",
+            "`Vec2` has no field named `w`",
+        ]
+    );
+    let help: Vec<&str> = f.tc.diagnostics[1]
+        .help
+        .iter()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(help, ["a field with a similar name exists: `x`"]);
+    assert_eq!(f.tc.diagnostics[1].fixes[0].edits[0].text, "x");
+}
+
+#[test]
+fn trait_default_methods_and_self() {
+    let f = fixture(
+        "trait Damageable {\n\
+             fn health(&self) -> f32;\n\
+             fn is_dead(&self) -> bool { self.health() <= 0.0 }\n\
+         }\n\
+         struct Ork { hp: f32 }\n\
+         impl Damageable for Ork { fn health(&self) -> f32 { self.hp } }\n\
+         fn check(o: Ork) { let dead = o.is_dead(); }",
+    );
+    assert_eq!(
+        f.ty("dead"),
+        "bool",
+        "method from the trait the type implements"
+    );
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}
+
+#[test]
+fn every_example_type_checks_without_errors() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut dirs = vec![root];
+    let mut checked = 0;
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "ox") {
+                let src = std::fs::read_to_string(&path).unwrap();
+                let parsed = parse(&src);
+                let res = crate::resolve(&parsed.file, &src);
+                let tc = check(&parsed.file, &res);
+                assert!(
+                    tc.diagnostics.is_empty(),
+                    "{}: {:?}",
+                    path.display(),
+                    tc.diagnostics
+                );
+                checked += 1;
+            }
+        }
+    }
+    assert!(checked >= 15);
+}
