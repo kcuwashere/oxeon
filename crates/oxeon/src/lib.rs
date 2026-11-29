@@ -43,10 +43,11 @@
 //! }
 //! ```
 //!
-//! **Status:** early development. Mod systems can use `Res<Time>` and
-//! `Query`s over exposed components whose fields are numbers, `bool` or
-//! `char`, and run in `Startup` and `Update`. Components defined by mods,
-//! other resources, `Commands` and messages come later.
+//! **Status:** early development. Mod systems can use `Res<Time>`,
+//! `Commands` (spawn, insert, despawn) and `Query`s over exposed components
+//! whose fields are numbers, `bool` or `char`, with `Entity` and `With` /
+//! `Without` filters, and run in `Startup` and `Update`. Components defined
+//! by mods, other resources and messages come later.
 
 mod asset;
 mod bindings;
@@ -233,6 +234,7 @@ fn compile_mods(
                         instance,
                         systems: compiled.systems,
                         layouts,
+                        command_components: compiled.command_components,
                         started: false,
                         failed: false,
                     },

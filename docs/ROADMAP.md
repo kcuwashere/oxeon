@@ -66,8 +66,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] A trapped mod, or one out of fuel, is disabled without affecting the game
 - [x] Demo: `cargo run -p oxeon --example regen`
 - [ ] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
-- [ ] Other resources, nested and non-primitive fields, `Commands` and messages
-- [ ] Query filters (`With`, `Without`, `Changed`) and `Entity`
+- [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns
+- [x] `Entity` in queries; `With` and `Without` filters
+- [ ] `Changed`/`Added` filters, other resources, nested and non-primitive fields, messages
 - [ ] Per-mod capabilities and a fuel budget per frame
 
 ## M5: Mod features

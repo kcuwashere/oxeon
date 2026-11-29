@@ -165,3 +165,30 @@ fn mods_use_option_from_the_prelude() {
     assert_eq!(health(&app, low), 10.0);
     assert_eq!(health(&app, high), 50.0);
 }
+
+#[test]
+fn mods_spawn_filter_and_despawn() {
+    let mut app = game("tests");
+    let doomed = app.world_mut().spawn(Health(4.0)).id();
+    let protected = app
+        .world_mut()
+        .spawn((Health(4.0), Regen { per_sec: 0.0 }))
+        .id();
+    load(&mut app, "mods/commands.ox");
+    for _ in 0..6 {
+        app.update();
+    }
+    // `poison` only touches entities without `Regen`; `reap` despawned the
+    // ones it brought to zero, including the mod's own `Health(2.0)`.
+    assert!(app.world().get_entity(doomed).is_err(), "despawned");
+    assert_eq!(health(&app, protected), 4.0);
+    let mut q = app.world_mut().query::<(&Health, Option<&Regen>)>();
+    let mut seen: Vec<(f32, Option<f32>)> = q
+        .iter(app.world())
+        .map(|(h, r)| (h.0, r.map(|r| r.per_sec)))
+        .collect();
+    seen.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    // The test's protected entity, and the two the mod spawned with `Regen`
+    // (one through `insert`).
+    assert_eq!(seen, [(1.0, Some(5.0)), (3.0, Some(0.0)), (4.0, Some(0.0))]);
+}

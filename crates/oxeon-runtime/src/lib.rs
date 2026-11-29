@@ -8,7 +8,7 @@
 //! - **No ambient authority**: modules get no imports unless the host links
 //!   them explicitly.
 
-use wasmtime::{Config, Engine, Instance, Module, Store, Val, ValType};
+use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Store, Val, ValType};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
@@ -65,12 +65,14 @@ impl Runtime {
 
     /// Creates an isolated instance with its own memory and fuel budget.
     pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
-        let mut store = Store::new(&self.engine, ());
+        let mut store = Store::new(&self.engine, HostState::default());
         store
             .set_fuel(self.config.fuel_per_instance)
             .map_err(RuntimeError::Instantiate)?;
-        let instance =
-            Instance::new(&mut store, &module.module, &[]).map_err(RuntimeError::Instantiate)?;
+        let linker = host_functions(&self.engine).map_err(RuntimeError::Instantiate)?;
+        let instance = linker
+            .instantiate(&mut store, &module.module)
+            .map_err(RuntimeError::Instantiate)?;
         Ok(ModInstance {
             store,
             instance,
@@ -84,7 +86,7 @@ pub struct LoadedModule {
 }
 
 pub struct ModInstance {
-    store: Store<()>,
+    store: Store<HostState>,
     instance: Instance,
     /// The fuel budget [`ModInstance::refuel`] restores.
     fuel: u64,
@@ -172,6 +174,14 @@ impl ModInstance {
         Ok(bytes)
     }
 
+    /// The host calls made since the last time, oldest first. Provisional
+    /// entity ids start again from zero after this.
+    pub fn take_host_calls(&mut self) -> Vec<HostCall> {
+        let state = self.store.data_mut();
+        state.next_provisional = 0;
+        std::mem::take(&mut state.calls)
+    }
+
     /// The value of an exported `i32` global, if the module has one.
     pub fn global_i32(&mut self, name: &str) -> Option<i32> {
         let global = self.instance.get_global(&mut self.store, name)?;
@@ -181,6 +191,86 @@ impl ModInstance {
     pub fn remaining_fuel(&self) -> u64 {
         self.store.get_fuel().unwrap_or(0)
     }
+}
+
+/// Entity ids handed out by `oxeon.spawn` have this bit set until the host
+/// spawns the real entities.
+pub const PROVISIONAL: u64 = 1 << 63;
+
+/// Something a mod asked the host to do during a call. Recorded, not done:
+/// the host applies them after the call returns, like Bevy's `Commands`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostCall {
+    /// A new entity, known by this provisional id ([`PROVISIONAL`] set).
+    Spawn(u64),
+    /// Adds the component with index `component` (in the module's list),
+    /// whose bytes were copied from the mod's memory.
+    Insert {
+        entity: u64,
+        component: u32,
+        bytes: Vec<u8>,
+    },
+    Despawn(u64),
+}
+
+/// Per-instance host state.
+#[derive(Default)]
+pub struct HostState {
+    calls: Vec<HostCall>,
+    next_provisional: u64,
+}
+
+/// The `oxeon` module mods import from. Every function only records a
+/// [`HostCall`], so the mod can't reach the game directly.
+fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
+    let mut linker = Linker::new(engine);
+    linker.func_wrap(
+        "oxeon",
+        "spawn",
+        |mut caller: Caller<'_, HostState>| -> u64 {
+            let state = caller.data_mut();
+            let id = PROVISIONAL | state.next_provisional;
+            state.next_provisional += 1;
+            state.calls.push(HostCall::Spawn(id));
+            id
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "insert",
+        |mut caller: Caller<'_, HostState>,
+         entity: u64,
+         component: u32,
+         ptr: u32,
+         len: u32|
+         -> wasmtime::Result<()> {
+            // Copy now: the mod may reuse that memory before the call ends.
+            let memory = caller
+                .get_export("memory")
+                .and_then(|e| e.into_memory())
+                .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+            let (start, end) = (ptr as usize, ptr as usize + len as usize);
+            let bytes = memory
+                .data(&caller)
+                .get(start..end)
+                .ok_or_else(|| wasmtime::Error::msg("a component outside the mod's memory"))?
+                .to_vec();
+            caller.data_mut().calls.push(HostCall::Insert {
+                entity,
+                component,
+                bytes,
+            });
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "despawn",
+        |mut caller: Caller<'_, HostState>, entity: u64| {
+            caller.data_mut().calls.push(HostCall::Despawn(entity));
+        },
+    )?;
+    Ok(linker)
 }
 
 /// A WebAssembly value passed to or returned from a mod.

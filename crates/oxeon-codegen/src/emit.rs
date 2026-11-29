@@ -30,8 +30,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use oxeon_mir::{
-    AggregateKind, BasicBlock, Body, ConstValue, Operand, Place, Projection, Rvalue, Statement,
-    Terminator,
+    AggregateKind, BasicBlock, Body, ConstValue, HostFn, Operand, Place, Projection, Rvalue,
+    Statement, Terminator,
 };
 use oxeon_syntax::ast::{BinaryOp, UnaryOp};
 use oxeon_types::{DefId, Ty};
@@ -123,7 +123,7 @@ pub(crate) fn function<'r>(
     ret: RetRepr,
     lcx: &LayoutCx,
     calls: &RefCell<Instances<'r>>,
-) -> Result<Function> {
+) -> Result<Emitted> {
     let mut e = Emitter {
         body,
         lcx,
@@ -207,12 +207,38 @@ pub(crate) fn function<'r>(
             e.code[at] = I::I32Const(frame);
         }
     }
-    let mut f = Function::new_with_locals_types(e.local_types.clone());
-    for instruction in e.code.iter().filter(|i| !matches!(i, I::Nop)) {
-        f.instruction(instruction);
+    e.code.retain(|i| !matches!(i, I::Nop));
+    Ok(Emitted {
+        locals: e.local_types,
+        code: e.code,
+    })
+}
+
+/// A compiled function body. Calls use provisional indices (see
+/// [`Emitted::finish`]) because imports, which come first in WebAssembly's
+/// numbering, are only known once every function is compiled.
+pub(crate) struct Emitted {
+    locals: Vec<ValType>,
+    code: Vec<I<'static>>,
+}
+
+/// Provisional indices at and above this are imports.
+pub(crate) const IMPORT_BASE: u32 = 1 << 30;
+
+impl Emitted {
+    /// The final function, given how many imports the module has.
+    pub fn finish(&self, imports: u32) -> Function {
+        let mut f = Function::new_with_locals_types(self.locals.clone());
+        for i in &self.code {
+            match i {
+                I::Call(x) if *x >= IMPORT_BASE => f.instruction(&I::Call(x - IMPORT_BASE)),
+                I::Call(x) => f.instruction(&I::Call(x + imports)),
+                i => f.instruction(i),
+            };
+        }
+        f.instruction(&I::End);
+        f
     }
-    f.instruction(&I::End);
-    Ok(f)
 }
 
 impl Emitter<'_, '_> {
@@ -400,6 +426,47 @@ impl Emitter<'_, '_> {
                 self.emit(I::Return);
             }
             Terminator::Unreachable => self.emit(I::Unreachable),
+            Terminator::HostCall {
+                func,
+                args,
+                dest,
+                target,
+            } => {
+                match func {
+                    HostFn::Spawn => {
+                        let import = self.calls.borrow_mut().import("spawn");
+                        self.emit(I::Call(import));
+                        self.store_result(dest, Scalar::I64 { signed: false })?;
+                    }
+                    HostFn::Insert(component) => {
+                        let index = self.calls.borrow_mut().component(component)?;
+                        let import = self.calls.borrow_mut().import("insert");
+                        // (entity, component index, address, size)
+                        self.operand(&args[0])?;
+                        let Operand::Copy(place) = &args[1] else {
+                            return Err("inserts a constant component".to_owned());
+                        };
+                        let Access::Memory {
+                            base,
+                            offset,
+                            layout,
+                        } = self.access(place)?
+                        else {
+                            return Err("inserts a component it can't address".to_owned());
+                        };
+                        self.emit(I::I32Const(index as i32));
+                        self.push_address(base, offset);
+                        self.emit(I::I32Const(layout.size as i32));
+                        self.emit(I::Call(import));
+                    }
+                    HostFn::Despawn => {
+                        let import = self.calls.borrow_mut().import("despawn");
+                        self.operand(&args[0])?;
+                        self.emit(I::Call(import));
+                    }
+                }
+                self.branch(x, *target)?;
+            }
             Terminator::Call {
                 func,
                 type_args,
@@ -420,32 +487,34 @@ impl Emitter<'_, '_> {
                     self.argument(a)?;
                 }
                 self.emit(I::Call(index));
-                if let Class::Scalar(_) = dest_class {
-                    // Park the result while finding where it goes.
-                    let s = match dest_class {
-                        Class::Scalar(s) => s,
-                        _ => unreachable!(),
-                    };
-                    let parked = self.new_local(s);
-                    self.emit(I::LocalSet(parked));
-                    match self.access(dest)? {
-                        Access::Local(w) => {
-                            self.emit(I::LocalGet(parked));
-                            self.emit(I::LocalSet(w));
-                        }
-                        Access::Scalar { base, offset, s } => {
-                            self.emit(I::LocalGet(base));
-                            self.emit(I::LocalGet(parked));
-                            self.store(s, offset);
-                        }
-                        _ => {}
-                    }
+                if let Class::Scalar(s) = dest_class {
+                    self.store_result(dest, s)?;
                 }
                 match target {
                     Some(t) => self.branch(x, *t)?,
                     None => self.emit(I::Unreachable),
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Stores the number a call left on the stack into `dest`.
+    fn store_result(&mut self, dest: &Place, s: Scalar) -> Result<()> {
+        // Park it while finding where it goes.
+        let parked = self.new_local(s);
+        self.emit(I::LocalSet(parked));
+        match self.access(dest)? {
+            Access::Local(w) => {
+                self.emit(I::LocalGet(parked));
+                self.emit(I::LocalSet(w));
+            }
+            Access::Scalar { base, offset, s } => {
+                self.emit(I::LocalGet(base));
+                self.emit(I::LocalGet(parked));
+                self.store(s, offset);
+            }
+            _ => {}
         }
         Ok(())
     }

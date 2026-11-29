@@ -181,6 +181,25 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 None => format!("{call} -> unreachable"),
             }
         }
+        Terminator::HostCall {
+            func,
+            args,
+            dest,
+            target,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
+            let name = match func {
+                crate::HostFn::Spawn => "host::spawn".to_owned(),
+                crate::HostFn::Insert(t) => format!("host::insert::<{}>", t.display(res)),
+                crate::HostFn::Despawn => "host::despawn".to_owned(),
+            };
+            format!(
+                "{} = {name}({}) -> bb{}",
+                place_str(dest),
+                args.join(", "),
+                target.0
+            )
+        }
         Terminator::Return => "return".to_owned(),
         Terminator::Unreachable => "unreachable".to_owned(),
     }
