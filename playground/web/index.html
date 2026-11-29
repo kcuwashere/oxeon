@@ -43,8 +43,10 @@
         <button type="button" class="play-button play-small" id="reset-mod" title="Undo your changes to this mod (Ctrl+Z brings them back)">Reset</button>
         <button type="button" class="play-button play-small" id="download-mod" title="Download this mod as a .ox file">Download</button>
         <button type="button" class="play-button play-small" id="share-mod" title="Copy a link to this mod">Share</button>
+        <button type="button" class="play-button play-small" id="format-mod" title="Lay the mod out in Rust's style (Shift+Alt+F)">Format</button>
         <span class="play-spacer"></span>
-        <span class="play-keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> runs now</span>
+        <label class="play-toggle" title="Format the mod when you press Ctrl+S"><input type="checkbox" id="format-on-save"> Format on save</label>
+        <span class="play-keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> <span id="save-does">formats and runs</span></span>
         <label class="play-toggle" title="Run every mod at once, instead of only the open one"><input type="checkbox" id="run-all"> Run all</label>
       </div>
       <div class="play-code-box">

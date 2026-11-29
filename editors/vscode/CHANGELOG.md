@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Formatting: **Format Document** (Shift+Alt+F) lays out `.ox` files in Rust's style, and **format on save is on for Oxeon files** by default (turn it off with `"[oxeon]": { "editor.formatOnSave": false }`). Only whitespace changes; a file with syntax errors is left alone.
+
 ## 0.0.7 (preview)
 
 Logging, mods' own resources and random numbers.

@@ -92,6 +92,7 @@ pub fn capabilities() -> ServerCapabilities {
         references_provider: Some(OneOf::Left(true)),
         document_highlight_provider: Some(OneOf::Left(true)),
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
+        document_formatting_provider: Some(OneOf::Left(true)),
         ..Default::default()
     }
 }
@@ -333,6 +334,24 @@ impl LanguageServer {
                         &doc.text,
                         &index,
                     )))
+                })
+            }
+            lsp_types::request::Formatting::METHOD => {
+                self.respond::<lsp_types::request::Formatting>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
+                    // A file with syntax errors is left alone (no edits), so
+                    // format on save doesn't get in the way while typing.
+                    let edits = oxeon_syntax::fmt::edits(&doc.text).ok()?;
+                    let index = LineIndex::new(&doc.text);
+                    Some(
+                        edits
+                            .into_iter()
+                            .map(|(span, new_text)| lsp_types::TextEdit {
+                                range: index.range(span),
+                                new_text,
+                            })
+                            .collect(),
+                    )
                 })
             }
             FoldingRangeRequest::METHOD => {
@@ -714,5 +733,46 @@ mod tests {
         assert_eq!(shutdown[0]["id"], 3);
         // Not JSON-RPC: ignored.
         assert!(server.handle_json("not json").is_empty());
+    }
+
+    /// `textDocument/formatting`: small whitespace edits, or none for a file
+    /// that doesn't parse.
+    #[test]
+    fn formats_documents() {
+        let mut server = LanguageServer::new();
+        let init = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        assert_eq!(
+            init[0]["result"]["capabilities"]["documentFormattingProvider"],
+            true
+        );
+        let open = |server: &mut LanguageServer, uri: &str, text: &str| {
+            send(
+                server,
+                serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+                    "uri": uri, "languageId": "oxeon", "version": 1, "text": text
+                }}}),
+            );
+        };
+        let format = |server: &mut LanguageServer, uri: &str| {
+            send(
+                server,
+                serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/formatting", "params": {
+                    "textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": true}
+                }}),
+            )[0]["result"]
+                .clone()
+        };
+        open(&mut server, "file:///a.ox", "fn f()->u32{\n1+2\n}\n");
+        let edits = format(&mut server, "file:///a.ox");
+        let edits = edits.as_array().unwrap();
+        // `()->`, `->u32`, `u32{`, the indent, `1+`, `+2`.
+        assert_eq!(edits.len(), 6, "{edits:?}");
+        assert_eq!(edits[0]["newText"], " ");
+        assert_eq!(edits[3]["newText"], "\n    ");
+        open(&mut server, "file:///b.ox", "fn f( {");
+        assert!(format(&mut server, "file:///b.ox").is_null());
     }
 }

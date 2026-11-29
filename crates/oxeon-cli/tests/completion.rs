@@ -142,3 +142,31 @@ mod tempdir {
         }
     }
 }
+
+/// `oxeon fmt`: `--check` lists files that aren't formatted (exit 1), and
+/// without it they're formatted in place.
+#[test]
+fn fmt_checks_and_formats() {
+    let dir = std::env::temp_dir().join(format!("oxeon-fmt-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.ox");
+    std::fs::write(&file, "fn f()->u32{\n1+2\n}\n").unwrap();
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .arg("fmt")
+            .args(args)
+            .arg(&file)
+            .output()
+            .expect("oxeon runs")
+    };
+    let check = run(&["--check"]);
+    assert_eq!(check.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&check.stdout).contains("a.ox"));
+    assert!(run(&[]).status.success());
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        "fn f() -> u32 {\n    1 + 2\n}\n"
+    );
+    assert!(run(&["--check"]).status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}

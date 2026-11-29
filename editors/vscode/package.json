@@ -133,7 +133,13 @@
         "id": "mutable",
         "description": "A binding declared with `mut`"
       }
-    ]
+    ],
+    "configurationDefaults": {
+      "[oxeon]": {
+        "editor.formatOnSave": true,
+        "editor.defaultFormatter": "oxeon.oxeon"
+      }
+    }
   },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node20 --sourcemap",
