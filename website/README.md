@@ -14,7 +14,9 @@ The pages use root-relative paths (`/style.css`), so preview them through a serv
 | `404.html` | Not-found page |
 | `logo.svg`, `favicon.svg`, `apple-touch-icon.png` | Brand mark and icons, shared with the VS Code extension |
 | `og.png` | Preview image for links shared on social media and chat |
-| `robots.txt`, `sitemap.xml` | Search engines |
+| `robots.txt`, `sitemap.xml` | Search engines. Add new pages to the sitemap and bump `<lastmod>` when content changes |
+| `<32 hex chars>.txt` | IndexNow key (proves we own the site). `deploy-website.sh` pings IndexNow with it after each deploy |
+| `BingSiteAuth.xml` | Bing Webmaster Tools ownership verification. Keep it, or Bing un-verifies the site |
 
 ## Deployment
 

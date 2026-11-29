@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.0.4 (preview)
+
+Editor features from the type checker:
+
 - Type checking: mismatched types, wrong argument counts and unknown or missing fields are reported as you type.
 - Completion after `.`: fields and methods.
 - Hover shows inferred types (`let total: u64`); type hints after variables without a written type.

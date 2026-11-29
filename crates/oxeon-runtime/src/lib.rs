@@ -20,6 +20,8 @@ pub enum RuntimeError {
     MissingExport(String),
     #[error("module trapped: {0}")]
     Trap(wasmtime::Error),
+    #[error("memory access failed: {0}")]
+    Memory(String),
 }
 
 #[derive(Debug, Clone)]
@@ -69,7 +71,11 @@ impl Runtime {
             .map_err(RuntimeError::Instantiate)?;
         let instance =
             Instance::new(&mut store, &module.module, &[]).map_err(RuntimeError::Instantiate)?;
-        Ok(ModInstance { store, instance })
+        Ok(ModInstance {
+            store,
+            instance,
+            fuel: self.config.fuel_per_instance,
+        })
     }
 }
 
@@ -80,6 +86,8 @@ pub struct LoadedModule {
 pub struct ModInstance {
     store: Store<()>,
     instance: Instance,
+    /// The fuel budget [`ModInstance::refuel`] restores.
+    fuel: u64,
 }
 
 impl ModInstance {
@@ -123,6 +131,45 @@ impl ModInstance {
             .params()
             .map(|p| ValueKind::from_val_type(&p))
             .collect()
+    }
+
+    /// Restores the full fuel budget, e.g. before each system call, so one
+    /// call can't use up the budget of the next.
+    pub fn refuel(&mut self) -> Result<(), RuntimeError> {
+        self.store
+            .set_fuel(self.fuel)
+            .map_err(RuntimeError::Instantiate)
+    }
+
+    fn memory(&mut self) -> Result<wasmtime::Memory, RuntimeError> {
+        self.instance
+            .get_memory(&mut self.store, "memory")
+            .ok_or_else(|| RuntimeError::Memory("the module doesn't export `memory`".to_owned()))
+    }
+
+    /// Writes into the module's exported memory, growing it if needed.
+    pub fn write_memory(&mut self, offset: usize, bytes: &[u8]) -> Result<(), RuntimeError> {
+        let memory = self.memory()?;
+        let needed = (offset + bytes.len()).div_ceil(65536) as u64;
+        let have = memory.size(&self.store);
+        if needed > have {
+            memory
+                .grow(&mut self.store, needed - have)
+                .map_err(|e| RuntimeError::Memory(e.to_string()))?;
+        }
+        memory
+            .write(&mut self.store, offset, bytes)
+            .map_err(|e| RuntimeError::Memory(e.to_string()))
+    }
+
+    /// Reads from the module's exported memory.
+    pub fn read_memory(&mut self, offset: usize, len: usize) -> Result<Vec<u8>, RuntimeError> {
+        let memory = self.memory()?;
+        let mut bytes = vec![0; len];
+        memory
+            .read(&self.store, offset, &mut bytes)
+            .map_err(|e| RuntimeError::Memory(e.to_string()))?;
+        Ok(bytes)
     }
 
     pub fn remaining_fuel(&self) -> u64 {
@@ -253,5 +300,17 @@ mod tests {
                 .call("mix", &[Value::I32(2), Value::F64(0.5)])
                 .is_err()
         );
+    }
+
+    #[test]
+    fn memory_grows_and_round_trips() {
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let module = rt
+            .load(br#"(module (memory (export "memory") 1))"#)
+            .unwrap();
+        let mut instance = rt.instantiate(&module).unwrap();
+        // Past the first 64 KiB page: grows the memory.
+        instance.write_memory(70_000, &[1, 2, 3]).unwrap();
+        assert_eq!(instance.read_memory(70_000, 3).unwrap(), [1, 2, 3]);
     }
 }

@@ -15,3 +15,17 @@ fi
 
 rsync -rlptz --delete --chmod=D755,F644 --exclude README.md -e "$ssh_cmd" website/ "$host:/srv/oxeon/site/"
 echo "Deployed website/ to $host:/srv/oxeon/site/"
+
+# Tell IndexNow search engines (Bing, Yandex, Seznam, Naver, Yep; Bing's index
+# also feeds DuckDuckGo, Yahoo and Ecosia) that the pages changed. The key is
+# the name of website/<key>.txt. Google doesn't use IndexNow; it finds the site
+# through the sitemap and links to it.
+key_file=$(find website -maxdepth 1 -regextype posix-extended -regex '.*/[0-9a-f]{32}\.txt' | head -n1)
+if [ -n "$key_file" ]; then
+  key=$(basename "$key_file" .txt)
+  urls=$(grep -o '<loc>[^<]*</loc>' website/sitemap.xml | sed -E 's|</?loc>||g; s|.*|"&"|' | paste -sd, -)
+  status=$(curl -sS -o /dev/null -w '%{http_code}' -X POST https://api.indexnow.org/indexnow \
+    -H 'Content-Type: application/json; charset=utf-8' \
+    -d "{\"host\":\"oxeon.dev\",\"key\":\"$key\",\"keyLocation\":\"https://oxeon.dev/$key.txt\",\"urlList\":[$urls]}" || true)
+  echo "IndexNow ping: HTTP $status (200 or 202 means accepted)"
+fi

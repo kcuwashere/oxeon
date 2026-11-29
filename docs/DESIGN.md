@@ -56,12 +56,14 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
 
 - **ECS:** Bevy's. Mod systems use Bevy's API (`Query`, `Res`, `Commands`, messages) and are added to Bevy schedules at runtime. Each system's data access is derived from its parameter types, so Bevy can run mod systems in parallel.
 - **Reflection:** `bevy_reflect`. Only `'static` types are reflected, as in Bevy. Runtime trait queries work like `#[reflect_trait]`.
-- **Bindings** are generated from the host's `TypeRegistry`. Mods see the game's real components, resources and messages with full type checking. Nobody writes bindings by hand.
+- **Bindings** are generated from the host's `TypeRegistry`. Mods see the game's real components, resources and messages with full type checking. Nobody writes bindings by hand. Exposure is opt-in per type (`app.expose_to_mods::<T>()`), so a game decides what mods can touch. The bindings are Oxeon declarations compiled together with each mod; errors inside them are reported as host binding problems, not as the mod's.
 - **Component data** stays in the Bevy World, in host memory. For each system run, the host copies matching components into the guest's memory, runs the guest code, and writes back the changes. Values are converted through reflection, because Rust's memory layout isn't stable. Zero-copy access is a possible later optimization.
 - **Mod-defined components** are registered as dynamic Bevy components, with names namespaced by mod ID.
 - **Entry point:** a mod exports `pub fn plugin(app: &mut App)`. Bevy already accepts a `fn(&mut App)` as a plugin, so the same function works natively through `oxeon-shim`.
-- **Loading:** `.ox` files are Bevy assets (`OxeonSourceLoader`).
-- **Hot reload:** Bevy's file watcher triggers a reload. Mod state is carried across through reflection: fields are matched by name, new fields get their defaults, removed fields are dropped. If the new version traps, the mod rolls back to the previous one.
+- **Loading:** `.ox` files are Bevy assets (`OxeonSourceLoader`). The loader only reads the source; a system compiles it with the current bindings, since bindings aren't known inside an asset loader.
+- **System ABI (current):** a mod exports its linear memory and one function per system. `Res<T>` and `ResMut<T>` are passed as a pointer to `T`; a `Query` as a pointer to its first row and a row count. A row holds the queried components at fixed offsets, laid out field by field in declaration order, each field aligned to its size. The host fills memory from offset 0, calls the system with fresh fuel, then reads back the components the system declared `&mut`. Until mod systems are real Bevy systems, they run in order from one exclusive system in `Update`.
+- **Failures:** a trap or running out of fuel disables the mod until it's reloaded. Nothing is written back from a failed call.
+- **Hot reload:** Bevy's file watcher triggers a reload. Mod state is carried across through reflection: fields are matched by name, new fields get their defaults, removed fields are dropped. If the new version doesn't compile, the previous one keeps running (implemented). If it traps, the mod rolls back to the previous one (planned).
 
 ## Sandbox
 
