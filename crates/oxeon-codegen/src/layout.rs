@@ -100,6 +100,8 @@ impl<'a> LayoutCx<'a> {
 
     pub fn class(&self, ty: &Ty) -> Result<Class> {
         Ok(match ty {
+            // A box is laid out like a reference to its value.
+            Ty::Box(inner) => return self.class(&Ty::Ref(true, inner.clone())),
             Ty::Unit | Ty::Never => Class::None,
             // `&dyn Trait`: the data pointer and the method table index.
             Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_)) => {
@@ -128,6 +130,10 @@ impl<'a> LayoutCx<'a> {
 
     /// The layout of any type with a runtime value.
     pub fn layout(&self, ty: &Ty) -> Result<Rc<TyLayout>> {
+        // A box is laid out like a reference to its value.
+        if let Ty::Box(inner) = ty {
+            return self.layout(&Ty::Ref(true, inner.clone()));
+        }
         if let Some(l) = self.cache.borrow().get(ty) {
             return Ok(l.clone());
         }

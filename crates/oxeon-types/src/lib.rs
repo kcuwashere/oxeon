@@ -14,7 +14,7 @@ pub mod check;
 pub mod prelude;
 pub mod resolve;
 
-pub use check::{FloatTy, IntTy, Ty, TypeckResults, check, is_entity};
+pub use check::{FloatTy, IntTy, Ty, TypeckResults, check, is_entity, prelude_struct};
 pub use resolve::{
     Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,
     is_primitive, resolve,

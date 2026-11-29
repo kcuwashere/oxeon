@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `Box<T>` and `Box<dyn Trait>` are typed: `*b`, methods and fields through a box, and `if`/`match` branches that become a `Box<dyn Trait>`.
 - Rust's methods on numbers (`count_ones`, `sqrt`, `round`, `min`, `to_bits`, ...) are known, with their docs, and `u8::MAX`-style limits have their type.
 - `wat! { .. }` blocks are no longer highlighted as WebAssembly text: Oxeon reaches WebAssembly instructions through Rust's primitive methods instead.
 - `vec![a, b]` and `vec![x; n]` are typed, and `vec![x; n]` with a value that isn't `Copy` is an error.
