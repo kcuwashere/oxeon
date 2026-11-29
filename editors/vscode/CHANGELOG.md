@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+## 0.0.7 (preview)
+
+Logging, mods' own resources and random numbers.
+
+- `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!` are checked as you type: the format string, placeholders without arguments, arguments without placeholders, and arguments that can't be printed (with a hint to add `#[derive(Debug)]`). Variables captured in the string (`"{x}"`) have hover, go to definition and rename.
+- `App` is known in `plugin`: completion and docs for `add_systems`, `init_resource` and `insert_resource`, and a resource without `#[derive(Resource)]` (or without `#[derive(Default)]` for `init_resource`) is an error. `plugin` no longer gets an "isn't compiled" note.
+- `rand::random`, `rand::random_range` and `rand::random_bool` are known, with their docs.
+- Associated functions through generic bounds (`T::make(..)`) and turbofish on method calls (`app.init_resource::<T>()`) are typed.
 - Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) are known everywhere, with glam's methods, constants and operators, and `Transform` has its methods.
 - The float math functions (`sin`, `cos`, `atan2`, `exp`, `ln`, `powf`, ...) are known, with their docs.
 - Operators on your own types are typed through their `std::ops` impls (`a + b`, `-a`, `a += b`), and a missing impl is an error.

@@ -59,7 +59,7 @@
     <section class="hero">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.4</span></p>
+          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.5</span></p>
           <h1>Rust-like mods<br>for <span class="grad">Bevy games</span></h1>
           <p class="lede">
             Oxeon is a scripting language with Rust&rsquo;s syntax and ownership model.
@@ -148,13 +148,13 @@
           <h2>Get started</h2>
           <p class="section-lede">Add the plugin to your Bevy app, then drop <code>.ox</code> files into your assets folder.</p>
           <p class="note">
-            Oxeon is in early development. Mods run today, with a first slice of the language: numbers, structs, enums, <code>match</code>, generics, closures, <code>Option</code> and <code>Result</code> with <code>?</code>, and methods. Their systems use your resources, messages and <code>Query</code>s with filters, <code>Commands</code>, and components of their own. Traits, strings and collections come next.
+            Oxeon is in early development. Mods run today, with a first slice of the language: numbers, structs, enums, <code>match</code>, generics, closures, <code>Option</code> and <code>Result</code> with <code>?</code>, and methods. Their systems use your resources, messages and <code>Query</code>s with filters, <code>Commands</code>, and components and resources of their own, and they can log with <code>info!</code> and use <code>rand</code>. Traits, strings and collections come next.
             The <a href="/learn/#what-works-today">guide</a> lists exactly what works, and the <a href="/examples/mods/">examples</a> show mods that run today.
           </p>
           <div class="editor-card">
             <h3>Editor support</h3>
             <p>
-              The Oxeon extension for VS Code (<span data-version="vscode">v0.0.6</span>, preview) brings highlighting,
+              The Oxeon extension for VS Code (<span data-version="vscode">v0.0.7</span>, preview) brings highlighting,
               type errors as you type, go to definition, completion, rename, hover with types and docs,
               inlay hints and quick fixes. Builds for Linux, Windows and macOS include the
               language server, so there&rsquo;s nothing else to install.
@@ -206,7 +206,7 @@
           <li class="done"><strong>Editor tooling</strong><span>Language server and VS Code extension</span></li>
           <li class="current"><strong>Semantics</strong><span>Name resolution, type checking with generics, closures and traits, MIR and the borrow checker done; lifetimes in signatures and associated types next</span></li>
           <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, traits and <code>dyn Trait</code>, <code>Option</code>, <code>Result</code>, <code>Vec</code> and <code>Box</code> and operators on your own types compile; strings and SIMD next</span></li>
-          <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings, <code>Commands</code>, resources, messages, their own components and the game&rsquo;s <code>Transform</code>; a browser runtime for web builds; more schedules and parallel systems next</span></li>
+          <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings, <code>Commands</code>, resources, messages, their own components and resources, logging and the game&rsquo;s <code>Transform</code>; a browser runtime for web builds; more schedules and parallel systems next</span></li>
           <li><strong>Mod features</strong><span>Hot reload, async, sandboxed macros</span></li>
         </ol>
         <p class="roadmap-more"><a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">Full roadmap on GitHub &rarr;</a></p>
