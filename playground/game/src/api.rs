@@ -24,6 +24,56 @@ pub struct Draw {
     pub a: f32,
 }
 
+/// A solid drawn in 3D at the entity's `Transform`, lit by the sun. Seen
+/// when [`View3d`] is on.
+#[derive(Component, Reflect, Clone, Copy, Debug)]
+#[reflect(Component)]
+pub struct Draw3d {
+    /// 0: a box, 1: a sphere (an ellipsoid if the sizes differ), 2: a
+    /// cylinder (along y).
+    pub kind: u32,
+    pub width: f32,
+    pub height: f32,
+    pub depth: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+    /// Opacity: 1 is solid, 0 invisible.
+    pub a: f32,
+}
+
+/// The 3D camera: where it is, what it looks at, and how wide it sees.
+/// While it's on, 3D shapes ([`Draw3d`]) show, with numbers and 2D shapes
+/// drawn over them.
+#[derive(Resource, Reflect, Debug, Clone, Copy, PartialEq)]
+#[reflect(Resource)]
+pub struct View3d {
+    pub on: bool,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub target_x: f32,
+    pub target_y: f32,
+    pub target_z: f32,
+    /// The vertical field of view, in degrees.
+    pub fov: f32,
+}
+
+impl Default for View3d {
+    fn default() -> Self {
+        View3d {
+            on: false,
+            x: 0.0,
+            y: 6.0,
+            z: 12.0,
+            target_x: 0.0,
+            target_y: 0.0,
+            target_z: 0.0,
+            fov: 45.0,
+        }
+    }
+}
+
 /// A number drawn at the entity's `Transform`, for scores and timers.
 #[derive(Component, Reflect, Clone, Copy, Debug)]
 #[reflect(Component)]
@@ -221,6 +271,9 @@ pub struct GameApi;
 impl Plugin for GameApi {
     fn build(&self, app: &mut App) {
         app.expose_to_mods::<Draw>()
+            .expose_to_mods::<Draw3d>()
+            .expose_to_mods::<View3d>()
+            .init_resource::<View3d>()
             .expose_to_mods::<Number>()
             .expose_to_mods::<Keyboard>()
             .expose_to_mods::<Mouse>()
@@ -321,6 +374,102 @@ pub(crate) fn draw_shapes(
         commands
             .entity(entity)
             .insert((Mesh2d(mesh), MeshMaterial2d(material)));
+    }
+}
+
+/// The solids' meshes and materials, by shape and color: reused, emptied
+/// when there are many.
+#[derive(Default)]
+pub(crate) struct Draw3dAssets {
+    meshes: std::collections::HashMap<(u32, [u32; 3]), Handle<Mesh>>,
+    materials: std::collections::HashMap<[u32; 4], Handle<StandardMaterial>>,
+}
+
+/// Gives each new or changed `Draw3d` its mesh and material.
+pub(crate) fn draw_solids(
+    mut commands: Commands,
+    solids: Query<(Entity, &Draw3d), Changed<Draw3d>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    mut cache: Local<Draw3dAssets>,
+) {
+    if cache.meshes.len() > 2048 {
+        cache.meshes.clear();
+    }
+    if cache.materials.len() > 2048 {
+        cache.materials.clear();
+    }
+    for (entity, d) in &solids {
+        let size = Vec3::new(d.width, d.height, d.depth).max(Vec3::ZERO);
+        let mesh = cache
+            .meshes
+            .entry((
+                d.kind,
+                [size.x.to_bits(), size.y.to_bits(), size.z.to_bits()],
+            ))
+            .or_insert_with(|| match d.kind {
+                1 => meshes.add(Mesh::from(Sphere::new(0.5)).scaled_by(size)),
+                2 => meshes.add(Cylinder::new(size.x.max(size.z) * 0.5, size.y)),
+                _ => meshes.add(Cuboid::new(size.x, size.y, size.z)),
+            })
+            .clone();
+        let a = d.a.clamp(0.0, 1.0);
+        let material = cache
+            .materials
+            .entry([d.r.to_bits(), d.g.to_bits(), d.b.to_bits(), a.to_bits()])
+            .or_insert_with(|| {
+                materials.add(StandardMaterial {
+                    base_color: Color::srgba(d.r, d.g, d.b, a),
+                    perceptual_roughness: 0.6,
+                    alpha_mode: if a < 1.0 {
+                        AlphaMode::Blend
+                    } else {
+                        AlphaMode::Opaque
+                    },
+                    ..default()
+                })
+            })
+            .clone();
+        commands
+            .entity(entity)
+            .insert((Mesh3d(mesh), MeshMaterial3d(material)));
+    }
+}
+
+/// What `apply_view_3d` changes on the 3D camera.
+type Camera3dParts = (
+    &'static mut Camera,
+    &'static mut Transform,
+    &'static mut Projection,
+);
+
+/// Turns the 3D camera on or off and points it where `View3d` says. While
+/// it's on, the 2D camera draws over it without clearing.
+pub(crate) fn apply_view_3d(
+    view: Res<View3d>,
+    mut cameras3d: Query<Camera3dParts, (With<Camera3d>, Without<Camera2d>)>,
+    mut cameras2d: Query<&mut Camera, (With<Camera2d>, Without<Camera3d>)>,
+) {
+    if !view.is_changed() {
+        return;
+    }
+    for (mut camera, mut t, mut projection) in &mut cameras3d {
+        camera.is_active = view.on;
+        let eye = Vec3::new(view.x, view.y, view.z);
+        let target = Vec3::new(view.target_x, view.target_y, view.target_z);
+        if eye.distance(target) > 1e-4 {
+            *t = Transform::from_translation(eye).looking_at(target, Vec3::Y);
+        }
+        if let Projection::Perspective(p) = &mut *projection {
+            p.fov = view.fov.clamp(5.0, 150.0).to_radians();
+        }
+    }
+    for mut camera in &mut cameras2d {
+        camera.clear_color = if view.on {
+            ClearColorConfig::None
+        } else {
+            ClearColorConfig::Default
+        };
     }
 }
 

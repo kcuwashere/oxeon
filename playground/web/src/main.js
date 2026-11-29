@@ -9,15 +9,25 @@ import initGame, {
 // Asset URLs, filled in by the build (their names have content hashes).
 const ASSETS = __ASSETS__;
 // The examples, in the order a new visitor sees them.
-const TEMPLATES = ["breakout.ox", "ship.ox", "orbit.ox", "rain.ox"];
+const TEMPLATES = ["breakout.ox", "stack.ox", "ship.ox", "orbit.ox", "rain.ox"];
 const DESCRIPTIONS = {
   "breakout.ox": "Bricks, a paddle and a ball",
+  "stack.ox": "3D: drop blocks to build a tower",
   "ship.ox": "A ship that flies and shoots",
   "orbit.ox": "Circles in orbit, changing color",
   "rain.ox": "Catch the rain with the mouse",
 };
 const STORAGE = "oxeon-play:v1:";
-const NEW_MOD = `// A new mod: a square you move with the arrow keys (or WASD), that turns
+// "Empty mod": nothing but the entry point.
+const EMPTY_MOD = `// An empty mod. Add systems in \`plugin\`: see the other examples, or the
+// docs at https://oxeon.dev/docs/latest/.
+
+pub fn plugin(app: &mut App) {
+}
+`;
+
+// "Starter mod": something on screen to change.
+const NEW_MOD = `// A starter mod: a square you move with the arrow keys (or WASD), that turns
 // and beeps when you press space. See the other examples for more.
 
 #[derive(Component)]
@@ -447,7 +457,8 @@ function openMenu() {
     });
     addMenu.append(b);
   };
-  item("Empty mod", "A square that spins, to start from", () => newFile("mod.ox", NEW_MOD, NEW_MOD));
+  item("Empty mod", "Just the plugin function", () => newFile("mod.ox", EMPTY_MOD, EMPTY_MOD));
+  item("Starter mod", "A square you move with the arrow keys", () => newFile("starter.ox", NEW_MOD, NEW_MOD));
   for (const name of TEMPLATES) {
     item(name, DESCRIPTIONS[name] + (files.has(name) ? " (a fresh copy)" : ""), async () => {
       const text = await templateText(name);

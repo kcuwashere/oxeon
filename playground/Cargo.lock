@@ -1026,6 +1026,7 @@ dependencies = [
  "bevy_material",
  "bevy_math",
  "bevy_mesh",
+ "bevy_pbr",
  "bevy_reflect",
  "bevy_render",
  "bevy_shader",
@@ -4707,6 +4708,7 @@ dependencies = [
  "oxeon-compiler",
  "oxeon-diagnostics",
  "oxeon-runtime",
+ "serde",
  "thiserror 2.0.21",
 ]
 
