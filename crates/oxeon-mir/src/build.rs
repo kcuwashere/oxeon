@@ -474,7 +474,11 @@ impl Builder<'_> {
             return Ok(value);
         };
         let ty = ty.subst(&self.subst);
-        let dyn_ty = Ty::Ref(false, Box::new(Ty::Dyn(trait_def)));
+        // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
+        let dyn_ty = match self.ty(e)? {
+            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def))),
+            _ => Ty::Ref(false, Box::new(Ty::Dyn(trait_def))),
+        };
         Ok(self.rvalue_temp(
             dyn_ty,
             Rvalue::MakeDyn {
@@ -597,38 +601,58 @@ impl Builder<'_> {
                 if let Some(host) = self.host_method(def) {
                     return self.host_command(host, receiver, args, ty);
                 }
-                // A method of a `&dyn Trait` (through any more references,
-                // like `&&dyn Trait` from iterating a `Vec<&dyn Trait>`):
-                // through its method table.
-                let mut receiver_ty = self.ty(receiver)?;
-                let mut extra_refs = 0;
-                while let Ty::Ref(_, inner) = &receiver_ty
-                    && matches!(inner.as_ref(), Ty::Ref(..))
-                {
-                    receiver_ty = (**inner).clone();
-                    extra_refs += 1;
+                // The receiver's references and boxes, outermost first, down
+                // to the value the method is on (or a `dyn Trait`).
+                let receiver_ty = self.ty(receiver)?;
+                let mut layers = Vec::new();
+                let mut target = receiver_ty.clone();
+                while let Ty::Ref(_, inner) | Ty::Box(inner) = &target {
+                    layers.push(target.clone());
+                    target = (**inner).clone();
                 }
-                if let Ty::Ref(_, inner) = receiver_ty.clone()
-                    && let Ty::Dyn(trait_def) = *inner
-                {
+                // `&self`/`&mut self` (with `Some(mutable)`), or `self`.
+                let by_ref = match self.self_ty(def) {
+                    Some(Ty::Ref(m, _)) => Some(m),
+                    _ => None,
+                };
+                // Through exactly one reference: the receiver is that
+                // reference. Otherwise borrow the value behind the layers
+                // (`&**b`), which for a `dyn Trait` is the same fat pointer;
+                // or, for `self`, read it from there.
+                let receiver_op = match (layers.as_slice(), by_ref) {
+                    ([Ty::Ref(..)], _) => self.expr(receiver)?,
+                    ([], None) => self.expr(receiver)?,
+                    (_, by_ref) => {
+                        let mut place = self.place_or_temp(receiver)?;
+                        for _ in &layers {
+                            place.projection.push(Projection::Deref);
+                        }
+                        match by_ref {
+                            Some(m) => {
+                                let r = self.temp(Ty::Ref(m, Box::new(target.clone())));
+                                let kind = if m {
+                                    StatementKind::TwoPhaseBorrow
+                                } else {
+                                    StatementKind::Temp
+                                };
+                                self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
+                                Operand::Copy(Place::local(r))
+                            }
+                            None => Operand::Copy(place),
+                        }
+                    }
+                };
+                let mut operands = vec![receiver_op];
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                // A method of a `dyn Trait`: through its method table.
+                if let Ty::Dyn(trait_def) = target {
                     let method = self
                         .traits
                         .get(&trait_def)
                         .and_then(|ms| ms.iter().position(|m| *m == def))
                         .ok_or("calls a `dyn` method it can't find")?;
-                    let fat = if extra_refs == 0 {
-                        self.expr(receiver)?
-                    } else {
-                        let mut place = self.place_or_temp(receiver)?;
-                        for _ in 0..extra_refs {
-                            place.projection.push(Projection::Deref);
-                        }
-                        Operand::Copy(place)
-                    };
-                    let mut operands = vec![fat];
-                    for a in args {
-                        operands.push(self.expr(a)?);
-                    }
                     let dest = self.temp(ty);
                     let target = self.new_block();
                     self.terminate(Terminator::CallDyn {
@@ -640,27 +664,6 @@ impl Builder<'_> {
                     });
                     self.current = target;
                     return Ok(Operand::Copy(Place::local(dest)));
-                }
-                // Borrow the receiver when the method takes `&self` or
-                // `&mut self` and it isn't a reference already.
-                let receiver_op = match (self.self_ty(def), self.ty(receiver)?) {
-                    (Some(Ty::Ref(m, _)), t) if !matches!(t, Ty::Ref(..)) => {
-                        let place = self.place_or_temp(receiver)?;
-                        let ref_ty = Ty::Ref(m, Box::new(t));
-                        let r = self.temp(ref_ty);
-                        let kind = if m {
-                            StatementKind::TwoPhaseBorrow
-                        } else {
-                            StatementKind::Temp
-                        };
-                        self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
-                        Operand::Copy(Place::local(r))
-                    }
-                    _ => self.expr(receiver)?,
-                };
-                let mut operands = vec![receiver_op];
-                for a in args {
-                    operands.push(self.expr(a)?);
                 }
                 Ok(self.call(def, operands, ty, e.span))
             }
@@ -1156,7 +1159,7 @@ impl Builder<'_> {
             "__copy" => Intrinsic::Copy,
             "__write" => Intrinsic::Write(ty_arg()),
             "__read" => Intrinsic::Read(ty_arg()),
-            "__ref" | "__mut" => Intrinsic::Ref(ty_arg()),
+            "__ref" | "__mut" | "__box" => Intrinsic::Ref(ty_arg()),
             "__reinterpret" => {
                 let args = self.types.call_type_args.get(&span)?;
                 let [from, to] = args.as_slice() else {
@@ -1483,9 +1486,9 @@ impl Builder<'_> {
             }
             ExprKind::Field { expr, name } => {
                 let mut place = self.place_or_temp(expr)?;
-                // Auto-deref: `p.x` on a `&P` is `(*p).x`.
+                // Auto-deref: `p.x` on a `&P` (or a `Box<P>`) is `(*p).x`.
                 let mut base = self.ty(expr)?;
-                while let Ty::Ref(_, inner) = base {
+                while let Ty::Ref(_, inner) | Ty::Box(inner) = base {
                     place.projection.push(Projection::Deref);
                     base = *inner;
                 }

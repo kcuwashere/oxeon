@@ -130,11 +130,7 @@ fn fields(data: &ast::VariantData, res: &Resolution) -> FieldList {
 /// The definition a path refers to, if it's defined in this file.
 pub fn path_def(res: &Resolution, path: &ast::Path) -> Option<DefId> {
     let last = path.segments.last()?;
-    let def = res.def_at(last.ident.span.start)?;
-    res.references
-        .iter()
-        .any(|r| r.span.start == last.ident.span.start && r.def == def)
-        .then_some(def)
+    res.use_at(last.ident.span.start)
 }
 
 /// A written type: primitives, the file's (non-generic) structs and enums,
@@ -162,7 +158,12 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
                                 .collect(),
                             _ => Vec::new(),
                         };
-                        Ty::Adt(def, args)
+                        match args.as_slice() {
+                            [t] if Some(def) == oxeon_types::prelude_struct(res, "Box") => {
+                                Ty::Box(Box::new(t.clone()))
+                            }
+                            _ => Ty::Adt(def, args),
+                        }
                     }
                     DefKind::GenericParam => Ty::Param(def),
                     _ => Ty::Unknown,
@@ -180,6 +181,16 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
                 _ => IntTy::from_name(name).map_or(Ty::Unknown, Ty::Int),
             }
         }
+        // `dyn Trait` for a trait in the file.
+        ast::TyKind::DynTrait(bounds) => bounds
+            .iter()
+            .find_map(|b| match b {
+                ast::GenericBound::Trait { path, .. } => {
+                    path_def(res, path).filter(|d| res.def(*d).kind == DefKind::Trait)
+                }
+                _ => None,
+            })
+            .map_or(Ty::Unknown, Ty::Dyn),
         _ => Ty::Unknown,
     }
 }

@@ -657,6 +657,91 @@ mod tests {
     }
 
     #[test]
+    fn boxes() {
+        use oxeon_runtime::Value::I32;
+        let src = "trait Shape { fn area(&self) -> i32; fn grow(&mut self, by: i32); }\n\
+                   struct Square { s: i32 }\n\
+                   struct Rect { w: i32, h: i32 }\n\
+                   impl Shape for Square { fn area(&self) -> i32 { self.s * self.s } fn grow(&mut self, by: i32) { self.s += by; } }\n\
+                   impl Shape for Rect { fn area(&self) -> i32 { self.w * self.h } fn grow(&mut self, by: i32) { self.w += by; } }\n\
+                   struct P { x: i32, y: i32 }\n\
+                   fn values(n: i32) -> i32 {\n\
+                       let mut b = Box::new(n);\n\
+                       *b += 1;\n\
+                       let mut p = Box::new(P { x: 1, y: 2 });\n\
+                       p.y = 10;\n\
+                       let nested = Box::new(Box::new(100));\n\
+                       *b + p.x + p.y + **nested\n\
+                   }\n\
+                   fn moved_out() -> i32 { let b = Box::new(P { x: 3, y: 4 }); let p = *b; p.x * p.y }\n\
+                   fn thin(n: i32) -> i32 { let mut b = Box::new(Square { s: n }); b.grow(1); b.area() }\n\
+                   fn one(n: i32) -> i32 { let mut b: Box<dyn Shape> = Box::new(Rect { w: n, h: 2 }); b.grow(1); b.area() }\n\
+                   fn make(kind: i32, n: i32) -> Box<dyn Shape> {\n\
+                       match kind { 0 => Box::new(Square { s: n }), _ => Box::new(Rect { w: n, h: n + 1 }) }\n\
+                   }\n\
+                   fn pick(square: i32, n: i32) -> i32 {\n\
+                       let s: Box<dyn Shape> = if square == 1 { Box::new(Square { s: n }) } else { Box::new(Rect { w: n, h: 1 }) };\n\
+                       s.area()\n\
+                   }\n\
+                   fn area_of(s: Box<dyn Shape>) -> i32 { s.area() }\n\
+                   fn list(n: i32) -> i32 {\n\
+                       let mut v: Vec<Box<dyn Shape>> = Vec::new();\n\
+                       v.push(make(0, n));\n\
+                       v.push(make(1, n));\n\
+                       v.push(Box::new(Square { s: 1 }));\n\
+                       for s in &mut v { s.grow(1); }\n\
+                       let mut total = 0;\n\
+                       for s in &v { total += s.area(); }\n\
+                       total * 1000 + area_of(Box::new(Rect { w: 2, h: 3 }))\n\
+                   }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args).unwrap();
+        assert_eq!(call("values", &[I32(5)]), [I32(6 + 1 + 10 + 100)]);
+        assert_eq!(call("moved_out", &[]), [I32(12)]);
+        assert_eq!(call("thin", &[I32(3)]), [I32(16)]);
+        assert_eq!(call("one", &[I32(4)]), [I32(10)]);
+        assert_eq!(call("pick", &[I32(1), I32(3)]), [I32(9)]);
+        assert_eq!(call("pick", &[I32(0), I32(3)]), [I32(3)]);
+        // Square 2, Rect 2x3 and Square 1, each grown by 1: Square 3,
+        // Rect 3x3 and Square 2.
+        assert_eq!(call("list", &[I32(2)]), [I32((9 + 9 + 4) * 1000 + 6)]);
+    }
+
+    #[test]
+    fn boxes_are_borrow_checked() {
+        let errors = |body: &str| {
+            super::compile(&format!("struct P {{ x: i32 }}\nfn f() {{ {body} }}"))
+                .err()
+                .map(|e| e.into_iter().map(|d| d.message).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        assert_eq!(
+            errors("let b = Box::new(1); let c = b; let d = b;"),
+            ["use of moved value `b`"]
+        );
+        assert_eq!(
+            errors("let mut b = Box::new(1); let r = &*b; let c = b; let x = *r;"),
+            ["cannot move out of `*b` because it is borrowed"]
+        );
+        assert_eq!(
+            errors("let mut b = Box::new(1); let r = &mut *b; let x = *b; *r = 2;"),
+            ["cannot use `*b` because it was mutably borrowed"]
+        );
+        assert_eq!(
+            errors("let b = Box::new(1); *b = 2;"),
+            ["cannot assign to `*b`, as `b` isn't declared `mut`"]
+        );
+        // Moving the value out of a box moves the box, as in Rust.
+        assert_eq!(
+            errors("let b = Box::new(P { x: 1 }); let p = *b; let q = p;"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            errors("let b = Box::new(P { x: 1 }); let p = *b; let q = b;"),
+            ["use of moved value `*b`"]
+        );
+    }
+
+    #[test]
     fn vec_macro() {
         use oxeon_runtime::Value::{I32, I64};
         let src = "#[derive(Clone, Copy)] struct Point { x: i32, y: i32 }\n\

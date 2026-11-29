@@ -537,7 +537,7 @@ impl Body {
         for p in &place.projection {
             ty = match p {
                 Projection::Deref => match ty {
-                    Ty::Ref(_, inner) => *inner,
+                    Ty::Ref(_, inner) | Ty::Box(inner) => *inner,
                     _ => Ty::Unknown,
                 },
                 Projection::Field { ty, .. } => ty.clone(),

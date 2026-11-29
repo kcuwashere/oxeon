@@ -994,7 +994,7 @@ impl Emitter<'_, '_> {
         for p in &place.projection {
             match p {
                 Projection::Deref => {
-                    let Ty::Ref(_, inner) = ty else {
+                    let (Ty::Ref(_, inner) | Ty::Box(inner)) = ty else {
                         return Err("dereferences something that isn't a reference".to_owned());
                     };
                     let pointer = match (local, mem) {
@@ -1123,6 +1123,15 @@ impl Emitter<'_, '_> {
                     self.emit(I::I32Const(vtable as i32));
                     self.store(POINTER, offset + 4);
                     Ok(())
+                }
+                // `&*b` for a `b: Box<dyn Trait>` (or a `&dyn Trait`): the
+                // same pointer and method table.
+                Rvalue::Ref(_, p) if p.projection.last() == Some(&Projection::Deref) => {
+                    let prefix = Place {
+                        local: p.local,
+                        projection: p.projection[..p.projection.len() - 1].to_vec(),
+                    };
+                    self.copy_operand_to(&Operand::Copy(prefix), base, offset)
                 }
                 _ => Err("computes a struct in a way it can't compile yet".to_owned()),
             },

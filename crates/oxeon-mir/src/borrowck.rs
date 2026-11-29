@@ -132,7 +132,8 @@ impl Checker<'_> {
                 .closures
                 .get(id)
                 .is_none_or(|c| c.captures.iter().all(|cap| self.is_copy(&cap.stored_ty()))),
-            Ty::Dyn(_) | Ty::Param(_) => false,
+            // A box owns its value: moved, like Rust's.
+            Ty::Dyn(_) | Ty::Param(_) | Ty::Box(_) => false,
         }
     }
 
@@ -277,9 +278,13 @@ impl Checker<'_> {
         };
         // Captured variables in a closure body are `env.N`: name them.
         let mut text = name.clone();
-        for p in &place.projection {
+        for (i, p) in place.projection.iter().enumerate() {
+            // `p.x` reaches through a reference or box by itself: `(*p).x`
+            // is written `p.x`.
+            let before_field =
+                matches!(place.projection.get(i + 1), Some(Projection::Field { .. }));
             text = match p {
-                Projection::Deref if text == "env" => text,
+                Projection::Deref if text == "env" || before_field => text,
                 Projection::Deref => format!("*{text}"),
                 Projection::Field { name, .. } => format!("{text}.{name}"),
                 Projection::Downcast(_) => text,
@@ -288,19 +293,24 @@ impl Checker<'_> {
         text
     }
 
-    /// The part of `place` before its first dereference, and the type of
-    /// the reference dereferenced there (if any).
+    /// The part of `place` before its first dereference of a reference, and
+    /// the type of that reference (if any). A box's value is owned by the
+    /// box, so `*b` is like a field of `b`, not behind a reference.
     fn through_reference(&self, place: &Place) -> Option<(Place, Ty)> {
-        let i = place
-            .projection
-            .iter()
-            .position(|p| *p == Projection::Deref)?;
-        let prefix = Place {
-            local: place.local,
-            projection: place.projection[..i].to_vec(),
-        };
-        let ty = self.body.place_ty(&prefix);
-        Some((prefix, ty))
+        for (i, p) in place.projection.iter().enumerate() {
+            if *p != Projection::Deref {
+                continue;
+            }
+            let prefix = Place {
+                local: place.local,
+                projection: place.projection[..i].to_vec(),
+            };
+            let ty = self.body.place_ty(&prefix);
+            if !matches!(ty, Ty::Box(_)) {
+                return Some((prefix, ty));
+            }
+        }
+        None
     }
 
     // ---- Mutability --------------------------------------------------------------
@@ -646,7 +656,7 @@ impl Checker<'_> {
         match ty {
             Ty::Ref(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(|t| self.may_hold_reference(t)),
-            Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => self.may_hold_reference(t),
+            Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => self.may_hold_reference(t),
             Ty::Closure(id) => self.types.closures.get(id).is_none_or(|c| {
                 c.captures
                     .iter()

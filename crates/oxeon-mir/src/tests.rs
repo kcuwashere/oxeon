@@ -247,7 +247,7 @@ fn mutability() {
     );
     assert_eq!(
         borrow_errors(&format!("{TYPES}fn g(r: &P) {{ r.x = 1; }}")),
-        ["cannot assign to `*r.x`, which is behind a `&` reference"]
+        ["cannot assign to `r.x`, which is behind a `&` reference"]
     );
     assert!(borrow_errors(&format!("{TYPES}fn g(r: &mut P) {{ r.x = 1; }}")).is_empty());
 }

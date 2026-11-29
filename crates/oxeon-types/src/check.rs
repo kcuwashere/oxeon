@@ -104,6 +104,10 @@ pub enum Ty {
     /// The type of one closure expression, by the start of its span. Its
     /// signature and captures are in [`TypeckResults::closures`].
     Closure(u32),
+    /// The prelude's `Box<T>`: a pointer that owns its value. It's laid out
+    /// like a reference (`Box<dyn Trait>` like `&dyn Trait`), but moved, not
+    /// copied.
+    Box(Box<Ty>),
     /// `dyn Trait`, behind a reference: `&dyn Shape` is a pointer to some
     /// type implementing the trait, plus that type's method table.
     Dyn(DefId),
@@ -121,7 +125,7 @@ impl Ty {
             Ty::Unknown | Ty::Infer(_) => false,
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().all(Ty::is_known),
             Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
-            Ty::Ref(_, t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => t.is_known(),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => t.is_known(),
             _ => true,
         }
     }
@@ -156,6 +160,7 @@ impl Ty {
             ),
             Ty::Ref(true, t) => format!("&mut {}", t.display(res)),
             Ty::Ref(false, t) => format!("&{}", t.display(res)),
+            Ty::Box(t) => format!("Box<{}>", t.display(res)),
             Ty::Array(t) => format!("[{}; _]", t.display(res)),
             Ty::Slice(t) => format!("[{}]", t.display(res)),
             Ty::Range(t) => format!("Range<{}>", t.display(res)),
@@ -186,6 +191,7 @@ impl Ty {
             Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(|t| t.subst(map)).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| t.subst(map)).collect()),
             Ty::Ref(m, t) => Ty::Ref(*m, Box::new(t.subst(map))),
+            Ty::Box(t) => Ty::Box(Box::new(t.subst(map))),
             Ty::Array(t) => Ty::Array(Box::new(t.subst(map))),
             Ty::Slice(t) => Ty::Slice(Box::new(t.subst(map))),
             Ty::Range(t) => Ty::Range(Box::new(t.subst(map))),
@@ -194,9 +200,10 @@ impl Ty {
         }
     }
 
+    /// The type behind any references and boxes (auto-deref).
     fn strip_refs(&self) -> &Ty {
         match self {
-            Ty::Ref(_, t) => t.strip_refs(),
+            Ty::Ref(_, t) | Ty::Box(t) => t.strip_refs(),
             t => t,
         }
     }
@@ -422,6 +429,8 @@ struct Tables<'a> {
     /// The prelude's `Vec`, which `vec![..]` builds. The prelude comes after
     /// the file, so it's the last top-level `Vec`.
     vec_def: Option<DefId>,
+    /// The prelude's `Box`, which is [`Ty::Box`].
+    box_def: Option<DefId>,
 }
 
 impl<'a> Tables<'a> {
@@ -441,11 +450,8 @@ impl<'a> Tables<'a> {
             fn_bounds: HashMap::new(),
             trait_bounds: HashMap::new(),
             consts: HashMap::new(),
-            vec_def: res
-                .defs
-                .iter()
-                .rposition(|d| d.kind == DefKind::Struct && d.parent.is_none() && d.name == "Vec")
-                .map(|i| DefId(i as u32)),
+            vec_def: prelude_struct(res, "Vec"),
+            box_def: prelude_struct(res, "Box"),
         }
     }
 
@@ -563,7 +569,10 @@ impl<'a> Tables<'a> {
                             } else {
                                 vec![Ty::Unknown; n]
                             };
-                            Ty::Adt(d, args)
+                            match args.as_slice() {
+                                [t] if Some(d) == self.box_def => Ty::Box(Box::new(t.clone())),
+                                _ => Ty::Adt(d, args),
+                            }
                         }
                         DefKind::GenericParam if allowed.contains(&d) => Ty::Param(d),
                         _ => Ty::Unknown,
@@ -805,10 +814,19 @@ impl Collect<'_, '_> {
 
 /// `Self` for an impl block: the implementing type, if it's in the file,
 /// with the impl's generic parameters (`impl<T> Wrapper<T>`).
+/// A struct the prelude defines. The prelude comes after the file, so it's
+/// the last top-level struct with that name.
+pub fn prelude_struct(res: &Resolution, name: &str) -> Option<DefId> {
+    res.defs
+        .iter()
+        .rposition(|d| d.kind == DefKind::Struct && d.parent.is_none() && d.name == name)
+        .map(|i| DefId(i as u32))
+}
+
 fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
     let allowed: HashSet<DefId> = tables.generics(&item.generics).into_iter().collect();
     match tables.lower(&item.self_ty, &Ty::Unknown, &allowed) {
-        t @ (Ty::Adt(..) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) => t,
+        t @ (Ty::Adt(..) | Ty::Box(_) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) => t,
         _ => Ty::Unknown,
     }
 }
@@ -1027,6 +1045,13 @@ struct FnCx<'t, 'a> {
     call_type_args: Vec<(Span, Vec<Ty>)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,
+    /// The type the next expression is expected to have (a function's
+    /// result, an annotated `let`, a parameter), when it's a `Box<dyn Trait>`
+    /// or `&dyn Trait`: branches of `if` and `match` are each coerced to it,
+    /// as in Rust, so they can hold different types.
+    expected: Option<Ty>,
+    /// The expectation of the expression being checked, for its branches.
+    branches: Option<Ty>,
     /// Values `vec![value; n]` copies, checked to be `Copy` once their
     /// types are known.
     copy_checks: Vec<(Span, Ty)>,
@@ -1055,6 +1080,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             closures: HashMap::new(),
             dyn_coercions: Vec::new(),
             copy_checks: Vec::new(),
+            expected: None,
+            branches: None,
             explicit_type_args: Vec::new(),
             expected_closure: None,
             diagnostics: Vec::new(),
@@ -1117,6 +1144,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.deep(t)).collect()),
             Ty::Adt(d, ts) => Ty::Adt(d, ts.iter().map(|t| self.deep(t)).collect()),
             Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.deep(&t))),
+            Ty::Box(t) => Ty::Box(Box::new(self.deep(&t))),
             Ty::Array(t) => Ty::Array(Box::new(self.deep(&t))),
             Ty::Slice(t) => Ty::Slice(Box::new(self.deep(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.deep(&t))),
@@ -1136,6 +1164,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.finalize(t)).collect()),
             Ty::Adt(d, ts) => Ty::Adt(d, ts.iter().map(|t| self.finalize(t)).collect()),
             Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.finalize(&t))),
+            Ty::Box(t) => Ty::Box(Box::new(self.finalize(&t))),
             Ty::Array(t) => Ty::Array(Box::new(self.finalize(&t))),
             Ty::Slice(t) => Ty::Slice(Box::new(self.finalize(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.finalize(&t))),
@@ -1194,6 +1223,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             (Ty::Closure(x), Ty::Closure(y)) => x == y,
             (Ty::Dyn(x), Ty::Dyn(y)) => x == y,
             (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && self.unify(x, y),
+            (Ty::Box(x), Ty::Box(y)) => self.unify(x, y),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => {
                 xs.len() == ys.len()
                     && xs
@@ -1217,6 +1247,36 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// A pointer to `ai` becoming a pointer to `ei`, a `dyn Trait`: checks
+    /// that the type implements the trait and records where it happens.
+    fn dyn_coercion(&mut self, ai: &Ty, ei: &Ty, span: Span) -> bool {
+        let Ty::Dyn(tr) = self.shallow(ei) else {
+            unreachable!()
+        };
+        let inner = self.deep(ai);
+        if let Ty::Adt(d, _) = inner {
+            let implemented = self
+                .t
+                .res
+                .impls
+                .iter()
+                .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
+            if !implemented {
+                let ty = self.t.res.def(d).name.clone();
+                let trait_name = self.t.res.def(tr).name.clone();
+                self.diagnostics.push(
+                            Diagnostic::error(
+                                format!("`{ty}` doesn't implement `{trait_name}`, so it can't be used as `dyn {trait_name}`"),
+                                span,
+                            )
+                            .with_code("trait_not_implemented"),
+                        );
+            }
+        }
+        self.dyn_coercions.push((span, inner, tr));
+        true
+    }
+
     /// Checks that a value of type `actual` can be used where `expected` is
     /// needed, allowing Rust's simple coercions.
     fn coerce(&mut self, actual: &Ty, expected: &Ty, span: Span) {
@@ -1229,31 +1289,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     && matches!(self.shallow(ei), Ty::Dyn(_))
                     && !matches!(self.shallow(ai), Ty::Dyn(_)) =>
             {
-                let Ty::Dyn(tr) = self.shallow(ei) else {
-                    unreachable!()
-                };
-                let inner = self.deep(ai);
-                if let Ty::Adt(d, _) = inner {
-                    let implemented = self
-                        .t
-                        .res
-                        .impls
-                        .iter()
-                        .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
-                    if !implemented {
-                        let ty = self.t.res.def(d).name.clone();
-                        let trait_name = self.t.res.def(tr).name.clone();
-                        self.diagnostics.push(
-                            Diagnostic::error(
-                                format!("`{ty}` doesn't implement `{trait_name}`, so it can't be used as `dyn {trait_name}`"),
-                                span,
-                            )
-                            .with_code("trait_not_implemented"),
-                        );
-                    }
-                }
-                self.dyn_coercions.push((span, inner, tr));
-                true
+                self.dyn_coercion(ai, ei, span)
+            }
+            // `Box<T>` where `Box<dyn Trait>` is expected.
+            (Ty::Box(ai), Ty::Box(ei))
+                if matches!(self.shallow(ei), Ty::Dyn(_))
+                    && !matches!(self.shallow(ai), Ty::Dyn(_)) =>
+            {
+                self.dyn_coercion(ai, ei, span)
             }
             // `&mut T` where `&T` is expected.
             (Ty::Ref(true, ai), Ty::Ref(false, ei)) => self.unify(ai, ei),
@@ -1297,7 +1340,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         f(ty);
         match ty {
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().for_each(|t| self.walk_ty(t, f)),
-            Ty::Ref(_, t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => self.walk_ty(t, f),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => {
+                self.walk_ty(t, f)
+            }
             _ => {}
         }
     }
@@ -1390,7 +1435,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(d, args) => {
                 self.t.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
             }
-            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Param(_) => false,
+            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Param(_) | Ty::Box(_) => false,
             Ty::Closure(_) => false,
         }
     }
@@ -1440,6 +1485,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             f.sig.ret.as_ref().map_or(Ty::Unit, |r| self.lower(r))
         };
         let ret = self.ret.clone();
+        self.expected = Some(ret.clone());
         let body_ty = self.block(body);
         let span = body.tail().map_or(body.span, |e| e.span);
         self.coerce(&body_ty, &ret, span);
@@ -1448,6 +1494,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
     // ---- Statements --------------------------------------------------------
 
     fn block(&mut self, block: &ast::Block) -> Ty {
+        // An expectation is for the block's value: its tail.
+        let tail_expected = self.expected.take();
         let saved = self.diverges;
         self.diverges = false;
         let mut ty = Ty::Unit;
@@ -1460,7 +1508,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         None => self.fresh(VarKind::General),
                     };
                     if let Some(init) = &l.init {
-                        let t = self.expr(init);
+                        let t = self.expr_expecting(init, &declared);
                         self.coerce(&t, &declared, init.span);
                     }
                     if let Some(e) = &l.else_block {
@@ -1469,6 +1517,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.pat(&l.pat, &declared, None);
                 }
                 StmtKind::Expr { expr, semi } => {
+                    if last && !semi {
+                        self.expected = tail_expected.clone();
+                    }
                     let t = self.expr(expr);
                     if matches!(self.shallow(&t), Ty::Never) {
                         self.diverges = true;
@@ -1493,21 +1544,41 @@ impl<'t, 'a> FnCx<'t, 'a> {
     // ---- Expressions -------------------------------------------------------
 
     fn expr(&mut self, e: &ast::Expr) -> Ty {
+        let expected = self.expected.take();
+        self.branches = expected.filter(|t| self.is_dyn_pointer(t));
         let ty = self.expr_inner(e);
         self.expr_types.push((e.span, ty.clone()));
         ty
     }
 
+    /// `expr` with an expected type (see [`FnCx::expected`]).
+    fn expr_expecting(&mut self, e: &ast::Expr, expected: &Ty) -> Ty {
+        self.expected = Some(expected.clone());
+        self.expr(e)
+    }
+
+    /// `Box<dyn Trait>`, or a reference to a `dyn Trait`.
+    fn is_dyn_pointer(&self, ty: &Ty) -> bool {
+        match self.shallow(ty) {
+            Ty::Box(t) | Ty::Ref(_, t) => matches!(self.shallow(&t), Ty::Dyn(_)),
+            _ => false,
+        }
+    }
+
     fn expr_inner(&mut self, e: &ast::Expr) -> Ty {
+        let branches = self.branches.take();
         match &e.kind {
             ExprKind::Lit(lit) => self.lit(lit),
             ExprKind::Path(path) => self.path_value(path),
-            ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Paren(inner) => match &branches {
+                Some(t) => self.expr_expecting(inner, t),
+                None => self.expr(inner),
+            },
             ExprKind::Unary { op, expr } => {
                 let t = self.expr(expr);
                 match op {
                     UnaryOp::Deref => match self.shallow(&t) {
-                        Ty::Ref(_, inner) => *inner,
+                        Ty::Ref(_, inner) | Ty::Box(inner) => *inner,
                         _ => Ty::Unknown,
                     },
                     UnaryOp::Not => {
@@ -1721,7 +1792,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.coerce(&t, &break_ty, block.span);
                     break_ty
                 }
-                None => self.block(block),
+                None => {
+                    self.expected = branches.clone();
+                    self.block(block)
+                }
             },
             ExprKind::Unsafe(b) | ExprKind::Const(b) => self.block(b),
             ExprKind::Async { block, .. } => {
@@ -1733,6 +1807,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::If { cond, then, else_ } => {
                 let c = self.expr(cond);
                 self.coerce(&c, &Ty::Bool, cond.span);
+                if let (Some(expected), Some(else_)) = (&branches, else_) {
+                    // Each branch becomes the expected `dyn` pointer.
+                    self.expected = Some(expected.clone());
+                    let then_ty = self.block(then);
+                    let span = then.tail().map_or(then.span, |t| t.span);
+                    self.coerce(&then_ty, expected, span);
+                    let else_ty = self.expr_expecting(else_, expected);
+                    self.coerce(&else_ty, expected, else_.span);
+                    return expected.clone();
+                }
                 let then_ty = self.block(then);
                 match else_ {
                     Some(else_) => {
@@ -1760,13 +1844,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             ExprKind::Match { scrutinee, arms } => {
                 let s = self.expr(scrutinee);
-                let result = self.fresh(VarKind::General);
+                // Each arm becomes the expected `dyn` pointer, if there is one.
+                let result = branches
+                    .clone()
+                    .unwrap_or_else(|| self.fresh(VarKind::General));
                 for arm in arms {
                     self.pat(&arm.pat, &s, None);
                     if let Some(g) = &arm.guard {
                         let t = self.expr(g);
                         self.coerce(&t, &Ty::Bool, g.span);
                     }
+                    self.expected = branches.clone();
                     let t = self.expr(&arm.body);
                     self.coerce(&t, &result, arm.body.span);
                 }
@@ -1865,11 +1953,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             ExprKind::Continue { .. } => Ty::Never,
             ExprKind::Return(value) => {
+                let ret = self.ret.clone();
                 let t = match value {
-                    Some(v) => self.expr(v),
+                    Some(v) => self.expr_expecting(v, &ret),
                     None => Ty::Unit,
                 };
-                let ret = self.ret.clone();
                 self.coerce(&t, &ret, value.as_ref().map_or(Span::default(), |v| v.span));
                 Ty::Never
             }
@@ -2082,6 +2170,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             // signature, not one nested inside the argument.
             if matches!(arg.kind, ExprKind::Closure(_)) {
                 self.expected_closure = bound.clone();
+            }
+            if let Some(p) = params.get(i) {
+                self.expected = Some(p.clone());
             }
             let t = self.expr(arg);
             self.expected_closure = None;

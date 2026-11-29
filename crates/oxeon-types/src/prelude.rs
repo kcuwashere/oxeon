@@ -129,6 +129,20 @@ impl<T> Vec<T> {
     }
 }
 
+/// A value on the heap, owned by the box: `Box::new(value)`. A
+/// `Box<dyn Trait>` holds any type implementing the trait. The memory is the
+/// call's, so it's freed when the system returns.
+pub struct Box<T> { ptr: usize }
+
+impl<T> Box<T> {
+    /// Moves `value` to the heap.
+    pub fn new(value: T) -> Box<T> {
+        let p = __alloc(__size_of::<T>(), __align_of::<T>());
+        __write(p, value);
+        __box(p)
+    }
+}
+
 // Memory intrinsics, for the prelude's own types. Code generation does
 // these directly; their bodies never run.
 pub fn __alloc(size: usize, align: usize) -> usize { panic!() }
@@ -141,6 +155,8 @@ pub fn __read<T>(addr: usize) -> T { panic!() }
 pub fn __ref<'a, T>(addr: usize) -> &'a T { panic!() }
 pub fn __mut<'a, T>(addr: usize) -> &'a mut T { panic!() }
 pub fn __copy(dst: usize, src: usize, len: usize) { panic!() }
+/// The box owning the value at `addr`.
+pub fn __box<T>(addr: usize) -> Box<T> { panic!() }
 // One WebAssembly instruction each, on `u32`/`u64` or `f32`/`f64`.
 pub fn __popcnt<T>(x: T) -> T { panic!() }
 pub fn __clz<T>(x: T) -> T { panic!() }

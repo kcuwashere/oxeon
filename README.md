@@ -31,7 +31,7 @@ App::new()
     .run();
 ```
 
-> **Status:** early development. Mods run in Bevy: systems that take `Res`/`ResMut` of the game's resources, `Commands`, `MessageReader`/`MessageWriter`, and `Query`s over the game's components and their own (with `Entity`, `With`, `Without`, `Changed` and `Added`) run in `Startup` and `Update`, with fuel limits and hot reloading. The compiler handles numbers, structs, enums and tuples by value, `match` and patterns, control flow and methods; generics, closures, traits (static dispatch and `&dyn Trait`), `Option` and `Result` with `?` and their methods, `Vec<T>` and `vec!`, Rust's methods on numbers (`count_ones`, `sqrt`, `round`, ...), all checked by a borrow checker like Rust's. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** early development. Mods run in Bevy: systems that take `Res`/`ResMut` of the game's resources, `Commands`, `MessageReader`/`MessageWriter`, and `Query`s over the game's components and their own (with `Entity`, `With`, `Without`, `Changed` and `Added`) run in `Startup` and `Update`, with fuel limits and hot reloading. The compiler handles numbers, structs, enums and tuples by value, `match` and patterns, control flow and methods; generics, closures, traits (static dispatch and `&dyn Trait`), `Option` and `Result` with `?` and their methods, `Vec<T>` and `vec!`, `Box<T>` and `Box<dyn Trait>`, Rust's methods on numbers (`count_ones`, `sqrt`, `round`, ...), all checked by a borrow checker like Rust's. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Features (planned)
 
