@@ -944,3 +944,17 @@ fn associated_functions_through_bounds() {
     assert_eq!(r.call::<u32, u32>("pair", 5), 15);
     assert_eq!(r.call::<u32, u32>("number", 5), 105);
 }
+
+/// `&r` where `r: &T` passes as `&T`, and `&mut m` where `m: &mut T` as
+/// `&mut T`: Rust's deref coercion, as with `&res` for a `Res<T>`.
+#[test]
+fn references_to_references_coerce() {
+    let mut r = Run::new(
+        "struct Count { n: u32 }\n\
+         fn read(c: &Count) -> u32 { c.n }\n\
+         fn bump(c: &mut Count) { c.n += 1; }\n\
+         fn through(c: &mut Count) -> u32 { bump(&mut c); bump(&mut c); read(&c) }\n\
+         pub fn run() -> u32 { let mut c = Count { n: 40 }; through(&mut c) }",
+    );
+    assert_eq!(r.call::<(), u32>("run", ()), 42);
+}

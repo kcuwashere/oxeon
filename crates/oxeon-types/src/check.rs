@@ -329,6 +329,10 @@ pub struct TypeckResults {
     /// Where a reference becomes a `&dyn Trait` (by the expression's span):
     /// the referenced type and the trait.
     pub dyn_coercions: HashMap<Span, (Ty, DefId)>,
+    /// Where a reference to a reference is passed as the inner reference
+    /// (`&arena` as `&Arena` when `arena: Res<Arena>`), by the expression's
+    /// span: how many references to look through.
+    pub deref_coercions: HashMap<Span, u32>,
     /// Operators on structs and enums (`a + b`, `-a`, `a += b`), by the
     /// expression's span: the method they call (`Add::add` of the type's
     /// impl). Its type arguments are in [`TypeckResults::call_type_args`].
@@ -1266,6 +1270,7 @@ struct FnCx<'t, 'a> {
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,
+    deref_coercions: Vec<(Span, u32)>,
     /// The type the next expression is expected to have (a function's
     /// result, an annotated `let`, a parameter), when it's a `Box<dyn Trait>`
     /// or `&dyn Trait`: branches of `if` and `match` are each coerced to it,
@@ -1310,6 +1315,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             fn_returns: Vec::new(),
             closures: HashMap::new(),
             dyn_coercions: Vec::new(),
+            deref_coercions: Vec::new(),
             copy_checks: Vec::new(),
             format_checks: Vec::new(),
             resource_checks: Vec::new(),
@@ -1514,7 +1520,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// Checks that a value of type `actual` can be used where `expected` is
     /// needed, allowing Rust's simple coercions.
     fn coerce(&mut self, actual: &Ty, expected: &Ty, span: Span) {
-        let (a, e) = (self.shallow(actual), self.shallow(expected));
+        let (mut a, e) = (self.shallow(actual), self.shallow(expected));
+        // Deref coercion: `&&T` (or `&mut &mut T`) where `&T` (`&mut T`)
+        // is expected, as with `&res` for a `Res<T>`.
+        if let Ty::Ref(m2, ei) = &e
+            && !matches!(
+                self.shallow(ei),
+                Ty::Ref(..) | Ty::Infer(_) | Ty::Unknown | Ty::Dyn(_)
+            )
+        {
+            let mut derefs = 0;
+            while let Ty::Ref(m1, ai) = &a
+                && let Ty::Ref(m3, inner) = self.shallow(ai)
+                && (!*m2 || (*m1 && m3))
+            {
+                a = Ty::Ref(m3, inner);
+                derefs += 1;
+            }
+            if derefs > 0 {
+                self.deref_coercions.push((span, derefs));
+            }
+        }
         let ok = match (&a, &e) {
             // `&T` (or `&mut T`) where `&dyn Trait` is expected, for a type
             // that implements the trait.
@@ -1757,6 +1783,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             };
             out.closures.insert(*id, info);
         }
+        out.deref_coercions
+            .extend(self.deref_coercions.iter().copied());
         for (span, ty, tr) in &self.dyn_coercions {
             out.dyn_coercions.insert(*span, (self.finalize(ty), *tr));
         }

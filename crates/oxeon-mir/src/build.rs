@@ -496,7 +496,22 @@ impl Builder<'_> {
         let saved = std::mem::replace(&mut self.span, e.span);
         let value = self.expr_value(e);
         self.span = saved;
-        let value = value?;
+        let mut value = value?;
+        // `&res` passed as `&T`: look through the outer references.
+        if let Some(&n) = self.types.deref_coercions.get(&e.span) {
+            let mut ty = self.ty(e)?;
+            for _ in 0..n {
+                let Ty::Ref(mutable, inner) = ty else {
+                    return Err("looks through something that isn't a reference".to_owned());
+                };
+                let t = self.temp(Ty::Ref(mutable, inner.clone()));
+                self.assign(Place::local(t), Rvalue::Use(value));
+                let mut place = Place::local(t);
+                place.projection.push(Projection::Deref);
+                value = Operand::Copy(place);
+                ty = *inner;
+            }
+        }
         let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
             return Ok(value);
         };
