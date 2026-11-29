@@ -105,7 +105,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `OxeonAppExt::add_mod_source`: a game gives mods Oxeon code of its own (methods on its types, constants, enums), compiled with them and shown to editors with the bindings
 - [x] `ModReport::Loaded` carries the compiler's notes (functions it couldn't compile yet, and why)
 - [x] `OxeonPlugin::restart_on_reload`: reloading or removing a mod despawns what it spawned and removes its resources, so each version starts from scratch (for editors and playgrounds)
-- [ ] Hot reload: mod state carried over through reflection
+- [x] Hot reload keeps data when a mod's component or resource changes: values move to the new layout by field name (or `#[oxeon(was = "old")]`), numbers convert, new fields start at zero, and `add_mod_migration` lets the game rewrite values matching by name can't follow (also used when loading saves)
 - [x] Bevy's math types in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat` with glam's constants, methods and operators (`Copy`, as in glam), and `Transform`'s methods when the game exposes it
 - [x] Mods from source text (`LoadModSource`, `UnloadMod`), for editors and playgrounds, and a `ModReport` message for each mod: loaded (with its systems), doesn't compile (with the errors, and whether the previous version keeps running) or disabled (with the system and why)
 - [x] Mod-defined components: dynamic Bevy components named `{mod path}::{Name}`, kept across reloads with the same layout

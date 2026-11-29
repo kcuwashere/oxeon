@@ -1141,3 +1141,52 @@ fn mod_data_is_saved_and_loaded() {
         "{logs:?} {new_ids:?}"
     );
 }
+
+/// A reload that changes a component's or resource's fields keeps what
+/// entities hold: by field name or earlier name, numbers converted, the
+/// game's migrations applied, new fields at zero.
+#[test]
+fn reloads_move_data_to_new_layouts() {
+    let mut app = game("tests");
+    app.add_mod_migration("Unit", |v| {
+        if let oxeon::save::SavedValue::Struct(f) = v
+            && let Some(oxeon::save::SavedValue::Float(hp)) = f.get_mut("hp")
+        {
+            *hp *= 2.0;
+        }
+    });
+    load_source(
+        &mut app,
+        "#[derive(Component)] struct Unit { hp: f32, tag: u8 }\n\
+         #[derive(Resource, Default)] struct Tally { points: u32 }\n\
+         fn spawn(mut commands: Commands) { commands.spawn(Unit { hp: 3.5, tag: 7 }); }\n\
+         fn score(mut s: ResMut<Tally>) { s.points += 10; }\n\
+         pub fn plugin(app: &mut App) { app.init_resource::<Tally>(); app.add_systems(Startup, spawn); app.add_systems(Update, score); }",
+    );
+    next_reports(&mut app);
+    app.update();
+    // The new version: `hp` is `health` (an f64), `tag` is gone, `armor` is
+    // new, and `points` is a u64. It spawns nothing.
+    load_source(
+        &mut app,
+        "#[derive(Component)] struct Unit { #[oxeon(was = \"hp\")] health: f64, armor: u8 }\n\
+         #[derive(Resource, Default)] struct Tally { points: u64, bonus: u32 }\n\
+         fn show(s: Res<Tally>, q: Query<&Unit>) { for u in &q { println!(\"{} {} {} {}\", u.health, u.armor, s.points, s.bonus); } }\n\
+         pub fn plugin(app: &mut App) { app.init_resource::<Tally>(); app.add_systems(Update, show); }",
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        matches!(&reports[..], [ModReport::Loaded { .. }]),
+        "{reports:?}"
+    );
+    drain_logs(&mut app);
+    app.update();
+    let logs: Vec<String> = drain_logs(&mut app).into_iter().map(|l| l.1).collect();
+    // One unit (the old one, moved), health 3.5 doubled, points kept.
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    let parts: Vec<&str> = logs[0].split(' ').collect();
+    assert_eq!(parts[0], "7");
+    assert_eq!(parts[1], "0");
+    assert!(parts[2].parse::<u64>().unwrap() >= 20, "{logs:?}");
+    assert_eq!(parts[3], "0");
+}

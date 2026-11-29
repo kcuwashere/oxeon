@@ -51,6 +51,9 @@ pub struct TypeInfo {
     pub doc: Option<String>,
     /// Each field's doc comment, in the layout's order.
     pub field_docs: Vec<Option<String>>,
+    /// Each field's earlier names, from `#[oxeon(was = "old")]`, in the
+    /// layout's order: data saved (or held) under those names moves to it.
+    pub field_aliases: Vec<Vec<String>>,
     pub layout: Layout,
 }
 
@@ -117,11 +120,35 @@ fn declared_types(
                     VariantData::Named(f) | VariantData::Tuple(f) => f.as_slice(),
                     VariantData::Unit => &[],
                 };
+                // `#[oxeon(was = "old")]`, as many as given.
+                let was = |attrs: &[oxeon_syntax::ast::Attribute]| -> Vec<String> {
+                    attrs
+                        .iter()
+                        .filter(|a| {
+                            a.path
+                                .segments
+                                .last()
+                                .is_some_and(|s| s.ident.name == "oxeon")
+                        })
+                        .flat_map(|a| {
+                            let text = &source[a.span.range()];
+                            text.split("was")
+                                .skip(1)
+                                .filter_map(|rest| {
+                                    let rest = rest.trim_start().strip_prefix('=')?.trim_start();
+                                    let rest = rest.strip_prefix('"')?;
+                                    Some(rest[..rest.find('"')?].to_owned())
+                                })
+                                .collect::<Vec<_>>()
+                        })
+                        .collect()
+                };
                 out.push(TypeInfo {
                     path: format!("{prefix}{}", s.name.name),
                     derives,
                     doc: doc(&item.attrs),
                     field_docs: fields.iter().map(|f| doc(&f.attrs)).collect(),
+                    field_aliases: fields.iter().map(|f| was(&f.attrs)).collect(),
                     layout: layout.clone(),
                 });
             }
@@ -1005,6 +1032,7 @@ mod tests {
              #[derive(Component, Clone, Copy)]\n\
              pub struct Health {\n\
                  /// Hit points.\n\
+                 #[oxeon(was = \"health\", was = \"life\")]\n\
                  pub hp: f32,\n\
                  pub alive: bool,\n\
              }\n\
@@ -1020,6 +1048,10 @@ mod tests {
         assert!(health.derives("Component"));
         assert_eq!(health.doc.as_deref(), Some("How healthy something is."));
         assert_eq!(health.field_docs, [Some("Hit points.".to_owned()), None]);
+        assert_eq!(
+            health.field_aliases,
+            [vec!["health".to_owned(), "life".to_owned()], vec![]]
+        );
         let fields: Vec<(&str, &str, u32)> = health
             .layout
             .fields
