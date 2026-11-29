@@ -14,6 +14,8 @@ pub fn core_prelude() -> &'static str {
         }
         text.push_str(&float_methods("f32", "u32"));
         text.push_str(&float_methods("f64", "u64"));
+        text.push_str(LIBM);
+        text.push_str(&f32_libm());
         text
     })
 }
@@ -432,4 +434,35 @@ fn float_methods(ty: &str, bits: &str) -> String {
          pub fn from_bits(v: {bits}) -> {ty} {{ __reinterpret(v) }}\n\
          }}\n"
     )
+}
+
+/// The math functions WebAssembly has no instructions for (`sin`, `exp`,
+/// `ln`, `powf`, ...), written in Oxeon for `f64`.
+const LIBM: &str = include_str!("libm.ox");
+
+/// The `f32` math functions: computed in `f64`, then rounded.
+fn f32_libm() -> String {
+    let mut text = String::from("\nimpl f32 {\n");
+    for name in [
+        "sin", "cos", "tan", "asin", "acos", "atan", "exp", "exp2", "exp_m1", "ln", "log2",
+        "log10", "ln_1p", "cbrt", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
+    ] {
+        text.push_str(&format!(
+            "    /// Like `f64::{name}`, rounded to `f32`.\n    pub fn {name}(self) -> f32 {{ (self as f64).{name}() as f32 }}\n"
+        ));
+    }
+    for (name, other) in [
+        ("atan2", "other"),
+        ("powf", "n"),
+        ("hypot", "other"),
+        ("log", "base"),
+    ] {
+        text.push_str(&format!(
+            "    /// Like `f64::{name}`, rounded to `f32`.\n    pub fn {name}(self, {other}: f32) -> f32 {{ (self as f64).{name}({other} as f64) as f32 }}\n"
+        ));
+    }
+    text.push_str(
+        "    /// The sine and the cosine, together.\n    pub fn sin_cos(self) -> (f32, f32) { (self.sin(), self.cos()) }\n}\n",
+    );
+    text
 }

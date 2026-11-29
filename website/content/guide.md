@@ -108,6 +108,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range) and `for x in &v` or `&mut v`. Memory comes from an arena that's freed after each system call, and each mod's memory is capped
 - A borrow checker like Rust's: moves (including partial moves) and `Copy` types, `mut` and `&mut`, and conflicting borrows with non-lexical lifetimes. Its errors appear in the editor as you type
 - Rust's methods on the primitive types, each compiled to its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max` and `clamp` on integers; `sqrt`, `floor`, `round`, `copysign`, `min`, `max`, `is_nan`, `powi` and `to_bits` on floats
+- The float functions WebAssembly has no instructions for, in software: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `ln`, `log2`, `log10`, `powf`, `cbrt`, `hypot`, the hyperbolic functions and more. `f32` results match Rust's, and `f64` results are within 2 ULP of them
 - `panic!`, which traps the mod
 - Inline `mod` blocks and `use` declarations within a file
 
@@ -147,7 +148,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - `async`/`.await`, with the host's executor doing the work
 - Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
 - `core::arch::wasm32`: SIMD and memory intrinsics, with Rust's names
-- Float functions that need a math library, such as `sin`, `exp` and `powf`, and `mul_add`
+- `mul_add`, which must round once, so it needs a software version
 - Oxeon-only extensions: compile-time evaluation beyond `const fn`
 
 The [examples](/examples/) show what code using these features is meant to look like. Each one says which parts work today.
