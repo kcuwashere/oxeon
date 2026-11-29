@@ -34,20 +34,44 @@
     <section class="play-editor" aria-label="Mods">
       <div class="play-bar">
         <div class="play-tabs" role="tablist" aria-label="Mod files"></div>
-        <button type="button" class="play-button" id="new-mod" title="Add a mod">+ New</button>
-        <button type="button" class="play-button" id="reset-mod" title="Undo your changes to this mod">Reset</button>
+        <div class="play-menu">
+          <button type="button" class="play-button" id="add-mod" aria-haspopup="menu" aria-expanded="false" title="Add a mod: an empty one, or an example">+ Add</button>
+          <div class="play-menu-list" id="add-menu" role="menu" aria-label="Add a mod" hidden></div>
+        </div>
+      </div>
+      <div class="play-bar play-actions">
+        <button type="button" class="play-button play-small" id="reset-mod" title="Undo your changes to this mod (Ctrl+Z brings them back)">Reset</button>
+        <button type="button" class="play-button play-small" id="download-mod" title="Download this mod as a .ox file">Download</button>
+        <button type="button" class="play-button play-small" id="share-mod" title="Copy a link to this mod">Share</button>
+        <span class="play-spacer"></span>
+        <span class="play-keys"><kbd>Ctrl</kbd>+<kbd>S</kbd> runs now</span>
         <label class="play-toggle" title="Run every mod at once, instead of only the open one"><input type="checkbox" id="run-all"> Run all</label>
       </div>
-      <div id="editor" class="play-code"></div>
+      <div class="play-code-box">
+        <div id="editor" class="play-code"></div>
+        <div class="play-empty" id="empty" hidden>
+          <p>No mods open.</p>
+          <p>Use <strong>+ Add</strong> for an empty mod or one of the examples.</p>
+        </div>
+      </div>
     </section>
 
+    <div class="play-split" id="split" role="separator" aria-orientation="vertical" aria-label="Resize the editor and the game" aria-valuemin="20" aria-valuemax="80" tabindex="0"></div>
+
     <section class="play-game" aria-label="Game">
+      <div class="play-bar">
+        <button type="button" class="play-button play-small" id="pause" aria-pressed="false" title="Pause or resume the game">Pause</button>
+        <button type="button" class="play-button play-small" id="restart" title="Start the running mods over">Restart</button>
+        <span class="play-spacer"></span>
+        <button type="button" class="play-button play-small" id="fullscreen" title="Full screen (Esc to leave)">Full screen</button>
+      </div>
       <div class="play-canvas">
         <canvas id="game" tabindex="0" aria-label="The game. Click it to use the keyboard."></canvas>
         <div class="play-loading" id="loading">Loading the game…</div>
+        <button type="button" class="play-paused" id="paused" hidden>Paused: click to resume</button>
       </div>
       <div class="play-hint">
-        <p>Click the game to give it the keyboard. Your changes run as you type, and stay in this browser. <code>info!</code> and <code>println!</code> print below.</p>
+        <p>Click the game to give it the keyboard. Changes run as you type and stay in this browser. <code>info!</code> and <code>println!</code> print below.</p>
         <button type="button" class="play-button play-small" id="clear-console" title="Clear the console">Clear</button>
       </div>
       <div class="play-console" id="console" role="log" aria-live="polite"></div>

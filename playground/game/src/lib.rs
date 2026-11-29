@@ -91,6 +91,7 @@ pub fn app(canvas: Option<String>) -> App {
     .insert_resource(ClearColor(Color::srgb(0.06, 0.07, 0.10)))
     .add_plugins(ModApi)
     .add_systems(Startup, setup)
+    .init_resource::<Paused>()
     .add_systems(PreUpdate, (read_input, measure_arena))
     .add_systems(PostUpdate, (draw_shapes, show_hud));
     app
@@ -102,18 +103,22 @@ pub struct ModApi;
 
 impl Plugin for ModApi {
     fn build(&self, app: &mut App) {
-        app.add_plugins(OxeonPlugin::default())
-            .expose_to_mods::<Transform>()
-            .expose_to_mods::<Shape>()
-            .expose_to_mods::<Keys>()
-            .expose_to_mods::<Arena>()
-            .expose_to_mods::<Hud>()
-            .expose_to_mods::<Random>()
-            .init_resource::<Keys>()
-            .init_resource::<Arena>()
-            .init_resource::<Hud>()
-            .init_resource::<Random>()
-            .add_systems(PreUpdate, reseed);
+        // Each edit restarts the mod: what the old version spawned goes.
+        app.add_plugins(OxeonPlugin {
+            restart_on_reload: true,
+            ..default()
+        })
+        .expose_to_mods::<Transform>()
+        .expose_to_mods::<Shape>()
+        .expose_to_mods::<Keys>()
+        .expose_to_mods::<Arena>()
+        .expose_to_mods::<Hud>()
+        .expose_to_mods::<Random>()
+        .init_resource::<Keys>()
+        .init_resource::<Arena>()
+        .init_resource::<Hud>()
+        .init_resource::<Random>()
+        .add_systems(PreUpdate, reseed);
     }
 }
 
@@ -139,13 +144,27 @@ fn setup(mut commands: Commands) {
     ));
 }
 
+/// The page paused the game: time stands still and mods see no input.
+#[derive(Resource, Default)]
+pub struct Paused(pub bool);
+
 fn read_input(
+    paused: Res<Paused>,
     keys: Res<ButtonInput<KeyCode>>,
     mouse: Res<ButtonInput<MouseButton>>,
     windows: Query<&Window>,
     cameras: Query<(&Camera, &GlobalTransform)>,
     mut state: ResMut<Keys>,
 ) {
+    if paused.0 {
+        let (x, y) = (state.mouse_x, state.mouse_y);
+        *state = Keys {
+            mouse_x: x,
+            mouse_y: y,
+            ..default()
+        };
+        return;
+    }
     let any = |codes: &[KeyCode]| codes.iter().any(|c| keys.pressed(*c));
     state.left = any(&[KeyCode::ArrowLeft, KeyCode::KeyA]);
     state.right = any(&[KeyCode::ArrowRight, KeyCode::KeyD]);
