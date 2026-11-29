@@ -232,6 +232,18 @@ h2 { font-size: clamp(30px, 4vw, 40px); font-weight: 750; }
   border-radius: 12px;
 }
 
+.editor-card {
+  margin-top: 20px;
+  padding: 20px 22px;
+  background: var(--ink-850);
+  border: 1px solid var(--ink-800);
+  border-radius: 12px;
+}
+.editor-card h3 { font-size: 17px; margin-bottom: 8px; }
+.editor-card p { margin: 0; color: var(--text-dim); font-size: 15.5px; }
+.editor-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px !important; }
+.btn-small { padding: 8px 14px; font-size: 14px; }
+
 /* Roadmap */
 .roadmap { list-style: none; margin: 0; padding: 0; position: relative; }
 .roadmap::before {
