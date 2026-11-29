@@ -5,6 +5,7 @@
   "version": "0.0.1",
   "publisher": "oxeon",
   "license": "MIT OR Apache-2.0",
+  "homepage": "https://oxeon.dev",
   "repository": {
     "type": "git",
     "url": "https://github.com/kcuwashere/oxeon",
@@ -13,8 +14,17 @@
   "bugs": {
     "url": "https://github.com/kcuwashere/oxeon/issues"
   },
-  "categories": ["Programming Languages"],
-  "keywords": ["oxeon", "bevy", "modding", "rust", "wasm"],
+  "categories": [
+    "Programming Languages",
+    "Snippets"
+  ],
+  "keywords": [
+    "oxeon",
+    "bevy",
+    "modding",
+    "rust",
+    "wasm"
+  ],
   "engines": {
     "vscode": "^1.91.0"
   },
@@ -23,9 +33,18 @@
     "languages": [
       {
         "id": "oxeon",
-        "aliases": ["Oxeon", "oxeon"],
-        "extensions": [".ox"],
-        "configuration": "./language-configuration.json"
+        "aliases": [
+          "Oxeon",
+          "oxeon"
+        ],
+        "extensions": [
+          ".ox"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./images/file-icon.svg",
+          "dark": "./images/file-icon.svg"
+        }
       }
     ],
     "grammars": [
@@ -42,6 +61,12 @@
         "category": "Oxeon"
       },
       {
+        "command": "oxeon.showSyntaxTree",
+        "title": "Show Syntax Tree",
+        "category": "Oxeon",
+        "enablement": "editorLangId == oxeon"
+      },
+      {
         "command": "oxeon.showOutput",
         "title": "Show Language Server Output",
         "category": "Oxeon"
@@ -51,23 +76,46 @@
       "title": "Oxeon",
       "properties": {
         "oxeon.server.path": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "default": null,
           "markdownDescription": "Path to the `oxeon-lsp` executable. When empty, `oxeon-lsp` is looked up on your `PATH`."
         },
         "oxeon.server.extraEnv": {
           "type": "object",
           "default": {},
-          "additionalProperties": { "type": "string" },
+          "additionalProperties": {
+            "type": "string"
+          },
           "markdownDescription": "Extra environment variables for the language server, for example `{ \"RUST_BACKTRACE\": \"1\" }`."
         },
         "oxeon.trace.server": {
           "type": "string",
-          "enum": ["off", "messages", "verbose"],
+          "enum": [
+            "off",
+            "messages",
+            "verbose"
+          ],
           "default": "off",
           "description": "Log the messages exchanged with the language server to the output panel."
         }
       }
+    },
+    "snippets": [
+      {
+        "language": "oxeon",
+        "path": "./snippets/oxeon.json"
+      }
+    ],
+    "menus": {
+      "commandPalette": [
+        {
+          "command": "oxeon.showSyntaxTree",
+          "when": "editorLangId == oxeon"
+        }
+      ]
     }
   },
   "scripts": {
@@ -75,9 +123,11 @@
     "watch": "npm run build -- --watch",
     "typecheck": "tsc --noEmit",
     "grammar": "python3 scripts/gen-grammar.py",
-    "test": "node --test test/",
-    "package": "npm run typecheck && npm run build -- --minify && vsce package",
-    "vscode:prepublish": "npm run build -- --minify"
+    "test": "node --test test/grammar.test.mjs",
+    "package": "node scripts/package.mjs",
+    "vscode:prepublish": "npm run build -- --minify",
+    "package:universal": "npm run typecheck && vsce package --no-dependencies",
+    "test:e2e": "npm run build && node test/e2e/runTest.mjs"
   },
   "dependencies": {
     "vscode-languageclient": "^12.0.0"
@@ -85,10 +135,17 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "~1.91.0",
+    "@vscode/test-electron": "^3.1.0",
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
+    "mocha": "^12.0.3",
     "typescript": "^5.9.0",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.3.2"
+  },
+  "icon": "images/icon.png",
+  "galleryBanner": {
+    "color": "#1d1b2e",
+    "theme": "dark"
   }
 }

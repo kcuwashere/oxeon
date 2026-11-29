@@ -223,3 +223,17 @@ fn unknown_requests_get_an_error_not_a_crash() {
     assert_eq!(response.id, id);
     assert!(response.response_result.is_err());
 }
+
+#[test]
+fn syntax_tree_request() {
+    let mut client = Client::start();
+    client.open(URI, "fn answer() -> i32 { 42 }");
+    client.diagnostics();
+    let tree = client.request("oxeon/syntaxTree", json!({ "textDocument": { "uri": URI } }));
+    let tree = tree.as_str().expect("tree is a string");
+    assert!(tree.contains("name: \"answer\""), "{tree}");
+    assert!(tree.contains("text: \"42\""), "{tree}");
+
+    let missing = client.request("oxeon/syntaxTree", json!({ "textDocument": { "uri": "file:///nope.ox" } }));
+    assert!(missing.is_null());
+}
