@@ -1291,6 +1291,9 @@ struct FnCx<'t, 'a> {
     explicit_type_args: Vec<Ty>,
     /// The `Self` type of a trait method called as `T::f(..)`.
     explicit_self: Option<Ty>,
+    /// The expected element type of the `vec![..]` being checked, when it's
+    /// a pointer to a trait object.
+    vec_elements: Option<Ty>,
     /// The signature a closure argument is expected to have, from the
     /// callee's `Fn` bound (so `|v| v + 1` gets its parameter types).
     expected_closure: Option<(Vec<Ty>, Ty)>,
@@ -1323,6 +1326,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             branches: None,
             explicit_type_args: Vec::new(),
             explicit_self: None,
+            vec_elements: None,
             expected_closure: None,
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
@@ -1638,11 +1642,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let (Some(args), Some(vec)) = (&m.args, self.t.vec_def) else {
             return Ty::Unknown;
         };
+        let expected_elem = self.vec_elements.take();
         let elem = self.fresh(VarKind::General);
         match args {
             ast::MacroArgs::List(es) => {
+                if let Some(expected) = &expected_elem {
+                    self.unify(&elem, expected);
+                }
                 for e in es {
-                    let t = self.expr(e);
+                    let t = match &expected_elem {
+                        Some(expected) => self.expr_expecting(e, expected),
+                        None => self.expr(e),
+                    };
                     self.coerce(&t, &elem, e.span);
                 }
             }
@@ -1945,6 +1956,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     fn expr(&mut self, e: &ast::Expr) -> Ty {
         let expected = self.expected.take();
+        // `vec![..]` where a `Vec<Box<dyn Trait>>` is expected: each element
+        // is expected to be a `Box<dyn Trait>`.
+        self.vec_elements = match expected.as_ref().map(|t| self.shallow(t)) {
+            Some(Ty::Adt(d, args)) if Some(d) == self.t.vec_def && args.len() == 1 => {
+                Some(args[0].clone()).filter(|t| self.is_dyn_pointer(t))
+            }
+            _ => None,
+        };
         self.branches = expected.filter(|t| self.is_dyn_pointer(t));
         let ty = self.expr_inner(e);
         self.expr_types.push((e.span, ty.clone()));
