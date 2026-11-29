@@ -1,5 +1,4 @@
-//! Every `.ox` file under `examples/` must lex without errors.
-//! Extend this to parsing once the parser exists.
+//! Every `.ox` file under `examples/` must lex and parse without errors.
 
 use std::path::{Path, PathBuf};
 
@@ -15,7 +14,7 @@ fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 #[test]
-fn all_examples_lex() {
+fn all_examples_parse() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
     if !root.exists() {
         return; // not available when built from the published crate
@@ -23,15 +22,29 @@ fn all_examples_lex() {
     let mut files = Vec::new();
     ox_files(&root, &mut files);
     files.sort();
-    assert!(files.len() >= 15, "expected the syntax examples, found {}", files.len());
+    assert!(
+        files.len() >= 15,
+        "expected the syntax examples, found {}",
+        files.len()
+    );
 
     let mut failures = Vec::new();
     for file in &files {
         let source = std::fs::read_to_string(file).unwrap();
-        let (_, diagnostics) = oxeon_syntax::lex(&source);
+        let parsed = oxeon_syntax::parse(&source);
+        assert!(
+            !parsed.file.items.is_empty(),
+            "{} parsed to nothing",
+            file.display()
+        );
+        let diagnostics = parsed.diagnostics;
         for d in diagnostics {
             failures.push(d.render_plain(&file.display().to_string(), &source));
         }
     }
-    assert!(failures.is_empty(), "lex errors:\n{}", failures.join("\n"));
+    assert!(
+        failures.is_empty(),
+        "parse errors:\n{}",
+        failures.join("\n")
+    );
 }

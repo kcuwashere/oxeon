@@ -1,0 +1,1007 @@
+//! Expressions, statements and blocks.
+//!
+//! Precedence, loosest first: assignment, range, `||`, `&&`, comparison,
+//! `|`, `^`, `&`, shifts, `+ -`, `* / %`, `as`, unary, postfix.
+
+use super::path::PathMode;
+use super::{Parser, T};
+use crate::ast::*;
+use crate::lexer::TokenKind;
+use oxeon_diagnostics::Span;
+
+/// Context restrictions on expression parsing.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Restrictions {
+    /// In `if`, `while`, `match` and `for` heads, `Path {` starts the body,
+    /// not a struct literal.
+    no_struct: bool,
+}
+
+const NO_STRUCT: Restrictions = Restrictions { no_struct: true };
+
+/// Binding power of `&&`; let-chain scrutinees bind tighter than this.
+const PREC_AND: u8 = 2;
+
+fn binary_op(kind: TokenKind) -> Option<(BinaryOp, u8)> {
+    use BinaryOp::*;
+    Some(match kind {
+        T::OrOr => (Or, 1),
+        T::AndAnd => (And, PREC_AND),
+        T::EqEq => (Eq, 3),
+        T::Ne => (Ne, 3),
+        T::Lt => (Lt, 3),
+        T::Le => (Le, 3),
+        T::Gt => (Gt, 3),
+        T::Ge => (Ge, 3),
+        T::Or => (BitOr, 4),
+        T::Caret => (BitXor, 5),
+        T::And => (BitAnd, 6),
+        T::Shl => (Shl, 7),
+        T::Shr => (Shr, 7),
+        T::Plus => (Add, 8),
+        T::Minus => (Sub, 8),
+        T::Star => (Mul, 9),
+        T::Slash => (Div, 9),
+        T::Percent => (Rem, 9),
+        _ => return None,
+    })
+}
+
+const PREC_CAST: u8 = 10;
+
+fn assign_op(kind: TokenKind) -> Option<BinaryOp> {
+    use BinaryOp::*;
+    Some(match kind {
+        T::PlusEq => Add,
+        T::MinusEq => Sub,
+        T::StarEq => Mul,
+        T::SlashEq => Div,
+        T::PercentEq => Rem,
+        T::CaretEq => BitXor,
+        T::AndEq => BitAnd,
+        T::OrEq => BitOr,
+        T::ShlEq => Shl,
+        T::ShrEq => Shr,
+        _ => return None,
+    })
+}
+
+fn expr(kind: ExprKind, span: Span) -> Expr {
+    Expr {
+        attrs: Vec::new(),
+        kind,
+        span,
+    }
+}
+
+/// Whether an expression ends with a block, so as a statement it needs no `;`.
+fn is_block_like(kind: &ExprKind) -> bool {
+    matches!(
+        kind,
+        ExprKind::Block { .. }
+            | ExprKind::Unsafe(_)
+            | ExprKind::Const(_)
+            | ExprKind::Async { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Match { .. }
+            | ExprKind::While { .. }
+            | ExprKind::Loop { .. }
+            | ExprKind::For { .. }
+    ) || matches!(kind, ExprKind::MacroCall(m) if m.body.delimiter == Delimiter::Brace)
+}
+
+impl Parser<'_> {
+    pub(crate) fn expr(&mut self) -> Option<Expr> {
+        self.expr_with(Restrictions::default())
+    }
+
+    fn expr_with(&mut self, r: Restrictions) -> Option<Expr> {
+        let start = self.start();
+        let lhs = self.range_expr(r)?;
+        self.assign_rest(start, lhs, r)
+    }
+
+    fn assign_rest(&mut self, start: u32, lhs: Expr, r: Restrictions) -> Option<Expr> {
+        if self.at(T::Eq) {
+            self.bump();
+            let rhs = self.expr_with(r)?;
+            return Some(expr(
+                ExprKind::Assign {
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                self.span_from(start),
+            ));
+        }
+        if let Some(op) = self.peek().and_then(assign_op) {
+            self.bump();
+            let rhs = self.expr_with(r)?;
+            return Some(expr(
+                ExprKind::AssignOp {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                self.span_from(start),
+            ));
+        }
+        Some(lhs)
+    }
+
+    fn range_expr(&mut self, r: Restrictions) -> Option<Expr> {
+        let start = self.start();
+        if matches!(self.peek(), Some(T::DotDot | T::DotDotEq)) {
+            return self.range_rest(start, None, r);
+        }
+        let lhs = self.binary_expr(0, r)?;
+        if matches!(self.peek(), Some(T::DotDot | T::DotDotEq)) {
+            return self.range_rest(start, Some(lhs), r);
+        }
+        Some(lhs)
+    }
+
+    fn range_rest(&mut self, start: u32, lhs: Option<Expr>, r: Restrictions) -> Option<Expr> {
+        let inclusive = self.bump().kind == T::DotDotEq;
+        let end = if self.can_begin_expr(r) {
+            Some(Box::new(self.binary_expr(0, r)?))
+        } else {
+            None
+        };
+        if inclusive && end.is_none() {
+            self.error_expected("range end after `..=`");
+            return None;
+        }
+        Some(expr(
+            ExprKind::Range {
+                start: lhs.map(Box::new),
+                end,
+                inclusive,
+            },
+            self.span_from(start),
+        ))
+    }
+
+    fn binary_expr(&mut self, min_prec: u8, r: Restrictions) -> Option<Expr> {
+        let start = self.start();
+        let lhs = self.unary_expr(r)?;
+        self.binary_rest(start, lhs, min_prec, r)
+    }
+
+    fn binary_rest(
+        &mut self,
+        start: u32,
+        mut lhs: Expr,
+        min_prec: u8,
+        r: Restrictions,
+    ) -> Option<Expr> {
+        loop {
+            if self.at(T::As) {
+                if PREC_CAST < min_prec {
+                    break;
+                }
+                self.bump();
+                let ty = self.ty_no_bounds()?;
+                lhs = expr(
+                    ExprKind::Cast {
+                        expr: Box::new(lhs),
+                        ty,
+                    },
+                    self.span_from(start),
+                );
+                continue;
+            }
+            let Some((op, prec)) = self.peek().and_then(binary_op) else {
+                break;
+            };
+            if prec < min_prec {
+                break;
+            }
+            self.bump();
+            let rhs = self.binary_expr(prec + 1, r)?;
+            lhs = expr(
+                ExprKind::Binary {
+                    op,
+                    lhs: Box::new(lhs),
+                    rhs: Box::new(rhs),
+                },
+                self.span_from(start),
+            );
+        }
+        Some(lhs)
+    }
+
+    fn unary_expr(&mut self, r: Restrictions) -> Option<Expr> {
+        let start = self.start();
+        let op = match self.peek() {
+            Some(T::Minus) => Some(UnaryOp::Neg),
+            Some(T::Not) => Some(UnaryOp::Not),
+            Some(T::Star) => Some(UnaryOp::Deref),
+            _ => None,
+        };
+        if let Some(op) = op {
+            self.bump();
+            let operand = self.unary_expr(r)?;
+            return Some(expr(
+                ExprKind::Unary {
+                    op,
+                    expr: Box::new(operand),
+                },
+                self.span_from(start),
+            ));
+        }
+        if self.at(T::And) || self.at(T::AndAnd) {
+            self.eat_split(T::And);
+            let mutability = self.mutability();
+            let operand = self.unary_expr(r)?;
+            return Some(expr(
+                ExprKind::Ref {
+                    mutability,
+                    expr: Box::new(operand),
+                },
+                self.span_from(start),
+            ));
+        }
+        let primary = self.primary_expr(r)?;
+        self.postfix_rest(start, primary)
+    }
+
+    fn postfix_rest(&mut self, start: u32, mut e: Expr) -> Option<Expr> {
+        loop {
+            match self.peek() {
+                Some(T::Question) => {
+                    self.bump();
+                    e = expr(ExprKind::Try(Box::new(e)), self.span_from(start));
+                }
+                Some(T::OpenParen) => {
+                    let args = self.call_args()?;
+                    e = expr(
+                        ExprKind::Call {
+                            func: Box::new(e),
+                            args,
+                        },
+                        self.span_from(start),
+                    );
+                }
+                Some(T::OpenBracket) => {
+                    self.bump();
+                    let index = self.expr()?;
+                    self.expect(T::CloseBracket)?;
+                    e = expr(
+                        ExprKind::Index {
+                            expr: Box::new(e),
+                            index: Box::new(index),
+                        },
+                        self.span_from(start),
+                    );
+                }
+                Some(T::Dot) => {
+                    self.bump();
+                    e = self.dot_rest(start, e)?;
+                }
+                _ => return Some(e),
+            }
+        }
+    }
+
+    /// What follows a `.`: `.await`, `.field`, `.0`, `.method::<T>(args)`.
+    fn dot_rest(&mut self, start: u32, receiver: Expr) -> Option<Expr> {
+        match self.peek() {
+            Some(T::Await) => {
+                self.bump();
+                Some(expr(
+                    ExprKind::Await(Box::new(receiver)),
+                    self.span_from(start),
+                ))
+            }
+            Some(T::Int) => {
+                let name = self.bump_as_ident();
+                Some(expr(
+                    ExprKind::Field {
+                        expr: Box::new(receiver),
+                        name,
+                    },
+                    self.span_from(start),
+                ))
+            }
+            Some(T::Float) => {
+                // `x.0.1` lexes as `x`, `.`, `0.1`: split into two field accesses.
+                let token = self.bump();
+                let text = &self.source[token.span.range()];
+                let Some((a, b)) = text.split_once('.').filter(|(a, b)| {
+                    a.bytes().all(|c| c.is_ascii_digit())
+                        && b.bytes().all(|c| c.is_ascii_digit())
+                        && !b.is_empty()
+                }) else {
+                    self.error("expected field name or tuple index", token.span);
+                    return None;
+                };
+                let s = token.span.start;
+                let first = Ident {
+                    name: a.to_owned(),
+                    span: Span::new(s, s + a.len() as u32),
+                };
+                let second_start = s + a.len() as u32 + 1;
+                let second = Ident {
+                    name: b.to_owned(),
+                    span: Span::new(second_start, token.span.end),
+                };
+                let inner = expr(
+                    ExprKind::Field {
+                        expr: Box::new(receiver),
+                        name: first,
+                    },
+                    Span::new(start, s + a.len() as u32),
+                );
+                Some(expr(
+                    ExprKind::Field {
+                        expr: Box::new(inner),
+                        name: second,
+                    },
+                    self.span_from(start),
+                ))
+            }
+            Some(T::Ident) => {
+                let name = self.ident()?;
+                let turbofish = if self.at(T::PathSep) && self.nth_at(1, T::Lt) {
+                    self.bump();
+                    Some(self.angle_args()?)
+                } else {
+                    None
+                };
+                if self.at(T::OpenParen) {
+                    let args = self.call_args()?;
+                    Some(expr(
+                        ExprKind::MethodCall {
+                            receiver: Box::new(receiver),
+                            method: name,
+                            turbofish,
+                            args,
+                        },
+                        self.span_from(start),
+                    ))
+                } else {
+                    if turbofish.is_some() {
+                        self.error_expected("`(`");
+                        return None;
+                    }
+                    Some(expr(
+                        ExprKind::Field {
+                            expr: Box::new(receiver),
+                            name,
+                        },
+                        self.span_from(start),
+                    ))
+                }
+            }
+            _ => {
+                self.error_expected("field name or method");
+                None
+            }
+        }
+    }
+
+    fn call_args(&mut self) -> Option<Vec<Expr>> {
+        self.comma_list(T::OpenParen, T::CloseParen, |p| p.expr())
+    }
+
+    pub(crate) fn can_begin_expr(&self, r: Restrictions) -> bool {
+        match self.peek() {
+            Some(T::OpenBrace) => !r.no_struct,
+            Some(kind) => matches!(
+                kind,
+                T::Int
+                    | T::Float
+                    | T::Str
+                    | T::ByteStr
+                    | T::Char
+                    | T::Byte
+                    | T::True
+                    | T::False
+                    | T::Ident
+                    | T::SelfValue
+                    | T::SelfType
+                    | T::Super
+                    | T::Crate
+                    | T::PathSep
+                    | T::OpenParen
+                    | T::OpenBracket
+                    | T::Minus
+                    | T::Not
+                    | T::Star
+                    | T::And
+                    | T::AndAnd
+                    | T::Or
+                    | T::OrOr
+                    | T::DotDot
+                    | T::DotDotEq
+                    | T::Lifetime
+                    | T::If
+                    | T::Match
+                    | T::Loop
+                    | T::While
+                    | T::For
+                    | T::Unsafe
+                    | T::Async
+                    | T::Move
+                    | T::Return
+                    | T::Break
+                    | T::Continue
+                    | T::Let
+                    | T::Const
+                    | T::Pound
+            ),
+            None => false,
+        }
+    }
+
+    /// A literal, optionally negated: used by patterns and const arguments.
+    pub(crate) fn lit_expr(&mut self) -> Option<Expr> {
+        let start = self.start();
+        if self.eat(T::Minus) {
+            let operand = self.lit_expr()?;
+            return Some(expr(
+                ExprKind::Unary {
+                    op: UnaryOp::Neg,
+                    expr: Box::new(operand),
+                },
+                self.span_from(start),
+            ));
+        }
+        let kind = match self.peek() {
+            Some(T::Int) => LitKind::Int,
+            Some(T::Float) => LitKind::Float,
+            Some(T::Str) => LitKind::Str,
+            Some(T::ByteStr) => LitKind::ByteStr,
+            Some(T::Char) => LitKind::Char,
+            Some(T::Byte) => LitKind::Byte,
+            Some(T::True | T::False) => LitKind::Bool,
+            _ => {
+                self.error_expected("literal");
+                return None;
+            }
+        };
+        let text = self.current_text().to_owned();
+        self.bump();
+        Some(expr(
+            ExprKind::Lit(Lit { kind, text }),
+            self.span_from(start),
+        ))
+    }
+
+    fn primary_expr(&mut self, r: Restrictions) -> Option<Expr> {
+        let start = self.start();
+        let attrs = self.outer_attrs()?;
+        let mut e = self.primary_expr_inner(start, r)?;
+        e.attrs = attrs;
+        Some(e)
+    }
+
+    fn primary_expr_inner(&mut self, start: u32, r: Restrictions) -> Option<Expr> {
+        let kind = match self.peek() {
+            Some(
+                T::Int | T::Float | T::Str | T::ByteStr | T::Char | T::Byte | T::True | T::False,
+            ) => {
+                return self.lit_expr();
+            }
+            Some(T::OpenParen) => {
+                self.bump();
+                let mut elems = Vec::new();
+                let mut trailing_comma = false;
+                while !self.at(T::CloseParen) && !self.at_eof() {
+                    elems.push(self.expr()?);
+                    trailing_comma = self.eat(T::Comma);
+                    if !trailing_comma {
+                        break;
+                    }
+                }
+                self.expect(T::CloseParen)?;
+                if elems.len() == 1 && !trailing_comma {
+                    ExprKind::Paren(Box::new(elems.pop().expect("one element")))
+                } else {
+                    ExprKind::Tuple(elems)
+                }
+            }
+            Some(T::OpenBracket) => {
+                self.bump();
+                if self.eat(T::CloseBracket) {
+                    ExprKind::Array(Vec::new())
+                } else {
+                    let first = self.expr()?;
+                    if self.eat(T::Semi) {
+                        let count = self.expr()?;
+                        self.expect(T::CloseBracket)?;
+                        ExprKind::ArrayRepeat {
+                            value: Box::new(first),
+                            count: Box::new(count),
+                        }
+                    } else {
+                        let mut elems = vec![first];
+                        while self.eat(T::Comma) {
+                            if self.at(T::CloseBracket) {
+                                break;
+                            }
+                            elems.push(self.expr()?);
+                        }
+                        self.expect(T::CloseBracket)?;
+                        ExprKind::Array(elems)
+                    }
+                }
+            }
+            Some(T::OpenBrace) => ExprKind::Block {
+                label: None,
+                block: self.block()?,
+            },
+            Some(T::Unsafe) => {
+                self.bump();
+                ExprKind::Unsafe(self.block()?)
+            }
+            Some(T::Const) if self.nth_at(1, T::OpenBrace) => {
+                self.bump();
+                ExprKind::Const(self.block()?)
+            }
+            Some(T::Async)
+                if matches!(self.nth(1), Some(T::Move | T::OpenBrace))
+                    && !self.closure_after_async() =>
+            {
+                self.bump();
+                let is_move = self.eat(T::Move);
+                ExprKind::Async {
+                    is_move,
+                    block: self.block()?,
+                }
+            }
+            Some(T::Async | T::Move | T::Or | T::OrOr) => ExprKind::Closure(self.closure()?),
+            Some(T::Lifetime) => {
+                let label = self.lifetime()?;
+                self.expect(T::Colon)?;
+                match self.peek() {
+                    Some(T::Loop) => self.loop_expr(Some(label))?,
+                    Some(T::While) => self.while_expr(Some(label))?,
+                    Some(T::For) => self.for_expr(Some(label))?,
+                    Some(T::OpenBrace) => ExprKind::Block {
+                        label: Some(label),
+                        block: self.block()?,
+                    },
+                    _ => {
+                        self.error_expected("`loop`, `while`, `for` or block after label");
+                        return None;
+                    }
+                }
+            }
+            Some(T::If) => self.if_expr()?,
+            Some(T::Match) => self.match_expr()?,
+            Some(T::Loop) => self.loop_expr(None)?,
+            Some(T::While) => self.while_expr(None)?,
+            Some(T::For) => self.for_expr(None)?,
+            Some(T::Let) => {
+                self.bump();
+                let pat = self.pat()?;
+                self.expect(T::Eq)?;
+                let scrutinee = self.let_scrutinee(r)?;
+                ExprKind::Let {
+                    pat: Box::new(pat),
+                    expr: Box::new(scrutinee),
+                }
+            }
+            Some(T::Return) => {
+                self.bump();
+                let value = if self.can_begin_expr(r) {
+                    Some(Box::new(self.expr_with(r)?))
+                } else {
+                    None
+                };
+                ExprKind::Return(value)
+            }
+            Some(T::Break) => {
+                self.bump();
+                let label = self.opt_lifetime();
+                let value = if self.can_begin_expr(r) {
+                    Some(Box::new(self.expr_with(r)?))
+                } else {
+                    None
+                };
+                ExprKind::Break { label, value }
+            }
+            Some(T::Continue) => {
+                self.bump();
+                ExprKind::Continue {
+                    label: self.opt_lifetime(),
+                }
+            }
+            _ if self.at_path_start() => {
+                let path = self.path(PathMode::Expr)?;
+                if self.at(T::Not)
+                    && matches!(
+                        self.nth(1),
+                        Some(T::OpenParen | T::OpenBracket | T::OpenBrace)
+                    )
+                {
+                    self.bump();
+                    let body = self.token_tree()?;
+                    ExprKind::MacroCall(MacroCall {
+                        path,
+                        body,
+                        span: self.span_from(start),
+                    })
+                } else if self.at(T::OpenBrace) && !r.no_struct {
+                    self.struct_expr(path)?
+                } else {
+                    ExprKind::Path(path)
+                }
+            }
+            _ => {
+                self.error_expected("expression");
+                return None;
+            }
+        };
+        Some(expr(kind, self.span_from(start)))
+    }
+
+    /// `async move |x| ..` and `async |x| ..` are closures, not async blocks.
+    fn closure_after_async(&self) -> bool {
+        let n = if self.nth_at(1, T::Move) { 2 } else { 1 };
+        matches!(self.nth(n), Some(T::Or | T::OrOr))
+    }
+
+    /// The expression after `let PAT =` in a condition: binds tighter than `&&`.
+    fn let_scrutinee(&mut self, r: Restrictions) -> Option<Expr> {
+        self.binary_expr(PREC_AND + 1, r)
+    }
+
+    fn struct_expr(&mut self, path: Path) -> Option<ExprKind> {
+        self.expect(T::OpenBrace)?;
+        let mut fields = Vec::new();
+        let mut base = None;
+        while !self.at(T::CloseBrace) && !self.at_eof() {
+            if self.eat(T::DotDot) {
+                base = Some(Box::new(self.expr()?));
+                break;
+            }
+            let start = self.start();
+            let name = if self.at(T::Int) {
+                self.bump_as_ident()
+            } else {
+                self.ident()?
+            };
+            let value = if self.eat(T::Colon) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            fields.push(FieldInit {
+                name,
+                value,
+                span: self.span_from(start),
+            });
+            if !self.eat(T::Comma) {
+                break;
+            }
+        }
+        self.expect(T::CloseBrace)?;
+        Some(ExprKind::Struct { path, fields, base })
+    }
+
+    fn closure(&mut self) -> Option<Closure> {
+        let is_async = self.eat(T::Async);
+        let is_move = self.eat(T::Move);
+        let mut params = Vec::new();
+        if !self.eat(T::OrOr) {
+            self.expect(T::Or)?;
+            while !self.at(T::Or) && !self.at_eof() {
+                let start = self.start();
+                self.outer_attrs()?;
+                let pat = self.pat_no_alt()?;
+                let ty = if self.eat(T::Colon) {
+                    Some(self.ty_no_bounds()?)
+                } else {
+                    None
+                };
+                params.push(ClosureParam {
+                    pat,
+                    ty,
+                    span: self.span_from(start),
+                });
+                if !self.eat(T::Comma) {
+                    break;
+                }
+            }
+            self.expect(T::Or)?;
+        }
+        let (ret, body) = if self.eat(T::RArrow) {
+            let ret = self.ty_no_bounds()?;
+            let start = self.start();
+            let block = self.block()?;
+            (
+                Some(ret),
+                expr(
+                    ExprKind::Block { label: None, block },
+                    self.span_from(start),
+                ),
+            )
+        } else {
+            (None, self.expr()?)
+        };
+        Some(Closure {
+            is_move,
+            is_async,
+            params,
+            ret,
+            body: Box::new(body),
+        })
+    }
+
+    fn if_expr(&mut self) -> Option<ExprKind> {
+        self.expect(T::If)?;
+        let cond = self.expr_with(NO_STRUCT)?;
+        let then = self.block()?;
+        let else_ = if self.eat(T::Else) {
+            let start = self.start();
+            if self.at(T::If) {
+                let kind = self.if_expr()?;
+                Some(Box::new(expr(kind, self.span_from(start))))
+            } else {
+                let block = self.block()?;
+                Some(Box::new(expr(
+                    ExprKind::Block { label: None, block },
+                    self.span_from(start),
+                )))
+            }
+        } else {
+            None
+        };
+        Some(ExprKind::If {
+            cond: Box::new(cond),
+            then,
+            else_,
+        })
+    }
+
+    fn match_expr(&mut self) -> Option<ExprKind> {
+        self.expect(T::Match)?;
+        let scrutinee = self.expr_with(NO_STRUCT)?;
+        self.expect(T::OpenBrace)?;
+        self.inner_attrs()?;
+        let mut arms = Vec::new();
+        while !self.at(T::CloseBrace) && !self.at_eof() {
+            let start = self.start();
+            let attrs = self.outer_attrs()?;
+            let pat = self.pat()?;
+            let guard = if self.eat(T::If) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            self.expect(T::FatArrow)?;
+            let body = if self.at_block_like_start() {
+                let body_start = self.start();
+                let e = self.block_like_expr()?;
+                // Only method calls and `?` continue a block body: `{ .. }.len()`.
+                if matches!(self.peek(), Some(T::Dot | T::Question)) {
+                    let e = self.postfix_rest(body_start, e)?;
+                    self.binary_rest(body_start, e, 0, Restrictions::default())?
+                } else {
+                    e
+                }
+            } else {
+                self.expr()?
+            };
+            let needs_comma = !is_block_like(&body.kind);
+            arms.push(MatchArm {
+                attrs,
+                pat,
+                guard,
+                body,
+                span: self.span_from(start),
+            });
+            if !self.eat(T::Comma) && needs_comma && !self.at(T::CloseBrace) {
+                self.error_expected("`,` or `}` after match arm");
+                return None;
+            }
+        }
+        self.expect(T::CloseBrace)?;
+        Some(ExprKind::Match {
+            scrutinee: Box::new(scrutinee),
+            arms,
+        })
+    }
+
+    fn loop_expr(&mut self, label: Option<Lifetime>) -> Option<ExprKind> {
+        self.expect(T::Loop)?;
+        Some(ExprKind::Loop {
+            label,
+            body: self.block()?,
+        })
+    }
+
+    fn while_expr(&mut self, label: Option<Lifetime>) -> Option<ExprKind> {
+        self.expect(T::While)?;
+        let cond = self.expr_with(NO_STRUCT)?;
+        let body = self.block()?;
+        Some(ExprKind::While {
+            label,
+            cond: Box::new(cond),
+            body,
+        })
+    }
+
+    fn for_expr(&mut self, label: Option<Lifetime>) -> Option<ExprKind> {
+        self.expect(T::For)?;
+        let pat = self.pat()?;
+        self.expect(T::In)?;
+        let iter = self.expr_with(NO_STRUCT)?;
+        let body = self.block()?;
+        Some(ExprKind::For {
+            label,
+            pat: Box::new(pat),
+            iter: Box::new(iter),
+            body,
+        })
+    }
+
+    // ---- Blocks and statements ----------------------------------------------
+
+    pub(crate) fn block(&mut self) -> Option<Block> {
+        let start = self.start();
+        self.expect(T::OpenBrace)?;
+        self.inner_attrs()?;
+        let mut stmts = Vec::new();
+        while !self.at(T::CloseBrace) && !self.at_eof() {
+            let before = self.pos;
+            match self.stmt() {
+                Some(stmt) => stmts.push(stmt),
+                None => {
+                    self.recover_stmt();
+                    if self.pos == before && !self.at(T::CloseBrace) {
+                        self.bump();
+                    }
+                }
+            }
+        }
+        self.expect(T::CloseBrace)?;
+        Some(Block {
+            stmts,
+            span: self.span_from(start),
+        })
+    }
+
+    /// Whether the current tokens start an expression that ends in a block.
+    fn at_block_like_start(&self) -> bool {
+        match self.peek() {
+            Some(T::OpenBrace | T::If | T::Match | T::Loop | T::While | T::For) => true,
+            Some(T::Unsafe | T::Const) => self.nth_at(1, T::OpenBrace),
+            Some(T::Async) => {
+                self.nth_at(1, T::OpenBrace)
+                    || (self.nth_at(1, T::Move) && self.nth_at(2, T::OpenBrace))
+            }
+            Some(T::Lifetime) => self.nth_at(1, T::Colon),
+            _ => self.at_brace_macro(),
+        }
+    }
+
+    /// `path::to::name! { ... }`
+    fn at_brace_macro(&self) -> bool {
+        let mut n = 0;
+        if self.nth_at(0, T::PathSep) {
+            n += 1;
+        }
+        loop {
+            if !matches!(
+                self.nth(n),
+                Some(T::Ident | T::SelfValue | T::Super | T::Crate)
+            ) {
+                return false;
+            }
+            n += 1;
+            match self.nth(n) {
+                Some(T::PathSep) => n += 1,
+                Some(T::Not) => return self.nth_at(n + 1, T::OpenBrace),
+                _ => return false,
+            }
+        }
+    }
+
+    fn block_like_expr(&mut self) -> Option<Expr> {
+        self.primary_expr(Restrictions::default())
+    }
+
+    fn at_item_start(&self) -> bool {
+        match self.peek() {
+            Some(
+                T::Fn
+                | T::Struct
+                | T::Enum
+                | T::Trait
+                | T::Impl
+                | T::Use
+                | T::Mod
+                | T::Static
+                | T::Pub
+                | T::Extern,
+            ) => true,
+            Some(T::Type) => true,
+            Some(T::Const) => matches!(
+                self.nth(1),
+                Some(T::Ident | T::Underscore | T::Fn | T::Unsafe | T::Async)
+            ),
+            Some(T::Unsafe) => matches!(self.nth(1), Some(T::Fn | T::Impl | T::Trait)),
+            Some(T::Async) => matches!(self.nth(1), Some(T::Fn | T::Unsafe)),
+            Some(T::Ident) => self.current_text() == "macro_rules" && self.nth_at(1, T::Not),
+            _ => false,
+        }
+    }
+
+    fn stmt(&mut self) -> Option<Stmt> {
+        let start = self.start();
+        if self.eat(T::Semi) {
+            return Some(Stmt {
+                kind: StmtKind::Empty,
+                span: self.span_from(start),
+            });
+        }
+
+        // Attributes belong to whatever follows; items take them directly.
+        let attrs = self.outer_attrs()?;
+
+        if self.at_item_start() {
+            let item = self.item_after_attrs(start, attrs)?;
+            return Some(Stmt {
+                kind: StmtKind::Item(Box::new(item)),
+                span: self.span_from(start),
+            });
+        }
+
+        if self.eat(T::Let) {
+            let pat = self.pat()?;
+            let ty = if self.eat(T::Colon) {
+                Some(self.ty()?)
+            } else {
+                None
+            };
+            let init = if self.eat(T::Eq) {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            let else_block = if init.is_some() && self.eat(T::Else) {
+                Some(self.block()?)
+            } else {
+                None
+            };
+            self.expect(T::Semi)?;
+            return Some(Stmt {
+                kind: StmtKind::Let(Box::new(LetStmt {
+                    pat,
+                    ty,
+                    init,
+                    else_block,
+                })),
+                span: self.span_from(start),
+            });
+        }
+
+        let mut e = if self.at_block_like_start() {
+            let e = self.block_like_expr()?;
+            if matches!(self.peek(), Some(T::Dot | T::Question)) {
+                // `match x { .. }.unwrap();` continues as an ordinary expression.
+                let e = self.postfix_rest(start, e)?;
+                let e = self.binary_rest(start, e, 0, Restrictions::default())?;
+                self.assign_rest(start, e, Restrictions::default())?
+            } else {
+                e
+            }
+        } else {
+            self.expr()?
+        };
+        e.attrs.splice(0..0, attrs);
+
+        let semi = self.eat(T::Semi);
+        if !semi && !self.at(T::CloseBrace) && !is_block_like(&e.kind) {
+            self.error_expected("`;` or `}`");
+            return None;
+        }
+        Some(Stmt {
+            kind: StmtKind::Expr { expr: e, semi },
+            span: self.span_from(start),
+        })
+    }
+}

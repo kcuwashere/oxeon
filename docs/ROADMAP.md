@@ -14,14 +14,15 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M1: Parser
 
-- [ ] AST for items, types, patterns, expressions and statements
-- [ ] Recursive-descent parser for items; Pratt parsing for expressions
-- [ ] Splitting `>>` when closing generics; attributes and doc comments
-- [ ] Error recovery that keeps parsing and reports several errors
-- [ ] Rich diagnostic rendering with source snippets
-- [ ] `oxeon parse` CLI subcommand that dumps the AST
+- [x] AST for items, types, patterns, expressions and statements
+- [x] Recursive-descent parser for items; precedence climbing for expressions
+- [x] Splitting `>>`, `&&` and `||` where the grammar needs single tokens; attributes
+- [x] Error recovery that keeps parsing and reports several errors
+- [x] `oxeon parse` CLI subcommand that dumps the AST
+- [x] Every file in `examples/syntax` parses
+- [ ] Doc comments as attributes (the lexer currently drops them)
 - [ ] Raw string literals in the lexer
-- [ ] Every file in `examples/syntax` parses
+- [ ] Rich diagnostic rendering with source snippets
 
 ## M2: Semantics
 
@@ -60,7 +61,10 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M6: Tooling
 
-- [ ] Language server (LSP)
+- [x] Language server (`oxeon-lsp`): parser diagnostics, document outline, folding
+- [x] VS Code extension (`editors/vscode`): highlighting with embedded WAT, LSP client
+- [ ] LSP: hover, go to definition, completion (need name resolution and types from M2)
+- [ ] Publish the extension to the VS Code Marketplace and Open VSX
 - [ ] Formatter
 - [ ] Test runner
 - [ ] Mod packaging: manifest format and dependencies

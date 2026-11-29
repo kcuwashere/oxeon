@@ -2,7 +2,7 @@
 
 One file per language feature. Together they show what Oxeon code is meant to look like, and they're the test input for the parser and later compiler stages.
 
-**Status:** every file lexes cleanly (see `crates/oxeon-syntax/tests/examples.rs`). Nothing here parses or runs yet.
+**Status:** every file lexes and parses cleanly (see `crates/oxeon-syntax/tests/examples.rs`). Nothing here type-checks or runs yet.
 
 | File | Covers |
 |---|---|

@@ -1,0 +1,94 @@
+{
+  "name": "oxeon",
+  "displayName": "Oxeon",
+  "description": "Language support for Oxeon, the Rust-like scripting language for modding Bevy games",
+  "version": "0.0.1",
+  "publisher": "oxeon",
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kcuwashere/oxeon",
+    "directory": "editors/vscode"
+  },
+  "bugs": {
+    "url": "https://github.com/kcuwashere/oxeon/issues"
+  },
+  "categories": ["Programming Languages"],
+  "keywords": ["oxeon", "bevy", "modding", "rust", "wasm"],
+  "engines": {
+    "vscode": "^1.91.0"
+  },
+  "main": "./out/extension.js",
+  "contributes": {
+    "languages": [
+      {
+        "id": "oxeon",
+        "aliases": ["Oxeon", "oxeon"],
+        "extensions": [".ox"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "oxeon",
+        "scopeName": "source.oxeon",
+        "path": "./syntaxes/oxeon.tmLanguage.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "oxeon.restartServer",
+        "title": "Restart Language Server",
+        "category": "Oxeon"
+      },
+      {
+        "command": "oxeon.showOutput",
+        "title": "Show Language Server Output",
+        "category": "Oxeon"
+      }
+    ],
+    "configuration": {
+      "title": "Oxeon",
+      "properties": {
+        "oxeon.server.path": {
+          "type": ["string", "null"],
+          "default": null,
+          "markdownDescription": "Path to the `oxeon-lsp` executable. When empty, `oxeon-lsp` is looked up on your `PATH`."
+        },
+        "oxeon.server.extraEnv": {
+          "type": "object",
+          "default": {},
+          "additionalProperties": { "type": "string" },
+          "markdownDescription": "Extra environment variables for the language server, for example `{ \"RUST_BACKTRACE\": \"1\" }`."
+        },
+        "oxeon.trace.server": {
+          "type": "string",
+          "enum": ["off", "messages", "verbose"],
+          "default": "off",
+          "description": "Log the messages exchanged with the language server to the output panel."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node20 --sourcemap",
+    "watch": "npm run build -- --watch",
+    "typecheck": "tsc --noEmit",
+    "grammar": "python3 scripts/gen-grammar.py",
+    "test": "node --test test/",
+    "package": "npm run typecheck && npm run build -- --minify && vsce package",
+    "vscode:prepublish": "npm run build -- --minify"
+  },
+  "dependencies": {
+    "vscode-languageclient": "^12.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.91.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.28.2",
+    "typescript": "^5.9.0",
+    "vscode-oniguruma": "^2.0.1",
+    "vscode-textmate": "^9.3.2"
+  }
+}
