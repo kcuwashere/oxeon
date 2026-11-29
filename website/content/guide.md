@@ -123,7 +123,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 
 ### Tools
 
-- The `oxeon` command-line tool: `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging
+- The `oxeon` command-line tool: `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
 - `oxeon-lsp`, a language server with diagnostics, go to definition, find references, completion, rename, hover with types and docs, signature help, inlay hints, semantic tokens and quick fixes. It knows the built-in prelude and Bevy's types, and the game's types from an `oxeon-bindings.ox` file next to the mod or in a folder above it
 - A VS Code extension, on the VS Code Marketplace and Open VSX, which includes the language server
 

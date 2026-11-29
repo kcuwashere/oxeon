@@ -4,7 +4,10 @@ use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand};
+use clap_complete::engine::{
+    ArgValueCandidates, ArgValueCompleter, CompletionCandidate, PathCompleter,
+};
 use oxeon_compiler::{Diagnostic, Severity};
 use oxeon_diagnostics::RenderOptions;
 
@@ -18,33 +21,72 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Print the tokens of a source file (debugging aid).
-    Lex { file: PathBuf },
+    Lex {
+        #[arg(add = ox_files())]
+        file: PathBuf,
+    },
     /// Print the syntax tree of a source file (debugging aid).
-    Parse { file: PathBuf },
+    Parse {
+        #[arg(add = ox_files())]
+        file: PathBuf,
+    },
     /// Check a source file for errors without producing output.
-    Check { file: PathBuf },
+    Check {
+        #[arg(add = ox_files())]
+        file: PathBuf,
+    },
     /// Print the MIR of each function (debugging aid).
-    Mir { file: PathBuf },
+    Mir {
+        #[arg(add = ox_files())]
+        file: PathBuf,
+    },
     /// Compile a source file to a WebAssembly module.
     Build {
+        #[arg(add = ox_files())]
         file: PathBuf,
         /// Output path; defaults to the input path with a `.wasm` extension.
-        #[arg(short, long)]
+        #[arg(short, long, value_hint = clap::ValueHint::FilePath)]
         output: Option<PathBuf>,
     },
     /// Compile a source file and call one of its functions in the sandbox.
     Run {
+        #[arg(add = ox_files())]
         file: PathBuf,
         /// The function to call, e.g. `fib` or `math::double`.
+        #[arg(add = ArgValueCandidates::new(function_candidates))]
         function: String,
         /// Arguments, e.g. `10`, `2.5`, `true` or `'x'`.
-        #[arg(allow_hyphen_values = true)]
+        #[arg(allow_hyphen_values = true, add = ArgValueCandidates::new(argument_candidates))]
         args: Vec<String>,
+    },
+    /// Print the script that sets up Tab completion in your shell
+    ///
+    /// Load it from your shell's startup file:
+    ///
+    /// - bash (`~/.bashrc`): `source <(oxeon completions bash)`
+    /// - zsh (`~/.zshrc`): `source <(oxeon completions zsh)`
+    /// - fish (`~/.config/fish/config.fish`): `oxeon completions fish | source`
+    /// - PowerShell (`$PROFILE`): `oxeon completions powershell | Out-String | Invoke-Expression`
+    ///
+    /// Completion knows the subcommands, `.ox` files, and for `oxeon run`
+    /// the file's functions (with their signatures) and `true`/`false` for
+    /// `bool` arguments.
+    #[command(verbatim_doc_comment)]
+    Completions {
+        /// `bash`, `zsh`, `fish`, `elvish` or `powershell`.
+        #[arg(value_parser = ["bash", "zsh", "fish", "elvish", "powershell"])]
+        shell: String,
     },
 }
 
 fn main() -> ExitCode {
+    // When a shell asks for completions (the `COMPLETE` variable is set),
+    // answer and exit.
+    clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
+    if let Command::Completions { shell } = &cli.command {
+        return completions(shell);
+    }
     let file = match &cli.command {
         Command::Lex { file }
         | Command::Parse { file }
@@ -52,6 +94,7 @@ fn main() -> ExitCode {
         | Command::Mir { file }
         | Command::Build { file, .. }
         | Command::Run { file, .. } => file,
+        Command::Completions { .. } => unreachable!("handled above"),
     };
     let source = match std::fs::read_to_string(file) {
         Ok(source) => source,
@@ -117,6 +160,108 @@ fn main() -> ExitCode {
             }
             Err(errors) => report(&name, &source, &errors),
         },
+        Command::Completions { .. } => unreachable!("handled above"),
+    }
+}
+
+/// Writes the shell's completion script: it calls this program back (with
+/// `COMPLETE` set) each time you press Tab, so completions follow the files
+/// on disk.
+fn completions(shell: &str) -> ExitCode {
+    let shells = clap_complete::env::Shells::builtins();
+    let Some(shell) = shells.completer(shell) else {
+        eprintln!("error: unknown shell `{shell}`");
+        return ExitCode::FAILURE;
+    };
+    // The full path, so completion works even if `oxeon` isn't on PATH.
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .unwrap_or_else(|| "oxeon".to_owned());
+    let mut out = std::io::stdout().lock();
+    match shell.write_registration("COMPLETE", "oxeon", "oxeon", &program, &mut out) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Completes `.ox` files (and directories, to reach them).
+fn ox_files() -> ArgValueCompleter {
+    ArgValueCompleter::new(
+        PathCompleter::any().filter(|p| p.is_dir() || p.extension().is_some_and(|e| e == "ox")),
+    )
+}
+
+/// The command line being completed: the words after `--` (the shell
+/// passes them to the completer like that).
+fn completed_words() -> Vec<String> {
+    let args: Vec<String> = std::env::args().collect();
+    match args.iter().position(|a| a == "--") {
+        Some(i) => args[i + 1..].to_vec(),
+        None => Vec::new(),
+    }
+}
+
+/// For `oxeon run FILE FUNCTION ARGS..`: the file's compiled functions, and
+/// how many words come after the function.
+fn run_target() -> Option<(oxeon_compiler::Compiled, Vec<String>)> {
+    let words = completed_words();
+    let run = words.iter().position(|w| w == "run")?;
+    let after: Vec<String> = words[run + 1..]
+        .iter()
+        .filter(|w| !w.starts_with('-'))
+        .cloned()
+        .collect();
+    let source = std::fs::read_to_string(after.first()?).ok()?;
+    let compiled = oxeon_compiler::compile(&source).ok()?;
+    Some((compiled, after))
+}
+
+/// `oxeon run FILE <Tab>`: the functions it can call, with their
+/// signatures as hints.
+fn function_candidates() -> Vec<CompletionCandidate> {
+    let Some((compiled, _)) = run_target() else {
+        return Vec::new();
+    };
+    compiled
+        .functions
+        .iter()
+        .map(|f| {
+            let result = f
+                .result
+                .as_ref()
+                .map_or(String::new(), |r| format!(" -> {r}"));
+            let signature = format!("fn {}({}){result}", f.name, f.params.join(", "));
+            CompletionCandidate::new(&f.name).help(Some(signature.into()))
+        })
+        .collect()
+}
+
+/// `oxeon run FILE FUNCTION <Tab>`: `true` and `false` for a `bool`
+/// parameter; for the others, nothing to pick from, but the parameter's
+/// type as a hint.
+fn argument_candidates() -> Vec<CompletionCandidate> {
+    let Some((compiled, after)) = run_target() else {
+        return Vec::new();
+    };
+    let Some(function) = after.get(1) else {
+        return Vec::new();
+    };
+    let Some(info) = compiled.functions.iter().find(|f| &f.name == function) else {
+        return Vec::new();
+    };
+    // The words after FILE and FUNCTION are the arguments; the last one is
+    // the one being completed.
+    let index = after.len().saturating_sub(3);
+    match info.params.get(index).map(String::as_str) {
+        Some("bool") => ["true", "false"]
+            .into_iter()
+            .map(|v| CompletionCandidate::new(v).help(Some("bool".into())))
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

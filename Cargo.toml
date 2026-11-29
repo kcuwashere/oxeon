@@ -46,6 +46,9 @@ bevy_transform = "0.20"
 
 # CLI
 clap = { version = "4", features = ["derive"] }
+# Its dynamic completion is still an unstable feature, which may change in
+# any release: pinned.
+clap_complete = { version = "=4.6.9", features = ["unstable-dynamic"] }
 
 # Language server
 lsp-server = "0.10"
