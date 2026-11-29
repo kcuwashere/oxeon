@@ -3,6 +3,7 @@
 //! Pipeline position: **source text → tokens → AST**.
 
 pub mod ast;
+pub mod fmt;
 pub mod format;
 pub mod lexer;
 mod parser;

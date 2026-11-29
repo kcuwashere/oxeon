@@ -85,6 +85,16 @@ export function registerProviders(languageId, client) {
       };
     },
   });
+  L.registerDocumentFormattingEditProvider(languageId, {
+    displayName: "Oxeon",
+    async provideDocumentFormattingEdits(model, options) {
+      const result = await client.request("textDocument/formatting", {
+        textDocument: { uri: model.uri.toString() },
+        options: { tabSize: options.tabSize, insertSpaces: options.insertSpaces },
+      });
+      return (result ?? []).map((e) => ({ range: range(e.range), text: e.newText }));
+    },
+  });
   L.registerHoverProvider(languageId, {
     async provideHover(model, p) {
       const result = await client.request("textDocument/hover", position(model, p));

@@ -300,7 +300,7 @@ function renderTabs() {
     tabs.append(tab);
   }
   document.getElementById("empty").hidden = files.size > 0;
-  for (const id of ["reset-mod", "download-mod", "share-mod"]) {
+  for (const id of ["reset-mod", "download-mod", "share-mod", "format-mod"]) {
     document.getElementById(id).disabled = current === null;
   }
 }
@@ -528,8 +528,32 @@ async function openShared() {
 
 // ---- Keys.
 
-// Ctrl+S (or Cmd+S) runs the mod now, instead of the browser saving the page.
-editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, () => files.get(current)?.runNow());
+// Formatting: the language server's (only whitespace changes; a mod with
+// syntax errors is left alone).
+const formatOnSave = document.getElementById("format-on-save");
+formatOnSave.checked = localStorage.getItem(STORAGE + "format-on-save") !== "false";
+function showSaveAction() {
+  document.getElementById("save-does").textContent = formatOnSave.checked ? "formats and runs" : "runs now";
+}
+showSaveAction();
+formatOnSave.addEventListener("change", () => {
+  localStorage.setItem(STORAGE + "format-on-save", String(formatOnSave.checked));
+  showSaveAction();
+});
+const formatDocument = () => editor.getAction("editor.action.formatDocument")?.run();
+document.getElementById("format-mod").addEventListener("click", async () => {
+  await formatDocument();
+  editor.focus();
+});
+
+// Ctrl+S (or Cmd+S) formats (if on) and runs the mod now, instead of the
+// browser saving the page.
+editor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, async () => {
+  const file = files.get(current);
+  if (!file) return;
+  if (formatOnSave.checked) await formatDocument();
+  file.runNow();
+});
 window.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "s") e.preventDefault();
 });

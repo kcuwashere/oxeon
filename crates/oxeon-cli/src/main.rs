@@ -59,6 +59,17 @@ enum Command {
         #[arg(allow_hyphen_values = true, add = ArgValueCandidates::new(argument_candidates))]
         args: Vec<String>,
     },
+    /// Format source files in place (only whitespace changes)
+    ///
+    /// With `--check`, nothing is written: the files that aren't formatted
+    /// are listed, and the exit status is 1 if there are any.
+    Fmt {
+        #[arg(required = true, add = ox_files())]
+        files: Vec<PathBuf>,
+        /// Report unformatted files instead of formatting them.
+        #[arg(long)]
+        check: bool,
+    },
     /// Print the script that sets up Tab completion in your shell
     ///
     /// Load it from your shell's startup file:
@@ -87,6 +98,9 @@ fn main() -> ExitCode {
     if let Command::Completions { shell } = &cli.command {
         return completions(shell);
     }
+    if let Command::Fmt { files, check } = &cli.command {
+        return fmt(files, *check);
+    }
     let file = match &cli.command {
         Command::Lex { file }
         | Command::Parse { file }
@@ -94,7 +108,7 @@ fn main() -> ExitCode {
         | Command::Mir { file }
         | Command::Build { file, .. }
         | Command::Run { file, .. } => file,
-        Command::Completions { .. } => unreachable!("handled above"),
+        Command::Completions { .. } | Command::Fmt { .. } => unreachable!("handled above"),
     };
     let source = match std::fs::read_to_string(file) {
         Ok(source) => source,
@@ -160,7 +174,47 @@ fn main() -> ExitCode {
             }
             Err(errors) => report(&name, &source, &errors),
         },
-        Command::Completions { .. } => unreachable!("handled above"),
+        Command::Completions { .. } | Command::Fmt { .. } => unreachable!("handled above"),
+    }
+}
+
+/// `oxeon fmt`: formats each file in place, or with `check`, lists the
+/// ones that aren't formatted.
+fn fmt(files: &[PathBuf], check: bool) -> ExitCode {
+    let mut failed = false;
+    let mut unformatted = false;
+    for file in files {
+        let source = match std::fs::read_to_string(file) {
+            Ok(source) => source,
+            Err(err) => {
+                eprintln!("error: could not read {}: {err}", file.display());
+                failed = true;
+                continue;
+            }
+        };
+        let formatted = match oxeon_syntax::fmt::format(&source) {
+            Ok(formatted) => formatted,
+            Err(err) => {
+                eprintln!("error: {}: {err}", file.display());
+                failed = true;
+                continue;
+            }
+        };
+        if formatted == source {
+            continue;
+        }
+        if check {
+            println!("{}", file.display());
+            unformatted = true;
+        } else if let Err(err) = std::fs::write(file, formatted) {
+            eprintln!("error: could not write {}: {err}", file.display());
+            failed = true;
+        }
+    }
+    if failed || unformatted {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
