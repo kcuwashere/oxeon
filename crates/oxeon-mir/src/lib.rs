@@ -183,6 +183,18 @@ pub enum Rvalue {
     Discriminant(Place),
 }
 
+/// What a mod asks the host to do. Commands are queued and applied after
+/// the system returns, like Bevy's.
+#[derive(Debug, Clone, PartialEq)]
+pub enum HostFn {
+    /// `commands.spawn(..)`: a new entity; returns its (provisional) bits.
+    Spawn,
+    /// Adds a component of this type (args: entity bits, the component).
+    Insert(Ty),
+    /// `commands.entity(e).despawn()` (args: entity bits).
+    Despawn,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum AggregateKind {
     Tuple,
@@ -211,6 +223,14 @@ pub enum Terminator {
         dest: Place,
         target: Option<BasicBlock>,
     },
+    /// Asks the host to do something (see [`HostFn`]), then continues at
+    /// `target`.
+    HostCall {
+        func: HostFn,
+        args: Vec<Operand>,
+        dest: Place,
+        target: BasicBlock,
+    },
     /// Returns the value in `_0`.
     Return,
     Unreachable,
@@ -228,6 +248,7 @@ impl Terminator {
                 .chain(std::iter::once(*otherwise))
                 .collect(),
             Terminator::Call { target, .. } => target.iter().copied().collect(),
+            Terminator::HostCall { target, .. } => vec![*target],
             Terminator::Return | Terminator::Unreachable => Vec::new(),
         }
     }

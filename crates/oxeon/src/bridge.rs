@@ -7,10 +7,12 @@ use std::collections::HashMap;
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::{AppTypeRegistry, ReflectComponent};
-use bevy_reflect::{PartialReflect, ReflectMut, ReflectRef};
+use bevy_reflect::structs::DynamicStruct;
+use bevy_reflect::tuple_struct::DynamicTupleStruct;
+use bevy_reflect::{PartialReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry};
 use bevy_time::Time;
 use oxeon_compiler::{Layout, SystemInfo, SystemParam};
-use oxeon_runtime::{ModInstance, Value};
+use oxeon_runtime::{HostCall, ModInstance, PROVISIONAL, Value};
 
 use crate::bindings::OxeonBindings;
 
@@ -20,10 +22,26 @@ pub(crate) struct LoadedMod {
     pub instance: ModInstance,
     pub systems: Vec<SystemInfo>,
     pub layouts: HashMap<String, Layout>,
+    /// The component types the mod's commands refer to, by index.
+    pub command_components: Vec<String>,
     /// Startup systems have run.
     pub started: bool,
     /// Disabled after a failure (a trap, running out of fuel, ...).
     pub failed: bool,
+}
+
+/// One column of a query row.
+enum Column {
+    Entity {
+        offset: usize,
+    },
+    Component {
+        type_id: TypeId,
+        reflect: ReflectComponent,
+        layout: Layout,
+        mutable: bool,
+        offset: usize,
+    },
 }
 
 /// A mutable query component to copy back after the call.
@@ -82,57 +100,106 @@ pub(crate) fn run_system(
             SystemParam::Res { ty, .. } => {
                 return Err(format!("the resource `{ty}` isn't available to mods yet"));
             }
+            SystemParam::Commands => {
+                // Commands go through the `oxeon` imports; the parameter
+                // itself is a placeholder.
+                let at = align(&mut buf, 8);
+                buf.resize(at + 8, 0);
+                args.push(Value::I32((base + at) as i32));
+            }
             SystemParam::Query {
                 row_size,
                 components,
+                with,
+                without,
             } => {
-                let mut parts = Vec::new();
-                for c in components {
+                let reflect_of = |name: &String| -> Result<(TypeId, ReflectComponent), String> {
                     let type_id = *bindings
                         .components
-                        .get(&c.ty)
-                        .ok_or_else(|| format!("`{}` isn't exposed to mods", c.ty))?;
-                    let reflect = registry
+                        .get(name)
+                        .ok_or_else(|| format!("`{name}` isn't exposed to mods"))?;
+                    let rc = registry
                         .get_type_data::<ReflectComponent>(type_id)
-                        .ok_or_else(|| format!("`{}` isn't reflected as a component", c.ty))?
+                        .ok_or_else(|| format!("`{name}` isn't reflected as a component"))?
                         .clone();
+                    Ok((type_id, rc))
+                };
+                let mut parts = Vec::new();
+                for c in components {
+                    let offset = c.offset as usize;
+                    if c.ty == "Entity" {
+                        parts.push(Column::Entity { offset });
+                        continue;
+                    }
+                    let (type_id, reflect) = reflect_of(&c.ty)?;
                     let layout = m
                         .layouts
                         .get(&c.ty)
                         .ok_or_else(|| format!("no layout for `{}`", c.ty))?
                         .clone();
-                    parts.push((type_id, reflect, layout, c.mutable, c.offset as usize));
+                    parts.push(Column::Component {
+                        type_id,
+                        reflect,
+                        layout,
+                        mutable: c.mutable,
+                        offset,
+                    });
                 }
+                let with: Vec<ReflectComponent> = with
+                    .iter()
+                    .map(|n| reflect_of(n).map(|r| r.1))
+                    .collect::<Result<_, _>>()?;
+                let without: Vec<ReflectComponent> = without
+                    .iter()
+                    .map(|n| reflect_of(n).map(|r| r.1))
+                    .collect::<Result<_, _>>()?;
                 let mut all = world.query::<Entity>();
                 let entities: Vec<Entity> = all
                     .iter(world)
                     .filter(|e| {
-                        parts
-                            .iter()
-                            .all(|(_, rc, ..)| rc.contains(world.entity(*e)))
+                        let e = world.entity(*e);
+                        parts.iter().all(|p| match p {
+                            Column::Entity { .. } => true,
+                            Column::Component { reflect, .. } => reflect.contains(e),
+                        }) && with.iter().all(|rc| rc.contains(e))
+                            && !without.iter().any(|rc| rc.contains(e))
                     })
                     .collect();
                 let rows = align(&mut buf, 8);
                 let row_size = *row_size as usize;
                 buf.resize(rows + row_size * entities.len(), 0);
                 for (i, entity) in entities.iter().enumerate() {
-                    for (type_id, rc, layout, mutable, offset) in &parts {
-                        let at = rows + i * row_size + offset;
-                        let value = rc
-                            .reflect(world.entity(*entity))
-                            .ok_or("a component disappeared")?;
-                        write_fields(
-                            value.as_partial_reflect(),
-                            layout,
-                            &mut buf[at..at + layout.size as usize],
-                        )?;
-                        if *mutable {
-                            write_backs.push(WriteBack {
-                                entity: *entity,
-                                type_id: *type_id,
-                                offset: at,
-                                layout: layout.clone(),
-                            });
+                    for part in &parts {
+                        match part {
+                            Column::Entity { offset } => {
+                                let at = rows + i * row_size + offset;
+                                buf[at..at + 8].copy_from_slice(&entity.to_bits().to_le_bytes());
+                            }
+                            Column::Component {
+                                type_id,
+                                reflect,
+                                layout,
+                                mutable,
+                                offset,
+                            } => {
+                                let at = rows + i * row_size + offset;
+                                let value = reflect
+                                    .reflect(world.entity(*entity))
+                                    .ok_or("a component disappeared")?;
+                                write_fields(
+                                    value.as_partial_reflect(),
+                                    layout,
+                                    &mut buf[at..at + layout.size as usize],
+                                )?;
+                                if *mutable {
+                                    write_backs.push(WriteBack {
+                                        entity: *entity,
+                                        type_id: *type_id,
+                                        offset: at,
+                                        layout: layout.clone(),
+                                    });
+                                }
+                            }
                         }
                     }
                 }
@@ -149,6 +216,8 @@ pub(crate) fn run_system(
             .map_err(|e| e.to_string())?;
     }
     instance.refuel().map_err(|e| e.to_string())?;
+    // Commands left over from a call that failed are never applied.
+    instance.take_host_calls();
     instance
         .call(&system.name, &args)
         .map_err(|e| e.to_string())?;
@@ -166,7 +235,150 @@ pub(crate) fn run_system(
             .ok_or("a component disappeared")?;
         read_fields(value.as_partial_reflect_mut(), &wb.layout, &bytes)?;
     }
+    let calls = instance.take_host_calls();
+    apply_commands(world, &registry, bindings, m, calls)
+}
+
+/// Applies a system's commands in order, after it returned. Entities it
+/// spawned are known by provisional ids until now.
+fn apply_commands(
+    world: &mut World,
+    registry: &TypeRegistry,
+    bindings: &OxeonBindings,
+    m: &LoadedMod,
+    calls: Vec<HostCall>,
+) -> Result<(), String> {
+    let mut spawned: HashMap<u64, Entity> = HashMap::new();
+    let resolve = |bits: u64, spawned: &HashMap<u64, Entity>, world: &World| -> Option<Entity> {
+        let entity = if bits & PROVISIONAL != 0 {
+            *spawned.get(&bits)?
+        } else {
+            Entity::try_from_bits(bits)?
+        };
+        world.get_entity(entity).is_ok().then_some(entity)
+    };
+    for call in calls {
+        match call {
+            HostCall::Spawn(id) => {
+                let entity = world.spawn_empty().id();
+                spawned.insert(id, entity);
+            }
+            HostCall::Insert {
+                entity,
+                component,
+                bytes,
+            } => {
+                let name = m
+                    .command_components
+                    .get(component as usize)
+                    .ok_or("a command names an unknown component")?;
+                let type_id = *bindings
+                    .components
+                    .get(name)
+                    .ok_or_else(|| format!("`{name}` isn't exposed to mods"))?;
+                let layout = m
+                    .layouts
+                    .get(name)
+                    .ok_or_else(|| format!("no layout for `{name}`"))?;
+                let registration = registry
+                    .get(type_id)
+                    .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                let rc = registration
+                    .data::<ReflectComponent>()
+                    .ok_or_else(|| format!("`{name}` isn't reflected as a component"))?;
+                let value = component_value(registration.type_info(), layout, &bytes)?;
+                // A command for an entity that's gone does nothing, as in Bevy.
+                if let Some(e) = resolve(entity, &spawned, world) {
+                    rc.insert(
+                        &mut world.entity_mut(e),
+                        value.as_partial_reflect(),
+                        registry,
+                    );
+                }
+            }
+            HostCall::Despawn(bits) => {
+                if let Some(e) = resolve(bits, &spawned, world) {
+                    world.despawn(e);
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// Builds a component from the bytes a mod wrote, laid out as `layout`.
+fn component_value(
+    info: &'static TypeInfo,
+    layout: &Layout,
+    bytes: &[u8],
+) -> Result<Box<dyn PartialReflect>, String> {
+    let field = |f: &oxeon_compiler::FieldLayout| -> Result<Box<dyn PartialReflect>, String> {
+        let o = f.offset as usize;
+        macro_rules! get {
+            ($t:ty) => {{
+                let size = std::mem::size_of::<$t>();
+                let b = bytes.get(o..o + size).ok_or("a component is cut short")?;
+                Box::new(<$t>::from_le_bytes(b.try_into().expect("sized slice")))
+            }};
+        }
+        Ok(match f.ty.as_str() {
+            "f32" => get!(f32),
+            "f64" => get!(f64),
+            "i8" => get!(i8),
+            "i16" => get!(i16),
+            "i32" => get!(i32),
+            "i64" => get!(i64),
+            "u8" => get!(u8),
+            "u16" => get!(u16),
+            "u32" => get!(u32),
+            "u64" => get!(u64),
+            "usize" => Box::new(u32::from_le_bytes(
+                bytes
+                    .get(o..o + 4)
+                    .ok_or("a component is cut short")?
+                    .try_into()
+                    .expect("sized"),
+            ) as usize),
+            "isize" => Box::new(i32::from_le_bytes(
+                bytes
+                    .get(o..o + 4)
+                    .ok_or("a component is cut short")?
+                    .try_into()
+                    .expect("sized"),
+            ) as isize),
+            "bool" => Box::new(*bytes.get(o).ok_or("a component is cut short")? != 0),
+            "char" => Box::new(
+                char::from_u32(u32::from_le_bytes(
+                    bytes
+                        .get(o..o + 4)
+                        .ok_or("a component is cut short")?
+                        .try_into()
+                        .expect("sized"),
+                ))
+                .ok_or("invalid char")?,
+            ),
+            other => return Err(format!("can't build a `{other}` field")),
+        })
+    };
+    match info {
+        TypeInfo::Struct(_) => {
+            let mut value = DynamicStruct::default();
+            for f in &layout.fields {
+                value.insert_boxed(f.name.clone(), field(f)?);
+            }
+            value.set_represented_type(Some(info));
+            Ok(Box::new(value))
+        }
+        TypeInfo::TupleStruct(_) => {
+            let mut value = DynamicTupleStruct::default();
+            for f in &layout.fields {
+                value.insert_boxed(field(f)?);
+            }
+            value.set_represented_type(Some(info));
+            Ok(Box::new(value))
+        }
+        _ => Err(format!("`{}` isn't a struct", layout.name)),
+    }
 }
 
 fn field<'a>(value: &'a dyn PartialReflect, name: &str) -> Option<&'a dyn PartialReflect> {

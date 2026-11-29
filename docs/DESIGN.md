@@ -69,6 +69,7 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
 ## Sandbox
 
 - **Fuel:** each instance gets a fuel budget. A per-frame budget comes later, possibly using epoch interruption. Running out traps that instance only.
+- **Host calls:** commands go through functions the module imports from `oxeon` (`spawn`, `insert`, `despawn`), and a module imports only the ones it uses. They only record what was asked; the host copies component bytes at the call (the mod's stack may be reused) and applies the commands after the system returns, through reflection. Spawned entities have provisional ids (top bit set) until then.
 - **Capabilities:** a mod gets no imports by default. Access to resources, messages, assets, time and randomness is granted per mod.
 - **Determinism:** designed in from the start, built when a game needs it. That means no ambient time or randomness, canonical NaNs (on by default), and single-threaded execution in a future deterministic mode.
 - **Isolation:** each mod has its own Wasmtime store and linear memory.
