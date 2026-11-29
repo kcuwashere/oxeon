@@ -11,10 +11,13 @@ use std::collections::{HashMap, HashSet};
 use oxeon_syntax::ast::{self, BinaryOp, ExprKind, LitKind, PatKind, StmtKind, UnaryOp};
 use oxeon_types::{DefId, DefKind, IntTy, Resolution, Ty, TypeckResults};
 
+use oxeon_diagnostics::Span;
+
 use crate::adt::{AdtTable, lower_ty};
 use crate::{
     AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, HostFn, Local,
-    LocalDecl, Operand, Place, Projection, Rvalue, Statement, Terminator,
+    LocalDecl, Operand, Place, Projection, Rvalue, Statement, StatementInfo, StatementKind,
+    Terminator,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -32,7 +35,7 @@ pub fn build(
 ) -> Result<Body> {
     let mut b = Builder::new(cx, ret.clone(), subst);
     for (def, ty) in params {
-        let local = b.new_local(ty.clone(), Some(cx.res.def(*def).name.clone()));
+        let local = b.new_var(ty.clone(), *def);
         b.vars.insert(*def, local);
     }
     let value = b.block(body)?;
@@ -48,14 +51,20 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
     let ret = info.ret.subst(subst);
     let mut b = Builder::new(cx, ret.clone(), subst);
     let env = b.new_local(Ty::Closure(id), Some("env".to_owned()));
+    // A `move` closure may change its own copies.
+    b.locals[env.index()].mutable = true;
     b.env = Some(env);
-    for (i, (def, ty)) in info.captures.iter().enumerate() {
+    for (i, capture) in info.captures.iter().enumerate() {
         let mut place = Place::local(env);
         place.projection.push(Projection::Field {
             name: i.to_string(),
-            ty: ty.subst(subst),
+            ty: capture.stored_ty().subst(subst),
         });
-        b.captured.insert(*def, place);
+        // A capture by reference is used through it.
+        if capture.mode != oxeon_types::check::CaptureMode::Value {
+            place.projection.push(Projection::Deref);
+        }
+        b.captured.insert(capture.def, place);
     }
     for p in &closure.params {
         let PatKind::Ident {
@@ -157,7 +166,9 @@ pub fn has_value(ty: &Ty) -> bool {
 #[derive(Default)]
 struct PartialBlock {
     statements: Vec<Statement>,
+    info: Vec<StatementInfo>,
     terminator: Option<Terminator>,
+    terminator_span: Span,
 }
 
 struct LoopScope {
@@ -174,6 +185,7 @@ struct Builder<'a> {
     consts: &'a HashMap<DefId, &'a ast::Expr>,
     adts: &'a AdtTable,
     traits: &'a HashMap<DefId, Vec<DefId>>,
+    self_refs: &'a HashMap<DefId, Option<bool>>,
     locals: Vec<LocalDecl>,
     blocks: Vec<PartialBlock>,
     current: BasicBlock,
@@ -187,6 +199,8 @@ struct Builder<'a> {
     /// variable is in it.
     env: Option<Local>,
     captured: HashMap<DefId, Place>,
+    /// The source of the statements being made.
+    span: Span,
 }
 
 impl<'a> Builder<'a> {
@@ -198,9 +212,12 @@ impl<'a> Builder<'a> {
             consts: &cx.consts,
             adts: &cx.adts,
             traits: &cx.traits,
+            self_refs: &cx.self_refs,
             locals: vec![LocalDecl {
                 ty: ret,
                 name: None,
+                mutable: true,
+                span: None,
             }],
             blocks: vec![PartialBlock::default()],
             current: BasicBlock::ENTRY,
@@ -209,6 +226,7 @@ impl<'a> Builder<'a> {
             inlining: HashSet::new(),
             env: None,
             captured: HashMap::new(),
+            span: Span::default(),
         }
     }
 
@@ -226,7 +244,9 @@ impl<'a> Builder<'a> {
                 .into_iter()
                 .map(|p| BlockData {
                     statements: p.statements,
+                    info: p.info,
                     terminator: p.terminator.unwrap_or(Terminator::Unreachable),
+                    terminator_span: p.terminator_span,
                 })
                 .collect(),
         }
@@ -237,8 +257,25 @@ impl Builder<'_> {
     // ---- Building blocks -------------------------------------------------------
 
     fn new_local(&mut self, ty: Ty, name: Option<String>) -> Local {
-        self.locals.push(LocalDecl { ty, name });
+        // Temporaries are mutable; variables say (see `new_var`).
+        let mutable = name.is_none();
+        self.locals.push(LocalDecl {
+            ty,
+            name,
+            mutable,
+            span: None,
+        });
         Local(self.locals.len() as u32 - 1)
+    }
+
+    /// A variable: mutable only if declared `mut`.
+    fn new_var(&mut self, ty: Ty, def: DefId) -> Local {
+        let d = self.res.def(def);
+        let local = self.new_local(ty, Some(d.name.clone()));
+        let decl = &mut self.locals[local.index()];
+        decl.mutable = d.mutable;
+        decl.span = Some(d.name_span);
+        local
     }
 
     fn temp(&mut self, ty: Ty) -> Local {
@@ -251,18 +288,26 @@ impl Builder<'_> {
     }
 
     fn assign(&mut self, place: Place, rvalue: Rvalue) {
+        self.assign_as(place, rvalue, StatementKind::Temp);
+    }
+
+    fn assign_as(&mut self, place: Place, rvalue: Rvalue, kind: StatementKind) {
+        let span = self.span;
         let block = &mut self.blocks[self.current.index()];
         if block.terminator.is_none() {
             block.statements.push(Statement::Assign(place, rvalue));
+            block.info.push(StatementInfo { span, kind });
         }
     }
 
     /// Ends the current block. Code after it (if any) goes into a new block
     /// that nothing jumps to.
     fn terminate(&mut self, t: Terminator) {
+        let span = self.span;
         let block = &mut self.blocks[self.current.index()];
         if block.terminator.is_none() {
             block.terminator = Some(t);
+            block.terminator_span = span;
         }
     }
 
@@ -323,7 +368,7 @@ impl Builder<'_> {
     fn bind(&mut self, name: &ast::Ident) -> Result<Local> {
         let def = def_named(self.res, name).ok_or("has an unresolved variable")?;
         let ty = self.binding_ty(def)?;
-        let local = self.new_local(ty, Some(name.name.clone()));
+        let local = self.new_var(ty, def);
         self.vars.insert(def, local);
         Ok(local)
     }
@@ -361,7 +406,11 @@ impl Builder<'_> {
                 };
                 let local = self.bind(name)?;
                 if let Some(init) = init {
-                    self.assign(Place::local(local), Rvalue::Use(init));
+                    self.assign_as(
+                        Place::local(local),
+                        Rvalue::Use(init),
+                        StatementKind::Binding,
+                    );
                 }
                 Ok(())
             }
@@ -400,7 +449,11 @@ impl Builder<'_> {
     /// Lowers an expression; where the type checker recorded a coercion to
     /// `&dyn Trait`, the value becomes a fat pointer.
     fn expr(&mut self, e: &ast::Expr) -> Result<Operand> {
-        let value = self.expr_value(e)?;
+        // Statements made for this expression point at it.
+        let saved = std::mem::replace(&mut self.span, e.span);
+        let value = self.expr_value(e);
+        self.span = saved;
+        let value = value?;
         let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
             return Ok(value);
         };
@@ -441,20 +494,18 @@ impl Builder<'_> {
             ExprKind::Assign { lhs, rhs } => {
                 let v = self.expr(rhs)?;
                 let place = self.place(lhs)?;
-                self.check_not_captured(&place)?;
-                self.assign(place, Rvalue::Use(v));
+                self.assign_as(place, Rvalue::Use(v), StatementKind::User);
                 Ok(Operand::unit())
             }
             ExprKind::AssignOp { op, lhs, rhs } => {
                 let v = self.expr(rhs)?;
                 let place = self.place(lhs)?;
-                self.check_not_captured(&place)?;
                 let place_ty = self.ty(lhs)?;
                 let combined = self.rvalue_temp(
                     place_ty,
                     Rvalue::Binary(*op, Operand::Copy(place.clone()), v),
                 );
-                self.assign(place, Rvalue::Use(combined));
+                self.assign_as(place, Rvalue::Use(combined), StatementKind::User);
                 Ok(Operand::unit())
             }
             ExprKind::Cast { expr, .. } => {
@@ -554,7 +605,14 @@ impl Builder<'_> {
                     (Some(Ty::Ref(m, _)), t) if !matches!(t, Ty::Ref(..)) => {
                         let place = self.place_or_temp(receiver)?;
                         let ref_ty = Ty::Ref(m, Box::new(t));
-                        self.rvalue_temp(ref_ty, Rvalue::Ref(m, place))
+                        let r = self.temp(ref_ty);
+                        let kind = if m {
+                            StatementKind::TwoPhaseBorrow
+                        } else {
+                            StatementKind::Temp
+                        };
+                        self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
+                        Operand::Copy(Place::local(r))
                     }
                     _ => self.expr(receiver)?,
                 };
@@ -665,11 +723,21 @@ impl Builder<'_> {
                     .ok_or("has an untyped closure")?
                     .clone();
                 let mut fields = Vec::new();
-                for (i, (def, _)) in info.captures.iter().enumerate() {
-                    let value = match (self.vars.get(def), self.captured.get(def)) {
-                        (Some(&local), _) => Operand::Copy(Place::local(local)),
-                        (None, Some(place)) => Operand::Copy(place.clone()),
+                for (i, capture) in info.captures.iter().enumerate() {
+                    let place = match (self.vars.get(&capture.def), self.captured.get(&capture.def))
+                    {
+                        (Some(&local), _) => Place::local(local),
+                        (None, Some(place)) => place.clone(),
                         (None, None) => return Err("captures a variable it can't find".to_owned()),
+                    };
+                    use oxeon_types::check::CaptureMode;
+                    let value = match capture.mode {
+                        CaptureMode::Value => Operand::Copy(place),
+                        mode => {
+                            let m = mode == CaptureMode::Mut;
+                            let ty = capture.stored_ty().subst(&self.subst);
+                            self.rvalue_temp(ty, Rvalue::Ref(m, place))
+                        }
                     };
                     fields.push((i.to_string(), value));
                 }
@@ -1004,16 +1072,6 @@ impl Builder<'_> {
         }
     }
 
-    /// Closures capture by value, so changing a captured variable inside
-    /// one wouldn't change the original: that's refused rather than
-    /// surprising.
-    fn check_not_captured(&self, place: &Place) -> Result<()> {
-        if Some(place.local) == self.env {
-            return Err("changes a variable its closure captured (closures capture by value, so the change wouldn't be seen outside)".to_owned());
-        }
-        Ok(())
-    }
-
     /// How to build a value of the struct or variant `def`.
     fn constructor(&self, def: DefId) -> Option<AggregateKind> {
         if self.adts.structs.contains_key(&def) {
@@ -1025,10 +1083,11 @@ impl Builder<'_> {
 
     /// The type of a method's `self` parameter.
     fn self_ty(&self, method: DefId) -> Option<Ty> {
-        let param = self.res.defs.iter().position(|d| {
-            d.kind == DefKind::Param && d.name == "self" && d.parent == Some(method)
-        })?;
-        self.types.binding_types.get(&DefId(param as u32)).cloned()
+        // From the signature: `&self`, `&mut self` or `self`.
+        match self.self_refs.get(&method)? {
+            Some(m) => Some(Ty::Ref(*m, Box::new(Ty::Unknown))),
+            None => Some(Ty::Unknown),
+        }
     }
 
     /// The place an expression denotes: a variable, `(*p).field`, `*p`.
@@ -1323,9 +1382,13 @@ impl Builder<'_> {
                     self.assign(Place::local(r), query_item);
                     let mut row = Place::local(r);
                     row.projection.push(Projection::Deref);
-                    self.assign(Place::local(local), Rvalue::Use(Operand::Copy(row)));
+                    self.assign_as(
+                        Place::local(local),
+                        Rvalue::Use(Operand::Copy(row)),
+                        StatementKind::Binding,
+                    );
                 } else {
-                    self.assign(Place::local(local), query_item);
+                    self.assign_as(Place::local(local), query_item, StatementKind::Binding);
                 }
             }
         }
@@ -1381,7 +1444,7 @@ impl Builder<'_> {
         if !matches!(ty, Ty::Int(_)) {
             return Err("loops over something other than integers".to_owned());
         }
-        self.assign(Place::local(i), Rvalue::Use(start));
+        self.assign_as(Place::local(i), Rvalue::Use(start), StatementKind::Binding);
         let limit = self.temp(ty.clone());
         self.assign(Place::local(limit), Rvalue::Use(end));
         let header = self.new_block();
@@ -1934,14 +1997,15 @@ impl Builder<'_> {
     /// or a reference when the variable binds by reference.
     fn bind_def(&mut self, def: DefId, name: String, place: Place, place_ty: &Ty) -> Result<()> {
         let ty = self.binding_ty(def)?;
-        let local = self.new_local(ty.clone(), Some(name));
+        let _ = name;
+        let local = self.new_var(ty.clone(), def);
         self.vars.insert(def, local);
         let rvalue = match &ty {
             t if t == place_ty => Rvalue::Use(Operand::Copy(place)),
             Ty::Ref(m, inner) if inner.as_ref() == place_ty => Rvalue::Ref(*m, place),
             _ => return Err("binds a pattern variable of a type it can't handle".to_owned()),
         };
-        self.assign(Place::local(local), rvalue);
+        self.assign_as(Place::local(local), rvalue, StatementKind::Binding);
         Ok(())
     }
 }

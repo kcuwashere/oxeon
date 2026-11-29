@@ -164,7 +164,7 @@ impl<'a> LayoutCx<'a> {
                     .captures
                     .iter()
                     .enumerate()
-                    .map(|(i, (_, t))| (i.to_string(), t.clone()))
+                    .map(|(i, c)| (i.to_string(), c.stored_ty()))
                     .collect();
                 let (fields, size, align) = self.struct_fields(&fields, 0)?;
                 Ok(TyLayout {

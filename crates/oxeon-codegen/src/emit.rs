@@ -27,6 +27,7 @@
 //! through a hidden first parameter.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 use oxeon_mir::{
@@ -171,12 +172,43 @@ pub(crate) fn function<'r>(
         };
     }
     e.fp = e.new_local(POINTER);
+    // Locals whose address is taken (`&x`, or captured by a closure) live in
+    // the frame: a WebAssembly local has no address.
+    let addressed: HashSet<usize> = body
+        .blocks
+        .iter()
+        .flat_map(|b| &b.statements)
+        .filter_map(|Statement::Assign(_, rvalue)| match rvalue {
+            Rvalue::Ref(_, p) if p.projection.first() != Some(&Projection::Deref) => {
+                Some(p.local.index())
+            }
+            _ => None,
+        })
+        .collect();
+    // Parameters that are borrowed are copied into the frame on entry.
+    let mut spills = Vec::new();
+    for local in body.args() {
+        let i = local.index();
+        if !addressed.contains(&i) {
+            continue;
+        }
+        if let (Repr::Value(w), Class::Scalar(s)) = (&e.reprs[i], lcx.class(&body.locals[i].ty)?) {
+            let w = *w;
+            let offset = e.alloc(&*lcx.layout(&body.locals[i].ty)?);
+            spills.push((w, offset, s));
+            e.reprs[i] = Repr::Memory { base: e.fp, offset };
+        }
+    }
     for (i, decl) in body.locals.iter().enumerate() {
         if (1..=body.arg_count).contains(&i) || (i == 0 && ret == RetRepr::Memory) {
             continue;
         }
         e.reprs[i] = match lcx.class(&decl.ty)? {
             Class::None => Repr::None,
+            Class::Scalar(_) if addressed.contains(&i) => {
+                let offset = e.alloc(&*lcx.layout(&decl.ty)?);
+                Repr::Memory { base: e.fp, offset }
+            }
             Class::Scalar(s) => Repr::Value(e.new_local(s)),
             Class::Memory(layout) => {
                 let offset = e.alloc(&layout);
@@ -191,6 +223,11 @@ pub(crate) fn function<'r>(
     e.emit(I::I32Sub);
     e.emit(I::LocalTee(e.fp));
     e.emit(I::GlobalSet(SP));
+    for (w, offset, s) in spills {
+        e.emit(I::LocalGet(e.fp));
+        e.emit(I::LocalGet(w));
+        e.store(s, offset);
+    }
     e.analyze();
     e.do_tree(BasicBlock::ENTRY)?;
     // Every path ends in `return` or a branch, but the validator still

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Borrow checking as you type: use after move, assigning to a variable that isn't `mut` (with a quick fix), changing something through a `&` reference, borrow conflicts (with non-lexical lifetimes) and returning references to locals.
+
 - `&dyn Trait`: methods are found through trait objects, and using a type that doesn't implement the trait as one is an error.
 - Traits: methods are found through bounds (`T: Shape`) and default methods, and a type that doesn't implement a bound's trait is an error with a hint.
 

@@ -885,3 +885,22 @@ fn game_bindings_file_is_found() {
     );
     std::fs::remove_dir_all(&root).ok();
 }
+
+/// Borrow checker errors appear as you type, once the file type-checks.
+#[test]
+fn borrow_errors_are_published() {
+    let client = Client::start();
+    let src = "fn f() {\n    let x = 1;\n    x = 2;\n}\n";
+    client.open(URI, src);
+    let diagnostics = client.diagnostics();
+    let messages: Vec<&str> = diagnostics
+        .iter()
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert!(
+        messages
+            .iter()
+            .any(|m| m.starts_with("cannot assign twice to immutable variable `x`")),
+        "{messages:?}"
+    );
+}

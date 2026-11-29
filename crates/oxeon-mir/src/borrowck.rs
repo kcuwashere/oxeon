@@ -1,0 +1,720 @@
+//! The borrow checker: Rust's ownership rules, checked on the MIR.
+//!
+//! - **Mutability:** assigning to a variable, or borrowing it `&mut`, needs
+//!   it to be declared `mut`; nothing is changed through a `&` reference.
+//! - **Moves:** a value that isn't `Copy` can't be used after it's moved,
+//!   on any path, until it's assigned again. Parts of a value (fields,
+//!   variant payloads) move separately. Nothing moves out of a reference.
+//! - **Borrows** (non-lexical lifetimes): a loan (`&x`, `&mut x`) lasts as
+//!   long as some reference holding it may still be used. While it does,
+//!   `x` can't be changed, moved or borrowed `&mut`, and after `&mut x` it
+//!   can't be used at all except through the loan. A method call's implicit
+//!   `&mut` receiver only starts conflicting with reads at the call (Rust's
+//!   two-phase borrows).
+//! - **Dangling references:** a reference to a local can't be returned.
+//!
+//! Where a loan goes is tracked through copies of references, values that
+//! contain them, and calls (a call's result may hold any of its arguments'
+//! loans, as with Rust's lifetime elision). Places reached through a
+//! reference (`*r`, `self.x` for `&self`) aren't tracked as loans: they
+//! belong to the caller, and the reference's own loan covers them.
+
+use std::collections::{HashMap, HashSet};
+
+use oxeon_diagnostics::{Diagnostic, Span};
+use oxeon_types::{Resolution, Ty, TypeckResults};
+
+use crate::{
+    BasicBlock, Body, Local, Operand, Place, Projection, Rvalue, Statement, StatementKind,
+    Terminator,
+};
+
+/// Checks a body; returns the errors.
+pub fn check(body: &Body, res: &Resolution, types: &TypeckResults) -> Vec<Diagnostic> {
+    let cx = Checker {
+        body,
+        res,
+        types,
+        errors: Vec::new(),
+        reported: HashSet::new(),
+    };
+    cx.run()
+}
+
+/// How a statement touches a place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AccessKind {
+    Read,
+    Move,
+    Write,
+    Borrow { mutable: bool, two_phase: bool },
+}
+
+#[derive(Debug, Clone)]
+struct Access {
+    place: Place,
+    kind: AccessKind,
+    span: Span,
+    /// An assignment the user wrote (checked for mutability).
+    user: bool,
+}
+
+/// A position: a block and a statement index (the terminator is at
+/// `statements.len()`).
+type Loc = (usize, usize);
+
+struct Loan {
+    place: Place,
+    mutable: bool,
+    two_phase: bool,
+    span: Span,
+    at: Loc,
+    /// The local the reference is stored in.
+    dest: Local,
+}
+
+struct Checker<'a> {
+    body: &'a Body,
+    res: &'a Resolution,
+    types: &'a TypeckResults,
+    errors: Vec<Diagnostic>,
+    /// (message, span) already reported, so loops don't repeat errors.
+    reported: HashSet<(String, u32)>,
+}
+
+impl Checker<'_> {
+    fn run(mut self) -> Vec<Diagnostic> {
+        let reachable = self.reachable();
+        let accesses = self.all_accesses(&reachable);
+        self.check_mutability(&accesses);
+        self.check_moves(&reachable, &accesses);
+        self.check_borrows(&reachable, &accesses);
+        self.errors
+    }
+
+    fn error(&mut self, diagnostic: Diagnostic) {
+        if self
+            .reported
+            .insert((diagnostic.message.clone(), diagnostic.span.start))
+        {
+            self.errors.push(diagnostic);
+        }
+    }
+
+    // ---- Facts -----------------------------------------------------------------
+
+    fn reachable(&self) -> Vec<bool> {
+        let mut seen = vec![false; self.body.blocks.len()];
+        let mut stack = vec![BasicBlock::ENTRY];
+        while let Some(b) = stack.pop() {
+            if std::mem::replace(&mut seen[b.index()], true) {
+                continue;
+            }
+            stack.extend(self.body.blocks[b.index()].terminator.successors());
+        }
+        seen
+    }
+
+    fn is_copy(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::FnDef(_) | Ty::Str | Ty::Query(_) | Ty::Unknown | Ty::Infer(_) => true,
+            // `&mut T` isn't `Copy` in Rust, but passing one reborrows it
+            // implicitly; treating it as `Copy` gives the same answers here.
+            Ty::Ref(..) => true,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
+            Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => self.is_copy(t),
+            Ty::Adt(d, args) => {
+                self.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
+            }
+            Ty::Closure(id) => self
+                .types
+                .closures
+                .get(id)
+                .is_none_or(|c| c.captures.iter().all(|cap| self.is_copy(&cap.stored_ty()))),
+            Ty::Dyn(_) | Ty::Param(_) => false,
+        }
+    }
+
+    fn operand_access(&self, op: &Operand, span: Span, accesses: &mut Vec<Access>) {
+        if let Operand::Copy(place) = op {
+            let kind = if self.is_copy(&self.body.place_ty(place)) {
+                AccessKind::Read
+            } else {
+                AccessKind::Move
+            };
+            accesses.push(Access {
+                place: place.clone(),
+                kind,
+                span,
+                user: false,
+            });
+        }
+    }
+
+    fn read(place: &Place, span: Span, accesses: &mut Vec<Access>) {
+        accesses.push(Access {
+            place: place.clone(),
+            kind: AccessKind::Read,
+            span,
+            user: false,
+        });
+    }
+
+    /// Reads an operand without moving it (operators take their operands
+    /// by reference).
+    fn read_operand(op: &Operand, span: Span, accesses: &mut Vec<Access>) {
+        if let Operand::Copy(place) = op {
+            Self::read(place, span, accesses);
+        }
+    }
+
+    /// What each statement and terminator does to places, in order: reads
+    /// and moves first, then the write.
+    fn all_accesses(&self, reachable: &[bool]) -> HashMap<Loc, Vec<Access>> {
+        let mut out = HashMap::new();
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for (i, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
+                let info = block.info[i];
+                let span = info.span;
+                let mut acc = Vec::new();
+                match rvalue {
+                    Rvalue::Use(op) => self.operand_access(op, span, &mut acc),
+                    Rvalue::Binary(_, a, c) => {
+                        Self::read_operand(a, span, &mut acc);
+                        Self::read_operand(c, span, &mut acc);
+                    }
+                    Rvalue::Unary(_, a) | Rvalue::Cast(a, _) => {
+                        Self::read_operand(a, span, &mut acc)
+                    }
+                    Rvalue::Ref(mutable, place) => acc.push(Access {
+                        place: place.clone(),
+                        kind: AccessKind::Borrow {
+                            mutable: *mutable,
+                            two_phase: info.kind == StatementKind::TwoPhaseBorrow,
+                        },
+                        span,
+                        user: false,
+                    }),
+                    Rvalue::QueryLen(_) => {}
+                    Rvalue::QueryItem { index, .. } => Self::read_operand(index, span, &mut acc),
+                    Rvalue::Aggregate(_, fields) => {
+                        for (_, op) in fields {
+                            self.operand_access(op, span, &mut acc);
+                        }
+                    }
+                    Rvalue::Discriminant(place) => Self::read(place, span, &mut acc),
+                    Rvalue::MakeDyn { value, .. } => Self::read_operand(value, span, &mut acc),
+                }
+                acc.push(Access {
+                    place: dest.clone(),
+                    kind: AccessKind::Write,
+                    span,
+                    user: info.kind == StatementKind::User,
+                });
+                out.insert((b, i), acc);
+            }
+            let span = block.terminator_span;
+            let mut acc = Vec::new();
+            let mut dest = None;
+            match &block.terminator {
+                Terminator::SwitchInt { discr, .. } => Self::read_operand(discr, span, &mut acc),
+                Terminator::Call { args, dest: d, .. } => {
+                    for a in args {
+                        self.operand_access(a, span, &mut acc);
+                    }
+                    dest = Some(d);
+                }
+                Terminator::CallClosure { args, dest: d, .. }
+                | Terminator::CallDyn { args, dest: d, .. } => {
+                    // The closure or `&dyn` itself is only used.
+                    if let Some(first) = args.first() {
+                        Self::read_operand(first, span, &mut acc);
+                    }
+                    for a in &args[1.min(args.len())..] {
+                        self.operand_access(a, span, &mut acc);
+                    }
+                    dest = Some(d);
+                }
+                Terminator::HostCall { args, dest: d, .. } => {
+                    for a in args {
+                        Self::read_operand(a, span, &mut acc);
+                    }
+                    dest = Some(d);
+                }
+                Terminator::Return => Self::read(&Place::local(Local::RETURN), span, &mut acc),
+                Terminator::Goto(_) | Terminator::Unreachable => {}
+            }
+            if let Some(d) = dest {
+                acc.push(Access {
+                    place: d.clone(),
+                    kind: AccessKind::Write,
+                    span,
+                    user: false,
+                });
+            }
+            out.insert((b, block.statements.len()), acc);
+        }
+        out
+    }
+
+    // ---- Names -------------------------------------------------------------------
+
+    /// How the user would write a place: `p.x`, `*r`, or `value` for a
+    /// temporary.
+    fn describe(&self, place: &Place) -> String {
+        let Some(name) = &self.body.locals[place.local.index()].name else {
+            return "value".to_owned();
+        };
+        // Captured variables in a closure body are `env.N`: name them.
+        let mut text = name.clone();
+        for p in &place.projection {
+            text = match p {
+                Projection::Deref if text == "env" => text,
+                Projection::Deref => format!("*{text}"),
+                Projection::Field { name, .. } => format!("{text}.{name}"),
+                Projection::Downcast(_) => text,
+            };
+        }
+        text
+    }
+
+    /// The part of `place` before its first dereference, and the type of
+    /// the reference dereferenced there (if any).
+    fn through_reference(&self, place: &Place) -> Option<(Place, Ty)> {
+        let i = place
+            .projection
+            .iter()
+            .position(|p| *p == Projection::Deref)?;
+        let prefix = Place {
+            local: place.local,
+            projection: place.projection[..i].to_vec(),
+        };
+        let ty = self.body.place_ty(&prefix);
+        Some((prefix, ty))
+    }
+
+    // ---- Mutability --------------------------------------------------------------
+
+    fn check_mutability(&mut self, accesses: &HashMap<Loc, Vec<Access>>) {
+        let mut all: Vec<&Access> = accesses.values().flatten().collect();
+        all.sort_by_key(|a| a.span.start);
+        for a in all {
+            let changes = match a.kind {
+                AccessKind::Write => a.user,
+                AccessKind::Borrow { mutable: true, .. } => true,
+                _ => false,
+            };
+            if !changes {
+                continue;
+            }
+            let what = self.describe(&a.place);
+            if let Some((reference, ty)) = self.through_reference(&a.place) {
+                if let Ty::Ref(false, _) = ty {
+                    let verb = if a.kind == AccessKind::Write {
+                        "assign to"
+                    } else {
+                        "borrow as mutable"
+                    };
+                    let behind = self.describe(&reference);
+                    self.error(
+                        Diagnostic::error(
+                            format!("cannot {verb} `{what}`, which is behind a `&` reference"),
+                            a.span,
+                        )
+                        .with_code("assign_through_shared_ref")
+                        .with_help(format!("`{behind}` would need to be a `&mut` reference")),
+                    );
+                }
+                continue;
+            }
+            let decl = &self.body.locals[a.place.local.index()];
+            if decl.mutable {
+                continue;
+            }
+            let name = decl.name.clone().unwrap_or_default();
+            let message = match a.kind {
+                AccessKind::Write if a.place.projection.is_empty() => {
+                    format!("cannot assign twice to immutable variable `{name}`")
+                }
+                AccessKind::Write => {
+                    format!("cannot assign to `{what}`, as `{name}` isn't declared `mut`")
+                }
+                _ => format!("cannot borrow `{what}` as mutable, as `{name}` isn't declared `mut`"),
+            };
+            let mut d = Diagnostic::error(message, a.span).with_code("not_mut");
+            if let Some(decl_span) = decl.span {
+                d = d.with_help(format!("declare it `mut {name}`")).with_fix(
+                    format!("Make `{name}` mutable"),
+                    Span::new(decl_span.start, decl_span.start),
+                    "mut ".to_owned(),
+                );
+            }
+            self.error(d);
+        }
+    }
+
+    // ---- Moves -------------------------------------------------------------------
+
+    fn check_moves(&mut self, reachable: &[bool], accesses: &HashMap<Loc, Vec<Access>>) {
+        let n = self.body.blocks.len();
+        // Per block: the paths that may have been moved on entry, with
+        // where.
+        let mut entry: Vec<Option<Vec<(Place, Span)>>> = vec![None; n];
+        entry[0] = Some(Vec::new());
+        let preds = self.predecessors(reachable);
+        let mut changed = true;
+        let mut first = true;
+        while changed {
+            changed = false;
+            for b in 0..n {
+                if !reachable[b] {
+                    continue;
+                }
+                let mut state = match b {
+                    0 => Vec::new(),
+                    _ => {
+                        let mut joined: Vec<(Place, Span)> = Vec::new();
+                        for p in &preds[b] {
+                            if let Some(out) = self.exit_state(*p, &entry, accesses, false) {
+                                for m in out {
+                                    if !joined.contains(&m) {
+                                        joined.push(m);
+                                    }
+                                }
+                            }
+                        }
+                        joined
+                    }
+                };
+                state.sort_by_key(|(p, s)| (p.local, s.start));
+                if entry[b].as_ref() != Some(&state) {
+                    entry[b] = Some(state);
+                    changed = true;
+                }
+            }
+            if first {
+                first = false;
+                changed = true;
+            }
+        }
+        // Report with the final states.
+        for (b, _) in reachable.iter().enumerate().filter(|(_, r)| **r) {
+            self.exit_state(b, &entry, accesses, true);
+        }
+    }
+
+    fn predecessors(&self, reachable: &[bool]) -> Vec<Vec<usize>> {
+        let mut preds = vec![Vec::new(); self.body.blocks.len()];
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if reachable[b] {
+                for s in block.terminator.successors() {
+                    preds[s.index()].push(b);
+                }
+            }
+        }
+        preds
+    }
+
+    /// Runs a block's moves from its entry state; reports uses of moved
+    /// values when `report` is set.
+    fn exit_state(
+        &mut self,
+        b: usize,
+        entry: &[Option<Vec<(Place, Span)>>],
+        accesses: &HashMap<Loc, Vec<Access>>,
+        report: bool,
+    ) -> Option<Vec<(Place, Span)>> {
+        let mut moved = entry[b].clone()?;
+        for i in 0..=self.body.blocks[b].statements.len() {
+            for a in accesses.get(&(b, i)).into_iter().flatten() {
+                match a.kind {
+                    AccessKind::Write => {
+                        // Assigning makes the place (and its parts) usable again.
+                        moved.retain(|(m, _)| !is_prefix(&a.place, m));
+                    }
+                    _ => {
+                        if report
+                            && let Some((m, at)) = moved.iter().find(|(m, _)| overlaps(m, &a.place))
+                        {
+                            let what = self.describe(m);
+                            let verb = match a.kind {
+                                AccessKind::Borrow { .. } => "borrow of",
+                                _ => "use of",
+                            };
+                            let d = Diagnostic::error(format!("{verb} moved value `{what}`"), a.span)
+                                .with_code("use_of_moved_value")
+                                .with_label(*at, "value moved here")
+                                .with_note("it isn't `Copy`, so using it moves it; borrow it (`&`) instead, or derive `Clone, Copy` on its type");
+                            self.error(d);
+                        }
+                        if a.kind == AccessKind::Move {
+                            if report && self.through_reference(&a.place).is_some() {
+                                let what = self.describe(&a.place);
+                                self.error(
+                                    Diagnostic::error(
+                                        format!("cannot move out of `{what}`, which is behind a reference"),
+                                        a.span,
+                                    )
+                                    .with_code("move_out_of_reference")
+                                    .with_note("borrow it instead, or derive `Clone, Copy` on its type (in a closure: capture it with `move`)"),
+                                );
+                            }
+                            if self.through_reference(&a.place).is_none() {
+                                moved.push((a.place.clone(), a.span));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Some(moved)
+    }
+
+    // ---- Borrows -----------------------------------------------------------------
+
+    fn check_borrows(&mut self, reachable: &[bool], accesses: &HashMap<Loc, Vec<Access>>) {
+        // Loans: `dest = &place` (not through a reference).
+        let mut loans = Vec::new();
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for (i, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
+                if let Rvalue::Ref(mutable, place) = rvalue
+                    && self.through_reference(place).is_none()
+                    && dest.projection.is_empty()
+                {
+                    loans.push(Loan {
+                        place: place.clone(),
+                        mutable: *mutable,
+                        two_phase: block.info[i].kind == StatementKind::TwoPhaseBorrow,
+                        span: block.info[i].span,
+                        at: (b, i),
+                        dest: dest.local,
+                    });
+                }
+            }
+        }
+        if loans.is_empty() {
+            return;
+        }
+        let carriers = self.carriers(&loans, reachable);
+        let live = self.liveness(reachable, accesses);
+
+        for (l, loan) in loans.iter().enumerate() {
+            // A reference to a local mustn't outlive the function.
+            if carriers[l].contains(&Local::RETURN)
+                && loan.place.local != Local::RETURN
+                && self.may_hold_reference(self.body.local_ty(Local::RETURN))
+            {
+                let what = self.describe(&loan.place);
+                let d = Diagnostic::error(
+                    format!(
+                        "cannot return a reference to `{what}`, which is local to this function"
+                    ),
+                    loan.span,
+                )
+                .with_code("returns_reference_to_local")
+                .with_note(
+                    "the value is gone once the function returns; return it by value instead",
+                );
+                self.error(d);
+            }
+        }
+
+        let mut locs: Vec<&Loc> = accesses.keys().collect();
+        locs.sort();
+        for loc in locs {
+            let after = &live[loc];
+            for a in &accesses[loc] {
+                // Accesses through a reference reach what it points to.
+                if self.through_reference(&a.place).is_some() {
+                    continue;
+                }
+                for (l, loan) in loans.iter().enumerate() {
+                    if loan.at == *loc || !overlaps(&loan.place, &a.place) {
+                        continue;
+                    }
+                    // Using the loan's own reference isn't a conflict.
+                    if carriers[l].contains(&a.place.local) {
+                        continue;
+                    }
+                    if !carriers[l].iter().any(|c| after.contains(c)) {
+                        continue;
+                    }
+                    let what = self.describe(&loan.place);
+                    let message = match a.kind {
+                        AccessKind::Write => {
+                            format!("cannot assign to `{what}` because it is borrowed")
+                        }
+                        AccessKind::Move => {
+                            format!("cannot move out of `{what}` because it is borrowed")
+                        }
+                        AccessKind::Borrow { mutable: true, .. } => {
+                            format!("cannot borrow `{what}` as mutable because it is also borrowed")
+                        }
+                        AccessKind::Read | AccessKind::Borrow { mutable: false, .. } => {
+                            if !loan.mutable || loan.two_phase {
+                                continue;
+                            }
+                            format!("cannot use `{what}` because it was mutably borrowed")
+                        }
+                    };
+                    let d = Diagnostic::error(message, a.span)
+                        .with_code("borrow_conflict")
+                        .with_label(loan.span, format!("`{what}` is borrowed here"))
+                        .with_note("the borrow lasts until the reference's last use");
+                    self.error(d);
+                }
+            }
+        }
+    }
+
+    /// For each loan, the locals that may hold it.
+    fn carriers(&self, loans: &[Loan], reachable: &[bool]) -> Vec<HashSet<Local>> {
+        let mut carriers: Vec<HashSet<Local>> =
+            loans.iter().map(|l| HashSet::from([l.dest])).collect();
+        // Each statement: the locals its result may get loans from.
+        let mut flows: Vec<(Local, Vec<Local>)> = Vec::new();
+        let roots = |ops: &mut dyn Iterator<Item = &Operand>| -> Vec<Local> {
+            ops.filter_map(|op| match op {
+                Operand::Copy(p) => Some(p.local),
+                Operand::Const(_) => None,
+            })
+            .collect()
+        };
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for Statement::Assign(dest, rvalue) in &block.statements {
+                let from: Vec<Local> = match rvalue {
+                    Rvalue::Use(op) | Rvalue::Cast(op, _) => roots(&mut std::iter::once(op)),
+                    Rvalue::MakeDyn { value, .. } => roots(&mut std::iter::once(value)),
+                    Rvalue::Aggregate(_, fields) => roots(&mut fields.iter().map(|(_, op)| op)),
+                    // A reborrow (`&*r`, `&r.x` for a reference `r`) holds
+                    // `r`'s loans.
+                    Rvalue::Ref(_, place) if self.through_reference(place).is_some() => {
+                        vec![place.local]
+                    }
+                    _ => Vec::new(),
+                };
+                if !from.is_empty() {
+                    flows.push((dest.local, from));
+                }
+            }
+            match &block.terminator {
+                Terminator::Call { args, dest, .. }
+                | Terminator::CallClosure { args, dest, .. }
+                | Terminator::CallDyn { args, dest, .. } => {
+                    flows.push((dest.local, roots(&mut args.iter())));
+                }
+                _ => {}
+            }
+        }
+        // A loan can only be held by a value whose type can contain a
+        // reference (`describe(&sq)` returning `i32` holds nothing).
+        flows.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for set in &mut carriers {
+                for (dest, from) in &flows {
+                    if !set.contains(dest) && from.iter().any(|f| set.contains(f)) {
+                        set.insert(*dest);
+                        changed = true;
+                    }
+                }
+            }
+        }
+        carriers
+    }
+
+    /// Whether a value of this type can contain a reference.
+    fn may_hold_reference(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Ref(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(|t| self.may_hold_reference(t)),
+            Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => self.may_hold_reference(t),
+            Ty::Closure(id) => self.types.closures.get(id).is_none_or(|c| {
+                c.captures
+                    .iter()
+                    .any(|cap| self.may_hold_reference(&cap.stored_ty()))
+            }),
+            Ty::Query(_) => true,
+            _ => false,
+        }
+    }
+
+    /// The locals that may still be used after each position.
+    fn liveness(
+        &self,
+        reachable: &[bool],
+        accesses: &HashMap<Loc, Vec<Access>>,
+    ) -> HashMap<Loc, HashSet<Local>> {
+        let n = self.body.blocks.len();
+        let mut live_in: Vec<HashSet<Local>> = vec![HashSet::new(); n];
+        let mut after: HashMap<Loc, HashSet<Local>> = HashMap::new();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in (0..n).rev() {
+                if !reachable[b] {
+                    continue;
+                }
+                let block = &self.body.blocks[b];
+                let mut live: HashSet<Local> = HashSet::new();
+                for s in block.terminator.successors() {
+                    live.extend(live_in[s.index()].iter().copied());
+                }
+                for i in (0..=block.statements.len()).rev() {
+                    after.insert((b, i), live.clone());
+                    for a in accesses.get(&(b, i)).into_iter().flatten().rev() {
+                        match a.kind {
+                            // Assigning a whole local ends its old value.
+                            AccessKind::Write if a.place.projection.is_empty() => {
+                                live.remove(&a.place.local);
+                            }
+                            _ => {
+                                live.insert(a.place.local);
+                            }
+                        }
+                    }
+                }
+                if live != live_in[b] {
+                    live_in[b] = live;
+                    changed = true;
+                }
+            }
+        }
+        after
+    }
+}
+
+/// Whether `a` is `b` or contains it (`p` and `p.x`).
+fn is_prefix(a: &Place, b: &Place) -> bool {
+    if a.local != b.local {
+        return false;
+    }
+    let (a, b) = (fields(a), fields(b));
+    a.len() <= b.len() && a.iter().zip(&b).all(|(x, y)| x == y)
+}
+
+/// Whether two places share memory: one contains the other. `p.x` and
+/// `p.y` don't.
+fn overlaps(a: &Place, b: &Place) -> bool {
+    is_prefix(a, b) || is_prefix(b, a)
+}
+
+/// A place's projections, without downcasts (a variant's fields are where
+/// the enum is).
+fn fields(p: &Place) -> Vec<&Projection> {
+    p.projection
+        .iter()
+        .filter(|p| !matches!(p, Projection::Downcast(_)))
+        .collect()
+}

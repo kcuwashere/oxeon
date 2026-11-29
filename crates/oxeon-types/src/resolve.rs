@@ -136,6 +136,9 @@ pub struct Resolution {
     /// Shorthand field initializers like `x` in `Point { x }`: the name is
     /// both the field and a variable.
     pub shorthand_fields: Vec<Span>,
+    /// Structs and enums with `#[derive(Copy)]`: their values are copied,
+    /// not moved.
+    pub copy_types: std::collections::HashSet<DefId>,
 }
 
 impl Resolution {
@@ -213,8 +216,44 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.check_imports();
     r.walk_items(&file.items, root);
     r.report_unused();
+    collect_copy_types(&file.items, source, &mut r.out);
     r.out.diagnostics.sort_by_key(|d| d.span.start);
     (r.out, r.completion)
+}
+
+/// Records the structs and enums that derive `Copy`.
+fn collect_copy_types(items: &[Item], source: &str, out: &mut Resolution) {
+    for item in items {
+        let name = match &item.kind {
+            ItemKind::Struct(s) => &s.name,
+            ItemKind::Enum(e) => &e.name,
+            ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    collect_copy_types(items, source, out);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        let derives_copy = item.attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == "derive")
+                && source.get(a.span.range()).is_some_and(|text| {
+                    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|word| word == "Copy")
+                })
+        });
+        if derives_copy
+            && let Some(def) = out
+                .defs
+                .iter()
+                .position(|d| d.name_span == name.span && d.name == name.name)
+        {
+            out.copy_types.insert(DefId(def as u32));
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
