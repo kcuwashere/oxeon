@@ -47,7 +47,7 @@ fn token_type(kind: DefKind) -> SemanticTokenType {
         DefKind::Enum => SemanticTokenType::ENUM,
         DefKind::Variant => SemanticTokenType::ENUM_MEMBER,
         DefKind::Trait => SemanticTokenType::INTERFACE,
-        DefKind::TypeAlias | DefKind::AssocType => SemanticTokenType::TYPE,
+        DefKind::TypeAlias | DefKind::AssocType | DefKind::Primitive => SemanticTokenType::TYPE,
         DefKind::GenericParam => SemanticTokenType::TYPE_PARAMETER,
         DefKind::Param => SemanticTokenType::PARAMETER,
         DefKind::Local | DefKind::Const | DefKind::Static | DefKind::AssocConst => {

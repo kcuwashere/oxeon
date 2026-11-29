@@ -2,9 +2,23 @@
 //! mod's spans don't move). The language server analyzes files with them
 //! too, so editors know these types.
 
-/// The language's built-in types, compiled with every mod (after its own
-/// source, so the mod's spans are unchanged).
-pub const CORE_PRELUDE: &str = r#"
+/// The language's built-in types and the methods of the primitive types,
+/// compiled with every mod (after its own source, so the mod's spans are
+/// unchanged).
+pub fn core_prelude() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        let mut text = CORE_TYPES.to_owned();
+        for (ty, bits, signed) in INTEGERS {
+            text.push_str(&integer_methods(ty, *bits, *signed));
+        }
+        text.push_str(&float_methods("f32", "u32"));
+        text.push_str(&float_methods("f64", "u64"));
+        text
+    })
+}
+
+const CORE_TYPES: &str = r#"
 /// An optional value: `Some(value)` or `None`.
 pub enum Option<T> { None, Some(T) }
 /// The result of something that can fail: `Ok(value)` or `Err(error)`.
@@ -127,6 +141,23 @@ pub fn __read<T>(addr: usize) -> T { panic!() }
 pub fn __ref<'a, T>(addr: usize) -> &'a T { panic!() }
 pub fn __mut<'a, T>(addr: usize) -> &'a mut T { panic!() }
 pub fn __copy(dst: usize, src: usize, len: usize) { panic!() }
+// One WebAssembly instruction each, on `u32`/`u64` or `f32`/`f64`.
+pub fn __popcnt<T>(x: T) -> T { panic!() }
+pub fn __clz<T>(x: T) -> T { panic!() }
+pub fn __ctz<T>(x: T) -> T { panic!() }
+pub fn __rotl<T>(x: T, n: T) -> T { panic!() }
+pub fn __rotr<T>(x: T, n: T) -> T { panic!() }
+pub fn __sqrt<T>(x: T) -> T { panic!() }
+pub fn __fabs<T>(x: T) -> T { panic!() }
+pub fn __floor<T>(x: T) -> T { panic!() }
+pub fn __ceil<T>(x: T) -> T { panic!() }
+pub fn __trunc<T>(x: T) -> T { panic!() }
+pub fn __nearest<T>(x: T) -> T { panic!() }
+pub fn __fmin<T>(a: T, b: T) -> T { panic!() }
+pub fn __fmax<T>(a: T, b: T) -> T { panic!() }
+pub fn __copysign<T>(x: T, sign: T) -> T { panic!() }
+/// The same bits as another type of the same size (`f32` <-> `u32`).
+pub fn __reinterpret<T, U>(x: T) -> U { panic!() }
 "#;
 
 /// Bevy's types that every game provides to mods: the clock (filled from
@@ -179,3 +210,162 @@ impl<M> MessageWriter<M> {
     pub fn write(&mut self, message: M) { panic!() }
 }
 "#;
+
+/// The integer types: name, width in bits (`usize` is 32 bits on wasm32),
+/// and whether they're signed.
+const INTEGERS: &[(&str, u32, bool)] = &[
+    ("u8", 8, false),
+    ("u16", 16, false),
+    ("u32", 32, false),
+    ("u64", 64, false),
+    ("usize", 32, false),
+    ("i8", 8, true),
+    ("i16", 16, true),
+    ("i32", 32, true),
+    ("i64", 64, true),
+    ("isize", 32, true),
+];
+
+/// Rust's methods on an integer type, on the instructions for its width.
+/// Narrower types are widened to `u32` first (zero-extended, so the bits
+/// above the type's are 0).
+fn integer_methods(ty: &str, bits: u32, signed: bool) -> String {
+    let (wide, wide_bits) = if bits == 64 { ("u64", 64) } else { ("u32", 32) };
+    let unsigned =
+        format!("u{bits}").replace("u32", if ty.ends_with("size") { "usize" } else { "u32" });
+    // The value's bits, zero-extended to the instruction's width.
+    let bits_of = |v: &str| format!("({v} as {unsigned} as {wide})");
+    let x = bits_of("self");
+    let extra = wide_bits - bits;
+    let rotate = if bits == wide_bits {
+        format!(
+            "    /// The bits shifted left by `n`, with the ones shifted out coming back in on the right.\n\
+             pub fn rotate_left(self, n: u32) -> {ty} {{ __rotl({x}, n as {wide}) as {ty} }}\n\
+             /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.\n\
+             pub fn rotate_right(self, n: u32) -> {ty} {{ __rotr({x}, n as {wide}) as {ty} }}\n"
+        )
+    } else {
+        format!(
+            "    /// The bits shifted left by `n`, with the ones shifted out coming back in on the right.\n\
+             pub fn rotate_left(self, n: u32) -> {ty} {{ let n = n % {bits}; let x = {x}; ((x << n) | (x >> (({bits} - n) % {bits}))) as {ty} }}\n\
+             /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.\n\
+             pub fn rotate_right(self, n: u32) -> {ty} {{ let n = n % {bits}; let x = {x}; ((x >> n) | (x << (({bits} - n) % {bits}))) as {ty} }}\n"
+        )
+    };
+    let signed_methods = if signed {
+        format!(
+            "    /// The value without its sign. `{ty}::MIN.abs()` is `{ty}::MIN` (it wraps, like Rust's release builds).\n\
+             pub fn abs(self) -> {ty} {{ if self < 0 {{ -self }} else {{ self }} }}\n\
+             /// `-1`, `0` or `1`, by the sign.\n\
+             pub fn signum(self) -> {ty} {{ if self < 0 {{ -1 }} else if self == 0 {{ 0 }} else {{ 1 }} }}\n\
+             /// Whether it's greater than 0.\n\
+             pub fn is_positive(self) -> bool {{ self > 0 }}\n\
+             /// Whether it's less than 0.\n\
+             pub fn is_negative(self) -> bool {{ self < 0 }}\n"
+        )
+    } else {
+        "    /// Whether it's a power of two (exactly one bit set).\n\
+         pub fn is_power_of_two(self) -> bool { self != 0 && (self & (self - 1)) == 0 }\n"
+            .to_owned()
+    };
+    format!(
+        "\nimpl {ty} {{\n\
+         /// The number of ones in its binary representation.\n\
+         pub fn count_ones(self) -> u32 {{ __popcnt({x}) as u32 }}\n\
+         /// The number of zeros in its binary representation.\n\
+         pub fn count_zeros(self) -> u32 {{ {bits} - self.count_ones() }}\n\
+         /// The number of zeros before the first one, from the most significant bit.\n\
+         pub fn leading_zeros(self) -> u32 {{ __clz({x}) as u32 - {extra} }}\n\
+         /// The number of zeros after the last one, from the least significant bit.\n\
+         pub fn trailing_zeros(self) -> u32 {{ if self == 0 {{ {bits} }} else {{ __ctz({x}) as u32 }} }}\n\
+         /// The number of ones before the first zero, from the most significant bit.\n\
+         pub fn leading_ones(self) -> u32 {{ (!self).leading_zeros() }}\n\
+         /// The number of ones after the last zero, from the least significant bit.\n\
+         pub fn trailing_ones(self) -> u32 {{ (!self).trailing_zeros() }}\n\
+         {rotate}\
+         /// `self` to the power `exp`. Overflow wraps, like Rust's release builds.\n\
+         pub fn pow(self, exp: u32) -> {ty} {{\n\
+             let mut base = self; let mut exp = exp; let mut acc: {ty} = 1;\n\
+             while exp > 0 {{ if exp & 1 == 1 {{ acc = acc * base; }} exp = exp >> 1; if exp > 0 {{ base = base * base; }} }}\n\
+             acc\n\
+         }}\n\
+         /// The smaller of the two.\n\
+         pub fn min(self, other: {ty}) -> {ty} {{ if other < self {{ other }} else {{ self }} }}\n\
+         /// The larger of the two.\n\
+         pub fn max(self, other: {ty}) -> {ty} {{ if other < self {{ self }} else {{ other }} }}\n\
+         /// The value limited to `min..=max`. Stops the mod (traps) if `min > max`.\n\
+         pub fn clamp(self, min: {ty}, max: {ty}) -> {ty} {{ if min > max {{ panic!() }} if self < min {{ min }} else if self > max {{ max }} else {{ self }} }}\n\
+         /// Addition that wraps around on overflow.\n\
+         pub fn wrapping_add(self, rhs: {ty}) -> {ty} {{ self + rhs }}\n\
+         /// Subtraction that wraps around on overflow.\n\
+         pub fn wrapping_sub(self, rhs: {ty}) -> {ty} {{ self - rhs }}\n\
+         /// Multiplication that wraps around on overflow.\n\
+         pub fn wrapping_mul(self, rhs: {ty}) -> {ty} {{ self * rhs }}\n\
+         {signed_methods}\
+         }}\n"
+    )
+}
+
+/// Rust's methods on a float type. Where WebAssembly's instruction differs
+/// from Rust's method (`min`, `max` and NaN; `round`), the method does what
+/// Rust's does. Not here yet: `mul_add` (it must round once, and
+/// WebAssembly has no fused multiply-add), and functions that need a math
+/// library (`sin`, `exp`, `powf`, ...).
+fn float_methods(ty: &str, bits: &str) -> String {
+    format!(
+        "\nimpl {ty} {{\n\
+         /// The square root. Negative numbers give NaN.\n\
+         pub fn sqrt(self) -> {ty} {{ __sqrt(self) }}\n\
+         /// The value without its sign.\n\
+         pub fn abs(self) -> {ty} {{ __fabs(self) }}\n\
+         /// The largest integer less than or equal to it.\n\
+         pub fn floor(self) -> {ty} {{ __floor(self) }}\n\
+         /// The smallest integer greater than or equal to it.\n\
+         pub fn ceil(self) -> {ty} {{ __ceil(self) }}\n\
+         /// The integer part, rounding toward zero.\n\
+         pub fn trunc(self) -> {ty} {{ __trunc(self) }}\n\
+         /// The part after the point: `self - self.trunc()`.\n\
+         pub fn fract(self) -> {ty} {{ self - __trunc(self) }}\n\
+         /// The nearest integer, rounding halves away from zero (`2.5` gives `3.0`).\n\
+         pub fn round(self) -> {ty} {{ let t = __trunc(self); if __fabs(self - t) >= 0.5 {{ t + __copysign(1.0, self) }} else {{ t }} }}\n\
+         /// The nearest integer, rounding halves to the even one (`2.5` gives `2.0`).\n\
+         pub fn round_ties_even(self) -> {ty} {{ __nearest(self) }}\n\
+         /// The value with the sign of `sign`.\n\
+         pub fn copysign(self, sign: {ty}) -> {ty} {{ __copysign(self, sign) }}\n\
+         /// `1.0` for positive numbers (and `+0.0`), `-1.0` for negative ones (and `-0.0`), NaN for NaN.\n\
+         pub fn signum(self) -> {ty} {{ if self.is_nan() {{ self }} else {{ __copysign(1.0, self) }} }}\n\
+         /// The smaller of the two. If one is NaN, the other.\n\
+         pub fn min(self, other: {ty}) -> {ty} {{ if self.is_nan() {{ other }} else if other.is_nan() {{ self }} else {{ __fmin(self, other) }} }}\n\
+         /// The larger of the two. If one is NaN, the other.\n\
+         pub fn max(self, other: {ty}) -> {ty} {{ if self.is_nan() {{ other }} else if other.is_nan() {{ self }} else {{ __fmax(self, other) }} }}\n\
+         /// The value limited to `min..=max`. Stops the mod (traps) unless `min <= max`.\n\
+         pub fn clamp(self, min: {ty}, max: {ty}) -> {ty} {{ if !(min <= max) {{ panic!() }} let mut x = self; if x < min {{ x = min; }} if x > max {{ x = max; }} x }}\n\
+         /// Whether it's NaN.\n\
+         pub fn is_nan(self) -> bool {{ self != self }}\n\
+         /// Whether it's neither infinite nor NaN.\n\
+         pub fn is_finite(self) -> bool {{ self - self == 0.0 }}\n\
+         /// Whether it's positive or negative infinity.\n\
+         pub fn is_infinite(self) -> bool {{ !self.is_nan() && !self.is_finite() }}\n\
+         /// Whether the sign bit is clear (including `+0.0` and some NaNs).\n\
+         pub fn is_sign_positive(self) -> bool {{ !self.is_sign_negative() }}\n\
+         /// Whether the sign bit is set (including `-0.0` and some NaNs).\n\
+         pub fn is_sign_negative(self) -> bool {{ __copysign(1.0, self) < 0.0 }}\n\
+         /// `1.0 / self`.\n\
+         pub fn recip(self) -> {ty} {{ 1.0 / self }}\n\
+         /// Radians to degrees.\n\
+         pub fn to_degrees(self) -> {ty} {{ self * (180.0 / 3.14159265358979323846264338327950288) }}\n\
+         /// Degrees to radians.\n\
+         pub fn to_radians(self) -> {ty} {{ self * (3.14159265358979323846264338327950288 / 180.0) }}\n\
+         /// `self` to the integer power `n`.\n\
+         pub fn powi(self, n: i32) -> {ty} {{\n\
+             let mut base = if n < 0 {{ 1.0 / self }} else {{ self }}; let mut exp = if n < 0 {{ (-(n as i64)) as u32 }} else {{ n as u32 }}; let mut acc: {ty} = 1.0;\n\
+             while exp > 0 {{ if exp & 1 == 1 {{ acc = acc * base; }} exp = exp >> 1; if exp > 0 {{ base = base * base; }} }}\n\
+             acc\n\
+         }}\n\
+         /// Its bits, as an integer.\n\
+         pub fn to_bits(self) -> {bits} {{ __reinterpret(self) }}\n\
+         /// The float with these bits.\n\
+         pub fn from_bits(v: {bits}) -> {ty} {{ __reinterpret(v) }}\n\
+         }}\n"
+    )
+}

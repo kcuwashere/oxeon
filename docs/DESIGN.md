@@ -42,8 +42,11 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
 ## Language
 
 - **Syntax:** a strict subset of Rust. A mod that uses only the core subset and `oxeon_shim::prelude` also compiles as a native Bevy plugin.
+- **WebAssembly instructions** are reached the way Rust reaches them, so the code stays valid Rust and is type- and borrow-checked:
+  - methods on the primitive types that compile to one instruction (`x.count_ones()` is `i32.popcnt`, `f.sqrt()` is `f32.sqrt`). The prelude writes them in Oxeon (`impl u32 { .. }`) on intrinsics that code generation emits directly. Where Rust's method and the instruction differ, the method does what Rust's does: `f32::min` ignores a NaN argument, `round` rounds halves away from zero. `mul_add` must round once, which WebAssembly can't do in one instruction, so it waits for a correct software version.
+  - `core::arch::wasm32` (planned), with Rust's names and signatures, for SIMD (`f32x4_add`, ...) and memory (`memory_size`, ...). Operations on raw memory need `unsafe` and raw pointers.
+  - There's no inline WebAssembly text: it would make a file invalid Rust, escape the type and borrow checkers, and need its own ABI.
 - **Oxeon-only extensions** are explicit and opt-in. A file that uses them is no longer valid Rust.
-  - Inline WAT, only inside `unsafe` blocks: `unsafe { wat! { (local.get {x}) i32.popcnt (local.set {out}) } }`. `{name}` placeholders bind Oxeon locals, as in Rust's `asm!`. The rest of the ABI it can rely on (linear memory layout, stack pointer) will be specified with codegen.
   - Procedural macros that are compiled to WASM and run sandboxed in the Oxeon runtime.
   - Compile-time evaluation beyond `const fn`, which runs on the same sandboxed engine as macros.
 - **Error handling** works like Rust's: `Result`, `Option`, `?`. `Option` and `Result` are ordinary generic enums, with their methods written in Oxeon, in a small built-in prelude that the compiler adds after every mod's source (so the mod's own spans don't move). A panic traps the mod's instance. The host disables that mod and the game keeps running.
@@ -90,7 +93,6 @@ Dual-licensed MIT OR Apache-2.0, the same as Rust and Bevy. More permissive lice
 
 ## Open questions
 
-- Remaining syntax and ABI details for inline WAT (placeholders are decided).
 - Where the per-frame fuel budget is enforced (per system, or per mod).
 - How mod packages and dependencies are described: a manifest format and a registry.
 - Whether to use the Wasmtime Winch baseline compiler for faster startup, and whether it can be tiered with Cranelift.

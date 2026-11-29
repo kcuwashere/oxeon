@@ -16,8 +16,8 @@ use oxeon_diagnostics::Span;
 use crate::adt::{AdtTable, lower_ty};
 use crate::{
     AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, HostFn, Intrinsic,
-    Local, LocalDecl, Operand, Place, Projection, Rvalue, Statement, StatementInfo, StatementKind,
-    Terminator,
+    Local, LocalDecl, Op, Operand, Place, Projection, Rvalue, Statement, StatementInfo,
+    StatementKind, Terminator,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -152,10 +152,7 @@ pub fn collect_consts<'a>(
 
 /// The definition whose name is `ident` (at that position).
 pub fn def_named(res: &Resolution, ident: &ast::Ident) -> Option<DefId> {
-    res.defs
-        .iter()
-        .position(|d| d.name_span == ident.span && d.name == ident.name)
-        .map(|i| DefId(i as u32))
+    res.def_named(&ident.name, ident.span)
 }
 
 /// Whether values of the type exist at runtime (`()` and `!` don't).
@@ -359,12 +356,7 @@ impl Builder<'_> {
     /// The definition a path refers to, if it's defined in this file.
     fn path_def(&self, path: &ast::Path) -> Option<DefId> {
         let last = path.segments.last()?;
-        let def = self.res.def_at(last.ident.span.start)?;
-        self.res
-            .references
-            .iter()
-            .any(|r| r.span.start == last.ident.span.start && r.def == def)
-            .then_some(def)
+        self.res.use_at(last.ident.span.start)
     }
 
     /// Declares a variable bound by a simple pattern.
@@ -1161,11 +1153,37 @@ impl Builder<'_> {
             "__size_of" => Intrinsic::SizeOf(ty_arg()),
             "__align_of" => Intrinsic::AlignOf(ty_arg()),
             "__array_bytes" => Intrinsic::ArrayBytes(ty_arg()),
+            "__copy" => Intrinsic::Copy,
             "__write" => Intrinsic::Write(ty_arg()),
             "__read" => Intrinsic::Read(ty_arg()),
             "__ref" | "__mut" => Intrinsic::Ref(ty_arg()),
-            "__copy" => Intrinsic::Copy,
-            _ => return None,
+            "__reinterpret" => {
+                let args = self.types.call_type_args.get(&span)?;
+                let [from, to] = args.as_slice() else {
+                    return None;
+                };
+                Intrinsic::Reinterpret(from.subst(&self.subst), to.subst(&self.subst))
+            }
+            name => {
+                let op = match name {
+                    "__popcnt" => Op::Popcnt,
+                    "__clz" => Op::Clz,
+                    "__ctz" => Op::Ctz,
+                    "__rotl" => Op::Rotl,
+                    "__rotr" => Op::Rotr,
+                    "__sqrt" => Op::Sqrt,
+                    "__fabs" => Op::Abs,
+                    "__floor" => Op::Floor,
+                    "__ceil" => Op::Ceil,
+                    "__trunc" => Op::Trunc,
+                    "__nearest" => Op::Nearest,
+                    "__fmin" => Op::Min,
+                    "__fmax" => Op::Max,
+                    "__copysign" => Op::Copysign,
+                    _ => return None,
+                };
+                Intrinsic::Op(op, ty_arg())
+            }
         })
     }
 

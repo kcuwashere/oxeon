@@ -2079,6 +2079,7 @@ dependencies = [
  "oxeon-runtime",
  "oxeon-syntax",
  "oxeon-types",
+ "wasmparser",
 ]
 
 [[package]]

@@ -17,5 +17,5 @@
   <url><loc>https://oxeon.dev/examples/ecs/</loc></url>
   <url><loc>https://oxeon.dev/examples/reflection/</loc></url>
   <url><loc>https://oxeon.dev/examples/macros/</loc></url>
-  <url><loc>https://oxeon.dev/examples/inline-wat/</loc></url>
+  <url><loc>https://oxeon.dev/examples/wasm-instructions/</loc></url>
 </urlset>

@@ -149,7 +149,7 @@ impl Document {
 fn prelude_for(uri: &Uri) -> String {
     let mut prelude = format!(
         "{}{}",
-        oxeon_types::prelude::CORE_PRELUDE,
+        oxeon_types::prelude::core_prelude(),
         oxeon_types::prelude::BEVY_PRELUDE
     );
     if let Some(path) = file_path(uri) {

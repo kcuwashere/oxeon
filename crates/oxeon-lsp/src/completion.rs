@@ -125,7 +125,7 @@ fn item_kind(kind: DefKind) -> CompletionItemKind {
         DefKind::Module => CompletionItemKind::MODULE,
         DefKind::Function | DefKind::Macro => CompletionItemKind::FUNCTION,
         DefKind::Method => CompletionItemKind::METHOD,
-        DefKind::Struct => CompletionItemKind::STRUCT,
+        DefKind::Struct | DefKind::Primitive => CompletionItemKind::STRUCT,
         DefKind::Enum => CompletionItemKind::ENUM,
         DefKind::Variant => CompletionItemKind::ENUM_MEMBER,
         DefKind::Trait => CompletionItemKind::INTERFACE,

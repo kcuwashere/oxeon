@@ -37,7 +37,7 @@ pub struct Compiled {
 ///
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
-pub use oxeon_types::prelude::{BEVY_PRELUDE, CORE_PRELUDE};
+pub use oxeon_types::prelude::{BEVY_PRELUDE, core_prelude};
 
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     compile_with_prelude(source, "")
@@ -51,7 +51,7 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
 /// reported as errors at the start of the file, and its warnings and notes
 /// are dropped.
 pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
-    let text = format!("{source}\n{CORE_PRELUDE}{prelude}");
+    let text = format!("{source}\n{}{prelude}", core_prelude());
     let end = source.len() as u32;
     let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {
         diagnostics
@@ -70,7 +70,7 @@ pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec
             })
             .collect()
     };
-    match compile_text(&text) {
+    match compile_text(&text, source.len()) {
         Ok(mut compiled) => {
             compiled.warnings = remap(compiled.warnings);
             Ok(compiled)
@@ -83,7 +83,7 @@ pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec
 /// that can't be lowered yet get a comment saying why.
 pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
     let user_len = source.len();
-    let text = format!("{source}\n{CORE_PRELUDE}");
+    let text = format!("{source}\n{}", core_prelude());
     let source = text.as_str();
     let parsed = oxeon_syntax::parse(source);
     if !parsed.diagnostics.is_empty() {
@@ -127,6 +127,39 @@ pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
     Ok(out)
 }
 
+/// `impl u32 { .. }` is only for the prelude, as in Rust (E0390).
+fn primitive_impls(items: &[ast::Item], own_len: usize, out: &mut Vec<Diagnostic>) {
+    for item in items {
+        match &item.kind {
+            ast::ItemKind::Impl(i)
+                if i.trait_ref.is_none() && (item.span.start as usize) < own_len =>
+            {
+                if let ast::TyKind::Path(p) = &i.self_ty.kind
+                    && p.as_ident()
+                        .is_some_and(|n| oxeon_types::is_primitive(&n.name))
+                {
+                    out.push(
+                        Diagnostic::error(
+                            "cannot define inherent `impl` for primitive types",
+                            i.self_ty.span,
+                        )
+                        .with_note(
+                            "define a trait with the methods and implement it for the type instead",
+                        )
+                        .with_code("primitive_impl"),
+                    );
+                }
+            }
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    primitive_impls(items, own_len, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Functions and methods with their paths (`Type::method`, `module::f`).
 fn collect_fns<'a>(items: &'a [ast::Item], prefix: &str, out: &mut Vec<(String, &'a ast::FnItem)>) {
     for item in items {
@@ -155,7 +188,8 @@ fn collect_fns<'a>(items: &'a [ast::Item], prefix: &str, out: &mut Vec<(String, 
     }
 }
 
-fn compile_text(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
+/// Compiles `source`, whose first `own_len` bytes are the mod's own code.
+fn compile_text(source: &str, own_len: usize) -> Result<Compiled, Vec<Diagnostic>> {
     let parsed = oxeon_syntax::parse(source);
     let diagnostics = parsed.diagnostics;
     // Resolve names only once the file parses; errors in a half-parsed file
@@ -169,6 +203,7 @@ fn compile_text(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     let resolution = oxeon_types::resolve(&parsed.file, source);
     let types = oxeon_types::check(&parsed.file, &resolution);
     let mut diagnostics = resolution.diagnostics.clone();
+    primitive_impls(&parsed.file.items, own_len, &mut diagnostics);
     diagnostics.extend(types.diagnostics.iter().cloned());
     let (errors, mut warnings): (Vec<_>, Vec<_>) = diagnostics
         .into_iter()
@@ -178,11 +213,11 @@ fn compile_text(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     }
     // Ownership and borrowing, as in Rust.
     let cx = oxeon_mir::Context::new(&parsed.file, &resolution, &types);
-    let borrow_errors = oxeon_mir::borrowck_file(&cx, &parsed.file);
+    let borrow_errors = oxeon_mir::borrowck_file(&cx, &parsed.file, own_len);
     if !borrow_errors.is_empty() {
         return Err(borrow_errors);
     }
-    let output = oxeon_codegen::generate(&parsed.file, &resolution, &types);
+    let output = oxeon_codegen::generate(&parsed.file, &resolution, &types, own_len);
     warnings.extend(output.notes);
     warnings.sort_by_key(|d| d.span.start);
     Ok(Compiled {
@@ -487,6 +522,138 @@ mod tests {
         // Indexing past the end traps instead of reading garbage.
         assert!(call("out_of_range", &[I32(1)]).is_err());
         assert_eq!(call("options", &[I32(4)]).unwrap(), [I32(40 - 1)]);
+    }
+
+    #[test]
+    fn primitive_methods_match_rust() {
+        use oxeon_runtime::Value::{F32, F64, I32, I64};
+        let src = "fn ones(x: i32) -> i32 { x.count_ones() as i32 }\n\
+                   fn byte(x: i32) -> i32 { let b = x as i8; (b.count_ones() + b.leading_zeros() * 100 + b.trailing_zeros() * 10000) as i32 }\n\
+                   fn rot(x: i32, n: i32) -> i32 { (x as u8).rotate_left(n as u32) as i32 * 100000 + (x as u32).rotate_right(n as u32) as i32 }\n\
+                   fn wide(x: i64) -> i64 { ((x as u64).count_ones() + (x as u64).leading_zeros() * 100) as i64 + (x as u64).rotate_left(3) as i64 }\n\
+                   fn power(x: i32, e: i32) -> i32 { x.pow(e as u32) + x.abs() * 1000 + x.min(e) * 100000 }\n\
+                   fn limits() -> i64 { u64::MAX.count_ones() as i64 + i8::MIN.trailing_zeros() as i64 * 100 }\n\
+                   fn round(x: f32) -> f32 { x.round() }\n\
+                   fn even(x: f32) -> f32 { x.round_ties_even() }\n\
+                   fn root(x: f64) -> f64 { x.sqrt() + x.floor() * 1000.0 }\n\
+                   fn least(a: f32, b: f32) -> f32 { a.min(b) }\n\
+                   fn most(a: f64, b: f64) -> f64 { a.max(b) }\n\
+                   fn bits(x: f32) -> i64 { x.to_bits() as i64 }\n\
+                   fn unbits(x: i64) -> f64 { f64::from_bits(x as u64) }\n\
+                   fn kind(x: f32) -> i32 { x.is_nan() as i32 + x.is_finite() as i32 * 10 + x.is_infinite() as i32 * 100 + x.is_sign_negative() as i32 * 1000 }\n\
+                   fn powi(x: f64, n: i32) -> f64 { x.powi(n) }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args).unwrap();
+        for x in [0, 1, -1, 0x7F, i32::MIN, 0x1234_5678] {
+            assert_eq!(call("ones", &[I32(x)]), [I32(x.count_ones() as i32)], "{x}");
+            let b = x as i8;
+            let expected = b.count_ones() + b.leading_zeros() * 100 + b.trailing_zeros() * 10000;
+            assert_eq!(call("byte", &[I32(x)]), [I32(expected as i32)], "{x}");
+            for n in [0, 1, 7, 8, 9, 31, 33] {
+                let expected =
+                    (x as u8).rotate_left(n) as i32 * 100000 + (x as u32).rotate_right(n) as i32;
+                assert_eq!(
+                    call("rot", &[I32(x), I32(n as i32)]),
+                    [I32(expected)],
+                    "{x} {n}"
+                );
+            }
+        }
+        for x in [0i64, 1, -1, 1 << 40, i64::MIN] {
+            let u = x as u64;
+            let expected =
+                (u.count_ones() + u.leading_zeros() * 100) as i64 + u.rotate_left(3) as i64;
+            assert_eq!(call("wide", &[I64(x)]), [I64(expected)], "{x}");
+        }
+        assert_eq!(
+            call("power", &[I32(-3), I32(5)]),
+            [I32((-3i32).pow(5) + 3000 - 300000)]
+        );
+        assert_eq!(call("limits", &[]), [I64(64 + 700)]);
+        for x in [
+            2.5f32,
+            -2.5,
+            0.5,
+            -0.5,
+            1.4999999,
+            3.5,
+            -0.0,
+            8388609.0,
+            f32::INFINITY,
+        ] {
+            assert_eq!(call("round", &[F32(x)]), [F32(x.round())], "{x}");
+            assert_eq!(call("even", &[F32(x)]), [F32(x.round_ties_even())], "{x}");
+        }
+        assert_eq!(call("root", &[F64(2.0)]), [F64(2f64.sqrt() + 2000.0)]);
+        // Rust's `min`/`max` ignore a NaN argument; WebAssembly's return NaN.
+        assert_eq!(call("least", &[F32(f32::NAN), F32(3.0)]), [F32(3.0)]);
+        assert_eq!(call("least", &[F32(3.0), F32(f32::NAN)]), [F32(3.0)]);
+        assert_eq!(call("least", &[F32(-1.0), F32(2.0)]), [F32(-1.0)]);
+        assert_eq!(call("most", &[F64(f64::NAN), F64(-7.0)]), [F64(-7.0)]);
+        assert_eq!(call("bits", &[F32(1.5)]), [I64(1.5f32.to_bits() as i64)]);
+        assert_eq!(
+            call("unbits", &[I64(std::f64::consts::PI.to_bits() as i64)]),
+            [F64(std::f64::consts::PI)]
+        );
+        for x in [f32::NAN, 1.0, f32::INFINITY, f32::NEG_INFINITY, -0.0] {
+            let expected = x.is_nan() as i32
+                + x.is_finite() as i32 * 10
+                + x.is_infinite() as i32 * 100
+                + x.is_sign_negative() as i32 * 1000;
+            assert_eq!(call("kind", &[F32(x)]), [I32(expected)], "{x}");
+        }
+        assert_eq!(call("powi", &[F64(2.0), I32(10)]), [F64(1024.0)]);
+        assert_eq!(call("powi", &[F64(2.0), I32(-2)]), [F64(0.25)]);
+    }
+
+    #[test]
+    fn prelude_functions_are_compiled_on_demand_and_not_exported() {
+        let compiled = super::compile("fn f(x: u32) -> u32 { x.count_ones() }").unwrap();
+        let names: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["f"]);
+        // `f` and `u32::count_ones`, not the prelude's other few hundred.
+        let module = wasmparser::Parser::new(0)
+            .parse_all(&compiled.wasm)
+            .find_map(|p| match p.unwrap() {
+                wasmparser::Payload::FunctionSection(s) => Some(s.count()),
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(module, 2);
+    }
+
+    /// Mods only borrow-check their own code, so the prelude is checked here.
+    #[test]
+    fn the_prelude_type_checks_and_borrow_checks() {
+        let text = format!("{}{}", super::core_prelude(), super::BEVY_PRELUDE);
+        let parsed = oxeon_syntax::parse(&text);
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let res = oxeon_types::resolve(&parsed.file, &text);
+        let types = oxeon_types::check(&parsed.file, &res);
+        let errors: Vec<_> = res
+            .diagnostics
+            .iter()
+            .chain(&types.diagnostics)
+            .filter(|d| d.severity == super::Severity::Error)
+            .map(|d| d.render_plain("prelude", &text))
+            .collect();
+        assert!(errors.is_empty(), "{errors:#?}");
+        let cx = oxeon_mir::Context::new(&parsed.file, &res, &types);
+        let borrow: Vec<_> = oxeon_mir::borrowck_file(&cx, &parsed.file, text.len())
+            .iter()
+            .map(|d| d.render_plain("prelude", &text))
+            .collect();
+        assert!(borrow.is_empty(), "{borrow:#?}");
+    }
+
+    #[test]
+    fn mods_cannot_add_methods_to_primitives() {
+        let errors = super::compile("impl u32 { fn twice(self) -> u32 { self * 2 } }")
+            .err()
+            .expect("an error");
+        assert_eq!(
+            errors[0].message,
+            "cannot define inherent `impl` for primitive types"
+        );
     }
 
     #[test]

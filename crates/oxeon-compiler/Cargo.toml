@@ -17,3 +17,4 @@ oxeon-codegen.workspace = true
 
 [dev-dependencies]
 oxeon-runtime.workspace = true
+wasmparser.workspace = true
