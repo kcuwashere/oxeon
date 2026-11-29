@@ -307,3 +307,69 @@ fn bevy_system_parameters() {
     assert_eq!(f.ty("v"), "f32");
     assert!(f.errors().is_empty(), "{:?}", f.errors());
 }
+
+const OPTION: &str = "\n\
+    enum Option<T> { None, Some(T) }\n\
+    enum Result<T, E> { Ok(T), Err(E) }\n\
+    use Option::{None, Some};\n\
+    use Result::{Ok, Err};\n";
+
+#[test]
+fn generic_enums_are_instantiated_per_use() {
+    let f = fixture(&format!(
+        "struct Pair<A, B> {{ a: A, b: B }}\n\
+         fn f(flag: bool) {{\n\
+             let x = Some(3u8);\n\
+             let y = if flag {{ None }} else {{ Some(2.5) }};\n\
+             let p = Pair {{ a: 1u16, b: 'c' }};\n\
+             let pa = p.a;\n\
+             let n = match x {{ Some(v) => v, None => 0 }};\n\
+             let r: Result<u32, bool> = Ok(1);\n\
+             if let Err(e) = r {{ let ee = e; }}\n\
+         }}{OPTION}"
+    ));
+    assert_eq!(f.errors(), Vec::<&str>::new());
+    assert_eq!(f.ty("x"), "Option<u8>");
+    assert_eq!(f.ty("y"), "Option<f64>");
+    assert_eq!(f.ty("p"), "Pair<u16, char>");
+    assert_eq!(f.ty("pa"), "u16");
+    assert_eq!(f.ty("n"), "u8");
+    assert_eq!(f.ty("ee"), "bool");
+}
+
+#[test]
+fn generic_mismatches_are_errors() {
+    let f = fixture(&format!(
+        "fn f() {{\n\
+             let a: Option<u8> = Some(true);\n\
+             let b: Option<u8> = Some(1);\n\
+             let c: Option<bool> = b;\n\
+         }}{OPTION}"
+    ));
+    assert_eq!(
+        f.errors(),
+        [
+            "mismatched types: expected `Option<u8>`, found `Option<bool>`",
+            "mismatched types: expected `Option<bool>`, found `Option<u8>`",
+        ]
+    );
+}
+
+#[test]
+fn question_mark() {
+    let f = fixture(&format!(
+        "fn parse(x: i32) -> Result<i32, bool> {{ if x > 0 {{ Ok(x) }} else {{ Err(false) }} }}\n\
+         fn twice(x: i32) -> Result<i32, bool> {{ let v = parse(x)?; Ok(v * 2) }}\n\
+         fn first(o: Option<u8>) -> Option<u8> {{ let v = o?; Some(v + 1) }}\n\
+         fn wrong(x: i32) -> i32 {{ let v = parse(x)?; v }}\n\
+         fn wrong_error(x: i32) -> Result<i32, u8> {{ let v = parse(x)?; Ok(v) }}{OPTION}"
+    ));
+    assert_eq!(f.ty("v"), "i32");
+    assert_eq!(
+        f.errors(),
+        [
+            "`?` can only be used in a function that returns `Result`; this one returns `i32`",
+            "mismatched types: expected `u8`, found `bool`",
+        ]
+    );
+}

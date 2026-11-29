@@ -46,7 +46,7 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
   - Inline WAT, only inside `unsafe` blocks: `unsafe { wat! { (local.get {x}) i32.popcnt (local.set {out}) } }`. `{name}` placeholders bind Oxeon locals, as in Rust's `asm!`. The rest of the ABI it can rely on (linear memory layout, stack pointer) will be specified with codegen.
   - Procedural macros that are compiled to WASM and run sandboxed in the Oxeon runtime.
   - Compile-time evaluation beyond `const fn`, which runs on the same sandboxed engine as macros.
-- **Error handling** works like Rust's: `Result`, `Option`, `?`. A panic traps the mod's instance. The host disables that mod and the game keeps running.
+- **Error handling** works like Rust's: `Result`, `Option`, `?`. `Option` and `Result` are ordinary generic enums in a small built-in prelude that the compiler adds after every mod's source (so the mod's own spans don't move). A panic traps the mod's instance. The host disables that mod and the game keeps running.
 - **Ownership** follows Rust: moves, borrows, lifetimes, and a borrow checker with non-lexical lifetimes, run on the MIR.
 - **Generics and traits** are monomorphized by default. `dyn Trait` gives shared code with vtables in linear memory.
 - **Enums, pattern matching and closures** work as in Rust.

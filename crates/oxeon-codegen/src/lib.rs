@@ -231,7 +231,7 @@ fn scalar(ty: &Ty, res: &Resolution, layouts: &Layouts) -> Result<Option<Scalar>
         },
         Ty::Float(FloatTy::F32) => Scalar::F32,
         Ty::Float(FloatTy::F64) => Scalar::F64,
-        Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Adt(d) if layouts.contains_key(d)) => {
+        Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Adt(d, _) if layouts.contains_key(d)) => {
             POINTER
         }
         Ty::Unit | Ty::Never => return Ok(None),
@@ -662,7 +662,7 @@ fn candidate<'a>(
             let mut components = Vec::new();
             let mut row_align = 1;
             for (mutable, item) in items {
-                let Ty::Adt(d) = item else {
+                let Ty::Adt(d, _) = item else {
                     return Err(format!(
                         "queries `{}`, which code generation can't handle yet",
                         item.display(res)

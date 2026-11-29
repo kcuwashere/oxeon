@@ -179,7 +179,7 @@ fn member_completions(
         ty = inner;
     }
     let owner = match ty {
-        Ty::Adt(d) | Ty::Param(d) => *d,
+        Ty::Adt(d, _) | Ty::Param(d) => *d,
         Ty::Tuple(ts) => {
             return (0..ts.len())
                 .map(|i| CompletionItem {

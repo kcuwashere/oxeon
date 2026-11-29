@@ -14,7 +14,11 @@ pub type FieldList = Vec<(String, Ty)>;
 
 #[derive(Debug, Default)]
 pub struct AdtTable {
+    /// Each struct's fields; generic ones use [`Ty::Param`] for their
+    /// parameters (see [`AdtTable::fields_in`]).
     pub structs: HashMap<DefId, FieldList>,
+    /// The generic parameters of each struct and enum.
+    pub generics: HashMap<DefId, Vec<DefId>>,
     /// Each enum's variants, in order.
     pub enums: HashMap<DefId, Vec<(DefId, FieldList)>>,
     /// Each variant's enum and index.
@@ -22,8 +26,7 @@ pub struct AdtTable {
 }
 
 impl AdtTable {
-    /// Collects the non-generic structs and enums in `items` (and in
-    /// inline modules).
+    /// Collects the structs and enums in `items` (and in inline modules).
     pub fn new(items: &[ast::Item], res: &Resolution) -> AdtTable {
         let mut table = AdtTable::default();
         table.collect(items, res);
@@ -33,15 +36,17 @@ impl AdtTable {
     fn collect(&mut self, items: &[ast::Item], res: &Resolution) {
         for item in items {
             match &item.kind {
-                ast::ItemKind::Struct(s) if s.generics.params.is_empty() => {
+                ast::ItemKind::Struct(s) => {
                     if let Some(def) = def_named(res, &s.name) {
                         self.structs.insert(def, fields(&s.fields, res));
+                        self.generics.insert(def, type_params(&s.generics, res));
                     }
                 }
-                ast::ItemKind::Enum(e) if e.generics.params.is_empty() => {
+                ast::ItemKind::Enum(e) => {
                     let Some(def) = def_named(res, &e.name) else {
                         continue;
                     };
+                    self.generics.insert(def, type_params(&e.generics, res));
                     let mut variants = Vec::new();
                     for v in &e.variants {
                         let Some(vdef) = def_named(res, &v.name) else {
@@ -62,7 +67,31 @@ impl AdtTable {
         }
     }
 
-    /// The fields of a struct or variant.
+    /// The fields of a struct or variant of the type `Adt(_, args)`, with
+    /// the type arguments substituted.
+    pub fn fields_in(&self, def: DefId, args: &[Ty]) -> Option<FieldList> {
+        let owner = match self.variants.get(&def) {
+            Some((enum_def, _)) => *enum_def,
+            None => def,
+        };
+        let map: HashMap<DefId, Ty> = self
+            .generics
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        Some(
+            self.fields_of(def)?
+                .iter()
+                .map(|(n, t)| (n.clone(), t.subst(&map)))
+                .collect(),
+        )
+    }
+
+    /// The fields of a struct or variant (generic ones in terms of its
+    /// parameters).
     pub fn fields_of(&self, def: DefId) -> Option<&FieldList> {
         if let Some(f) = self.structs.get(&def) {
             return Some(f);
@@ -70,6 +99,17 @@ impl AdtTable {
         let (enum_def, index) = self.variants.get(&def)?;
         Some(&self.enums[enum_def][*index].1)
     }
+}
+
+fn type_params(generics: &ast::Generics, res: &Resolution) -> Vec<DefId> {
+    generics
+        .params
+        .iter()
+        .filter_map(|p| match p {
+            ast::GenericParam::Type { name, .. } => def_named(res, name),
+            _ => None,
+        })
+        .collect()
 }
 
 fn fields(data: &ast::VariantData, res: &Resolution) -> FieldList {
@@ -111,11 +151,20 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
         ast::TyKind::Path(p) => {
             if let Some(def) = path_def(res, p) {
                 return match res.def(def).kind {
-                    DefKind::Struct | DefKind::Enum
-                        if p.segments.iter().all(|s| s.args.is_none()) =>
-                    {
-                        Ty::Adt(def)
+                    DefKind::Struct | DefKind::Enum => {
+                        let args = match p.segments.last().and_then(|s| s.args.as_ref()) {
+                            Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                .iter()
+                                .filter_map(|a| match a {
+                                    ast::GenericArg::Type(t) => Some(lower_ty(t, res)),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        Ty::Adt(def, args)
                     }
+                    DefKind::GenericParam => Ty::Param(def),
                     _ => Ty::Unknown,
                 };
             }
