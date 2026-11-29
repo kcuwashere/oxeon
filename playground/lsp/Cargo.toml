@@ -1,0 +1,13 @@
+[package]
+name = "oxeon-playground-lsp"
+description = "Oxeon's language server as a WebAssembly module, for the playground's editor (a Web Worker)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+oxeon-lsp = { path = "../../crates/oxeon-lsp" }

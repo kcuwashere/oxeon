@@ -1,0 +1,13 @@
+{
+  "name": "oxeon-playground-web",
+  "private": true,
+  "description": "The page at oxeon.dev/play/: the editor, the language server worker and the game. Built by scripts/build-playground.sh.",
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "monaco-editor": "0.58.0"
+  }
+}

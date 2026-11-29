@@ -1,3 +1,8 @@
 /target
 /playground/target
+/playground/dist
+/playground/web/node_modules
+/playground/web/src/monaco.js
+# Built by scripts/build-playground.sh
+/website/play
 **/*.rs.bk

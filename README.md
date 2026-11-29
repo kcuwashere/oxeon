@@ -2,6 +2,8 @@
 
 A Rust-like scripting language for modding [Bevy](https://bevyengine.org) games.
 
+**Try it in your browser: [oxeon.dev/play](https://oxeon.dev/play/).** Write mods for a small Bevy game and play it; the compiler, the sandbox and the game all run on the page.
+
 Mods are written in a subset of Rust, compiled to WebAssembly and run sandboxed in [Wasmtime](https://wasmtime.dev). They use Bevy's own ECS and reflection, so a mod's systems and components look like ordinary Bevy code:
 
 ```rust

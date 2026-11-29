@@ -2,7 +2,7 @@
 # builds and CI don't build Bevy's renderer. See docs/PLAYGROUND.md.
 [workspace]
 resolver = "3"
-members = ["game"]
+members = ["game", "lsp"]
 
 [workspace.package]
 version = "0.0.0"

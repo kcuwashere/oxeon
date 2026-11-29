@@ -2,7 +2,7 @@
 
 A page on oxeon.dev (`/play/`): a game built for modding, running in the browser, with a mod editor next to it. You write mods, they compile and hot-reload into the running game as you type, and you play the result. Everything runs in the browser: there's no server and no build step for visitors.
 
-Status: proposed (2026-11-29). Phase 0 is in progress.
+Status: the MVP is built (2026-11-29): `playground/` and `scripts/build-playground.sh`. Not yet: share links, project download, mod-defined resources, `info!` and random numbers in the language, and caching the compiled prelude.
 
 ## Why a game and a mod editor
 

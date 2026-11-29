@@ -17,6 +17,7 @@ The pages use root-relative paths (`/style.css`), so preview them through a serv
 | `content/guide.md` | Source of the language guide (`/learn/`) |
 | `content/examples.toml` | Source of the example pages (`/examples/`): explanation and status for each example; the code comes from the `.ox` files in the repo |
 | `learn/`, `examples/`, `llms.txt`, `llms-full.txt`, `sitemap.xml` | **Generated** by `scripts/build-website.py` from `content/` and the example `.ox` files. Don't edit them by hand |
+| `play/` | **Built** by `scripts/build-playground.sh` from `playground/` (the game, the language server and the page). Not in git: build it before deploying, which `deploy-website.sh` checks |
 | `robots.txt` | Search engines and AI crawlers: everything is allowed |
 | `<32 hex chars>.txt` | IndexNow key (proves we own the site). `deploy-website.sh` pings IndexNow with it after each deploy |
 | `BingSiteAuth.xml` | Bing Webmaster Tools ownership verification. Keep it, or Bing un-verifies the site |
