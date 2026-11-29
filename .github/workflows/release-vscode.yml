@@ -56,15 +56,17 @@ jobs:
           pattern: vsix-*
           path: editors/vscode/dist
           merge-multiple: true
-      - name: Publish (universal package first, then platform packages)
+      - name: Publish the platform packages
         run: |
           version=$(node -p "require('./package.json').version")
-          universal="dist/oxeon-$version.vsix"
-          test -f "$universal"
           platform=$(ls dist/oxeon-*-"$version".vsix)
-          echo "Publishing $universal"; echo "$platform"
+          echo "$platform"
+          # Platform packages only. When 0.0.1 was published with a universal
+          # package too, the Marketplace served only the universal one, so
+          # VS Code never got the bundled server. Open VSX still gets the
+          # universal package below.
           # --skip-duplicate makes re-runs safe after a partial failure.
-          npx vsce publish --oidc --skip-duplicate --packagePath "$universal" $platform
+          npx vsce publish --oidc --skip-duplicate --packagePath $platform
 
   openvsx:
     if: inputs.openvsx
