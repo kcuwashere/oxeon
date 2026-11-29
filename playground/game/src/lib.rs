@@ -1,15 +1,18 @@
 //! The game behind oxeon.dev/play/: a 2D sandbox that mods fill in.
 //!
-//! The game draws nothing of its own. Mods spawn entities with a
-//! [`Transform`] and a [`Shape`], and the game draws them; they read the
-//! keyboard and mouse from [`Keys`], the visible area from [`Arena`], and
-//! show a score with [`Hud`]. On the web, the page sends mods' source text
-//! with [`web::load_mod`] and hears back what happened to them (see
-//! `web.rs`).
+//! The game draws nothing of its own and has no rules: mods make the game.
+//! They spawn entities with a [`Transform`] and an [`api::Draw`] shape or an
+//! [`api::Number`], draw outlines for a frame ([`api::Line`] and friends),
+//! read [`api::Keyboard`] and [`api::Mouse`], move the camera with
+//! [`api::View`], color the [`api::Background`], and play [`api::Sound`]s.
+//! The first API ([`Shape`], [`Keys`], [`Hud`]) still works. On the web,
+//! the page sends mods' source text with [`web::load_mod`] and hears back
+//! what happened to them (see `web.rs`).
 
 use bevy::prelude::*;
 use oxeon::prelude::*;
 
+pub mod api;
 #[cfg(target_arch = "wasm32")]
 pub mod web;
 
@@ -41,7 +44,7 @@ pub struct Keys {
     pub mouse_down: bool,
 }
 
-/// The visible area, centered on (0, 0).
+/// The visible area, in world units, centered on the camera ([`api::View`]).
 #[derive(Resource, Reflect, Debug)]
 #[reflect(Resource)]
 pub struct Arena {
@@ -91,9 +94,18 @@ pub fn app(canvas: Option<String>) -> App {
     .insert_resource(ClearColor(Color::srgb(0.06, 0.07, 0.10)))
     .add_plugins(ModApi)
     .add_systems(Startup, setup)
-    .init_resource::<Paused>()
-    .add_systems(PreUpdate, (read_input, measure_arena))
-    .add_systems(PostUpdate, (draw_shapes, show_hud));
+    .add_systems(PreUpdate, (read_input, api::read_devices, measure_arena))
+    .add_systems(
+        PostUpdate,
+        (
+            draw_shapes,
+            show_hud,
+            api::draw_shapes,
+            api::draw_numbers,
+            api::draw_outlines,
+            api::apply_view,
+        ),
+    );
     app
 }
 
@@ -118,6 +130,8 @@ impl Plugin for ModApi {
         .init_resource::<Arena>()
         .init_resource::<Hud>()
         .init_resource::<Random>()
+        .init_resource::<Paused>()
+        .add_plugins(api::GameApi)
         .add_systems(PreUpdate, reseed);
     }
 }
@@ -181,9 +195,11 @@ fn read_input(
     }
 }
 
-fn measure_arena(windows: Query<&Window>, mut arena: ResMut<Arena>) {
+/// The visible area, in world units: the window, over the camera's zoom.
+fn measure_arena(windows: Query<&Window>, view: Res<api::View>, mut arena: ResMut<Arena>) {
     if let Ok(window) = windows.single() {
-        let (width, height) = (window.width(), window.height());
+        let zoom = view.zoom.clamp(0.01, 100.0);
+        let (width, height) = (window.width() / zoom, window.height() / zoom);
         if arena.width != width || arena.height != height {
             arena.width = width;
             arena.height = height;

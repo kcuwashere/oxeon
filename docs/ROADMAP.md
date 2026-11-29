@@ -65,6 +65,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Logging: `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!` with Rust's format strings (captures, positions, names, fill, alignment, width, precision, `+`, `#`, `0`, `?`, `x`, `X`, `b`, `o`, `e`, `E`), checked at compile time; structs (`#[derive(Debug)]`) and tuples are taken apart into their scalars at compile time and the host formats them
 - [x] Random numbers: `rand::random::<T>()`, `rand::random_range(a..b)` / `a..=b` (the range written in the call, until ranges are values), `rand::random_bool(p)`; 64 bits at a time from the host's SplitMix64 (`oxeon.random`), seeded per instance or with `RuntimeConfig::random_seed`
 - [x] Trait associated functions through generic bounds (`T::make(..)`), for ADTs and primitive types
+- [x] Methods on numbers of unknown type are an error, as in Rust (E0689), instead of quietly leaving the function uncompiled
 - [x] Deref coercion: `&&T` as `&T` and `&mut &mut T` as `&mut T` (`&arena` for a `Res<Arena>`)
 - [ ] Ranges as values outside `for` loops; `for _ in ..`
 - [ ] Logging text arguments, `format!`, widths and precisions from arguments (`{:1$}`, `{:.*}`), enums with `{:?}`
@@ -99,6 +100,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 ## M5: Mod features
 
 - [x] Hot reload (`hot-reload` feature): a mod is recompiled on change; a version with errors leaves the previous one running
+- [x] `OxeonAppExt::add_mod_source`: a game gives mods Oxeon code of its own (methods on its types, constants, enums), compiled with them and shown to editors with the bindings
+- [x] `ModReport::Loaded` carries the compiler's notes (functions it couldn't compile yet, and why)
 - [x] `OxeonPlugin::restart_on_reload`: reloading or removing a mod despawns what it spawned and removes its resources, so each version starts from scratch (for editors and playgrounds)
 - [ ] Hot reload: mod state carried over through reflection
 - [x] Bevy's math types in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat` with glam's constants, methods and operators (`Copy`, as in glam), and `Transform`'s methods when the game exposes it

@@ -6,7 +6,8 @@ use std::time::Duration;
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use oxeon::{LoadModSource, ModReport};
-use oxeon_playground::{Hud, Keys, ModApi, Shape};
+use oxeon_playground::ModApi;
+use oxeon_playground::api::{Draw, KEYS, Keyboard, Mouse, Number};
 
 fn game() -> App {
     let mut app = App::new();
@@ -42,7 +43,11 @@ fn run(app: &mut App, name: &str, frames: usize) {
             .drain()
         {
             match report {
-                ModReport::Loaded { .. } => loaded = true,
+                ModReport::Loaded { notes, .. } => {
+                    // Every function of a template compiles.
+                    assert!(notes.is_empty(), "{name}:\n{}", notes.join("\n"));
+                    loaded = true
+                }
                 other => panic!("{name}: {other:?}"),
             }
         }
@@ -50,73 +55,130 @@ fn run(app: &mut App, name: &str, frames: usize) {
     assert!(loaded, "{name} didn't load");
 }
 
-fn shapes(app: &mut App) -> Vec<(Transform, Shape)> {
-    let mut q = app.world_mut().query::<(&Transform, &Shape)>();
-    q.iter(app.world()).map(|(t, s)| (*t, *s)).collect()
-}
-
-#[test]
-fn orbit_circles_twelve_shapes() {
-    let mut app = game();
-    run(&mut app, "orbit.ox", 30);
-    let first = shapes(&mut app);
-    assert_eq!(first.len(), 12);
-    assert!(first.iter().all(|(_, s)| s.kind == 0));
-    // They move, at a radius between 120 and 200.
-    app.update();
-    let second = shapes(&mut app);
-    for (t, _) in &second {
-        let r = t.translation.truncate().length();
-        assert!((119.0..=201.0).contains(&r), "radius {r}");
+/// Runs `frames` frames; panics if a mod stops.
+fn step(app: &mut App, frames: usize) {
+    for _ in 0..frames {
+        app.update();
+        for report in app
+            .world_mut()
+            .resource_mut::<bevy::ecs::message::Messages<ModReport>>()
+            .drain()
+        {
+            assert!(matches!(report, ModReport::Loaded { .. }), "{report:?}");
+        }
     }
-    assert_ne!(first[0].0.translation, second[0].0.translation);
+}
+
+fn draws(app: &mut App) -> Vec<(Transform, Draw)> {
+    let mut q = app.world_mut().query::<(&Transform, &Draw)>();
+    q.iter(app.world()).map(|(t, d)| (*t, *d)).collect()
+}
+
+fn numbers(app: &mut App) -> Vec<f32> {
+    let mut q = app.world_mut().query::<&Number>();
+    let mut v: Vec<f32> = q.iter(app.world()).map(|n| n.value).collect();
+    v.sort_by(f32::total_cmp);
+    v
+}
+
+/// Holds these keys (by `Key` name) this frame, as just pressed.
+fn press(app: &mut App, keys: &[&str]) {
+    let bits = keys.iter().fold(0u64, |acc, name| {
+        acc | 1 << KEYS.iter().position(|(_, n)| n == name).expect("a key")
+    });
+    *app.world_mut().resource_mut::<Keyboard>() = Keyboard {
+        held: bits,
+        pressed: bits,
+        released: 0,
+    };
+}
+
+/// Keeps holding these keys, no longer just pressed.
+fn hold(app: &mut App, keys: &[&str]) {
+    press(app, keys);
+    app.world_mut().resource_mut::<Keyboard>().pressed = 0;
 }
 
 #[test]
-fn the_ship_turns_moves_and_fires() {
+fn orbit_circles_the_mouse() {
+    let mut app = game();
+    run(&mut app, "orbit.ox", 5);
+    let before = draws(&mut app);
+    assert_eq!(before.len(), 12);
+    step(&mut app, 30);
+    let after = draws(&mut app);
+    assert!(
+        before
+            .iter()
+            .zip(&after)
+            .any(|(a, b)| a.0.translation != b.0.translation)
+    );
+    // A click adds a circle; C clears them all.
+    app.world_mut().resource_mut::<Mouse>().pressed = 1;
+    step(&mut app, 1);
+    app.world_mut().resource_mut::<Mouse>().pressed = 0;
+    step(&mut app, 1);
+    assert_eq!(draws(&mut app).len(), 13);
+    press(&mut app, &["C"]);
+    step(&mut app, 2);
+    assert_eq!(draws(&mut app).len(), 0);
+}
+
+#[test]
+fn the_ship_flies_fires_and_meets_rocks() {
     let mut app = game();
     run(&mut app, "ship.ox", 5);
-    assert_eq!(shapes(&mut app).len(), 1);
-    *app.world_mut().resource_mut::<Keys>() = Keys {
-        up: true,
-        left: true,
-        space: true,
-        ..Default::default()
+    let ship = |app: &mut App| {
+        draws(app)
+            .into_iter()
+            .find(|(_, d)| d.kind == 2)
+            .expect("the ship")
+            .0
     };
-    for _ in 0..20 {
-        app.update();
-    }
-    let all = shapes(&mut app);
-    let ship = all.iter().find(|(_, s)| s.kind == 2).unwrap().0;
-    assert!(ship.translation.length() > 10.0, "{ship:?}");
-    assert!(ship.rotation.z.abs() > 0.1, "it turned: {ship:?}");
-    let bullets = all.iter().filter(|(_, s)| s.kind == 0).count();
-    assert!(bullets >= 2, "{bullets} bullets");
-    // Bullets disappear after their life (1.2 s).
-    app.world_mut().resource_mut::<Keys>().space = false;
-    for _ in 0..90 {
-        app.update();
-    }
-    assert_eq!(
-        shapes(&mut app).iter().filter(|(_, s)| s.kind == 0).count(),
-        0
+    let start = ship(&mut app);
+    hold(&mut app, &["Right", "Up"]);
+    step(&mut app, 20);
+    let moved = ship(&mut app);
+    assert_ne!(moved.rotation, start.rotation, "turns");
+    assert_ne!(moved.translation, start.translation, "flies");
+    hold(&mut app, &["Space"]);
+    step(&mut app, 3);
+    assert!(
+        draws(&mut app)
+            .iter()
+            .any(|(_, d)| d.kind == 0 && d.width == 6.0),
+        "fires"
     );
+    hold(&mut app, &[]);
+    // The first wave of rocks.
+    step(&mut app, 60);
+    let all: Vec<(u32, f32)> = draws(&mut app)
+        .iter()
+        .map(|(_, d)| (d.kind, d.width))
+        .collect();
+    assert!(
+        draws(&mut app)
+            .iter()
+            .any(|(_, d)| d.kind == 1 && d.width == 64.0),
+        "rocks: {all:?}"
+    );
+    step(&mut app, 300);
 }
 
 #[test]
 fn rain_falls_and_counts_lives() {
     let mut app = game();
     run(&mut app, "rain.ox", 5);
-    assert_eq!(app.world().resource::<Hud>().lives, 5);
-    // Nobody catches anything (the mouse is far away): the squares fall
-    // past the bottom.
-    app.world_mut().resource_mut::<Keys>().mouse_x = 10_000.0;
-    for _ in 0..400 {
-        app.update();
-    }
-    let hud = app.world().resource::<Hud>();
-    assert!(hud.lives < 5, "{hud:?}");
-    assert_eq!(hud.score, 0);
+    assert_eq!(numbers(&mut app), [0.0, 5.0]);
+    // Nobody catches anything: the mouse holds the bucket in a corner.
+    app.world_mut().resource_mut::<Mouse>().x = -10_000.0;
+    step(&mut app, 600);
+    let n = numbers(&mut app);
+    assert!(n.contains(&0.0) || n[1] < 5.0, "{n:?}");
+    assert!(
+        n.iter().any(|v| *v < 5.0 && *v != 0.0) || n == [0.0, 0.0],
+        "lives went down: {n:?}"
+    );
 }
 
 #[test]
@@ -124,20 +186,136 @@ fn breakout_serves_and_breaks_bricks() {
     let mut app = game();
     run(&mut app, "breakout.ox", 5);
     let bricks = |app: &mut App| {
-        shapes(app)
+        draws(app)
             .iter()
-            .filter(|(t, s)| s.kind == 1 && t.scale.y > 20.0)
+            .filter(|(_, d)| d.kind == 1 && d.height == 20.0)
             .count()
     };
-    assert_eq!(bricks(&mut app), 50);
-    assert_eq!(app.world().resource::<Hud>().lives, 3);
+    assert_eq!(bricks(&mut app), 60);
+    assert_eq!(numbers(&mut app), [0.0, 3.0]);
     // Serve straight up from the middle: the ball reaches the wall.
-    app.world_mut().resource_mut::<Keys>().space = true;
-    app.update();
-    app.world_mut().resource_mut::<Keys>().space = false;
-    for _ in 0..240 {
+    press(&mut app, &["Space"]);
+    step(&mut app, 1);
+    hold(&mut app, &[]);
+    step(&mut app, 240);
+    assert!(bricks(&mut app) < 60, "no brick broke");
+    assert_ne!(numbers(&mut app), [0.0, 3.0], "no points");
+}
+
+/// The general API: shapes and numbers, keyboard and mouse queries, the
+/// camera, outlines and sounds, through the game's Oxeon code.
+#[test]
+fn the_game_api_works_from_mods() {
+    use oxeon_playground::api::{Line, Sound, View};
+    let mut app = game();
+    app.world_mut().write_message(LoadModSource {
+        name: "api.ox".to_owned(),
+        source: r#"
+            #[derive(Component)]
+            struct Player;
+
+            fn setup(mut commands: Commands, mut view: ResMut<View>, mut background: ResMut<Background>) {
+                commands.spawn((Transform::from_xyz(0.0, 0.0, 0.0), Draw::circle(30.0).color(1.0, 0.5, 0.0).alpha(0.5), Player));
+                commands.spawn((Transform::from_xyz(0.0, 100.0, 0.0), Number::new(7.0).size(48.0).decimals(1)));
+                view.zoom = 2.0;
+                background.r = 0.2;
+            }
+
+            fn play(
+                keyboard: Res<Keyboard>,
+                mouse: Res<Mouse>,
+                mut players: Query<&mut Transform, With<Player>>,
+                mut lines: MessageWriter<Line>,
+                mut sounds: MessageWriter<Sound>,
+            ) {
+                for mut t in &mut players {
+                    t.translation.x += keyboard.horizontal() * 10.0;
+                    if keyboard.just_pressed(Key::Space) || mouse.just_pressed(MouseButton::Left) {
+                        sounds.write(Sound::tone(440.0, 0.1).wave(Wave::Square).slide_to(880.0));
+                    }
+                    lines.write(Line::new(t.translation.truncate(), mouse.position()).color(0.0, 1.0, 0.0));
+                }
+            }
+
+            pub fn plugin(app: &mut App) {
+                app.add_systems(Startup, setup);
+                app.add_systems(Update, play);
+            }
+        "#
+        .to_owned(),
+    });
+    for _ in 0..3 {
         app.update();
+        for report in app
+            .world_mut()
+            .resource_mut::<bevy::ecs::message::Messages<ModReport>>()
+            .drain()
+        {
+            assert!(matches!(report, ModReport::Loaded { .. }), "{report:?}");
+        }
     }
-    assert!(bricks(&mut app) < 50, "no brick broke");
-    assert!(app.world().resource::<Hud>().score > 0);
+    let draw = *app
+        .world_mut()
+        .query::<&Draw>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!((draw.kind, draw.width, draw.r, draw.a), (0, 30.0, 1.0, 0.5));
+    let number = *app
+        .world_mut()
+        .query::<&Number>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!((number.value, number.size, number.decimals), (7.0, 48.0, 1));
+    assert_eq!(app.world().resource::<View>().zoom, 2.0);
+    // Hold the right arrow and press space.
+    let bit = |name: &str| 1u64 << KEYS.iter().position(|(_, n)| *n == name).unwrap();
+    *app.world_mut().resource_mut::<Keyboard>() = Keyboard {
+        held: bit("Right") | bit("Space"),
+        pressed: bit("Space"),
+        released: 0,
+    };
+    app.update();
+    let x = app
+        .world_mut()
+        .query_filtered::<&Transform, With<Draw>>()
+        .single(app.world())
+        .unwrap()
+        .translation
+        .x;
+    assert_eq!(x, 10.0);
+    let sounds: Vec<Sound> = app
+        .world_mut()
+        .resource_mut::<bevy::ecs::message::Messages<Sound>>()
+        .drain()
+        .collect();
+    assert_eq!(sounds.len(), 1);
+    assert_eq!(
+        (sounds[0].frequency, sounds[0].wave, sounds[0].slide_to),
+        (440.0, 1, 880.0)
+    );
+    let lines = app
+        .world_mut()
+        .resource_mut::<bevy::ecs::message::Messages<Line>>()
+        .drain()
+        .count();
+    assert!(lines >= 1);
+}
+
+/// The page's empty mod (in `main.js`) compiles and moves with the keys.
+#[test]
+fn the_new_mod_starter_works() {
+    let page =
+        std::fs::read_to_string(format!("{}/../web/src/main.js", env!("CARGO_MANIFEST_DIR")))
+            .unwrap();
+    let start = page.find("const NEW_MOD = `").unwrap() + "const NEW_MOD = `".len();
+    let source = &page[start..start + page[start..].find("`;").unwrap()];
+    let mut app = game();
+    app.world_mut().write_message(LoadModSource {
+        name: "mod.ox".to_owned(),
+        source: source.to_owned(),
+    });
+    step(&mut app, 3);
+    hold(&mut app, &["Right"]);
+    step(&mut app, 10);
+    assert!(draws(&mut app)[0].0.translation.x > 0.0);
 }

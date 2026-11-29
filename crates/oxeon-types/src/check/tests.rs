@@ -470,3 +470,17 @@ fn logged_values_must_be_printable() {
         ]
     );
 }
+
+#[test]
+fn methods_on_numbers_of_unknown_type_are_errors() {
+    let f = fixture(
+        "fn f() { let x = 2.0; let y = x.cos(); let n = 3; let m = n.pow(2); let ok = 2.0f32; }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "can't call method `cos` on ambiguous numeric type `{float}`",
+            "can't call method `pow` on ambiguous numeric type `{integer}`",
+        ]
+    );
+}
