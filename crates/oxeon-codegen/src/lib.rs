@@ -1135,12 +1135,7 @@ fn candidate<'a>(
         }
         param_tys.push(ty.clone());
     }
-    let ret_ty = f
-        .sig
-        .ret
-        .as_ref()
-        .map_or(Ty::Unit, |t| lower_ty(t, res))
-        .subst(subst);
+    let ret_ty = oxeon_mir::build::return_type(f, res, types).subst(subst);
     let ret = match lcx.class(&ret_ty)? {
         Class::None => RetRepr::None,
         Class::Scalar(s) => RetRepr::Value(s),

@@ -855,10 +855,11 @@ impl<'a> Resolver<'a> {
                         &mut HashSet::new(),
                     ) {
                         Res::Def(d) => Some(d),
-                        // `impl u32 { .. }` (only the prelude may write it).
+                        // `impl u32 { .. }` (only the prelude may write
+                        // that), or `impl Mul<Vec3> for f32`.
                         _ => path
                             .as_ident()
-                            .filter(|i| is_primitive(&i.name) && imp.item.trait_ref.is_none())
+                            .filter(|i| is_primitive(&i.name))
                             .map(|i| self.primitive(i, imp.header)),
                     }
                 }
