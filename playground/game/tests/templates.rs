@@ -319,3 +319,24 @@ fn the_new_mod_starter_works() {
     step(&mut app, 10);
     assert!(draws(&mut app)[0].0.translation.x > 0.0);
 }
+
+/// Stack, in 3D: dropping the slider over the tower adds a block.
+#[test]
+fn stack_drops_blocks_onto_the_tower() {
+    use oxeon_playground::api::{Draw3d, View3d};
+    let mut app = game();
+    run(&mut app, "stack.ox", 3);
+    assert!(app.world().resource::<View3d>().on, "the 3D view is on");
+    let solids = |app: &mut App| app.world_mut().query::<&Draw3d>().iter(app.world()).count();
+    // The base and the slider.
+    assert_eq!(solids(&mut app), 2);
+    // The slider starts at one end and crosses the middle after about 1.5 s.
+    step(&mut app, 92);
+    press(&mut app, &["Space"]);
+    step(&mut app, 1);
+    hold(&mut app, &[]);
+    step(&mut app, 2);
+    // The base, the placed block, maybe a cut-off piece, and a new slider.
+    assert!(solids(&mut app) >= 3, "{}", solids(&mut app));
+    assert_eq!(numbers(&mut app), [1.0]);
+}

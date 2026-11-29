@@ -10,7 +10,9 @@ publish.workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "web"] }
+# 2D, and 3D with the PBR renderer and lights only (no glTF, no lookup
+# tables): the game is downloaded, so its size matters.
+bevy = { version = "0.20", default-features = false, features = ["2d", "ui", "web", "bevy_pbr", "bevy_light"] }
 oxeon = { path = "../../crates/oxeon" }
 serde_json = "1"
 
