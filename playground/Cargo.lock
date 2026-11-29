@@ -4695,7 +4695,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -4712,7 +4712,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-codegen"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-mir",
@@ -4723,7 +4723,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-compiler"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
@@ -4734,11 +4734,11 @@ dependencies = [
 
 [[package]]
 name = "oxeon-diagnostics"
-version = "0.0.5"
+version = "0.0.6"
 
 [[package]]
 name = "oxeon-lsp"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -4753,7 +4753,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-mir"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
@@ -4781,7 +4781,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runtime"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "js-sys",
  "thiserror 2.0.21",
@@ -4792,7 +4792,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-syntax"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "logos",
  "oxeon-diagnostics",
@@ -4800,7 +4800,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-types"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
