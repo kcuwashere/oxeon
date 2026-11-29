@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The float math functions (`sin`, `cos`, `atan2`, `exp`, `ln`, `powf`, ...) are known, with their docs.
 - Operators on your own types are typed through their `std::ops` impls (`a + b`, `-a`, `a += b`), and a missing impl is an error.
 ## 0.0.6 (preview)
 

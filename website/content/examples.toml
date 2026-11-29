@@ -236,7 +236,7 @@ title = "Bevy ECS in a mod"
 file = "examples/syntax/11_ecs.ox"
 summary = "Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game."
 status = "partial"
-works = "Most of this works today: components the mod defines, `Commands`, `Entity`, `Without` and other filters, messages, `Res<Time>`, game resources, and systems added in `Startup` and `Update`, including with `.chain()`; see [Mods that run today](/examples/mods/). `Transform` works too: its fields are structs. Not yet: resources the mod defines (`ModSettings`), `Vec3` methods such as `Vec3::new` and operators such as `+` on vectors (operators work on a mod's own types), float methods such as `cos`, and `info!`."
+works = "Most of this works today: components the mod defines, `Commands`, `Entity`, `Without` and other filters, messages, `Res<Time>`, game resources, and systems added in `Startup` and `Update`, including with `.chain()`; see [Mods that run today](/examples/mods/). `Transform` works too: its fields are structs. Not yet: resources the mod defines (`ModSettings`), `Vec3` methods such as `Vec3::new` and operators such as `+` on vectors (operators work on a mod's own types), and `info!`."
 body = '''
 A mod is a Bevy plugin. It exports `pub fn plugin(app: &mut App)`, and in it registers its resources, messages and systems with Bevy's own API.
 
