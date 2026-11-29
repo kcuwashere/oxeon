@@ -22,6 +22,15 @@ oxeon parse mod.ox          # syntax tree
 oxeon mir mod.ox            # the MIR of each function
 ```
 
+## Tab completion
+
+```sh
+source <(oxeon completions bash)    # in ~/.bashrc (zsh: the same, in ~/.zshrc)
+oxeon completions fish | source     # in ~/.config/fish/config.fish
+```
+
+Completion knows the subcommands and their flags, and offers `.ox` files. For `oxeon run`, it lists the file's functions with their signatures as hints (`fib  fn fib(u32) -> u32`), and offers `true` and `false` for `bool` arguments. `oxeon completions --help` covers PowerShell and elvish too.
+
 Errors are printed with the source lines they point at, in color on a terminal (unless `NO_COLOR` is set). The exit code is non-zero when there are errors.
 
 Part of [Oxeon](https://oxeon.dev), a Rust-like language for modding Bevy games. Licensed under MIT or Apache-2.0, at your option.
