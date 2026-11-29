@@ -1396,7 +1396,9 @@ fn popcount(x: u32) -> u32 {
     result
 }
 
-fn fused_multiply_add(a: f32, b: f32, c: f32) -> f32 {
+// `a * b + c`, rounded after the multiply and again after the add. It isn't
+// a fused multiply-add (one rounding): WebAssembly has no scalar FMA.
+fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
     let out: f32;
     unsafe {
         wat! {
