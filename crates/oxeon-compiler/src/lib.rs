@@ -35,6 +35,45 @@ pub struct Compiled {
 ///
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
+/// The language's built-in types, compiled with every mod (after its own
+/// source, so the mod's spans are unchanged).
+pub const CORE_PRELUDE: &str = r#"
+/// An optional value: `Some(value)` or `None`.
+pub enum Option<T> { None, Some(T) }
+/// The result of something that can fail: `Ok(value)` or `Err(error)`.
+pub enum Result<T, E> { Ok(T), Err(E) }
+use Option::{None, Some};
+use Result::{Ok, Err};
+
+impl<T> Option<T> {
+    /// Whether this is `Some`.
+    pub fn is_some(&self) -> bool { match self { Some(_) => true, None => false } }
+    /// Whether this is `None`.
+    pub fn is_none(&self) -> bool { match self { Some(_) => false, None => true } }
+    /// The value; stops the mod (traps) if this is `None`.
+    pub fn unwrap(self) -> T { match self { Some(v) => v, None => panic!("called `Option::unwrap()` on a `None` value") } }
+    /// The value, or `default` if this is `None`.
+    pub fn unwrap_or(self, default: T) -> T { match self { Some(v) => v, None => default } }
+    /// `Ok(value)`, or `Err(err)` if this is `None`.
+    pub fn ok_or<E>(self, err: E) -> Result<T, E> { match self { Some(v) => Ok(v), None => Err(err) } }
+}
+
+impl<T, E> Result<T, E> {
+    /// Whether this is `Ok`.
+    pub fn is_ok(&self) -> bool { match self { Ok(_) => true, Err(_) => false } }
+    /// Whether this is `Err`.
+    pub fn is_err(&self) -> bool { match self { Ok(_) => false, Err(_) => true } }
+    /// The value; stops the mod (traps) if this is `Err`.
+    pub fn unwrap(self) -> T { match self { Ok(v) => v, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
+    /// The value, or `default` if this is `Err`.
+    pub fn unwrap_or(self, default: T) -> T { match self { Ok(v) => v, Err(_) => default } }
+    /// The value as an `Option`, dropping the error.
+    pub fn ok(self) -> Option<T> { match self { Ok(v) => Some(v), Err(_) => None } }
+    /// The error as an `Option`.
+    pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(e) => Some(e) } }
+}
+"#;
+
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     compile_with_prelude(source, "")
 }
@@ -47,10 +86,7 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
 /// reported as errors at the start of the file, and its warnings and notes
 /// are dropped.
 pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
-    if prelude.is_empty() {
-        return compile_text(source);
-    }
-    let text = format!("{source}\n{prelude}");
+    let text = format!("{source}\n{CORE_PRELUDE}{prelude}");
     let end = source.len() as u32;
     let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {
         diagnostics
@@ -81,6 +117,9 @@ pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec
 /// The MIR of every function in `source`, as text (`oxeon mir`). Functions
 /// that can't be lowered yet get a comment saying why.
 pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
+    let user_len = source.len();
+    let text = format!("{source}\n{CORE_PRELUDE}");
+    let source = text.as_str();
     let parsed = oxeon_syntax::parse(source);
     if !parsed.diagnostics.is_empty() {
         return Err(parsed
@@ -106,7 +145,8 @@ pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
     collect_fns(&parsed.file.items, "", &mut fns);
     let mut out = String::new();
     for (name, f) in fns {
-        if f.body.is_none() {
+        // Only the file's own functions, not the prelude's.
+        if f.body.is_none() || f.sig.name.span.start as usize >= user_len {
             continue;
         }
         if !out.is_empty() {
@@ -194,6 +234,59 @@ mod tests {
         assert!(super::compile("enum E { A }\nfn main() { E::B; }").is_err());
         // So do type errors.
         assert!(super::compile("fn main() { let x: bool = 1; }").is_err());
+    }
+
+    #[test]
+    fn option_and_result_come_with_the_language() {
+        let compiled = super::compile(
+            "fn half(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x / 2) } else { None } }\n\
+             fn quarter(x: i32) -> i32 { match half(x).and_then_half() { _ => 0 } }\n\
+             fn get(x: i32) -> i32 { let r: Result<i32, bool> = Ok(x); match r { Ok(v) => v, Err(_) => 0 } }",
+        );
+        // `and_then_half` doesn't exist, but that's a note, not an error.
+        let compiled = compiled.expect("compiles");
+        let names: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
+        // `half` returns an enum, so it isn't callable by the host; `get` is.
+        assert_eq!(names, ["get"]);
+        assert!(
+            compiled.warnings.iter().all(|w| w.span.start < 400),
+            "no diagnostics point into the prelude: {:?}",
+            compiled.warnings
+        );
+    }
+
+    /// Runs `function` from `source` with `args` in the sandbox.
+    fn run(
+        source: &str,
+        function: &str,
+        args: &[oxeon_runtime::Value],
+    ) -> Result<Vec<oxeon_runtime::Value>, String> {
+        let compiled = super::compile(source)
+            .map_err(|e| format!("{:?}", e.iter().map(|d| &d.message).collect::<Vec<_>>()))?;
+        let runtime = oxeon_runtime::Runtime::new(Default::default()).unwrap();
+        let module = runtime.load(&compiled.wasm).unwrap();
+        let mut instance = runtime.instantiate(&module).unwrap();
+        instance.call(function, args).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn option_and_result_methods() {
+        use oxeon_runtime::Value::I32;
+        let src = "fn half(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x / 2) } else { None } }\n\
+                   fn parse(x: i32) -> Result<i32, u8> { half(x).ok_or(3) }\n\
+                   fn halves(x: i32) -> i32 { half(x).unwrap_or(-1) + if half(x).is_some() { 1000 } else { 0 } }\n\
+                   fn code(x: i32) -> i32 { match parse(x).err() { Some(e) => e as i32, None => parse(x).unwrap() } }\n\
+                   fn checked(x: i32) -> i32 { if parse(x).is_ok() && !half(x).is_none() { parse(x).ok().unwrap() } else { -9 } }\n\
+                   fn must(x: i32) -> i32 { half(x).unwrap() }";
+        assert_eq!(run(src, "halves", &[I32(8)]).unwrap(), [I32(1004)]);
+        assert_eq!(run(src, "halves", &[I32(7)]).unwrap(), [I32(-1)]);
+        assert_eq!(run(src, "code", &[I32(8)]).unwrap(), [I32(4)]);
+        assert_eq!(run(src, "code", &[I32(7)]).unwrap(), [I32(3)]);
+        assert_eq!(run(src, "checked", &[I32(10)]).unwrap(), [I32(5)]);
+        assert_eq!(run(src, "checked", &[I32(9)]).unwrap(), [I32(-9)]);
+        assert_eq!(run(src, "must", &[I32(6)]).unwrap(), [I32(3)]);
+        // `unwrap` on `None` stops the mod instead of returning garbage.
+        assert!(run(src, "must", &[I32(5)]).is_err());
     }
 
     #[test]

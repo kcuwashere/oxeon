@@ -26,7 +26,7 @@
 //! passed as a pointer to a copy the callee owns, and returned by writing
 //! through a hidden first parameter.
 
-use std::collections::HashMap;
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use oxeon_mir::{
@@ -38,7 +38,9 @@ use oxeon_types::{DefId, Ty};
 use wasm_encoder::{BlockType, Function, Instruction as I, MemArg, ValType};
 
 use crate::layout::{Class, LayoutCx, TyLayout};
-use crate::{POINTER, ParamRepr, QueryLocal, Result, RetRepr, Scalar, align_to, scalar_name};
+use crate::{
+    Instances, POINTER, ParamRepr, QueryLocal, Result, RetRepr, Scalar, align_to, scalar_name,
+};
 
 /// The stack pointer global.
 const SP: u32 = 0;
@@ -92,10 +94,10 @@ enum Access {
     },
 }
 
-pub(crate) struct Emitter<'g> {
+pub(crate) struct Emitter<'g, 'r> {
     body: &'g Body,
     lcx: &'g LayoutCx<'g>,
-    index: &'g HashMap<DefId, u32>,
+    calls: &'g RefCell<Instances<'r>>,
     reprs: Vec<Repr>,
     local_types: Vec<ValType>,
     next_local: u32,
@@ -115,17 +117,17 @@ pub(crate) struct Emitter<'g> {
 
 /// Compiles a body whose parameters arrive as `params` (in order) and whose
 /// result is returned as `ret`.
-pub(crate) fn function(
+pub(crate) fn function<'r>(
     body: &Body,
     params: &[ParamRepr],
     ret: RetRepr,
     lcx: &LayoutCx,
-    index: &HashMap<DefId, u32>,
+    calls: &RefCell<Instances<'r>>,
 ) -> Result<Function> {
     let mut e = Emitter {
         body,
         lcx,
-        index,
+        calls,
         reprs: vec![Repr::None; body.locals.len()],
         local_types: Vec::new(),
         next_local: 0,
@@ -213,7 +215,7 @@ pub(crate) fn function(
     Ok(f)
 }
 
-impl Emitter<'_> {
+impl Emitter<'_, '_> {
     fn emit(&mut self, i: I<'static>) {
         self.code.push(i);
     }
@@ -400,16 +402,12 @@ impl Emitter<'_> {
             Terminator::Unreachable => self.emit(I::Unreachable),
             Terminator::Call {
                 func,
+                type_args,
                 args,
                 dest,
                 target,
             } => {
-                let Some(&index) = self.index.get(func) else {
-                    return Err(format!(
-                        "calls `{}`, which isn't compiled yet",
-                        self.lcx.res.def(*func).name
-                    ));
-                };
+                let index = self.calls.borrow_mut().callee(*func, type_args)?;
                 let dest_class = self.class(&self.body.place_ty(dest))?;
                 if let Class::Memory(_) = dest_class {
                     // The callee writes the result through a pointer.

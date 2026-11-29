@@ -106,7 +106,7 @@ impl<'a> LayoutCx<'a> {
                     _ => Class::Scalar(POINTER),
                 }
             }
-            Ty::Adt(_) | Ty::Tuple(_) => Class::Memory(self.layout(ty)?),
+            Ty::Adt(..) | Ty::Tuple(_) => Class::Memory(self.layout(ty)?),
             _ => match scalar(ty, self.res, &HashMap::new())? {
                 Some(s) => Class::Scalar(s),
                 None => Class::None,
@@ -147,9 +147,12 @@ impl<'a> LayoutCx<'a> {
                     shape: Shape::Struct(fields),
                 })
             }
-            Ty::Adt(d) => {
-                if let Some(fields) = self.adts.structs.get(d) {
-                    let (fields, size, align) = self.struct_fields(fields, 0)?;
+            Ty::Adt(d, args) => {
+                // Each instantiation (`Option<i32>`, `Option<Point>`) has
+                // its own layout.
+                if self.adts.structs.contains_key(d) {
+                    let fields = self.adts.fields_in(*d, args).expect("a struct");
+                    let (fields, size, align) = self.struct_fields(&fields, 0)?;
                     return Ok(TyLayout {
                         size: align_to(size, align),
                         align,
@@ -164,8 +167,9 @@ impl<'a> LayoutCx<'a> {
                 let mut size = 4;
                 let mut align = 4;
                 let mut laid_out = Vec::new();
-                for (vdef, fields) in variants {
-                    let (slots, end, a) = self.struct_fields(fields, 4)?;
+                for (vdef, _) in variants {
+                    let fields = self.adts.fields_in(*vdef, args).expect("a variant");
+                    let (slots, end, a) = self.struct_fields(&fields, 4)?;
                     size = size.max(end);
                     align = align.max(a);
                     laid_out.push((*vdef, slots));

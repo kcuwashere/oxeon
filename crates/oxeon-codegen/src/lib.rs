@@ -18,6 +18,9 @@
 //! - `match`, `if let`, `while let` and `let ... else`, with literal, range,
 //!   variant, struct, tuple, `|` and binding patterns and guards;
 //! - methods, with `self`, `&self` or `&mut self`;
+//! - generic functions, methods, structs and enums: each function is
+//!   compiled once per set of type arguments it's called with
+//!   (monomorphization), starting from the non-generic functions;
 //! - Bevy systems: functions taking only `Res`, `ResMut` and `Query`
 //!   parameters, described by [`SystemInfo`] so the host can call them.
 //!
@@ -40,7 +43,8 @@
 //! Afterwards the host copies back what the system may have changed
 //! (`ResMut`, and `&mut` query components).
 
-use std::collections::HashMap;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 
 mod emit;
 mod layout;
@@ -231,7 +235,7 @@ fn scalar(ty: &Ty, res: &Resolution, layouts: &Layouts) -> Result<Option<Scalar>
         },
         Ty::Float(FloatTy::F32) => Scalar::F32,
         Ty::Float(FloatTy::F64) => Scalar::F64,
-        Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Adt(d) if layouts.contains_key(d)) => {
+        Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Adt(d, _) if layouts.contains_key(d)) => {
             POINTER
         }
         Ty::Unit | Ty::Never => return Ok(None),
@@ -250,36 +254,77 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     collect_layouts(&file.items, res, &mut layouts);
     let cx = oxeon_mir::Context::new(file, res, types);
     let lcx = LayoutCx::new(res, &cx.adts);
+    let fns_cx = FnsCx {
+        res,
+        types,
+        layouts: &layouts,
+        lcx: &lcx,
+    };
     let mut candidates = Vec::new();
-    collect_fns(&file.items, "", res, types, &layouts, &lcx, &mut candidates);
+    let mut generic_fns = HashMap::new();
+    collect_fns(&file.items, "", &fns_cx, &mut candidates, &mut generic_fns);
     let schedules = schedules(&file.items, res);
 
-    // Compile everything that looks compilable; drop functions that fail
-    // (and, on the next round, their callers) until nothing changes.
-    let mut skipped: HashMap<DefId, String> = HashMap::new();
+    // Compile the ordinary functions, and each generic instance a call needs
+    // (found while compiling, so the list grows). When something fails, drop
+    // it (and, on the next round, its callers) and start over, until
+    // nothing fails.
+    let mut skipped: HashMap<Key, String> = HashMap::new();
     let (bodies, compiled) = loop {
-        let live: Vec<&Candidate> = candidates
-            .iter()
-            .filter(|c| !skipped.contains_key(&c.def))
-            .collect();
-        let index: HashMap<DefId, u32> = live
-            .iter()
-            .enumerate()
-            .map(|(i, c)| (c.def, i as u32))
-            .collect();
+        let calls = RefCell::new(Instances {
+            res,
+            keys: Vec::new(),
+            index: HashMap::new(),
+            generic: generic_fns.keys().copied().collect(),
+            skipped: skipped.clone(),
+        });
+        for c in &candidates {
+            let key = (c.def, Vec::new());
+            if !skipped.contains_key(&key) {
+                calls.borrow_mut().add(key);
+            }
+        }
         let mut bodies = Vec::new();
+        let mut compiled = Vec::new();
         let mut failed = false;
-        for c in &live {
-            match compile_fn(c, &cx, &lcx, &index) {
-                Ok(f) => bodies.push(f),
+        let mut i = 0;
+        while i < calls.borrow().keys.len() {
+            let key = calls.borrow().keys[i].clone();
+            i += 1;
+            let candidate = match generic_fns.get(&key.0) {
+                Some(g) => {
+                    let subst: HashMap<DefId, Ty> = g
+                        .params
+                        .iter()
+                        .copied()
+                        .zip(key.1.iter().cloned())
+                        .collect();
+                    candidate(g.item, &g.prefix, res, types, &layouts, &lcx, &subst).map(|mut c| {
+                        let tys: Vec<String> = key.1.iter().map(|t| t.display(res)).collect();
+                        c.export_name = format!("{}::<{}>", c.export_name, tys.join(", "));
+                        c.type_args = key.1.clone();
+                        c
+                    })
+                }
+                None => Ok(candidates
+                    .iter()
+                    .find(|c| c.def == key.0)
+                    .expect("ordinary functions are candidates")
+                    .clone()),
+            };
+            match candidate.and_then(|c| compile_fn(&c, &cx, &lcx, &calls).map(|f| (c, f))) {
+                Ok((c, f)) => {
+                    compiled.push(c);
+                    bodies.push(f);
+                }
                 Err(reason) => {
-                    skipped.insert(c.def, reason);
+                    skipped.insert(key, reason);
                     failed = true;
                 }
             }
         }
         if !failed {
-            break (bodies, live);
+            break (bodies, compiled);
         }
     };
 
@@ -351,7 +396,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     let mut notes: Vec<Diagnostic> = candidates
         .iter()
         .filter_map(|c| {
-            let reason = skipped.get(&c.def)?;
+            let reason = skipped.get(&(c.def, Vec::new()))?;
             Some(Diagnostic::note(
                 format!(
                     "`{}` isn't compiled to WebAssembly yet: it {reason}",
@@ -361,6 +406,20 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             ))
         })
         .collect();
+    for ((def, args), reason) in &skipped {
+        if args.is_empty() {
+            continue;
+        }
+        let tys: Vec<String> = args.iter().map(|t| t.display(res)).collect();
+        notes.push(Diagnostic::note(
+            format!(
+                "`{}::<{}>` isn't compiled to WebAssembly yet: it {reason}",
+                res.def(*def).name,
+                tys.join(", ")
+            ),
+            res.def(*def).name_span,
+        ));
+    }
     notes.extend(unsupported_signatures(
         &file.items,
         res,
@@ -513,8 +572,12 @@ struct QueryLocal {
     row_size: u32,
 }
 
+#[derive(Clone)]
 struct Candidate<'a> {
     def: DefId,
+    /// Type arguments, for an instance of a generic function.
+    type_args: Vec<Ty>,
+    subst: HashMap<DefId, Ty>,
     export_name: String,
     item: &'a ast::FnItem,
     /// Including `self`.
@@ -540,7 +603,8 @@ impl Candidate<'_> {
 
     /// Whether the host can call it: only numbers in and out (and systems).
     fn exported(&self) -> bool {
-        self.ret != RetRepr::Memory
+        self.type_args.is_empty()
+            && self.ret != RetRepr::Memory
             && self
                 .params
                 .iter()
@@ -553,19 +617,13 @@ impl Candidate<'_> {
 fn collect_fns<'a>(
     items: &'a [ast::Item],
     prefix: &str,
-    res: &Resolution,
-    types: &TypeckResults,
-    layouts: &Layouts,
-    lcx: &LayoutCx,
+    cx: &FnsCx,
     out: &mut Vec<Candidate<'a>>,
+    generic: &mut HashMap<DefId, GenericFn<'a>>,
 ) {
     for item in items {
         match &item.kind {
-            ast::ItemKind::Fn(f) => {
-                if let Ok(c) = candidate(f, prefix, res, types, layouts, lcx) {
-                    out.push(c);
-                }
-            }
+            ast::ItemKind::Fn(f) => add_fn(f, prefix.to_owned(), &[], cx, out, generic),
             ast::ItemKind::Impl(i) => {
                 let ast::TyKind::Path(path) = &i.self_ty.kind else {
                     continue;
@@ -573,18 +631,25 @@ fn collect_fns<'a>(
                 let Some(type_name) = path.segments.last().map(|s| s.ident.name.clone()) else {
                     continue;
                 };
+                let impl_generics: Vec<DefId> = i
+                    .generics
+                    .params
+                    .iter()
+                    .filter_map(|p| match p {
+                        ast::GenericParam::Type { name, .. } => def_named(cx.res, name),
+                        _ => None,
+                    })
+                    .collect();
                 for assoc in &i.items {
-                    if let ast::AssocItemKind::Fn(f) = &assoc.kind
-                        && let Ok(c) = candidate(
+                    if let ast::AssocItemKind::Fn(f) = &assoc.kind {
+                        add_fn(
                             f,
-                            &format!("{prefix}{type_name}::"),
-                            res,
-                            types,
-                            layouts,
-                            lcx,
-                        )
-                    {
-                        out.push(c);
+                            format!("{prefix}{type_name}::"),
+                            &impl_generics,
+                            cx,
+                            out,
+                            generic,
+                        );
                     }
                 }
             }
@@ -593,17 +658,61 @@ fn collect_fns<'a>(
                     collect_fns(
                         items,
                         &format!("{prefix}{}::", m.name.name),
-                        res,
-                        types,
-                        layouts,
-                        lcx,
+                        cx,
                         out,
+                        generic,
                     );
                 }
             }
             _ => {}
         }
     }
+}
+
+/// A function is generic if it or its impl has type parameters; it's then
+/// compiled once per set of type arguments it's called with.
+fn add_fn<'a>(
+    f: &'a ast::FnItem,
+    prefix: String,
+    impl_generics: &[DefId],
+    cx: &FnsCx,
+    out: &mut Vec<Candidate<'a>>,
+    generic: &mut HashMap<DefId, GenericFn<'a>>,
+) {
+    let mut params = impl_generics.to_vec();
+    params.extend(generic_params(cx.res, f));
+    if params.is_empty() {
+        let none = HashMap::new();
+        if let Ok(c) = candidate(f, &prefix, cx.res, cx.types, cx.layouts, cx.lcx, &none) {
+            out.push(c);
+        }
+    } else if let Some(def) = def_named(cx.res, &f.sig.name) {
+        generic.insert(
+            def,
+            GenericFn {
+                prefix,
+                item: f,
+                params,
+            },
+        );
+    }
+}
+
+/// What finding functions needs.
+struct FnsCx<'a> {
+    res: &'a Resolution,
+    types: &'a TypeckResults,
+    layouts: &'a Layouts,
+    lcx: &'a LayoutCx<'a>,
+}
+
+/// A generic function, compiled per instance.
+struct GenericFn<'a> {
+    prefix: String,
+    item: &'a ast::FnItem,
+    /// Its impl's type parameters, then its own (the order of
+    /// [`TypeckResults::call_type_args`]).
+    params: Vec<DefId>,
 }
 
 /// `Res`, `ResMut` or `Query`, when that's how the parameter is written.
@@ -622,19 +731,21 @@ fn candidate<'a>(
     types: &TypeckResults,
     layouts: &Layouts,
     lcx: &LayoutCx,
+    subst: &HashMap<DefId, Ty>,
 ) -> Result<Candidate<'a>> {
     let def = def_named(res, &f.sig.name).ok_or("isn't resolved")?;
-    if f.body.is_none() || f.sig.is_async || !f.sig.generics.params.is_empty() {
-        return Err("is generic or async".to_owned());
+    if f.body.is_none() || f.sig.is_async {
+        return Err("is async".to_owned());
     }
     let mut params = Vec::new();
     let mut param_tys = Vec::new();
     if let Some(sp) = &f.sig.self_param {
         let self_def = oxeon_mir::build::self_param(res, sp).ok_or("has an unresolved `self`")?;
-        let ty = types
+        let ty = &types
             .binding_types
             .get(&self_def)
-            .ok_or("has an untyped `self`")?;
+            .ok_or("has an untyped `self`")?
+            .subst(subst);
         params.push((self_def, param_repr(lcx, ty)?));
         param_tys.push(ty.clone());
     }
@@ -648,10 +759,11 @@ fn candidate<'a>(
             return Err("takes a parameter pattern".to_owned());
         };
         let pdef = def_named(res, name).ok_or("has an unresolved parameter")?;
-        let ty = types
+        let ty = &types
             .binding_types
             .get(&pdef)
-            .ok_or("has an untyped parameter")?;
+            .ok_or("has an untyped parameter")?
+            .subst(subst);
         let kind = bevy_param_kind(&p.ty);
         if let Ty::Query(items) = ty {
             let mut q = QueryLocal {
@@ -662,7 +774,7 @@ fn candidate<'a>(
             let mut components = Vec::new();
             let mut row_align = 1;
             for (mutable, item) in items {
-                let Ty::Adt(d) = item else {
+                let Ty::Adt(d, _) = item else {
                     return Err(format!(
                         "queries `{}`, which code generation can't handle yet",
                         item.display(res)
@@ -703,7 +815,12 @@ fn candidate<'a>(
         }
         param_tys.push(ty.clone());
     }
-    let ret_ty = f.sig.ret.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res));
+    let ret_ty = f
+        .sig
+        .ret
+        .as_ref()
+        .map_or(Ty::Unit, |t| lower_ty(t, res))
+        .subst(subst);
     let ret = match lcx.class(&ret_ty)? {
         Class::None => RetRepr::None,
         Class::Scalar(s) => RetRepr::Value(s),
@@ -714,14 +831,30 @@ fn candidate<'a>(
     }
     Ok(Candidate {
         def,
+        // Set by the caller for instances of generic functions.
+        type_args: Vec::new(),
+        subst: subst.clone(),
         export_name: format!("{prefix}{}", f.sig.name.name),
         item: f,
         params,
         param_tys,
         ret,
         ret_ty,
-        system: is_system.then_some(system),
+        system: (is_system && subst.is_empty()).then_some(system),
     })
+}
+
+/// A function's own generic type parameters.
+fn generic_params(res: &Resolution, f: &ast::FnItem) -> Vec<DefId> {
+    f.sig
+        .generics
+        .params
+        .iter()
+        .filter_map(|p| match p {
+            ast::GenericParam::Type { name, .. } => def_named(res, name),
+            _ => None,
+        })
+        .collect()
 }
 
 fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
@@ -790,10 +923,10 @@ fn unsupported_signatures(
                 let Some(def) = def_named(res, &f.sig.name) else {
                     continue;
                 };
-                if candidates.iter().any(|c| c.def == def) {
+                if candidates.iter().any(|c| c.def == def) || !f.sig.generics.params.is_empty() {
                     continue;
                 }
-                if let Err(reason) = candidate(f, "", res, types, layouts, lcx) {
+                if let Err(reason) = candidate(f, "", res, types, layouts, lcx, &HashMap::new()) {
                     notes.push(Diagnostic::note(
                         format!(
                             "`{}` isn't compiled to WebAssembly yet: it {reason}",
@@ -818,12 +951,59 @@ fn unsupported_signatures(
 
 type Result<T> = std::result::Result<T, String>;
 
+/// A function instance: a function and its type arguments (none for
+/// ordinary functions).
+type Key = (DefId, Vec<Ty>);
+
+/// The functions in the module, in function-index order. Generic functions
+/// get an instance per set of type arguments, added when a call first
+/// needs it.
+struct Instances<'r> {
+    res: &'r Resolution,
+    keys: Vec<Key>,
+    index: HashMap<Key, u32>,
+    /// Functions compiled per set of type arguments.
+    generic: HashSet<DefId>,
+    /// Instances that failed, with why.
+    skipped: HashMap<Key, String>,
+}
+
+impl Instances<'_> {
+    fn add(&mut self, key: Key) -> u32 {
+        let i = self.keys.len() as u32;
+        self.index.insert(key.clone(), i);
+        self.keys.push(key);
+        i
+    }
+
+    /// The function index to call for `def` with `args`.
+    fn callee(&mut self, def: DefId, args: &[Ty]) -> Result<u32> {
+        let key = (def, args.to_vec());
+        let not_compiled = || {
+            format!(
+                "calls `{}`, which isn't compiled yet",
+                self.res.def(def).name
+            )
+        };
+        if self.skipped.contains_key(&key) {
+            return Err(not_compiled());
+        }
+        if let Some(&i) = self.index.get(&key) {
+            return Ok(i);
+        }
+        if !args.is_empty() && self.generic.contains(&def) {
+            return Ok(self.add(key));
+        }
+        Err(not_compiled())
+    }
+}
+
 /// Lowers a candidate to MIR and compiles that.
 fn compile_fn(
     c: &Candidate,
     cx: &oxeon_mir::Context,
     lcx: &LayoutCx,
-    index: &HashMap<DefId, u32>,
+    calls: &RefCell<Instances>,
 ) -> Result<Function> {
     let body = c.item.body.as_ref().expect("candidates have bodies");
     let params: Vec<(DefId, Ty)> = c
@@ -832,9 +1012,9 @@ fn compile_fn(
         .zip(&c.param_tys)
         .map(|((def, _), ty)| (*def, ty.clone()))
         .collect();
-    let mir = oxeon_mir::build(cx, body, &params, c.ret_ty.clone())?;
+    let mir = oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?;
     let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
-    emit::function(&mir, &reprs, c.ret, lcx, index)
+    emit::function(&mir, &reprs, c.ret, lcx, calls)
 }
 
 fn scalar_name(s: Scalar) -> &'static str {

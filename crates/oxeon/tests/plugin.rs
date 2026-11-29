@@ -154,3 +154,14 @@ fn mods_use_enums_and_match() {
     assert_eq!(seen.last(), Some(&80.0));
     assert_eq!(health(&app, strong), 100.0, "High caps at 100");
 }
+
+#[test]
+fn mods_use_option_from_the_prelude() {
+    let mut app = game("tests");
+    let low = app.world_mut().spawn(Health(3.0)).id();
+    let high = app.world_mut().spawn(Health(50.0)).id();
+    load(&mut app, "mods/option.ox");
+    app.update();
+    assert_eq!(health(&app, low), 10.0);
+    assert_eq!(health(&app, high), 50.0);
+}

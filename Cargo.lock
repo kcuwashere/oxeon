@@ -2076,6 +2076,7 @@ dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
  "oxeon-mir",
+ "oxeon-runtime",
  "oxeon-syntax",
  "oxeon-types",
 ]
@@ -2101,6 +2102,7 @@ dependencies = [
 name = "oxeon-mir"
 version = "0.0.2"
 dependencies = [
+ "oxeon-diagnostics",
  "oxeon-syntax",
  "oxeon-types",
 ]

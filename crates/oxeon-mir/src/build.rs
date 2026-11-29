@@ -20,11 +20,20 @@ use crate::{
 type Result<T> = std::result::Result<T, String>;
 
 /// Lowers a function body. `params` are the parameters in order (including
-/// `self`) with their types, and `ret` is the return type.
-pub fn build(cx: &Context, body: &ast::Block, params: &[(DefId, Ty)], ret: Ty) -> Result<Body> {
+/// `self`) with their types, and `ret` is the return type. For an instance
+/// of a generic function, `subst` gives its type arguments: every type in
+/// the body is substituted with them.
+pub fn build(
+    cx: &Context,
+    body: &ast::Block,
+    params: &[(DefId, Ty)],
+    ret: Ty,
+    subst: &HashMap<DefId, Ty>,
+) -> Result<Body> {
     let res = cx.res;
     let mut b = Builder {
         res,
+        subst: subst.clone(),
         types: cx.types,
         consts: &cx.consts,
         adts: &cx.adts,
@@ -90,7 +99,7 @@ pub fn build_fn(cx: &Context, f: &ast::FnItem) -> Result<Body> {
         params.push((def, ty.clone()));
     }
     let ret = f.sig.ret.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res));
-    build(cx, body, &params, ret)
+    build(cx, body, &params, ret, &HashMap::new())
 }
 
 /// The definition of a function's `self` parameter.
@@ -171,6 +180,8 @@ struct Builder<'a> {
     loops: Vec<LoopScope>,
     /// Constants being inlined, to stop runaway recursion.
     inlining: HashSet<DefId>,
+    /// Type arguments of the instance being lowered.
+    subst: HashMap<DefId, Ty>,
 }
 
 impl Builder<'_> {
@@ -236,7 +247,7 @@ impl Builder<'_> {
         self.types
             .expr_types
             .get(&e.span)
-            .cloned()
+            .map(|t| t.subst(&self.subst))
             .ok_or_else(|| "has an expression without a type".to_owned())
     }
 
@@ -244,7 +255,7 @@ impl Builder<'_> {
         self.types
             .binding_types
             .get(&def)
-            .cloned()
+            .map(|t| t.subst(&self.subst))
             .ok_or_else(|| "has an untyped variable".to_owned())
     }
 
@@ -342,7 +353,7 @@ impl Builder<'_> {
         match &e.kind {
             ExprKind::Lit(lit) => self.lit(lit, ty),
             ExprKind::Paren(inner) => self.expr(inner),
-            ExprKind::Path(path) => self.path(path),
+            ExprKind::Path(path) => self.path(path, &ty),
             ExprKind::Unary {
                 op: UnaryOp::Deref, ..
             }
@@ -399,7 +410,7 @@ impl Builder<'_> {
                     .iter()
                     .map(|a| self.expr(a))
                     .collect::<Result<Vec<_>>>()?;
-                Ok(self.call(def, args, ty))
+                Ok(self.call(def, args, ty, e.span))
             }
             ExprKind::MethodCall {
                 receiver,
@@ -433,7 +444,7 @@ impl Builder<'_> {
                 for a in args {
                     operands.push(self.expr(a)?);
                 }
-                Ok(self.call(def, operands, ty))
+                Ok(self.call(def, operands, ty, e.span))
             }
             ExprKind::Block { label: None, block }
             | ExprKind::Unsafe(block)
@@ -528,6 +539,19 @@ impl Builder<'_> {
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty),
             ExprKind::Closure(_) => Err("uses a closure".to_owned()),
+            // Panicking stops the mod: the call traps.
+            ExprKind::MacroCall(m)
+                if m.path.segments.last().is_some_and(|s| {
+                    matches!(
+                        s.ident.name.as_str(),
+                        "panic" | "unreachable" | "todo" | "unimplemented"
+                    )
+                }) =>
+            {
+                self.terminate(Terminator::Unreachable);
+                self.unreachable_continuation();
+                Ok(Operand::unit())
+            }
             ExprKind::MacroCall(m) => Err(format!(
                 "calls the macro `{}!`",
                 m.path.segments.last().map_or("", |s| s.ident.name.as_str())
@@ -543,17 +567,31 @@ impl Builder<'_> {
             ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } => Err("builds an array".to_owned()),
             ExprKind::Range { .. } => Err("uses a range outside a `for` loop".to_owned()),
             ExprKind::Let { .. } => Err("uses `let` in a condition".to_owned()),
-            ExprKind::Try(_) => Err("uses `?`".to_owned()),
+            ExprKind::Try(inner) => self.try_expr(inner),
             ExprKind::Await(_) | ExprKind::Async { .. } => Err("uses `async`".to_owned()),
         }
     }
 
-    fn call(&mut self, func: DefId, args: Vec<Operand>, ty: Ty) -> Operand {
+    /// A call; `span` is the call expression's (for its type arguments).
+    fn call(
+        &mut self,
+        func: DefId,
+        args: Vec<Operand>,
+        ty: Ty,
+        span: oxeon_diagnostics::Span,
+    ) -> Operand {
+        let type_args = self
+            .types
+            .call_type_args
+            .get(&span)
+            .map(|args| args.iter().map(|t| t.subst(&self.subst)).collect())
+            .unwrap_or_default();
         let never = ty == Ty::Never;
         let dest = self.temp(ty);
         let target = (!never).then(|| self.new_block());
         self.terminate(Terminator::Call {
             func,
+            type_args,
             args,
             dest: Place::local(dest),
             target,
@@ -595,7 +633,7 @@ impl Builder<'_> {
         Ok(Operand::Const(Constant { ty, value }))
     }
 
-    fn path(&mut self, path: &ast::Path) -> Result<Operand> {
+    fn path(&mut self, path: &ast::Path, ty: &Ty) -> Result<Operand> {
         if let Some(c) = int_limit(path) {
             return Ok(Operand::Const(c));
         }
@@ -626,14 +664,72 @@ impl Builder<'_> {
                 if self.adts.fields_of(def).is_some_and(|f| f.is_empty()) =>
             {
                 let kind = self.constructor(def).expect("has fields");
-                let ty = match kind {
-                    AggregateKind::Variant(..) => Ty::Adt(self.adts.variants[&def].0),
-                    _ => Ty::Adt(def),
-                };
-                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, Vec::new())))
+                Ok(self.rvalue_temp(ty.clone(), Rvalue::Aggregate(kind, Vec::new())))
             }
             _ => Err(format!("uses `{}` as a value", self.res.def(def).name)),
         }
+    }
+
+    /// `value?` on an `Option` or `Result`: the success value, or an early
+    /// return of `None` / `Err(e)`.
+    fn try_expr(&mut self, inner: &ast::Expr) -> Result<Operand> {
+        let inner_ty = self.ty(inner)?;
+        let Ty::Adt(d, args) = &inner_ty else {
+            return Err("uses `?` on something that isn't an `Option` or `Result`".to_owned());
+        };
+        let (success, failure) = match self.res.def(*d).name.as_str() {
+            "Option" => ("Some", "None"),
+            "Result" => ("Ok", "Err"),
+            _ => return Err("uses `?` on something that isn't an `Option` or `Result`".to_owned()),
+        };
+        let variants = self
+            .adts
+            .enums
+            .get(d)
+            .ok_or("uses `?` on a type it can't lay out")?;
+        let find = |name: &str| {
+            variants
+                .iter()
+                .enumerate()
+                .find(|(_, (v, _))| self.res.def(*v).name == name)
+                .map(|(i, (v, _))| (*v, i))
+        };
+        let (ok_def, ok_index) = find(success).ok_or("uses `?` on an unusual `Option`")?;
+        let (fail_def, fail_index) = find(failure).ok_or("uses `?` on an unusual `Option`")?;
+        let place = self.place_or_temp(inner)?;
+        let discr = self.rvalue_temp(Ty::Int(IntTy::U32), Rvalue::Discriminant(place.clone()));
+        let ok_bb = self.new_block();
+        let fail_bb = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr,
+            targets: vec![(ok_index as u128, ok_bb)],
+            otherwise: fail_bb,
+        });
+        // The failure is returned as the function's own `None` or `Err`.
+        self.current = fail_bb;
+        let mut fields = Vec::new();
+        if let Some(err_ty) = args.get(1) {
+            let mut e = place.clone();
+            e.projection.push(Projection::Downcast(fail_def));
+            e.projection.push(Projection::Field {
+                name: "0".to_owned(),
+                ty: err_ty.clone(),
+            });
+            fields.push(("0".to_owned(), Operand::Copy(e)));
+        }
+        self.assign(
+            Place::local(Local::RETURN),
+            Rvalue::Aggregate(AggregateKind::Variant(fail_def, fail_index), fields),
+        );
+        self.terminate(Terminator::Return);
+        self.current = ok_bb;
+        let mut value = place;
+        value.projection.push(Projection::Downcast(ok_def));
+        value.projection.push(Projection::Field {
+            name: "0".to_owned(),
+            ty: args.first().cloned().unwrap_or(Ty::Unknown),
+        });
+        Ok(Operand::Copy(value))
     }
 
     /// How to build a value of the struct or variant `def`.
@@ -1206,13 +1302,13 @@ impl Builder<'_> {
         &mut self,
         def: DefId,
         place: &Place,
+        ty: &Ty,
         fail: BasicBlock,
     ) -> Result<(Place, Vec<(String, Ty)>)> {
         let fields = self
             .adts
-            .fields_of(def)
-            .ok_or("matches a type it can't lay out")?
-            .clone();
+            .fields_in(def, type_args(ty))
+            .ok_or("matches a type it can't lay out")?;
         let Some(&(_, index)) = self.adts.variants.get(&def) else {
             return Ok((place.clone(), fields));
         };
@@ -1321,7 +1417,7 @@ impl Builder<'_> {
                 let def = self
                     .path_def(path)
                     .ok_or("matches a variant that isn't defined in this file")?;
-                let (inner, fields) = self.enter(def, &place, fail)?;
+                let (inner, fields) = self.enter(def, &place, &ty, fail)?;
                 for (p, name, fty) in Self::sequence(elems, &fields)? {
                     self.test(p, Self::field_place(&inner, &name, fty.clone()), fty, fail)?;
                 }
@@ -1331,7 +1427,7 @@ impl Builder<'_> {
                 let def = self
                     .path_def(path)
                     .ok_or("matches a struct that isn't defined in this file")?;
-                let (inner, decl) = self.enter(def, &place, fail)?;
+                let (inner, decl) = self.enter(def, &place, &ty, fail)?;
                 for f in fields {
                     let Some(p) = &f.pat else { continue };
                     let fty = decl
@@ -1376,9 +1472,22 @@ impl Builder<'_> {
     }
 
     /// A unit variant, unit struct or constant used as a pattern.
-    fn test_path_def(&mut self, def: DefId, place: Place, _ty: Ty, fail: BasicBlock) -> Result<()> {
+    fn test_path_def(
+        &mut self,
+        def: DefId,
+        mut place: Place,
+        mut ty: Ty,
+        fail: BasicBlock,
+    ) -> Result<()> {
+        // A bare name (`None`) skipped auto-deref, which only structural
+        // patterns get; a unit variant or constant still matches through
+        // references.
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
         match self.res.def(def).kind {
-            DefKind::Variant | DefKind::Struct => self.enter(def, &place, fail).map(|_| ()),
+            DefKind::Variant | DefKind::Struct => self.enter(def, &place, &ty, fail).map(|_| ()),
             DefKind::Const => {
                 let path_value = *self
                     .consts
@@ -1436,7 +1545,7 @@ impl Builder<'_> {
             }
             PatKind::TupleStruct { path, elems } => {
                 let def = self.path_def(path).ok_or("matches an unknown variant")?;
-                let (inner, fields) = self.downcast_place(def, &place)?;
+                let (inner, fields) = self.downcast_place(def, &place, &ty)?;
                 for (p, name, fty) in Self::sequence(elems, &fields)? {
                     self.bind_pat(p, Self::field_place(&inner, &name, fty.clone()), fty)?;
                 }
@@ -1444,7 +1553,7 @@ impl Builder<'_> {
             }
             PatKind::Struct { path, fields, .. } => {
                 let def = self.path_def(path).ok_or("matches an unknown struct")?;
-                let (inner, decl) = self.downcast_place(def, &place)?;
+                let (inner, decl) = self.downcast_place(def, &place, &ty)?;
                 for f in fields {
                     let fty = decl
                         .iter()
@@ -1507,12 +1616,16 @@ impl Builder<'_> {
 
     /// The place of a struct's or variant's fields (without checking the
     /// discriminant again).
-    fn downcast_place(&self, def: DefId, place: &Place) -> Result<(Place, Vec<(String, Ty)>)> {
+    fn downcast_place(
+        &self,
+        def: DefId,
+        place: &Place,
+        ty: &Ty,
+    ) -> Result<(Place, Vec<(String, Ty)>)> {
         let fields = self
             .adts
-            .fields_of(def)
-            .ok_or("matches a type it can't lay out")?
-            .clone();
+            .fields_in(def, type_args(ty))
+            .ok_or("matches a type it can't lay out")?;
         let mut inner = place.clone();
         if self.adts.variants.contains_key(&def) {
             inner.projection.push(Projection::Downcast(def));
@@ -1533,6 +1646,14 @@ impl Builder<'_> {
         };
         self.assign(Place::local(local), rvalue);
         Ok(())
+    }
+}
+
+/// The type arguments of a struct or enum type (none for others).
+fn type_args(ty: &Ty) -> &[Ty] {
+    match ty {
+        Ty::Adt(_, args) => args,
+        _ => &[],
     }
 }
 

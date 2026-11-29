@@ -11,3 +11,4 @@ authors.workspace = true
 [dependencies]
 oxeon-syntax.workspace = true
 oxeon-types.workspace = true
+oxeon-diagnostics.workspace = true

@@ -158,13 +158,20 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
         }
         Terminator::Call {
             func,
+            type_args,
             args,
             dest,
             target,
         } => {
             let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
+            let generics = if type_args.is_empty() {
+                String::new()
+            } else {
+                let tys: Vec<String> = type_args.iter().map(|t| t.display(res)).collect();
+                format!("::<{}>", tys.join(", "))
+            };
             let call = format!(
-                "{} = {}({})",
+                "{} = {}{generics}({})",
                 place_str(dest),
                 res.def(*func).name,
                 args.join(", ")

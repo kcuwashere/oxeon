@@ -205,6 +205,8 @@ pub enum Terminator {
     /// continues at `target`. `None` for functions that never return.
     Call {
         func: DefId,
+        /// Type arguments, for a generic function or method.
+        type_args: Vec<Ty>,
         args: Vec<Operand>,
         dest: Place,
         target: Option<BasicBlock>,
