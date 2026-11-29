@@ -128,7 +128,14 @@ impl Plugin for OxeonPlugin {
             .map(|m| m.0.clone())
             .unwrap_or_default();
         let registry = app.world().resource::<AppTypeRegistry>().clone();
-        let (bindings, problems) = bindings::generate(&registry.read(), &exposed, &messages);
+        let (mut bindings, problems) = bindings::generate(&registry.read(), &exposed, &messages);
+        if let Some(source) = app.world().get_resource::<ModSource>() {
+            for text in &source.0 {
+                let text = format!("\n{text}\n");
+                bindings.declarations.push_str(&text);
+                bindings.prelude.push_str(&text);
+            }
+        }
         for problem in problems {
             bevy_log::warn!("{problem}");
         }
@@ -174,9 +181,32 @@ pub trait OxeonAppExt {
     >(
         &mut self,
     ) -> &mut Self;
+
+    /// Gives mods Oxeon code of the game's: methods on its exposed types,
+    /// constants, enums and functions. Mods are compiled with it, and
+    /// editors see it with the bindings. For example:
+    ///
+    /// ```ignore
+    /// app.expose_to_mods::<Health>().add_mod_source(
+    ///     "impl Health { pub fn is_low(&self) -> bool { self.0 < 10.0 } }",
+    /// );
+    /// ```
+    fn add_mod_source(&mut self, source: &str) -> &mut Self;
 }
 
+/// Oxeon code the game added with [`OxeonAppExt::add_mod_source`].
+#[derive(Resource, Default)]
+struct ModSource(Vec<String>);
+
 impl OxeonAppExt for App {
+    fn add_mod_source(&mut self, source: &str) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<ModSource>()
+            .0
+            .push(source.to_owned());
+        self
+    }
+
     fn expose_to_mods<T: Component + Reflect + GetTypeRegistration + TypePath>(
         &mut self,
     ) -> &mut Self {
@@ -246,7 +276,13 @@ pub struct UnloadMod {
 #[derive(bevy_ecs::message::Message, Clone, Debug, PartialEq)]
 pub enum ModReport {
     /// It compiled and runs (again, after a reload).
-    Loaded { name: String, systems: Vec<String> },
+    /// `notes` are the compiler's notes: functions it couldn't compile yet,
+    /// and why (the rest of the mod runs without them).
+    Loaded {
+        name: String,
+        systems: Vec<String>,
+        notes: Vec<String>,
+    },
     /// It doesn't compile. `kept_previous` says whether an earlier version
     /// keeps running.
     CompileFailed {
@@ -460,6 +496,12 @@ fn compile_mods(
                 reports.write(ModReport::Loaded {
                     name: path.clone(),
                     systems: compiled.systems.iter().map(|s| s.name.clone()).collect(),
+                    notes: compiled
+                        .warnings
+                        .iter()
+                        .filter(|w| w.severity == oxeon_diagnostics::Severity::Note)
+                        .map(|w| w.render_plain(&path, &source.source))
+                        .collect(),
                 });
                 let layouts = compiled
                     .layouts

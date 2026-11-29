@@ -439,6 +439,7 @@ fn mods_load_from_source_text_and_report() {
         [ModReport::Loaded {
             name: "playground/heal.ox".to_owned(),
             systems: vec!["heal".to_owned()],
+            notes: Vec::new(),
         }]
     );
     let after_load = health(&app, e);
@@ -862,4 +863,47 @@ fn restart_on_reload_clears_what_a_mod_made() {
         }
         assert_eq!(healths(&mut app).len(), if restart { 0 } else { 2 });
     }
+}
+
+/// A game's own Oxeon code (`add_mod_source`): methods on its types,
+/// constants and enums, which mods use.
+#[test]
+fn games_add_oxeon_code_for_mods() {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        AssetPlugin::default(),
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .add_mod_source(
+        "pub const FULL: f32 = 100.0;\n\
+         pub enum Dose { Small, Big }\n\
+         impl Health {\n\
+             pub fn heal(&mut self, dose: Dose) { self.0 += match dose { Dose::Small => 1.0, Dose::Big => 10.0 }; }\n\
+             pub fn is_full(&self) -> bool { self.0 >= FULL }\n\
+         }",
+    );
+    app.finish();
+    app.cleanup();
+    assert!(
+        app.world()
+            .resource::<oxeon::OxeonBindings>()
+            .declarations
+            .contains("pub enum Dose")
+    );
+    let e = app.world_mut().spawn(Health(95.0)).id();
+    load_source(
+        &mut app,
+        "fn heal(mut q: Query<&mut Health>) { for mut h in &mut q { if !h.is_full() { h.heal(Dose::Big); } } }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, heal); }",
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        matches!(&reports[..], [ModReport::Loaded { .. }]),
+        "{reports:?}"
+    );
+    app.update();
+    assert_eq!(health(&app, e), 105.0);
 }

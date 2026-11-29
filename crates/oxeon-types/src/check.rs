@@ -2147,6 +2147,28 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.call(m, args, Some(&recv), e.span)
                     }
                     None => {
+                        // `let x = 2.0; x.cos()`: the number's type isn't
+                        // known yet, so neither is its method (as in Rust).
+                        if let Ty::Infer(v) = base
+                            && matches!(self.vars[v as usize].0, VarKind::Int | VarKind::Float)
+                        {
+                            let (what, example) = if self.vars[v as usize].0 == VarKind::Float {
+                                ("{float}", "`2.0_f32`, or `let x: f32`")
+                            } else {
+                                ("{integer}", "`2_u32`, or `let x: u32`")
+                            };
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!(
+                                        "can't call method `{}` on ambiguous numeric type `{what}`",
+                                        method.name
+                                    ),
+                                    method.span,
+                                )
+                                .with_code("E0689")
+                                .with_help(format!("give the number a type: {example}")),
+                            );
+                        }
                         for a in args {
                             self.expr(a);
                         }
