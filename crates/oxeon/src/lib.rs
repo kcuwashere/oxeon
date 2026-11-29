@@ -44,16 +44,17 @@
 //! ```
 //!
 //! **Status:** early development. Mod systems can use `Res`/`ResMut` of
-//! exposed resources, `Commands` (spawn, insert, despawn) and `Query`s over
-//! exposed components and components the mod defines, with `Entity` and
-//! `With`, `Without`, `Changed` and `Added` filters, and run in `Startup`
-//! and `Update`. Fields must be numbers, `bool` or `char`. Messages come
-//! later.
+//! exposed resources, `Commands` (spawn, insert, despawn),
+//! `MessageReader`/`MessageWriter` (the game's messages and their own), and
+//! `Query`s over exposed components and components the mod defines, with
+//! `Entity` and `With`, `Without`, `Changed` and `Added` filters, and run in
+//! `Startup` and `Update`. Fields must be numbers, `bool` or `char`.
 
 mod asset;
 mod bindings;
 mod bridge;
 mod components;
+mod messages;
 
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;
@@ -105,8 +106,13 @@ impl Plugin for OxeonPlugin {
     /// Bindings are generated once every plugin has exposed its types.
     fn finish(&self, app: &mut App) {
         let exposed = app.world().resource::<ExposedTypes>().0.clone();
+        let messages = app
+            .world()
+            .get_resource::<bindings::ExposedMessages>()
+            .map(|m| m.0.clone())
+            .unwrap_or_default();
         let registry = app.world().resource::<AppTypeRegistry>().clone();
-        let (bindings, problems) = bindings::generate(&registry.read(), &exposed);
+        let (bindings, problems) = bindings::generate(&registry.read(), &exposed, &messages);
         for problem in problems {
             bevy_log::warn!("{problem}");
         }
@@ -136,6 +142,20 @@ pub trait OxeonAppExt {
     fn expose_to_mods<T: Component + Reflect + GetTypeRegistration + TypePath>(
         &mut self,
     ) -> &mut Self;
+
+    /// Lets mods read and send a message type with `MessageReader<M>` and
+    /// `MessageWriter<M>`. Add it to the app as usual too (`add_message`).
+    /// Its fields must be numbers, `bool` or `char`, and it needs
+    /// `#[derive(Reflect)]`.
+    fn expose_message_to_mods<
+        M: bevy_ecs::message::Message
+            + Reflect
+            + bevy_reflect::FromReflect
+            + GetTypeRegistration
+            + TypePath,
+    >(
+        &mut self,
+    ) -> &mut Self;
 }
 
 impl OxeonAppExt for App {
@@ -147,6 +167,29 @@ impl OxeonAppExt for App {
             .get_resource_or_init::<ExposedTypes>()
             .0
             .push(std::any::TypeId::of::<T>());
+        self
+    }
+
+    fn expose_message_to_mods<
+        M: bevy_ecs::message::Message
+            + Reflect
+            + bevy_reflect::FromReflect
+            + GetTypeRegistration
+            + TypePath,
+    >(
+        &mut self,
+    ) -> &mut Self {
+        self.register_type::<M>();
+        let id = std::any::TypeId::of::<M>();
+        let world = self.world_mut();
+        world
+            .get_resource_or_init::<bindings::ExposedMessages>()
+            .0
+            .push(id);
+        world
+            .get_resource_or_init::<messages::MessageFnsMap>()
+            .0
+            .insert(id, messages::MessageFns::of::<M>());
         self
     }
 }
@@ -258,6 +301,8 @@ fn compile_mods(
                         layouts,
                         command_components: compiled.command_components,
                         last_run: HashMap::new(),
+                        cursors: HashMap::new(),
+                        messages_seen: HashMap::new(),
                         started: false,
                         failed: false,
                     },
@@ -271,6 +316,9 @@ fn compile_mods(
 /// Runs each loaded mod's systems for this frame. A mod whose system fails
 /// (a trap, or running out of fuel) is disabled; the game keeps running.
 fn run_mods(world: &mut World) {
+    world
+        .get_resource_or_init::<messages::ModMessages>()
+        .new_frame();
     world.resource_scope(|world, mut mods: Mut<LoadedMods>| {
         let bindings = world.resource::<OxeonBindings>().clone();
         for m in mods.0.values_mut() {

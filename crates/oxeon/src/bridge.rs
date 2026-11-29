@@ -17,6 +17,7 @@ use oxeon_runtime::{HostCall, ModInstance, PROVISIONAL, Value};
 
 use crate::bindings::OxeonBindings;
 use crate::components::{ComponentRef, insert_bytes, read_bytes, write_bytes};
+use crate::messages::{Cursor, MessageFnsMap, ModMessages};
 
 /// A compiled, running mod.
 pub(crate) struct LoadedMod {
@@ -28,6 +29,11 @@ pub(crate) struct LoadedMod {
     pub command_components: Vec<String>,
     /// When each system last ran, for `Changed` and `Added` filters.
     pub last_run: HashMap<String, Tick>,
+    /// Each message reader's position in the game's messages, by system
+    /// and parameter.
+    pub cursors: HashMap<(String, usize), Cursor>,
+    /// Each message reader's last seen mod message, by system and parameter.
+    pub messages_seen: HashMap<(String, usize), u64>,
     /// Startup systems have run.
     pub started: bool,
     /// Disabled after a failure (a trap, running out of fuel, ...).
@@ -88,7 +94,7 @@ pub(crate) fn run_system(
         .copied()
         .unwrap_or(Tick::new(0));
 
-    for param in &system.params {
+    for (index, param) in system.params.iter().enumerate() {
         match param {
             SystemParam::Res { ty, .. } if ty == "Time" => {
                 let time = world
@@ -157,9 +163,50 @@ pub(crate) fn run_system(
                 }
                 args.push(Value::I32((base + at) as i32));
             }
-            SystemParam::Commands => {
-                // Commands go through the `oxeon` imports; the parameter
-                // itself is a placeholder.
+            SystemParam::Messages { ty, row_size } => {
+                let layout = m
+                    .layouts
+                    .get(ty)
+                    .ok_or_else(|| format!("no layout for `{ty}`"))?
+                    .clone();
+                let key = (system.name.clone(), index);
+                let size = layout.size as usize;
+                // Each message as the mod lays it out.
+                let messages: Vec<Vec<u8>> = if let Some(&type_id) = bindings.messages.get(ty) {
+                    let fns = *world
+                        .resource::<MessageFnsMap>()
+                        .0
+                        .get(&type_id)
+                        .ok_or_else(|| format!("`{ty}` isn't exposed as a message"))?;
+                    let cursor = m.cursors.entry(key).or_insert_with(fns.new_cursor);
+                    let mut out = Vec::new();
+                    for value in (fns.read)(world, cursor) {
+                        let mut bytes = vec![0; size];
+                        write_fields(value.as_ref(), &layout, &mut bytes)?;
+                        out.push(bytes);
+                    }
+                    out
+                } else {
+                    let last = m.messages_seen.get(&key).copied().unwrap_or(0);
+                    let (out, newest) = world
+                        .get_resource_or_init::<ModMessages>()
+                        .read_since(&ModMessages::key(ty, &layout), last);
+                    m.messages_seen.insert(key, newest);
+                    out
+                };
+                let rows = align(&mut buf, 8);
+                let row_size = *row_size as usize;
+                buf.resize(rows + row_size * messages.len(), 0);
+                for (i, bytes) in messages.iter().enumerate() {
+                    let at = rows + i * row_size;
+                    buf[at..at + size].copy_from_slice(bytes);
+                }
+                args.push(Value::I32((base + rows) as i32));
+                args.push(Value::I32(messages.len() as i32));
+            }
+            SystemParam::Commands | SystemParam::MessageWriter { .. } => {
+                // Commands and messages go through the `oxeon` imports; the
+                // parameter itself is a placeholder.
                 let at = align(&mut buf, 8);
                 buf.resize(at + 8, 0);
                 args.push(Value::I32((base + at) as i32));
@@ -388,6 +435,35 @@ fn apply_commands(
                         );
                     }
                     ComponentRef::Mod { id, .. } => insert_bytes(world, e, id, &bytes),
+                }
+            }
+            HostCall::Write { ty, bytes } => {
+                let name = m
+                    .command_components
+                    .get(ty as usize)
+                    .ok_or("a message of an unknown type")?;
+                let layout = m
+                    .layouts
+                    .get(name)
+                    .ok_or_else(|| format!("no layout for `{name}`"))?;
+                match bindings.messages.get(name) {
+                    Some(&type_id) => {
+                        let fns = *world
+                            .resource::<MessageFnsMap>()
+                            .0
+                            .get(&type_id)
+                            .ok_or_else(|| format!("`{name}` isn't exposed as a message"))?;
+                        let registration = registry
+                            .get(type_id)
+                            .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                        let value = component_value(registration.type_info(), layout, &bytes)?;
+                        if !(fns.write)(world, value.as_partial_reflect()) {
+                            return Err(format!("couldn't build a `{name}` message"));
+                        }
+                    }
+                    None => world
+                        .get_resource_or_init::<ModMessages>()
+                        .write(ModMessages::key(name, layout), bytes),
                 }
             }
             HostCall::Despawn(bits) => {

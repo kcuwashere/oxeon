@@ -193,6 +193,9 @@ pub enum HostFn {
     Insert(Ty),
     /// `commands.entity(e).despawn()` (args: entity bits).
     Despawn,
+    /// `writer.write(message)`: sends a message of this type (args: the
+    /// message).
+    Write(Ty),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

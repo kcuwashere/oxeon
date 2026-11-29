@@ -771,3 +771,39 @@ fn generic_functions_are_monomorphized() {
     assert_eq!(run.call::<(i32, i32), i32>("defaults", (5, 0)), 0);
     assert_eq!(run.call::<(i32, i32), i32>("stack", (3, 7)), 732);
 }
+
+/// `MessageReader<M>` is passed like a query's rows; `MessageWriter<M>`
+/// writes through the `oxeon.write` import.
+#[test]
+fn message_readers_and_writers() {
+    let src = "struct Hit { damage: f32, crit: bool }\n\
+         struct Killed { points: u32 }\n\
+         struct MessageWriter<M> { unused: u8 }\n\
+         impl<M> MessageWriter<M> { fn write(&mut self, message: M) { panic!() } }\n\
+         fn react(mut hits: MessageReader<Hit>, mut out: MessageWriter<Killed>) {\n\
+             for hit in hits.read() { if hit.crit { out.write(Killed { points: hit.damage as u32 }); } }\n\
+         }";
+    let out = build(src);
+    assert!(
+        out.notes.is_empty(),
+        "{:?}",
+        out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
+    );
+    let react = out.systems.iter().find(|s| s.name == "react").unwrap();
+    assert_eq!(
+        react.params,
+        [
+            SystemParam::Messages {
+                ty: "Hit".into(),
+                row_size: 8
+            },
+            SystemParam::MessageWriter {
+                ty: "Killed".into()
+            },
+        ]
+    );
+    assert_eq!(out.command_components, ["Killed"]);
+    let module = wasmtime::Module::new(&Engine::default(), &out.wasm).unwrap();
+    let imports: Vec<String> = module.imports().map(|i| i.name().to_owned()).collect();
+    assert_eq!(imports, ["write"]);
+}

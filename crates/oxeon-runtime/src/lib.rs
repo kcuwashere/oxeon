@@ -211,6 +211,11 @@ pub enum HostCall {
         bytes: Vec<u8>,
     },
     Despawn(u64),
+    /// Sends a message of the type with index `ty` (in the module's list).
+    Write {
+        ty: u32,
+        bytes: Vec<u8>,
+    },
 }
 
 /// Per-instance host state.
@@ -218,6 +223,20 @@ pub enum HostCall {
 pub struct HostState {
     calls: Vec<HostCall>,
     next_provisional: u64,
+}
+
+/// Copies `len` bytes at `ptr` out of the calling mod's memory.
+fn copy_out(caller: &mut Caller<'_, HostState>, ptr: u32, len: u32) -> wasmtime::Result<Vec<u8>> {
+    let memory = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+    let (start, end) = (ptr as usize, ptr as usize + len as usize);
+    Ok(memory
+        .data(&*caller)
+        .get(start..end)
+        .ok_or_else(|| wasmtime::Error::msg("a value outside the mod's memory"))?
+        .to_vec())
 }
 
 /// The `oxeon` module mods import from. Every function only records a
@@ -260,6 +279,15 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 component,
                 bytes,
             });
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "write",
+        |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let bytes = copy_out(&mut caller, ptr, len)?;
+            caller.data_mut().calls.push(HostCall::Write { ty, bytes });
             Ok(())
         },
     )?;
