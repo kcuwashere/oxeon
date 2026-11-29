@@ -153,6 +153,7 @@ h1 { font-size: clamp(42px, 6vw, 68px); font-weight: 800; }
 .f { color: #fcd34d; }                        /* function */
 .a { color: #f0abfc; }                        /* attribute */
 .n { color: #fdba74; }                        /* number */
+.s { color: #86efac; }                        /* string */
 .p { color: var(--text-faint); user-select: none; }  /* prompt */
 
 /* ---- Sections ---- */
