@@ -107,7 +107,8 @@ pub struct Layout {
 pub struct FieldLayout {
     /// The field's name, or its index (`"0"`) in a tuple struct.
     pub name: String,
-    /// `f32`, `u8`, `bool`, ...
+    /// `f32`, `u8`, `bool`, ..., or the name of a struct with its own
+    /// [`Layout`] (`Vec3` in `Transform`).
     pub ty: String,
     pub offset: u32,
 }
@@ -616,64 +617,104 @@ pub fn generate(
     }
 }
 
-/// Memory layouts for structs (including unit structs) whose fields are all
-/// numbers, `bool` or `char`.
+/// The host-facing layouts of the file's non-generic structs whose fields
+/// are numbers, `bool`, `char`, or structs like that (`Vec3` in
+/// `Transform`). Fields are in declaration order, each aligned to its own
+/// alignment: the same rule as the `layout` module's, so the host's offsets are the
+/// ones compiled code uses.
 fn collect_layouts(items: &[ast::Item], res: &Resolution, out: &mut Layouts) {
-    let none = Layouts::new();
+    let mut structs = Vec::new();
+    collect_structs(items, res, &mut structs);
+    // A struct may come before the structs its fields use: repeat until
+    // nothing more can be laid out.
+    loop {
+        let before = out.len();
+        for (def, name, fields) in &structs {
+            if out.contains_key(def) {
+                continue;
+            }
+            if let Some(layout) = host_layout(name, fields, res, out) {
+                out.insert(*def, layout);
+            }
+        }
+        if out.len() == before {
+            break;
+        }
+    }
+}
+
+/// A struct, its name, and its fields with their types.
+type StructFields = (DefId, String, Vec<(String, Ty)>);
+
+/// Each struct in `items` (and its modules) with its fields' types.
+fn collect_structs(items: &[ast::Item], res: &Resolution, out: &mut Vec<StructFields>) {
     for item in items {
         match &item.kind {
-            ast::ItemKind::Struct(s) => {
+            ast::ItemKind::Struct(s) if s.generics.params.is_empty() => {
                 let Some(def) = def_named(res, &s.name) else {
                     continue;
                 };
-                let fields: Vec<(String, &ast::Ty)> = match &s.fields {
+                let fields = match &s.fields {
                     ast::VariantData::Named(fs) => fs
                         .iter()
-                        .filter_map(|f| Some((f.name.as_ref()?.name.clone(), &f.ty)))
+                        .filter_map(|f| Some((f.name.as_ref()?.name.clone(), lower_ty(&f.ty, res))))
                         .collect(),
                     ast::VariantData::Tuple(fs) => fs
                         .iter()
                         .enumerate()
-                        .map(|(i, f)| (i.to_string(), &f.ty))
+                        .map(|(i, f)| (i.to_string(), lower_ty(&f.ty, res)))
                         .collect(),
                     ast::VariantData::Unit => Vec::new(),
                 };
-                let mut layout = Layout {
-                    name: s.name.name.clone(),
-                    size: 0,
-                    align: 1,
-                    fields: Vec::new(),
-                };
-                let mut ok = true;
-                for (name, ty) in fields {
-                    let written = lower_ty(ty, res);
-                    match scalar(&written, res, &none) {
-                        Ok(Some(s)) => {
-                            let offset = align_to(layout.size, s.size());
-                            layout.fields.push(FieldLayout {
-                                name,
-                                ty: written.display(res),
-                                offset,
-                            });
-                            layout.size = offset + s.size();
-                            layout.align = layout.align.max(s.size());
-                        }
-                        _ => ok = false,
-                    }
-                }
-                layout.size = align_to(layout.size, layout.align);
-                if ok {
-                    out.insert(def, layout);
-                }
+                out.push((def, s.name.name.clone(), fields));
             }
             ast::ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
-                    collect_layouts(items, res, out);
+                    collect_structs(items, res, out);
                 }
             }
             _ => {}
         }
     }
+}
+
+/// A struct's host layout, if each field is a scalar or a struct already in
+/// `done`.
+fn host_layout(
+    name: &str,
+    fields: &[(String, Ty)],
+    res: &Resolution,
+    done: &Layouts,
+) -> Option<Layout> {
+    let none = Layouts::new();
+    let mut layout = Layout {
+        name: name.to_owned(),
+        size: 0,
+        align: 1,
+        fields: Vec::new(),
+    };
+    for (field, ty) in fields {
+        let (size, align) = match ty {
+            Ty::Adt(d, args) if args.is_empty() => {
+                let inner = done.get(d)?;
+                (inner.size, inner.align)
+            }
+            _ => match scalar(ty, res, &none) {
+                Ok(Some(s)) => (s.size(), s.size()),
+                _ => return None,
+            },
+        };
+        let offset = align_to(layout.size, align);
+        layout.fields.push(FieldLayout {
+            name: field.clone(),
+            ty: ty.display(res),
+            offset,
+        });
+        layout.size = offset + size;
+        layout.align = layout.align.max(align);
+    }
+    layout.size = align_to(layout.size, layout.align);
+    Some(layout)
 }
 
 /// Where the stack starts (it grows down): the end of the first page.

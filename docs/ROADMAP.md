@@ -71,7 +71,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M4: Bevy bridge
 
-- [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool` or `char`)
+- [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool`, `char`, or structs of those, like `Transform`'s `Vec3` and `Quat`, which are declared too)
 - [x] Batched copy of query data in and out of guest memory, converted through reflection
 - [x] `Res<T>`, `ResMut<T>` and `Query<..>` as built-in system parameter types; `Res<Time>`
 - [x] Mod systems run in `Startup` and `Update`, from `add_systems` in the mod's `plugin` function

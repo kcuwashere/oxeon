@@ -82,7 +82,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 ## How a mod runs
 
 1. **Loading.** A `.ox` file is a Bevy asset. Spawning an entity with `OxeonMod(handle)` loads a mod. The asset loader only reads the source text.
-2. **Bindings.** Once every plugin is added, Oxeon reads the game's `TypeRegistry` and generates Oxeon declarations for each component and resource exposed with `expose_to_mods`, and each message type exposed with `expose_message_to_mods`. Nobody writes bindings by hand. An exposed type needs `#[derive(Reflect)]` (with `#[reflect(Component)]` or `#[reflect(Resource)]`), and for now its fields must be numbers, `bool` or `char`. With `OxeonPlugin`'s `bindings_file` set, the plugin also writes the bindings to a file, so editors know the game's types.
+2. **Bindings.** Once every plugin is added, Oxeon reads the game's `TypeRegistry` and generates Oxeon declarations for each component and resource exposed with `expose_to_mods`, and each message type exposed with `expose_message_to_mods`. Nobody writes bindings by hand. An exposed type needs `#[derive(Reflect)]` (with `#[reflect(Component)]` or `#[reflect(Resource)]`), and its fields must be numbers, `bool`, `char`, or structs of those, such as `Transform` with its `Vec3` and `Quat` (declared too). With `OxeonPlugin`'s `bindings_file` set, the plugin also writes the bindings to a file, so editors know the game's types.
 3. **Compiling.** Each mod is compiled together with the bindings. Errors are reported with source snippets, like rustc's. An error inside the bindings is reported as a problem with the game, not with the mod.
 4. **Running.** Each frame, in `Update`, Oxeon copies the system's resources, messages and the rows each `Query` matches into the mod's WebAssembly memory, converting values through reflection. It calls each system with a fresh fuel budget, then writes back what the system took as `&mut` (only values that actually changed, so `Changed` filters stay accurate), sends the messages it wrote and applies its `Commands`. `Startup` systems run once each time the mod loads.
 5. **Failures.** A mod that traps or runs out of fuel is disabled, and the game keeps running. A call that fails writes nothing back.
@@ -140,7 +140,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - `Drop`
 - Modules in other files (`mod name;`) and the rest of `std`, such as `HashMap`
 - Exhaustiveness checking for `match`. For now, a value that no arm matches traps at run time
-- In Bevy: components, resources and messages whose fields aren't numbers, `bool` or `char` (nested structs, strings, `Vec`); resources defined by mods; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
+- In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; resources defined by mods; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
 - Sandbox: per-mod capabilities and a fuel budget per frame
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work

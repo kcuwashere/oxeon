@@ -846,3 +846,58 @@ fn methods_borrow_their_receiver() {
     );
     assert_eq!(run.call::<i32, i32>("count", 1), 12);
 }
+
+/// The host copies values in and out at its layouts' offsets; compiled code
+/// reads them at its own. They must agree, nested structs included.
+#[test]
+fn host_layouts_match_compiled_layouts() {
+    let src = "struct V { x: f32, y: f64 }\n\
+               struct T { a: u8, v: V, b: u16, w: V }";
+    let out = build(src);
+    let t = out
+        .layouts
+        .iter()
+        .find(|l| l.name == "T")
+        .expect("a layout for T");
+    let fields: Vec<(&str, &str, u32)> = t
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.ty.as_str(), f.offset))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("a", "u8", 0),
+            ("v", "V", 8),
+            ("b", "u16", 24),
+            ("w", "V", 32)
+        ]
+    );
+    assert_eq!((t.size, t.align), (48, 8));
+    // The same offsets as code generation's own layout.
+    let parsed = oxeon_syntax::parse(src);
+    let res = oxeon_types::resolve(&parsed.file, src);
+    let types = oxeon_types::check(&parsed.file, &res);
+    let cx = oxeon_mir::Context::new(&parsed.file, &res, &types);
+    let lcx = LayoutCx::new(&res, &cx.adts, &types.closures);
+    let def = res
+        .defs
+        .iter()
+        .position(|d| d.name == "T")
+        .map(|i| DefId(i as u32))
+        .unwrap();
+    let layout = lcx.layout(&Ty::Adt(def, Vec::new())).unwrap();
+    let compiled: Vec<(String, u32)> = layout
+        .fields(None)
+        .unwrap()
+        .iter()
+        .map(|f| (f.name.clone(), f.offset))
+        .collect();
+    let host: Vec<(String, u32)> = t
+        .fields
+        .iter()
+        .map(|f| (f.name.clone(), f.offset))
+        .collect();
+    assert_eq!(compiled, host);
+    assert_eq!((layout.size, layout.align), (t.size, t.align));
+}
