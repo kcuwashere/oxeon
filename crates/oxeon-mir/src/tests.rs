@@ -1,6 +1,7 @@
 use oxeon_syntax::ast;
 
-use crate::build::{build_fn, collect_consts, parse_int};
+use crate::Context;
+use crate::build::{build_fn, parse_int};
 use crate::{Body, Terminator};
 
 /// Each free function's name and lowered body (or why it isn't lowered).
@@ -12,11 +13,11 @@ fn lower(src: &str) -> (Lowered, oxeon_types::Resolution) {
     assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
     let res = oxeon_types::resolve(&parsed.file, src);
     let types = oxeon_types::check(&parsed.file, &res);
-    let consts = collect_consts(&parsed.file.items, &res);
     let mut out = Vec::new();
     for item in &parsed.file.items {
         if let ast::ItemKind::Fn(f) = &item.kind {
-            let body = build_fn(f, &res, &types, &consts);
+            let cx = Context::new(&parsed.file, &res, &types);
+            let body = build_fn(&cx, f);
             out.push((f.sig.name.name.clone(), body));
         }
     }
@@ -96,7 +97,7 @@ fn fields_through_references_are_projections() {
 #[test]
 fn unsupported_code_gives_a_reason() {
     let results = lower(
-        "fn a(x: i32) -> i32 { match x { _ => 1 } }\n\
+        "fn a(x: i32) -> i32 { let f = |y: i32| y; f(x) }\n\
          fn b() { let s = \"text\"; }\n\
          fn c(x: i32) -> i32 { x.pow(2) }",
     );
@@ -104,7 +105,7 @@ fn unsupported_code_gives_a_reason() {
     assert_eq!(
         reasons,
         [
-            "uses `match`",
+            "uses a closure",
             "uses a string",
             "calls the method `pow`, which isn't defined in this file"
         ]
@@ -138,6 +139,26 @@ fn every_example_lowers_or_gives_a_reason() {
         }
     }
     assert!(lowered >= 3, "only {lowered} example functions lowered");
+}
+
+#[test]
+fn match_tests_patterns_in_order_then_binds() {
+    let text = pretty(
+        "enum E { A(i32), B }\n\
+         fn f(e: E) -> i32 { match e { E::A(n) if n > 0 => n, E::A(_) => 0, E::B => -1 } }",
+    );
+    // A discriminant check per variant arm, and the guard.
+    assert_eq!(text.matches("discriminant(").count(), 3, "{text}");
+    assert!(text.contains("_1 as variant).0"), "{text}");
+}
+
+#[test]
+fn integer_limits() {
+    let text = pretty("fn f() -> i64 { i64::MIN }");
+    assert!(
+        text.contains("const 340282366920938463454151235394913435648_i64"),
+        "{text}"
+    );
 }
 
 #[test]

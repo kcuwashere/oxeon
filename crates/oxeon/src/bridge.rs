@@ -48,6 +48,9 @@ pub(crate) fn run_system(
 ) -> Result<(), String> {
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
+    // The data goes where the module says (after its stack); pointers
+    // passed to the system are relative to that.
+    let base = m.instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
     let mut buf: Vec<u8> = Vec::new();
     let mut args = Vec::new();
     let mut write_backs = Vec::new();
@@ -74,7 +77,7 @@ pub(crate) fn run_system(
                     let o = at + field.offset as usize;
                     buf[o..o + 4].copy_from_slice(&value.to_le_bytes());
                 }
-                args.push(Value::I32(at as i32));
+                args.push(Value::I32((base + at) as i32));
             }
             SystemParam::Res { ty, .. } => {
                 return Err(format!("the resource `{ty}` isn't available to mods yet"));
@@ -133,7 +136,7 @@ pub(crate) fn run_system(
                         }
                     }
                 }
-                args.push(Value::I32(rows as i32));
+                args.push(Value::I32((base + rows) as i32));
                 args.push(Value::I32(entities.len() as i32));
             }
         }
@@ -141,7 +144,9 @@ pub(crate) fn run_system(
 
     let instance = &mut m.instance;
     if !buf.is_empty() {
-        instance.write_memory(0, &buf).map_err(|e| e.to_string())?;
+        instance
+            .write_memory(base, &buf)
+            .map_err(|e| e.to_string())?;
     }
     instance.refuel().map_err(|e| e.to_string())?;
     instance
@@ -150,7 +155,7 @@ pub(crate) fn run_system(
 
     for wb in write_backs {
         let bytes = instance
-            .read_memory(wb.offset, wb.layout.size as usize)
+            .read_memory(base + wb.offset, wb.layout.size as usize)
             .map_err(|e| e.to_string())?;
         let rc = registry
             .get_type_data::<ReflectComponent>(wb.type_id)

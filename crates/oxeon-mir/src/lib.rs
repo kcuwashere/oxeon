@@ -16,10 +16,37 @@
 //! For anything else it returns the reason, which code generation reports
 //! as "isn't compiled to WebAssembly yet: it ...".
 
+pub mod adt;
 pub mod build;
 mod pretty;
 
+pub use adt::AdtTable;
 pub use build::{build, build_fn, collect_consts};
+
+use std::collections::HashMap;
+
+use oxeon_syntax::ast;
+use oxeon_types::{Resolution, TypeckResults};
+
+/// What lowering needs to know about the file a function is in.
+pub struct Context<'a> {
+    pub res: &'a Resolution,
+    pub types: &'a TypeckResults,
+    /// The values of the file's constants, inlined where they're used.
+    pub consts: HashMap<DefId, &'a ast::Expr>,
+    pub adts: AdtTable,
+}
+
+impl<'a> Context<'a> {
+    pub fn new(file: &'a ast::SourceFile, res: &'a Resolution, types: &'a TypeckResults) -> Self {
+        Context {
+            res,
+            types,
+            consts: collect_consts(&file.items, res),
+            adts: AdtTable::new(&file.items, res),
+        }
+    }
+}
 
 use oxeon_syntax::ast::{BinaryOp, UnaryOp};
 use oxeon_types::{DefId, Ty};
@@ -95,6 +122,9 @@ pub enum Projection {
     /// `place.name`, where `name` is the field name or tuple index, and `ty`
     /// the field's type.
     Field { name: String, ty: Ty },
+    /// Views an enum as one of its variants, so a following `Field` names
+    /// that variant's field. Only valid after checking the discriminant.
+    Downcast(DefId),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,6 +176,19 @@ pub enum Rvalue {
         index: Operand,
         item: usize,
     },
+    /// Builds a struct, enum variant or tuple from its fields (by name, or
+    /// index for tuples and tuple structs).
+    Aggregate(AggregateKind, Vec<(String, Operand)>),
+    /// The variant index of the enum in `place`.
+    Discriminant(Place),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum AggregateKind {
+    Tuple,
+    Struct(DefId),
+    /// A variant, and its index in the enum.
+    Variant(DefId, usize),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -203,6 +246,7 @@ impl Body {
                     _ => Ty::Unknown,
                 },
                 Projection::Field { ty, .. } => ty.clone(),
+                Projection::Downcast(_) => ty,
             };
         }
         ty

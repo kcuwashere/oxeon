@@ -101,7 +101,7 @@ pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
     if !errors.is_empty() {
         return Err(errors);
     }
-    let consts = oxeon_mir::collect_consts(&parsed.file.items, &resolution);
+    let cx = oxeon_mir::Context::new(&parsed.file, &resolution, &types);
     let mut fns = Vec::new();
     collect_fns(&parsed.file.items, "", &mut fns);
     let mut out = String::new();
@@ -112,7 +112,7 @@ pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
         if !out.is_empty() {
             out.push('\n');
         }
-        match oxeon_mir::build_fn(f, &resolution, &types, &consts) {
+        match oxeon_mir::build_fn(&cx, f) {
             Ok(body) => out.push_str(&body.pretty(&name, &resolution)),
             Err(reason) => out.push_str(&format!(
                 "// `{name}` isn't lowered to MIR yet: it {reason}\n"

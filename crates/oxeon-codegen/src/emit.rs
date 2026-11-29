@@ -16,24 +16,46 @@
 //! This works for every reducible graph, which is all that lowering
 //! structured source code produces. Values cross blocks only through
 //! locals, so every `block`, `loop` and `if` has an empty block type.
+//!
+//! # Values in memory
+//!
+//! Numbers, `bool`, `char` and references live in WebAssembly locals.
+//! Structs, enums and tuples live in linear memory: each such local gets a
+//! slot in the function's stack frame, which is carved out of a shadow
+//! stack (global 0, the stack pointer, growing down). Such values are
+//! passed as a pointer to a copy the callee owns, and returned by writing
+//! through a hidden first parameter.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use oxeon_mir::{
-    BasicBlock, Body, ConstValue, Operand, Place, Projection, Rvalue, Statement, Terminator,
+    AggregateKind, BasicBlock, Body, ConstValue, Operand, Place, Projection, Rvalue, Statement,
+    Terminator,
 };
 use oxeon_syntax::ast::{BinaryOp, UnaryOp};
-use oxeon_types::{DefId, Resolution, Ty};
+use oxeon_types::{DefId, Ty};
 use wasm_encoder::{BlockType, Function, Instruction as I, MemArg, ValType};
 
-use crate::{Layouts, POINTER, QueryLocal, Result, Scalar, primitive_scalar, scalar, scalar_name};
+use crate::layout::{Class, LayoutCx, TyLayout};
+use crate::{POINTER, ParamRepr, QueryLocal, Result, RetRepr, Scalar, align_to, scalar_name};
+
+/// The stack pointer global.
+const SP: u32 = 0;
 
 /// How a MIR local is stored.
 #[derive(Clone)]
 enum Repr {
     /// `()` and `!`: nothing.
     None,
-    Value(u32, Scalar),
+    Value(u32),
+    /// In memory, at `offset` from the address held in local `base` (the
+    /// frame pointer for the function's own values, a parameter for values
+    /// passed in).
+    Memory {
+        base: u32,
+        offset: u32,
+    },
     /// A Bevy query parameter: rows pointer and row count.
     Query {
         rows: u32,
@@ -56,24 +78,34 @@ enum Ctx {
 enum Access {
     None,
     Local(u32),
-    /// At `offset` from the pointer in a local.
-    Memory {
+    /// A number at `offset` from the address in local `base`.
+    Scalar {
         base: u32,
         offset: u32,
         s: Scalar,
+    },
+    /// A struct, enum or tuple at `offset` from the address in local `base`.
+    Memory {
+        base: u32,
+        offset: u32,
+        layout: Rc<TyLayout>,
     },
 }
 
 pub(crate) struct Emitter<'g> {
     body: &'g Body,
-    res: &'g Resolution,
-    layouts: &'g Layouts,
+    lcx: &'g LayoutCx<'g>,
     index: &'g HashMap<DefId, u32>,
     reprs: Vec<Repr>,
     local_types: Vec<ValType>,
     next_local: u32,
     code: Vec<I<'static>>,
     ctx: Vec<Ctx>,
+    /// The frame pointer local, and the frame's size so far.
+    fp: u32,
+    frame_size: u32,
+    /// Where the frame size goes in the prologue and each epilogue, once known.
+    frame_patches: Vec<usize>,
     // Control-flow graph facts, by block index.
     rpo: Vec<Option<usize>>,
     dom_children: Vec<Vec<BasicBlock>>,
@@ -81,37 +113,52 @@ pub(crate) struct Emitter<'g> {
     loop_header: Vec<bool>,
 }
 
-/// Compiles a body whose parameters arrive as `params` (in order).
+/// Compiles a body whose parameters arrive as `params` (in order) and whose
+/// result is returned as `ret`.
 pub(crate) fn function(
     body: &Body,
-    params: &[crate::ParamRepr],
-    res: &Resolution,
-    layouts: &Layouts,
+    params: &[ParamRepr],
+    ret: RetRepr,
+    lcx: &LayoutCx,
     index: &HashMap<DefId, u32>,
 ) -> Result<Function> {
     let mut e = Emitter {
         body,
-        res,
-        layouts,
+        lcx,
         index,
         reprs: vec![Repr::None; body.locals.len()],
         local_types: Vec::new(),
         next_local: 0,
         code: Vec::new(),
         ctx: Vec::new(),
+        fp: 0,
+        frame_size: 0,
+        frame_patches: Vec::new(),
         rpo: Vec::new(),
         dom_children: Vec::new(),
         merge: Vec::new(),
         loop_header: Vec::new(),
     };
-    // Parameters first, in WebAssembly's numbering.
+    // Parameters first, in WebAssembly's numbering: the result pointer (if
+    // any), then each parameter.
+    if ret == RetRepr::Memory {
+        e.reprs[0] = Repr::Memory { base: 0, offset: 0 };
+        e.next_local = 1;
+    }
     for (local, param) in body.args().zip(params) {
         e.reprs[local.index()] = match param {
-            crate::ParamRepr::Value(s) => {
+            ParamRepr::Value(_) => {
                 e.next_local += 1;
-                Repr::Value(e.next_local - 1, *s)
+                Repr::Value(e.next_local - 1)
             }
-            crate::ParamRepr::Query(q) => {
+            ParamRepr::Memory => {
+                e.next_local += 1;
+                Repr::Memory {
+                    base: e.next_local - 1,
+                    offset: 0,
+                }
+            }
+            ParamRepr::Query(q) => {
                 e.next_local += 2;
                 Repr::Query {
                     rows: e.next_local - 2,
@@ -121,22 +168,45 @@ pub(crate) fn function(
             }
         };
     }
+    e.fp = e.new_local(POINTER);
     for (i, decl) in body.locals.iter().enumerate() {
-        if (1..=body.arg_count).contains(&i) {
+        if (1..=body.arg_count).contains(&i) || (i == 0 && ret == RetRepr::Memory) {
             continue;
         }
-        if let Some(s) = scalar(&decl.ty, res, layouts)? {
-            let w = e.new_local(s);
-            e.reprs[i] = Repr::Value(w, s);
-        }
+        e.reprs[i] = match lcx.class(&decl.ty)? {
+            Class::None => Repr::None,
+            Class::Scalar(s) => Repr::Value(e.new_local(s)),
+            Class::Memory(layout) => {
+                let offset = e.alloc(&layout);
+                Repr::Memory { base: e.fp, offset }
+            }
+        };
     }
+    // Prologue: sp -= frame; fp = sp.
+    e.emit(I::GlobalGet(SP));
+    e.frame_patches.push(e.code.len());
+    e.emit(I::I32Const(0));
+    e.emit(I::I32Sub);
+    e.emit(I::LocalTee(e.fp));
+    e.emit(I::GlobalSet(SP));
     e.analyze();
     e.do_tree(BasicBlock::ENTRY)?;
     // Every path ends in `return` or a branch, but the validator still
     // needs to know the end of the function isn't reached.
     e.emit(I::Unreachable);
+    let frame = align_to(e.frame_size, 8) as i32;
+    for (n, &at) in e.frame_patches.iter().enumerate() {
+        if frame == 0 {
+            // No frame: drop the prologue (five instructions) and the
+            // epilogues (four) around this constant, their second one.
+            let len = if n == 0 { 5 } else { 4 };
+            e.code[at - 1..at - 1 + len].fill(I::Nop);
+        } else {
+            e.code[at] = I::I32Const(frame);
+        }
+    }
     let mut f = Function::new_with_locals_types(e.local_types.clone());
-    for instruction in &e.code {
+    for instruction in e.code.iter().filter(|i| !matches!(i, I::Nop)) {
         f.instruction(instruction);
     }
     f.instruction(&I::End);
@@ -152,6 +222,22 @@ impl Emitter<'_> {
         self.local_types.push(s.val_type());
         self.next_local += 1;
         self.next_local - 1
+    }
+
+    /// Reserves a frame slot; returns its offset from the frame pointer.
+    fn alloc(&mut self, layout: &TyLayout) -> u32 {
+        let offset = align_to(self.frame_size, layout.align.max(1));
+        self.frame_size = offset + layout.size;
+        offset
+    }
+
+    /// Pops the frame: sp = fp + frame.
+    fn epilogue(&mut self) {
+        self.emit(I::LocalGet(self.fp));
+        self.frame_patches.push(self.code.len());
+        self.emit(I::I32Const(0));
+        self.emit(I::I32Add);
+        self.emit(I::GlobalSet(SP));
     }
 
     // ---- Control-flow graph ----------------------------------------------------
@@ -305,7 +391,8 @@ impl Emitter<'_> {
                 otherwise,
             } => self.switch(x, discr, targets, *otherwise)?,
             Terminator::Return => {
-                if let Repr::Value(w, _) = self.reprs[0] {
+                self.epilogue();
+                if let Repr::Value(w) = self.reprs[0] {
                     self.emit(I::LocalGet(w));
                 }
                 self.emit(I::Return);
@@ -320,16 +407,41 @@ impl Emitter<'_> {
                 let Some(&index) = self.index.get(func) else {
                     return Err(format!(
                         "calls `{}`, which isn't compiled yet",
-                        self.res.def(*func).name
+                        self.lcx.res.def(*func).name
                     ));
                 };
+                let dest_class = self.class(&self.body.place_ty(dest))?;
+                if let Class::Memory(_) = dest_class {
+                    // The callee writes the result through a pointer.
+                    let Access::Memory { base, offset, .. } = self.access(dest)? else {
+                        return Err("returns a struct into a place it can't address".to_owned());
+                    };
+                    self.push_address(base, offset);
+                }
                 for a in args {
-                    self.operand(a)?;
+                    self.argument(a)?;
                 }
                 self.emit(I::Call(index));
-                let returns = scalar(&self.body.place_ty(dest), self.res, self.layouts)?;
-                if returns.is_some() {
-                    self.store_to(dest, |_| Ok(()))?;
+                if let Class::Scalar(_) = dest_class {
+                    // Park the result while finding where it goes.
+                    let s = match dest_class {
+                        Class::Scalar(s) => s,
+                        _ => unreachable!(),
+                    };
+                    let parked = self.new_local(s);
+                    self.emit(I::LocalSet(parked));
+                    match self.access(dest)? {
+                        Access::Local(w) => {
+                            self.emit(I::LocalGet(parked));
+                            self.emit(I::LocalSet(w));
+                        }
+                        Access::Scalar { base, offset, s } => {
+                            self.emit(I::LocalGet(base));
+                            self.emit(I::LocalGet(parked));
+                            self.store(s, offset);
+                        }
+                        _ => {}
+                    }
                 }
                 match target {
                     Some(t) => self.branch(x, *t)?,
@@ -409,81 +521,134 @@ impl Emitter<'_> {
 
     // ---- Places, operands and rvalues ------------------------------------------
 
-    fn access(&self, place: &Place) -> Result<Access> {
-        let repr = &self.reprs[place.local.index()];
-        match place.projection.as_slice() {
-            [] => Ok(match repr {
-                Repr::None => Access::None,
-                Repr::Value(w, _) => Access::Local(*w),
-                Repr::Query { .. } => return Err("uses a query as a value".to_owned()),
-            }),
-            [Projection::Deref, Projection::Field { name, .. }] => {
-                let Repr::Value(base, _) = repr else {
-                    return Err("reads a field of something other than a struct".to_owned());
-                };
-                let Ty::Ref(_, inner) = self.body.local_ty(place.local) else {
-                    return Err("reads a field of something other than a struct".to_owned());
-                };
-                let Ty::Adt(d) = inner.as_ref() else {
-                    return Err("reads a field of something other than a struct".to_owned());
-                };
-                let layout = self
-                    .layouts
-                    .get(d)
-                    .ok_or("reads a field of a struct without a memory layout")?;
-                let field = layout
-                    .fields
-                    .iter()
-                    .find(|f| f.name == *name)
-                    .ok_or("reads an unknown field")?;
-                let s =
-                    primitive_scalar(&field.ty).ok_or("reads a field of an unsupported type")?;
-                Ok(Access::Memory {
-                    base: *base,
-                    offset: field.offset,
-                    s,
-                })
+    fn class(&self, ty: &Ty) -> Result<Class> {
+        self.lcx.class(ty)
+    }
+
+    fn scalar_of(&self, ty: &Ty) -> Result<Option<Scalar>> {
+        Ok(match self.class(ty)? {
+            Class::Scalar(s) => Some(s),
+            Class::None => None,
+            Class::Memory(_) => return Err("does arithmetic on a struct".to_owned()),
+        })
+    }
+
+    /// Finds where a place lives. May emit loads (into fresh locals) to
+    /// follow pointers stored in memory, so call it before pushing the
+    /// operation's other operands.
+    fn access(&mut self, place: &Place) -> Result<Access> {
+        let mut ty = self.body.local_ty(place.local).clone();
+        // Either a value in a local, or memory at base + offset.
+        let mut local: Option<u32> = None;
+        let mut mem: Option<(u32, u32)> = None;
+        match &self.reprs[place.local.index()] {
+            Repr::None => {
+                if place.projection.is_empty() {
+                    return Ok(Access::None);
+                }
+                return Err("uses a field of `()`".to_owned());
             }
-            [Projection::Field { .. }, ..] => {
-                Err("reads a field of a struct value (only through references so far)".to_owned())
+            Repr::Value(w) => local = Some(*w),
+            Repr::Memory { base, offset } => mem = Some((*base, *offset)),
+            Repr::Query { .. } => return Err("uses a query as a value".to_owned()),
+        }
+        let mut variant: Option<DefId> = None;
+        for p in &place.projection {
+            match p {
+                Projection::Deref => {
+                    let Ty::Ref(_, inner) = ty else {
+                        return Err("dereferences something that isn't a reference".to_owned());
+                    };
+                    let pointer = match (local, mem) {
+                        (Some(w), _) => w,
+                        (None, Some((base, offset))) => {
+                            // A reference stored in memory: load it first.
+                            let w = self.new_local(POINTER);
+                            self.emit(I::LocalGet(base));
+                            self.load(POINTER, offset);
+                            self.emit(I::LocalSet(w));
+                            w
+                        }
+                        (None, None) => unreachable!(),
+                    };
+                    local = None;
+                    mem = Some((pointer, 0));
+                    ty = *inner;
+                }
+                Projection::Downcast(v) => variant = Some(*v),
+                Projection::Field { name, ty: field_ty } => {
+                    let Some((base, offset)) = mem else {
+                        return Err("reads a field of a value it can't address".to_owned());
+                    };
+                    let layout = self.lcx.layout(&ty)?;
+                    let fields = layout
+                        .fields(variant)
+                        .ok_or("reads a field of something without fields")?;
+                    let slot = fields
+                        .iter()
+                        .find(|f| f.name == *name)
+                        .ok_or("reads an unknown field")?;
+                    mem = Some((base, offset + slot.offset));
+                    ty = field_ty.clone();
+                    variant = None;
+                }
             }
-            [Projection::Deref] => Err("dereferences a pointer".to_owned()),
-            _ => Err("uses a nested field".to_owned()),
+        }
+        if let Some(w) = local {
+            return Ok(Access::Local(w));
+        }
+        let (base, offset) = mem.expect("one of the two");
+        Ok(match self.class(&ty)? {
+            Class::None => Access::None,
+            Class::Scalar(s) => Access::Scalar { base, offset, s },
+            Class::Memory(layout) => Access::Memory {
+                base,
+                offset,
+                layout,
+            },
+        })
+    }
+
+    fn push_address(&mut self, base: u32, offset: u32) {
+        self.emit(I::LocalGet(base));
+        if offset != 0 {
+            self.emit(I::I32Const(offset as i32));
+            self.emit(I::I32Add);
         }
     }
 
-    /// Stores into `place` the value `value` pushes.
-    fn store_to(
-        &mut self,
-        place: &Place,
-        value: impl FnOnce(&mut Self) -> Result<()>,
-    ) -> Result<()> {
-        match self.access(place)? {
-            Access::None => value(self),
-            Access::Local(w) => {
-                value(self)?;
-                self.emit(I::LocalSet(w));
-                Ok(())
-            }
-            Access::Memory { base, offset, s } => {
-                // The value is on top of the stack already when it comes
-                // from a call, so park it while pushing the pointer.
-                let parked = self.new_local(s);
-                value(self)?;
-                self.emit(I::LocalSet(parked));
-                self.emit(I::LocalGet(base));
-                self.emit(I::LocalGet(parked));
-                self.store(s, offset);
-                Ok(())
-            }
-        }
+    /// Copies `size` bytes; the destination and source addresses are on
+    /// the stack.
+    fn copy_bytes(&mut self, size: u32) {
+        self.emit(I::I32Const(size as i32));
+        self.emit(I::MemoryCopy {
+            src_mem: 0,
+            dst_mem: 0,
+        });
+    }
+
+    /// Copies the operand (a struct, enum or tuple) to `dst` + `offset`.
+    fn copy_operand_to(&mut self, op: &Operand, dst: u32, offset: u32) -> Result<()> {
+        // Find the source first: it may need loads into locals.
+        let Operand::Copy(place) = op else {
+            return Err("uses a constant struct".to_owned());
+        };
+        let Access::Memory {
+            base,
+            offset: src,
+            layout,
+        } = self.access(place)?
+        else {
+            return Err("copies a value it can't address".to_owned());
+        };
+        self.push_address(dst, offset);
+        self.push_address(base, src);
+        self.copy_bytes(layout.size);
+        Ok(())
     }
 
     fn assign(&mut self, place: &Place, rvalue: &Rvalue) -> Result<()> {
         let ty = self.body.place_ty(place);
-        if scalar(&ty, self.res, self.layouts)?.is_none() && matches!(rvalue, Rvalue::Use(_)) {
-            return Ok(());
-        }
         match self.access(place)? {
             Access::None => Ok(()),
             Access::Local(w) => {
@@ -491,31 +656,92 @@ impl Emitter<'_> {
                 self.emit(I::LocalSet(w));
                 Ok(())
             }
-            Access::Memory { base, offset, s } => {
+            Access::Scalar { base, offset, s } => {
                 self.emit(I::LocalGet(base));
                 self.rvalue(rvalue, &ty)?;
                 self.store(s, offset);
                 Ok(())
             }
+            Access::Memory {
+                base,
+                offset,
+                layout,
+            } => match rvalue {
+                Rvalue::Use(op) => self.copy_operand_to(op, base, offset),
+                Rvalue::Aggregate(kind, fields) => {
+                    self.aggregate(*kind, fields, base, offset, &layout)
+                }
+                _ => Err("computes a struct in a way it can't compile yet".to_owned()),
+            },
         }
     }
 
-    fn operand_scalar(&self, op: &Operand) -> Result<Option<Scalar>> {
-        scalar(&self.body.operand_ty(op), self.res, self.layouts)
+    /// Builds a struct, variant or tuple at `base` + `offset`.
+    fn aggregate(
+        &mut self,
+        kind: AggregateKind,
+        fields: &[(String, Operand)],
+        base: u32,
+        offset: u32,
+        layout: &TyLayout,
+    ) -> Result<()> {
+        let variant = match kind {
+            AggregateKind::Variant(_, index) => {
+                self.emit(I::LocalGet(base));
+                self.emit(I::I32Const(index as i32));
+                self.store(
+                    Scalar::I32 {
+                        signed: false,
+                        bits: 32,
+                    },
+                    offset,
+                );
+                Some(index)
+            }
+            _ => None,
+        };
+        let slots = layout
+            .fields_at(variant)
+            .ok_or("builds a value whose layout doesn't match")?
+            .to_vec();
+        for (name, op) in fields {
+            let slot = slots
+                .iter()
+                .find(|f| f.name == *name)
+                .ok_or("builds a value with an unknown field")?;
+            match self.class(&slot.ty)? {
+                Class::None => {}
+                Class::Scalar(s) => {
+                    self.emit(I::LocalGet(base));
+                    self.operand(op)?;
+                    self.store(s, offset + slot.offset);
+                }
+                Class::Memory(_) => self.copy_operand_to(op, base, offset + slot.offset)?,
+            }
+        }
+        Ok(())
     }
 
+    fn operand_scalar(&self, op: &Operand) -> Result<Option<Scalar>> {
+        self.scalar_of(&self.body.operand_ty(op))
+    }
+
+    /// Pushes a number-like operand's value.
     fn operand(&mut self, op: &Operand) -> Result<()> {
         match op {
             Operand::Copy(place) => match self.access(place)? {
                 Access::None => {}
                 Access::Local(w) => self.emit(I::LocalGet(w)),
-                Access::Memory { base, offset, s } => {
+                Access::Scalar { base, offset, s } => {
                     self.emit(I::LocalGet(base));
                     self.load(s, offset);
                 }
+                Access::Memory { .. } => {
+                    return Err("uses a struct where a number is expected".to_owned());
+                }
             },
             Operand::Const(c) => {
-                let Some(s) = scalar(&c.ty, self.res, self.layouts)? else {
+                let Some(s) = self.scalar_of(&c.ty)? else {
                     return Ok(());
                 };
                 match c.value {
@@ -532,6 +758,20 @@ impl Emitter<'_> {
         Ok(())
     }
 
+    /// Pushes a call argument: its value, or for a struct, enum or tuple the
+    /// address of a fresh copy.
+    fn argument(&mut self, op: &Operand) -> Result<()> {
+        match self.class(&self.body.operand_ty(op))? {
+            Class::Memory(layout) => {
+                let slot = self.alloc(&layout);
+                self.copy_operand_to(op, self.fp, slot)?;
+                self.push_address(self.fp, slot);
+                Ok(())
+            }
+            _ => self.operand(op),
+        }
+    }
+
     fn int_const(&mut self, s: Scalar, v: u128) {
         match s {
             Scalar::I32 { .. } => self.emit(I::I32Const(v as u32 as i32)),
@@ -541,7 +781,7 @@ impl Emitter<'_> {
         }
     }
 
-    /// Pushes the rvalue's value, of type `ty`.
+    /// Pushes the rvalue's value, of the number-like type `ty`.
     fn rvalue(&mut self, rvalue: &Rvalue, ty: &Ty) -> Result<()> {
         match rvalue {
             Rvalue::Use(op) => self.operand(op),
@@ -598,22 +838,34 @@ impl Emitter<'_> {
             }
             Rvalue::Cast(op, to) => {
                 let from = self.operand_scalar(op)?.ok_or("casts `()`")?;
-                let to = scalar(to, self.res, self.layouts)?.ok_or("casts to `()`")?;
+                let to = self.scalar_of(to)?.ok_or("casts to `()`")?;
                 self.operand(op)?;
                 self.cast(from, to);
                 Ok(())
             }
-            Rvalue::Ref(_, place) => match place.projection.as_slice() {
-                // A reborrow, `&mut *p`: the same pointer.
-                [Projection::Deref] => match self.reprs[place.local.index()] {
-                    Repr::Value(w, POINTER) => {
-                        self.emit(I::LocalGet(w));
-                        Ok(())
-                    }
-                    _ => Err("takes a reference".to_owned()),
-                },
-                _ => Err("takes a reference".to_owned()),
+            Rvalue::Ref(_, place) => match self.access(place)? {
+                Access::Scalar { base, offset, .. } | Access::Memory { base, offset, .. } => {
+                    self.push_address(base, offset);
+                    Ok(())
+                }
+                Access::Local(_) => Err("takes a reference to a local number".to_owned()),
+                Access::None => Err("takes a reference to `()`".to_owned()),
             },
+            Rvalue::Discriminant(place) => match self.access(place)? {
+                Access::Memory { base, offset, .. } => {
+                    self.emit(I::LocalGet(base));
+                    self.load(
+                        Scalar::I32 {
+                            signed: false,
+                            bits: 32,
+                        },
+                        offset,
+                    );
+                    Ok(())
+                }
+                _ => Err("matches on something that isn't an enum".to_owned()),
+            },
+            Rvalue::Aggregate(..) => Err("builds a struct in a number context".to_owned()),
             Rvalue::QueryLen(q) => {
                 let Repr::Query { count, .. } = self.reprs[q.index()] else {
                     return Err("uses a query that isn't a parameter".to_owned());

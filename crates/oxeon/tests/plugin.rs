@@ -130,3 +130,27 @@ fn a_mod_with_errors_does_not_run() {
     app.update();
     assert_eq!(health(&app, entity), 1.0);
 }
+
+#[test]
+fn mods_use_enums_and_match() {
+    let mut app = game("tests");
+    let weak = app.world_mut().spawn(Health(1.0)).id();
+    let strong = app.world_mut().spawn(Health(200.0)).id();
+    load(&mut app, "mods/tiers.ox");
+    // Low jumps to 5, Mid doubles until High, which leaves it alone below
+    // its cap. How many frames ran during loading varies, so check the
+    // path rather than exact frames.
+    let path = [5.0, 10.0, 20.0, 40.0, 80.0];
+    let mut seen = vec![health(&app, weak)];
+    for _ in 0..6 {
+        app.update();
+        seen.push(health(&app, weak));
+    }
+    assert!(seen.iter().all(|h| path.contains(h)), "{seen:?}");
+    assert!(
+        seen.windows(2).all(|w| w[1] == w[0] * 2.0 || w[1] == w[0]),
+        "{seen:?}"
+    );
+    assert_eq!(seen.last(), Some(&80.0));
+    assert_eq!(health(&app, strong), 100.0, "High caps at 100");
+}
