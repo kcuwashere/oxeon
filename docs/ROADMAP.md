@@ -30,7 +30,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Errors for duplicate definitions and unknown variants or local paths, with suggestions
 - [ ] `mod name;` loading other files; resolving names from host bindings and `std`
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
-- [ ] Type checking: generic instantiation, traits, closures, types from host bindings and `std`
+- [x] Type checking: generic structs, enums and functions are instantiated at each use
+- [ ] Type checking: traits, closures, types from host bindings and `std`
 - [ ] Traits, impls, generics, associated types
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [ ] Borrow checker with non-lexical lifetimes
@@ -45,7 +46,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Structs, enums and tuples by value (a shadow stack in linear memory); references
 - [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms except slices; guards
 - [ ] Exhaustiveness checking (a non-exhaustive `match` traps for now)
-- [ ] Generic structs and enums; `Option`/`Result` and `?`
+- [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?` (same error type, no `From` conversion yet)
+- [ ] Generic functions and methods (monomorphization), and methods on `Option`/`Result`
+- [ ] The language server knows the built-in prelude (`Option`, `Result`)
 - [ ] Monomorphization; `dyn Trait` vtables
 - [ ] Panics as traps
 - [ ] Reflection metadata in a custom section

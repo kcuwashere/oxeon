@@ -35,6 +35,17 @@ pub struct Compiled {
 ///
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
+/// The language's built-in types, compiled with every mod (after its own
+/// source, so the mod's spans are unchanged).
+pub const CORE_PRELUDE: &str = "\
+/// An optional value: `Some(value)` or `None`.
+pub enum Option<T> { None, Some(T) }
+/// The result of something that can fail: `Ok(value)` or `Err(error)`.
+pub enum Result<T, E> { Ok(T), Err(E) }
+use Option::{None, Some};
+use Result::{Ok, Err};
+";
+
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     compile_with_prelude(source, "")
 }
@@ -47,10 +58,7 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
 /// reported as errors at the start of the file, and its warnings and notes
 /// are dropped.
 pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
-    if prelude.is_empty() {
-        return compile_text(source);
-    }
-    let text = format!("{source}\n{prelude}");
+    let text = format!("{source}\n{CORE_PRELUDE}{prelude}");
     let end = source.len() as u32;
     let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {
         diagnostics
@@ -81,6 +89,9 @@ pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec
 /// The MIR of every function in `source`, as text (`oxeon mir`). Functions
 /// that can't be lowered yet get a comment saying why.
 pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
+    let user_len = source.len();
+    let text = format!("{source}\n{CORE_PRELUDE}");
+    let source = text.as_str();
     let parsed = oxeon_syntax::parse(source);
     if !parsed.diagnostics.is_empty() {
         return Err(parsed
@@ -106,7 +117,8 @@ pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
     collect_fns(&parsed.file.items, "", &mut fns);
     let mut out = String::new();
     for (name, f) in fns {
-        if f.body.is_none() {
+        // Only the file's own functions, not the prelude's.
+        if f.body.is_none() || f.sig.name.span.start as usize >= user_len {
             continue;
         }
         if !out.is_empty() {
@@ -194,6 +206,25 @@ mod tests {
         assert!(super::compile("enum E { A }\nfn main() { E::B; }").is_err());
         // So do type errors.
         assert!(super::compile("fn main() { let x: bool = 1; }").is_err());
+    }
+
+    #[test]
+    fn option_and_result_come_with_the_language() {
+        let compiled = super::compile(
+            "fn half(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x / 2) } else { None } }\n\
+             fn quarter(x: i32) -> i32 { match half(x).and_then_half() { _ => 0 } }\n\
+             fn get(x: i32) -> i32 { let r: Result<i32, bool> = Ok(x); match r { Ok(v) => v, Err(_) => 0 } }",
+        );
+        // `and_then_half` doesn't exist, but that's a note, not an error.
+        let compiled = compiled.expect("compiles");
+        let names: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
+        // `half` returns an enum, so it isn't callable by the host; `get` is.
+        assert_eq!(names, ["get"]);
+        assert!(
+            compiled.warnings.iter().all(|w| w.span.start < 400),
+            "no diagnostics point into the prelude: {:?}",
+            compiled.warnings
+        );
     }
 
     #[test]

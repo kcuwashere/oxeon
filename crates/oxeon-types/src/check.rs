@@ -85,8 +85,9 @@ pub enum Ty {
     Unit,
     /// The type of expressions that never finish: `return`, `break`, ...
     Never,
-    /// A struct or enum defined in the file.
-    Adt(DefId),
+    /// A struct or enum defined in the file, with its type arguments
+    /// (`Option<i32>` is `Adt(Option, [i32])`).
+    Adt(DefId, Vec<Ty>),
     Tuple(Vec<Ty>),
     Ref(bool, Box<Ty>),
     Array(Box<Ty>),
@@ -112,7 +113,7 @@ impl Ty {
     pub fn is_known(&self) -> bool {
         match self {
             Ty::Unknown | Ty::Infer(_) => false,
-            Ty::Tuple(ts) => ts.iter().all(Ty::is_known),
+            Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().all(Ty::is_known),
             Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
             Ty::Ref(_, t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => t.is_known(),
             _ => true,
@@ -129,7 +130,15 @@ impl Ty {
             Ty::Str => "str".to_owned(),
             Ty::Unit => "()".to_owned(),
             Ty::Never => "!".to_owned(),
-            Ty::Adt(d) | Ty::Param(d) => res.def(*d).name.clone(),
+            Ty::Adt(d, args) if !args.is_empty() => format!(
+                "{}<{}>",
+                res.def(*d).name,
+                args.iter()
+                    .map(|t| t.display(res))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            Ty::Adt(d, _) | Ty::Param(d) => res.def(*d).name.clone(),
             Ty::FnDef(d) => format!("fn {}", res.def(*d).name),
             Ty::Tuple(ts) if ts.len() == 1 => format!("({},)", ts[0].display(res)),
             Ty::Tuple(ts) => format!(
@@ -159,6 +168,24 @@ impl Ty {
         }
     }
 
+    /// Replaces generic parameters with the types in `map`.
+    pub fn subst(&self, map: &HashMap<DefId, Ty>) -> Ty {
+        if map.is_empty() {
+            return self.clone();
+        }
+        match self {
+            Ty::Param(d) => map.get(d).cloned().unwrap_or(Ty::Param(*d)),
+            Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(|t| t.subst(map)).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| t.subst(map)).collect()),
+            Ty::Ref(m, t) => Ty::Ref(*m, Box::new(t.subst(map))),
+            Ty::Array(t) => Ty::Array(Box::new(t.subst(map))),
+            Ty::Slice(t) => Ty::Slice(Box::new(t.subst(map))),
+            Ty::Range(t) => Ty::Range(Box::new(t.subst(map))),
+            Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, t.subst(map))).collect()),
+            t => t.clone(),
+        }
+    }
+
     fn strip_refs(&self) -> &Ty {
         match self {
             Ty::Ref(_, t) => t.strip_refs(),
@@ -182,6 +209,9 @@ pub struct TypeckResults {
 /// Type-checks every function body in the file.
 pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
     let mut tables = Tables::new(res);
+    // Generic parameter lists first: lowering a type needs them, and an
+    // `impl` may come before the type it's for.
+    adt_generics(&file.items, &mut tables);
     let mut collect = Collect {
         tables: &mut tables,
         ctx: Vec::new(),
@@ -198,6 +228,26 @@ pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
     out
 }
 
+fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
+    for item in items {
+        let (name, generics) = match &item.kind {
+            ast::ItemKind::Struct(s) => (&s.name, &s.generics),
+            ast::ItemKind::Enum(e) => (&e.name, &e.generics),
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    adt_generics(items, tables);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(def) = tables.named(name) {
+            let g = tables.generics(generics);
+            tables.adt_generics.insert(def, g);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Signatures
 // ---------------------------------------------------------------------------
@@ -208,6 +258,9 @@ struct FnInfo {
     /// `Self` in the signature.
     self_ty: Ty,
     is_async: bool,
+    /// The generic parameters in scope: the impl's, then the function's.
+    /// Each call instantiates them afresh.
+    generics: Vec<DefId>,
 }
 
 #[derive(Clone)]
@@ -220,8 +273,11 @@ enum Fields {
 #[derive(Clone)]
 struct AdtInfo {
     fields: Fields,
-    /// What a constructor produces: the struct, or the variant's enum.
+    /// What a constructor produces: the struct, or the variant's enum, with
+    /// its generic parameters as arguments (`Option<T>`).
     owner: Ty,
+    /// The struct's or enum's generic parameters.
+    generics: Vec<DefId>,
 }
 
 /// What `Self` means and which generic parameters are in scope.
@@ -237,6 +293,8 @@ struct Tables<'a> {
     def_named: HashMap<u32, DefId>,
     fns: HashMap<DefId, FnInfo>,
     adts: HashMap<DefId, AdtInfo>,
+    /// The generic parameters of each struct and enum.
+    adt_generics: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
 }
 
@@ -253,6 +311,7 @@ impl<'a> Tables<'a> {
             def_named,
             fns: HashMap::new(),
             adts: HashMap::new(),
+            adt_generics: HashMap::new(),
             consts: HashMap::new(),
         }
     }
@@ -325,7 +384,28 @@ impl<'a> Tables<'a> {
                 }
                 match self.path_def(path) {
                     Some(d) => match self.res.def(d).kind {
-                        DefKind::Struct | DefKind::Enum => Ty::Adt(d),
+                        DefKind::Struct | DefKind::Enum => {
+                            let n = self.adt_generics.get(&d).map_or(0, Vec::len);
+                            let given: Vec<Ty> =
+                                match path.segments.last().and_then(|s| s.args.as_ref()) {
+                                    Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                        .iter()
+                                        .filter_map(|a| match a {
+                                            ast::GenericArg::Type(t) => {
+                                                Some(self.lower(t, self_ty, allowed))
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                    _ => Vec::new(),
+                                };
+                            let args = if given.len() == n {
+                                given
+                            } else {
+                                vec![Ty::Unknown; n]
+                            };
+                            Ty::Adt(d, args)
+                        }
                         DefKind::GenericParam if allowed.contains(&d) => Ty::Param(d),
                         _ => Ty::Unknown,
                     },
@@ -393,9 +473,12 @@ impl<'a> Tables<'a> {
 
     /// Parameter and return types of something callable. `None` when it
     /// isn't defined in the file.
-    fn signature(&self, def: DefId) -> Option<(Vec<Ty>, Ty, bool)> {
-        let none = HashSet::new();
+    /// A function's or tuple constructor's parameter types, result type,
+    /// whether it takes `self`, and the generic parameters its types use
+    /// (to be instantiated at each use).
+    fn signature(&self, def: DefId) -> Option<(Vec<Ty>, Ty, bool, Vec<DefId>)> {
         if let Some(info) = self.fns.get(&def) {
+            let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
             let mut params = Vec::new();
             let has_self = info.sig.self_param.is_some();
             if let Some(sp) = &info.sig.self_param {
@@ -404,14 +487,14 @@ impl<'a> Tables<'a> {
                     ast::SelfKind::Ref(_, m) => {
                         Ty::Ref(*m == Mutability::Mut, Box::new(info.self_ty.clone()))
                     }
-                    ast::SelfKind::Explicit(_, ty) => self.lower(ty, &info.self_ty, &none),
+                    ast::SelfKind::Explicit(_, ty) => self.lower(ty, &info.self_ty, &allowed),
                 });
             }
             params.extend(
                 info.sig
                     .params
                     .iter()
-                    .map(|p| self.lower(&p.ty, &info.self_ty, &none)),
+                    .map(|p| self.lower(&p.ty, &info.self_ty, &allowed)),
             );
             let ret = if info.is_async {
                 Ty::Unknown
@@ -419,26 +502,30 @@ impl<'a> Tables<'a> {
                 info.sig
                     .ret
                     .as_ref()
-                    .map_or(Ty::Unit, |r| self.lower(r, &info.self_ty, &none))
+                    .map_or(Ty::Unit, |r| self.lower(r, &info.self_ty, &allowed))
             };
-            return Some((params, ret, has_self));
+            return Some((params, ret, has_self, info.generics.clone()));
         }
         let adt = self.adts.get(&def)?;
+        let allowed: HashSet<DefId> = adt.generics.iter().copied().collect();
         match &adt.fields {
             Fields::Tuple(tys) => Some((
                 tys.iter()
-                    .map(|t| self.lower(t, &adt.owner, &none))
+                    .map(|t| self.lower(t, &adt.owner, &allowed))
                     .collect(),
                 adt.owner.clone(),
                 false,
+                adt.generics.clone(),
             )),
             _ => None,
         }
     }
 
+    /// A field's definition and type, in terms of the type's own generic
+    /// parameters.
     fn field(&self, owner: DefId, name: &str) -> Option<(Option<DefId>, Ty)> {
-        let none = HashSet::new();
         let adt = self.adts.get(&owner)?;
+        let none: HashSet<DefId> = adt.generics.iter().copied().collect();
         match &adt.fields {
             Fields::Named(fields) => fields
                 .iter()
@@ -506,25 +593,28 @@ impl Collect<'_, '_> {
 
     fn record_fn(&mut self, f: &ast::FnItem) {
         if let Some(def) = self.tables.named(&f.sig.name) {
+            let mut generics = self
+                .ctx
+                .last()
+                .map_or_else(Vec::new, |c| c.generics.clone());
+            generics.extend(self.tables.generics(&f.sig.generics));
             let info = FnInfo {
                 sig: f.sig.clone(),
                 self_ty: self.self_ty(),
                 is_async: f.sig.is_async,
+                generics,
             };
             self.tables.fns.insert(def, info);
         }
     }
 }
 
-/// `Self` for an impl block: the implementing type, if it's in the file.
+/// `Self` for an impl block: the implementing type, if it's in the file,
+/// with the impl's generic parameters (`impl<T> Wrapper<T>`).
 fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
-    match &item.self_ty.kind {
-        TyKind::Path(p) => match tables.path_def(p) {
-            Some(d) if matches!(tables.res.def(d).kind, DefKind::Struct | DefKind::Enum) => {
-                Ty::Adt(d)
-            }
-            _ => Ty::Unknown,
-        },
+    let allowed: HashSet<DefId> = tables.generics(&item.generics).into_iter().collect();
+    match tables.lower(&item.self_ty, &Ty::Unknown, &allowed) {
+        t @ Ty::Adt(..) => t,
         _ => Ty::Unknown,
     }
 }
@@ -536,17 +626,20 @@ impl Visitor for Collect<'_, '_> {
             ast::ItemKind::Struct(s) => {
                 if let Some(def) = self.tables.named(&s.name) {
                     let fields = self.fields(&s.fields, def);
+                    let generics = self.tables.generics(&s.generics);
                     self.tables.adts.insert(
                         def,
                         AdtInfo {
                             fields,
-                            owner: Ty::Adt(def),
+                            owner: Ty::Adt(def, generics.iter().map(|g| Ty::Param(*g)).collect()),
+                            generics,
                         },
                     );
                 }
             }
             ast::ItemKind::Enum(e) => {
                 if let Some(def) = self.tables.named(&e.name) {
+                    let generics = self.tables.generics(&e.generics);
                     for v in &e.variants {
                         if let Some(vdef) = self.tables.named(&v.name) {
                             let fields = self.fields(&v.fields, vdef);
@@ -554,7 +647,11 @@ impl Visitor for Collect<'_, '_> {
                                 vdef,
                                 AdtInfo {
                                     fields,
-                                    owner: Ty::Adt(def),
+                                    owner: Ty::Adt(
+                                        def,
+                                        generics.iter().map(|g| Ty::Param(*g)).collect(),
+                                    ),
+                                    generics: generics.clone(),
                                 },
                             );
                         }
@@ -764,6 +861,32 @@ impl<'t, 'a> FnCx<'t, 'a> {
         Ty::Infer(self.vars.len() as u32 - 1)
     }
 
+    /// Fresh inference variables for generic parameters, for one use of a
+    /// generic type or function.
+    fn instantiate(&mut self, generics: &[DefId]) -> HashMap<DefId, Ty> {
+        generics
+            .iter()
+            .map(|g| (*g, self.fresh(VarKind::General)))
+            .collect()
+    }
+
+    /// A struct's or variant's owner type, instantiated, unified with
+    /// `expected`, and the substitution for its field types.
+    fn instantiate_owner(
+        &mut self,
+        def: DefId,
+        expected: Option<&Ty>,
+    ) -> Option<(Ty, HashMap<DefId, Ty>)> {
+        let info = self.t.adts.get(&def)?;
+        let (owner, generics) = (info.owner.clone(), info.generics.clone());
+        let map = self.instantiate(&generics);
+        let owner = owner.subst(&map);
+        if let Some(e) = expected {
+            self.unify(&owner, e);
+        }
+        Some((owner, map))
+    }
+
     fn shallow(&self, ty: &Ty) -> Ty {
         let mut ty = ty.clone();
         while let Ty::Infer(v) = ty {
@@ -778,6 +901,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn deep(&self, ty: &Ty) -> Ty {
         match self.shallow(ty) {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.deep(t)).collect()),
+            Ty::Adt(d, ts) => Ty::Adt(d, ts.iter().map(|t| self.deep(t)).collect()),
             Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.deep(&t))),
             Ty::Array(t) => Ty::Array(Box::new(self.deep(&t))),
             Ty::Slice(t) => Ty::Slice(Box::new(self.deep(&t))),
@@ -796,6 +920,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 VarKind::General => Ty::Unknown,
             },
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.finalize(t)).collect()),
+            Ty::Adt(d, ts) => Ty::Adt(d, ts.iter().map(|t| self.finalize(t)).collect()),
             Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.finalize(&t))),
             Ty::Array(t) => Ty::Array(Box::new(self.finalize(&t))),
             Ty::Slice(t) => Ty::Slice(Box::new(self.finalize(&t))),
@@ -842,9 +967,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
             | (Ty::Char, Ty::Char)
             | (Ty::Str, Ty::Str)
             | (Ty::Unit, Ty::Unit) => true,
-            (Ty::Adt(x), Ty::Adt(y))
-            | (Ty::FnDef(x), Ty::FnDef(y))
-            | (Ty::Param(x), Ty::Param(y)) => x == y,
+            (Ty::Adt(x, xs), Ty::Adt(y, ys)) => {
+                x == y
+                    && xs.len() == ys.len()
+                    && xs
+                        .clone()
+                        .iter()
+                        .zip(ys.clone().iter())
+                        .all(|(a, b)| self.unify(a, b))
+            }
+            (Ty::FnDef(x), Ty::FnDef(y)) | (Ty::Param(x), Ty::Param(y)) => x == y,
             (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && self.unify(x, y),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => {
                 xs.len() == ys.len()
@@ -915,7 +1047,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn walk_ty(&self, ty: &Ty, f: &mut impl FnMut(&Ty)) {
         f(ty);
         match ty {
-            Ty::Tuple(ts) => ts.iter().for_each(|t| self.walk_ty(t, f)),
+            Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().for_each(|t| self.walk_ty(t, f)),
             Ty::Ref(_, t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => self.walk_ty(t, f),
             _ => {}
         }
@@ -1088,7 +1220,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::Call { func, args } => {
                 let callee = self.expr(func);
                 match self.shallow(&callee) {
-                    Ty::FnDef(def) => self.call(def, args, false, e.span),
+                    Ty::FnDef(def) => self.call(def, args, None, e.span),
                     _ => {
                         for a in args {
                             self.expr(a);
@@ -1113,7 +1245,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     return Ty::Ref(method.name == "iter_mut", Box::new(base));
                 }
                 let found = match base {
-                    Ty::Adt(d) => self.t.method(d, &method.name),
+                    Ty::Adt(d, _) => self.t.method(d, &method.name),
                     Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
                         self.t.method(tr, &method.name)
                     }
@@ -1125,7 +1257,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             span: method.span,
                             def: m,
                         });
-                        self.call(m, args, true, e.span)
+                        self.call(m, args, Some(&recv), e.span)
                     }
                     None => {
                         for a in args {
@@ -1351,7 +1483,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.ret = saved;
                 Ty::Unknown
             }
-            ExprKind::Try(inner) | ExprKind::Await(inner) => {
+            ExprKind::Try(inner) => {
+                let t = self.expr(inner);
+                self.try_expr(&t, e.span)
+            }
+            ExprKind::Await(inner) => {
                 self.expr(inner);
                 Ty::Unknown
             }
@@ -1419,25 +1555,75 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 None => Ty::Unknown,
             },
             DefKind::Function | DefKind::Method => Ty::FnDef(def),
-            DefKind::Struct | DefKind::Variant => {
-                match self.t.adts.get(&def).map(|a| (&a.fields, a.owner.clone())) {
-                    Some((Fields::Tuple(_), _)) => Ty::FnDef(def),
-                    Some((_, owner)) => owner,
-                    None => Ty::Unknown,
-                }
-            }
+            DefKind::Struct | DefKind::Variant => match self.t.adts.get(&def).map(|a| &a.fields) {
+                Some(Fields::Tuple(_)) => Ty::FnDef(def),
+                Some(_) => self
+                    .instantiate_owner(def, None)
+                    .map_or(Ty::Unknown, |(owner, _)| owner),
+                None => Ty::Unknown,
+            },
             _ => Ty::Unknown,
         }
     }
 
-    fn call(&mut self, def: DefId, args: &[ast::Expr], is_method: bool, span: Span) -> Ty {
-        let Some((params, ret, has_self)) = self.t.signature(def) else {
+    /// `value?`: the success value of an `Option` or `Result`. The function
+    /// must return the same kind, with the same error type (there's no
+    /// `From` conversion yet).
+    fn try_expr(&mut self, value: &Ty, span: Span) -> Ty {
+        let value = self.deep(value);
+        let Ty::Adt(d, args) = &value else {
+            return Ty::Unknown;
+        };
+        let name = self.t.res.def(*d).name.as_str();
+        if !matches!(name, "Option" | "Result") || args.is_empty() {
+            return Ty::Unknown;
+        }
+        let ret = self.deep(&self.ret.clone());
+        match &ret {
+            Ty::Adt(r, rargs) if r == d => {
+                // `Result<_, E>`: the error types must match.
+                if let (Some(e1), Some(e2)) = (args.get(1), rargs.get(1)) {
+                    let (e1, e2) = (e1.clone(), e2.clone());
+                    if !self.unify(&e2, &e1) {
+                        self.mismatch(&e2, &e1, span);
+                    }
+                }
+            }
+            Ty::Unknown | Ty::Infer(_) => {}
+            _ => {
+                let what = self.describe(&ret);
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!("`?` can only be used in a function that returns `{name}`; this one returns `{what}`"),
+                        span,
+                    )
+                    .with_code("try_in_wrong_function"),
+                );
+            }
+        }
+        args[0].clone()
+    }
+
+    /// Checks a call. `receiver` is the receiver's type for method calls.
+    fn call(&mut self, def: DefId, args: &[ast::Expr], receiver: Option<&Ty>, span: Span) -> Ty {
+        let is_method = receiver.is_some();
+        let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
             for a in args {
                 self.expr(a);
             }
             return Ty::Unknown;
         };
-        // A method call's receiver is the `self` argument.
+        // Each call has its own type arguments.
+        let map = self.instantiate(&generics);
+        let params: Vec<Ty> = params.iter().map(|p| p.subst(&map)).collect();
+        let ret = ret.subst(&map);
+        // A method call's receiver is the `self` argument; matching it
+        // decides the impl's type arguments (`Wrapper<i32>`).
+        if let (Some(recv), true) = (receiver, has_self) {
+            let recv = self.deep(recv).strip_refs().clone();
+            let self_param = params[0].strip_refs().clone();
+            self.unify(&self_param, &recv);
+        }
         let params = if is_method && has_self {
             &params[1..]
         } else {
@@ -1476,8 +1662,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 .ok()
                 .and_then(|i| ts.get(i).cloned())
                 .unwrap_or(Ty::Unknown),
-            Ty::Adt(d) => match self.t.field(*d, &name.name) {
+            Ty::Adt(d, args) => match self.t.field(*d, &name.name) {
                 Some((def, ty)) => {
+                    let generics = self
+                        .t
+                        .adts
+                        .get(d)
+                        .map(|a| a.generics.clone())
+                        .unwrap_or_default();
+                    let map: HashMap<DefId, Ty> =
+                        generics.into_iter().zip(args.iter().cloned()).collect();
+                    let ty = ty.subst(&map);
                     if let Some(def) = def {
                         self.member_refs.push(Reference {
                             span: name.span,
@@ -1533,11 +1728,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             return Ty::Unknown;
         };
-        let none = HashSet::new();
+        let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+        let (owner, map) = self
+            .instantiate_owner(def, None)
+            .unwrap_or((info.owner.clone(), HashMap::new()));
         let declared: Vec<(String, Ty)> = match &info.fields {
             Fields::Named(fs) => fs
                 .iter()
-                .map(|(n, _, t)| (n.clone(), self.t.lower(t, &info.owner, &none)))
+                .map(|(n, _, t)| {
+                    (
+                        n.clone(),
+                        self.t.lower(t, &info.owner, &allowed).subst(&map),
+                    )
+                })
                 .collect(),
             _ => Vec::new(),
         };
@@ -1586,7 +1789,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         match base {
             Some(b) => {
                 let t = self.expr(b);
-                self.coerce(&t, &info.owner, b.span);
+                self.coerce(&t, &owner, b.span);
             }
             None => {
                 let missing: Vec<String> = declared
@@ -1610,7 +1813,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
         }
-        info.owner
+        owner
     }
 
     fn binary(&mut self, op: BinaryOp, lhs: &ast::Expr, rhs: &ast::Expr, span: Span) -> Ty {
@@ -1721,20 +1924,29 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
             PatKind::TupleStruct { path, elems } => {
-                let tys = self
-                    .t
-                    .path_def(path)
-                    .and_then(|d| self.t.signature(d))
-                    .map(|(params, ..)| params)
-                    .unwrap_or_default();
+                let def = self.t.path_def(path);
+                let tys = match def.and_then(|d| self.t.signature(d).map(|s| (d, s))) {
+                    Some((d, (params, ..))) => {
+                        let map = self
+                            .instantiate_owner(d, Some(&expected))
+                            .map(|(_, m)| m)
+                            .unwrap_or_default();
+                        params.iter().map(|p| p.subst(&map)).collect()
+                    }
+                    None => Vec::new(),
+                };
                 self.sequence(elems, &tys, by_ref);
             }
             PatKind::Struct { path, fields, .. } => {
                 let owner = self.t.path_def(path);
+                let map = owner
+                    .and_then(|d| self.instantiate_owner(d, Some(&expected)))
+                    .map(|(_, m)| m)
+                    .unwrap_or_default();
                 for f in fields {
                     let ty = owner
                         .and_then(|d| self.t.field(d, &f.name.name))
-                        .map_or(Ty::Unknown, |(_, t)| t);
+                        .map_or(Ty::Unknown, |(_, t)| t.subst(&map));
                     match &f.pat {
                         Some(p) => self.pat(p, &ty, by_ref),
                         None => {
@@ -1768,7 +1980,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.unify(&t, &expected);
                 }
             }
-            PatKind::Path(_) => {}
+            PatKind::Path(path) => {
+                if let Some(d) = self.t.path_def(path) {
+                    self.instantiate_owner(d, Some(&expected));
+                }
+            }
         }
     }
 
