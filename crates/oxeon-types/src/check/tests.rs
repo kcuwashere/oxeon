@@ -373,3 +373,35 @@ fn question_mark() {
         ]
     );
 }
+
+#[test]
+fn closures_and_fn_bounds() {
+    let f = fixture(&format!(
+        "fn apply<T, U, F: FnOnce(T) -> U>(value: T, f: F) -> U {{ f(value) }}\n\
+         fn twice<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {{ f(f(x)) }}\n\
+         fn g(base: u8) {{\n\
+             let add = |a: u8, b: u8| a + b + base;\n\
+             let sum = add(1, 2);\n\
+             let doubled = apply(3u16, |v| v * 2);\n\
+             let label = apply(7, |v| v > 3);\n\
+             let four = twice(|x| x + 1, 2);\n\
+             let wrong = add(1);\n\
+         }}{OPTION}"
+    ));
+    assert_eq!(f.ty("sum"), "u8");
+    assert_eq!(f.ty("doubled"), "u16");
+    assert_eq!(f.ty("label"), "bool");
+    assert_eq!(f.ty("four"), "i32");
+    // The closure parameter `v` got its type from the bound.
+    assert_eq!(
+        f.errors(),
+        ["this closure takes 2 arguments but 1 was supplied"]
+    );
+    let add =
+        f.tc.closures
+            .values()
+            .find(|c| c.params.len() == 2)
+            .expect("the add closure");
+    assert_eq!(add.captures.len(), 1, "captures `base`");
+    assert_eq!(add.captures[0].1, Ty::Int(IntTy::U8));
+}

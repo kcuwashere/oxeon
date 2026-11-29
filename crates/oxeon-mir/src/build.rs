@@ -30,44 +30,44 @@ pub fn build(
     ret: Ty,
     subst: &HashMap<DefId, Ty>,
 ) -> Result<Body> {
-    let res = cx.res;
-    let mut b = Builder {
-        res,
-        subst: subst.clone(),
-        types: cx.types,
-        consts: &cx.consts,
-        adts: &cx.adts,
-        locals: vec![LocalDecl {
-            ty: ret.clone(),
-            name: None,
-        }],
-        blocks: vec![PartialBlock::default()],
-        current: BasicBlock::ENTRY,
-        vars: HashMap::new(),
-        loops: Vec::new(),
-        inlining: HashSet::new(),
-    };
+    let mut b = Builder::new(cx, ret.clone(), subst);
     for (def, ty) in params {
-        let local = b.new_local(ty.clone(), Some(res.def(*def).name.clone()));
+        let local = b.new_local(ty.clone(), Some(cx.res.def(*def).name.clone()));
         b.vars.insert(*def, local);
     }
     let value = b.block(body)?;
-    if has_value(&ret) {
-        b.assign(Place::local(Local::RETURN), Rvalue::Use(value));
+    Ok(b.finish(value, &ret, params.len()))
+}
+
+/// Lowers the body of the closure with this id as a function: its first
+/// parameter is the closure value (its captures, by value), then the
+/// closure's own parameters.
+pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Result<Body> {
+    let closure = cx.closures.get(&id).ok_or("has a closure it can't find")?;
+    let info = cx.types.closures.get(&id).ok_or("has an untyped closure")?;
+    let ret = info.ret.subst(subst);
+    let mut b = Builder::new(cx, ret.clone(), subst);
+    let env = b.new_local(Ty::Closure(id), Some("env".to_owned()));
+    b.env = Some(env);
+    for (i, (def, ty)) in info.captures.iter().enumerate() {
+        let mut place = Place::local(env);
+        place.projection.push(Projection::Field {
+            name: i.to_string(),
+            ty: ty.subst(subst),
+        });
+        b.captured.insert(*def, place);
     }
-    b.terminate(Terminator::Return);
-    Ok(Body {
-        locals: b.locals,
-        arg_count: params.len(),
-        blocks: b
-            .blocks
-            .into_iter()
-            .map(|p| BlockData {
-                statements: p.statements,
-                terminator: p.terminator.unwrap_or(Terminator::Unreachable),
-            })
-            .collect(),
-    })
+    for p in &closure.params {
+        let PatKind::Ident {
+            name, sub: None, ..
+        } = &p.pat.kind
+        else {
+            return Err("takes a closure parameter pattern".to_owned());
+        };
+        b.bind(name)?;
+    }
+    let value = b.expr(&closure.body)?;
+    Ok(b.finish(value, &ret, 1 + closure.params.len()))
 }
 
 /// Lowers a function item: finds its parameters (including `self`) and
@@ -182,6 +182,53 @@ struct Builder<'a> {
     inlining: HashSet<DefId>,
     /// Type arguments of the instance being lowered.
     subst: HashMap<DefId, Ty>,
+    /// In a closure body: the closure value, and where each captured
+    /// variable is in it.
+    env: Option<Local>,
+    captured: HashMap<DefId, Place>,
+}
+
+impl<'a> Builder<'a> {
+    fn new(cx: &'a Context, ret: Ty, subst: &HashMap<DefId, Ty>) -> Self {
+        Builder {
+            res: cx.res,
+            subst: subst.clone(),
+            types: cx.types,
+            consts: &cx.consts,
+            adts: &cx.adts,
+            locals: vec![LocalDecl {
+                ty: ret,
+                name: None,
+            }],
+            blocks: vec![PartialBlock::default()],
+            current: BasicBlock::ENTRY,
+            vars: HashMap::new(),
+            loops: Vec::new(),
+            inlining: HashSet::new(),
+            env: None,
+            captured: HashMap::new(),
+        }
+    }
+
+    /// Returns `value` and ends the body.
+    fn finish(mut self, value: Operand, ret: &Ty, arg_count: usize) -> Body {
+        if has_value(ret) {
+            self.assign(Place::local(Local::RETURN), Rvalue::Use(value));
+        }
+        self.terminate(Terminator::Return);
+        Body {
+            locals: self.locals,
+            arg_count,
+            blocks: self
+                .blocks
+                .into_iter()
+                .map(|p| BlockData {
+                    statements: p.statements,
+                    terminator: p.terminator.unwrap_or(Terminator::Unreachable),
+                })
+                .collect(),
+        }
+    }
 }
 
 impl Builder<'_> {
@@ -373,12 +420,14 @@ impl Builder<'_> {
             ExprKind::Assign { lhs, rhs } => {
                 let v = self.expr(rhs)?;
                 let place = self.place(lhs)?;
+                self.check_not_captured(&place)?;
                 self.assign(place, Rvalue::Use(v));
                 Ok(Operand::unit())
             }
             ExprKind::AssignOp { op, lhs, rhs } => {
                 let v = self.expr(rhs)?;
                 let place = self.place(lhs)?;
+                self.check_not_captured(&place)?;
                 let place_ty = self.ty(lhs)?;
                 let combined = self.rvalue_temp(
                     place_ty,
@@ -390,6 +439,26 @@ impl Builder<'_> {
             ExprKind::Cast { expr, .. } => {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
+            }
+            ExprKind::Call { func, args } if matches!(self.ty(func)?, Ty::Closure(_)) => {
+                let Ty::Closure(id) = self.ty(func)? else {
+                    unreachable!("matched above")
+                };
+                let closure = self.place_or_temp(func)?;
+                let mut operands = vec![Operand::Copy(closure)];
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                let dest = self.temp(ty);
+                let target = self.new_block();
+                self.terminate(Terminator::CallClosure {
+                    closure: id,
+                    args: operands,
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+                Ok(Operand::Copy(Place::local(dest)))
             }
             ExprKind::Call { func, args } => {
                 let ExprKind::Path(path) = &func.kind else {
@@ -541,7 +610,25 @@ impl Builder<'_> {
                 Ok(self.rvalue_temp(ty, Rvalue::Ref(m, place)))
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty),
-            ExprKind::Closure(_) => Err("uses a closure".to_owned()),
+            ExprKind::Closure(_) => {
+                let id = e.span.start;
+                let info = self
+                    .types
+                    .closures
+                    .get(&id)
+                    .ok_or("has an untyped closure")?
+                    .clone();
+                let mut fields = Vec::new();
+                for (i, (def, _)) in info.captures.iter().enumerate() {
+                    let value = match (self.vars.get(def), self.captured.get(def)) {
+                        (Some(&local), _) => Operand::Copy(Place::local(local)),
+                        (None, Some(place)) => Operand::Copy(place.clone()),
+                        (None, None) => return Err("captures a variable it can't find".to_owned()),
+                    };
+                    fields.push((i.to_string(), value));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Closure(id), fields)))
+            }
             // Panicking stops the mod: the call traps.
             ExprKind::MacroCall(m)
                 if m.path.segments.last().is_some_and(|s| {
@@ -645,6 +732,9 @@ impl Builder<'_> {
             .ok_or("uses a name from outside this file")?;
         match self.res.def(def).kind {
             DefKind::Local | DefKind::Param => {
+                if let Some(place) = self.captured.get(&def) {
+                    return Ok(Operand::Copy(place.clone()));
+                }
                 let local = *self
                     .vars
                     .get(&def)
@@ -868,6 +958,16 @@ impl Builder<'_> {
         }
     }
 
+    /// Closures capture by value, so changing a captured variable inside
+    /// one wouldn't change the original: that's refused rather than
+    /// surprising.
+    fn check_not_captured(&self, place: &Place) -> Result<()> {
+        if Some(place.local) == self.env {
+            return Err("changes a variable its closure captured (closures capture by value, so the change wouldn't be seen outside)".to_owned());
+        }
+        Ok(())
+    }
+
     /// How to build a value of the struct or variant `def`.
     fn constructor(&self, def: DefId) -> Option<AggregateKind> {
         if self.adts.structs.contains_key(&def) {
@@ -890,10 +990,13 @@ impl Builder<'_> {
         match &e.kind {
             ExprKind::Paren(inner) => self.place(inner),
             ExprKind::Path(path) => {
-                if let Some(def) = self.path_def(path)
-                    && let Some(&local) = self.vars.get(&def)
-                {
-                    return Ok(Place::local(local));
+                if let Some(def) = self.path_def(path) {
+                    if let Some(&local) = self.vars.get(&def) {
+                        return Ok(Place::local(local));
+                    }
+                    if let Some(place) = self.captured.get(&def) {
+                        return Ok(place.clone());
+                    }
                 }
                 Err("assigns to something other than a variable".to_owned())
             }
@@ -928,7 +1031,7 @@ impl Builder<'_> {
         let is_place = match &e.kind {
             ExprKind::Path(path) => self
                 .path_def(path)
-                .is_some_and(|d| self.vars.contains_key(&d)),
+                .is_some_and(|d| self.vars.contains_key(&d) || self.captured.contains_key(&d)),
             ExprKind::Paren(inner) => return self.place_or_temp(inner),
             ExprKind::Field { .. }
             | ExprKind::Unary {

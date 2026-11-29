@@ -426,6 +426,16 @@ impl Emitter<'_, '_> {
                 self.emit(I::Return);
             }
             Terminator::Unreachable => self.emit(I::Unreachable),
+            Terminator::CallClosure {
+                closure,
+                args,
+                dest,
+                target,
+            } => {
+                let index = self.calls.borrow_mut().closure(*closure)?;
+                self.call(index, args, dest)?;
+                self.branch(x, *target)?;
+            }
             Terminator::HostCall {
                 func,
                 args,
@@ -495,26 +505,32 @@ impl Emitter<'_, '_> {
                 target,
             } => {
                 let index = self.calls.borrow_mut().callee(*func, type_args)?;
-                let dest_class = self.class(&self.body.place_ty(dest))?;
-                if let Class::Memory(_) = dest_class {
-                    // The callee writes the result through a pointer.
-                    let Access::Memory { base, offset, .. } = self.access(dest)? else {
-                        return Err("returns a struct into a place it can't address".to_owned());
-                    };
-                    self.push_address(base, offset);
-                }
-                for a in args {
-                    self.argument(a)?;
-                }
-                self.emit(I::Call(index));
-                if let Class::Scalar(s) = dest_class {
-                    self.store_result(dest, s)?;
-                }
+                self.call(index, args, dest)?;
                 match target {
                     Some(t) => self.branch(x, *t)?,
                     None => self.emit(I::Unreachable),
                 }
             }
+        }
+        Ok(())
+    }
+
+    /// Calls function `index` with `args`, storing its result in `dest`.
+    fn call(&mut self, index: u32, args: &[Operand], dest: &Place) -> Result<()> {
+        let dest_class = self.class(&self.body.place_ty(dest))?;
+        if let Class::Memory(_) = dest_class {
+            // The callee writes the result through a pointer.
+            let Access::Memory { base, offset, .. } = self.access(dest)? else {
+                return Err("returns a struct into a place it can't address".to_owned());
+            };
+            self.push_address(base, offset);
+        }
+        for a in args {
+            self.argument(a)?;
+        }
+        self.emit(I::Call(index));
+        if let Class::Scalar(s) = dest_class {
+            self.store_result(dest, s)?;
         }
         Ok(())
     }

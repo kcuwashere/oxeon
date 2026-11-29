@@ -31,7 +31,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] `mod name;` loading other files; resolving names from host bindings and `std`
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
 - [x] Type checking: generic structs, enums and functions are instantiated at each use
-- [ ] Type checking: traits, closures, types from host bindings and `std`
+- [x] Type checking: closures (signatures from `Fn` bounds, so `|v| v + 1` needs no annotations)
+- [ ] Type checking: traits, `std`
 - [ ] Traits, impls, generics, associated types
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [ ] Borrow checker with non-lexical lifetimes
@@ -49,7 +50,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?` (same error type, no `From` conversion yet)
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
 - [x] Methods on `Option` and `Result` (`is_some`, `unwrap_or`, `ok_or`, `ok`, ...), written in Oxeon in the prelude; `panic!` traps
-- [ ] Closures, so `map` and `and_then` can join them
+- [x] Closures: their own types, captures by value, called directly or through `Fn`/`FnMut`/`FnOnce`-bounded generics (monomorphized); `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and`, `map_err`, ... in the prelude
+- [ ] Closures that change captured variables (by-reference captures)
 - [x] The language server knows the built-in prelude (`Option`, `Result`, Bevy's types) and the game's types (from the bindings file `OxeonPlugin` writes)
 - [x] Monomorphization
 - [ ] `dyn Trait` vtables

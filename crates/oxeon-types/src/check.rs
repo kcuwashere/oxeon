@@ -101,6 +101,9 @@ pub enum Ty {
     Query(Vec<(bool, Ty)>),
     /// A generic parameter, or `Self` inside a trait.
     Param(DefId),
+    /// The type of one closure expression, by the start of its span. Its
+    /// signature and captures are in [`TypeckResults::closures`].
+    Closure(u32),
     /// An inference variable (only during checking).
     Infer(u32),
     /// Defined outside the file, or not inferable yet. Compatible with
@@ -164,6 +167,7 @@ impl Ty {
                     format!("Query<({})>", items.join(", "))
                 }
             }
+            Ty::Closure(_) => "{closure}".to_owned(),
             Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
         }
     }
@@ -194,10 +198,43 @@ impl Ty {
     }
 }
 
+/// Finds the variables a closure body uses that are declared outside it.
+struct Captures<'t, 'a> {
+    t: &'t Tables<'a>,
+    /// The closure's span: variables declared inside it aren't captures.
+    span: Span,
+    found: Vec<DefId>,
+}
+
+impl Visitor for Captures<'_, '_> {
+    fn visit_expr(&mut self, e: &ast::Expr) {
+        if let ExprKind::Path(p) = &e.kind
+            && let Some(def) = self.t.path_def(p)
+            && matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param)
+        {
+            let at = self.t.res.def(def).name_span.start;
+            let inside = self.span.start <= at && at < self.span.end;
+            if !inside && !self.found.contains(&def) {
+                self.found.push(def);
+            }
+        }
+        visit::walk_expr(self, e);
+    }
+}
+
 /// Whether `ty` is Bevy's `Entity` (from the host bindings), which queries
 /// yield by value rather than by reference.
 pub fn is_entity(ty: &Ty, res: &Resolution) -> bool {
     matches!(ty, Ty::Adt(d, _) if res.def(*d).name == "Entity")
+}
+
+/// A closure's parameter and return types, and the variables it captures
+/// with their types, in order of first use.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosureInfo {
+    pub params: Vec<Ty>,
+    pub ret: Ty,
+    pub captures: Vec<(DefId, Ty)>,
 }
 
 /// What the checker learned about a file.
@@ -213,6 +250,8 @@ pub struct TypeckResults {
     /// the call expression's span, in the order of the callee's generic
     /// parameters (the impl's, then its own).
     pub call_type_args: HashMap<Span, Vec<Ty>>,
+    /// Each closure's signature and the variables it captures (by value).
+    pub closures: HashMap<u32, ClosureInfo>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -305,6 +344,9 @@ struct Tables<'a> {
     adts: HashMap<DefId, AdtInfo>,
     /// The generic parameters of each struct and enum.
     adt_generics: HashMap<DefId, Vec<DefId>>,
+    /// Generic parameters bounded by `Fn(A, B) -> C` (or `FnMut`,
+    /// `FnOnce`): the argument and result types.
+    fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
 }
 
@@ -322,6 +364,7 @@ impl<'a> Tables<'a> {
             fns: HashMap::new(),
             adts: HashMap::new(),
             adt_generics: HashMap::new(),
+            fn_bounds: HashMap::new(),
             consts: HashMap::new(),
         }
     }
@@ -344,6 +387,34 @@ impl<'a> Tables<'a> {
             .iter()
             .any(|r| r.span.start == last.ident.span.start && r.def == def)
             .then_some(def)
+    }
+
+    /// Records the `Fn(..) -> ..` bounds of generic parameters.
+    fn record_fn_bounds(&mut self, generics: &ast::Generics) {
+        for p in &generics.params {
+            let ast::GenericParam::Type { name, bounds, .. } = p else {
+                continue;
+            };
+            let Some(def) = self.named(name) else {
+                continue;
+            };
+            for b in bounds {
+                let ast::GenericBound::Trait { path, .. } = b else {
+                    continue;
+                };
+                let Some(last) = path.segments.last() else {
+                    continue;
+                };
+                if let (
+                    "Fn" | "FnMut" | "FnOnce",
+                    Some(ast::GenericArgs::Parenthesized { inputs, output, .. }),
+                ) = (last.ident.name.as_str(), &last.args)
+                {
+                    self.fn_bounds
+                        .insert(def, (inputs.clone(), output.as_deref().cloned()));
+                }
+            }
+        }
     }
 
     fn generics(&self, generics: &ast::Generics) -> Vec<DefId> {
@@ -615,6 +686,7 @@ impl Collect<'_, '_> {
                 .last()
                 .map_or_else(Vec::new, |c| c.generics.clone());
             generics.extend(self.tables.generics(&f.sig.generics));
+            self.tables.record_fn_bounds(&f.sig.generics);
             let info = FnInfo {
                 sig: f.sig.clone(),
                 self_ty: self.self_ty(),
@@ -845,6 +917,10 @@ struct FnCx<'t, 'a> {
     expr_types: Vec<(Span, Ty)>,
     member_refs: Vec<Reference>,
     call_type_args: Vec<(Span, Vec<Ty>)>,
+    closures: HashMap<u32, ClosureInfo>,
+    /// The signature a closure argument is expected to have, from the
+    /// callee's `Fn` bound (so `|v| v + 1` gets its parameter types).
+    expected_closure: Option<(Vec<Ty>, Ty)>,
     diagnostics: Vec<Diagnostic>,
     ret: Ty,
     loops: Vec<LoopCx>,
@@ -862,6 +938,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             expr_types: Vec::new(),
             member_refs: Vec::new(),
             call_type_args: Vec::new(),
+            closures: HashMap::new(),
+            expected_closure: None,
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
             loops: Vec::new(),
@@ -996,6 +1074,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .all(|(a, b)| self.unify(a, b))
             }
             (Ty::FnDef(x), Ty::FnDef(y)) | (Ty::Param(x), Ty::Param(y)) => x == y,
+            (Ty::Closure(x), Ty::Closure(y)) => x == y,
             (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && self.unify(x, y),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => {
                 xs.len() == ys.len()
@@ -1091,6 +1170,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         for (def, ty) in &self.locals {
             out.binding_types.insert(*def, self.finalize(ty));
+        }
+        for (id, info) in &self.closures {
+            let info = ClosureInfo {
+                params: info.params.iter().map(|t| self.finalize(t)).collect(),
+                ret: self.finalize(&info.ret),
+                captures: info
+                    .captures
+                    .iter()
+                    .map(|(d, t)| (*d, self.finalize(t)))
+                    .collect(),
+            };
+            out.closures.insert(*id, info);
         }
         for (span, args) in &self.call_type_args {
             let args = args.iter().map(|t| self.finalize(t)).collect();
@@ -1244,6 +1335,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let callee = self.expr(func);
                 match self.shallow(&callee) {
                     Ty::FnDef(def) => self.call(def, args, None, e.span),
+                    Ty::Closure(id) => {
+                        let (params, ret) = match self.closures.get(&id) {
+                            Some(info) => (info.params.clone(), info.ret.clone()),
+                            None => (Vec::new(), Ty::Unknown),
+                        };
+                        self.call_with(&params, ret, args, e.span)
+                    }
+                    Ty::Param(g) if self.t.fn_bounds.contains_key(&g) => {
+                        let (inputs, output) = self.t.fn_bounds[&g].clone();
+                        let params: Vec<Ty> = inputs.iter().map(|t| self.lower(t)).collect();
+                        let ret = output.as_ref().map_or(Ty::Unit, |t| self.lower(t));
+                        self.call_with(&params, ret, args, e.span)
+                    }
                     _ => {
                         for a in args {
                             self.expr(a);
@@ -1504,16 +1608,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.coerce(&t, &ret, value.as_ref().map_or(Span::default(), |v| v.span));
                 Ty::Never
             }
-            ExprKind::Closure(c) => {
-                let saved = std::mem::replace(&mut self.ret, Ty::Unknown);
-                for p in &c.params {
-                    let ty = p.ty.as_ref().map_or(Ty::Unknown, |t| self.lower(t));
-                    self.pat(&p.pat, &ty, None);
-                }
-                self.expr(&c.body);
-                self.ret = saved;
-                Ty::Unknown
-            }
+            ExprKind::Closure(c) => self.closure(c, e.span),
             ExprKind::Try(inner) => {
                 let t = self.expr(inner);
                 self.try_expr(&t, e.span)
@@ -1637,6 +1732,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// Checks a call. `receiver` is the receiver's type for method calls.
     fn call(&mut self, def: DefId, args: &[ast::Expr], receiver: Option<&Ty>, span: Span) -> Ty {
+        let raw_params = self.t.signature(def).map(|s| s.0).unwrap_or_default();
         let is_method = receiver.is_some();
         let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
             for a in args {
@@ -1680,6 +1776,69 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 .with_code("wrong_argument_count"),
             );
         }
+        // Parameters whose type is a generic with an `Fn` bound: a closure
+        // argument gets the bound's signature.
+        let skip = usize::from(is_method && has_self);
+        let bound_of = |cx: &mut Self, i: usize| -> Option<(Vec<Ty>, Ty)> {
+            let Ty::Param(g) = raw_params.get(i + skip)? else {
+                return None;
+            };
+            let (inputs, output) = cx.t.fn_bounds.get(g)?.clone();
+            let info = cx.t.fns.get(&def)?;
+            let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+            let self_ty = info.self_ty.clone();
+            let params = inputs
+                .iter()
+                .map(|t| cx.t.lower(t, &self_ty, &allowed).subst(&map))
+                .collect();
+            let ret = output
+                .as_ref()
+                .map_or(Ty::Unit, |t| cx.t.lower(t, &self_ty, &allowed).subst(&map));
+            Some((params, ret))
+        };
+        for (i, arg) in args.iter().enumerate() {
+            let bound = bound_of(self, i);
+            // Only a closure written right there takes the expected
+            // signature, not one nested inside the argument.
+            if matches!(arg.kind, ExprKind::Closure(_)) {
+                self.expected_closure = bound.clone();
+            }
+            let t = self.expr(arg);
+            self.expected_closure = None;
+            if let Some(p) = params.get(i) {
+                self.coerce(&t, p, arg.span);
+            }
+            // The closure's signature decides the bound's types (`U` in
+            // `map<U, F: FnOnce(T) -> U>`).
+            if let (Some((bparams, bret)), Ty::Closure(id)) = (bound, self.deep(&t))
+                && let Some(info) = self.closures.get(&id).cloned()
+            {
+                for (a, b) in info.params.iter().zip(&bparams) {
+                    self.unify(a, b);
+                }
+                self.unify(&info.ret, &bret);
+            }
+        }
+        ret
+    }
+
+    /// A call of a closure or `Fn`-bounded value with this signature.
+    fn call_with(&mut self, params: &[Ty], ret: Ty, args: &[ast::Expr], span: Span) -> Ty {
+        if params.len() != args.len() {
+            let n = params.len();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "this closure takes {n} argument{} but {} {} supplied",
+                        if n == 1 { "" } else { "s" },
+                        args.len(),
+                        if args.len() == 1 { "was" } else { "were" }
+                    ),
+                    span,
+                )
+                .with_code("wrong_argument_count"),
+            );
+        }
         for (i, arg) in args.iter().enumerate() {
             let t = self.expr(arg);
             if let Some(p) = params.get(i) {
@@ -1687,6 +1846,60 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         ret
+    }
+
+    /// A closure expression: its own type, with the signature its
+    /// parameters, body and the expected `Fn` bound give it.
+    fn closure(&mut self, c: &ast::Closure, span: Span) -> Ty {
+        let id = span.start;
+        let expected = self.expected_closure.take();
+        let mut params = Vec::new();
+        for (i, p) in c.params.iter().enumerate() {
+            let ty = match (&p.ty, &expected) {
+                (Some(t), _) => self.lower(t),
+                (None, Some((ps, _))) if i < ps.len() => ps[i].clone(),
+                _ => self.fresh(VarKind::General),
+            };
+            self.pat(&p.pat, &ty, None);
+            params.push(ty);
+        }
+        let ret = match (&c.ret, &expected) {
+            (Some(t), _) => self.lower(t),
+            (None, Some((_, r))) => r.clone(),
+            _ => self.fresh(VarKind::General),
+        };
+        // Recorded before the body, so a recursive use sees the signature.
+        self.closures.insert(
+            id,
+            ClosureInfo {
+                params: params.clone(),
+                ret: ret.clone(),
+                captures: Vec::new(),
+            },
+        );
+        // `return` and `break` inside belong to the closure.
+        let saved_ret = std::mem::replace(&mut self.ret, ret.clone());
+        let saved_loops = std::mem::take(&mut self.loops);
+        let body = self.expr(&c.body);
+        self.coerce(&body, &ret, c.body.span);
+        self.ret = saved_ret;
+        self.loops = saved_loops;
+        // Captures: variables used inside that are declared outside.
+        let mut finder = Captures {
+            t: self.t,
+            span,
+            found: Vec::new(),
+        };
+        finder.visit_expr(&c.body);
+        let captures = finder
+            .found
+            .into_iter()
+            .map(|d| (d, self.locals.get(&d).cloned().unwrap_or(Ty::Unknown)))
+            .collect();
+        if let Some(info) = self.closures.get_mut(&id) {
+            info.captures = captures;
+        }
+        Ty::Closure(id)
     }
 
     fn field(&mut self, base: &Ty, name: &ast::Ident) -> Ty {

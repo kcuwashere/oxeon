@@ -422,16 +422,28 @@ impl Server<'_> {
     fn handle_notification(&mut self, notification: Notification) -> Result<()> {
         match notification.method.as_str() {
             DidOpenTextDocument::METHOD => {
-                let params: lsp_types::DidOpenTextDocumentParams =
-                    serde_json::from_value(notification.params)?;
+                // A notification that doesn't parse (a malformed URI, say)
+                // is ignored: notifications get no reply, and one bad
+                // message mustn't stop the server.
+                let Ok(params) = serde_json::from_value::<lsp_types::DidOpenTextDocumentParams>(
+                    notification.params,
+                ) else {
+                    return Ok(());
+                };
                 let uri = params.text_document.uri;
                 let doc = Document::new(&uri, params.text_document.text);
                 self.documents.insert(uri.clone(), doc);
                 self.publish_diagnostics(&uri)?;
             }
             DidChangeTextDocument::METHOD => {
-                let params: lsp_types::DidChangeTextDocumentParams =
-                    serde_json::from_value(notification.params)?;
+                // A notification that doesn't parse (a malformed URI, say)
+                // is ignored: notifications get no reply, and one bad
+                // message mustn't stop the server.
+                let Ok(params) = serde_json::from_value::<lsp_types::DidChangeTextDocumentParams>(
+                    notification.params,
+                ) else {
+                    return Ok(());
+                };
                 // Full sync: the last change holds the whole document.
                 if let (Some(change), Some(doc)) = (
                     params.content_changes.into_iter().last(),
@@ -443,8 +455,14 @@ impl Server<'_> {
                 self.publish_diagnostics(&params.text_document.uri)?;
             }
             DidCloseTextDocument::METHOD => {
-                let params: lsp_types::DidCloseTextDocumentParams =
-                    serde_json::from_value(notification.params)?;
+                // A notification that doesn't parse (a malformed URI, say)
+                // is ignored: notifications get no reply, and one bad
+                // message mustn't stop the server.
+                let Ok(params) = serde_json::from_value::<lsp_types::DidCloseTextDocumentParams>(
+                    notification.params,
+                ) else {
+                    return Ok(());
+                };
                 self.documents.remove(&params.text_document.uri);
                 self.send_diagnostics(params.text_document.uri, Vec::new())?;
             }

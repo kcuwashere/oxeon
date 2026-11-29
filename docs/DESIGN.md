@@ -49,7 +49,7 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
 - **Error handling** works like Rust's: `Result`, `Option`, `?`. `Option` and `Result` are ordinary generic enums, with their methods written in Oxeon, in a small built-in prelude that the compiler adds after every mod's source (so the mod's own spans don't move). A panic traps the mod's instance. The host disables that mod and the game keeps running.
 - **Ownership** follows Rust: moves, borrows, lifetimes, and a borrow checker with non-lexical lifetimes, run on the MIR.
 - **Generics and traits** are monomorphized by default. `dyn Trait` gives shared code with vtables in linear memory.
-- **Enums, pattern matching and closures** work as in Rust.
+- **Enums, pattern matching and closures** work as in Rust. Each closure has its own type; it captures by value (a copy, made when the closure is created), so a closure that assigns to a captured variable is refused for now rather than silently changing a copy. A closure's body is compiled like a function taking its captures, and generic functions bounded by `Fn(A) -> B` are monomorphized per closure, so calls are direct.
 - **Async:** `async`/`.await` compile to state machines. When a guest awaits a host operation, the guest suspends and the host's executor drives the work. The integration doesn't depend on a particular executor. The default adapter uses `bevy_tasks`; a tokio adapter is optional.
 
 ## Bevy integration

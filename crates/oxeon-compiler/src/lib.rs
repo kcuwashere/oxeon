@@ -256,6 +256,56 @@ mod tests {
     }
 
     #[test]
+    fn closures() {
+        use oxeon_runtime::Value::I32;
+        let src = "fn half(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x / 2) } else { None } }\n\
+                   fn apply<T, U, F: FnOnce(T) -> U>(v: T, f: F) -> U { f(v) }\n\
+                   fn twice<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 { f(f(x)) }\n\
+                   fn scaled(x: i32, k: i32) -> i32 { half(x).map(|h| h * k).unwrap_or(-1) }\n\
+                   fn chained(x: i32) -> i32 { half(x).and_then(|h| half(h)).map_or(0, |q| q + 100) }\n\
+                   fn lazily(x: i32, d: i32) -> i32 { half(x).unwrap_or_else(|| d * 10) }\n\
+                   fn checks(x: i32, min: i32) -> i32 { if half(x).is_some_and(|h| h >= min) { 1 } else { 0 } }\n\
+                   fn direct(a: i32, b: i32) -> i32 { let add = |x: i32, y: i32| x + y + b; add(a, 1) }\n\
+                   fn nested(x: i32, k: i32) -> i32 { twice(|v| apply(v, |w| w * k), x) }\n\
+                   fn results(x: i32) -> i32 {\n\
+                       let r: Result<i32, i32> = if x > 0 { Ok(x) } else { Err(x) };\n\
+                       r.map(|v| v * 2).map_err(|e| e - 1).and_then(|v| Ok(v + 1)).unwrap_or_else(|e| e * 100)\n\
+                   }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args).unwrap();
+        assert_eq!(call("scaled", &[I32(8), I32(3)]), [I32(12)]);
+        assert_eq!(call("scaled", &[I32(7), I32(3)]), [I32(-1)]);
+        assert_eq!(call("chained", &[I32(8)]), [I32(102)]);
+        assert_eq!(call("chained", &[I32(6)]), [I32(0)]);
+        assert_eq!(call("lazily", &[I32(7), I32(4)]), [I32(40)]);
+        assert_eq!(call("lazily", &[I32(6), I32(4)]), [I32(3)]);
+        assert_eq!(call("checks", &[I32(10), I32(5)]), [I32(1)]);
+        assert_eq!(call("checks", &[I32(8), I32(5)]), [I32(0)]);
+        assert_eq!(call("direct", &[I32(2), I32(10)]), [I32(13)]);
+        assert_eq!(call("nested", &[I32(3), I32(2)]), [I32(12)]);
+        assert_eq!(call("results", &[I32(5)]), [I32(11)]);
+        assert_eq!(call("results", &[I32(-2)]), [I32(-300)]);
+    }
+
+    #[test]
+    fn closures_that_change_captures_are_refused() {
+        let compiled = super::compile(
+            "fn count(n: i32) -> i32 { let mut total = 0; let add = |x: i32| total += x; add(n); total }",
+        )
+        .unwrap();
+        let notes: Vec<&str> = compiled
+            .warnings
+            .iter()
+            .map(|w| w.message.as_str())
+            .collect();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("changes a variable its closure captured")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn compiles_supported_functions() {
         let compiled =
             super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: Vec<u8>) {}").unwrap();

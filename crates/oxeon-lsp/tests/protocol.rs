@@ -822,6 +822,32 @@ fn built_in_types_are_known() {
     assert!(names.iter().any(|n| n == "Some"), "{names:?}");
 }
 
+/// A `file:` URI for a local path (`file:///C:/...` on Windows).
+fn file_uri(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let path = path.replace(' ', "%20");
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
+}
+
+/// A malformed notification (here, a Windows path pasted into a URI) is
+/// ignored, and the server keeps running.
+#[test]
+fn malformed_notifications_dont_stop_the_server() {
+    let mut client = Client::start();
+    client.open("file://C:\\mods\\bad.ox", "fn f() {}");
+    client.open(URI, "fn g() {}");
+    assert!(no_errors(&client.diagnostics()));
+    let symbols = client.request(
+        "textDocument/documentSymbol",
+        json!({ "textDocument": { "uri": URI } }),
+    );
+    assert_eq!(symbols[0]["name"], "g");
+}
+
 /// A game's generated bindings (`oxeon-bindings.ox`, written by the plugin)
 /// are found in the mod's folder or a folder above it.
 #[test]
@@ -835,7 +861,7 @@ fn game_bindings_file_is_found() {
     )
     .unwrap();
     let path = mods.join("heal.ox");
-    let uri = format!("file://{}", path.display());
+    let uri = file_uri(&path);
     let src = "fn heal() {\n    let hp = Health(3.0);\n}\n";
 
     let mut client = Client::start();

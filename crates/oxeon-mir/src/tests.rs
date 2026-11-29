@@ -97,7 +97,7 @@ fn fields_through_references_are_projections() {
 #[test]
 fn unsupported_code_gives_a_reason() {
     let results = lower(
-        "fn a(x: i32) -> i32 { let f = |y: i32| y; f(x) }\n\
+        "fn a(x: i32) -> i32 { let v = [x, 1]; x }\n\
          fn b() { let s = \"text\"; }\n\
          fn c(x: i32) -> i32 { x.pow(2) }",
     );
@@ -105,7 +105,7 @@ fn unsupported_code_gives_a_reason() {
     assert_eq!(
         reasons,
         [
-            "uses a closure",
+            "builds an array",
             "uses a string",
             "calls the method `pow`, which isn't defined in this file"
         ]

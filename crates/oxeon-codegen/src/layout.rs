@@ -13,6 +13,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use oxeon_mir::AdtTable;
+use oxeon_types::check::ClosureInfo;
 use oxeon_types::{DefId, Resolution, Ty};
 
 use crate::{POINTER, Result, Scalar, align_to, scalar};
@@ -76,15 +77,22 @@ pub(crate) enum Class {
 pub(crate) struct LayoutCx<'a> {
     pub res: &'a Resolution,
     pub adts: &'a AdtTable,
+    /// Closure types are structs of their captures.
+    pub closures: &'a HashMap<u32, ClosureInfo>,
     cache: RefCell<HashMap<Ty, Rc<TyLayout>>>,
     in_progress: RefCell<HashSet<Ty>>,
 }
 
 impl<'a> LayoutCx<'a> {
-    pub fn new(res: &'a Resolution, adts: &'a AdtTable) -> Self {
+    pub fn new(
+        res: &'a Resolution,
+        adts: &'a AdtTable,
+        closures: &'a HashMap<u32, ClosureInfo>,
+    ) -> Self {
         LayoutCx {
             res,
             adts,
+            closures,
             cache: RefCell::default(),
             in_progress: RefCell::default(),
         }
@@ -106,7 +114,7 @@ impl<'a> LayoutCx<'a> {
                     _ => Class::Scalar(POINTER),
                 }
             }
-            Ty::Adt(..) | Ty::Tuple(_) => Class::Memory(self.layout(ty)?),
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(_) => Class::Memory(self.layout(ty)?),
             _ => match scalar(ty, self.res, &HashMap::new())? {
                 Some(s) => Class::Scalar(s),
                 None => Class::None,
@@ -134,6 +142,21 @@ impl<'a> LayoutCx<'a> {
 
     fn compute(&self, ty: &Ty) -> Result<TyLayout> {
         match ty {
+            Ty::Closure(id) => {
+                let info = self.closures.get(id).ok_or("has an untyped closure")?;
+                let fields: Vec<(String, Ty)> = info
+                    .captures
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (_, t))| (i.to_string(), t.clone()))
+                    .collect();
+                let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                Ok(TyLayout {
+                    size: align_to(size, align),
+                    align,
+                    shape: Shape::Struct(fields),
+                })
+            }
             Ty::Tuple(ts) => {
                 let fields: Vec<(String, Ty)> = ts
                     .iter()
