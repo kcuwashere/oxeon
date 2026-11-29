@@ -155,14 +155,19 @@ impl Diagnostic {
             );
         }
 
-        if !self.notes.is_empty() {
+        if !self.notes.is_empty() || !self.help.is_empty() {
             let _ = writeln!(out, "{pad} {bar}");
-            for note in &self.notes {
+            let lines = self
+                .notes
+                .iter()
+                .map(|n| ("note", n))
+                .chain(self.help.iter().map(|h| ("help", h)));
+            for (kind, text) in lines {
                 let _ = writeln!(
                     out,
-                    "{pad} {} {}: {note}",
+                    "{pad} {} {}: {text}",
                     style.paint(GUTTER, "="),
-                    style.paint(BOLD, "note")
+                    style.paint(BOLD, kind)
                 );
             }
         }
@@ -199,7 +204,8 @@ mod tests {
         let second = src.rfind("S;").unwrap() as u32;
         let d = Diagnostic::error("`S` is defined twice", Span::new(second, second + 1))
             .with_label(Span::new(7, 8), "first defined here")
-            .with_note("names must be unique within a module");
+            .with_note("names must be unique within a module")
+            .with_help("rename one of them");
         assert_eq!(
             plain(&d, src),
             "error: `S` is defined twice\n \
@@ -211,7 +217,8 @@ mod tests {
              7 | struct S;\n  \
              |        ^\n  \
              |\n  \
-             = note: names must be unique within a module\n"
+             = note: names must be unique within a module\n  \
+             = help: rename one of them\n"
         );
     }
 

@@ -26,7 +26,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M2: Semantics
 
-- [ ] Modules, `use` and name resolution
+- [x] Name resolution within a file: modules, `use` (globs, renames, nested), type and value namespaces, local scopes, `Self`, enum variants, impl items, struct fields
+- [x] Errors for duplicate definitions and unknown variants or local paths, with suggestions
+- [ ] `mod name;` loading other files; resolving names from host bindings and `std`
 - [ ] Type inference and checking
 - [ ] Traits, impls, generics, associated types
 - [ ] MIR construction
@@ -65,7 +67,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] VS Code extension (`editors/vscode`): highlighting with embedded WAT, LSP client
 - [x] VS Code extension: bundled server builds, snippets, syntax tree view, status bar, icons
 - [x] VS Code extension CI: grammar and end-to-end tests, per-platform `.vsix` artifacts
-- [ ] LSP: hover, go to definition, completion (need name resolution and types from M2)
+- [x] LSP: go to definition, find references, document highlights, hover with docs
+- [ ] LSP: completion, rename, type information in hover (need the type checker)
 - [ ] Publish the extension to the VS Code Marketplace and Open VSX
 - [ ] Formatter
 - [ ] Test runner

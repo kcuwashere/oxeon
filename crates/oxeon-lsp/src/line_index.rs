@@ -29,6 +29,27 @@ impl<'a> LineIndex<'a> {
         Position::new(line as u32, character as u32)
     }
 
+    /// The byte offset of an LSP position (UTF-16 columns), clamped to the
+    /// line and the text.
+    pub fn offset(&self, position: Position) -> u32 {
+        let Some(&line_start) = self.line_starts.get(position.line as usize) else {
+            return self.text.len() as u32;
+        };
+        let line_end = self
+            .line_starts
+            .get(position.line as usize + 1)
+            .map_or(self.text.len(), |&next| next as usize - 1);
+        let line = &self.text[line_start as usize..line_end];
+        let mut units = 0u32;
+        for (i, c) in line.char_indices() {
+            if units >= position.character {
+                return line_start + i as u32;
+            }
+            units += c.len_utf16() as u32;
+        }
+        line_end as u32
+    }
+
     pub fn range(&self, span: Span) -> Range {
         Range::new(self.position(span.start), self.position(span.end))
     }
@@ -48,6 +69,25 @@ mod tests {
         assert_eq!(index.position(0), Position::new(0, 0));
         assert_eq!(index.position(4), Position::new(1, 1));
         assert_eq!(index.position(6), Position::new(2, 0));
+    }
+
+    #[test]
+    fn offsets_round_trip() {
+        let text = "fn é() {}\n  x𝄞y\n";
+        let index = LineIndex::new(text);
+        for (offset, _) in text.char_indices() {
+            let offset = offset as u32;
+            assert_eq!(
+                index.offset(index.position(offset)),
+                offset,
+                "offset {offset}"
+            );
+        }
+        // Past the end of a line clamps to the line end.
+        assert_eq!(
+            index.offset(Position::new(0, 99)),
+            text.find('\n').unwrap() as u32
+        );
     }
 
     #[test]

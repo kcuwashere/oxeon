@@ -9,3 +9,4 @@ authors.workspace = true
 
 [dependencies]
 oxeon-diagnostics.workspace = true
+oxeon-syntax.workspace = true
