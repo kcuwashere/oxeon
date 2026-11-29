@@ -514,10 +514,12 @@ pub enum ArgKind {
     F64,
     Bool,
     Char,
+    /// A Bevy `Entity`, by its bits: printed as Bevy does, `{index}v{generation}`.
+    Entity,
 }
 
 impl ArgKind {
-    const ALL: [ArgKind; 14] = [
+    const ALL: [ArgKind; 15] = [
         ArgKind::I8,
         ArgKind::I16,
         ArgKind::I32,
@@ -532,6 +534,7 @@ impl ArgKind {
         ArgKind::F64,
         ArgKind::Bool,
         ArgKind::Char,
+        ArgKind::Entity,
     ];
 
     /// The number the mod sends for this kind.
@@ -544,7 +547,7 @@ impl ArgKind {
     }
 
     fn is_number(self) -> bool {
-        !matches!(self, ArgKind::Bool | ArgKind::Char)
+        !matches!(self, ArgKind::Bool | ArgKind::Char | ArgKind::Entity)
     }
 
     fn is_float(self) -> bool {
@@ -602,6 +605,7 @@ pub fn format_value(code: u32, bits: u64, spec: &Spec) -> String {
         ArgKind::F32 => float(f32::from_bits(bits as u32), spec),
         ArgKind::F64 => float(f64::from_bits(bits), spec),
         ArgKind::Bool => truncate((bits != 0).to_string(), spec),
+        ArgKind::Entity => truncate(entity(bits), spec),
         ArgKind::Char => match char::from_u32(bits as u32) {
             Some(c) if spec.kind == Kind::Debug => format!("{c:?}"),
             Some(c) => truncate(c.to_string(), spec),
@@ -611,10 +615,21 @@ pub fn format_value(code: u32, bits: u64, spec: &Spec) -> String {
     pad(body, spec, kind.is_number())
 }
 
+/// Bevy's `Entity` as its `Display` and `Debug` show it. Its bits are the
+/// index (stored inverted, as a `NonMaxU32`) and the generation above it.
+fn entity(bits: u64) -> String {
+    let (index, generation) = (bits as u32 ^ u32::MAX, (bits >> 32) as u32);
+    if index == u32::MAX - 1 && generation == 0 {
+        "PLACEHOLDER".to_owned()
+    } else {
+        format!("{index}v{generation}")
+    }
+}
+
 /// For `Display`, a precision cuts text short.
 fn truncate(s: String, spec: &Spec) -> String {
     match spec.precision {
-        Some(p) if spec.kind == Kind::Display => s.chars().take(p).collect(),
+        Some(p) if matches!(spec.kind, Kind::Display | Kind::Debug) => s.chars().take(p).collect(),
         _ => s,
     }
 }

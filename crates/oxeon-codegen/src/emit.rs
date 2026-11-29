@@ -634,7 +634,7 @@ impl Emitter<'_, '_> {
                             self.operand(a)?;
                             use oxeon_syntax::format::ArgKind as K;
                             match kind {
-                                K::I64 | K::U64 => {}
+                                K::I64 | K::U64 | K::Entity => {}
                                 // Pointer-sized integers are 32 bits here.
                                 K::Isize => self.emit(I::I64ExtendI32S),
                                 K::F32 => {

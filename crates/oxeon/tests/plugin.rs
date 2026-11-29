@@ -582,3 +582,38 @@ fn mods_log_messages() {
         ]
     );
 }
+
+/// Entities print as Bevy prints them, including ones the system spawned.
+#[test]
+fn mods_log_entities_like_bevy() {
+    let mut app = game("tests");
+    app.world_mut().spawn_empty();
+    let e = app.world_mut().spawn(Regen { per_sec: 1.0 }).id();
+    load_source(
+        &mut app,
+        r#"
+        fn report(mut commands: Commands, q: Query<(Entity, &Regen)>) {
+            for (e, _) in &q {
+                info!("{e:?} {:>6}|", e);
+                let new = commands.spawn(Health(1.0)).id();
+                info!("spawned {new}");
+            }
+        }
+        pub fn plugin(app: &mut App) { app.add_systems(Startup, report); }
+        "#,
+    );
+    next_reports(&mut app);
+    let logs = drain_logs(&mut app);
+    let spawned = app
+        .world_mut()
+        .query_filtered::<Entity, With<Health>>()
+        .single(app.world())
+        .unwrap();
+    assert_eq!(
+        logs,
+        [
+            (LogLevel::Info, format!("{e:?} {e:>6}|")),
+            (LogLevel::Info, format!("spawned {spawned}")),
+        ]
+    );
+}

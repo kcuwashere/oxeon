@@ -1324,6 +1324,17 @@ impl Builder<'_> {
             out.kinds.push(kind);
             return Ok(());
         }
+        if oxeon_types::is_entity(ty, self.res) {
+            // Its bits; the host prints it as Bevy does.
+            out.pieces.push(format::Piece::Arg(*spec));
+            out.operands.push(Operand::Copy(Self::field_place(
+                &place,
+                "bits",
+                Ty::Int(IntTy::U64),
+            )));
+            out.kinds.push(format::ArgKind::Entity);
+            return Ok(());
+        }
         let (name, fields, named) = match ty {
             Ty::Ref(_, inner) => {
                 let mut p = place;

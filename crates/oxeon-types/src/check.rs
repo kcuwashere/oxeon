@@ -792,6 +792,7 @@ impl<'a> Tables<'a> {
             }
             Ty::Unit => Ok(()),
             Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.printable(t, kind)),
+            Ty::Adt(..) if is_entity(ty, self.res) => scalar(format::ArgKind::Entity),
             Ty::Adt(d, args) => {
                 let glam = is_glam(self.res, *d);
                 let traits_ok = match kind {

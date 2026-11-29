@@ -494,7 +494,19 @@ fn apply_commands(
                     world.despawn(e);
                 }
             }
-            HostCall::Log { site, args } => log(world, m, site, &args),
+            HostCall::Log { site, mut args } => {
+                // Entities spawned by this system, by their real ids.
+                let entity = oxeon_compiler::format::ArgKind::Entity.code();
+                for (kind, bits) in &mut args {
+                    if *kind == entity
+                        && *bits & PROVISIONAL != 0
+                        && let Some(e) = spawned.get(bits)
+                    {
+                        *bits = e.to_bits();
+                    }
+                }
+                log(world, m, site, &args)
+            }
         }
     }
     Ok(())
