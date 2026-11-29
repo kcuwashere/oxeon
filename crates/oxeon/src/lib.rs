@@ -74,7 +74,9 @@ use bindings::ExposedTypes;
 use bridge::LoadedMod;
 
 pub mod prelude {
-    pub use crate::{OxeonAppExt, OxeonMod, OxeonPlugin, OxeonSource};
+    pub use crate::{
+        LoadModSource, ModReport, OxeonAppExt, OxeonMod, OxeonPlugin, OxeonSource, UnloadMod,
+    };
 }
 
 /// Adds Oxeon mods to a Bevy app. Requires Bevy's `AssetPlugin`, and its
@@ -98,10 +100,14 @@ impl Plugin for OxeonPlugin {
             .init_resource::<ExposedTypes>()
             .init_resource::<OxeonBindings>()
             .init_resource::<LoadedMods>()
+            .init_resource::<SourceMods>()
             .init_asset::<OxeonSource>()
             .register_asset_loader(OxeonSourceLoader)
             .register_type::<OxeonMod>()
-            .add_systems(Update, (compile_mods, run_mods).chain());
+            .add_message::<LoadModSource>()
+            .add_message::<UnloadMod>()
+            .add_message::<ModReport>()
+            .add_systems(Update, (apply_mod_sources, compile_mods, run_mods).chain());
     }
 
     /// Bindings are generated once every plugin has exposed its types.
@@ -210,6 +216,77 @@ pub struct OxeonMod(pub Handle<OxeonSource>);
 #[derive(Resource, Default)]
 struct LoadedMods(HashMap<AssetId<OxeonSource>, LoadedMod>);
 
+/// Adds a mod from its source text, not a file: for editors and
+/// playgrounds that hold the source themselves. A mod with the same name
+/// is replaced, which recompiles it the way a hot reload does: if the new
+/// source doesn't compile, the previous version keeps running.
+#[derive(bevy_ecs::message::Message, Clone, Debug)]
+pub struct LoadModSource {
+    pub name: String,
+    pub source: String,
+}
+
+/// Removes a mod added with [`LoadModSource`].
+#[derive(bevy_ecs::message::Message, Clone, Debug)]
+pub struct UnloadMod {
+    pub name: String,
+}
+
+/// What happened to a mod, for showing it to whoever wrote it. A mod is
+/// named by its asset path, or by the name it was loaded with.
+#[derive(bevy_ecs::message::Message, Clone, Debug, PartialEq)]
+pub enum ModReport {
+    /// It compiled and runs (again, after a reload).
+    Loaded { name: String, systems: Vec<String> },
+    /// It doesn't compile. `kept_previous` says whether an earlier version
+    /// keeps running.
+    CompileFailed {
+        name: String,
+        errors: Vec<String>,
+        kept_previous: bool,
+    },
+    /// A system trapped or ran out of fuel, so the mod stopped.
+    Disabled {
+        name: String,
+        system: String,
+        error: String,
+    },
+}
+
+/// Mods added from source text, by name.
+#[derive(Resource, Default)]
+struct SourceMods(HashMap<String, (Handle<OxeonSource>, Entity)>);
+
+/// Applies [`LoadModSource`] and [`UnloadMod`].
+fn apply_mod_sources(
+    mut commands: Commands,
+    mut loads: MessageReader<LoadModSource>,
+    mut unloads: MessageReader<UnloadMod>,
+    mut sources: ResMut<Assets<OxeonSource>>,
+    mut mods: ResMut<SourceMods>,
+) {
+    for LoadModSource { name, source } in loads.read() {
+        if let Some((handle, _)) = mods.0.get(name)
+            && let Some(mut existing) = sources.get_mut(handle)
+        {
+            existing.source = source.clone();
+            continue;
+        }
+        let handle = sources.add(OxeonSource {
+            source: source.clone(),
+            name: Some(name.clone()),
+        });
+        let entity = commands.spawn(OxeonMod(handle.clone())).id();
+        mods.0.insert(name.clone(), (handle, entity));
+    }
+    for UnloadMod { name } in unloads.read() {
+        // Dropping the last handles unloads the mod.
+        if let Some((_, entity)) = mods.0.remove(name) {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
 /// Compiles mods when they load or change. Recompiling replaces the
 /// running module; game state lives in the ECS, so nothing is lost. A
 /// version that doesn't compile leaves the previous one running.
@@ -220,6 +297,7 @@ fn compile_mods(
     bindings: Res<OxeonBindings>,
     runtime: Res<OxeonRuntime>,
     mut mods: ResMut<LoadedMods>,
+    mut reports: MessageWriter<ModReport>,
 ) {
     // A change can arrive as several events; handle each mod once.
     let mut changed = Vec::new();
@@ -231,20 +309,30 @@ fn compile_mods(
                     changed.push(*id);
                 }
             }
+            // A source given as text only gets these. (A file gets them too,
+            // a frame before `LoadedWithDependencies`: compiling it twice
+            // would run its `Startup` systems twice.)
+            AssetEvent::Added { id } | AssetEvent::Modified { id } => {
+                if sources.get(*id).is_some_and(|s| s.name.is_some()) && !changed.contains(id) {
+                    changed.push(*id);
+                }
+            }
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
                 mods.0.remove(id);
                 changed.retain(|c| c != id);
             }
-            _ => {}
         }
     }
     for id in changed {
         let Some(source) = sources.get(id) else {
             continue;
         };
-        let path = server
-            .get_path(id)
-            .map_or_else(|| "mod".to_owned(), |p| p.to_string());
+        let path = match &source.name {
+            Some(name) => name.clone(),
+            None => server
+                .get_path(id)
+                .map_or_else(|| "mod".to_owned(), |p| p.to_string()),
+        };
         let compiled = match oxeon_compiler::compile_with_prelude(&source.source, &bindings.prelude)
         {
             Ok(compiled) => compiled,
@@ -255,11 +343,20 @@ fn compile_mods(
                         e.render(&path, &source.source, RenderOptions::default())
                     );
                 }
-                if mods.0.contains_key(&id) {
+                let kept_previous = mods.0.contains_key(&id);
+                if kept_previous {
                     bevy_log::warn!(
                         "{path}: keeping the previous version until the errors are fixed"
                     );
                 }
+                reports.write(ModReport::CompileFailed {
+                    name: path.clone(),
+                    errors: errors
+                        .iter()
+                        .map(|e| e.render_plain(&path, &source.source))
+                        .collect(),
+                    kept_previous,
+                });
                 continue;
             }
         };
@@ -290,6 +387,10 @@ fn compile_mods(
         match instance {
             Ok(instance) => {
                 bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
+                reports.write(ModReport::Loaded {
+                    name: path.clone(),
+                    systems: compiled.systems.iter().map(|s| s.name.clone()).collect(),
+                });
                 let layouts = compiled
                     .layouts
                     .iter()
@@ -311,7 +412,14 @@ fn compile_mods(
                     },
                 );
             }
-            Err(e) => bevy_log::error!("{path}: {e}"),
+            Err(e) => {
+                bevy_log::error!("{path}: {e}");
+                reports.write(ModReport::CompileFailed {
+                    name: path.clone(),
+                    errors: vec![e.to_string()],
+                    kept_previous: mods.0.contains_key(&id),
+                });
+            }
         }
     }
 }
@@ -345,6 +453,11 @@ fn run_mods(world: &mut World) {
                         m.path,
                         system.name
                     );
+                    world.write_message(ModReport::Disabled {
+                        name: m.path.clone(),
+                        system: system.name.clone(),
+                        error: e,
+                    });
                     m.failed = true;
                     break;
                 }

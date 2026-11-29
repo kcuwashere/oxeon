@@ -395,3 +395,117 @@ fn each_call_gets_a_fresh_heap() {
     assert_eq!(score.changed, 42 + 100000);
     assert_eq!(score.added, before + 100, "the mod ran every frame");
 }
+
+/// Runs frames until the game reports on a mod (a source sent in one frame
+/// is compiled in the next), and returns the reports.
+fn next_reports(app: &mut App) -> Vec<ModReport> {
+    for _ in 0..5 {
+        app.update();
+        let reports: Vec<ModReport> = app
+            .world_mut()
+            .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+            .drain()
+            .collect();
+        if !reports.is_empty() {
+            return reports;
+        }
+    }
+    panic!("no report after 5 frames");
+}
+
+fn load_source(app: &mut App, source: &str) {
+    app.world_mut().write_message(LoadModSource {
+        name: "playground/heal.ox".to_owned(),
+        source: source.to_owned(),
+    });
+}
+
+/// Mods given as text (as a playground's editor does): loaded, replaced,
+/// kept when the new text doesn't compile, disabled when they fail, and
+/// unloaded, each with a report.
+#[test]
+fn mods_load_from_source_text_and_report() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(0.0)).id();
+    let healing = |amount: &str| {
+        format!(
+            "fn heal(mut q: Query<&mut Health>) {{ for mut h in &mut q {{ h.0 += {amount}; }} }}\n\
+             pub fn plugin(app: &mut App) {{ app.add_systems(Update, heal); }}"
+        )
+    };
+    load_source(&mut app, &healing("1.0"));
+    assert_eq!(
+        next_reports(&mut app),
+        [ModReport::Loaded {
+            name: "playground/heal.ox".to_owned(),
+            systems: vec!["heal".to_owned()],
+        }]
+    );
+    let after_load = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), after_load + 1.0);
+
+    // A new version replaces it.
+    load_source(&mut app, &healing("100.0"));
+    assert!(matches!(
+        &next_reports(&mut app)[..],
+        [ModReport::Loaded { .. }]
+    ));
+    let replaced = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), replaced + 100.0);
+
+    // One that doesn't compile: the previous version keeps running.
+    load_source(
+        &mut app,
+        "fn heal(q: Query<&mut Health>) { let x: u32 = 1.5; }",
+    );
+    match &next_reports(&mut app)[..] {
+        [
+            ModReport::CompileFailed {
+                name,
+                errors,
+                kept_previous,
+            },
+        ] => {
+            assert_eq!(name, "playground/heal.ox");
+            assert!(errors[0].contains("mismatched types"), "{errors:?}");
+            assert!(kept_previous);
+        }
+        other => panic!("{other:?}"),
+    }
+    let kept = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), kept + 100.0);
+
+    // One that runs forever: disabled, with the reason.
+    load_source(
+        &mut app,
+        "fn heal(mut q: Query<&mut Health>) { loop {} }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, heal); }",
+    );
+    let mut seen = next_reports(&mut app);
+    if !seen.iter().any(|r| matches!(r, ModReport::Disabled { .. })) {
+        seen.extend(next_reports(&mut app));
+    }
+    assert!(
+        seen.iter()
+            .any(|r| matches!(r, ModReport::Disabled { system, error, .. }
+            if system == "heal" && error.contains("fuel"))),
+        "{seen:?}"
+    );
+
+    // Unloaded: nothing runs any more.
+    load_source(&mut app, &healing("1.0"));
+    next_reports(&mut app);
+    app.world_mut().write_message(UnloadMod {
+        name: "playground/heal.ox".to_owned(),
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let unloaded = health(&app, e);
+    app.update();
+    app.update();
+    assert_eq!(health(&app, e), unloaded);
+}
