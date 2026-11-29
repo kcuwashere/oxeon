@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- `Vec<T>`: its methods are known, `v[i]` and `for x in &v` are typed, and turbofish calls (`f::<T>()`) are checked.
+
 - Borrow checking as you type: use after move, assigning to a variable that isn't `mut` (with a quick fix), changing something through a `&` reference, borrow conflicts (with non-lexical lifetimes) and returning references to locals.
 
 - `&dyn Trait`: methods are found through trait objects, and using a type that doesn't implement the trait as one is an error.

@@ -431,9 +431,68 @@ mod tests {
     }
 
     #[test]
+    fn vectors() {
+        use oxeon_runtime::Value::I32;
+        let src = "struct Point { x: i32, y: i32 }\n\
+                   trait Shape { fn area(&self) -> i32; }\n\
+                   struct Square { s: i32 }\n\
+                   struct Rect { w: i32, h: i32 }\n\
+                   impl Shape for Square { fn area(&self) -> i32 { self.s * self.s } }\n\
+                   impl Shape for Rect { fn area(&self) -> i32 { self.w * self.h } }\n\
+                   fn sum_to(n: i32) -> i32 {\n\
+                       let mut v = Vec::new();\n\
+                       let mut i = 1;\n\
+                       while i <= n { v.push(i); i += 1; }\n\
+                       let mut total = 0;\n\
+                       for x in &v { total += *x; }\n\
+                       total * 1000 + v.len() as i32\n\
+                   }\n\
+                   fn edit(n: i32) -> i32 {\n\
+                       let mut v: Vec<Point> = Vec::new();\n\
+                       let mut i = 0;\n\
+                       while i < n { v.push(Point { x: i, y: i * 10 }); i += 1; }\n\
+                       for p in &mut v { p.x += 1; }\n\
+                       v[0].y = 7;\n\
+                       let last = v.pop().unwrap();\n\
+                       v[0].x + v[0].y + last.x * 100 + last.y * 10000 + v.len() as i32 * 1000000\n\
+                   }\n\
+                   fn shapes(n: i32) -> i32 {\n\
+                       let a = Square { s: n };\n\
+                       let b = Rect { w: n, h: 2 };\n\
+                       let mut list: Vec<&dyn Shape> = Vec::new();\n\
+                       list.push(&a);\n\
+                       list.push(&b);\n\
+                       let mut total = 0;\n\
+                       for s in &list { total += s.area(); }\n\
+                       total\n\
+                   }\n\
+                   fn out_of_range(n: i32) -> i32 { let mut v = Vec::new(); v.push(n); v[3] }\n\
+                   fn options(n: i32) -> i32 {\n\
+                       let mut v = Vec::new();\n\
+                       v.push(n);\n\
+                       let a = match v.get(0) { Some(x) => *x, None => -1 };\n\
+                       let b = match v.get(5) { Some(x) => *x, None => -1 };\n\
+                       a * 10 + b + if v.is_empty() { 1000 } else { 0 }\n\
+                   }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args);
+        // Growing past the first capacity (4) copies the elements.
+        assert_eq!(call("sum_to", &[I32(10)]).unwrap(), [I32(55 * 1000 + 10)]);
+        // Elements changed through `&mut`, by index, and popped by value.
+        assert_eq!(
+            call("edit", &[I32(3)]).unwrap(),
+            [I32(1 + 7 + 3 * 100 + 20 * 10000 + 2 * 1000000)]
+        );
+        // A list of trait objects.
+        assert_eq!(call("shapes", &[I32(3)]).unwrap(), [I32(9 + 6)]);
+        // Indexing past the end traps instead of reading garbage.
+        assert!(call("out_of_range", &[I32(1)]).is_err());
+        assert_eq!(call("options", &[I32(4)]).unwrap(), [I32(40 - 1)]);
+    }
+
+    #[test]
     fn compiles_supported_functions() {
         let compiled =
-            super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: Vec<u8>) {}").unwrap();
+            super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: [u8; 4]) {}").unwrap();
         let names: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["square"]);
         assert_eq!(compiled.functions[0].params, ["i32"]);

@@ -58,7 +58,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] The language server knows the built-in prelude (`Option`, `Result`, Bevy's types) and the game's types (from the bindings file `OxeonPlugin` writes)
 - [x] Monomorphization
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
-- [ ] `Box<dyn Trait>` and collections of trait objects (needs an allocator)
+- [x] A heap: a bump allocator over a per-call arena, with a memory limit
+- [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `clear`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
+- [ ] `vec![..]`, `Box<T>` and `Box<dyn Trait>`, `String`, slices; collections in components
 - [ ] Panics as traps
 - [ ] Reflection metadata in a custom section
 - [ ] Inline WAT in `unsafe` blocks

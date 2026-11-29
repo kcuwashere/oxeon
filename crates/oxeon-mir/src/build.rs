@@ -15,8 +15,8 @@ use oxeon_diagnostics::Span;
 
 use crate::adt::{AdtTable, lower_ty};
 use crate::{
-    AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, HostFn, Local,
-    LocalDecl, Operand, Place, Projection, Rvalue, Statement, StatementInfo, StatementKind,
+    AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, HostFn, Intrinsic,
+    Local, LocalDecl, Operand, Place, Projection, Rvalue, Statement, StatementInfo, StatementKind,
     Terminator,
 };
 
@@ -201,6 +201,8 @@ struct Builder<'a> {
     captured: HashMap<DefId, Place>,
     /// The source of the statements being made.
     span: Span,
+    /// The place being lowered is written to (for `v[i] = ..`).
+    writing: bool,
 }
 
 impl<'a> Builder<'a> {
@@ -227,6 +229,7 @@ impl<'a> Builder<'a> {
             env: None,
             captured: HashMap::new(),
             span: Span::default(),
+            writing: false,
         }
     }
 
@@ -493,13 +496,13 @@ impl Builder<'_> {
             },
             ExprKind::Assign { lhs, rhs } => {
                 let v = self.expr(rhs)?;
-                let place = self.place(lhs)?;
+                let place = self.place_for_write(lhs)?;
                 self.assign_as(place, Rvalue::Use(v), StatementKind::User);
                 Ok(Operand::unit())
             }
             ExprKind::AssignOp { op, lhs, rhs } => {
                 let v = self.expr(rhs)?;
-                let place = self.place(lhs)?;
+                let place = self.place_for_write(lhs)?;
                 let place_ty = self.ty(lhs)?;
                 let combined = self.rvalue_temp(
                     place_ty,
@@ -539,6 +542,13 @@ impl Builder<'_> {
                 let def = self
                     .path_def(path)
                     .ok_or("calls a function that isn't defined in this file")?;
+                if let Some(kind) = self.intrinsic(def, e.span) {
+                    let mut operands = Vec::new();
+                    for a in args {
+                        operands.push(self.expr(a)?);
+                    }
+                    return Ok(self.intrinsic_call(kind, operands, ty));
+                }
                 if let Some(kind) = self.constructor(def) {
                     // `Point(1, 2)`, `Shape::Circle(r)`
                     let mut fields = Vec::new();
@@ -574,8 +584,18 @@ impl Builder<'_> {
                 if let Some(host) = self.host_method(def) {
                     return self.host_command(host, receiver, args, ty);
                 }
-                // A method of a `&dyn Trait`: through its method table.
-                if let Ty::Ref(_, inner) = self.ty(receiver)?
+                // A method of a `&dyn Trait` (through any more references,
+                // like `&&dyn Trait` from iterating a `Vec<&dyn Trait>`):
+                // through its method table.
+                let mut receiver_ty = self.ty(receiver)?;
+                let mut extra_refs = 0;
+                while let Ty::Ref(_, inner) = &receiver_ty
+                    && matches!(inner.as_ref(), Ty::Ref(..))
+                {
+                    receiver_ty = (**inner).clone();
+                    extra_refs += 1;
+                }
+                if let Ty::Ref(_, inner) = receiver_ty.clone()
                     && let Ty::Dyn(trait_def) = *inner
                 {
                     let method = self
@@ -583,7 +603,16 @@ impl Builder<'_> {
                         .get(&trait_def)
                         .and_then(|ms| ms.iter().position(|m| *m == def))
                         .ok_or("calls a `dyn` method it can't find")?;
-                    let mut operands = vec![self.expr(receiver)?];
+                    let fat = if extra_refs == 0 {
+                        self.expr(receiver)?
+                    } else {
+                        let mut place = self.place_or_temp(receiver)?;
+                        for _ in 0..extra_refs {
+                            place.projection.push(Projection::Deref);
+                        }
+                        Operand::Copy(place)
+                    };
+                    let mut operands = vec![fat];
                     for a in args {
                         operands.push(self.expr(a)?);
                     }
@@ -645,6 +674,9 @@ impl Builder<'_> {
                 body,
             } => match self.query_of(iter) {
                 Some(q) => self.for_query(label.as_ref(), pat, q, body),
+                None if self.vec_elem(&self.ty(iter)?).is_some() => {
+                    self.for_vec(label.as_ref(), pat, iter, body)
+                }
                 None => self.for_range(label.as_ref(), pat, iter, body),
             },
             ExprKind::Break { label, value } => {
@@ -707,10 +739,13 @@ impl Builder<'_> {
                 }
                 Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, values)))
             }
-            ExprKind::Index { .. } => Err("indexes an array or slice".to_owned()),
+            ExprKind::Index { .. } => Ok(Operand::Copy(self.place(e)?)),
             ExprKind::Ref { mutability, expr } => {
-                let place = self.place_or_temp(expr)?;
                 let m = *mutability == ast::Mutability::Mut;
+                let saved = std::mem::replace(&mut self.writing, m);
+                let place = self.place_or_temp(expr);
+                self.writing = saved;
+                let place = place?;
                 Ok(self.rvalue_temp(ty, Rvalue::Ref(m, place)))
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty),
@@ -1072,6 +1107,192 @@ impl Builder<'_> {
         }
     }
 
+    /// A call of one of the prelude's memory intrinsics, by name.
+    fn intrinsic(&self, def: DefId, span: oxeon_diagnostics::Span) -> Option<Intrinsic> {
+        let d = self.res.def(def);
+        if d.parent.is_some() || !d.name.starts_with("__") {
+            return None;
+        }
+        let ty_arg = || {
+            self.types
+                .call_type_args
+                .get(&span)
+                .and_then(|a| a.first())
+                .map(|t| t.subst(&self.subst))
+                .unwrap_or(Ty::Unknown)
+        };
+        Some(match d.name.as_str() {
+            "__alloc" => Intrinsic::Alloc,
+            "__size_of" => Intrinsic::SizeOf(ty_arg()),
+            "__align_of" => Intrinsic::AlignOf(ty_arg()),
+            "__write" => Intrinsic::Write(ty_arg()),
+            "__read" => Intrinsic::Read(ty_arg()),
+            "__ref" | "__mut" => Intrinsic::Ref(ty_arg()),
+            "__copy" => Intrinsic::Copy,
+            _ => return None,
+        })
+    }
+
+    fn intrinsic_call(&mut self, kind: Intrinsic, args: Vec<Operand>, ty: Ty) -> Operand {
+        let dest = self.temp(ty);
+        let target = self.new_block();
+        self.terminate(Terminator::Intrinsic {
+            kind,
+            args,
+            dest: Place::local(dest),
+            target,
+        });
+        self.current = target;
+        Operand::Copy(Place::local(dest))
+    }
+
+    /// `T` for a `Vec<T>` or a reference to one.
+    fn vec_elem(&self, ty: &Ty) -> Option<Ty> {
+        let mut ty = ty;
+        while let Ty::Ref(_, inner) = ty {
+            ty = inner;
+        }
+        match ty {
+            Ty::Adt(d, args) if self.res.def(*d).name == "Vec" => args.first().cloned(),
+            _ => None,
+        }
+    }
+
+    /// A field of the `Vec` behind the reference in `vec_ref`.
+    fn vec_field(vec_ref: Local, name: &str) -> Operand {
+        let mut p = Place::local(vec_ref);
+        p.projection.push(Projection::Deref);
+        p.projection.push(Projection::Field {
+            name: name.to_owned(),
+            ty: Ty::Int(IntTy::Usize),
+        });
+        Operand::Copy(p)
+    }
+
+    /// `v[i]` on a `Vec`: borrows `v` (mutably when assigned through),
+    /// checks `i` (out of range traps, like Rust's panic), and is the
+    /// element behind a reference.
+    fn index_place(&mut self, vec: &ast::Expr, index: &ast::Expr) -> Result<Place> {
+        let vec_ty = self.ty(vec)?;
+        let elem = self
+            .vec_elem(&vec_ty)
+            .ok_or("indexes something that isn't a `Vec`")?;
+        let mutable = self.writing;
+        // The `Vec` itself, through however many references.
+        let mut place = self.place_or_temp(vec)?;
+        let mut ty = vec_ty;
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
+        let ref_ty = Ty::Ref(mutable, Box::new(ty));
+        let r = self.temp(ref_ty);
+        self.assign(Place::local(r), Rvalue::Ref(mutable, place));
+        let i = self.expr(index)?;
+        let len = Self::vec_field(r, "len");
+        let ok = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, i.clone(), len));
+        let in_range = self.new_block();
+        let out_of_range = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr: ok,
+            targets: vec![(0, out_of_range)],
+            otherwise: in_range,
+        });
+        self.current = out_of_range;
+        self.terminate(Terminator::Unreachable);
+        self.current = in_range;
+        let element = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![Self::vec_field(r, "ptr"), i],
+            Ty::Ref(mutable, Box::new(elem)),
+        );
+        let Operand::Copy(mut p) = element else {
+            unreachable!("intrinsic results are places")
+        };
+        p.projection.push(Projection::Deref);
+        Ok(p)
+    }
+
+    /// `for x in &v` / `&mut v` (or `v.iter()`): a reference to each element.
+    fn for_vec(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        iter: &ast::Expr,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let PatKind::Ident {
+            name, sub: None, ..
+        } = &pat.kind
+        else {
+            return Err("uses a pattern in a `for` loop over a `Vec`".to_owned());
+        };
+        let iter_ty = self.ty(iter)?;
+        let elem = self.vec_elem(&iter_ty).expect("checked by the caller");
+        let mutable = matches!(iter_ty, Ty::Ref(true, _));
+        let v = self.expr(iter)?;
+        let r = self.temp(iter_ty);
+        self.assign(Place::local(r), Rvalue::Use(v));
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let i = self.temp(usize_ty.clone());
+        self.assign(
+            Place::local(i),
+            Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+        );
+        let header = self.new_block();
+        let body_bb = self.new_block();
+        let latch = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+        let more = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(
+                BinaryOp::Lt,
+                Operand::Copy(Place::local(i)),
+                Self::vec_field(r, "len"),
+            ),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: more,
+            targets: vec![(0, exit)],
+            otherwise: body_bb,
+        });
+        self.current = body_bb;
+        let x = self.bind(name)?;
+        let element = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![Self::vec_field(r, "ptr"), Operand::Copy(Place::local(i))],
+            Ty::Ref(mutable, Box::new(elem)),
+        );
+        self.assign_as(
+            Place::local(x),
+            Rvalue::Use(element),
+            StatementKind::Binding,
+        );
+        self.loops.push(LoopScope {
+            label: label.map(|l| l.name.clone()),
+            break_to: exit,
+            continue_to: latch,
+            result: None,
+        });
+        self.block(body)?;
+        self.loops.pop();
+        self.goto(latch);
+        self.current = latch;
+        self.assign(
+            Place::local(i),
+            Rvalue::Binary(
+                BinaryOp::Add,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty, 1),
+            ),
+        );
+        self.goto(header);
+        self.current = exit;
+        Ok(Operand::unit())
+    }
+
     /// How to build a value of the struct or variant `def`.
     fn constructor(&self, def: DefId) -> Option<AggregateKind> {
         if self.adts.structs.contains_key(&def) {
@@ -1088,6 +1309,15 @@ impl Builder<'_> {
             Some(m) => Some(Ty::Ref(*m, Box::new(Ty::Unknown))),
             None => Some(Ty::Unknown),
         }
+    }
+
+    /// The place an assignment writes to (an indexed `Vec` is borrowed
+    /// mutably for it).
+    fn place_for_write(&mut self, e: &ast::Expr) -> Result<Place> {
+        let saved = std::mem::replace(&mut self.writing, true);
+        let place = self.place(e);
+        self.writing = saved;
+        place
     }
 
     /// The place an expression denotes: a variable, `(*p).field`, `*p`.
@@ -1119,6 +1349,7 @@ impl Builder<'_> {
                 });
                 Ok(place)
             }
+            ExprKind::Index { expr, index } => self.index_place(expr, index),
             ExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
@@ -1139,6 +1370,7 @@ impl Builder<'_> {
                 .is_some_and(|d| self.vars.contains_key(&d) || self.captured.contains_key(&d)),
             ExprKind::Paren(inner) => return self.place_or_temp(inner),
             ExprKind::Field { .. }
+            | ExprKind::Index { .. }
             | ExprKind::Unary {
                 op: UnaryOp::Deref, ..
             } => true,

@@ -458,6 +458,17 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         &ConstExpr::i32_const(DATA_BASE as i32),
     );
     export_section.export("oxeon_data_base", ExportKind::Global, 1);
+    // The heap: a bump allocator over the call's arena. The host moves it
+    // past its data before each call, which also frees everything.
+    global_section.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(DATA_BASE as i32),
+    );
+    export_section.export("oxeon_heap", ExportKind::Global, 2);
     module.section(&type_section);
     if n_imports > 0 {
         module.section(&import_section);
@@ -819,6 +830,11 @@ fn add_fn<'a>(
     out: &mut Vec<Candidate<'a>>,
     generic: &mut HashMap<DefId, GenericFn<'a>>,
 ) {
+    // The prelude's memory intrinsics are code generation's own; their
+    // declarations aren't compiled.
+    if f.sig.name.name.starts_with("__") {
+        return;
+    }
     let mut params = impl_generics.to_vec();
     params.extend(generic_params(cx.res, f));
     if params.is_empty() {

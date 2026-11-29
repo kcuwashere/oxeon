@@ -361,6 +361,27 @@ pub enum Rvalue {
     },
 }
 
+/// Memory operations behind the prelude's `Vec` (and indexing). Addresses
+/// are `usize`s in the mod's memory.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Intrinsic {
+    /// `__alloc(size, align)`: fresh memory from the call's arena.
+    Alloc,
+    SizeOf(Ty),
+    AlignOf(Ty),
+    /// `__write(addr, value)`: stores a value of this type.
+    Write(Ty),
+    /// `__read(addr)`: loads (moves out) a value of this type.
+    Read(Ty),
+    /// `__ref(addr)` / `__mut(addr)`: a reference to the value there.
+    Ref(Ty),
+    /// `__copy(dst, src, len)`.
+    Copy,
+    /// A reference to element `index` of an array of this type starting at
+    /// `base` (args: base, index).
+    ElementRef(Ty),
+}
+
 /// What a mod asks the host to do. Commands are queued and applied after
 /// the system returns, like Bevy's.
 #[derive(Debug, Clone, PartialEq)]
@@ -407,6 +428,14 @@ pub enum Terminator {
         dest: Place,
         target: BasicBlock,
     },
+    /// A memory operation code generation does directly (see
+    /// [`Intrinsic`]), then continues at `target`.
+    Intrinsic {
+        kind: Intrinsic,
+        args: Vec<Operand>,
+        dest: Place,
+        target: BasicBlock,
+    },
     /// Calls the body of the closure with this id. The first argument is
     /// the closure value (its captures).
     CallClosure {
@@ -449,6 +478,7 @@ impl Terminator {
                 .collect(),
             Terminator::Call { target, .. } => target.iter().copied().collect(),
             Terminator::HostCall { target, .. }
+            | Terminator::Intrinsic { target, .. }
             | Terminator::CallClosure { target, .. }
             | Terminator::CallDyn { target, .. } => {
                 vec![*target]

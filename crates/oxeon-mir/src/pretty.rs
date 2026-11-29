@@ -212,6 +212,20 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 target.0
             )
         }
+        Terminator::Intrinsic {
+            kind,
+            args,
+            dest,
+            target,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
+            format!(
+                "{} = {kind:?}({}) -> bb{}",
+                place_str(dest),
+                args.join(", "),
+                target.0
+            )
+        }
         Terminator::CallDyn {
             trait_def,
             method,

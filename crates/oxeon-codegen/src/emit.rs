@@ -31,8 +31,8 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use oxeon_mir::{
-    AggregateKind, BasicBlock, Body, ConstValue, HostFn, Operand, Place, Projection, Rvalue,
-    Statement, Terminator,
+    AggregateKind, BasicBlock, Body, ConstValue, HostFn, Intrinsic, Operand, Place, Projection,
+    Rvalue, Statement, Terminator,
 };
 use oxeon_syntax::ast::{BinaryOp, UnaryOp};
 use oxeon_types::{DefId, Ty};
@@ -45,6 +45,8 @@ use crate::{
 
 /// The stack pointer global.
 const SP: u32 = 0;
+/// The heap pointer global (the next free byte of the call's arena).
+const HEAP: u32 = 2;
 
 /// How a MIR local is stored.
 #[derive(Clone)]
@@ -471,6 +473,15 @@ impl Emitter<'_, '_> {
                 self.emit(I::Return);
             }
             Terminator::Unreachable => self.emit(I::Unreachable),
+            Terminator::Intrinsic {
+                kind,
+                args,
+                dest,
+                target,
+            } => {
+                self.intrinsic(kind, args, dest)?;
+                self.branch(x, *target)?;
+            }
             Terminator::CallDyn {
                 method,
                 args,
@@ -588,6 +599,142 @@ impl Emitter<'_, '_> {
             self.store_result(dest, s)?;
         }
         Ok(())
+    }
+
+    /// The prelude's memory operations.
+    fn intrinsic(&mut self, kind: &Intrinsic, args: &[Operand], dest: &Place) -> Result<()> {
+        let u32_s = Scalar::I32 {
+            signed: false,
+            bits: 32,
+        };
+        // An argument kept in a local, to use more than once.
+        let local_of = |e: &mut Self, op: &Operand| -> Result<u32> {
+            let w = e.new_local(u32_s);
+            e.operand(op)?;
+            e.emit(I::LocalSet(w));
+            Ok(w)
+        };
+        match kind {
+            Intrinsic::Alloc => {
+                let size = local_of(self, &args[0])?;
+                let align = local_of(self, &args[1])?;
+                let p = self.new_local(u32_s);
+                let end = self.new_local(u32_s);
+                // p = (heap + align - 1) & -align
+                self.emit(I::GlobalGet(HEAP));
+                self.emit(I::LocalGet(align));
+                self.emit(I::I32Add);
+                self.emit(I::I32Const(1));
+                self.emit(I::I32Sub);
+                self.emit(I::I32Const(0));
+                self.emit(I::LocalGet(align));
+                self.emit(I::I32Sub);
+                self.emit(I::I32And);
+                self.emit(I::LocalTee(p));
+                self.emit(I::LocalGet(size));
+                self.emit(I::I32Add);
+                self.emit(I::LocalTee(end));
+                // A size that wraps around would reach the stack: trap.
+                self.emit(I::LocalGet(p));
+                self.emit(I::I32LtU);
+                self.emit(I::If(BlockType::Empty));
+                self.emit(I::Unreachable);
+                self.emit(I::End);
+                // Grow memory to fit (past the limit, growing traps).
+                self.emit(I::LocalGet(end));
+                self.emit(I::MemorySize(0));
+                self.emit(I::I32Const(16));
+                self.emit(I::I32Shl);
+                self.emit(I::I32GtU);
+                self.emit(I::If(BlockType::Empty));
+                self.emit(I::LocalGet(end));
+                self.emit(I::MemorySize(0));
+                self.emit(I::I32Const(16));
+                self.emit(I::I32Shl);
+                self.emit(I::I32Sub);
+                self.emit(I::I32Const(0xFFFF));
+                self.emit(I::I32Add);
+                self.emit(I::I32Const(16));
+                self.emit(I::I32ShrU);
+                self.emit(I::MemoryGrow(0));
+                self.emit(I::I32Const(-1));
+                self.emit(I::I32Eq);
+                self.emit(I::If(BlockType::Empty));
+                self.emit(I::Unreachable);
+                self.emit(I::End);
+                self.emit(I::End);
+                self.emit(I::LocalGet(end));
+                self.emit(I::GlobalSet(HEAP));
+                self.emit(I::LocalGet(p));
+                self.store_result(dest, u32_s)
+            }
+            Intrinsic::SizeOf(t) | Intrinsic::AlignOf(t) => {
+                let layout = self.lcx.layout(t)?;
+                let v = if matches!(kind, Intrinsic::SizeOf(_)) {
+                    layout.size
+                } else {
+                    layout.align.max(1)
+                };
+                self.emit(I::I32Const(v as i32));
+                self.store_result(dest, u32_s)
+            }
+            Intrinsic::Write(t) => {
+                let addr = local_of(self, &args[0])?;
+                match self.class(t)? {
+                    Class::None => Ok(()),
+                    Class::Scalar(s) => {
+                        self.emit(I::LocalGet(addr));
+                        self.operand(&args[1])?;
+                        self.store(s, 0);
+                        Ok(())
+                    }
+                    Class::Memory(_) => self.copy_operand_to(&args[1], addr, 0),
+                }
+            }
+            Intrinsic::Read(t) => {
+                let addr = local_of(self, &args[0])?;
+                match self.class(t)? {
+                    Class::None => Ok(()),
+                    Class::Scalar(s) => {
+                        self.emit(I::LocalGet(addr));
+                        self.load(s, 0);
+                        self.store_result(dest, s)
+                    }
+                    Class::Memory(layout) => {
+                        let Access::Memory { base, offset, .. } = self.access(dest)? else {
+                            return Err("reads a struct into a place it can't address".to_owned());
+                        };
+                        self.push_address(base, offset);
+                        self.emit(I::LocalGet(addr));
+                        self.copy_bytes(layout.size);
+                        Ok(())
+                    }
+                }
+            }
+            Intrinsic::Ref(_) => {
+                self.operand(&args[0])?;
+                self.store_result(dest, POINTER)
+            }
+            Intrinsic::Copy => {
+                for a in args {
+                    self.operand(a)?;
+                }
+                self.emit(I::MemoryCopy {
+                    src_mem: 0,
+                    dst_mem: 0,
+                });
+                Ok(())
+            }
+            Intrinsic::ElementRef(t) => {
+                let size = self.lcx.layout(t)?.size;
+                self.operand(&args[0])?;
+                self.operand(&args[1])?;
+                self.emit(I::I32Const(size as i32));
+                self.emit(I::I32Mul);
+                self.emit(I::I32Add);
+                self.store_result(dest, POINTER)
+            }
+        }
     }
 
     /// Calls method slot `method` of the `&dyn Trait` in `args[0]`: its data

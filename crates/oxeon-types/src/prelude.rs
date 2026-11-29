@@ -59,6 +59,66 @@ impl<T, E> Result<T, E> {
     /// The value, or `f(error)`.
     pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T { match self { Ok(v) => v, Err(e) => f(e) } }
 }
+
+/// A list that grows (Rust's `Vec`). Its memory lasts for the system call
+/// it's made in (mods keep state in components).
+pub struct Vec<T> { ptr: usize, len: usize, cap: usize }
+
+impl<T> Vec<T> {
+    /// An empty list.
+    pub fn new() -> Vec<T> { Vec { ptr: 0, len: 0, cap: 0 } }
+    /// The number of elements.
+    pub fn len(&self) -> usize { self.len }
+    /// Whether there are no elements.
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    /// Adds an element at the end.
+    pub fn push(&mut self, value: T) {
+        if self.len == self.cap { self.grow(); }
+        __write(self.ptr + self.len * __size_of::<T>(), value);
+        self.len += 1;
+    }
+    /// Removes the last element, if there is one.
+    pub fn pop(&mut self) -> Option<T> {
+        if self.len == 0 { None } else { self.len -= 1; Some(__read(self.ptr + self.len * __size_of::<T>())) }
+    }
+    /// The element at `index`, if there is one.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index < self.len { Some(__ref(self.ptr + index * __size_of::<T>())) } else { None }
+    }
+    /// The element at `index`, to change, if there is one.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index < self.len { Some(__mut(self.ptr + index * __size_of::<T>())) } else { None }
+    }
+    /// The first element, if there is one.
+    pub fn first(&self) -> Option<&T> { self.get(0) }
+    /// The last element, if there is one.
+    pub fn last(&self) -> Option<&T> { if self.len == 0 { None } else { self.get(self.len - 1) } }
+    /// Removes every element.
+    pub fn clear(&mut self) { self.len = 0; }
+    /// The elements, for `for x in v.iter()`.
+    pub fn iter(&self) -> &Vec<T> { self }
+    /// The elements to change, for `for x in v.iter_mut()`.
+    pub fn iter_mut(&mut self) -> &mut Vec<T> { self }
+    fn grow(&mut self) {
+        let size = __size_of::<T>();
+        let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
+        let ptr = __alloc(cap * size, __align_of::<T>());
+        __copy(ptr, self.ptr, self.len * size);
+        self.ptr = ptr;
+        self.cap = cap;
+    }
+}
+
+// Memory intrinsics, for the prelude's own types. Code generation does
+// these directly; their bodies never run.
+pub fn __alloc(size: usize, align: usize) -> usize { panic!() }
+pub fn __size_of<T>() -> usize { panic!() }
+pub fn __align_of<T>() -> usize { panic!() }
+pub fn __write<T>(addr: usize, value: T) { panic!() }
+pub fn __read<T>(addr: usize) -> T { panic!() }
+pub fn __ref<'a, T>(addr: usize) -> &'a T { panic!() }
+pub fn __mut<'a, T>(addr: usize) -> &'a mut T { panic!() }
+pub fn __copy(dst: usize, src: usize, len: usize) { panic!() }
 "#;
 
 /// Bevy's types that every game provides to mods: the clock (filled from
