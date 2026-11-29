@@ -30,6 +30,7 @@
     "keywords": "Bevy, modding, scripting language, Rust, WebAssembly, Wasmtime"
   }
   </script>
+  <link rel="alternate" type="text/plain" href="/llms-full.txt" title="Oxeon documentation as plain text">
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -43,10 +44,10 @@
       </a>
       <nav aria-label="Main">
         <ul>
-          <li><a href="#features">Features</a></li>
-          <li><a href="#how">How it works</a></li>
-          <li><a href="#start">Get started</a></li>
-          <li><a href="#roadmap">Roadmap</a></li>
+          <li class="nav-wide"><a href="#features">Features</a></li>
+          <li><a href="/learn/">Learn</a></li>
+          <li><a href="/examples/">Examples</a></li>
+          <li class="nav-wide"><a href="#roadmap">Roadmap</a></li>
           <li><a class="nav-gh" href="https://github.com/kcuwashere/oxeon">GitHub</a></li>
         </ul>
       </nav>
@@ -66,7 +67,7 @@
           </p>
           <div class="cta">
             <a class="btn btn-primary" href="#start">Get started</a>
-            <a class="btn btn-ghost" href="https://github.com/kcuwashere/oxeon">View on GitHub</a>
+            <a class="btn btn-ghost" href="/learn/">Read the guide</a>
           </div>
         </div>
 
@@ -146,8 +147,8 @@
           <h2>Get started</h2>
           <p class="section-lede">Add the plugin to your Bevy app, then drop <code>.ox</code> files into your assets folder.</p>
           <p class="note">
-            Oxeon is in early development. Mods run today, with a first slice of the language: numbers, structs, control flow and methods, systems over <code>Res&lt;Time&gt;</code> and <code>Query</code>s of the components you expose. Enums, generics, <code>Commands</code> and mod-defined components come next.
-            Follow along on <a href="https://github.com/kcuwashere/oxeon">GitHub</a>.
+            Oxeon is in early development. Mods run today, with a first slice of the language: numbers, structs, enums, <code>match</code>, generics, closures, <code>Option</code> and <code>Result</code> with <code>?</code>, and methods. Their systems use your resources, messages and <code>Query</code>s with filters, <code>Commands</code>, and components of their own. Traits, strings and collections come next.
+            The <a href="/learn/#what-works-today">guide</a> lists exactly what works, and the <a href="/examples/mods/">examples</a> show mods that run today.
           </p>
           <div class="editor-card">
             <h3>Editor support</h3>
@@ -202,9 +203,9 @@
           <li class="done"><strong>Foundations</strong><span>Workspace, lexer, sandboxed runtime, Bevy asset loading</span></li>
           <li class="done"><strong>Parser</strong><span>The full Rust subset, with error recovery</span></li>
           <li class="done"><strong>Editor tooling</strong><span>Language server and VS Code extension</span></li>
-          <li class="current"><strong>Semantics</strong><span>Name resolution and a first slice of type checking done; MIR and borrow checking next</span></li>
-          <li class="current"><strong>Code generation</strong><span>First slice compiles to WebAssembly; enums, generics and inline WAT next</span></li>
-          <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings; <code>Commands</code> and more schedules next</span></li>
+          <li class="current"><strong>Semantics</strong><span>Name resolution, type checking with generics and closures, and MIR done; traits and borrow checking next</span></li>
+          <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, <code>Option</code> and <code>Result</code> compile; traits, strings and inline WAT next</span></li>
+          <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings, <code>Commands</code>, resources, messages and their own components; more schedules and parallel systems next</span></li>
           <li><strong>Mod features</strong><span>Hot reload, async, sandboxed macros</span></li>
         </ol>
         <p class="roadmap-more"><a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">Full roadmap on GitHub &rarr;</a></p>
