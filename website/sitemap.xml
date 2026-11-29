@@ -2,23 +2,23 @@
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
   <url><loc>https://oxeon.dev/</loc><lastmod>2026-11-29</lastmod></url>
   <url><loc>https://oxeon.dev/learn/</loc><lastmod>2026-11-30</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/play/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/mods/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/basics/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/structs-enums/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/pattern-matching/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/traits-generics/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/ownership/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/closures-iterators/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/error-handling/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/modules/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/const-eval/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/async/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/ecs/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/reflection/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/macros/</loc><lastmod>2026-11-29</lastmod></url>
-  <url><loc>https://oxeon.dev/examples/wasm-instructions/</loc><lastmod>2026-11-29</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/play/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/mods/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/basics/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/structs-enums/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/pattern-matching/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/traits-generics/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/ownership/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/closures-iterators/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/error-handling/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/modules/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/const-eval/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/async/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/ecs/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/reflection/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/macros/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/examples/wasm-instructions/</loc><lastmod>2026-11-30</lastmod></url>
   <url><loc>https://oxeon.dev/docs/latest/</loc><lastmod>2026-11-30</lastmod></url>
   <url><loc>https://oxeon.dev/docs/latest/introduction/</loc><lastmod>2026-11-30</lastmod></url>
   <url><loc>https://oxeon.dev/docs/latest/installation/</loc><lastmod>2026-11-30</lastmod></url>
