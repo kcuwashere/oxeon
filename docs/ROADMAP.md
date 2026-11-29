@@ -10,6 +10,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `oxeon-runtime`: Wasmtime engine, fuel limits, NaN canonicalization
 - [x] `OxeonPlugin`: `.ox` asset loader that compiles each mod on load
 - [x] `oxeon` CLI: `lex`, `check`, `build`
+- [x] Syntax examples for every feature (`examples/syntax`), checked by a lexing test
 
 ## M1: Parser
 
@@ -20,6 +21,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] Rich diagnostic rendering with source snippets
 - [ ] `oxeon parse` CLI subcommand that dumps the AST
 - [ ] Raw string literals in the lexer
+- [ ] Every file in `examples/syntax` parses
 
 ## M2: Semantics
 
