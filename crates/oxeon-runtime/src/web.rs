@@ -1,0 +1,465 @@
+//! The web backend: the browser's own WebAssembly engine, through
+//! `js-sys`. Browsers have no fuel, so only metered modules are accepted
+//! (Oxeon's code generation meters every module, see [`FUEL_GLOBAL`]), and
+//! a module's memory must declare a maximum within the limit.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
+use js_sys::{Array, Function, Object, Reflect, Uint8Array, WebAssembly};
+use wasm_bindgen::closure::Closure;
+use wasm_bindgen::{JsCast, JsValue};
+
+use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
+
+/// The browser compiles modules itself; this only holds the policy.
+#[derive(Clone)]
+pub struct Runtime {
+    config: RuntimeConfig,
+}
+
+impl Runtime {
+    pub fn new(config: RuntimeConfig) -> Result<Self, RuntimeError> {
+        Ok(Self { config })
+    }
+
+    /// Checks a WebAssembly binary against the sandbox's rules and compiles
+    /// it.
+    pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
+        let info = ModuleInfo::read(wasm).map_err(RuntimeError::Compile)?;
+        if !info.metered {
+            return Err(RuntimeError::Compile(format!(
+                "the module isn't metered (it exports no `{FUEL_GLOBAL}` global), so it could run forever"
+            )));
+        }
+        if let Some(pages) = info.memory_max {
+            if pages.saturating_mul(65536) > self.config.max_memory_bytes as u64 {
+                return Err(RuntimeError::Compile(format!(
+                    "the module's memory may grow to {} MiB, past the limit of {} MiB",
+                    (pages * 65536) >> 20,
+                    self.config.max_memory_bytes >> 20
+                )));
+            }
+        } else if info.has_memory {
+            return Err(RuntimeError::Compile(
+                "the module's memory has no maximum size".to_owned(),
+            ));
+        }
+        let module = WebAssembly::Module::new(&Uint8Array::from(wasm).into())
+            .map_err(|e| RuntimeError::Compile(message(&e)))?;
+        Ok(LoadedModule { module, info })
+    }
+
+    /// Creates an isolated instance with its own memory and fuel budget.
+    pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
+        let state = Rc::new(RefCell::new(HostState::default()));
+        let (imports, closures) = host_functions(&state);
+        let instance = WebAssembly::Instance::new(&module.module, &imports)
+            .map_err(|e| RuntimeError::Instantiate(message(&e)))?;
+        let exports = instance.exports();
+        if let Ok(memory) = Reflect::get(&exports, &"memory".into())
+            && let Ok(memory) = memory.dyn_into::<WebAssembly::Memory>()
+        {
+            state.borrow_mut().memory = Some(memory);
+        }
+        let mut instance = ModInstance {
+            exports,
+            signatures: module.info.exports.clone(),
+            state,
+            _closures: closures,
+            fuel: self.config.fuel_per_instance,
+        };
+        instance.refuel()?;
+        Ok(instance)
+    }
+}
+
+pub struct LoadedModule {
+    module: WebAssembly::Module,
+    info: ModuleInfo,
+}
+
+/// What the sandbox needs to know about a module, read from its binary
+/// (JavaScript doesn't show a function's parameter types).
+#[derive(Clone, Default)]
+struct ModuleInfo {
+    exports: HashMap<String, (Vec<ValueKind>, Vec<ValueKind>)>,
+    metered: bool,
+    has_memory: bool,
+    memory_max: Option<u64>,
+}
+
+impl ModuleInfo {
+    fn read(wasm: &[u8]) -> Result<Self, String> {
+        use wasmparser::{CompositeInnerType, ExternalKind, Parser, Payload, TypeRef, ValType};
+        let kind = |t: &ValType| match t {
+            ValType::I32 => Ok(ValueKind::I32),
+            ValType::I64 => Ok(ValueKind::I64),
+            ValType::F32 => Ok(ValueKind::F32),
+            ValType::F64 => Ok(ValueKind::F64),
+            other => Err(format!("a function uses the type `{other}`")),
+        };
+        let mut info = ModuleInfo::default();
+        let mut types = Vec::new();
+        let mut funcs = Vec::new();
+        for payload in Parser::new(0).parse_all(wasm) {
+            match payload.map_err(|e| e.to_string())? {
+                Payload::TypeSection(reader) => {
+                    for group in reader {
+                        for sub in group.map_err(|e| e.to_string())?.into_types() {
+                            types.push(match sub.composite_type.inner {
+                                CompositeInnerType::Func(f) => Some(f),
+                                _ => None,
+                            });
+                        }
+                    }
+                }
+                Payload::ImportSection(reader) => {
+                    for import in reader.into_imports() {
+                        match import.map_err(|e| e.to_string())?.ty {
+                            TypeRef::Func(t) | TypeRef::FuncExact(t) => funcs.push(t),
+                            TypeRef::Memory(m) => {
+                                info.has_memory = true;
+                                info.memory_max = m.maximum;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Payload::FunctionSection(reader) => {
+                    for t in reader {
+                        funcs.push(t.map_err(|e| e.to_string())?);
+                    }
+                }
+                Payload::MemorySection(reader) => {
+                    for m in reader {
+                        info.has_memory = true;
+                        info.memory_max = m.map_err(|e| e.to_string())?.maximum;
+                    }
+                }
+                Payload::ExportSection(reader) => {
+                    for export in reader {
+                        let export = export.map_err(|e| e.to_string())?;
+                        match export.kind {
+                            ExternalKind::Func => {
+                                let Some(Some(ty)) = funcs
+                                    .get(export.index as usize)
+                                    .and_then(|t| types.get(*t as usize))
+                                else {
+                                    continue;
+                                };
+                                let params =
+                                    ty.params().iter().map(kind).collect::<Result<_, _>>()?;
+                                let results =
+                                    ty.results().iter().map(kind).collect::<Result<_, _>>()?;
+                                info.exports
+                                    .insert(export.name.to_owned(), (params, results));
+                            }
+                            ExternalKind::Global if export.name == FUEL_GLOBAL => {
+                                info.metered = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(info)
+    }
+}
+
+pub struct ModInstance {
+    exports: Object,
+    signatures: HashMap<String, (Vec<ValueKind>, Vec<ValueKind>)>,
+    state: Rc<RefCell<HostState>>,
+    /// The host functions the module imported, kept alive while it runs.
+    _closures: Vec<JsValue>,
+    /// The fuel budget [`ModInstance::refuel`] restores.
+    fuel: u64,
+}
+
+// SAFETY: without the `atomics` target feature, a wasm32 program has one
+// thread, so these JavaScript handles are never used from another thread.
+// The host (a Bevy resource) needs `Send` and `Sync` to hold them.
+#[cfg(not(target_feature = "atomics"))]
+unsafe impl Send for ModInstance {}
+#[cfg(not(target_feature = "atomics"))]
+unsafe impl Sync for ModInstance {}
+#[cfg(not(target_feature = "atomics"))]
+unsafe impl Send for LoadedModule {}
+#[cfg(not(target_feature = "atomics"))]
+unsafe impl Sync for LoadedModule {}
+
+impl ModInstance {
+    /// Calls an exported `fn() -> i32`.
+    pub fn call_i32(&mut self, name: &str) -> Result<i32, RuntimeError> {
+        match self.call(name, &[])?.as_slice() {
+            [Value::I32(v)] => Ok(*v),
+            _ => Err(RuntimeError::MissingExport(name.to_owned())),
+        }
+    }
+
+    /// Calls an exported function with numeric arguments.
+    pub fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+        let missing = || RuntimeError::MissingExport(name.to_owned());
+        let (params, results) = self.signatures.get(name).cloned().ok_or_else(missing)?;
+        if params.len() != args.len() || params.iter().zip(args).any(|(p, a)| *p != a.kind()) {
+            return Err(missing());
+        }
+        let func: Function = Reflect::get(&self.exports, &name.into())
+            .ok()
+            .and_then(|f| f.dyn_into().ok())
+            .ok_or_else(missing)?;
+        let js_args: Array = args.iter().map(|a| to_js(*a)).collect();
+        let result = func.apply(&JsValue::NULL, &js_args);
+        if let Some(error) = self.state.borrow_mut().error.take() {
+            return Err(RuntimeError::Trap(error));
+        }
+        let result = match result {
+            Ok(r) => r,
+            Err(e) => {
+                return Err(if self.fuel_left().is_some_and(|f| f < 0) {
+                    RuntimeError::OutOfFuel
+                } else {
+                    RuntimeError::Trap(message(&e))
+                });
+            }
+        };
+        match results.as_slice() {
+            [] => Ok(Vec::new()),
+            [kind] => Ok(vec![from_js(&result, *kind).ok_or_else(missing)?]),
+            kinds => {
+                let values: Array = result.dyn_into().map_err(|_| missing())?;
+                kinds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| from_js(&values.get(i as u32), *k).ok_or_else(missing))
+                    .collect()
+            }
+        }
+    }
+
+    /// The parameter kinds of an exported function.
+    pub fn params(&mut self, name: &str) -> Option<Vec<ValueKind>> {
+        self.signatures.get(name).map(|(p, _)| p.clone())
+    }
+
+    /// Restores the full fuel budget, e.g. before each system call, so one
+    /// call can't use up the budget of the next.
+    pub fn refuel(&mut self) -> Result<(), RuntimeError> {
+        let global = self.global(FUEL_GLOBAL).ok_or_else(|| {
+            RuntimeError::Instantiate(format!("the module has no `{FUEL_GLOBAL}`"))
+        })?;
+        global.set_value(&JsValue::from(self.fuel.min(i64::MAX as u64) as i64));
+        Ok(())
+    }
+
+    /// Writes into the module's exported memory, growing it if needed.
+    pub fn write_memory(&mut self, offset: usize, bytes: &[u8]) -> Result<(), RuntimeError> {
+        let memory = self.memory()?;
+        let needed = (offset + bytes.len()).div_ceil(65536) as u32;
+        let have = byte_len(&memory) / 65536;
+        if needed > have {
+            // `grow` throws past the maximum: call it so the error is caught.
+            let grow: Function = Reflect::get(&memory, &"grow".into())
+                .ok()
+                .and_then(|f| f.dyn_into().ok())
+                .ok_or_else(|| RuntimeError::Memory("the memory can't grow".to_owned()))?;
+            grow.call1(&memory, &JsValue::from(needed - have))
+                .map_err(|e| RuntimeError::Memory(message(&e)))?;
+        }
+        let view = Uint8Array::new(&memory.buffer());
+        view.subarray(offset as u32, (offset + bytes.len()) as u32)
+            .copy_from(bytes);
+        Ok(())
+    }
+
+    /// Reads from the module's exported memory.
+    pub fn read_memory(&mut self, offset: usize, len: usize) -> Result<Vec<u8>, RuntimeError> {
+        let memory = self.memory()?;
+        if offset + len > byte_len(&memory) as usize {
+            return Err(RuntimeError::Memory(
+                "a read past the end of memory".to_owned(),
+            ));
+        }
+        let mut bytes = vec![0; len];
+        Uint8Array::new(&memory.buffer())
+            .subarray(offset as u32, (offset + len) as u32)
+            .copy_to(&mut bytes);
+        Ok(bytes)
+    }
+
+    /// The host calls made since the last time, oldest first. Provisional
+    /// entity ids start again from zero after this.
+    pub fn take_host_calls(&mut self) -> Vec<HostCall> {
+        let mut state = self.state.borrow_mut();
+        state.next_provisional = 0;
+        std::mem::take(&mut state.calls)
+    }
+
+    /// Sets an exported mutable `i32` global; false if the module has none.
+    pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
+        match self.global(name) {
+            Some(global) => {
+                global.set_value(&JsValue::from(value));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The value of an exported `i32` global, if the module has one.
+    pub fn global_i32(&mut self, name: &str) -> Option<i32> {
+        self.global(name)?.value().as_f64().map(|v| v as i32)
+    }
+
+    /// What's left of the call's budget.
+    pub fn remaining_fuel(&mut self) -> u64 {
+        self.fuel_left().unwrap_or(0).max(0) as u64
+    }
+
+    fn fuel_left(&self) -> Option<i64> {
+        i64::try_from(self.global(FUEL_GLOBAL)?.value()).ok()
+    }
+
+    fn global(&self, name: &str) -> Option<WebAssembly::Global> {
+        Reflect::get(&self.exports, &name.into())
+            .ok()?
+            .dyn_into()
+            .ok()
+    }
+
+    fn memory(&self) -> Result<WebAssembly::Memory, RuntimeError> {
+        self.state
+            .borrow()
+            .memory
+            .clone()
+            .ok_or_else(|| RuntimeError::Memory("the module doesn't export `memory`".to_owned()))
+    }
+}
+
+/// Per-instance host state, shared with the host functions.
+#[derive(Default)]
+struct HostState {
+    calls: Vec<HostCall>,
+    next_provisional: u64,
+    memory: Option<WebAssembly::Memory>,
+    /// A host function's failure (a pointer outside memory, say), reported
+    /// as a trap when the call returns.
+    error: Option<String>,
+}
+
+impl HostState {
+    /// Copies `len` bytes at `ptr` out of the mod's memory.
+    fn copy_out(&mut self, ptr: u32, len: u32) -> Option<Vec<u8>> {
+        let memory = self.memory.as_ref()?;
+        let end = ptr.checked_add(len)?;
+        if end > byte_len(memory) {
+            self.error = Some("a value outside the mod's memory".to_owned());
+            return None;
+        }
+        let mut bytes = vec![0; len as usize];
+        Uint8Array::new(&memory.buffer())
+            .subarray(ptr, end)
+            .copy_to(&mut bytes);
+        Some(bytes)
+    }
+}
+
+/// The `oxeon` module mods import from, as JavaScript functions. Every
+/// function only records a [`HostCall`], so the mod can't reach the game
+/// (or the page) directly.
+fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
+    let oxeon = Object::new();
+    let mut closures = Vec::new();
+    let mut add = |name: &str, f: JsValue| {
+        Reflect::set(&oxeon, &name.into(), &f).expect("setting a property on a new object");
+        closures.push(f);
+    };
+    let s = state.clone();
+    add(
+        "spawn",
+        Closure::<dyn FnMut() -> u64>::new(move || {
+            let mut state = s.borrow_mut();
+            let id = PROVISIONAL | state.next_provisional;
+            state.next_provisional += 1;
+            state.calls.push(HostCall::Spawn(id));
+            id
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "insert",
+        Closure::<dyn FnMut(u64, u32, u32, u32)>::new(move |entity, component, ptr, len| {
+            let mut state = s.borrow_mut();
+            // Copy now: the mod may reuse that memory before the call ends.
+            if let Some(bytes) = state.copy_out(ptr, len) {
+                state.calls.push(HostCall::Insert {
+                    entity,
+                    component,
+                    bytes,
+                });
+            }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "write",
+        Closure::<dyn FnMut(u32, u32, u32)>::new(move |ty, ptr, len| {
+            let mut state = s.borrow_mut();
+            if let Some(bytes) = state.copy_out(ptr, len) {
+                state.calls.push(HostCall::Write { ty, bytes });
+            }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "despawn",
+        Closure::<dyn FnMut(u64)>::new(move |entity| {
+            s.borrow_mut().calls.push(HostCall::Despawn(entity));
+        })
+        .into_js_value(),
+    );
+    let imports = Object::new();
+    Reflect::set(&imports, &"oxeon".into(), &oxeon).expect("setting a property on a new object");
+    (imports, closures)
+}
+
+fn byte_len(memory: &WebAssembly::Memory) -> u32 {
+    memory
+        .buffer()
+        .unchecked_into::<js_sys::ArrayBuffer>()
+        .byte_length()
+}
+
+fn to_js(v: Value) -> JsValue {
+    match v {
+        Value::I32(v) => JsValue::from(v),
+        Value::I64(v) => JsValue::from(v),
+        Value::F32(v) => JsValue::from(v),
+        Value::F64(v) => JsValue::from(v),
+    }
+}
+
+fn from_js(v: &JsValue, kind: ValueKind) -> Option<Value> {
+    Some(match kind {
+        ValueKind::I32 => Value::I32(v.as_f64()? as i32),
+        ValueKind::I64 => Value::I64(i64::try_from(v.clone()).ok()?),
+        ValueKind::F32 => Value::F32(v.as_f64()? as f32),
+        ValueKind::F64 => Value::F64(v.as_f64()?),
+    })
+}
+
+/// A JavaScript error's message.
+fn message(e: &JsValue) -> String {
+    Reflect::get(e, &"message".into())
+        .ok()
+        .and_then(|m| m.as_string())
+        .or_else(|| e.as_string())
+        .unwrap_or_else(|| format!("{e:?}"))
+}

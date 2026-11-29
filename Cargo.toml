@@ -25,9 +25,14 @@ logos = "0.16"
 thiserror = "2"
 wasm-encoder = "0.263"
 wasmparser = "0.263"
+wat = "1.263"
 
 # Runtime
 wasmtime = "51"
+# The runtime's web backend
+js-sys = "0.3"
+wasm-bindgen = "0.2"
+wasm-bindgen-test = "0.3"
 
 # Bevy integration (one Bevy version per Oxeon release)
 bevy_app = "0.20"

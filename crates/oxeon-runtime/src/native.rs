@@ -1,0 +1,304 @@
+//! The native backend: Wasmtime, which compiles modules to machine code.
+
+use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Store, Trap, Val, ValType};
+
+use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
+
+/// Wasmtime's own fuel, a backstop for modules without [`FUEL_GLOBAL`]:
+/// this many times the budget, so a metered module's own count runs out
+/// first. Wasmtime counts the charging instructions too (about ten), so a
+/// loop whose body is one instruction costs it about eleven times as much.
+const BACKSTOP: u64 = 16;
+
+/// Shared compilation engine. Cheap to clone; create one per host.
+#[derive(Clone)]
+pub struct Runtime {
+    engine: Engine,
+    config: RuntimeConfig,
+}
+
+impl Runtime {
+    pub fn new(config: RuntimeConfig) -> Result<Self, RuntimeError> {
+        let mut wasm_config = Config::new();
+        wasm_config
+            .consume_fuel(true)
+            .cranelift_nan_canonicalization(config.canonicalize_nans);
+        let engine = Engine::new(&wasm_config).map_err(|e| RuntimeError::Compile(e.to_string()))?;
+        Ok(Self { engine, config })
+    }
+
+    /// Compiles a WebAssembly binary (or WAT text) to native code.
+    pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
+        let module =
+            Module::new(&self.engine, wasm).map_err(|e| RuntimeError::Compile(e.to_string()))?;
+        Ok(LoadedModule { module })
+    }
+
+    /// Creates an isolated instance with its own memory and fuel budget.
+    pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
+        let state = HostState {
+            limits: wasmtime::StoreLimitsBuilder::new()
+                .memory_size(self.config.max_memory_bytes)
+                .trap_on_grow_failure(true)
+                .build(),
+            ..HostState::default()
+        };
+        let mut store = Store::new(&self.engine, state);
+        store.limiter(|state| &mut state.limits);
+        let linker =
+            host_functions(&self.engine).map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        let instance = linker
+            .instantiate(&mut store, &module.module)
+            .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        let mut instance = ModInstance {
+            store,
+            instance,
+            fuel: self.config.fuel_per_instance,
+        };
+        instance.refuel()?;
+        Ok(instance)
+    }
+}
+
+pub struct LoadedModule {
+    module: Module,
+}
+
+pub struct ModInstance {
+    store: Store<HostState>,
+    instance: Instance,
+    /// The fuel budget [`ModInstance::refuel`] restores.
+    fuel: u64,
+}
+
+impl ModInstance {
+    /// Calls an exported `fn() -> i32`.
+    pub fn call_i32(&mut self, name: &str) -> Result<i32, RuntimeError> {
+        match self.call(name, &[])?.as_slice() {
+            [Value::I32(v)] => Ok(*v),
+            _ => Err(RuntimeError::MissingExport(name.to_owned())),
+        }
+    }
+
+    /// Calls an exported function with numeric arguments.
+    pub fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+        let func = self
+            .instance
+            .get_func(&mut self.store, name)
+            .ok_or_else(|| RuntimeError::MissingExport(name.to_owned()))?;
+        let ty = func.ty(&self.store);
+        let params: Vec<ValType> = ty.params().collect();
+        let matches = params.len() == args.len()
+            && params
+                .iter()
+                .zip(args)
+                .all(|(p, a)| Some(a.kind()) == kind_of(p));
+        if !matches {
+            return Err(RuntimeError::MissingExport(name.to_owned()));
+        }
+        let args: Vec<Val> = args.iter().map(|a| to_val(*a)).collect();
+        let mut results: Vec<Val> = ty.results().map(|_| Val::I32(0)).collect();
+        if let Err(e) = func.call(&mut self.store, &args, &mut results) {
+            let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
+                || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
+            return Err(if out_of_fuel {
+                RuntimeError::OutOfFuel
+            } else {
+                RuntimeError::Trap(e.to_string())
+            });
+        }
+        Ok(results.iter().filter_map(from_val).collect())
+    }
+
+    /// The parameter kinds of an exported function.
+    pub fn params(&mut self, name: &str) -> Option<Vec<ValueKind>> {
+        let func = self.instance.get_func(&mut self.store, name)?;
+        func.ty(&self.store).params().map(|p| kind_of(&p)).collect()
+    }
+
+    /// Restores the full fuel budget, e.g. before each system call, so one
+    /// call can't use up the budget of the next.
+    pub fn refuel(&mut self) -> Result<(), RuntimeError> {
+        if let Some(global) = self.instance.get_global(&mut self.store, FUEL_GLOBAL) {
+            global
+                .set(
+                    &mut self.store,
+                    Val::I64(self.fuel.min(i64::MAX as u64) as i64),
+                )
+                .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        }
+        self.store
+            .set_fuel(self.fuel.saturating_mul(BACKSTOP))
+            .map_err(|e| RuntimeError::Instantiate(e.to_string()))
+    }
+
+    fn memory(&mut self) -> Result<wasmtime::Memory, RuntimeError> {
+        self.instance
+            .get_memory(&mut self.store, "memory")
+            .ok_or_else(|| RuntimeError::Memory("the module doesn't export `memory`".to_owned()))
+    }
+
+    /// Writes into the module's exported memory, growing it if needed.
+    pub fn write_memory(&mut self, offset: usize, bytes: &[u8]) -> Result<(), RuntimeError> {
+        let memory = self.memory()?;
+        let needed = (offset + bytes.len()).div_ceil(65536) as u64;
+        let have = memory.size(&self.store);
+        if needed > have {
+            memory
+                .grow(&mut self.store, needed - have)
+                .map_err(|e| RuntimeError::Memory(e.to_string()))?;
+        }
+        memory
+            .write(&mut self.store, offset, bytes)
+            .map_err(|e| RuntimeError::Memory(e.to_string()))
+    }
+
+    /// Reads from the module's exported memory.
+    pub fn read_memory(&mut self, offset: usize, len: usize) -> Result<Vec<u8>, RuntimeError> {
+        let memory = self.memory()?;
+        let mut bytes = vec![0; len];
+        memory
+            .read(&self.store, offset, &mut bytes)
+            .map_err(|e| RuntimeError::Memory(e.to_string()))?;
+        Ok(bytes)
+    }
+
+    /// The host calls made since the last time, oldest first. Provisional
+    /// entity ids start again from zero after this.
+    pub fn take_host_calls(&mut self) -> Vec<HostCall> {
+        let state = self.store.data_mut();
+        state.next_provisional = 0;
+        std::mem::take(&mut state.calls)
+    }
+
+    /// Sets an exported mutable `i32` global; false if the module has none.
+    pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
+        match self.instance.get_global(&mut self.store, name) {
+            Some(global) => global.set(&mut self.store, Val::I32(value)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// The value of an exported `i32` global, if the module has one.
+    pub fn global_i32(&mut self, name: &str) -> Option<i32> {
+        let global = self.instance.get_global(&mut self.store, name)?;
+        global.get(&mut self.store).i32()
+    }
+
+    fn global_i64(&mut self, name: &str) -> Option<i64> {
+        let global = self.instance.get_global(&mut self.store, name)?;
+        global.get(&mut self.store).i64()
+    }
+
+    /// What's left of the call's budget.
+    pub fn remaining_fuel(&mut self) -> u64 {
+        match self.global_i64(FUEL_GLOBAL) {
+            Some(f) => f.max(0) as u64,
+            None => self.store.get_fuel().unwrap_or(0) / BACKSTOP,
+        }
+    }
+}
+
+/// Per-instance host state.
+#[derive(Default)]
+pub struct HostState {
+    calls: Vec<HostCall>,
+    next_provisional: u64,
+    limits: wasmtime::StoreLimits,
+}
+
+/// Copies `len` bytes at `ptr` out of the calling mod's memory.
+fn copy_out(caller: &mut Caller<'_, HostState>, ptr: u32, len: u32) -> wasmtime::Result<Vec<u8>> {
+    let memory = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+    let (start, end) = (ptr as usize, ptr as usize + len as usize);
+    Ok(memory
+        .data(&*caller)
+        .get(start..end)
+        .ok_or_else(|| wasmtime::Error::msg("a value outside the mod's memory"))?
+        .to_vec())
+}
+
+/// The `oxeon` module mods import from. Every function only records a
+/// [`HostCall`], so the mod can't reach the game directly.
+fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
+    let mut linker = Linker::new(engine);
+    linker.func_wrap(
+        "oxeon",
+        "spawn",
+        |mut caller: Caller<'_, HostState>| -> u64 {
+            let state = caller.data_mut();
+            let id = PROVISIONAL | state.next_provisional;
+            state.next_provisional += 1;
+            state.calls.push(HostCall::Spawn(id));
+            id
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "insert",
+        |mut caller: Caller<'_, HostState>,
+         entity: u64,
+         component: u32,
+         ptr: u32,
+         len: u32|
+         -> wasmtime::Result<()> {
+            // Copy now: the mod may reuse that memory before the call ends.
+            let bytes = copy_out(&mut caller, ptr, len)?;
+            caller.data_mut().calls.push(HostCall::Insert {
+                entity,
+                component,
+                bytes,
+            });
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "write",
+        |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let bytes = copy_out(&mut caller, ptr, len)?;
+            caller.data_mut().calls.push(HostCall::Write { ty, bytes });
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "despawn",
+        |mut caller: Caller<'_, HostState>, entity: u64| {
+            caller.data_mut().calls.push(HostCall::Despawn(entity));
+        },
+    )?;
+    Ok(linker)
+}
+
+fn kind_of(ty: &ValType) -> Option<ValueKind> {
+    Some(match ty {
+        ValType::I32 => ValueKind::I32,
+        ValType::I64 => ValueKind::I64,
+        ValType::F32 => ValueKind::F32,
+        ValType::F64 => ValueKind::F64,
+        _ => return None,
+    })
+}
+
+fn to_val(v: Value) -> Val {
+    match v {
+        Value::I32(v) => Val::I32(v),
+        Value::I64(v) => Val::I64(v),
+        Value::F32(v) => Val::F32(v.to_bits()),
+        Value::F64(v) => Val::F64(v.to_bits()),
+    }
+}
+
+fn from_val(v: &Val) -> Option<Value> {
+    Some(match v {
+        Val::I32(v) => Value::I32(*v),
+        Val::I64(v) => Value::I64(*v),
+        Val::F32(bits) => Value::F32(f32::from_bits(*bits)),
+        Val::F64(bits) => Value::F64(f64::from_bits(*bits)),
+        _ => return None,
+    })
+}

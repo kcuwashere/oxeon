@@ -12,7 +12,7 @@ Oxeon is open source (MIT or Apache-2.0) and in early development. This guide de
 |---|---|
 | What it is | A Rust-like language for writing mods for Bevy games |
 | File extension | `.ox` |
-| Compiles to | WebAssembly, run by Wasmtime with fuel limits |
+| Compiles to | WebAssembly, run by Wasmtime with fuel limits (or, in a game built for the web, by the browser's own engine) |
 | Used from a game through | The `oxeon` crate, a Bevy plugin (`OxeonPlugin`) |
 | Bevy version | 0.20 |
 | Implemented in | Rust |
@@ -165,8 +165,8 @@ The [examples](https://oxeon.dev/examples/) show what code using these features 
 
 ## Sandbox
 
-- **Isolation.** Each mod has its own Wasmtime store and linear memory.
-- **Fuel.** Each call into a mod gets a fuel budget. A mod in an infinite loop runs out of fuel and is disabled, instead of freezing the game.
+- **Isolation.** Each mod has its own instance and linear memory: a Wasmtime store natively, a WebAssembly instance in the browser.
+- **Fuel.** Each call into a mod gets a fuel budget. A mod in an infinite loop runs out of fuel and is disabled, instead of freezing the game. The compiler counts fuel in the module itself, so this works in browsers too, which have no fuel of their own.
 - **Capabilities.** A mod gets no imports by default. It sees only the components the game exposes and the data passed to its systems. Granting access to other resources, messages, assets, time and randomness per mod is planned.
 - **Determinism.** Designed in from the start: no ambient time or randomness, and canonical NaNs.
 

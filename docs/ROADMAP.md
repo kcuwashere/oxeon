@@ -8,6 +8,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Diagnostics data model with plain rendering
 - [x] logos lexer: keywords, literals, operators, nested comments, error recovery
 - [x] `oxeon-runtime`: Wasmtime engine, fuel limits, NaN canonicalization
+- [x] A web backend on the browser's WebAssembly engine (`js-sys`), with fuel metered by code generation and a declared memory maximum; the compiler's and runtime's tests also run in a JavaScript engine in CI, and the plugin builds for `wasm32-unknown-unknown`
 - [x] `OxeonPlugin`: `.ox` asset loader
 - [x] `oxeon` CLI: `lex`, `check`, `build`
 - [x] Syntax examples for every feature (`examples/syntax`), checked by a lexing test

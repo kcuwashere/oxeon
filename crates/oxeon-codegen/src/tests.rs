@@ -901,3 +901,28 @@ fn host_layouts_match_compiled_layouts() {
     assert_eq!(compiled, host);
     assert_eq!((layout.size, layout.align), (t.size, t.align));
 }
+
+/// The function's body and each loop body charge their own instructions;
+/// structure is free, and a nested loop's body isn't its parent's.
+#[test]
+fn fuel_costs_count_each_stretch() {
+    use wasm_encoder::{BlockType, Instruction as I};
+    let code = [
+        I::I32Const(1),            // function: 1
+        I::Loop(BlockType::Empty), // free; starts loop 1
+        I::I32Const(2),            // loop 1: 1
+        I::If(BlockType::Empty),   // loop 1: 2 (both arms count)
+        I::Loop(BlockType::Empty), // free; starts loop 2
+        I::I32Const(3),            // loop 2: 1
+        I::Drop,                   // free
+        I::End,                    // ends loop 2
+        I::Else,
+        I::Nop,
+        I::End,         // ends the `if`
+        I::Br(0),       // loop 1: 3
+        I::End,         // ends loop 1
+        I::I32Const(4), // function: 2
+        I::Drop,
+    ];
+    assert_eq!(emit::fuel_costs(&code), [2, 3, 1]);
+}

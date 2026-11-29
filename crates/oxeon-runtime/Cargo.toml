@@ -1,6 +1,6 @@
 [package]
 name = "oxeon-runtime"
-description = "Sandboxed WebAssembly runtime for Oxeon modules, built on Wasmtime."
+description = "Sandboxed WebAssembly runtime for Oxeon modules: Wasmtime natively, the browser's engine on the web."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -10,4 +10,17 @@ authors.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true
+wasm-bindgen.workspace = true
+wasmparser.workspace = true
+
+[dev-dependencies]
+wat.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+wasm-bindgen-test.workspace = true
