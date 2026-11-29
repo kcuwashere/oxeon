@@ -12,4 +12,5 @@ authors.workspace = true
 oxeon-diagnostics.workspace = true
 oxeon-syntax.workspace = true
 oxeon-types.workspace = true
+oxeon-mir.workspace = true
 oxeon-codegen.workspace = true

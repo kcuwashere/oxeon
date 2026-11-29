@@ -2061,6 +2061,7 @@ name = "oxeon-codegen"
 version = "0.0.2"
 dependencies = [
  "oxeon-diagnostics",
+ "oxeon-mir",
  "oxeon-syntax",
  "oxeon-types",
  "wasm-encoder",
@@ -2074,6 +2075,7 @@ version = "0.0.2"
 dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
+ "oxeon-mir",
  "oxeon-syntax",
  "oxeon-types",
 ]
@@ -2098,6 +2100,10 @@ dependencies = [
 [[package]]
 name = "oxeon-mir"
 version = "0.0.2"
+dependencies = [
+ "oxeon-syntax",
+ "oxeon-types",
+]
 
 [[package]]
 name = "oxeon-runtime"

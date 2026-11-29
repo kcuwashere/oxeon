@@ -32,7 +32,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
 - [ ] Type checking: generic instantiation, traits, closures, types from host bindings and `std`
 - [ ] Traits, impls, generics, associated types
-- [ ] MIR construction
+- [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [ ] Borrow checker with non-lexical lifetimes
 - [ ] Drop elaboration
 
@@ -41,7 +41,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] First slice, from the typed AST: integers, floats, `bool`, `char`; `let`, assignment, arithmetic (wrapping), comparisons, short-circuit `&&`/`||`, casts; `if`, `while`, `loop` with break values and labels, `for` over ranges; calls, `return`, constants. Unsupported functions are skipped with a note
 - [x] `oxeon run file.ox function args...` runs compiled functions in the sandbox
 
-- [ ] MIR → WebAssembly: scalars, structs, enums, control flow, calls
+- [x] Code generation from MIR, with structured control flow rebuilt from the graph (Ramsey's "Beyond Relooper")
+- [ ] Enums, `match`, `Option`/`Result` and `?`; structs by value
 - [ ] Monomorphization; `dyn Trait` vtables
 - [ ] Panics as traps
 - [ ] Reflection metadata in a custom section

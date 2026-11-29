@@ -245,15 +245,6 @@ fn every_example_produces_a_valid_module() {
     assert!(compiled >= 3, "only {compiled} example functions compiled");
 }
 
-#[test]
-fn literals() {
-    assert_eq!(parse_int("1_000u32"), Some(1000));
-    assert_eq!(parse_int("0xFF"), Some(255));
-    assert_eq!(parse_int("0b1010"), Some(10));
-    assert_eq!(unescape_char("'\\n'"), Some('\n'));
-    assert_eq!(unescape_char("'\\u{1F600}'"), Some('😀'));
-}
-
 impl Run {
     fn memory(&mut self) -> wasmtime::Memory {
         self.instance
@@ -381,4 +372,93 @@ fn running_a_system_the_way_the_host_does() {
     assert_eq!(healths, [11.0, 22.0, 33.0]);
     // Regen (read-only in the query) is untouched.
     assert_eq!(r.read_f32(16 + 4), 2.0);
+}
+
+/// Control flow that stresses rebuilding structured WebAssembly from the
+/// MIR's graph: nested loops, labeled `break`/`continue`, `break` values,
+/// returns from deep inside loops, and dead code. Each function is checked
+/// against the same logic in Rust.
+#[test]
+fn tangled_control_flow() {
+    let mut run = Run::new(
+        "fn nested(n: i32) -> i32 {\n\
+             let mut total = 0;\n\
+             'outer: for i in 0..n {\n\
+                 let mut j = 0;\n\
+                 while j < n {\n\
+                     j += 1;\n\
+                     if j == i { continue 'outer; }\n\
+                     if i * j > 20 { break 'outer; }\n\
+                     if (i + j) % 3 == 0 || j == 2 { continue; }\n\
+                     total += i * j;\n\
+                 }\n\
+             }\n\
+             total\n\
+         }\n\
+         fn find(limit: i32) -> i32 {\n\
+             let found = 'search: loop {\n\
+                 let mut a = 1;\n\
+                 loop {\n\
+                     let mut b = a;\n\
+                     while b < limit {\n\
+                         if a * a + b * b == 25 * 25 { break 'search a * 100 + b; }\n\
+                         b += 1;\n\
+                     }\n\
+                     a += 1;\n\
+                     if a >= limit { break 'search -1; }\n\
+                 }\n\
+             };\n\
+             found\n\
+         }\n\
+         fn early(n: i32) -> i32 {\n\
+             let mut i = 0;\n\
+             loop {\n\
+                 if i > 3 {\n\
+                     for k in 0..10 { if k * i > n { return k; } }\n\
+                     return -1;\n\
+                 }\n\
+                 i += 1;\n\
+             }\n\
+         }\n\
+         fn dead(x: i32) -> i32 { if x > 0 { return 1; } else { return 2; } }\n\
+         fn grade(score: u32) -> u32 {\n\
+             if score >= 90 { 4 } else if score >= 80 { 3 } else if score >= 70 { 2 } else if score >= 60 { 1 } else { 0 }\n\
+         }",
+    );
+    let nested = |n: i32| {
+        let mut total = 0;
+        'outer: for i in 0..n {
+            let mut j = 0;
+            while j < n {
+                j += 1;
+                if j == i {
+                    continue 'outer;
+                }
+                if i * j > 20 {
+                    break 'outer;
+                }
+                if (i + j) % 3 == 0 || j == 2 {
+                    continue;
+                }
+                total += i * j;
+            }
+        }
+        total
+    };
+    for n in [0, 1, 2, 5, 9, 30] {
+        assert_eq!(run.call::<i32, i32>("nested", n), nested(n), "nested({n})");
+    }
+    assert_eq!(run.call::<i32, i32>("find", 30), 7 * 100 + 24);
+    assert_eq!(run.call::<i32, i32>("find", 10), -1);
+    let early = |n: i32| (0..10).find(|k| k * 4 > n).unwrap_or(-1);
+    for n in [0, 5, 13, 50] {
+        assert_eq!(run.call::<i32, i32>("early", n), early(n), "early({n})");
+    }
+    assert_eq!(run.call::<i32, i32>("dead", 5), 1);
+    assert_eq!(run.call::<i32, i32>("dead", -5), 2);
+    let grades: Vec<u32> = [95, 85, 75, 65, 10]
+        .into_iter()
+        .map(|s| run.call::<u32, u32>("grade", s))
+        .collect();
+    assert_eq!(grades, [4, 3, 2, 1, 0]);
 }

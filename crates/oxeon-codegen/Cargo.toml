@@ -12,6 +12,7 @@ authors.workspace = true
 oxeon-diagnostics.workspace = true
 oxeon-syntax.workspace = true
 oxeon-types.workspace = true
+oxeon-mir.workspace = true
 wasm-encoder.workspace = true
 
 [dev-dependencies]

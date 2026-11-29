@@ -5,10 +5,11 @@
 //! source ─lex→ tokens ─parse→ AST ─check→ typed HIR ─lower→ MIR ─codegen→ .wasm
 //! ```
 //!
-//! Lexing, parsing, name resolution and a first slice of type checking are
-//! implemented so far.
+//! Every stage exists; type checking, MIR and code generation cover a first
+//! slice of the language so far.
 
 pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
+use oxeon_syntax::ast;
 pub use oxeon_syntax::{Token, TokenKind};
 
 /// File extension for Oxeon source files.
@@ -74,6 +75,78 @@ pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec
             Ok(compiled)
         }
         Err(errors) => Err(remap(errors)),
+    }
+}
+
+/// The MIR of every function in `source`, as text (`oxeon mir`). Functions
+/// that can't be lowered yet get a comment saying why.
+pub fn mir(source: &str) -> Result<String, Vec<Diagnostic>> {
+    let parsed = oxeon_syntax::parse(source);
+    if !parsed.diagnostics.is_empty() {
+        return Err(parsed
+            .diagnostics
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect());
+    }
+    let resolution = oxeon_types::resolve(&parsed.file, source);
+    let types = oxeon_types::check(&parsed.file, &resolution);
+    let errors: Vec<Diagnostic> = resolution
+        .diagnostics
+        .iter()
+        .chain(&types.diagnostics)
+        .filter(|d| d.severity == Severity::Error)
+        .cloned()
+        .collect();
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let consts = oxeon_mir::collect_consts(&parsed.file.items, &resolution);
+    let mut fns = Vec::new();
+    collect_fns(&parsed.file.items, "", &mut fns);
+    let mut out = String::new();
+    for (name, f) in fns {
+        if f.body.is_none() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        match oxeon_mir::build_fn(f, &resolution, &types, &consts) {
+            Ok(body) => out.push_str(&body.pretty(&name, &resolution)),
+            Err(reason) => out.push_str(&format!(
+                "// `{name}` isn't lowered to MIR yet: it {reason}\n"
+            )),
+        }
+    }
+    Ok(out)
+}
+
+/// Functions and methods with their paths (`Type::method`, `module::f`).
+fn collect_fns<'a>(items: &'a [ast::Item], prefix: &str, out: &mut Vec<(String, &'a ast::FnItem)>) {
+    for item in items {
+        match &item.kind {
+            ast::ItemKind::Fn(f) => out.push((format!("{prefix}{}", f.sig.name.name), f)),
+            ast::ItemKind::Impl(i) => {
+                let ast::TyKind::Path(path) = &i.self_ty.kind else {
+                    continue;
+                };
+                let Some(ty) = path.segments.last() else {
+                    continue;
+                };
+                for assoc in &i.items {
+                    if let ast::AssocItemKind::Fn(f) = &assoc.kind {
+                        out.push((format!("{prefix}{}::{}", ty.ident.name, f.sig.name.name), f));
+                    }
+                }
+            }
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    collect_fns(items, &format!("{prefix}{}::", m.name.name), out);
+                }
+            }
+            _ => {}
+        }
     }
 }
 
