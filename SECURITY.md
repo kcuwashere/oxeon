@@ -1,0 +1,22 @@
+# Security policy
+
+Oxeon runs code from mods inside a sandbox, so a way out of it is a security
+issue. So is anything that lets a mod affect the game beyond what its
+bindings allow: reading or writing memory it shouldn't, running without fuel
+limits, or crashing the host.
+
+## Reporting a vulnerability
+
+Please report it privately through
+[GitHub's security advisories](https://github.com/kcuwashere/oxeon/security/advisories/new),
+not in a public issue. Include what you did, what happened, and a mod or
+program that shows it if you have one.
+
+You'll get an answer within a week. Once it's fixed, the advisory is
+published with credit to you, unless you'd rather not be named.
+
+## Supported versions
+
+Oxeon is in early development (0.0.x): fixes go into the latest release
+only. The crates are on crates.io, the VS Code extension on the Marketplace
+and Open VSX.
