@@ -42,7 +42,10 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `oxeon run file.ox function args...` runs compiled functions in the sandbox
 
 - [x] Code generation from MIR, with structured control flow rebuilt from the graph (Ramsey's "Beyond Relooper")
-- [ ] Enums, `match`, `Option`/`Result` and `?`; structs by value
+- [x] Structs, enums and tuples by value (a shadow stack in linear memory); references
+- [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms except slices; guards
+- [ ] Exhaustiveness checking (a non-exhaustive `match` traps for now)
+- [ ] Generic structs and enums; `Option`/`Result` and `?`
 - [ ] Monomorphization; `dyn Trait` vtables
 - [ ] Panics as traps
 - [ ] Reflection metadata in a custom section

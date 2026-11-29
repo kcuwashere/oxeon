@@ -1,0 +1,218 @@
+//! Memory layouts for every type code generation handles, and how values of
+//! each type are held: in a WebAssembly local (numbers, `bool`, `char`,
+//! references) or in linear memory (structs, enums, tuples).
+//!
+//! Structs and tuples put their fields in declaration order, each aligned to
+//! its own alignment (the same rule as the host-facing [`crate::Layout`]).
+//! An enum is a `u32` tag (the variant's index) followed by the variant's
+//! fields, laid out like a struct starting after the tag; its size fits the
+//! largest variant.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+use oxeon_mir::AdtTable;
+use oxeon_types::{DefId, Resolution, Ty};
+
+use crate::{POINTER, Result, Scalar, align_to, scalar};
+
+#[derive(Debug, Clone)]
+pub(crate) struct FieldSlot {
+    pub name: String,
+    pub ty: Ty,
+    pub offset: u32,
+}
+
+#[derive(Debug)]
+pub(crate) enum Shape {
+    Scalar,
+    /// Structs and tuples.
+    Struct(Vec<FieldSlot>),
+    /// Each variant's fields; the tag is a `u32` at offset 0.
+    Enum(Vec<(DefId, Vec<FieldSlot>)>),
+}
+
+#[derive(Debug)]
+pub(crate) struct TyLayout {
+    pub size: u32,
+    pub align: u32,
+    pub shape: Shape,
+}
+
+impl TyLayout {
+    /// The fields of a struct or tuple, or of one enum variant.
+    pub fn fields(&self, variant: Option<DefId>) -> Option<&[FieldSlot]> {
+        match (&self.shape, variant) {
+            (Shape::Struct(fields), None) => Some(fields),
+            (Shape::Enum(variants), Some(v)) => variants
+                .iter()
+                .find(|(d, _)| *d == v)
+                .map(|(_, f)| f.as_slice()),
+            _ => None,
+        }
+    }
+
+    /// The fields of a struct (`None`) or of the variant with this index.
+    pub fn fields_at(&self, variant: Option<usize>) -> Option<&[FieldSlot]> {
+        match (&self.shape, variant) {
+            (Shape::Struct(fields), None) => Some(fields),
+            (Shape::Enum(variants), Some(i)) => variants.get(i).map(|(_, f)| f.as_slice()),
+            _ => None,
+        }
+    }
+}
+
+/// How a value of some type is held.
+#[derive(Debug, Clone)]
+pub(crate) enum Class {
+    /// `()` and `!`: no runtime value.
+    None,
+    Scalar(Scalar),
+    /// In linear memory; handled through its address.
+    Memory(Rc<TyLayout>),
+}
+
+pub(crate) struct LayoutCx<'a> {
+    pub res: &'a Resolution,
+    pub adts: &'a AdtTable,
+    cache: RefCell<HashMap<Ty, Rc<TyLayout>>>,
+    in_progress: RefCell<HashSet<Ty>>,
+}
+
+impl<'a> LayoutCx<'a> {
+    pub fn new(res: &'a Resolution, adts: &'a AdtTable) -> Self {
+        LayoutCx {
+            res,
+            adts,
+            cache: RefCell::default(),
+            in_progress: RefCell::default(),
+        }
+    }
+
+    pub fn class(&self, ty: &Ty) -> Result<Class> {
+        Ok(match ty {
+            Ty::Unit | Ty::Never => Class::None,
+            Ty::Ref(_, inner) => {
+                // Don't compute the pointee's layout: a struct may refer to
+                // itself through a reference.
+                match inner.as_ref() {
+                    Ty::Unknown | Ty::Infer(_) | Ty::Param(_) => {
+                        return Err("uses a type that isn't known yet".to_owned());
+                    }
+                    Ty::Str | Ty::Slice(_) => {
+                        return Err(format!("uses `{}`", ty.display(self.res)));
+                    }
+                    _ => Class::Scalar(POINTER),
+                }
+            }
+            Ty::Adt(_) | Ty::Tuple(_) => Class::Memory(self.layout(ty)?),
+            _ => match scalar(ty, self.res, &HashMap::new())? {
+                Some(s) => Class::Scalar(s),
+                None => Class::None,
+            },
+        })
+    }
+
+    /// The layout of any type with a runtime value.
+    pub fn layout(&self, ty: &Ty) -> Result<Rc<TyLayout>> {
+        if let Some(l) = self.cache.borrow().get(ty) {
+            return Ok(l.clone());
+        }
+        if !self.in_progress.borrow_mut().insert(ty.clone()) {
+            return Err(format!(
+                "uses `{}`, which contains itself",
+                ty.display(self.res)
+            ));
+        }
+        let result = self.compute(ty);
+        self.in_progress.borrow_mut().remove(ty);
+        let layout = Rc::new(result?);
+        self.cache.borrow_mut().insert(ty.clone(), layout.clone());
+        Ok(layout)
+    }
+
+    fn compute(&self, ty: &Ty) -> Result<TyLayout> {
+        match ty {
+            Ty::Tuple(ts) => {
+                let fields: Vec<(String, Ty)> = ts
+                    .iter()
+                    .enumerate()
+                    .map(|(i, t)| (i.to_string(), t.clone()))
+                    .collect();
+                let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                Ok(TyLayout {
+                    size: align_to(size, align),
+                    align,
+                    shape: Shape::Struct(fields),
+                })
+            }
+            Ty::Adt(d) => {
+                if let Some(fields) = self.adts.structs.get(d) {
+                    let (fields, size, align) = self.struct_fields(fields, 0)?;
+                    return Ok(TyLayout {
+                        size: align_to(size, align),
+                        align,
+                        shape: Shape::Struct(fields),
+                    });
+                }
+                let variants = self
+                    .adts
+                    .enums
+                    .get(d)
+                    .ok_or_else(|| format!("uses `{}`", ty.display(self.res)))?;
+                let mut size = 4;
+                let mut align = 4;
+                let mut laid_out = Vec::new();
+                for (vdef, fields) in variants {
+                    let (slots, end, a) = self.struct_fields(fields, 4)?;
+                    size = size.max(end);
+                    align = align.max(a);
+                    laid_out.push((*vdef, slots));
+                }
+                Ok(TyLayout {
+                    size: align_to(size, align),
+                    align,
+                    shape: Shape::Enum(laid_out),
+                })
+            }
+            _ => match self.class(ty)? {
+                Class::Scalar(s) => Ok(TyLayout {
+                    size: s.size(),
+                    align: s.size(),
+                    shape: Shape::Scalar,
+                }),
+                Class::None => Ok(TyLayout {
+                    size: 0,
+                    align: 1,
+                    shape: Shape::Struct(Vec::new()),
+                }),
+                Class::Memory(_) => unreachable!("handled above"),
+            },
+        }
+    }
+
+    /// Lays out fields one after another from `start`; returns the slots,
+    /// the end offset and the alignment.
+    fn struct_fields(
+        &self,
+        fields: &[(String, Ty)],
+        start: u32,
+    ) -> Result<(Vec<FieldSlot>, u32, u32)> {
+        let mut offset = start;
+        let mut align = 1;
+        let mut slots = Vec::new();
+        for (name, ty) in fields {
+            let l = self.layout(ty)?;
+            let at = align_to(offset, l.align);
+            slots.push(FieldSlot {
+                name: name.clone(),
+                ty: ty.clone(),
+                offset: at,
+            });
+            offset = at + l.size;
+            align = align.max(l.align);
+        }
+        Ok((slots, offset, align))
+    }
+}

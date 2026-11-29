@@ -64,7 +64,7 @@ impl IntTy {
             .expect("every int type is named")
     }
 
-    fn from_name(name: &str) -> Option<Self> {
+    pub fn from_name(name: &str) -> Option<Self> {
         INT_NAMES.iter().find(|(_, n)| *n == name).map(|(t, _)| *t)
     }
 }

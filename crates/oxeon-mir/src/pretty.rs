@@ -52,6 +52,7 @@ fn place_str(place: &Place) -> String {
         s = match p {
             Projection::Deref => format!("(*{s})"),
             Projection::Field { name, .. } => format!("{s}.{name}"),
+            Projection::Downcast(_) => format!("({s} as variant)"),
         };
     }
     s
@@ -112,6 +113,20 @@ fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
         Rvalue::Ref(true, place) => format!("&mut {}", place_str(place)),
         Rvalue::Ref(false, place) => format!("&{}", place_str(place)),
         Rvalue::QueryLen(q) => format!("query_len(_{})", q.0),
+        Rvalue::Discriminant(place) => format!("discriminant({})", place_str(place)),
+        Rvalue::Aggregate(kind, fields) => {
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(name, op)| format!("{name}: {}", operand_str(op, res)))
+                .collect();
+            let name = match kind {
+                crate::AggregateKind::Tuple => String::new(),
+                crate::AggregateKind::Struct(d) | crate::AggregateKind::Variant(d, _) => {
+                    res.def(*d).name.clone()
+                }
+            };
+            format!("{name} {{ {} }}", fields.join(", "))
+        }
         Rvalue::QueryItem { query, index, item } => {
             format!(
                 "query_item(_{}, {}, {item})",

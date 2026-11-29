@@ -11,10 +11,13 @@
 //!   short-circuit `&&`/`||`, `as` casts, `if`/`else`, `while`, `loop` with
 //!   `break` values and labels, `for` over ranges, calls, `return` and
 //!   constants;
-//! - structs whose fields are all numbers: they get a fixed memory
-//!   [`Layout`], references to them are pointers into the module's memory,
-//!   and fields are read and written through them;
-//! - `&self`/`&mut self` methods on such structs;
+//! - structs, enums and tuples (of the above, and of each other) by value:
+//!   built, copied, passed to and returned from functions, and read and
+//!   written field by field, in linear memory (see `layout` and `emit`);
+//! - references (`&`, `&mut`), which are pointers into linear memory;
+//! - `match`, `if let`, `while let` and `let ... else`, with literal, range,
+//!   variant, struct, tuple, `|` and binding patterns and guards;
+//! - methods, with `self`, `&self` or `&mut self`;
 //! - Bevy systems: functions taking only `Res`, `ResMut` and `Query`
 //!   parameters, described by [`SystemInfo`] so the host can call them.
 //!
@@ -24,8 +27,10 @@
 //!
 //! # System calling convention
 //!
-//! The module exports its memory as `memory`. Before calling a system, the
-//! host copies the data into that memory and passes, for each parameter in
+//! The module exports its memory as `memory`, and the global
+//! `oxeon_data_base`: where the host may put data (the stack sits below it,
+//! growing down from there). Before calling a system, the host copies the
+//! data into memory from that address and passes, for each parameter in
 //! order:
 //! - `Res<T>` / `ResMut<T>`: one `i32`, a pointer to a `T`;
 //! - `Query<..>`: two `i32`s, a pointer to the first row and the row
@@ -38,14 +43,17 @@
 use std::collections::HashMap;
 
 mod emit;
+mod layout;
 
+use layout::{Class, LayoutCx};
 use oxeon_diagnostics::Diagnostic;
-use oxeon_mir::build::{def_named, written_type};
+use oxeon_mir::adt::lower_ty;
+use oxeon_mir::build::def_named;
 use oxeon_syntax::ast::{self, ExprKind, PatKind};
 use oxeon_types::{DefId, FloatTy, IntTy, Resolution, Ty, TypeckResults};
 use wasm_encoder::{
-    CodeSection, ExportKind, ExportSection, Function, FunctionSection, MemorySection, MemoryType,
-    Module, TypeSection, ValType,
+    CodeSection, ConstExpr, ExportKind, ExportSection, Function, FunctionSection, GlobalSection,
+    GlobalType, MemorySection, MemoryType, Module, TypeSection, ValType,
 };
 
 /// Emits an empty but valid WebAssembly module.
@@ -240,9 +248,10 @@ fn align_to(offset: u32, align: u32) -> u32 {
 pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults) -> Output {
     let mut layouts = Layouts::new();
     collect_layouts(&file.items, res, &mut layouts);
+    let cx = oxeon_mir::Context::new(file, res, types);
+    let lcx = LayoutCx::new(res, &cx.adts);
     let mut candidates = Vec::new();
-    collect_fns(&file.items, "", res, types, &layouts, &mut candidates);
-    let consts = oxeon_mir::collect_consts(&file.items, res);
+    collect_fns(&file.items, "", res, types, &layouts, &lcx, &mut candidates);
     let schedules = schedules(&file.items, res);
 
     // Compile everything that looks compilable; drop functions that fail
@@ -261,7 +270,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         let mut bodies = Vec::new();
         let mut failed = false;
         for c in &live {
-            match compile_fn(c, res, types, &index, &consts, &layouts) {
+            match compile_fn(c, &cx, &lcx, &index) {
                 Ok(f) => bodies.push(f),
                 Err(reason) => {
                     skipped.insert(c.def, reason);
@@ -283,7 +292,10 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     let mut signatures: Vec<(Vec<ValType>, Vec<ValType>)> = Vec::new();
     for (i, (c, body)) in compiled.iter().zip(&bodies).enumerate() {
         let params = c.wasm_params();
-        let results: Vec<ValType> = c.ret.iter().map(|s| s.val_type()).collect();
+        let results: Vec<ValType> = match c.ret {
+            RetRepr::Value(s) => vec![s.val_type()],
+            RetRepr::None | RetRepr::Memory => Vec::new(),
+        };
         let type_index = match signatures
             .iter()
             .position(|(p, r)| *p == params && *r == results)
@@ -296,21 +308,43 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             }
         };
         func_section.function(type_index as u32);
-        export_section.export(&c.export_name, ExportKind::Func, i as u32);
+        if c.exported() {
+            export_section.export(&c.export_name, ExportKind::Func, i as u32);
+        }
         code_section.function(body);
     }
-    // One page to start with; the host grows it when it needs more room.
+    // The stack takes the first page, growing down from its end; the host's
+    // data goes after it. The host grows memory when it needs more room.
     memory_section.memory(MemoryType {
-        minimum: 1,
+        minimum: 2,
         maximum: None,
         memory64: false,
         shared: false,
         page_size_log2: None,
     });
     export_section.export("memory", ExportKind::Memory, 0);
+    let mut global_section = GlobalSection::new();
+    global_section.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(STACK_TOP as i32),
+    );
+    global_section.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: false,
+            shared: false,
+        },
+        &ConstExpr::i32_const(DATA_BASE as i32),
+    );
+    export_section.export("oxeon_data_base", ExportKind::Global, 1);
     module.section(&type_section);
     module.section(&func_section);
     module.section(&memory_section);
+    module.section(&global_section);
     module.section(&export_section);
     module.section(&code_section);
 
@@ -332,6 +366,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         res,
         types,
         &layouts,
+        &lcx,
         &candidates,
     ));
 
@@ -361,17 +396,22 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
 
     let functions = compiled
         .iter()
+        .filter(|c| c.exported())
         .map(|c| FunctionInfo {
             name: c.export_name.clone(),
             params: c.param_tys.iter().map(|t| t.display(res)).collect(),
-            result: c.ret.map(|_| c.ret_ty.display(res)),
+            result: matches!(c.ret, RetRepr::Value(_)).then(|| c.ret_ty.display(res)),
         })
         .collect();
     let mut layouts: Vec<Layout> = layouts.into_values().collect();
     layouts.sort_by(|a, b| a.name.cmp(&b.name));
     Output {
         wasm: module.finish(),
-        exports: compiled.iter().map(|c| c.export_name.clone()).collect(),
+        exports: compiled
+            .iter()
+            .filter(|c| c.exported())
+            .map(|c| c.export_name.clone())
+            .collect(),
         functions,
         systems,
         layouts,
@@ -409,7 +449,7 @@ fn collect_layouts(items: &[ast::Item], res: &Resolution, out: &mut Layouts) {
                 };
                 let mut ok = true;
                 for (name, ty) in fields {
-                    let written = written_type(ty);
+                    let written = lower_ty(ty, res);
                     match scalar(&written, res, &none) {
                         Ok(Some(s)) => {
                             let offset = align_to(layout.size, s.size());
@@ -439,12 +479,30 @@ fn collect_layouts(items: &[ast::Item], res: &Resolution, out: &mut Layouts) {
     }
 }
 
+/// Where the stack starts (it grows down): the end of the first page.
+const STACK_TOP: u32 = 65536;
+/// Where the host puts the data it passes to systems. Exported as the
+/// global `oxeon_data_base`.
+const DATA_BASE: u32 = 65536;
+
 /// How a parameter arrives.
 #[derive(Clone)]
 enum ParamRepr {
     Value(Scalar),
+    /// A struct, enum or tuple: an `i32` pointer to a copy the callee owns.
+    Memory,
     /// Two `i32`s: rows pointer and row count.
     Query(QueryLocal),
+}
+
+/// How a result is returned.
+#[derive(Clone, Copy, PartialEq)]
+enum RetRepr {
+    None,
+    Value(Scalar),
+    /// Written through a hidden first parameter pointing at the caller's
+    /// destination.
+    Memory,
 }
 
 #[derive(Clone)]
@@ -462,7 +520,7 @@ struct Candidate<'a> {
     /// Including `self`.
     params: Vec<(DefId, ParamRepr)>,
     param_tys: Vec<Ty>,
-    ret: Option<Scalar>,
+    ret: RetRepr,
     ret_ty: Ty,
     /// `Some` for Bevy systems.
     system: Option<Vec<SystemParam>>,
@@ -470,13 +528,23 @@ struct Candidate<'a> {
 
 impl Candidate<'_> {
     fn wasm_params(&self) -> Vec<ValType> {
-        self.params
-            .iter()
-            .flat_map(|(_, p)| match p {
+        let sret = (self.ret == RetRepr::Memory).then_some(ValType::I32);
+        sret.into_iter()
+            .chain(self.params.iter().flat_map(|(_, p)| match p {
                 ParamRepr::Value(s) => vec![s.val_type()],
+                ParamRepr::Memory => vec![ValType::I32],
                 ParamRepr::Query(_) => vec![ValType::I32, ValType::I32],
-            })
+            }))
             .collect()
+    }
+
+    /// Whether the host can call it: only numbers in and out (and systems).
+    fn exported(&self) -> bool {
+        self.ret != RetRepr::Memory
+            && self
+                .params
+                .iter()
+                .all(|(_, p)| !matches!(p, ParamRepr::Memory))
     }
 }
 
@@ -488,12 +556,13 @@ fn collect_fns<'a>(
     res: &Resolution,
     types: &TypeckResults,
     layouts: &Layouts,
+    lcx: &LayoutCx,
     out: &mut Vec<Candidate<'a>>,
 ) {
     for item in items {
         match &item.kind {
             ast::ItemKind::Fn(f) => {
-                if let Ok(c) = candidate(f, prefix, res, types, layouts) {
+                if let Ok(c) = candidate(f, prefix, res, types, layouts, lcx) {
                     out.push(c);
                 }
             }
@@ -506,8 +575,14 @@ fn collect_fns<'a>(
                 };
                 for assoc in &i.items {
                     if let ast::AssocItemKind::Fn(f) = &assoc.kind
-                        && let Ok(c) =
-                            candidate(f, &format!("{prefix}{type_name}::"), res, types, layouts)
+                        && let Ok(c) = candidate(
+                            f,
+                            &format!("{prefix}{type_name}::"),
+                            res,
+                            types,
+                            layouts,
+                            lcx,
+                        )
                     {
                         out.push(c);
                     }
@@ -521,6 +596,7 @@ fn collect_fns<'a>(
                         res,
                         types,
                         layouts,
+                        lcx,
                         out,
                     );
                 }
@@ -545,6 +621,7 @@ fn candidate<'a>(
     res: &Resolution,
     types: &TypeckResults,
     layouts: &Layouts,
+    lcx: &LayoutCx,
 ) -> Result<Candidate<'a>> {
     let def = def_named(res, &f.sig.name).ok_or("isn't resolved")?;
     if f.body.is_none() || f.sig.is_async || !f.sig.generics.params.is_empty() {
@@ -553,16 +630,12 @@ fn candidate<'a>(
     let mut params = Vec::new();
     let mut param_tys = Vec::new();
     if let Some(sp) = &f.sig.self_param {
-        if !matches!(sp.kind, ast::SelfKind::Ref(..)) {
-            return Err("takes `self` by value".to_owned());
-        }
         let self_def = oxeon_mir::build::self_param(res, sp).ok_or("has an unresolved `self`")?;
         let ty = types
             .binding_types
             .get(&self_def)
             .ok_or("has an untyped `self`")?;
-        let s = scalar(ty, res, layouts)?.ok_or("has a `()` self")?;
-        params.push((self_def, ParamRepr::Value(s)));
+        params.push((self_def, param_repr(lcx, ty)?));
         param_tys.push(ty.clone());
     }
     let mut system = Vec::new();
@@ -616,7 +689,7 @@ fn candidate<'a>(
             });
             params.push((pdef, ParamRepr::Query(q)));
         } else {
-            let s = scalar(ty, res, layouts)?.ok_or("takes a `()` parameter")?;
+            let repr = param_repr(lcx, ty)?;
             match (kind, ty) {
                 (Some("Res" | "ResMut"), Ty::Ref(mutable, inner)) => {
                     system.push(SystemParam::Res {
@@ -626,13 +699,17 @@ fn candidate<'a>(
                 }
                 _ => is_system = false,
             }
-            params.push((pdef, ParamRepr::Value(s)));
+            params.push((pdef, repr));
         }
         param_tys.push(ty.clone());
     }
-    let ret_ty = f.sig.ret.as_ref().map_or(Ty::Unit, written_type);
-    let ret = scalar(&ret_ty, res, layouts)?;
-    if is_system && ret.is_some() {
+    let ret_ty = f.sig.ret.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res));
+    let ret = match lcx.class(&ret_ty)? {
+        Class::None => RetRepr::None,
+        Class::Scalar(s) => RetRepr::Value(s),
+        Class::Memory(_) => RetRepr::Memory,
+    };
+    if is_system && ret != RetRepr::None {
         is_system = false;
     }
     Ok(Candidate {
@@ -645,6 +722,14 @@ fn candidate<'a>(
         ret_ty,
         system: is_system.then_some(system),
     })
+}
+
+fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
+    match lcx.class(ty)? {
+        Class::None => Err("takes a `()` parameter".to_owned()),
+        Class::Scalar(s) => Ok(ParamRepr::Value(s)),
+        Class::Memory(_) => Ok(ParamRepr::Memory),
+    }
 }
 
 /// Which schedule the mod's `plugin` function adds each system to, from
@@ -695,6 +780,7 @@ fn unsupported_signatures(
     res: &Resolution,
     types: &TypeckResults,
     layouts: &Layouts,
+    lcx: &LayoutCx,
     candidates: &[Candidate],
 ) -> Vec<Diagnostic> {
     let mut notes = Vec::new();
@@ -707,7 +793,7 @@ fn unsupported_signatures(
                 if candidates.iter().any(|c| c.def == def) {
                     continue;
                 }
-                if let Err(reason) = candidate(f, "", res, types, layouts) {
+                if let Err(reason) = candidate(f, "", res, types, layouts, lcx) {
                     notes.push(Diagnostic::note(
                         format!(
                             "`{}` isn't compiled to WebAssembly yet: it {reason}",
@@ -720,7 +806,7 @@ fn unsupported_signatures(
             ast::ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
                     notes.extend(unsupported_signatures(
-                        items, res, types, layouts, candidates,
+                        items, res, types, layouts, lcx, candidates,
                     ));
                 }
             }
@@ -735,11 +821,9 @@ type Result<T> = std::result::Result<T, String>;
 /// Lowers a candidate to MIR and compiles that.
 fn compile_fn(
     c: &Candidate,
-    res: &Resolution,
-    types: &TypeckResults,
+    cx: &oxeon_mir::Context,
+    lcx: &LayoutCx,
     index: &HashMap<DefId, u32>,
-    consts: &HashMap<DefId, &ast::Expr>,
-    layouts: &Layouts,
 ) -> Result<Function> {
     let body = c.item.body.as_ref().expect("candidates have bodies");
     let params: Vec<(DefId, Ty)> = c
@@ -748,30 +832,9 @@ fn compile_fn(
         .zip(&c.param_tys)
         .map(|((def, _), ty)| (*def, ty.clone()))
         .collect();
-    let mir = oxeon_mir::build(body, &params, c.ret_ty.clone(), res, types, consts)?;
+    let mir = oxeon_mir::build(cx, body, &params, c.ret_ty.clone())?;
     let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
-    emit::function(&mir, &reprs, res, layouts, index)
-}
-
-/// The representation of a primitive type named in a [`FieldLayout`].
-fn primitive_scalar(name: &str) -> Option<Scalar> {
-    let ty = written_type(&ast::Ty {
-        kind: ast::TyKind::Path(ast::Path {
-            global: false,
-            segments: vec![ast::PathSegment {
-                ident: ast::Ident {
-                    name: name.to_owned(),
-                    span: Default::default(),
-                },
-                args: None,
-            }],
-            span: Default::default(),
-        }),
-        span: Default::default(),
-    });
-    scalar(&ty, &Resolution::default(), &Layouts::new())
-        .ok()
-        .flatten()
+    emit::function(&mir, &reprs, c.ret, lcx, index)
 }
 
 fn scalar_name(s: Scalar) -> &'static str {

@@ -172,6 +172,12 @@ impl ModInstance {
         Ok(bytes)
     }
 
+    /// The value of an exported `i32` global, if the module has one.
+    pub fn global_i32(&mut self, name: &str) -> Option<i32> {
+        let global = self.instance.get_global(&mut self.store, name)?;
+        global.get(&mut self.store).i32()
+    }
+
     pub fn remaining_fuel(&self) -> u64 {
         self.store.get_fuel().unwrap_or(0)
     }

@@ -200,8 +200,7 @@ fn constants_and_modules() {
 #[test]
 fn unsupported_functions_are_skipped_with_a_note() {
     let out = build(
-        "struct P { x: f32 }\n\
-         fn read(p: P) -> f32 { p.x }\n\
+        "fn read(text: &str) -> f32 { 1.0 }\n\
          fn helper(a: f32) -> f32 { a + 1.0 }\n\
          fn calls_method(a: f32) -> f32 { a.sqrt() }\n\
          fn calls_skipped(a: f32) -> f32 { calls_method(a) }",
@@ -211,7 +210,7 @@ fn unsupported_functions_are_skipped_with_a_note() {
     assert_eq!(
         notes,
         [
-            "`read` isn't compiled to WebAssembly yet: it uses `P`",
+            "`read` isn't compiled to WebAssembly yet: it uses `&str`",
             "`calls_method` isn't compiled to WebAssembly yet: it calls the method `sqrt`, which isn't defined in this file",
             "`calls_skipped` isn't compiled to WebAssembly yet: it calls `calls_method`, which isn't compiled yet",
         ]
@@ -461,4 +460,133 @@ fn tangled_control_flow() {
         .map(|s| run.call::<u32, u32>("grade", s))
         .collect();
     assert_eq!(grades, [4, 3, 2, 1, 0]);
+}
+
+/// Enums, `match`, patterns, and structs and tuples by value: built on the
+/// stack, passed to and returned from functions, matched and destructured.
+#[test]
+fn enums_match_and_values() {
+    let mut run = Run::new(
+        "#[derive(Clone, Copy)]\n\
+         struct Point { x: i32, y: i32 }\n\
+         enum Shape { Dot, Circle(i32), Rect { w: i32, h: i32 }, Line(Point, Point) }\n\
+         enum Op { Push(i32), Add, Mul, Neg, Halt }\n\
+         impl Point {\n\
+             fn new(x: i32, y: i32) -> Point { Point { x, y } }\n\
+             fn manhattan(&self) -> i32 { abs(self.x) + abs(self.y) }\n\
+             fn shifted(self, by: i32) -> Point { Point { x: self.x + by, y: self.y + by } }\n\
+         }\n\
+         fn abs(v: i32) -> i32 { if v < 0 { -v } else { v } }\n\
+         fn area(s: Shape) -> i32 {\n\
+             match s {\n\
+                 Shape::Dot => 0,\n\
+                 Shape::Circle(r) if r > 100 => -1,\n\
+                 Shape::Circle(r) => 3 * r * r,\n\
+                 Shape::Rect { w, h: 0 } => w,\n\
+                 Shape::Rect { w, h } => w * h,\n\
+                 Shape::Line(a, Point { x, .. }) => abs(x - a.x),\n\
+             }\n\
+         }\n\
+         fn make(kind: i32, n: i32) -> Shape {\n\
+             match kind {\n\
+                 0 => Shape::Dot,\n\
+                 1 => Shape::Circle(n),\n\
+                 2 | 3 => Shape::Rect { w: n, h: kind - 2 },\n\
+                 _ => Shape::Line(Point::new(1, 1), Point::new(n, 0).shifted(1)),\n\
+             }\n\
+         }\n\
+         fn shape_area(kind: i32, n: i32) -> i32 { area(make(kind, n)) }\n\
+         fn classify(n: i32) -> i32 {\n\
+             match n { i32::MIN..=-1 => -1, 0 => 0, 1..=9 => 1, 10 | 20 | 30 => 2, _ => 3 }\n\
+         }\n\
+         fn swap_sum(a: i32, b: i32) -> i32 {\n\
+             let pair = (a, b);\n\
+             let (x, y) = flip(pair);\n\
+             x * 10 + y\n\
+         }\n\
+         fn flip(p: (i32, i32)) -> (i32, i32) { (p.1, p.0) }\n\
+         fn step(op: &Op, acc: i32, top: i32) -> i32 {\n\
+             match op { Op::Push(v) => *v, Op::Add => acc + top, Op::Mul => acc * top, Op::Neg => -top, Op::Halt => top }\n\
+         }\n\
+         fn run_ops(a: i32, b: i32) -> i32 {\n\
+             let ops = (Op::Push(a), Op::Push(b), Op::Add, Op::Neg);\n\
+             let mut top = 0;\n\
+             let mut acc = 0;\n\
+             acc = step(&ops.0, acc, top); top = acc;\n\
+             let second = step(&ops.1, acc, top);\n\
+             top = step(&ops.2, acc, second);\n\
+             step(&ops.3, acc, top)\n\
+         }\n\
+         fn if_let(kind: i32, n: i32) -> i32 {\n\
+             let s = make(kind, n);\n\
+             if let Shape::Circle(r) = s { r } else if let Shape::Rect { w, .. } = s { w * 100 } else { -7 }\n\
+         }\n\
+         fn countdown(n: i32) -> i32 {\n\
+             let mut s = Shape::Circle(n);\n\
+             let mut steps = 0;\n\
+             while let Shape::Circle(r) = s {\n\
+                 s = if r > 0 { Shape::Circle(r - 1) } else { Shape::Dot };\n\
+                 steps += 1;\n\
+             }\n\
+             steps\n\
+         }\n\
+         fn let_else(kind: i32) -> i32 {\n\
+             let Shape::Circle(r) = make(kind, 5) else { return -1; };\n\
+             r\n\
+         }\n\
+         fn dist(x: i32, y: i32) -> i32 { let p = Point::new(x, y); p.manhattan() }",
+    );
+    let area = |kind: i32, n: i32| -> i32 {
+        match kind {
+            0 => 0,
+            1 if n > 100 => -1,
+            1 => 3 * n * n,
+            2 => n,
+            3 => n,
+            _ => (n + 1 - 1).abs(),
+        }
+    };
+    for (kind, n) in [(0, 4), (1, 5), (1, 500), (2, 7), (3, 7), (4, 9)] {
+        assert_eq!(
+            run.call::<(i32, i32), i32>("shape_area", (kind, n)),
+            area(kind, n),
+            "shape_area({kind}, {n})"
+        );
+    }
+    let classes: Vec<i32> = [-5, 0, 7, 20, 25]
+        .into_iter()
+        .map(|n| run.call::<i32, i32>("classify", n))
+        .collect();
+    assert_eq!(classes, [-1, 0, 1, 2, 3]);
+    assert_eq!(run.call::<(i32, i32), i32>("swap_sum", (3, 4)), 43);
+    assert_eq!(run.call::<(i32, i32), i32>("run_ops", (6, 7)), -13);
+    assert_eq!(run.call::<(i32, i32), i32>("if_let", (1, 9)), 9);
+    assert_eq!(run.call::<(i32, i32), i32>("if_let", (2, 9)), 900);
+    assert_eq!(run.call::<(i32, i32), i32>("if_let", (0, 9)), -7);
+    assert_eq!(run.call::<i32, i32>("countdown", 3), 4);
+    assert_eq!(run.call::<i32, i32>("let_else", 1), 5);
+    assert_eq!(run.call::<i32, i32>("let_else", 0), -1);
+    assert_eq!(run.call::<(i32, i32), i32>("dist", (-3, 4)), 7);
+}
+
+/// Each call with a struct or tuple local takes a stack frame. Running out
+/// of stack traps (the stack pointer wraps below zero, out of bounds)
+/// instead of overwriting the host's data above the stack.
+#[test]
+fn stack_overflow_traps() {
+    let mut run = Run::new(
+        "fn deep(n: i32) -> i32 {\n\
+             let p = (n, 1);\n\
+             if n == 0 { 0 } else { deep(n - 1) + p.1 }\n\
+         }",
+    );
+    assert_eq!(run.call::<i32, i32>("deep", 1000), 1000);
+    let f = run
+        .instance
+        .get_typed_func::<i32, i32>(&mut run.store, "deep")
+        .unwrap();
+    assert!(
+        f.call(&mut run.store, 1_000_000).is_err(),
+        "runaway recursion traps"
+    );
 }
