@@ -67,7 +67,7 @@ fn main() -> ExitCode {
         },
         Command::Build { file, output } => match oxeon_compiler::compile(&source) {
             Ok(compiled) => {
-                report(&name, &source, &compiled.warnings);
+                print_diagnostics(&name, &source, &compiled.warnings);
                 let output = output.unwrap_or_else(|| file.with_extension("wasm"));
                 if let Err(err) = std::fs::write(&output, &compiled.wasm) {
                     eprintln!("error: could not write {}: {err}", output.display());
@@ -80,10 +80,16 @@ fn main() -> ExitCode {
     }
 }
 
-fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
+/// Prints diagnostics to stderr.
+fn print_diagnostics(name: &str, source: &str, diagnostics: &[Diagnostic]) {
     for diagnostic in diagnostics {
         eprintln!("{}", diagnostic.render_plain(name, source));
     }
+}
+
+/// Prints diagnostics and turns them into the process exit code.
+fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
+    print_diagnostics(name, source, diagnostics);
     let failed = diagnostics
         .iter()
         .any(|d| d.severity == oxeon_compiler::Severity::Error);

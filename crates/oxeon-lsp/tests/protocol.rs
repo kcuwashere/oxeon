@@ -229,11 +229,17 @@ fn syntax_tree_request() {
     let mut client = Client::start();
     client.open(URI, "fn answer() -> i32 { 42 }");
     client.diagnostics();
-    let tree = client.request("oxeon/syntaxTree", json!({ "textDocument": { "uri": URI } }));
+    let tree = client.request(
+        "oxeon/syntaxTree",
+        json!({ "textDocument": { "uri": URI } }),
+    );
     let tree = tree.as_str().expect("tree is a string");
     assert!(tree.contains("name: \"answer\""), "{tree}");
     assert!(tree.contains("text: \"42\""), "{tree}");
 
-    let missing = client.request("oxeon/syntaxTree", json!({ "textDocument": { "uri": "file:///nope.ox" } }));
+    let missing = client.request(
+        "oxeon/syntaxTree",
+        json!({ "textDocument": { "uri": "file:///nope.ox" } }),
+    );
     assert!(missing.is_null());
 }
