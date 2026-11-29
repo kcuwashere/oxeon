@@ -1,0 +1,248 @@
+//! The game behind oxeon.dev/play/: a 2D sandbox that mods fill in.
+//!
+//! The game draws nothing of its own. Mods spawn entities with a
+//! [`Transform`] and a [`Shape`], and the game draws them; they read the
+//! keyboard and mouse from [`Keys`], the visible area from [`Arena`], and
+//! show a score with [`Hud`]. On the web, the page sends mods' source text
+//! with [`web::load_mod`] and hears back what happened to them (see
+//! `web.rs`).
+
+use bevy::prelude::*;
+use oxeon::prelude::*;
+
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
+/// What mods draw: a shape at the entity's `Transform`.
+#[derive(Component, Reflect, Clone, Copy, Debug)]
+#[reflect(Component)]
+pub struct Shape {
+    /// 0: a circle, 1: a square, 2: a triangle (pointing along y).
+    pub kind: u32,
+    /// The diameter, or the side.
+    pub size: f32,
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+/// The keyboard and the mouse, this frame. Arrow keys and WASD both count.
+#[derive(Resource, Reflect, Default, Debug)]
+#[reflect(Resource)]
+pub struct Keys {
+    pub left: bool,
+    pub right: bool,
+    pub up: bool,
+    pub down: bool,
+    pub space: bool,
+    /// Where the mouse is, in the same units as `Transform`s.
+    pub mouse_x: f32,
+    pub mouse_y: f32,
+    pub mouse_down: bool,
+}
+
+/// The visible area, centered on (0, 0).
+#[derive(Resource, Reflect, Debug)]
+#[reflect(Resource)]
+pub struct Arena {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for Arena {
+    fn default() -> Self {
+        Arena {
+            width: 800.0,
+            height: 600.0,
+        }
+    }
+}
+
+/// A score and lives, shown at the top left when either isn't 0.
+#[derive(Resource, Reflect, Default, Debug)]
+#[reflect(Resource)]
+pub struct Hud {
+    pub score: i32,
+    pub lives: i32,
+}
+
+/// A new random number each frame, for mods to seed their own generator.
+#[derive(Resource, Reflect, Default, Debug)]
+#[reflect(Resource)]
+pub struct Random {
+    pub seed: u32,
+}
+
+/// The game, ready to run. `canvas` is the CSS selector of the canvas to
+/// draw in, on the web.
+pub fn app(canvas: Option<String>) -> App {
+    let mut app = App::new();
+    app.add_plugins(DefaultPlugins.set(WindowPlugin {
+        primary_window: Some(Window {
+            title: "Oxeon playground".into(),
+            canvas,
+            fit_canvas_to_parent: true,
+            prevent_default_event_handling: true,
+            ..default()
+        }),
+        ..default()
+    }))
+    .insert_resource(ClearColor(Color::srgb(0.06, 0.07, 0.10)))
+    .add_plugins(ModApi)
+    .add_systems(Startup, setup)
+    .add_systems(PreUpdate, (read_input, measure_arena))
+    .add_systems(PostUpdate, (draw_shapes, show_hud));
+    app
+}
+
+/// What mods see: Oxeon, the types the game exposes, and their resources.
+/// Without a window or rendering, so it also runs headless (in tests).
+pub struct ModApi;
+
+impl Plugin for ModApi {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(OxeonPlugin::default())
+            .expose_to_mods::<Transform>()
+            .expose_to_mods::<Shape>()
+            .expose_to_mods::<Keys>()
+            .expose_to_mods::<Arena>()
+            .expose_to_mods::<Hud>()
+            .expose_to_mods::<Random>()
+            .init_resource::<Keys>()
+            .init_resource::<Arena>()
+            .init_resource::<Hud>()
+            .init_resource::<Random>()
+            .add_systems(PreUpdate, reseed);
+    }
+}
+
+#[derive(Component)]
+struct HudText;
+
+fn setup(mut commands: Commands) {
+    commands.spawn(Camera2d);
+    commands.spawn((
+        HudText,
+        Text::new(""),
+        TextFont {
+            font_size: bevy::text::FontSize::Px(20.0),
+            ..default()
+        },
+        TextColor(Color::srgb(0.85, 0.88, 0.95)),
+        Node {
+            position_type: PositionType::Absolute,
+            top: Val::Px(12.0),
+            left: Val::Px(14.0),
+            ..default()
+        },
+    ));
+}
+
+fn read_input(
+    keys: Res<ButtonInput<KeyCode>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    windows: Query<&Window>,
+    cameras: Query<(&Camera, &GlobalTransform)>,
+    mut state: ResMut<Keys>,
+) {
+    let any = |codes: &[KeyCode]| codes.iter().any(|c| keys.pressed(*c));
+    state.left = any(&[KeyCode::ArrowLeft, KeyCode::KeyA]);
+    state.right = any(&[KeyCode::ArrowRight, KeyCode::KeyD]);
+    state.up = any(&[KeyCode::ArrowUp, KeyCode::KeyW]);
+    state.down = any(&[KeyCode::ArrowDown, KeyCode::KeyS]);
+    state.space = keys.pressed(KeyCode::Space);
+    state.mouse_down = mouse.pressed(MouseButton::Left);
+    if let (Ok(window), Ok((camera, transform))) = (windows.single(), cameras.single())
+        && let Some(cursor) = window.cursor_position()
+        && let Ok(at) = camera.viewport_to_world_2d(transform, cursor)
+    {
+        state.mouse_x = at.x;
+        state.mouse_y = at.y;
+    }
+}
+
+fn measure_arena(windows: Query<&Window>, mut arena: ResMut<Arena>) {
+    if let Ok(window) = windows.single() {
+        let (width, height) = (window.width(), window.height());
+        if arena.width != width || arena.height != height {
+            arena.width = width;
+            arena.height = height;
+        }
+    }
+}
+
+/// xorshift32: enough randomness for mods' games.
+fn reseed(mut random: ResMut<Random>, time: Res<Time>) {
+    let mut x = random.seed ^ (time.elapsed().subsec_nanos() | 1);
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    random.seed = x;
+}
+
+/// Meshes and materials made for shapes, by shape and by color: mods that
+/// change a shape every frame reuse them. Emptied when it gets big.
+#[derive(Default)]
+struct ShapeAssets {
+    meshes: std::collections::HashMap<(u32, u32), Handle<Mesh>>,
+    materials: std::collections::HashMap<[u32; 3], Handle<ColorMaterial>>,
+}
+
+/// Gives each new or changed `Shape` its mesh and color.
+fn draw_shapes(
+    mut commands: Commands,
+    shapes: Query<(Entity, &Shape), Changed<Shape>>,
+    mut meshes: ResMut<Assets<Mesh>>,
+    mut materials: ResMut<Assets<ColorMaterial>>,
+    mut cache: Local<ShapeAssets>,
+) {
+    if cache.meshes.len() > 1024 {
+        cache.meshes.clear();
+    }
+    if cache.materials.len() > 1024 {
+        cache.materials.clear();
+    }
+    for (entity, shape) in &shapes {
+        let size = shape.size.max(0.0);
+        let mesh = cache
+            .meshes
+            .entry((shape.kind, size.to_bits()))
+            .or_insert_with(|| match shape.kind {
+                1 => meshes.add(Rectangle::new(size, size)),
+                2 => meshes.add(Triangle2d::new(
+                    Vec2::new(0.0, size * 0.6),
+                    Vec2::new(-size * 0.45, -size * 0.4),
+                    Vec2::new(size * 0.45, -size * 0.4),
+                )),
+                _ => meshes.add(Circle::new(size * 0.5)),
+            })
+            .clone();
+        let key = [shape.r.to_bits(), shape.g.to_bits(), shape.b.to_bits()];
+        let material = cache
+            .materials
+            .entry(key)
+            .or_insert_with(|| {
+                materials.add(ColorMaterial::from(Color::srgb(shape.r, shape.g, shape.b)))
+            })
+            .clone();
+        commands
+            .entity(entity)
+            .insert((Mesh2d(mesh), MeshMaterial2d(material)));
+    }
+}
+
+fn show_hud(hud: Res<Hud>, mut text: Query<&mut Text, With<HudText>>) {
+    if !hud.is_changed() {
+        return;
+    }
+    if let Ok(mut text) = text.single_mut() {
+        let mut parts = Vec::new();
+        if hud.score != 0 {
+            parts.push(format!("Score {}", hud.score));
+        }
+        if hud.lives != 0 {
+            parts.push(format!("Lives {}", hud.lives));
+        }
+        text.0 = parts.join("   ");
+    }
+}

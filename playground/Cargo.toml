@@ -1,0 +1,18 @@
+# The playground (oxeon.dev/play/): its own workspace, so the main one's
+# builds and CI don't build Bevy's renderer. See docs/PLAYGROUND.md.
+[workspace]
+resolver = "3"
+members = ["game"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+# What the page loads: small, and still quick to build.
+[profile.web]
+inherits = "release"
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
