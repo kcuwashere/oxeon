@@ -907,3 +907,149 @@ fn games_add_oxeon_code_for_mods() {
     app.update();
     assert_eq!(health(&app, e), 105.0);
 }
+
+/// The host sees a mod's types (names, kinds, fields, docs, components),
+/// and reads and changes their values through Bevy reflection.
+#[test]
+fn mod_types_are_reflected() {
+    use bevy_reflect::structs::DynamicStruct;
+    use oxeon::reflect::{FieldType, ModTypeKind, ModTypes};
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        r#"
+        /// Where a thing is going.
+        #[derive(Component, Clone, Copy)]
+        struct Mover {
+            /// Units per second.
+            speed: f32,
+            heading: Vec2,
+            active: bool,
+        }
+
+        #[derive(Resource, Default)]
+        struct Ticks(u32);
+
+        struct Unused { n: u8 }
+
+        fn spawn(mut commands: Commands) {
+            commands.spawn(Mover { speed: 2.5, heading: Vec2::new(1.0, 0.0), active: true });
+        }
+
+        fn tick(mut ticks: ResMut<Ticks>, q: Query<&Mover>) {
+            ticks.0 += 1;
+            for m in &q { println!("{} {}", m.speed, ticks.0); }
+        }
+
+        pub fn plugin(app: &mut App) {
+            app.init_resource::<Ticks>();
+            app.add_systems(Startup, spawn);
+            app.add_systems(Update, tick);
+        }
+        "#,
+    );
+    next_reports(&mut app);
+    app.update();
+
+    let types = app.world().resource::<ModTypes>();
+    let mover = types
+        .get("playground/heal.ox", "Mover")
+        .expect("Mover")
+        .clone();
+    assert_eq!(mover.kind, ModTypeKind::Component);
+    assert_eq!(mover.qualified_name(), "playground/heal.ox::Mover");
+    assert_eq!(mover.doc.as_deref(), Some("Where a thing is going."));
+    let fields: Vec<(&str, &FieldType)> = mover
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), &f.ty))
+        .collect();
+    assert_eq!(
+        fields,
+        [
+            ("speed", &FieldType::F32),
+            ("heading", &FieldType::Struct("Vec2".into())),
+            ("active", &FieldType::Bool)
+        ]
+    );
+    assert_eq!(
+        mover.field("speed").unwrap().doc.as_deref(),
+        Some("Units per second.")
+    );
+    let component = mover.component.expect("a Bevy component");
+    assert_eq!(types.by_component(component).unwrap().path, "Mover");
+    let ticks = types.get("playground/heal.ox", "Ticks").unwrap().clone();
+    assert_eq!(ticks.kind, ModTypeKind::Resource);
+    assert!(ticks.tuple);
+    // A struct that's neither: plain, if it's described at all.
+    assert!(
+        types
+            .get("playground/heal.ox", "Unused")
+            .is_none_or(|t| t.kind == ModTypeKind::Plain)
+    );
+
+    // Read the spawned entity's Mover.
+    let entity = app
+        .world_mut()
+        .query::<bevy_ecs::world::EntityRef>()
+        .iter(app.world())
+        .find(|e| e.contains_id(component))
+        .map(|e| e.id())
+        .expect("the mover");
+    let value = mover.reflect(app.world(), entity).expect("a value");
+    let bevy_reflect::ReflectRef::Struct(s) = value.reflect_ref() else {
+        panic!("{value:?}")
+    };
+    assert_eq!(
+        s.field("speed").unwrap().try_downcast_ref::<f32>(),
+        Some(&2.5)
+    );
+    assert_eq!(
+        s.field("active").unwrap().try_downcast_ref::<bool>(),
+        Some(&true)
+    );
+    let bevy_reflect::ReflectRef::Struct(h) = s.field("heading").unwrap().reflect_ref() else {
+        panic!()
+    };
+    assert_eq!(h.field("x").unwrap().try_downcast_ref::<f32>(), Some(&1.0));
+
+    // Change the speed: the mod sees it.
+    let mut patch = DynamicStruct::default();
+    patch.insert("speed", 9.0f32);
+    mover.apply(app.world_mut(), entity, &patch).unwrap();
+    drain_logs(&mut app);
+    app.update();
+    let logs = drain_logs(&mut app);
+    assert!(logs.last().unwrap().1.starts_with("9 "), "{logs:?}");
+    // A field of the wrong type is an error.
+    let mut wrong = DynamicStruct::default();
+    wrong.insert("speed", 1u8);
+    assert!(
+        mover
+            .apply(app.world_mut(), entity, &wrong)
+            .unwrap_err()
+            .contains("is a `f32`")
+    );
+
+    // The resource, read and set.
+    let value = ticks.reflect_resource(app.world()).expect("the resource");
+    let bevy_reflect::ReflectRef::TupleStruct(t) = value.reflect_ref() else {
+        panic!("{value:?}")
+    };
+    assert!(*t.field(0).unwrap().try_downcast_ref::<u32>().unwrap() >= 2);
+    let mut set = bevy_reflect::tuple_struct::DynamicTupleStruct::default();
+    set.insert(100u32);
+    ticks.apply_resource(app.world_mut(), &set).unwrap();
+    app.update();
+    let logs = drain_logs(&mut app);
+    assert!(logs.last().unwrap().1.ends_with(" 101"), "{logs:?}");
+
+    // Removing the mod forgets its types.
+    app.world_mut().write_message(UnloadMod {
+        name: "playground/heal.ox".to_owned(),
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<ModTypes>().iter().count(), 0);
+}
