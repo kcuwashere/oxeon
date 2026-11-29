@@ -57,6 +57,7 @@ mod bridge;
 mod components;
 mod messages;
 pub mod reflect;
+pub mod save;
 
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;

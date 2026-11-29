@@ -149,6 +149,11 @@ impl FieldType {
 }
 
 impl ModType {
+    /// Its name without inline modules, as layouts and Bevy name it.
+    pub(crate) fn bevy_name(&self) -> String {
+        self.name.clone()
+    }
+
     /// `{mod path}::{name}`: also its Bevy component's name.
     pub fn qualified_name(&self) -> String {
         format!("{}::{}", self.mod_path, self.name)
@@ -187,7 +192,7 @@ impl ModType {
             .get(&self.mod_path)
             .cloned()
             .unwrap_or_default();
-        write_value(&self.layout(), &layouts, value, &mut bytes)?;
+        write_value(&self.mod_layout(), &layouts, value, &mut bytes)?;
         if write_bytes(world, entity, id, &bytes) {
             Ok(())
         } else {
@@ -219,7 +224,7 @@ impl ModType {
             .get(&self.mod_path)
             .cloned()
             .unwrap_or_default();
-        write_value(&self.layout(), &layouts, value, &mut bytes)?;
+        write_value(&self.mod_layout(), &layouts, value, &mut bytes)?;
         write_bytes(world, entity, id, &bytes);
         Ok(())
     }
@@ -230,10 +235,11 @@ impl ModType {
         bytes: &[u8],
         layouts: &HashMap<String, Layout>,
     ) -> Box<dyn PartialReflect> {
-        read_value(&self.layout(), layouts, bytes)
+        read_value(&self.mod_layout(), layouts, bytes)
     }
 
-    fn layout(&self) -> Layout {
+    /// Its layout, as the compiler described it.
+    pub(crate) fn mod_layout(&self) -> Layout {
         Layout {
             name: self.name.clone(),
             size: self.size as u32,

@@ -128,6 +128,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A system can have no parameters. A mod's systems run one at a time, not in parallel
 - A fuel limit on every call, disabling of mods that trap, and hot reloading. With `OxeonPlugin { restart_on_reload: true, .. }`, reloading or removing a mod also despawns what it spawned and removes its resources, so each version starts from scratch, as in the playground
 - Reflection for mods' own types: the `ModTypes` resource lists each component, resource and message a mod declares, with its fields, types, offsets and docs, and reads and changes their values through Bevy reflection (`DynamicStruct`), for inspectors and editor tools
+- Saving what mods hold (`oxeon::save::save_mods` and `load_mods`), for save games and editor projects: values are saved by field name with serde, so a save still loads after a mod's struct changes (fields are matched by name, numbers convert, entity references follow their entities)
 - Oxeon code from the game (`app.add_mod_source(..)`): methods on its exposed types, constants and enums, for mods to use
 - Mods from source text instead of files (`LoadModSource`), for an editor inside the game, with a `ModReport` message for each: loaded, doesn't compile, or disabled, and why, and a `ModLog` message for each line a mod logs
 

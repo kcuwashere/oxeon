@@ -1053,3 +1053,91 @@ fn mod_types_are_reflected() {
     }
     assert_eq!(app.world().resource::<ModTypes>().iter().count(), 0);
 }
+
+/// Saving what a mod holds to JSON and loading it into another session,
+/// where the mod's struct has changed: fields match by name, numbers
+/// convert, entity references follow their entities.
+#[test]
+fn mod_data_is_saved_and_loaded() {
+    use oxeon::save::{SavedMods, load_mods, save_mods};
+    use std::collections::HashMap;
+    let source = |fields: &str, init: &str, print: &str| {
+        format!(
+            "#[derive(Component, Clone, Copy)]\n\
+             struct Unit {{ {fields} }}\n\
+             #[derive(Resource, Default)]\n\
+             struct Turn {{ n: u32 }}\n\
+             fn spawn(mut commands: Commands) {{\n\
+                 let leader = commands.spawn(Unit {{ {init}, follows: Entity::PLACEHOLDER }}).id();\n\
+                 commands.spawn(Unit {{ {init}, follows: leader }});\n\
+             }}\n\
+             fn turn(mut t: ResMut<Turn>, q: Query<(Entity, &Unit)>) {{ t.n += 1; for (e, u) in &q {{ println!(\"{print}\", e, u.hp, u.follows, t.n); }} }}\n\
+             pub fn plugin(app: &mut App) {{ app.init_resource::<Turn>(); app.add_systems(Startup, spawn); app.add_systems(Update, turn); }}"
+        )
+    };
+    // The first session: units with hp (f32) and a name tag, two turns in.
+    let mut first = game("tests");
+    load_source(
+        &mut first,
+        &source(
+            "hp: f32, tag: u8, follows: Entity",
+            "hp: 7.0, tag: 3",
+            "{} hp {} follows {:?} turn {}",
+        ),
+    );
+    let reports = next_reports(&mut first);
+    assert!(
+        matches!(&reports[..], [ModReport::Loaded { notes, .. }] if notes.is_empty()),
+        "{reports:?}"
+    );
+    first.update();
+    let saved = save_mods(first.world_mut());
+    assert_eq!(saved.entities.len(), 2);
+    let json = serde_json::to_string(&saved).unwrap();
+    assert!(json.contains("\"hp\":7.0"), "{json}");
+
+    // The second session: `hp` is an i32 now, `tag` is gone, `armor` is new.
+    // Its Startup system doesn't spawn anything (the save has the units).
+    let mut second = game("tests");
+    let changed = source(
+        "hp: i32, armor: u8, follows: Entity",
+        "hp: 1, armor: 9",
+        "{} hp {} follows {:?} turn {}",
+    )
+    .replace(
+        "fn spawn(mut commands: Commands) {",
+        "fn spawn(mut commands: Commands) { return;",
+    );
+    load_source(&mut second, &changed);
+    next_reports(&mut second);
+    let saved: SavedMods = serde_json::from_str(&json).unwrap();
+    let mut entities = HashMap::new();
+    let report = load_mods(second.world_mut(), &saved, &mut entities);
+    assert!(report.unknown.iter().any(|f| f == "Unit.tag"), "{report:?}");
+    assert!(
+        report.missing.iter().any(|f| f == "Unit.armor"),
+        "{report:?}"
+    );
+    assert!(
+        report.mismatched.is_empty() && report.unknown_types.is_empty(),
+        "{report:?}"
+    );
+    drain_logs(&mut second);
+    second.update();
+    let logs: Vec<String> = drain_logs(&mut second).into_iter().map(|l| l.1).collect();
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    // hp came through as an i32; the turn count kept going.
+    assert!(
+        logs.iter()
+            .all(|l| l.contains(" hp 7 ") && l.ends_with("turn 3")),
+        "{logs:?}"
+    );
+    // The follower follows the leader's new entity.
+    let new_ids: Vec<String> = entities.values().map(|e| format!("{e:?}")).collect();
+    assert!(
+        logs.iter().any(|l| new_ids
+            .iter()
+            .any(|id| l.contains(&format!("follows {id}")))),
+        "{logs:?} {new_ids:?}"
+    );
+}
