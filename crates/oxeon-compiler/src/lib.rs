@@ -359,6 +359,58 @@ mod tests {
     }
 
     #[test]
+    fn dyn_traits() {
+        use oxeon_runtime::Value::I32;
+        let src = "trait Shape {\n\
+                       fn area(&self) -> i32;\n\
+                       fn twice(&self) -> i32 { self.area() * 2 }\n\
+                       fn scaled(&self, k: i32) -> i32 { self.area() * k }\n\
+                   }\n\
+                   struct Square { s: i32 }\n\
+                   struct Rect { w: i32, h: i32 }\n\
+                   impl Shape for Square { fn area(&self) -> i32 { self.s * self.s } }\n\
+                   impl Shape for Rect {\n\
+                       fn area(&self) -> i32 { self.w * self.h }\n\
+                       fn twice(&self) -> i32 { 7 }\n\
+                   }\n\
+                   fn describe(s: &dyn Shape, k: i32) -> i32 { s.area() + s.twice() * 10 + s.scaled(k) * 1000 }\n\
+                   fn total(a: &dyn Shape, b: &dyn Shape) -> i32 { a.area() + b.area() }\n\
+                   fn squares(n: i32) -> i32 { let sq = Square { s: n }; describe(&sq, 2) }\n\
+                   fn rects(n: i32) -> i32 { let r = Rect { w: n, h: 3 }; let s: &dyn Shape = &r; describe(s, 3) }\n\
+                   fn both(n: i32) -> i32 { let a = Square { s: n }; let b = Rect { w: 1, h: n }; total(&a, &b) }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args).unwrap();
+        // area 9, the default `twice` 18, the default `scaled` 18.
+        assert_eq!(call("squares", &[I32(3)]), [I32(9 + 180 + 18000)]);
+        // area 6, `Rect`'s own `twice` 7, `scaled` 18.
+        assert_eq!(call("rects", &[I32(2)]), [I32(6 + 70 + 18000)]);
+        // Two different types behind `&dyn Shape` in one call.
+        assert_eq!(call("both", &[I32(3)]), [I32(9 + 3)]);
+    }
+
+    #[test]
+    fn dyn_needs_methods_that_take_self_by_reference() {
+        let compiled = super::compile(
+            "trait Grow { fn grow(self) -> i32; }\n\
+             struct Seed { n: i32 }\n\
+             impl Grow for Seed { fn grow(self) -> i32 { self.n } }\n\
+             fn sprout(g: &dyn Grow) -> i32 { 0 }\n\
+             fn plant(n: i32) -> i32 { sprout(&Seed { n }) }",
+        )
+        .unwrap();
+        let notes: Vec<&str> = compiled
+            .warnings
+            .iter()
+            .map(|w| w.message.as_str())
+            .collect();
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("its method `grow` doesn't take `&self` or `&mut self`")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
     fn compiles_supported_functions() {
         let compiled =
             super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: Vec<u8>) {}").unwrap();

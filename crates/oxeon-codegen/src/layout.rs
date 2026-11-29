@@ -101,6 +101,10 @@ impl<'a> LayoutCx<'a> {
     pub fn class(&self, ty: &Ty) -> Result<Class> {
         Ok(match ty {
             Ty::Unit | Ty::Never => Class::None,
+            // `&dyn Trait`: the data pointer and the method table index.
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_)) => {
+                Class::Memory(self.layout(ty)?)
+            }
             Ty::Ref(_, inner) => {
                 // Don't compute the pointee's layout: a struct may refer to
                 // itself through a reference.
@@ -142,6 +146,18 @@ impl<'a> LayoutCx<'a> {
 
     fn compute(&self, ty: &Ty) -> Result<TyLayout> {
         match ty {
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_)) => {
+                let fields = vec![
+                    ("data".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),
+                    ("vtable".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),
+                ];
+                let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                Ok(TyLayout {
+                    size,
+                    align,
+                    shape: Shape::Struct(fields),
+                })
+            }
             Ty::Closure(id) => {
                 let info = self.closures.get(id).ok_or("has an untyped closure")?;
                 let fields: Vec<(String, Ty)> = info
