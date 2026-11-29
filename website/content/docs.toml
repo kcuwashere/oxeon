@@ -1,0 +1,39 @@
+# The documentation pages (website/content/docs/<slug>.md), in order.
+# Each page starts with `# Title` and a `> description` line.
+#
+# Code fences: `oxeon` is a complete mod file and `oxeon,fragment` the body
+# of a function; both are compiled by crates/oxeon/tests/docs.rs against the
+# example game described in docs/installation.md. `oxeon,ignore` is
+# shown but not compiled (planned features). `rust` is the game's code.
+
+[[group]]
+title = "Getting started"
+pages = ["introduction", "installation"]
+
+[[group]]
+title = "Language"
+pages = [
+    "syntax",
+    "variables-and-types",
+    "functions-and-closures",
+    "structs-and-enums",
+    "ownership-and-borrowing",
+    "traits-and-generics",
+    "standard-library",
+]
+
+[[group]]
+title = "Bevy"
+pages = ["ecs-components", "ecs-systems", "queries-and-resources", "reflection"]
+
+[[group]]
+title = "Runtime"
+pages = ["webassembly", "sandbox", "capabilities"]
+
+[[group]]
+title = "Internals"
+pages = ["compiler-architecture"]
+
+[[group]]
+title = "Help"
+pages = ["errors-and-troubleshooting", "practical-examples", "changelog"]

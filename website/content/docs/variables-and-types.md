@@ -1,0 +1,63 @@
+# Variables and types
+
+> Bindings, mutability and shadowing, and the types Oxeon has: integers, floats, bool, char, tuples, arrays, references and the types you declare.
+
+## Bindings
+
+`let` binds a value; `let mut` lets you change it. A new `let` with the same name shadows the old binding. Types are inferred, and you can write them out.
+
+```oxeon,fragment
+let speed = 4.5;            // f64: float literals default to f64, as in Rust
+let lives: u32 = 3;
+let mut score = 0;          // i32
+score += 10;
+let score = score as f32;   // shadowing, with a cast
+```
+
+## Numbers
+
+| Type | Notes |
+|---|---|
+| `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers. `isize` is 32 bits (WebAssembly's address size) |
+| `u8`, `u16`, `u32`, `u64`, `usize` | Unsigned integers. `usize` is 32 bits |
+| `i128`, `u128` | Supported in arithmetic; not in logging yet |
+| `f32`, `f64` | IEEE floats; NaNs are canonicalized, so results match across platforms |
+
+Integer arithmetic **wraps** on overflow, as in Rust's release builds. Division by zero traps (stops the mod). Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `leading_zeros`, `rotate_left`, `wrapping_add` and more on integers; `sqrt`, `floor`, `round`, `sin`, `cos`, `atan2`, `exp`, `ln`, `powf` and the rest on floats.
+
+```oxeon,fragment
+let a: u8 = 250;
+let b = a.wrapping_add(10);     // 4
+let c = (-7i32).abs().pow(2);   // 49
+let angle = 0.5f32;
+let (s, k) = (angle.sin(), angle.cos());
+let limit = u32::MAX;
+```
+
+A method on a number whose type isn't known yet is an error, as in Rust: `let x = 2.0; x.sqrt()` needs `2.0_f32` or `let x: f32`.
+
+## bool and char
+
+`bool` is `true` or `false`, with `&&`, `||` and `!`. `char` is a Unicode scalar value: `'a'`, `'\n'`, `'\u{1F600}'`.
+
+## Tuples, arrays and references
+
+```oxeon,fragment
+let pair = (3, 4.0);
+let (x, y) = pair;
+let first = pair.0;
+let r = &x;                 // a shared reference
+let mut n = 5;
+let m = &mut n;             // a mutable reference
+*m += 1;
+```
+
+Fixed-size arrays (`[T; N]`) and slices (`&[T]`) are planned. For lists, use `Vec<T>` (see [Standard library](/docs/latest/standard-library/)).
+
+## Strings
+
+String values (`&str`, `String`) are planned. Text appears today in logging macros' format strings, as in `info!("score: {}", score)`.
+
+## Your own types
+
+Structs, enums and type aliases: see [Structs and enums](/docs/latest/structs-and-enums/). Generic types: see [Traits and generics](/docs/latest/traits-and-generics/).

@@ -15,6 +15,7 @@ summary = "Complete Oxeon mods that run in a Bevy game today: health regeneratio
 status = "works"
 works = "Every mod on this page runs in Bevy today. They're the mods Oxeon's own test suite runs (`crates/oxeon/tests/plugin.rs`), and the regen mod is the `cargo run -p oxeon --example regen` demo."
 files = [
+  "crates/oxeon/examples/regen.rs",
   "crates/oxeon/examples/assets/mods/regen.ox",
   "crates/oxeon/tests/mods/commands.ox",
   "crates/oxeon/tests/mods/changes.ox",
@@ -27,6 +28,10 @@ files = [
 ]
 body = '''
 In these mods, `Health`, `Regen`, `Score`, `Hit`, `Scored` and `Time` are types from the game. The game makes components and resources available with `app.expose_to_mods::<T>()`, and message types with `app.expose_message_to_mods::<M>()`. In the demo game, `Health` has `current` and `max` fields; in the test game it's a tuple struct, `Health(f32)`, so those mods write `hp.0`.
+
+## regen.rs: the game
+
+The Rust side of the demo: a headless Bevy app that declares `Health` and `Regen`, exposes them to mods with `expose_to_mods`, spawns three units, and loads `regen.ox` by spawning `OxeonMod` with an asset handle. In a game with a window, `DefaultPlugins` replaces the headless plugins. The test game behind the other mods is set up the same way (`game()` in `crates/oxeon/tests/plugin.rs`).
 
 ## regen.ox: the demo
 

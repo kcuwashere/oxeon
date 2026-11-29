@@ -2141,6 +2141,8 @@ dependencies = [
  "oxeon-compiler",
  "oxeon-diagnostics",
  "oxeon-runtime",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

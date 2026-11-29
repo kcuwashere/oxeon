@@ -1,0 +1,43 @@
+# Runtime capabilities
+
+> What a mod may do today, what the host controls, and the per-mod capability system that's planned.
+
+## What a mod can do today
+
+| Capability | How the mod gets it | Controlled by the game |
+|---|---|---|
+| Read and change the game's components and resources | `Query`, `Res`, `ResMut` | Only types exposed with `expose_to_mods` |
+| Send and read the game's messages | `MessageWriter`, `MessageReader` | Only types exposed with `expose_message_to_mods` |
+| Spawn, insert, despawn | `Commands` | Applied by the host after the system returns |
+| Its own components, resources and messages | `#[derive(..)]` in the mod | Visible only to that mod (messages: to mods that declare them the same way) |
+| Time | `Res<Time>` | The game's `Time` |
+| Random numbers | `rand::random` | Seeded by the host (`RuntimeConfig::random_seed`) |
+| Logging | `info!` and friends | Formatted by the host, as `ModLog` messages and Bevy logs |
+
+Everything a mod can reach is listed here. It has no file system, network or other host APIs.
+
+## Runtime configuration
+
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.6`):
+
+```rust
+use oxeon_runtime::RuntimeConfig;
+
+App::new().add_plugins(OxeonPlugin {
+    runtime: RuntimeConfig {
+        fuel_per_instance: 5_000_000,
+        max_memory_bytes: 16 << 20,
+        random_seed: Some(42),
+        ..default()
+    },
+    ..default()
+});
+```
+
+## Planned
+
+- **Per-mod capabilities:** granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.
+- **Separate permission sets** for game mods, editor tools and general-purpose programs, including controlled file and network access.
+- **A fuel budget per frame**, not just per call.
+
+These are on the [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md).

@@ -206,6 +206,1525 @@ The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lex
 
 **Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.
 
+# Documentation (Oxeon 0.0.6)
+
+## Introduction to Oxeon
+
+Page: https://oxeon.dev/docs/latest/introduction/
+
+What Oxeon is, what it's for, and what a mod looks like: a Rust-like language for modding Bevy games, compiled to sandboxed WebAssembly.
+
+Oxeon is a programming language for modding games made with the [Bevy](https://bevyengine.org) game engine. It has Rust's syntax and semantics, so a Bevy developer can read and write it without learning anything new. A mod is a `.ox` file. The game loads it as a Bevy asset, the Oxeon compiler turns it into WebAssembly, and it runs sandboxed: a mod that loops forever or crashes is stopped, and the game keeps running.
+
+Mods use Bevy's own ECS. A mod's systems take `Query`, `Res`, `ResMut`, `Commands` and messages, like the game's own systems, and they see the game's components with their real fields, type-checked when the mod compiles.
+
+```rust
+// A mod: health regenerates over time.
+fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
+    for (mut hp, regen) in &mut q {
+        hp.current = (hp.current + regen.per_sec * time.delta_secs()).min(hp.max);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, regen);
+}
+```
+
+`Health` and `Regen` aren't declared in the mod: they're the game's components, which the game chose to expose to mods (see [Installation and setup](https://oxeon.dev/docs/latest/installation/)).
+
+### What Oxeon is for
+
+- **Game mods.** Players and designers add behavior to a Bevy game without recompiling it, and without the game trusting their code.
+- **Scripting during development.** Systems written in Oxeon reload while the game runs, keeping the game's state.
+- **Editor tools.** Mods' types are described for the host (fields, types, docs), which is the groundwork for inspectors and editor extensions.
+
+### What's in the box
+
+| | |
+|---|---|
+| The compiler | Crates on crates.io (`oxeon-syntax`, `oxeon-types`, `oxeon-mir`, `oxeon-codegen`, `oxeon-compiler`), with no Bevy dependency |
+| The runtime | `oxeon-runtime`: Wasmtime natively, the browser's own engine on the web |
+| The Bevy plugin | `oxeon`: `OxeonPlugin`, bindings from the game's type registry, hot reload |
+| Tools | The `oxeon` CLI (`check`, `build`, `run`, `fmt`), a language server, a VS Code extension, and the [playground](https://oxeon.dev/play/) |
+
+### Status
+
+Oxeon is in early development (version 0.0.x). A first slice of the language works today: the [Language](https://oxeon.dev/docs/latest/syntax/) pages say exactly what, and planned features are marked as planned. Mods run in Bevy 0.20, natively and in the browser.
+
+### Next steps
+
+- [Installation and setup](https://oxeon.dev/docs/latest/installation/): add Oxeon to a game, and install the tools.
+- [The playground](https://oxeon.dev/play/): write mods for a small game in your browser, nothing to install.
+- [How Oxeon differs from Rust](https://oxeon.dev/learn/#how-oxeon-differs-from-rust): what's the same, and what isn't.
+
+## Installation and setup
+
+Page: https://oxeon.dev/docs/latest/installation/
+
+Add Oxeon to a Bevy game, expose components to mods, load a mod, and install the CLI and the VS Code extension.
+
+Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` plugin, and the mods, `.ox` files the game loads. You only need Rust to build the game; writing mods needs nothing but an editor.
+
+### Requirements
+
+- Rust 1.100 or later, and Bevy 0.20.
+- For the tools: the `oxeon` CLI (optional) and the VS Code extension (optional).
+
+### Add Oxeon to a game
+
+```sh
+cargo add bevy@0.20
+cargo add oxeon@0.0.6
+```
+
+Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
+
+```rust
+// crates/oxeon/examples/docs_game.rs
+/// How healthy a unit is.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+pub struct Health {
+    pub current: f32,
+    pub max: f32,
+}
+
+/// How fast a unit heals, per second.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+pub struct Regen {
+    pub per_sec: f32,
+}
+
+/// The player's score.
+#[derive(Resource, Reflect, Default)]
+#[reflect(Resource)]
+pub struct Score {
+    pub points: u32,
+}
+
+/// Damage dealt to something.
+#[derive(Message, Reflect, Clone)]
+pub struct Hit {
+    pub damage: f32,
+}
+```
+
+The game's plugin adds Oxeon and exposes them:
+
+```rust
+// crates/oxeon/examples/docs_game.rs
+/// Oxeon, and what mods may see: two components, a resource and a message.
+pub struct ModApi;
+
+impl Plugin for ModApi {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(OxeonPlugin::default())
+            .expose_to_mods::<Health>()
+            .expose_to_mods::<Regen>()
+            .expose_to_mods::<Score>()
+            .init_resource::<Score>()
+            .add_message::<Hit>()
+            .expose_message_to_mods::<Hit>();
+    }
+}
+```
+
+Then add it to the app, with Bevy's `DefaultPlugins` in a game with a window:
+
+```rust
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, ModApi))
+        .add_systems(Startup, setup)
+        .run();
+}
+```
+
+A mod is an asset. Spawning `OxeonMod(handle)` loads it; the plugin compiles it and runs its systems:
+
+```rust
+// crates/oxeon/examples/docs_game.rs
+/// Spawns some units, and loads the mods: each `OxeonMod` is a `.ox` asset
+/// the plugin compiles and runs.
+fn setup(mut commands: Commands, assets: Res<AssetServer>, mods: Res<ModsToLoad>) {
+    commands.spawn((
+        Health {
+            current: 10.0,
+            max: 100.0,
+        },
+        Regen { per_sec: 5.0 },
+    ));
+    commands.spawn(Health {
+        current: 40.0,
+        max: 40.0,
+    });
+    for path in &mods.0 {
+        commands.spawn(OxeonMod(assets.load(path.clone())));
+    }
+}
+```
+
+This game is a runnable example in the repository, headless, with the mods from [Practical examples](https://oxeon.dev/docs/latest/practical-examples/): `cargo run -p oxeon --example docs_game`.
+
+Exposed types' fields must be numbers, `bool`, `char`, or structs of those, like `Transform` with its `Vec3` and `Quat`. Bevy's `Time` is always available.
+
+### Load mods from text
+
+Errors are logged with the source line, as rustc prints them. Editors and playgrounds that hold the source themselves send it as text instead of loading a file:
+
+```rust
+fn add_mod(mut loads: MessageWriter<LoadModSource>) {
+    loads.write(LoadModSource {
+        name: "regen.ox".to_owned(),
+        source: "pub fn plugin(app: &mut App) {}".to_owned(),
+    });
+}
+```
+
+`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or disabled after a failure.
+
+### Hot reload
+
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.6 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+
+### Give editors the game's types
+
+Set `bindings_file` and the plugin writes the game's bindings next to the mods, where the language server finds them:
+
+```rust
+App::new().add_plugins(OxeonPlugin {
+    bindings_file: Some("assets/oxeon-bindings.ox".into()),
+    ..default()
+});
+```
+
+### Install the tools
+
+- **VS Code:** install the Oxeon extension (`oxeon.oxeon`) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.
+- **CLI:** `cargo install oxeon-cli` installs `oxeon`:
+
+```sh
+oxeon check mods/regen.ox   # report errors
+oxeon fmt mods/*.ox         # format in place
+oxeon build mods/regen.ox   # write regen.wasm
+oxeon run math.ox fib 10    # call a function in the sandbox
+```
+
+Shell completion: `source <(oxeon completions bash)` (or `zsh`, `fish`, `powershell`).
+
+### Try it without installing
+
+The [playground](https://oxeon.dev/play/) runs the compiler, the language server and a small game in your browser.
+
+## Language syntax
+
+Page: https://oxeon.dev/docs/latest/syntax/
+
+Oxeon's syntax is Rust's: items, statements, expressions, comments and attributes, and the parts of Rust's grammar that work today.
+
+Oxeon uses Rust's syntax unchanged. Everything Rust can parse, Oxeon parses: the whole grammar is implemented, with error recovery, so the editor understands a file even while you type. Not everything that parses compiles to WebAssembly yet; each page says what does.
+
+### Items
+
+A file is a list of items: functions, structs, enums, traits, `impl` blocks, constants, statics, type aliases, inline modules and `use` declarations.
+
+```rust
+/// A point on the map. Doc comments work as in Rust.
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+const ORIGIN: Point = Point { x: 0, y: 0 };
+
+fn manhattan(a: Point, b: Point) -> i32 {
+    (a.x - b.x).abs() + (a.y - b.y).abs()
+}
+
+mod geometry {
+    pub fn double(n: i32) -> i32 {
+        n * 2
+    }
+}
+
+use geometry::double;
+
+pub fn distance_to_origin(p: Point) -> i32 {
+    double(manhattan(p, ORIGIN)) / 2
+}
+```
+
+### Statements and expressions
+
+As in Rust, almost everything is an expression: blocks, `if`, `match` and `loop` have values, and the last expression of a block (without a semicolon) is its value.
+
+```rust
+let n = 7;
+let parity = if n % 2 == 0 { 0 } else { 1 };
+let size = match n {
+    0 => 0,
+    1..=9 => 1,
+    _ => 2,
+};
+let mut count = 0;
+let found = loop {
+    count += 1;
+    if count == 3 {
+        break count * 10;
+    }
+};
+```
+
+### Comments and attributes
+
+`//` and `/* */` comments (block comments nest), `///` and `//!` doc comments, and attributes such as `#[derive(Component)]`. `#[derive(..)]` matters to Oxeon for `Component`, `Resource`, `Message`, `Copy`, `Debug` and `Default`; other attributes are accepted and ignored.
+
+### Macros
+
+The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!`) and `panic!` (with `unreachable!`, `todo!` and `unimplemented!`). Writing your own with `macro_rules!` is planned: such files parse, but the macros aren't expanded yet.
+
+### Formatting
+
+`oxeon fmt` and the editor (format on save in VS Code) lay files out in Rust's style, changing only whitespace. A file with syntax errors is left alone.
+
+### Not yet
+
+These parse but don't compile to WebAssembly yet: strings (`&str`, `String`) as values, slices, iterator chains, `async`/`.await`, `macro_rules!`, and modules in other files (`mod name;`). See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
+
+## Variables and types
+
+Page: https://oxeon.dev/docs/latest/variables-and-types/
+
+Bindings, mutability and shadowing, and the types Oxeon has: integers, floats, bool, char, tuples, arrays, references and the types you declare.
+
+### Bindings
+
+`let` binds a value; `let mut` lets you change it. A new `let` with the same name shadows the old binding. Types are inferred, and you can write them out.
+
+```rust
+let speed = 4.5;            // f64: float literals default to f64, as in Rust
+let lives: u32 = 3;
+let mut score = 0;          // i32
+score += 10;
+let score = score as f32;   // shadowing, with a cast
+```
+
+### Numbers
+
+| Type | Notes |
+|---|---|
+| `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers. `isize` is 32 bits (WebAssembly's address size) |
+| `u8`, `u16`, `u32`, `u64`, `usize` | Unsigned integers. `usize` is 32 bits |
+| `i128`, `u128` | Supported in arithmetic; not in logging yet |
+| `f32`, `f64` | IEEE floats; NaNs are canonicalized, so results match across platforms |
+
+Integer arithmetic **wraps** on overflow, as in Rust's release builds. Division by zero traps (stops the mod). Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `leading_zeros`, `rotate_left`, `wrapping_add` and more on integers; `sqrt`, `floor`, `round`, `sin`, `cos`, `atan2`, `exp`, `ln`, `powf` and the rest on floats.
+
+```rust
+let a: u8 = 250;
+let b = a.wrapping_add(10);     // 4
+let c = (-7i32).abs().pow(2);   // 49
+let angle = 0.5f32;
+let (s, k) = (angle.sin(), angle.cos());
+let limit = u32::MAX;
+```
+
+A method on a number whose type isn't known yet is an error, as in Rust: `let x = 2.0; x.sqrt()` needs `2.0_f32` or `let x: f32`.
+
+### bool and char
+
+`bool` is `true` or `false`, with `&&`, `||` and `!`. `char` is a Unicode scalar value: `'a'`, `'\n'`, `'\u{1F600}'`.
+
+### Tuples, arrays and references
+
+```rust
+let pair = (3, 4.0);
+let (x, y) = pair;
+let first = pair.0;
+let r = &x;                 // a shared reference
+let mut n = 5;
+let m = &mut n;             // a mutable reference
+*m += 1;
+```
+
+Fixed-size arrays (`[T; N]`) and slices (`&[T]`) are planned. For lists, use `Vec<T>` (see [Standard library](https://oxeon.dev/docs/latest/standard-library/)).
+
+### Strings
+
+String values (`&str`, `String`) are planned. Text appears today in logging macros' format strings, as in `info!("score: {}", score)`.
+
+### Your own types
+
+Structs, enums and type aliases: see [Structs and enums](https://oxeon.dev/docs/latest/structs-and-enums/). Generic types: see [Traits and generics](https://oxeon.dev/docs/latest/traits-and-generics/).
+
+## Functions and closures
+
+Page: https://oxeon.dev/docs/latest/functions-and-closures/
+
+Functions, methods, const fn, recursion, and closures that capture by reference or by value and are passed to generic functions.
+
+### Functions
+
+Functions take typed parameters and return the value of their last expression, or use `return`.
+
+```rust
+fn gcd(a: u32, b: u32) -> u32 {
+    if b == 0 {
+        return a;
+    }
+    gcd(b, a % b)
+}
+
+const fn square(n: i32) -> i32 {
+    n * n
+}
+
+const AREA: i32 = square(12);
+
+pub fn reduced(num: u32, den: u32) -> (u32, u32) {
+    let g = gcd(num, den);
+    (num / g, den / g)
+}
+```
+
+`pub` functions are exported: `oxeon run file.ox reduced 12 18` calls one in the sandbox.
+
+### Methods
+
+Methods live in `impl` blocks, with `self`, `&self` or `&mut self`. Associated functions (no `self`) are called with `Type::name`.
+
+```rust
+struct Counter {
+    n: u32,
+}
+
+impl Counter {
+    fn new() -> Counter {
+        Counter { n: 0 }
+    }
+
+    fn bump(&mut self) {
+        self.n += 1;
+    }
+
+    fn get(&self) -> u32 {
+        self.n
+    }
+}
+
+pub fn count_to(limit: u32) -> u32 {
+    let mut c = Counter::new();
+    while c.get() < limit {
+        c.bump();
+    }
+    c.get()
+}
+```
+
+### Closures
+
+Closures have their own types and capture variables by reference (`&`, or `&mut` for variables they change), or by value with `move`. Their parameter types are inferred from how they're used.
+
+```rust
+fn apply_twice<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {
+    f(f(x))
+}
+
+pub fn closures() -> i32 {
+    let offset = 10;
+    let add = |x| x + offset;           // captures `offset` by reference
+    let mut total = 0;
+    let mut record = |x: i32| total += x; // captures `total` by `&mut`
+    record(1);
+    record(2);
+    apply_twice(add, total)             // (3 + 10) + 10
+}
+```
+
+Generic functions take closures through `Fn`, `FnMut` and `FnOnce` bounds; each closure gets its own compiled copy of the function (monomorphization). `Option` and `Result` have closure methods: `map`, `and_then`, `unwrap_or_else`, `map_or`, `is_some_and`, `map_err`.
+
+### Not yet
+
+Returning closures (`impl Fn`), function pointers (`fn(i32) -> i32`) as values, and iterator adapters (`.map(..).collect()`) are planned.
+
+## Structs and enums
+
+Page: https://oxeon.dev/docs/latest/structs-and-enums/
+
+Named, tuple and unit structs, enums whose variants carry data, impl blocks, associated constants, and pattern matching.
+
+### Structs
+
+```rust
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    x: f32,
+    y: f32,
+}
+
+struct Meters(f32);   // a tuple struct
+struct Marker;        // a unit struct
+
+impl Point {
+    const ORIGIN: Point = Point { x: 0.0, y: 0.0 };
+
+    fn length(&self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
+}
+
+pub fn far(x: f32, y: f32) -> bool {
+    let p = Point { x, y };          // field init shorthand
+    let moved = Point { x: p.x + 1.0, y: p.y };
+    let m = Meters(moved.length());
+    m.0 > Point::ORIGIN.length() + 10.0
+}
+```
+
+Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
+
+`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Debug)]` lets logging macros print it with `{:?}`.
+
+### Enums
+
+Variants can be plain, tuple-like or struct-like. `match` must cover the cases you care about; a value no arm matches traps (exhaustiveness checking is planned).
+
+```rust
+enum Shape {
+    Circle(f32),
+    Rect { w: f32, h: f32 },
+    Empty,
+}
+
+impl Shape {
+    fn area(&self) -> f32 {
+        match self {
+            Shape::Circle(r) => 3.14159 * r * r,
+            Shape::Rect { w, h } => w * h,
+            Shape::Empty => 0.0,
+        }
+    }
+}
+
+pub fn total_area() -> f32 {
+    let shapes = vec![Shape::Circle(1.0), Shape::Rect { w: 2.0, h: 3.0 }, Shape::Empty];
+    let mut sum = 0.0;
+    for s in &shapes {
+        sum += s.area();
+    }
+    sum
+}
+```
+
+### Patterns
+
+`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs and enums. Slice patterns are planned.
+
+```rust
+let n = 42;
+let kind = match n {
+    0 => 0,
+    small @ 1..=9 => small,
+    x if x % 2 == 0 => 2,
+    _ => 3,
+};
+let maybe: Option<u32> = Some(5);
+if let Some(v) = maybe {
+    let doubled = v * 2;
+}
+let Some(v) = maybe else { return; };
+```
+
+### Generic types
+
+Structs and enums can be generic: `struct Pair<T> { a: T, b: T }`. `Option<T>` and `Result<T, E>` are ordinary generic enums in the prelude. See [Traits and generics](https://oxeon.dev/docs/latest/traits-and-generics/).
+
+### In components
+
+Structs you declare can be ECS components and resources (see [ECS components](https://oxeon.dev/docs/latest/ecs-components/)). Components' fields must be numbers, `bool`, `char` or structs of those for now; enums, `Vec`s and references in components are planned.
+
+## Ownership and borrowing
+
+Page: https://oxeon.dev/docs/latest/ownership-and-borrowing/
+
+Oxeon follows Rust's ownership rules: moves, Copy types, shared and mutable borrows, checked by a borrow checker with non-lexical lifetimes.
+
+Oxeon has Rust's ownership model, checked by a borrow checker as you type. Code that the borrow checker accepts in Rust behaves the same way in Oxeon.
+
+### Moves and copies
+
+Assigning or passing a value moves it, unless its type is `Copy`: numbers, `bool`, `char`, shared references, and structs and enums that `#[derive(Clone, Copy)]`. Using a value after it moved is an error.
+
+```rust
+struct Ticket {
+    id: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Pos {
+    x: i32,
+    y: i32,
+}
+
+fn consume(t: Ticket) -> u32 {
+    t.id
+}
+
+pub fn ownership() -> i32 {
+    let t = Ticket { id: 7 };
+    let id = consume(t);       // `t` moves into `consume`
+    // consume(t);             // error: use of moved value `t`
+    let p = Pos { x: 1, y: 2 };
+    let q = p;                 // `Pos` is Copy: `p` is still usable
+    p.x + q.y + id as i32
+}
+```
+
+Moving out of part of a struct (a partial move) works as in Rust.
+
+### Borrowing
+
+`&value` borrows without moving; `&mut value` borrows mutably. At any point, a value has either any number of shared borrows or one mutable borrow. Borrows last until their last use (non-lexical lifetimes), not until the end of the block.
+
+```rust
+fn total(v: &Vec<u32>) -> u32 {
+    let mut sum = 0;
+    for x in v {
+        sum += *x;
+    }
+    sum
+}
+
+fn add(v: &mut Vec<u32>, x: u32) {
+    v.push(x);
+}
+
+pub fn borrowing() -> u32 {
+    let mut v = vec![1, 2, 3];
+    let first = v[0];          // a copy of the element
+    add(&mut v, 4);            // a mutable borrow, ended here
+    let sum = total(&v);       // then a shared one
+    sum + first
+}
+```
+
+The borrow checker reports, with the place in the code:
+
+- using a value after it moved;
+- assigning twice to a variable that isn't `mut` (with a quick fix that adds `mut`);
+- changing something through a `&` reference;
+- a mutable borrow while another borrow is still used;
+- returning a reference to a local variable.
+
+### Box
+
+`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside.
+
+### In systems
+
+`&mut` query items and `ResMut` follow the same rules: a system gets the data it asked for, and the host writes back only what it took as `&mut` (and only values that changed).
+
+### Not yet
+
+Lifetime annotations in signatures (`fn f<'a>(x: &'a T) -> &'a T`) are planned; until then, references returned from functions or stored in structs are checked conservatively. `Drop` is planned.
+
+## Traits and generics
+
+Page: https://oxeon.dev/docs/latest/traits-and-generics/
+
+Traits with default methods, generic functions and types with bounds, associated functions through bounds, trait objects, and operators through std::ops.
+
+### Traits
+
+A trait declares methods a type can implement; methods can have default bodies.
+
+```rust
+trait Shape {
+    fn area(&self) -> f32;
+    fn describe(&self) -> f32 {
+        self.area() * 2.0
+    }
+}
+
+struct Square {
+    side: f32,
+}
+
+struct Circle {
+    r: f32,
+}
+
+impl Shape for Square {
+    fn area(&self) -> f32 {
+        self.side * self.side
+    }
+}
+
+impl Shape for Circle {
+    fn area(&self) -> f32 {
+        3.14159 * self.r * self.r
+    }
+}
+
+// Generics: compiled once for each type used (monomorphization).
+fn largest<T: Shape>(a: T, b: T) -> f32 {
+    a.area().max(b.area())
+}
+
+// Trait objects: one function for any `Shape`, through a method table.
+fn total(shapes: &Vec<Box<dyn Shape>>) -> f32 {
+    let mut sum = 0.0;
+    for s in shapes {
+        sum += s.area();
+    }
+    sum
+}
+
+pub fn shapes() -> f32 {
+    let list: Vec<Box<dyn Shape>> = vec![Box::new(Square { side: 2.0 }), Box::new(Circle { r: 1.0 })];
+    largest(Square { side: 1.0 }, Square { side: 3.0 }) + total(&list)
+}
+```
+
+Bounds can be combined (`T: A + B`). Traits can be implemented for the primitive types too (`impl Shape for u32`).
+
+### Associated functions through bounds
+
+A trait's functions without `self` are called on the type parameter, as in Rust:
+
+```rust
+trait Zero {
+    fn zero() -> Self;
+}
+
+impl Zero for f32 {
+    fn zero() -> f32 {
+        0.0
+    }
+}
+
+fn reset<T: Zero>() -> T {
+    T::zero()
+}
+
+pub fn zeroed() -> f32 {
+    reset::<f32>()
+}
+```
+
+### Operators
+
+Operators on your own types come from the `std::ops` traits: `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms. The impl is chosen by both operand types, so `Mul<f32>` and `Mul<Vec2>` can live side by side.
+
+```rust
+#[derive(Clone, Copy)]
+struct V2 {
+    x: f32,
+    y: f32,
+}
+
+impl Add for V2 {
+    type Output = V2;
+    fn add(self, o: V2) -> V2 {
+        V2 { x: self.x + o.x, y: self.y + o.y }
+    }
+}
+
+impl Mul<f32> for V2 {
+    type Output = V2;
+    fn mul(self, k: f32) -> V2 {
+        V2 { x: self.x * k, y: self.y * k }
+    }
+}
+
+pub fn ops() -> f32 {
+    let a = V2 { x: 1.0, y: 2.0 };
+    let b = (a + a) * 3.0;
+    b.x + b.y
+}
+```
+
+Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in every mod.
+
+### Not yet
+
+Associated types beyond operators' `Output`, supertraits, blanket implementations (`impl<T: A> B for T`), `impl Trait` and `where` clauses with complex bounds are planned.
+
+## Standard library
+
+Page: https://oxeon.dev/docs/latest/standard-library/
+
+What every mod can use without declaring it: Option and Result, Vec and Box, number methods and float math, Bevy's math types, random numbers and logging.
+
+Oxeon has no `std`: a mod gets a small built-in prelude, written mostly in Oxeon itself, plus the types the game exposes. Everything here is available in every mod without a `use`.
+
+### Option and Result
+
+`Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`), with `is_some`, `is_none`, `unwrap`, `unwrap_or`, `unwrap_or_else`, `map`, `and_then`, `map_or`, `ok_or`, `ok`, `is_some_and`, `map_err` and the `?` operator. `?` doesn't convert errors with `From` yet: both sides need the same error type.
+
+```rust
+fn half(n: i32) -> Result<i32, u32> {
+    if n % 2 == 0 { Ok(n / 2) } else { Err(1) }
+}
+
+fn quarter(n: i32) -> Result<i32, u32> {
+    let h = half(n)?;
+    half(h)
+}
+
+pub fn safe_quarter(n: i32) -> i32 {
+    quarter(n).unwrap_or(-1)
+}
+```
+
+### Vec and Box
+
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `v[i]` (traps when out of range), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+
+`Box<T>` and `Box<dyn Trait>`: see [Ownership and borrowing](https://oxeon.dev/docs/latest/ownership-and-borrowing/).
+
+### Numbers
+
+Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. `f32` results match Rust's; `f64` results are within 2 ULP.
+
+### Bevy's math types
+
+`Vec2`, `Vec3`, `Vec4` and `Quat`, with glam's constants (`Vec3::ZERO`, `Quat::IDENTITY`), methods (`length`, `normalize`, `dot`, `cross`, `lerp`, `distance`, `Quat::from_rotation_z`, `slerp`, ...) and operators. With `Transform` exposed, its methods too: `from_xyz`, `with_scale`, `rotate_z`, `up`, `forward`, `transform_point`.
+
+```rust
+let a = Vec2::new(3.0, 4.0);
+let b = a.normalize() * 10.0 + Vec2::Y;
+let turn = Quat::from_rotation_z(0.5) * Vec3::X;
+let t = Transform::from_xyz(1.0, 2.0, 0.0);
+```
+
+### Random numbers
+
+Like the `rand` crate's: `rand::random::<T>()` for integers, `f32` and `f64` (from 0 up to 1) and `bool`; `rand::random_range(1..=6)` and `rand::random_range(-1.0..1.0)`, with the range written in the call; `rand::random_bool(p)`. The host seeds them per mod; `RuntimeConfig::random_seed` makes them repeatable.
+
+```rust
+let die: u8 = rand::random_range(1..=6);
+let jitter = rand::random_range(-0.5..0.5f32);
+let coin = rand::random_bool(0.5);
+```
+
+### Logging
+
+`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision, fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.
+
+```rust
+let score = 42;
+let pos = Vec2::new(1.5, -2.0);
+info!("score {score:>5}, at {pos:?}, {:.1}% done", 12.345);
+```
+
+### Bevy types
+
+`Entity` (with `Entity::PLACEHOLDER`), `Commands` and `EntityCommands`, `Time`, `App`, query filters (`With`, `Without`, `Changed`, `Added`), and `MessageReader`/`MessageWriter`: see the [Bevy](https://oxeon.dev/docs/latest/ecs-components/) pages.
+
+## ECS components
+
+Page: https://oxeon.dev/docs/latest/ecs-components/
+
+Using the game's components in a mod, declaring a mod's own components, and spawning, inserting and despawning with Commands.
+
+### The game's components
+
+A mod uses the components the game exposes (`app.expose_to_mods::<Health>()`) by name, without declaring them. The compiler gets their definitions from the game's type registry, so a mod is type-checked against the real fields:
+
+```rust
+fn heal(mut q: Query<&mut Health>) {
+    for mut hp in &mut q {
+        hp.current = hp.max;
+    }
+}
+```
+
+Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, or structs of those, like `Transform` (with `Vec3` and `Quat`).
+
+### A mod's own components
+
+A struct with `#[derive(Component)]` is a component. It becomes a Bevy component named after the mod (`mods/regen.ox::Shield`), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.
+
+```rust
+#[derive(Component)]
+struct Shield {
+    strength: f32,
+}
+
+fn protect(mut commands: Commands, q: Query<(Entity, &Health), Without<Shield>>) {
+    for (e, hp) in &q {
+        if hp.current < hp.max * 0.25 {
+            commands.entity(e).insert(Shield { strength: 50.0 });
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, protect);
+}
+```
+
+Only the mod that declares a component sees it.
+
+### Commands
+
+`Commands` queues changes, applied after the system returns, in order, as in Bevy:
+
+| Call | Does |
+|---|---|
+| `commands.spawn(component)`, `spawn((a, b))` | Spawns an entity with a component or a tuple of them; returns `EntityCommands` |
+| `.id()` | The new entity, usable at once (in components, queries next frame) |
+| `commands.entity(e).insert(component)` | Adds or replaces components |
+| `commands.entity(e).despawn()` | Removes the entity |
+
+```rust
+#[derive(Component)]
+struct Follows {
+    target: Entity,
+}
+
+fn spawn_pair(mut commands: Commands) {
+    let leader = commands.spawn(Health { current: 10.0, max: 10.0 }).id();
+    commands.spawn((Health { current: 5.0, max: 5.0 }, Follows { target: leader }));
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn_pair);
+}
+```
+
+An entity spawned and stored in the same system run (`target: leader` above) gets its real id when the commands are applied.
+
+### Not yet
+
+Components whose fields are enums, `Vec`s, strings or references; removing a single component; relationships and hooks.
+
+## ECS systems
+
+Page: https://oxeon.dev/docs/latest/ecs-systems/
+
+Writing systems as ordinary functions, registering them in the plugin function, schedules, ordering, and what a system can take as parameters.
+
+### The plugin function
+
+Every mod has `pub fn plugin(app: &mut App)`, the same shape as a Bevy plugin function. It registers the mod's systems, and adds its resources:
+
+```rust
+#[derive(Resource, Default)]
+struct Ticks {
+    n: u32,
+}
+
+fn setup(mut commands: Commands) {
+    commands.spawn(Health { current: 1.0, max: 10.0 });
+}
+
+fn tick(mut ticks: ResMut<Ticks>) {
+    ticks.n += 1;
+}
+
+fn regen(time: Res<Time>, mut q: Query<&mut Health>) {
+    for mut hp in &mut q {
+        hp.current = (hp.current + time.delta_secs()).min(hp.max);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Ticks>();
+    app.add_systems(Startup, setup);
+    app.add_systems(Update, (tick, regen).chain());
+}
+```
+
+`add_systems` takes one system, a tuple of them, or `(a, b).chain()` to run them in order. `Startup` systems run once each time the mod loads; `Update` systems run every frame.
+
+### System parameters
+
+| Parameter | Gives |
+|---|---|
+| `Query<&T>`, `Query<&mut T>`, `Query<(Entity, &A, &mut B), F>` | Matching entities' components (see [Queries and resources](https://oxeon.dev/docs/latest/queries-and-resources/)) |
+| `Res<T>`, `ResMut<T>` | A resource: the game's (exposed) or the mod's own |
+| `Res<Time>` | `delta_secs()` and `elapsed_secs()` |
+| `Commands` | Spawn, insert and despawn |
+| `MessageReader<M>`, `MessageWriter<M>` | Messages: the game's exposed ones, or the mod's own |
+
+A system can also take no parameters at all.
+
+### How systems run
+
+Each frame, the plugin copies what a system asks for into the mod's memory, calls it with a fresh fuel budget, then writes back what it took as `&mut` (only values that changed, so `Changed` filters stay accurate), sends its messages and applies its commands. A system that traps or runs out of fuel disables the mod; the game keeps running. See [Sandbox architecture](https://oxeon.dev/docs/latest/sandbox/).
+
+### Not yet
+
+Schedules other than `Startup` and `Update` (a mod that uses one gets a warning), run conditions (`.run_if(..)` is accepted but ignored), and running mod systems in parallel as real Bevy systems are planned. A mod's systems run one at a time, in order.
+
+## Queries and resources
+
+Page: https://oxeon.dev/docs/latest/queries-and-resources/
+
+Queries with filters, the game's resources and a mod's own resources, Time, and messages between the game and mods.
+
+### Queries
+
+`Query<D, F>` iterates the entities that have the components in `D` and pass the filter `F`. `D` is a component reference or a tuple of them, optionally with `Entity`; `&mut` items can be changed.
+
+```rust
+fn report(q: Query<(Entity, &Health), With<Regen>>) {
+    for (e, hp) in &q {
+        if hp.current <= 0.0 {
+            warn!("{e:?} is down");
+        }
+    }
+}
+
+fn changed(q: Query<&Health, Changed<Health>>) {
+    for hp in &q {
+        debug!("health is now {}", hp.current);
+    }
+}
+```
+
+Filters: `With<T>`, `Without<T>`, `Changed<T>` and `Added<T>`, alone or in a tuple (`(With<A>, Without<B>)`). `Changed` and `Added` are tracked per mod system, as Bevy tracks them per system. Iterate with `for x in &q` or `for x in &mut q` (also `q.iter()` and `q.iter_mut()`).
+
+### Resources
+
+`Res<T>` reads a resource, `ResMut<T>` changes it. The game's resources need `expose_to_mods` and `#[reflect(Resource)]`. A mod declares its own with `#[derive(Resource)]` and adds them in `plugin`:
+
+```rust
+#[derive(Resource, Default)]
+struct Combo {
+    count: u32,
+}
+
+#[derive(Resource)]
+struct Settings {
+    bonus: u32,
+}
+
+fn score(mut combo: ResMut<Combo>, settings: Res<Settings>, mut score: ResMut<Score>) {
+    combo.count += 1;
+    score.points += combo.count * settings.bonus;
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Combo>()                  // all zeros; needs Default
+        .insert_resource(Settings { bonus: 2 })   // a starting value
+        .add_systems(Update, score);
+}
+```
+
+A hot reload keeps a resource that `init_resource` added and replaces one that `insert_resource` added, as Bevy's would. Only the mod that declares a resource sees it.
+
+### Time
+
+`Res<Time>` gives `delta_secs()` (seconds since the previous frame) and `elapsed_secs()`.
+
+### Messages
+
+`MessageWriter<M>` sends and `MessageReader<M>` reads. The game's message types need `expose_message_to_mods`; a mod can also declare its own with `#[derive(Message)]`, shared with mods that declare the same type the same way.
+
+```rust
+fn hurt(q: Query<&Health>, mut hits: MessageWriter<Hit>) {
+    for hp in &q {
+        if hp.current > 50.0 {
+            hits.write(Hit { damage: 5.0 });
+        }
+    }
+}
+
+fn count_hits(mut hits: MessageReader<Hit>, mut score: ResMut<Score>) {
+    for hit in hits.read() {
+        score.points += hit.damage as u32;
+    }
+}
+```
+
+## Bevy Reflection integration
+
+Page: https://oxeon.dev/docs/latest/reflection/
+
+How Oxeon uses bevy_reflect: bindings generated from the game's type registry, values converted through reflection, game-supplied Oxeon code, and what's coming for inspecting mods' own types.
+
+Oxeon is built on Bevy's reflection. Nobody writes bindings by hand: the game's types reach mods through `bevy_reflect`.
+
+### Bindings from the type registry
+
+When the app finishes building, `OxeonPlugin` reads the `TypeRegistry` and generates Oxeon declarations for every type exposed with `expose_to_mods` (components and resources) and `expose_message_to_mods` (messages). Structs used as fields are declared too (`Transform` brings `Vec3` and `Quat`). Mods are compiled with these declarations, so they're type-checked against the game's real types.
+
+A type can be exposed when:
+
+- it derives `Reflect`, with `#[reflect(Component)]` or `#[reflect(Resource)]` (messages need only `Reflect`);
+- its fields are numbers, `bool`, `char`, or structs of those.
+
+A type that can't be exposed is left out, with a warning that says why. An error in the bindings is reported as a problem with the game, not with the mod.
+
+### Values through reflection
+
+When a system runs, components and resources are copied into the mod's memory and back through reflection: each field is read with `bevy_reflect` and laid out as the mod expects, and only changed values are written back. A mod's own components (declared in the mod) aren't Rust types: they're dynamic Bevy components holding the mod's bytes.
+
+### Editors see the bindings
+
+With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types.
+
+### The game's own Oxeon code
+
+A game can give mods helper code alongside its types (methods, constants, enums) with `add_mod_source`. It's compiled with every mod and included in the bindings editors read:
+
+```rust
+app.expose_to_mods::<Health>().add_mod_source(
+    "impl Health { pub fn is_low(&self) -> bool { self.current < self.max * 0.25 } }",
+);
+```
+
+The [playground](https://oxeon.dev/play/)'s game uses this for its builders and input methods (`Draw::circle(20.0)`, `keyboard.just_pressed(Key::Space)`).
+
+### Logging values
+
+`#[derive(Debug)]` on a mod's struct lets the logging macros print it with `{:?}` and `{:#?}`, laid out as Rust's derived `Debug` would. The game's exposed types and the math types can always be printed this way.
+
+### Coming in the next release
+
+Merged, and in the next release after 0.0.6:
+
+- **Reflection for mods' own types**: a `ModTypes` resource describes every type a mod declares (its mod, fields, types, offsets, docs and Bevy `ComponentId`), and reads and writes their values as `DynamicStruct`, for inspectors and editor tools.
+- **Saving mods' data** by field name with serde, for save games and editor projects.
+- **Hot reloads that keep data** when a component's fields change.
+
+See the [changelog](https://oxeon.dev/docs/latest/changelog/).
+
+## WebAssembly compilation
+
+Page: https://oxeon.dev/docs/latest/webassembly/
+
+How Oxeon compiles a mod to WebAssembly: the pipeline, what a module contains, fuel metering, memory, and running modules with the CLI and in browsers.
+
+Every mod compiles to a WebAssembly module. The compiler is written in Rust, has no Bevy dependency, and is fast enough to run on every keystroke in the playground.
+
+### The pipeline
+
+```text
+.ox source ─lex→ tokens ─parse→ AST ─resolve, check→ typed AST ─lower→ MIR ─borrowck→ ─codegen→ .wasm
+```
+
+1. **Lexing and parsing** (`oxeon-syntax`): Rust's full grammar, with error recovery.
+2. **Name resolution and type checking** (`oxeon-types`): Rust's type inference, traits and generics.
+3. **MIR** (`oxeon-mir`): each function as a control-flow graph, checked by the borrow checker.
+4. **Code generation** (`oxeon-codegen`): WebAssembly through `wasm-encoder`, with structured control flow rebuilt from the graph ("Beyond Relooper"). Generic functions get one copy per set of type arguments.
+
+### What a module contains
+
+- One exported function for each `pub` function and each system, and a `plugin` function.
+- An exported `memory`, at most 64 MiB, and a heap that's reset after each call.
+- An exported `oxeon_fuel` counter (see below).
+- Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, and random numbers. Nothing else: no files, no network, no clock.
+
+The prelude (Option, Vec, the math functions, ...) is compiled in, but only the parts the mod uses.
+
+### Fuel
+
+The compiler counts fuel in the module itself: each function and each loop iteration subtracts the work it does from `oxeon_fuel`, and running out traps. This works the same natively and in browsers, which have no fuel of their own. Natively, Wasmtime's own fuel is a backstop. The host sets the budget for each call (`RuntimeConfig::fuel_per_instance`, 10 million by default).
+
+### Building and running with the CLI
+
+```sh
+oxeon build math.ox          # writes math.wasm
+oxeon run math.ox fib 10     # compiles, calls `fib(10)` in the sandbox, prints the result and logs
+oxeon mir math.ox            # prints the MIR, for debugging
+```
+
+### In the browser
+
+`oxeon-runtime` has two backends with the same API: Wasmtime natively, and the browser's `WebAssembly` API on wasm32. A Bevy game built for the web runs mods with the second, and refuses modules that don't count fuel or have no memory limit. The [playground](https://oxeon.dev/play/) is this: the compiler, the runtime and a Bevy game, all in the page.
+
+### Not yet
+
+SIMD (`v128`) and `core::arch::wasm32` intrinsics with Rust's names; a custom section carrying type metadata, for modules compiled ahead of time.
+
+## Sandbox architecture
+
+Page: https://oxeon.dev/docs/latest/sandbox/
+
+How Oxeon keeps mods from harming the game: isolated WebAssembly instances, fuel limits, a memory cap, no ambient access, and what happens when a mod fails.
+
+A mod is untrusted code. The game doesn't have to trust it: the worst a mod can do is stop itself.
+
+### Isolation
+
+Each mod runs in its own WebAssembly instance, with its own linear memory: a Wasmtime store natively, a `WebAssembly.Instance` in browsers. A mod can't read or write the game's memory or another mod's. Data crosses only through the host, which copies it in and out.
+
+### Limits
+
+| Limit | Default | Set with |
+|---|---|---|
+| Fuel per call | 10,000,000 | `RuntimeConfig::fuel_per_instance` |
+| Memory per mod | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
+| Log arguments per message | 1,024 | fixed |
+
+A mod in an infinite loop runs out of fuel instead of freezing the game. Growing memory past the cap traps.
+
+### No ambient access
+
+A mod's only imports are the host functions listed in [WebAssembly compilation](https://oxeon.dev/docs/latest/webassembly/). It sees the components, resources and messages the game exposes, the data passed to its systems, and its own types. There's no file system, network, clock or randomness except what the host provides (`Res<Time>`, `rand::random`, seeded by the host). Every host function records a request; the host applies it after the system returns, checking it.
+
+### When a mod fails
+
+A trap (a `panic!`, an out-of-range index, division by zero), running out of fuel or a host request that doesn't make sense disables that mod. The call that failed writes nothing back, its commands are dropped, and the game keeps running. `ModReport::Disabled` says which system failed and why; logs from before the failure are still shown.
+
+### Determinism
+
+No ambient time or randomness, and canonical NaNs, so a mod given the same inputs does the same thing on every platform. `RuntimeConfig::random_seed` makes random numbers repeatable, for tests and replays.
+
+### Hot reload and restarts
+
+A new version that doesn't compile leaves the previous one running. With `OxeonPlugin { restart_on_reload: true, .. }`, reloading or removing a mod also despawns what it spawned and removes its resources, so each version starts from scratch; the playground uses this.
+
+## Runtime capabilities
+
+Page: https://oxeon.dev/docs/latest/capabilities/
+
+What a mod may do today, what the host controls, and the per-mod capability system that's planned.
+
+### What a mod can do today
+
+| Capability | How the mod gets it | Controlled by the game |
+|---|---|---|
+| Read and change the game's components and resources | `Query`, `Res`, `ResMut` | Only types exposed with `expose_to_mods` |
+| Send and read the game's messages | `MessageWriter`, `MessageReader` | Only types exposed with `expose_message_to_mods` |
+| Spawn, insert, despawn | `Commands` | Applied by the host after the system returns |
+| Its own components, resources and messages | `#[derive(..)]` in the mod | Visible only to that mod (messages: to mods that declare them the same way) |
+| Time | `Res<Time>` | The game's `Time` |
+| Random numbers | `rand::random` | Seeded by the host (`RuntimeConfig::random_seed`) |
+| Logging | `info!` and friends | Formatted by the host, as `ModLog` messages and Bevy logs |
+
+Everything a mod can reach is listed here. It has no file system, network or other host APIs.
+
+### Runtime configuration
+
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.6`):
+
+```rust
+use oxeon_runtime::RuntimeConfig;
+
+App::new().add_plugins(OxeonPlugin {
+    runtime: RuntimeConfig {
+        fuel_per_instance: 5_000_000,
+        max_memory_bytes: 16 << 20,
+        random_seed: Some(42),
+        ..default()
+    },
+    ..default()
+});
+```
+
+### Planned
+
+- **Per-mod capabilities:** granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.
+- **Separate permission sets** for game mods, editor tools and general-purpose programs, including controlled file and network access.
+- **A fuel budget per frame**, not just per call.
+
+These are on the [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md).
+
+## Compiler architecture
+
+Page: https://oxeon.dev/docs/latest/compiler-architecture/
+
+The crates that make up Oxeon, how they depend on each other, and why the compiler and runtime don't depend on Bevy.
+
+```text
+oxeon-diagnostics   spans, diagnostics, rustc-style rendering
+oxeon-syntax        lexer (logos), parser, AST, formatter, format strings
+oxeon-types         name resolution, the type checker, the prelude
+oxeon-mir           MIR lowering, the borrow checker
+oxeon-codegen       WebAssembly generation (wasm-encoder)
+oxeon-compiler      the driver: source to module, with metadata for the host
+oxeon-runtime       Wasmtime natively, WebAssembly in browsers; fuel, memory, host calls
+oxeon               the Bevy plugin: bindings, systems, assets, hot reload
+oxeon-lsp           the language server (also built for browsers)
+oxeon-cli           the `oxeon` command
+```
+
+Only `oxeon` depends on Bevy. Keeping Bevy out of the compiler and runtime keeps them fast to build, lets the CLI and the language server work without a game, and confines Bevy's breaking changes to one crate.
+
+### The prelude
+
+The prelude is Oxeon source text, compiled with every mod: `Option`, `Result`, `Vec`, `Box`, the number methods, the float math functions (after fdlibm), the math types, `rand`, and the operator traits. It's compiled on demand, so a mod only pays for what it uses. Low-level operations are intrinsics (`__alloc`, `__sqrt`, `__random`, ...) that code generation turns into WebAssembly instructions or host calls.
+
+### The host side
+
+`oxeon-compiler` returns, with the module: the exported functions and systems (with each parameter's layout), struct layouts, the types each command refers to, logging call sites, and notes about anything it couldn't compile yet. The `oxeon` plugin uses these to copy data in and out of the module, apply commands and format logs, so the module itself never calls into Bevy.
+
+### Tooling
+
+The language server reuses the compiler's front end: diagnostics, go to definition, references, completion, rename, hover, signature help, inlay hints, semantic tokens, quick fixes and formatting. The playground runs it in a browser worker.
+
+The source code is on [GitHub](https://github.com/kcuwashere/oxeon), and each crate is documented on [docs.rs](https://docs.rs/oxeon).
+
+## Error messages and troubleshooting
+
+Page: https://oxeon.dev/docs/latest/errors-and-troubleshooting/
+
+What Oxeon's errors and notes mean, and how to fix the common ones: type errors, borrow errors, functions that aren't compiled yet, mods that stop, and problems in the game's bindings.
+
+Oxeon reports errors as rustc does: a message, the code it points at, and often a help line. The editor shows them as you type; `oxeon check file.ox` prints them; a game logs them and sends them in `ModReport::CompileFailed`.
+
+### Errors
+
+| Message | What to do |
+|---|---|
+| mismatched types: expected `f32`, found `{integer}` | Use a value of the expected type (`1.0`, not `1`), or convert with `as` |
+| use of moved value `x` | `x` moved earlier; borrow it (`&x`), clone it, or derive `Copy` for small types |
+| cannot borrow `x` as mutable, as `x` isn't declared `mut` | Declare it `let mut x` (the quick fix does this) |
+| cannot borrow `v` as mutable because it is also borrowed | Finish using the other borrow first; borrows end at their last use |
+| cannot assign twice to immutable variable `x` | Declare it `let mut x` |
+| can't call method `sqrt` on ambiguous numeric type `{float}` | Give the number a type: `2.0_f32`, or `let x: f32` |
+| no field `y` on type `Health` | Check the field name; the game's types are as the game declares them (see the bindings) |
+| `Foo` doesn't implement `Debug` | Add `#[derive(Debug)]`, or log the fields one by one |
+| `invalid reference to positional argument 1 (there is 1 argument)` | A format string has more `{}` than arguments |
+| `Score` isn't a resource | Add `#[derive(Resource)]` to the struct passed to `init_resource` or `insert_resource` |
+| `Score` doesn't implement `Default` | `init_resource` needs `#[derive(Default)]`; or use `insert_resource(Score { .. })` |
+
+### Notes: "isn't compiled to WebAssembly yet"
+
+```text
+note: `waves` isn't compiled to WebAssembly yet: it calls `new_rock`, which isn't compiled yet
+```
+
+The function uses something that type-checks but that code generation doesn't support yet (a string value, an iterator chain, `..` in a struct expression, ...). The rest of the mod compiles and runs without it. The note says what the function uses; the [Language pages](https://oxeon.dev/docs/latest/syntax/) list what works. If a system is affected, it doesn't run: `ModReport::Loaded` carries these notes so they're visible, and the playground prints them.
+
+### Runtime failures
+
+| Message | Cause |
+|---|---|
+| `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
+| `module trapped: ...` | A `panic!`, an index out of range, a division by zero, or an `unwrap()` on `None` |
+| the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
+
+A failure disables the mod (`ModReport::Disabled` says which system and why); edit and reload it to run it again.
+
+### Problems in the game's bindings
+
+`error: in the host bindings: ...` is a problem with the types the game exposes, not with the mod: a name defined twice (a mod type with the same name as a game type), or a game type that can't be exposed. Warnings at startup say which types were left out and why: usually a missing `#[reflect(Component)]`, or a field whose type isn't a number, `bool`, `char` or a struct of those.
+
+### The editor doesn't know the game's types
+
+Set `OxeonPlugin { bindings_file: Some("assets/oxeon-bindings.ox".into()), .. }` and run the game once: the language server reads that file from the mod's folder or a folder above it.
+
+### Still stuck?
+
+Search or open an issue on [GitHub](https://github.com/kcuwashere/oxeon/issues). For security problems, see the [security policy](https://github.com/kcuwashere/oxeon/blob/main/SECURITY.md).
+
+## Practical examples
+
+Page: https://oxeon.dev/docs/latest/practical-examples/
+
+Complete Oxeon mods for the example game: regeneration with a cap, a timed spawner with its own resource, damage over time with messages, and where to find more.
+
+Each mod here is a whole `.ox` file for the game in [Installation and setup](https://oxeon.dev/docs/latest/installation/) (`Health`, `Regen`, `Score`, `Hit`). They're files in the repository, run by the test suite, and the game below runs them all: `cargo run -p oxeon --example docs_game`, or one with `cargo run -p oxeon --example docs_game -- mods/docs/spawner.ox`.
+
+### The game
+
+The game exposes its types to mods (see [Installation and setup](https://oxeon.dev/docs/latest/installation/)), spawns two units, and loads each mod as an asset:
+
+```rust
+// crates/oxeon/examples/docs_game.rs
+/// Spawns some units, and loads the mods: each `OxeonMod` is a `.ox` asset
+/// the plugin compiles and runs.
+fn setup(mut commands: Commands, assets: Res<AssetServer>, mods: Res<ModsToLoad>) {
+    commands.spawn((
+        Health {
+            current: 10.0,
+            max: 100.0,
+        },
+        Regen { per_sec: 5.0 },
+    ));
+    commands.spawn(Health {
+        current: 40.0,
+        max: 40.0,
+    });
+    for path in &mods.0 {
+        commands.spawn(OxeonMod(assets.load(path.clone())));
+    }
+}
+```
+
+### Regeneration, faster when low
+
+```rust
+// crates/oxeon/examples/assets/mods/docs/regen.ox
+// regen.ox: from the Oxeon docs' practical examples.
+fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
+    for (mut hp, regen) in &mut q {
+        let missing = hp.max - hp.current;
+        if missing <= 0.0 {
+            continue;
+        }
+        // Twice as fast below a quarter of the maximum.
+        let rate = if hp.current < hp.max * 0.25 { regen.per_sec * 2.0 } else { regen.per_sec };
+        hp.current = (hp.current + rate * time.delta_secs()).min(hp.max);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, regen);
+}
+```
+
+### A timed spawner
+
+The mod keeps its own state in a resource, and spawns an entity every few seconds, up to a limit.
+
+```rust
+// crates/oxeon/examples/assets/mods/docs/spawner.ox
+// spawner.ox: from the Oxeon docs' practical examples.
+#[derive(Resource, Default)]
+struct Spawner {
+    wait: f32,
+    spawned: u32,
+}
+
+#[derive(Component)]
+struct Minion;
+
+fn spawn(time: Res<Time>, mut spawner: ResMut<Spawner>, mut commands: Commands) {
+    spawner.wait -= time.delta_secs();
+    if spawner.wait > 0.0 || spawner.spawned >= 10 {
+        return;
+    }
+    spawner.wait = 3.0;
+    spawner.spawned += 1;
+    let max = rand::random_range(20.0..40.0f32);
+    commands.spawn((Health { current: max, max }, Regen { per_sec: 1.0 }, Minion));
+    info!("minion {} spawned with {max:.0} health", spawner.spawned);
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Spawner>();
+    app.add_systems(Update, spawn);
+}
+```
+
+### Damage over time, with messages
+
+Every unit is poisoned for five seconds. One system sends `Hit` messages for the damage; another reads them and keeps the score.
+
+```rust
+// crates/oxeon/examples/assets/mods/docs/poison.ox
+// poison.ox: from the Oxeon docs' practical examples. Every unit is
+// poisoned for five seconds; the mod counts the damage as score.
+#[derive(Component)]
+struct Poisoned {
+    per_sec: f32,
+    left: f32,
+}
+
+#[derive(Resource, Default)]
+struct Stats {
+    total: f32,
+}
+
+/// Poison hurts for as long as it lasts, then wears off.
+fn poison(time: Res<Time>, mut q: Query<(&mut Health, &mut Poisoned)>, mut hits: MessageWriter<Hit>) {
+    let dt = time.delta_secs();
+    for (mut hp, mut p) in &mut q {
+        if p.left <= 0.0 {
+            continue;
+        }
+        let damage = p.per_sec * dt;
+        hp.current = (hp.current - damage).max(0.0);
+        hits.write(Hit { damage });
+        p.left -= dt;
+    }
+}
+
+fn tally(mut hits: MessageReader<Hit>, mut stats: ResMut<Stats>, mut score: ResMut<Score>) {
+    for hit in hits.read() {
+        stats.total += hit.damage;
+    }
+    score.points = stats.total as u32;
+}
+
+// Every unit starts poisoned, for five seconds.
+fn infect(mut commands: Commands, q: Query<Entity, (With<Health>, Without<Poisoned>)>) {
+    for e in &q {
+        commands.entity(e).insert(Poisoned { per_sec: 2.0, left: 5.0 });
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Stats>();
+    app.add_systems(Startup, infect);
+    app.add_systems(Update, (poison, tally).chain());
+}
+```
+
+### More
+
+- [Mods that run today](https://oxeon.dev/examples/mods/): complete mods from Oxeon's test suite, including what happens when a mod loops forever or has a type error.
+- [The playground](https://oxeon.dev/play/): breakout, an asteroids-style game, orbits and rain, each a single mod you can edit in the browser.
+- The [examples](https://oxeon.dev/examples/) for each language feature, marked with what works today.
+
+## Release notes and changelog
+
+Page: https://oxeon.dev/docs/latest/changelog/
+
+What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-runtime, ...) and the VS Code extension.
+
+Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
+
+### Unreleased
+
+Merged, not yet released:
+
+- Reflection for mods' own types: `oxeon::reflect::ModTypes`, with fields, types, offsets, docs and component ids, and values as `DynamicStruct`.
+- Saving and loading mods' data by field name with serde (`oxeon::save`).
+- Hot reloads keep data when a component's or resource's fields change; `#[oxeon(was = "old")]` follows a renamed field, and `add_mod_migration` rewrites values.
+- A system that spawns an entity and stores its id in another component in the same run stores the real id; `Entity::PLACEHOLDER`.
+- `vec![..]` elements coerce to an expected `Box<dyn Trait>`.
+
+### 0.0.6 (VS Code extension 0.0.8)
+
+- A formatter: `oxeon fmt [--check]`, formatting in the language server, and format on save in VS Code (on by default).
+- Deref coercion: `&arena` where `arena: Res<Arena>` passes as `&Arena`, and `&mut x` for a `ResMut`.
+- Calling a method on a number of unknown type (`let x = 2.0; x.cos()`) is an error, as in Rust.
+- `OxeonAppExt::add_mod_source`: a game gives mods its own Oxeon code.
+- `ModReport::Loaded` carries the compiler's notes.
+- `OxeonPlugin::restart_on_reload`.
+- The playground: a general game API (shapes, numbers, outlines, keyboard, mouse, camera, sound), share links, and new examples.
+
+### 0.0.5 (VS Code extension 0.0.7)
+
+- Logging: `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!`, with Rust's format strings.
+- Mods' own resources: `#[derive(Resource)]` with `init_resource` and `insert_resource`.
+- Random numbers: `rand::random`, `random_range`, `random_bool`.
+- Bevy's math types in every mod (`Vec2`, `Vec3`, `Vec4`, `Quat`), operators on your own types through `std::ops`, and the float math functions.
+- Mods from source text (`LoadModSource`, `UnloadMod`) and `ModReport`.
+- The [playground](https://oxeon.dev/play/).
+
+### 0.0.4 (VS Code extension 0.0.6)
+
+- Traits: bounds, default methods and `&dyn Trait`. `Box<T>` and `Box<dyn Trait>`.
+- The borrow checker. A heap, `Vec<T>` and `vec![..]`.
+- Rust's methods on numbers. Components with struct fields (`Transform`).
+- A browser backend for the runtime, with fuel counted by the compiler.
+- Tab completion for the CLI.
+
+### 0.0.3 (VS Code extension 0.0.5)
+
+- Enums and `match`, generic structs and enums, `Option`, `Result` and `?`, closures, and monomorphization.
+- Commands, `Entity` in queries, `With`/`Without`/`Changed`/`Added` filters, resources, messages, and components defined by mods.
+
+### 0.0.2 (VS Code extension 0.0.4)
+
+- The type checker and code generation: mods compile to WebAssembly and run in Bevy games.
+- `oxeon run`. The language server: completion, rename, hover, inlay hints and more.
+
+### 0.0.1
+
+- The parser, the language server and the VS Code extension.
+
 # Examples
 
 ## Example: Mods that run today
@@ -215,6 +1734,10 @@ Page: https://oxeon.dev/examples/mods/
 Status: Works today. Every mod on this page runs in Bevy today. They're the mods Oxeon's own test suite runs (`crates/oxeon/tests/plugin.rs`), and the regen mod is the `cargo run -p oxeon --example regen` demo.
 
 In these mods, `Health`, `Regen`, `Score`, `Hit`, `Scored` and `Time` are types from the game. The game makes components and resources available with `app.expose_to_mods::<T>()`, and message types with `app.expose_message_to_mods::<M>()`. In the demo game, `Health` has `current` and `max` fields; in the test game it's a tuple struct, `Health(f32)`, so those mods write `hp.0`.
+
+### regen.rs: the game
+
+The Rust side of the demo: a headless Bevy app that declares `Health` and `Regen`, exposes them to mods with `expose_to_mods`, spawns three units, and loads `regen.ox` by spawning `OxeonMod` with an asset handle. In a game with a window, `DefaultPlugins` replaces the headless plugins. The test game behind the other mods is set up the same way (`game()` in `crates/oxeon/tests/plugin.rs`).
 
 ### regen.ox: the demo
 
@@ -251,6 +1774,120 @@ The `loop` never exits. Each call into a mod gets a fuel budget, so this one run
 ### broken.ox: a type error
 
 `hp.0 += true` adds a `bool` to an `f32`. The compiler rejects the mod with a rustc-style error that points at the expression, and the mod never runs. During hot reload, a version with errors leaves the previous version running.
+
+### crates/oxeon/examples/regen.rs
+
+```rust
+//! A headless game whose health regeneration is written as an Oxeon mod
+//! (`examples/assets/mods/regen.ox`).
+//!
+//! ```sh
+//! cargo run -p oxeon --example regen
+//! cargo run -p oxeon --example regen --features hot-reload   # edit the mod while it runs
+//! ```
+
+use std::time::Duration;
+
+use bevy_app::{App, AppExit, ScheduleRunnerPlugin, Startup, TaskPoolPlugin, Update};
+use bevy_asset::{AssetPlugin, AssetServer};
+use bevy_ecs::prelude::*;
+use bevy_log::LogPlugin;
+use bevy_reflect::Reflect;
+use bevy_time::{Time, TimePlugin};
+use oxeon::prelude::*;
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Health {
+    current: f32,
+    max: f32,
+}
+
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Regen {
+    per_sec: f32,
+}
+
+#[derive(Component)]
+struct Name(&'static str);
+
+fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.spawn((
+        Name("knight"),
+        Health {
+            current: 20.0,
+            max: 100.0,
+        },
+        Regen { per_sec: 15.0 },
+    ));
+    commands.spawn((
+        Name("troll"),
+        Health {
+            current: 50.0,
+            max: 200.0,
+        },
+        Regen { per_sec: 40.0 },
+    ));
+    commands.spawn((
+        Name("statue"),
+        Health {
+            current: 10.0,
+            max: 10.0,
+        },
+    ));
+    commands.spawn(OxeonMod(assets.load("mods/regen.ox")));
+}
+
+/// Prints everyone's health twice a second, and stops after a few seconds
+/// (unless hot reloading is on).
+fn report(
+    time: Res<Time>,
+    mut next: Local<f32>,
+    q: Query<(&Name, &Health)>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    if time.elapsed_secs() < *next {
+        return;
+    }
+    *next += 0.5;
+    let line: Vec<String> = q
+        .iter()
+        .map(|(name, hp)| format!("{} {:>5.1}/{:<5.1}", name.0, hp.current, hp.max))
+        .collect();
+    println!("{:>4.1}s  {}", time.elapsed_secs(), line.join("   "));
+    if !cfg!(feature = "hot-reload") && time.elapsed_secs() >= 5.0 {
+        exit.write(AppExit::Success);
+    }
+}
+
+fn main() -> AppExit {
+    App::new()
+        .add_plugins((
+            TaskPoolPlugin::default(),
+            TimePlugin,
+            ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 30.0)),
+            LogPlugin::default(),
+            AssetPlugin {
+                file_path: "examples/assets".into(),
+                ..Default::default()
+            },
+            OxeonPlugin {
+                // Editors read this to know the game's types in the mods.
+                bindings_file: Some(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("examples/assets/oxeon-bindings.ox"),
+                ),
+                ..Default::default()
+            },
+        ))
+        .expose_to_mods::<Health>()
+        .expose_to_mods::<Regen>()
+        .add_systems(Startup, setup)
+        .add_systems(Update, report)
+        .run()
+}
+```
 
 ### crates/oxeon/examples/assets/mods/regen.ox
 

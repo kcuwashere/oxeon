@@ -1,0 +1,95 @@
+# Installation and setup
+
+> Add Oxeon to a Bevy game, expose components to mods, load a mod, and install the CLI and the VS Code extension.
+
+Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` plugin, and the mods, `.ox` files the game loads. You only need Rust to build the game; writing mods needs nothing but an editor.
+
+## Requirements
+
+- Rust 1.100 or later, and Bevy 0.20.
+- For the tools: the `oxeon` CLI (optional) and the VS Code extension (optional).
+
+## Add Oxeon to a game
+
+```sh
+cargo add bevy@0.20
+cargo add oxeon@0.0.6
+```
+
+Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=types
+```
+
+The game's plugin adds Oxeon and exposes them:
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=plugin
+```
+
+Then add it to the app, with Bevy's `DefaultPlugins` in a game with a window:
+
+```rust
+fn main() {
+    App::new()
+        .add_plugins((DefaultPlugins, ModApi))
+        .add_systems(Startup, setup)
+        .run();
+}
+```
+
+A mod is an asset. Spawning `OxeonMod(handle)` loads it; the plugin compiles it and runs its systems:
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=load
+```
+
+This game is a runnable example in the repository, headless, with the mods from [Practical examples](/docs/latest/practical-examples/): `cargo run -p oxeon --example docs_game`.
+
+Exposed types' fields must be numbers, `bool`, `char`, or structs of those, like `Transform` with its `Vec3` and `Quat`. Bevy's `Time` is always available.
+
+## Load mods from text
+
+Errors are logged with the source line, as rustc prints them. Editors and playgrounds that hold the source themselves send it as text instead of loading a file:
+
+```rust
+fn add_mod(mut loads: MessageWriter<LoadModSource>) {
+    loads.write(LoadModSource {
+        name: "regen.ox".to_owned(),
+        source: "pub fn plugin(app: &mut App) {}".to_owned(),
+    });
+}
+```
+
+`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or disabled after a failure.
+
+## Hot reload
+
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.6 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+
+## Give editors the game's types
+
+Set `bindings_file` and the plugin writes the game's bindings next to the mods, where the language server finds them:
+
+```rust
+App::new().add_plugins(OxeonPlugin {
+    bindings_file: Some("assets/oxeon-bindings.ox".into()),
+    ..default()
+});
+```
+
+## Install the tools
+
+- **VS Code:** install the Oxeon extension (`oxeon.oxeon`) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.
+- **CLI:** `cargo install oxeon-cli` installs `oxeon`:
+
+```sh
+oxeon check mods/regen.ox   # report errors
+oxeon fmt mods/*.ox         # format in place
+oxeon build mods/regen.ox   # write regen.wasm
+oxeon run math.ox fib 10    # call a function in the sandbox
+```
+
+Shell completion: `source <(oxeon completions bash)` (or `zsh`, `fish`, `powershell`).
+
+## Try it without installing
+
+The [playground](/play/) runs the compiler, the language server and a small game in your browser.

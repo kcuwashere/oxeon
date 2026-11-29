@@ -1,0 +1,93 @@
+# Structs and enums
+
+> Named, tuple and unit structs, enums whose variants carry data, impl blocks, associated constants, and pattern matching.
+
+## Structs
+
+```oxeon
+#[derive(Clone, Copy, Debug)]
+struct Point {
+    x: f32,
+    y: f32,
+}
+
+struct Meters(f32);   // a tuple struct
+struct Marker;        // a unit struct
+
+impl Point {
+    const ORIGIN: Point = Point { x: 0.0, y: 0.0 };
+
+    fn length(&self) -> f32 {
+        (self.x * self.x + self.y * self.y).sqrt()
+    }
+}
+
+pub fn far(x: f32, y: f32) -> bool {
+    let p = Point { x, y };          // field init shorthand
+    let moved = Point { x: p.x + 1.0, y: p.y };
+    let m = Meters(moved.length());
+    m.0 > Point::ORIGIN.length() + 10.0
+}
+```
+
+Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
+
+`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Debug)]` lets logging macros print it with `{:?}`.
+
+## Enums
+
+Variants can be plain, tuple-like or struct-like. `match` must cover the cases you care about; a value no arm matches traps (exhaustiveness checking is planned).
+
+```oxeon
+enum Shape {
+    Circle(f32),
+    Rect { w: f32, h: f32 },
+    Empty,
+}
+
+impl Shape {
+    fn area(&self) -> f32 {
+        match self {
+            Shape::Circle(r) => 3.14159 * r * r,
+            Shape::Rect { w, h } => w * h,
+            Shape::Empty => 0.0,
+        }
+    }
+}
+
+pub fn total_area() -> f32 {
+    let shapes = vec![Shape::Circle(1.0), Shape::Rect { w: 2.0, h: 3.0 }, Shape::Empty];
+    let mut sum = 0.0;
+    for s in &shapes {
+        sum += s.area();
+    }
+    sum
+}
+```
+
+## Patterns
+
+`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs and enums. Slice patterns are planned.
+
+```oxeon,fragment
+let n = 42;
+let kind = match n {
+    0 => 0,
+    small @ 1..=9 => small,
+    x if x % 2 == 0 => 2,
+    _ => 3,
+};
+let maybe: Option<u32> = Some(5);
+if let Some(v) = maybe {
+    let doubled = v * 2;
+}
+let Some(v) = maybe else { return; };
+```
+
+## Generic types
+
+Structs and enums can be generic: `struct Pair<T> { a: T, b: T }`. `Option<T>` and `Result<T, E>` are ordinary generic enums in the prelude. See [Traits and generics](/docs/latest/traits-and-generics/).
+
+## In components
+
+Structs you declare can be ECS components and resources (see [ECS components](/docs/latest/ecs-components/)). Components' fields must be numbers, `bool`, `char` or structs of those for now; enums, `Vec`s and references in components are planned.
