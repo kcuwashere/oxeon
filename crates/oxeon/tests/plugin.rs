@@ -250,3 +250,33 @@ fn mods_define_their_own_components() {
     // `mods/poison.ox::Poisoned`, needs Bevy's `debug` feature to show).
     assert_eq!(app.world().inspect_entity(entity).unwrap().count(), 2);
 }
+
+#[test]
+fn writes_the_bindings_file_for_editors() {
+    let dir = std::env::temp_dir().join(format!("oxeon-bindings-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("oxeon-bindings.ox");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        AssetPlugin::default(),
+        OxeonPlugin {
+            bindings_file: Some(path.clone()),
+            ..Default::default()
+        },
+    ))
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Regen>();
+    app.finish();
+    let text = std::fs::read_to_string(&path).expect("written");
+    assert!(text.contains("pub struct Health(pub f32);"), "{text}");
+    assert!(
+        text.contains("pub struct Regen {\n    pub per_sec: f32,\n}"),
+        "{text}"
+    );
+    // Only the game's types (editors add Bevy's), and valid Oxeon.
+    assert!(!text.contains("struct Commands"), "{text}");
+    assert!(oxeon_compiler::compile(&text).is_ok(), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}

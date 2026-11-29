@@ -41,7 +41,10 @@ impl Analysis<'_> {
             .next()
             .unwrap_or(def.name_span);
         // `Self`, `self` and aliases (`use a as b`) aren't the name itself.
-        if self.text[span.range()] != def.name || def.name == "self" {
+        // Prelude names (`Option`, `Commands`, the game's types) can't be
+        // renamed from a mod.
+        if self.text[span.range()] != def.name || def.name == "self" || !self.in_doc(def.name_span)
+        {
             return None;
         }
         Some(PrepareRenameResponse::RangeWithPlaceholder {
@@ -65,6 +68,12 @@ impl Analysis<'_> {
         let def = self.resolution.def(id);
         if def.name == "self" {
             return Err("`self` can't be renamed".to_owned());
+        }
+        if !self.in_doc(def.name_span) {
+            return Err(format!(
+                "`{}` is built in or comes from the game, so it can't be renamed",
+                def.name
+            ));
         }
         let old = def.name.as_str();
         let is_variable = matches!(def.kind, DefKind::Local | DefKind::Param);

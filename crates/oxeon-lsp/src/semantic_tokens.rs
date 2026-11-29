@@ -96,6 +96,7 @@ pub fn semantic_tokens(analysis: &Analysis) -> Vec<SemanticToken> {
     }
     // One token per span. In shorthand like `Point { x }` the span is both a
     // field and a variable; the variable is the more useful color.
+    entries.retain(|(span, ..)| analysis.in_doc(*span));
     entries.sort_by_key(|(span, kind, _)| (span.start, *kind == DefKind::Field));
     entries.dedup_by_key(|(span, _, _)| span.start);
 

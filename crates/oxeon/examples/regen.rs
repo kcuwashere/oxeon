@@ -92,7 +92,14 @@ fn main() -> AppExit {
                 file_path: "examples/assets".into(),
                 ..Default::default()
             },
-            OxeonPlugin::default(),
+            OxeonPlugin {
+                // Editors read this to know the game's types in the mods.
+                bindings_file: Some(
+                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                        .join("examples/assets/oxeon-bindings.ox"),
+                ),
+                ..Default::default()
+            },
         ))
         .expose_to_mods::<Health>()
         .expose_to_mods::<Regen>()
