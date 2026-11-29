@@ -617,11 +617,13 @@ impl Parser<'_> {
                     )
                 {
                     self.bump();
+                    let args = self.macro_args(&path);
                     let body = self.token_tree()?;
                     ExprKind::MacroCall(MacroCall {
                         path,
                         body,
                         span: self.span_from(start),
+                        args,
                     })
                 } else if self.at(T::OpenBrace) && !r.no_struct {
                     self.struct_expr(path)?
@@ -635,6 +637,48 @@ impl Parser<'_> {
             }
         };
         Some(expr(kind, self.span_from(start)))
+    }
+
+    /// The arguments of a built-in macro whose arguments are expressions
+    /// (`vec!`), parsed from the opening delimiter. The parser then goes
+    /// back there, so the call keeps its tokens too.
+    fn macro_args(&mut self, path: &Path) -> Option<MacroArgs> {
+        if path.as_ident().is_none_or(|i| i.name != "vec") {
+            return None;
+        }
+        let (pos, prev_end) = (self.pos, self.prev_end);
+        let close = match self.peek() {
+            Some(T::OpenParen) => T::CloseParen,
+            Some(T::OpenBracket) => T::CloseBracket,
+            _ => return None,
+        };
+        let args = (|| {
+            self.bump();
+            if self.eat(close) {
+                return Some(MacroArgs::List(Vec::new()));
+            }
+            let first = self.expr()?;
+            if self.eat(T::Semi) {
+                let count = self.expr()?;
+                self.expect(close)?;
+                return Some(MacroArgs::Repeat {
+                    value: Box::new(first),
+                    count: Box::new(count),
+                });
+            }
+            let mut items = vec![first];
+            while self.eat(T::Comma) {
+                if self.at(close) {
+                    break;
+                }
+                items.push(self.expr()?);
+            }
+            self.expect(close)?;
+            Some(MacroArgs::List(items))
+        })();
+        self.pos = pos;
+        self.prev_end = prev_end;
+        args
     }
 
     /// `async move |x| ..` and `async |x| ..` are closures, not async blocks.

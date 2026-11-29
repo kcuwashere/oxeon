@@ -59,7 +59,26 @@ pub trait Visitor: Sized {
     fn visit_generics(&mut self, generics: &Generics) {
         walk_generics(self, generics);
     }
-    fn visit_macro_call(&mut self, _mac: &MacroCall) {}
+    fn visit_macro_call(&mut self, mac: &MacroCall) {
+        walk_macro_call(self, mac);
+    }
+}
+
+/// Visits the arguments of a built-in macro (`vec![..]`); other macros'
+/// bodies are tokens.
+pub fn walk_macro_call<V: Visitor>(v: &mut V, mac: &MacroCall) {
+    match &mac.args {
+        Some(MacroArgs::List(es)) => {
+            for e in es {
+                v.visit_expr(e);
+            }
+        }
+        Some(MacroArgs::Repeat { value, count }) => {
+            v.visit_expr(value);
+            v.visit_expr(count);
+        }
+        None => {}
+    }
 }
 
 pub fn walk_file<V: Visitor>(v: &mut V, file: &SourceFile) {

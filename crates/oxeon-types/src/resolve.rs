@@ -2075,19 +2075,30 @@ impl<'a> Resolver<'a> {
     }
 
     fn resolve_macro(&mut self, mac: &'a MacroCall) {
-        // Macro bodies aren't parsed yet; remember the words in them so the
-        // variables they mention don't count as unused.
-        let body = &self.source[mac.body.span.range()];
-        for word in body.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
-            if !word.is_empty() {
-                self.macro_words.insert(word.to_owned());
+        match &mac.args {
+            Some(MacroArgs::List(es)) => es.iter().for_each(|e| self.walk_expr(e)),
+            Some(MacroArgs::Repeat { value, count }) => {
+                self.walk_expr(value);
+                self.walk_expr(count);
             }
+            None => self.remember_macro_words(mac),
         }
         let path = &mac.path;
         if let [seg] = path.segments.as_slice()
             && let Some(def) = self.lookup_local_or_item(&seg.ident.name, Ns::Macro)
         {
             self.refer(seg.ident.span, def);
+        }
+    }
+
+    /// Macro bodies aren't parsed; remember the words in them so the
+    /// variables they mention don't count as unused.
+    fn remember_macro_words(&mut self, mac: &MacroCall) {
+        let body = &self.source[mac.body.span.range()];
+        for word in body.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+            if !word.is_empty() {
+                self.macro_words.insert(word.to_owned());
+            }
         }
     }
 }

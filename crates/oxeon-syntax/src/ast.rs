@@ -98,6 +98,18 @@ pub struct MacroCall {
     pub path: Path,
     pub body: TokenTree,
     pub span: Span,
+    /// The arguments, for the built-in macros whose arguments are
+    /// expressions (`vec![a, b]`, `vec![x; n]`).
+    pub args: Option<MacroArgs>,
+}
+
+/// The parsed arguments of a built-in macro.
+#[derive(Debug, Clone, PartialEq)]
+pub enum MacroArgs {
+    /// `vec![a, b, c]`.
+    List(Vec<Expr>),
+    /// `vec![value; count]`.
+    Repeat { value: Box<Expr>, count: Box<Expr> },
 }
 
 // ---------------------------------------------------------------------------

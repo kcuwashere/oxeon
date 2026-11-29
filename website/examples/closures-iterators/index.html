@@ -45,7 +45,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Closures and iterators</p>
       <h1>Closures and iterators</h1>
       <p class="doc-lede">Closures, move closures, Fn bounds and iterator chains in Oxeon.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Closures that capture by value work today, called directly or through <code>Fn</code>, <code>FnMut</code> and <code>FnOnce</code> bounds, so <code>apply</code> compiles. Not yet: closures that change a captured variable (<code>bump</code>), iterators and <code>Vec</code>, returning <code>impl Fn</code>, and <code>Box&lt;dyn FnMut()&gt;</code>.</p></div>
+      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Closures that capture by reference (<code>add_offset</code>, <code>bump</code>) or with <code>move</code> work today, called directly or through <code>Fn</code>, <code>FnMut</code> and <code>FnOnce</code> bounds, so <code>apply</code> compiles. Not yet: <code>String</code> (in <code>closures</code>), iterator chains such as <code>map(..).collect()</code>, returning <code>impl Fn</code>, and <code>Box&lt;dyn FnMut()&gt;</code>.</p></div>
       <article class="prose">
 <p>Closures capture variables from their surroundings. <code>add_offset</code> borrows <code>offset</code>, <code>bump</code> borrows <code>count</code> mutably, and a <code>move</code> closure takes ownership of what it captures.</p>
 <p>Iterator adaptors chain as in Rust: <code>map</code>, <code>filter</code>, <code>enumerate</code>, <code>sum</code> and <code>collect</code>.</p>

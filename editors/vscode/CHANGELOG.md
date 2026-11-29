@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- `vec![a, b]` and `vec![x; n]` are typed, and `vec![x; n]` with a value that isn't `Copy` is an error.
+- Inlay hints no longer include hints from the built-in prelude.
+- Borrow checker errors point at the value that's used, instead of the start of the file, in more cases.
 - `Vec<T>`: its methods are known, `v[i]` and `for x in &v` are typed, and turbofish calls (`f::<T>()`) are checked.
 
 - Borrow checking as you type: use after move, assigning to a variable that isn't `mut` (with a quick fix), changing something through a `&` reference, borrow conflicts (with non-lexical lifetimes) and returning references to locals.

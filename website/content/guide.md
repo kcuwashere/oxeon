@@ -100,8 +100,11 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - `impl` blocks with associated functions and methods
 - `match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`. Every pattern form works except slice patterns
 - Generic functions, structs and enums, compiled once for each set of type arguments they're used with (monomorphization)
-- Closures, which capture by value. They can be called directly or passed to generic functions with `Fn`, `FnMut` and `FnOnce` bounds, and their parameter types are inferred from those bounds, so `|v| v + 1` needs no annotations
+- Traits, implemented with `impl Trait for Type`: methods through bounds (`T: Shape`, `T: A + B`), default methods, and `&dyn Trait` for values of different types behind one reference type, with a check that the trait can be used that way
+- Closures, which capture by reference (`&`, or `&mut` for variables they change) or by value with `move`. They can be called directly or passed to generic functions with `Fn`, `FnMut` and `FnOnce` bounds, and their parameter types are inferred from those bounds, so `|v| v + 1` needs no annotations
 - `Option` and `Result`, with methods such as `is_some`, `unwrap_or`, `ok_or`, `ok`, `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and` and `map_err`, and the `?` operator. `?` doesn't convert errors with `From` yet, so both sides must have the same error type
+- `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range) and `for x in &v` or `&mut v`. Memory comes from an arena that's freed after each system call, and each mod's memory is capped
+- A borrow checker like Rust's: moves (including partial moves) and `Copy` types, `mut` and `&mut`, and conflicting borrows with non-lexical lifetimes. Its errors appear in the editor as you type
 - `panic!`, which traps the mod
 - Inline `mod` blocks and `use` declarations within a file
 
@@ -128,11 +131,11 @@ When the compiler can't compile a function yet, it skips it with a note that say
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Strings and slices: `&str`, `String`, `&[T]` and `Vec<T>`
-- Closures that change a variable they captured (capturing by reference), such as `|| count += 1`
+- Strings and slices: `&str`, `String` and `&[T]`
+- `Box<T>` and `Box<dyn Trait>`
 - Iterators and iterator chains such as `(1..=5).map(..).collect()`
-- Traits: bounds on generic parameters with your own traits, default methods, associated types, `impl Trait` and `dyn Trait`
-- The borrow checker. Ownership and borrowing rules aren't enforced yet
+- Traits: associated types, supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
+- Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
 - Standard library methods on primitive types, such as `f32::sqrt` and `f32::max`
 - Modules in other files (`mod name;`) and the rest of `std`, such as `HashMap`

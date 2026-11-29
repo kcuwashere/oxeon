@@ -63,14 +63,14 @@ impl<'a> Analysis<'a> {
         }
     }
 
-    /// Diagnostics to show. Name resolution and type errors are only
-    /// reported once the file parses, so half-typed code doesn't produce
-    /// follow-on noise.
     /// Whether a span is in the document (not the prelude).
     pub fn in_doc(&self, span: oxeon_diagnostics::Span) -> bool {
         span.start < self.doc_len
     }
 
+    /// Diagnostics to show. Name resolution and type errors are only
+    /// reported once the file parses, so half-typed code doesn't produce
+    /// follow-on noise.
     pub fn diagnostics(&self) -> impl Iterator<Item = &oxeon_diagnostics::Diagnostic> {
         let clean = self.parse.diagnostics.is_empty();
         let resolution = if clean {

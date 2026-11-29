@@ -59,8 +59,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Monomorphization
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
-- [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `clear`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
-- [ ] `vec![..]`, `Box<T>` and `Box<dyn Trait>`, `String`, slices; collections in components
+- [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
+- [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
+- [ ] `Box<T>` and `Box<dyn Trait>`, `String`, slices; collections in components
 - [ ] Panics as traps
 - [ ] Reflection metadata in a custom section
 - [ ] Inline WAT in `unsafe` blocks

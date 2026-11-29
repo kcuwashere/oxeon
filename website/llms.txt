@@ -15,8 +15,8 @@ Oxeon is not Rust and can't use crates from crates.io. A mod uses the language, 
 - [Basics](https://oxeon.dev/examples/basics/): Bindings, functions, literals, control flow, loops and labels in Oxeon, a Rust-like language for Bevy mods. Status: partly works today.
 - [Structs and enums](https://oxeon.dev/examples/structs-enums/): Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon. Status: partly works today.
 - [Pattern matching](https://oxeon.dev/examples/pattern-matching/): match, guards, @ bindings, ranges, slice patterns, if let and let-else in Oxeon. Status: partly works today.
-- [Traits and generics](https://oxeon.dev/examples/traits-generics/): Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon. Status: planned.
-- [Ownership and borrowing](https://oxeon.dev/examples/ownership/): Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules. Status: planned.
+- [Traits and generics](https://oxeon.dev/examples/traits-generics/): Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon. Status: partly works today.
+- [Ownership and borrowing](https://oxeon.dev/examples/ownership/): Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules. Status: partly works today.
 - [Closures and iterators](https://oxeon.dev/examples/closures-iterators/): Closures, move closures, Fn bounds and iterator chains in Oxeon. Status: partly works today.
 - [Error handling](https://oxeon.dev/examples/error-handling/): Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod. Status: partly works today.
 - [Modules](https://oxeon.dev/examples/modules/): Modules, visibility, use imports and file modules in Oxeon. Status: partly works today.
