@@ -375,3 +375,14 @@ fn no_follow_on_errors_after_unterminated_raw_string() {
         ["unterminated block comment"]
     );
 }
+
+#[test]
+fn statements_missing_a_semicolon_are_kept() {
+    let parsed = parse("fn f() { let a = 1 let b = a\n    b + 1 }");
+    assert_eq!(parsed.diagnostics.len(), 2, "{:?}", parsed.diagnostics);
+    let ItemKind::Fn(f) = &parsed.file.items[0].kind else {
+        panic!()
+    };
+    // All three statements survive, so their names stay visible.
+    assert_eq!(f.body.as_ref().unwrap().stmts.len(), 3);
+}

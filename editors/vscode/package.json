@@ -127,7 +127,13 @@
           "when": "editorLangId == oxeon"
         }
       ]
-    }
+    },
+    "semanticTokenModifiers": [
+      {
+        "id": "mutable",
+        "description": "A binding declared with `mut`"
+      }
+    ]
   },
   "scripts": {
     "build": "esbuild src/extension.ts --bundle --outfile=out/extension.js --external:vscode --format=cjs --platform=node --target=node20 --sourcemap",

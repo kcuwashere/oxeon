@@ -70,12 +70,21 @@ impl Fixture {
         );
     }
 
-    fn errors(&self) -> Vec<&str> {
+    fn messages(&self, severity: oxeon_diagnostics::Severity) -> Vec<&str> {
         self.res
             .diagnostics
             .iter()
+            .filter(|d| d.severity == severity)
             .map(|d| d.message.as_str())
             .collect()
+    }
+
+    fn errors(&self) -> Vec<&str> {
+        self.messages(oxeon_diagnostics::Severity::Error)
+    }
+
+    fn warnings(&self) -> Vec<&str> {
+        self.messages(oxeon_diagnostics::Severity::Warning)
     }
 }
 
@@ -152,8 +161,17 @@ fn enums_variants_and_patterns() {
          }",
     );
     f.assert_links("Circle", 1, 0);
-    f.assert_links("radius", 1, 0); // struct pattern field -> field definition
-    f.assert_links("radius", 2, 1); // the binding it introduces
+    // The shorthand `radius` is the new variable (what rename and go to
+    // definition should use), and it still links to the field.
+    assert_eq!(f.def_of("radius", 1).unwrap().kind, DefKind::Local);
+    let shorthand = f.at("radius", 1);
+    assert!(
+        f.res
+            .references
+            .iter()
+            .any(|r| r.span.start == shorthand && f.res.def(r.def).kind == DefKind::Field)
+    );
+    f.assert_links("radius", 2, 1); // the use in the arm body
     // `Empty` alone is the unit variant (via the glob), not a new variable.
     f.assert_links("Empty", 1, 0);
 }
@@ -206,7 +224,7 @@ fn impl_items_self_and_struct_fields() {
         .map(|r| f.res.def(r.def).kind)
         .collect();
     assert!(
-        ids.contains(&DefKind::Field) && ids.contains(&DefKind::Local),
+        ids.contains(&DefKind::Field) && ids.contains(&DefKind::Param),
         "{ids:?}"
     );
     assert_eq!(f.def_of("Vec2", 0).unwrap().docs, [" A point."]);
@@ -313,12 +331,14 @@ fn every_example_resolves_without_errors() {
         let src = std::fs::read_to_string(&file).unwrap();
         let parsed = parse(&src);
         let res = resolve(&parsed.file, &src);
-        assert!(
-            res.diagnostics.is_empty(),
-            "{}: {:?}",
-            file.display(),
-            res.diagnostics
-        );
+        // The examples demonstrate syntax, so unused-variable warnings are
+        // expected; errors are not.
+        let errors: Vec<_> = res
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == oxeon_diagnostics::Severity::Error)
+            .collect();
+        assert!(errors.is_empty(), "{}: {errors:?}", file.display());
         assert!(
             !res.references.is_empty(),
             "{} resolved nothing",
@@ -358,4 +378,113 @@ fn edit_distances() {
         Some("Square")
     );
     assert_eq!(similar_name("ab", &["xy".into()]), None);
+}
+
+#[test]
+fn unused_variables() {
+    let f = fixture(
+        "fn f(used: i32, unused_param: i32, _ignored: i32) {\n\
+             let unused = used;\n\
+             let shown = 1;\n\
+             println!(\"{shown}\");\n\
+             let Point { x, y: _ } = p;\n\
+         }\n\
+         trait T { fn decl(&self, arg: i32); }",
+    );
+    assert_eq!(
+        f.warnings(),
+        [
+            "unused variable: `unused_param`",
+            "unused variable: `unused`",
+            "unused variable: `x`"
+        ]
+    );
+    let fixes: Vec<_> = f
+        .res
+        .diagnostics
+        .iter()
+        .map(|d| d.fixes[0].edits[0].text.as_str())
+        .collect();
+    // The shorthand pattern keeps the field name.
+    assert_eq!(fixes, ["_unused_param", "_unused", "x: _x"]);
+}
+
+#[test]
+fn params_mutability_and_impls() {
+    let f = fixture(
+        "struct Pair(i32, u8);\n\
+         trait Describe { fn describe(&self) -> u8; }\n\
+         struct Lamp;\n\
+         impl Lamp { fn on(&mut self, mut level: u8, (a, b): (u8, u8)) {} }\n\
+         impl Describe for Lamp { fn describe(&self) -> u8 { 0 } }\n\
+         fn g(mut counter: u8) { counter += 1; }",
+    );
+    let on = f.def_of("on", 0).unwrap();
+    let names: Vec<_> = on.params.iter().map(|p| p.name.as_deref()).collect();
+    assert_eq!(names, [Some("self"), Some("level"), None]);
+    assert_eq!(f.def_of("Pair", 0).unwrap().params.len(), 2);
+
+    assert!(f.def_of("counter", 0).unwrap().mutable);
+    assert_eq!(f.def_of("counter", 0).unwrap().kind, DefKind::Param);
+    assert!(!f.def_of("a", 0).unwrap().mutable);
+
+    let lamp = f.res.def_at(f.at("Lamp", 0)).unwrap();
+    let impls: Vec<_> = f
+        .res
+        .implementations(lamp)
+        .iter()
+        .map(|s| &f.src[s.range()])
+        .collect();
+    assert_eq!(impls, ["impl Lamp", "impl Describe for Lamp"]);
+    let describe = f.res.def_at(f.at("Describe", 0)).unwrap();
+    let impls: Vec<_> = f
+        .res
+        .implementations(describe)
+        .iter()
+        .map(|s| &f.src[s.range()])
+        .collect();
+    assert_eq!(impls, ["impl Describe for Lamp"]);
+}
+
+fn complete(src_with_cursor: &str) -> Completion {
+    let offset = src_with_cursor.find('$').expect("cursor") as u32;
+    let src = src_with_cursor.replace('$', "zz");
+    let parsed = parse(&src);
+    complete_at(&parsed.file, &src, offset)
+        .1
+        .expect("a completion context")
+}
+
+fn names(c: &Completion) -> Vec<&str> {
+    c.candidates.iter().map(|(n, _)| n.as_str()).collect()
+}
+
+#[test]
+fn completion_lists_visible_names() {
+    let c = complete(
+        "use crate::util::*;\n\
+         mod util { pub fn clamp01() {} }\n\
+         fn helper() {}\n\
+         fn f<T>(param: i32) { let local = 1; $ }",
+    );
+    assert!(!c.qualified);
+    let n = names(&c);
+    for expected in ["T", "clamp01", "f", "helper", "local", "param", "util"] {
+        assert!(n.contains(&expected), "{expected} missing from {n:?}");
+    }
+}
+
+#[test]
+fn completion_after_path() {
+    let c = complete(
+        "enum Shape { Circle, Square }\nimpl Shape { fn area(&self) {} }\nfn f() { Shape::$ }",
+    );
+    assert!(c.qualified);
+    assert_eq!(names(&c), ["Circle", "Square", "area"]);
+
+    let c = complete("mod util { pub fn clamp01() {} pub struct Cfg; }\nfn f() { util::$ }");
+    assert_eq!(names(&c), ["Cfg", "clamp01"]);
+
+    let c = complete("struct Health;\nfn f(h: $) {}");
+    assert!(c.in_type_position);
 }

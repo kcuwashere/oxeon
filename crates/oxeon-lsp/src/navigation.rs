@@ -125,3 +125,56 @@ impl<'a> Analysis<'a> {
         })
     }
 }
+
+impl Analysis<'_> {
+    /// Locations of the `impl` blocks for the type or trait under the cursor.
+    pub fn implementations(&self, uri: &Uri, position: Position) -> Vec<Location> {
+        let Some(id) = self.def_at(position) else {
+            return Vec::new();
+        };
+        self.resolution
+            .implementations(id)
+            .into_iter()
+            .map(|span| Location::new(uri.clone(), self.index.range(span)))
+            .collect()
+    }
+
+    /// Quick fixes for the diagnostics that touch `range`.
+    pub fn code_actions(
+        &self,
+        uri: &Uri,
+        range: lsp_types::Range,
+    ) -> Vec<lsp_types::CodeActionOrCommand> {
+        let (start, end) = (self.index.offset(range.start), self.index.offset(range.end));
+        let mut actions = Vec::new();
+        for d in self.diagnostics() {
+            if d.span.end < start || d.span.start > end {
+                continue;
+            }
+            for fix in &d.fixes {
+                let edits = fix
+                    .edits
+                    .iter()
+                    .map(|e| lsp_types::TextEdit {
+                        range: self.index.range(e.span),
+                        new_text: e.text.clone(),
+                    })
+                    .collect();
+                actions.push(lsp_types::CodeActionOrCommand::CodeAction(
+                    lsp_types::CodeAction {
+                        title: fix.title.clone(),
+                        kind: Some(lsp_types::CodeActionKind::QUICKFIX),
+                        diagnostics: Some(vec![crate::to_lsp_diagnostic(d, &self.index)]),
+                        edit: Some(lsp_types::WorkspaceEdit {
+                            changes: Some(std::collections::HashMap::from([(uri.clone(), edits)])),
+                            ..Default::default()
+                        }),
+                        is_preferred: Some(true),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        actions
+    }
+}

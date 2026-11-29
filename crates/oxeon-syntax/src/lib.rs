@@ -5,6 +5,7 @@
 pub mod ast;
 pub mod lexer;
 mod parser;
+pub mod visit;
 
 pub use lexer::{Token, TokenKind, lex};
 pub use parser::{Parse, parse};

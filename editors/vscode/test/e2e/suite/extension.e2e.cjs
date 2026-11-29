@@ -95,6 +95,26 @@ describe("Oxeon extension", () => {
     assert.match(text, /struct Health\(f32\)/);
   });
 
+  it("completes names in scope", async () => {
+    const doc = await open("good.ox");
+    // Inside `regen`'s loop body, after `hp.0 += 1.0;`.
+    const position = doc.positionAt(doc.getText().indexOf("hp.0"));
+    const list = await vscode.commands.executeCommand("vscode.executeCompletionItemProvider", doc.uri, position);
+    const labels = list.items.map((i) => (typeof i.label === "string" ? i.label : i.label.label));
+    for (const expected of ["hp", "q", "regen", "Health"]) {
+      assert.ok(labels.includes(expected), `${expected} missing from ${labels.join(", ")}`);
+    }
+  });
+
+  it("renames a variable everywhere", async () => {
+    const doc = await open("good.ox");
+    const position = doc.positionAt(doc.getText().indexOf("hp in"));
+    const edit = await vscode.commands.executeCommand("vscode.executeDocumentRenameProvider", doc.uri, position, "health");
+    const edits = edit.get(doc.uri);
+    assert.equal(edits.length, 2);
+    assert.ok(edits.every((e) => e.newText === "health"));
+  });
+
   it("shows the syntax tree", async () => {
     await open("good.ox");
     await vscode.commands.executeCommand("oxeon.showSyntaxTree");

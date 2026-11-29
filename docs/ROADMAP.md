@@ -68,7 +68,10 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] VS Code extension: bundled server builds, snippets, syntax tree view, status bar, icons
 - [x] VS Code extension CI: grammar and end-to-end tests, per-platform `.vsix` artifacts
 - [x] LSP: go to definition, find references, document highlights, hover with docs
-- [ ] LSP: completion, rename, type information in hover (need the type checker)
+- [x] LSP: completion (scope, `::` members, keywords), rename, signature help, parameter inlay hints, semantic tokens, unused-variable warnings and quick fixes, go to implementation, expand selection
+- [ ] LSP, needs the type checker: completion after `.`, types in hover, type inlay hints, go to type definition, method resolution, refactoring assists
+- [ ] LSP, needs multi-file support: workspace symbols, cross-file references and rename, call hierarchy
+- [ ] Formatter (`oxeon fmt`) and document formatting
 - [ ] Publish the extension to the VS Code Marketplace and Open VSX
 - [ ] Formatter
 - [ ] Test runner

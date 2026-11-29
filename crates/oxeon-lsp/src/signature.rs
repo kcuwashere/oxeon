@@ -1,0 +1,175 @@
+//! Signature help while typing arguments, and parameter-name inlay hints at
+//! call sites. Both work for calls through paths (`f(..)`, `Type::new(..)`,
+//! `Variant(..)`); method calls (`x.f(..)`) need types.
+
+use crate::navigation::Analysis;
+use lsp_types::{
+    Documentation, InlayHint, InlayHintKind, InlayHintLabel, MarkupContent, MarkupKind,
+    ParameterInformation, ParameterLabel, Position, Range, SignatureHelp, SignatureInformation,
+};
+use oxeon_diagnostics::Span;
+use oxeon_syntax::ast::{Expr, ExprKind};
+use oxeon_syntax::visit::{self, Visitor};
+use oxeon_types::{Def, DefId};
+
+/// Calls through a path, with their callee definitions.
+struct Calls<'r> {
+    analysis: &'r Analysis<'r>,
+    found: Vec<(Span, Span, DefId, Vec<Span>)>, // (call, callee, def, arg spans)
+}
+
+impl Visitor for Calls<'_> {
+    fn visit_expr(&mut self, expr: &Expr) {
+        if let ExprKind::Call { func, args } = &expr.kind
+            && let ExprKind::Path(path) = &func.kind
+            && let Some(last) = path.segments.last()
+            && let Some(def) = self.analysis.resolution.def_at(last.ident.span.start)
+        {
+            self.found.push((
+                expr.span,
+                func.span,
+                def,
+                args.iter().map(|a| a.span).collect(),
+            ));
+        }
+        visit::walk_expr(self, expr);
+    }
+}
+
+fn calls<'r>(analysis: &'r Analysis<'r>) -> Vec<(Span, Span, DefId, Vec<Span>)> {
+    let mut v = Calls {
+        analysis,
+        found: Vec::new(),
+    };
+    v.visit_file(&analysis.parse.file);
+    v.found
+}
+
+fn collapse(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+impl Analysis<'_> {
+    pub fn signature_help(&self, position: Position) -> Option<SignatureHelp> {
+        let offset = self.index.offset(position);
+        // The innermost call whose parentheses contain the cursor.
+        let (_, callee, id, _) = calls(self)
+            .into_iter()
+            .filter(|(call, callee, _, _)| callee.end < offset && offset <= call.end)
+            .min_by_key(|(call, ..)| call.len())?;
+        let def = self.resolution.def(id);
+        let label = collapse(&self.text[def.decl.range()]);
+
+        // Parameter offsets within the label (UTF-16, as LSP expects).
+        let mut search_from = label.find('(').unwrap_or(0);
+        let parameters: Vec<ParameterInformation> = def
+            .params
+            .iter()
+            .map(|p| {
+                let text = collapse(&self.text[p.span.range()]);
+                let start = label[search_from..]
+                    .find(&text)
+                    .map_or(search_from, |i| search_from + i);
+                let end = start + text.len();
+                search_from = end;
+                let utf16 = |byte: usize| label[..byte].encode_utf16().count() as u32;
+                ParameterInformation {
+                    label: ParameterLabel::LabelOffsets([utf16(start), utf16(end)]),
+                    documentation: None,
+                }
+            })
+            .collect();
+
+        let active = self.argument_index(callee.end, offset);
+        let docs = doc_markdown(def);
+        Some(SignatureHelp {
+            signatures: vec![SignatureInformation {
+                label,
+                documentation: docs,
+                parameters: Some(parameters),
+                active_parameter: Some(active),
+            }],
+            active_signature: Some(0),
+            active_parameter: Some(active),
+        })
+    }
+
+    /// Which argument the cursor is in: commas at the top level of the
+    /// argument list, ignoring commas inside nested brackets and strings.
+    fn argument_index(&self, after_callee: u32, offset: u32) -> u32 {
+        let text = &self.text[after_callee as usize..offset as usize];
+        let (mut depth, mut commas, mut in_string, mut escaped) = (0i32, 0u32, false, false);
+        for c in text.chars() {
+            if in_string {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' => escaped = true,
+                    '"' => in_string = false,
+                    _ => {}
+                }
+                continue;
+            }
+            match c {
+                '"' => in_string = true,
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                ',' if depth == 1 => commas += 1,
+                _ => {}
+            }
+        }
+        commas
+    }
+
+    /// `name:` hints before arguments, where the name adds information.
+    pub fn inlay_hints(&self, range: Range) -> Vec<InlayHint> {
+        let (start, end) = (self.index.offset(range.start), self.index.offset(range.end));
+        let mut hints = Vec::new();
+        for (call, _, id, args) in calls(self) {
+            if call.end < start || call.start > end {
+                continue;
+            }
+            let def = self.resolution.def(id);
+            for (param, arg) in def.params.iter().zip(&args) {
+                let Some(name) = &param.name else { continue };
+                if name.starts_with('_') || self.argument_names_itself(*arg, name) {
+                    continue;
+                }
+                hints.push(InlayHint {
+                    position: self.index.position(arg.start),
+                    label: InlayHintLabel::String(format!("{name}:")),
+                    kind: Some(InlayHintKind::PARAMETER),
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: None,
+                    padding_right: Some(true),
+                    data: None,
+                });
+            }
+        }
+        hints
+    }
+
+    /// `f(rate)` or `f(&self.rate)` for a parameter `rate` needs no hint.
+    fn argument_names_itself(&self, arg: Span, name: &str) -> bool {
+        let text = self.text[arg.range()]
+            .trim_start_matches('&')
+            .trim_start_matches("mut ")
+            .trim_start_matches('*');
+        text == name || text.ends_with(&format!(".{name}")) || text.ends_with(&format!("::{name}"))
+    }
+}
+
+fn doc_markdown(def: &Def) -> Option<Documentation> {
+    if def.docs.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = def
+        .docs
+        .iter()
+        .map(|l| l.strip_prefix(' ').unwrap_or(l))
+        .collect();
+    Some(Documentation::MarkupContent(MarkupContent {
+        kind: MarkupKind::Markdown,
+        value: lines.join("\n"),
+    }))
+}
