@@ -278,3 +278,32 @@ fn every_example_type_checks_without_errors() {
     }
     assert!(checked >= 15);
 }
+
+#[test]
+fn bevy_system_parameters() {
+    let f = fixture(
+        "struct Health(f32);\n\
+         struct Regen { per_sec: f32 }\n\
+         struct Time { delta: f32 }\n\
+         impl Time { fn delta_secs(&self) -> f32 { self.delta } }\n\
+         fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {\n\
+             for (mut hp, regen) in &mut q {\n\
+                 hp.0 += regen.per_sec * time.delta_secs();\n\
+             }\n\
+             for h in q.iter() { let read = h.0; }\n\
+         }\n\
+         fn single(q: Query<&Health>) { for one in &q { let v = one.0; } }",
+    );
+    assert_eq!(f.ty("time"), "&Time");
+    assert_eq!(f.ty("q"), "Query<(&mut Health, &Regen)>");
+    assert_eq!(f.ty("hp"), "&mut Health");
+    assert_eq!(f.ty("regen"), "&Regen");
+    assert_eq!(f.ty("h"), "(&Health, &Regen)", "`iter()` only reads");
+    assert_eq!(
+        f.ty("one"),
+        "&Health",
+        "a single-component query yields the component"
+    );
+    assert_eq!(f.ty("v"), "f32");
+    assert!(f.errors().is_empty(), "{:?}", f.errors());
+}

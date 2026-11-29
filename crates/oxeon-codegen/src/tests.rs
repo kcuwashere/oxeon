@@ -212,7 +212,7 @@ fn unsupported_functions_are_skipped_with_a_note() {
         notes,
         [
             "`read` isn't compiled to WebAssembly yet: it uses `P`",
-            "`calls_method` isn't compiled to WebAssembly yet: it calls a method",
+            "`calls_method` isn't compiled to WebAssembly yet: it calls the method `sqrt`, which isn't defined in this file",
             "`calls_skipped` isn't compiled to WebAssembly yet: it calls `calls_method`, which isn't compiled yet",
         ]
     );
@@ -252,4 +252,133 @@ fn literals() {
     assert_eq!(parse_int("0b1010"), Some(10));
     assert_eq!(unescape_char("'\\n'"), Some('\n'));
     assert_eq!(unescape_char("'\\u{1F600}'"), Some('😀'));
+}
+
+impl Run {
+    fn memory(&mut self) -> wasmtime::Memory {
+        self.instance
+            .get_memory(&mut self.store, "memory")
+            .expect("exported memory")
+    }
+
+    fn write_f32(&mut self, at: usize, v: f32) {
+        let mem = self.memory();
+        mem.write(&mut self.store, at, &v.to_le_bytes()).unwrap();
+    }
+
+    fn read_f32(&mut self, at: usize) -> f32 {
+        let mem = self.memory();
+        let mut b = [0u8; 4];
+        mem.read(&self.store, at, &mut b).unwrap();
+        f32::from_le_bytes(b)
+    }
+}
+
+#[test]
+fn struct_layouts_fields_and_methods() {
+    let src = "struct Vec2 { x: f32, y: f32 }\n\
+               struct Mixed { flag: bool, count: u16, big: u64, ratio: f32 }\n\
+               impl Vec2 {\n\
+                   fn length_squared(&self) -> f32 { self.x * self.x + self.y * self.y }\n\
+                   fn scale(&mut self, k: f32) { self.x *= k; self.y = self.y * k; }\n\
+               }";
+    let out = build(src);
+    let vec2 = out.layouts.iter().find(|l| l.name == "Vec2").unwrap();
+    assert_eq!((vec2.size, vec2.align), (8, 4));
+    // Fields keep their order, each aligned to its own size.
+    let mixed = out.layouts.iter().find(|l| l.name == "Mixed").unwrap();
+    let offsets: Vec<(&str, u32)> = mixed
+        .fields
+        .iter()
+        .map(|f| (f.name.as_str(), f.offset))
+        .collect();
+    assert_eq!(
+        offsets,
+        [("flag", 0), ("count", 2), ("big", 8), ("ratio", 16)]
+    );
+    assert_eq!((mixed.size, mixed.align), (24, 8));
+
+    let mut r = Run::new(src);
+    r.write_f32(64, 3.0);
+    r.write_f32(68, 4.0);
+    assert_eq!(r.call::<i32, f32>("Vec2::length_squared", 64), 25.0);
+    r.call::<(i32, f32), ()>("Vec2::scale", (64, 2.0));
+    assert_eq!((r.read_f32(64), r.read_f32(68)), (6.0, 8.0));
+}
+
+const REGEN: &str = "struct Health(f32);\n\
+    struct Regen { per_sec: f32 }\n\
+    struct Time { delta: f32, elapsed: f32 }\n\
+    impl Time { fn delta_secs(&self) -> f32 { self.delta } }\n\
+    fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {\n\
+        for (mut hp, regen) in &mut q {\n\
+            hp.0 += regen.per_sec * time.delta_secs();\n\
+        }\n\
+    }\n\
+    fn report(q: Query<&Health>) {}\n\
+    pub fn plugin(app: &mut App) {\n\
+        app.add_systems(Update, regen);\n\
+    }";
+
+#[test]
+fn systems_are_described_for_the_host() {
+    let out = build(REGEN);
+    let regen = out
+        .systems
+        .iter()
+        .find(|s| s.name == "regen")
+        .expect("regen is a system");
+    assert_eq!(regen.schedule.as_deref(), Some("Update"));
+    assert_eq!(
+        regen.params,
+        [
+            SystemParam::Res {
+                ty: "Time".into(),
+                mutable: false
+            },
+            SystemParam::Query {
+                row_size: 8,
+                components: vec![
+                    QueryComponent {
+                        ty: "Health".into(),
+                        mutable: true,
+                        offset: 0
+                    },
+                    QueryComponent {
+                        ty: "Regen".into(),
+                        mutable: false,
+                        offset: 4
+                    },
+                ],
+            },
+        ]
+    );
+    // `report` is a system, but `plugin` doesn't add it anywhere.
+    let report = out.systems.iter().find(|s| s.name == "report").unwrap();
+    assert_eq!(report.schedule, None);
+    assert!(out.notes.iter().any(|n| {
+        n.message
+            .contains("`report` is a system, but `plugin` doesn't add it")
+    }));
+}
+
+#[test]
+fn running_a_system_the_way_the_host_does() {
+    let mut r = Run::new(REGEN);
+    // Time at 0: delta 0.5 s.
+    r.write_f32(0, 0.5);
+    r.write_f32(4, 10.0);
+    // Three rows of (Health, Regen) from 16: health 10/20/30, regen 2/4/6 per second.
+    for (i, (hp, rate)) in [(10.0, 2.0), (20.0, 4.0), (30.0, 6.0)]
+        .into_iter()
+        .enumerate()
+    {
+        r.write_f32(16 + i * 8, hp);
+        r.write_f32(16 + i * 8 + 4, rate);
+    }
+    r.call::<(i32, i32, i32), ()>("regen", (0, 16, 3));
+    let healths: Vec<f32> = (0..3).map(|i| r.read_f32(16 + i * 8)).collect();
+    assert_eq!(healths, [11.0, 22.0, 33.0]);
+    // Regen (read-only in the query) is untouched.
+    assert_eq!(r.read_f32(16 + 4), 2.0);
 }

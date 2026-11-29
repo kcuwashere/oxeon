@@ -95,6 +95,9 @@ pub enum Ty {
     Range(Box<Ty>),
     /// A function, method or tuple constructor, as a value.
     FnDef(DefId),
+    /// Bevy's `Query<(&mut A, &B)>`: the components each item borrows,
+    /// with whether each is mutable.
+    Query(Vec<(bool, Ty)>),
     /// A generic parameter, or `Self` inside a trait.
     Param(DefId),
     /// An inference variable (only during checking).
@@ -110,6 +113,7 @@ impl Ty {
         match self {
             Ty::Unknown | Ty::Infer(_) => false,
             Ty::Tuple(ts) => ts.iter().all(Ty::is_known),
+            Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
             Ty::Ref(_, t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => t.is_known(),
             _ => true,
         }
@@ -140,6 +144,17 @@ impl Ty {
             Ty::Array(t) => format!("[{}; _]", t.display(res)),
             Ty::Slice(t) => format!("[{}]", t.display(res)),
             Ty::Range(t) => format!("Range<{}>", t.display(res)),
+            Ty::Query(items) => {
+                let items: Vec<String> = items
+                    .iter()
+                    .map(|(m, t)| format!("&{}{}", if *m { "mut " } else { "" }, t.display(res)))
+                    .collect();
+                if items.len() == 1 {
+                    format!("Query<{}>", items[0])
+                } else {
+                    format!("Query<({})>", items.join(", "))
+                }
+            }
             Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
         }
     }
@@ -303,6 +318,11 @@ impl<'a> Tables<'a> {
                         _ => Ty::Unknown,
                     };
                 }
+                if self.path_def(path).is_none()
+                    && let Some(bevy) = self.lower_bevy(path, self_ty, allowed)
+                {
+                    return bevy;
+                }
                 match self.path_def(path) {
                     Some(d) => match self.res.def(d).kind {
                         DefKind::Struct | DefKind::Enum => Ty::Adt(d),
@@ -327,6 +347,47 @@ impl<'a> Tables<'a> {
             TyKind::Slice(t) => Ty::Slice(Box::new(self.lower(t, self_ty, allowed))),
             TyKind::Never => Ty::Never,
             _ => Ty::Unknown,
+        }
+    }
+
+    /// Bevy's system parameter types, which the language knows about:
+    /// `Res<T>` and `ResMut<T>` are references to the resource, and
+    /// `Query<D, F>` lists the components each item borrows.
+    fn lower_bevy(&self, path: &ast::Path, self_ty: &Ty, allowed: &HashSet<DefId>) -> Option<Ty> {
+        let last = path.segments.last()?;
+        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args else {
+            return None;
+        };
+        let first = args.iter().find_map(|a| match a {
+            ast::GenericArg::Type(t) => Some(t),
+            _ => None,
+        })?;
+        match last.ident.name.as_str() {
+            "Res" => Some(Ty::Ref(
+                false,
+                Box::new(self.lower(first, self_ty, allowed)),
+            )),
+            "ResMut" => Some(Ty::Ref(true, Box::new(self.lower(first, self_ty, allowed)))),
+            "Query" => {
+                let items = match &first.kind {
+                    TyKind::Tuple(ts) => ts.iter().collect(),
+                    _ => vec![first],
+                };
+                Some(Ty::Query(
+                    items
+                        .into_iter()
+                        .map(|t| match &t.kind {
+                            TyKind::Ref { mutability, ty, .. } => (
+                                *mutability == Mutability::Mut,
+                                self.lower(ty, self_ty, allowed),
+                            ),
+                            // `Entity` and other non-component items.
+                            _ => (false, Ty::Unknown),
+                        })
+                        .collect(),
+                ))
+            }
+            _ => None,
         }
     }
 
@@ -721,6 +782,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Array(t) => Ty::Array(Box::new(self.deep(&t))),
             Ty::Slice(t) => Ty::Slice(Box::new(self.deep(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.deep(&t))),
+            Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, self.deep(t))).collect()),
             t => t,
         }
     }
@@ -738,6 +800,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Array(t) => Ty::Array(Box::new(self.finalize(&t))),
             Ty::Slice(t) => Ty::Slice(Box::new(self.finalize(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.finalize(&t))),
+            Ty::Query(items) => {
+                Ty::Query(items.iter().map(|(m, t)| (*m, self.finalize(t))).collect())
+            }
             t => t,
         }
     }
@@ -792,6 +857,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
             (Ty::Array(x), Ty::Array(y))
             | (Ty::Slice(x), Ty::Slice(y))
             | (Ty::Range(x), Ty::Range(y)) => self.unify(x, y),
+            (Ty::Query(xs), Ty::Query(ys)) => {
+                xs.len() == ys.len()
+                    && xs
+                        .clone()
+                        .iter()
+                        .zip(ys.clone().iter())
+                        .all(|((m1, x), (m2, y))| m1 == m2 && self.unify(x, y))
+            }
             _ => false,
         }
     }
@@ -1032,6 +1105,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             } => {
                 let recv = self.expr(receiver);
                 let base = self.deep(&recv).strip_refs().clone();
+                // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` / `&mut q`.
+                if let Ty::Query(_) = base
+                    && matches!(method.name.as_str(), "iter" | "iter_mut")
+                    && args.is_empty()
+                {
+                    return Ty::Ref(method.name == "iter_mut", Box::new(base));
+                }
                 let found = match base {
                     Ty::Adt(d) => self.t.method(d, &method.name),
                     Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
@@ -1196,6 +1276,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
             } => {
                 let it = self.expr(iter);
                 let elem = match self.deep(&it) {
+                    // `&mut q` / `q.iter_mut()`: each item borrows its
+                    // components; `&q` / `q.iter()` only reads them.
+                    Ty::Ref(m, q) if matches!(*q, Ty::Query(_)) => {
+                        let Ty::Query(items) = *q else { unreachable!() };
+                        let mut refs: Vec<Ty> = items
+                            .into_iter()
+                            .map(|(im, t)| Ty::Ref(im && m, Box::new(t)))
+                            .collect();
+                        if refs.len() == 1 {
+                            refs.remove(0)
+                        } else {
+                            Ty::Tuple(refs)
+                        }
+                    }
                     Ty::Range(t) | Ty::Array(t) => *t,
                     Ty::Ref(m, t) => match *t {
                         Ty::Array(e) | Ty::Slice(e) => Ty::Ref(m, e),
