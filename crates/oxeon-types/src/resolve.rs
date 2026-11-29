@@ -41,6 +41,8 @@ pub enum DefKind {
     GenericParam,
     /// A variable: function or closure parameter, `let`, `match`, `for`, ...
     Local,
+    /// A function or closure parameter, including `self`.
+    Param,
 }
 
 impl DefKind {
@@ -62,6 +64,7 @@ impl DefKind {
             DefKind::Field => "field",
             DefKind::GenericParam => "generic parameter",
             DefKind::Local => "variable",
+            DefKind::Param => "parameter",
         }
     }
 }
@@ -78,6 +81,43 @@ pub struct Def {
     pub docs: Vec<String>,
     /// The item, enum or trait this belongs to, if any.
     pub parent: Option<DefId>,
+    /// A `mut` binding.
+    pub mutable: bool,
+    /// A variable bound by a shorthand field pattern, like `x` in
+    /// `Point { x }`: renaming it must keep the field name.
+    pub shorthand: bool,
+    /// For functions, methods, tuple structs and tuple variants: what a call
+    /// takes, in order (including `self`).
+    pub params: Vec<ParamInfo>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParamInfo {
+    /// The whole parameter, e.g. `rate: f32`.
+    pub span: Span,
+    /// The parameter's name, when it's a plain binding (or `self`).
+    pub name: Option<String>,
+}
+
+/// An `impl` block.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImplInfo {
+    /// The implementing type, when it's defined in this file.
+    pub self_ty: Option<DefId>,
+    /// The implemented trait, when it's defined in this file.
+    pub trait_: Option<DefId>,
+    /// The header, e.g. `impl Describe for Lantern`.
+    pub span: Span,
+}
+
+/// What name completion offers at a position.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Completion {
+    /// After `path::` rather than a plain name.
+    pub qualified: bool,
+    /// Whether the position expects a type (rather than a value).
+    pub in_type_position: bool,
+    pub candidates: Vec<(String, DefId)>,
 }
 
 /// A use of a name, linked to its definition.
@@ -92,6 +132,10 @@ pub struct Resolution {
     pub defs: Vec<Def>,
     pub references: Vec<Reference>,
     pub diagnostics: Vec<Diagnostic>,
+    pub impls: Vec<ImplInfo>,
+    /// Shorthand field initializers like `x` in `Point { x }`: the name is
+    /// both the field and a variable.
+    pub shorthand_fields: Vec<Span>,
 }
 
 impl Resolution {
@@ -99,21 +143,36 @@ impl Resolution {
         &self.defs[id.0 as usize]
     }
 
+    /// The `impl` blocks for a type, or implementing a trait.
+    pub fn implementations(&self, def: DefId) -> Vec<Span> {
+        self.impls
+            .iter()
+            .filter(|i| i.self_ty == Some(def) || i.trait_ == Some(def))
+            .map(|i| i.span)
+            .collect()
+    }
+
     /// The definition named at `offset`: either a use of a name or a
     /// definition's own name.
+    ///
+    /// In shorthand like `Point { x }`, `x` names both the field and a
+    /// variable; this returns the variable, as rust-analyzer does.
     pub fn def_at(&self, offset: u32) -> Option<DefId> {
         let hits = |span: Span| span.start <= offset && offset <= span.end;
-        self.references
+        let uses = self
+            .references
             .iter()
             .filter(|r| hits(r.span))
-            .min_by_key(|r| r.span.len())
-            .map(|r| r.def)
-            .or_else(|| {
-                self.defs
-                    .iter()
-                    .position(|d| hits(d.name_span))
-                    .map(|i| DefId(i as u32))
-            })
+            .map(|r| (r.span, r.def));
+        let declarations = self
+            .defs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| hits(d.name_span))
+            .map(|(i, d)| (d.name_span, DefId(i as u32)));
+        uses.chain(declarations)
+            .min_by_key(|(span, def)| (span.len(), self.def(*def).kind == DefKind::Field))
+            .map(|(_, def)| def)
     }
 
     /// Every use of `def`, in source order. Doesn't include the definition.
@@ -132,14 +191,30 @@ impl Resolution {
 
 /// Resolves the names in one parsed file.
 pub fn resolve(file: &SourceFile, source: &str) -> Resolution {
+    run(file, source, None).0
+}
+
+/// Resolves the file and reports which names are visible for the path
+/// segment at `offset`, for completion. `None` if `offset` isn't in a path.
+pub fn complete_at(
+    file: &SourceFile,
+    source: &str,
+    offset: u32,
+) -> (Resolution, Option<Completion>) {
+    run(file, source, Some(offset))
+}
+
+fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Option<Completion>) {
     let mut r = Resolver::new(source);
+    r.probe = probe;
     let root = r.new_module(None, None, false);
     r.collect_items(&file.items, root);
     r.attach_impls();
     r.check_imports();
     r.walk_items(&file.items, root);
+    r.report_unused();
     r.out.diagnostics.sort_by_key(|d| d.span.start);
-    r.out
+    (r.out, r.completion)
 }
 
 // ---------------------------------------------------------------------------
@@ -210,6 +285,7 @@ struct PendingImpl<'a> {
     module: ModId,
     item: &'a ImplItem,
     defs: Vec<(String, Ns, DefId)>,
+    header: Span,
 }
 
 /// One level of lexical scope inside a body.
@@ -233,6 +309,18 @@ struct Resolver<'a> {
     frames: Vec<Frame>,
     /// The module whose items are visible in the body being walked.
     current_module: ModId,
+    /// How many of `impls` have been attached to their types.
+    attached_impls: usize,
+    /// The kind new bindings get: parameters or other locals.
+    binding_kind: DefKind,
+    /// Parameters of functions without a body (trait declarations).
+    ignore_unused: HashSet<DefId>,
+    /// Identifier-like words inside macro invocations, which aren't parsed
+    /// yet: a variable named there counts as used.
+    macro_words: HashSet<String>,
+    /// Completion request: the offset of the path segment being typed.
+    probe: Option<u32>,
+    completion: Option<Completion>,
 }
 
 fn docs(attrs: &[Attribute]) -> Vec<String> {
@@ -254,6 +342,12 @@ impl<'a> Resolver<'a> {
             impls: Vec::new(),
             frames: Vec::new(),
             current_module: 0,
+            attached_impls: 0,
+            binding_kind: DefKind::Local,
+            ignore_unused: HashSet::new(),
+            macro_words: HashSet::new(),
+            probe: None,
+            completion: None,
         }
     }
 
@@ -293,6 +387,9 @@ impl<'a> Resolver<'a> {
             decl,
             docs,
             parent,
+            mutable: false,
+            shorthand: false,
+            params: Vec::new(),
         });
         DefId(self.out.defs.len() as u32 - 1)
     }
@@ -405,6 +502,7 @@ impl<'a> Resolver<'a> {
             ItemKind::Fn(f) => {
                 let decl = self.header(item.span, &item.attrs, f.sig.name.span.end, false);
                 let def = self.new_def(DefKind::Function, &f.sig.name, decl, doc, parent);
+                self.out.defs[def.0 as usize].params = params_of(&f.sig);
                 self.declare_in_module(module, Ns::Value, def);
             }
             ItemKind::Struct(s) => {
@@ -420,6 +518,7 @@ impl<'a> Resolver<'a> {
                         .entry(s.name.name.clone())
                         .or_insert(def);
                 }
+                self.out.defs[def.0 as usize].params = tuple_params(&s.fields);
                 self.collect_fields(&s.fields, def);
             }
             ItemKind::Enum(e) => {
@@ -435,6 +534,7 @@ impl<'a> Resolver<'a> {
                         .or_default()
                         .values
                         .insert(v.name.name.clone(), vdef);
+                    self.out.defs[vdef.0 as usize].params = tuple_params(&v.fields);
                     self.collect_fields(&v.fields, vdef);
                 }
             }
@@ -456,10 +556,12 @@ impl<'a> Resolver<'a> {
                         defs.push((self.out.defs[adef.0 as usize].name.clone(), ns, adef));
                     }
                 }
+                let header = self.header(item.span, &item.attrs, i.self_ty.span.end, false);
                 self.impls.push(PendingImpl {
                     module,
                     item: i,
                     defs,
+                    header,
                 });
             }
             ItemKind::Mod(m) => {
@@ -532,10 +634,9 @@ impl<'a> Resolver<'a> {
         Some(match &assoc.kind {
             AssocItemKind::Fn(f) => {
                 let decl = self.header(assoc.span, &assoc.attrs, f.sig.name.span.end, false);
-                (
-                    Ns::Value,
-                    self.new_def(DefKind::Method, &f.sig.name, decl, doc, owner),
-                )
+                let def = self.new_def(DefKind::Method, &f.sig.name, decl, doc, owner);
+                self.out.defs[def.0 as usize].params = params_of(&f.sig);
+                (Ns::Value, def)
             }
             AssocItemKind::Const { name, .. } => {
                 let decl = self.header(assoc.span, &assoc.attrs, name.span.end, true);
@@ -606,13 +707,35 @@ impl<'a> Resolver<'a> {
     /// Attaches the items of each `impl` block to the type it implements.
     fn attach_impls(&mut self) {
         let impls = std::mem::take(&mut self.impls);
-        for imp in &impls {
-            let TyKind::Path(path) = &imp.item.self_ty.kind else {
-                continue;
+        for imp in &impls[self.attached_impls..] {
+            let trait_ = imp.item.trait_ref.as_ref().and_then(|t| {
+                match self.resolve_path_in_module(imp.module, t, Ns::Type, &mut HashSet::new()) {
+                    Res::Def(d) => Some(d),
+                    _ => None,
+                }
+            });
+            let owner = match &imp.item.self_ty.kind {
+                TyKind::Path(path) => {
+                    match self.resolve_path_in_module(
+                        imp.module,
+                        path,
+                        Ns::Type,
+                        &mut HashSet::new(),
+                    ) {
+                        Res::Def(d) => Some(d),
+                        _ => None,
+                    }
+                }
+                _ => None,
             };
-            let Res::Def(owner) =
-                self.resolve_path_in_module(imp.module, path, Ns::Type, &mut HashSet::new())
-            else {
+            if owner.is_some() || trait_.is_some() {
+                self.out.impls.push(ImplInfo {
+                    self_ty: owner,
+                    trait_,
+                    span: imp.header,
+                });
+            }
+            let Some(owner) = owner else {
                 continue;
             };
             for (name, ns, def) in &imp.defs {
@@ -628,6 +751,7 @@ impl<'a> Resolver<'a> {
                 map.entry(name.clone()).or_insert(*def);
             }
         }
+        self.attached_impls = impls.len();
         self.impls = impls;
     }
 
@@ -999,7 +1123,7 @@ impl<'a> Resolver<'a> {
                     }
                 });
             }
-            ItemKind::MacroCall(m) => self.resolve_macro(&m.path),
+            ItemKind::MacroCall(m) => self.resolve_macro(m),
             ItemKind::Use(_) | ItemKind::MacroRules { .. } => {}
         }
     }
@@ -1027,7 +1151,7 @@ impl<'a> Resolver<'a> {
                     }
                 });
             }
-            AssocItemKind::MacroCall(m) => self.resolve_macro(&m.path),
+            AssocItemKind::MacroCall(m) => self.resolve_macro(m),
         }
     }
 
@@ -1042,8 +1166,12 @@ impl<'a> Resolver<'a> {
                     name: "self".to_owned(),
                     span: sp.span,
                 };
-                let def = r.new_def(DefKind::Local, &ident, sp.span, Vec::new(), None);
+                let def = r.new_def(DefKind::Param, &ident, sp.span, Vec::new(), None);
                 r.out.defs[def.0 as usize].name_span = self_keyword_span(r.source, sp.span);
+                r.out.defs[def.0 as usize].mutable = matches!(
+                    sp.kind,
+                    SelfKind::Value(Mutability::Mut) | SelfKind::Explicit(Mutability::Mut, _)
+                );
                 r.frames
                     .last_mut()
                     .expect("frame")
@@ -1051,9 +1179,17 @@ impl<'a> Resolver<'a> {
                     .values
                     .insert("self".to_owned(), def);
             }
+            let first_param = r.out.defs.len();
+            r.binding_kind = DefKind::Param;
             for param in &f.sig.params {
                 r.walk_ty(&param.ty);
                 r.bind_pat(&param.pat, param.span);
+            }
+            r.binding_kind = DefKind::Local;
+            if f.body.is_none() {
+                // `fn f(x: i32);` in a trait: nothing could use `x`.
+                r.ignore_unused
+                    .extend((first_param..r.out.defs.len()).map(|i| DefId(i as u32)));
             }
             if let Some(ret) = &f.sig.ret {
                 r.walk_ty(ret);
@@ -1165,7 +1301,7 @@ impl<'a> Resolver<'a> {
                 }
             }
             TyKind::ImplTrait(b) | TyKind::DynTrait(b) => self.walk_bounds(b),
-            TyKind::MacroCall(m) => self.resolve_macro(&m.path),
+            TyKind::MacroCall(m) => self.resolve_macro(m),
             TyKind::Never | TyKind::Infer => {}
         }
     }
@@ -1320,6 +1456,7 @@ impl<'a> Resolver<'a> {
                         Some(v) => self.walk_expr(v),
                         // Shorthand `Point { x }` also uses the local `x`.
                         None => {
+                            self.out.shorthand_fields.push(field.name.span);
                             if let Some(def) =
                                 self.lookup_local_or_item(&field.name.name, Ns::Value)
                             {
@@ -1395,7 +1532,9 @@ impl<'a> Resolver<'a> {
                         if let Some(t) = &p.ty {
                             r.walk_ty(t);
                         }
+                        r.binding_kind = DefKind::Param;
                         r.bind_pat(&p.pat, p.span);
+                        r.binding_kind = DefKind::Local;
                     }
                     if let Some(ret) = &c.ret {
                         r.walk_ty(ret);
@@ -1403,7 +1542,7 @@ impl<'a> Resolver<'a> {
                     r.walk_expr(&c.body);
                 });
             }
-            ExprKind::MacroCall(m) => self.resolve_macro(&m.path),
+            ExprKind::MacroCall(m) => self.resolve_macro(m),
         }
     }
 
@@ -1424,7 +1563,12 @@ impl<'a> Resolver<'a> {
     /// `decl` is the declaration shown for each new variable.
     fn bind_pat(&mut self, pat: &'a Pat, decl: Span) {
         match &pat.kind {
-            PatKind::Ident { name, sub, .. } => {
+            PatKind::Ident {
+                name,
+                sub,
+                mutability,
+                ..
+            } => {
                 // A lone name matching a constant, static, unit struct or
                 // unit variant refers to it instead of binding a variable.
                 if sub.is_none()
@@ -1434,7 +1578,8 @@ impl<'a> Resolver<'a> {
                     self.refer(name.span, def);
                     return;
                 }
-                let def = self.new_def(DefKind::Local, name, decl, Vec::new(), None);
+                let def = self.new_def(self.binding_kind, name, decl, Vec::new(), None);
+                self.out.defs[def.0 as usize].mutable = *mutability == Mutability::Mut;
                 self.frames
                     .last_mut()
                     .expect("frame")
@@ -1458,12 +1603,13 @@ impl<'a> Resolver<'a> {
                         Some(p) => self.bind_pat(p, p.span),
                         None => {
                             let def = self.new_def(
-                                DefKind::Local,
+                                self.binding_kind,
                                 &field.name,
                                 field.span,
                                 Vec::new(),
                                 None,
                             );
+                            self.out.defs[def.0 as usize].shorthand = true;
                             self.frames
                                 .last_mut()
                                 .expect("frame")
@@ -1496,7 +1642,7 @@ impl<'a> Resolver<'a> {
                     self.walk_expr(e);
                 }
             }
-            PatKind::MacroCall(m) => self.resolve_macro(&m.path),
+            PatKind::MacroCall(m) => self.resolve_macro(m),
             PatKind::Wild | PatKind::Rest => {}
         }
     }
@@ -1609,6 +1755,13 @@ impl<'a> Resolver<'a> {
     /// Resolves a path used in a body or signature: links every segment it
     /// can, reports the errors it's sure about, and returns the result.
     fn resolve_path_res(&mut self, path: &'a Path, ns: Ns) -> Res {
+        if let (Some(probe), None, Some(last)) =
+            (self.probe, &self.completion, path.segments.last())
+            && last.ident.span.start <= probe
+            && probe <= last.ident.span.end
+        {
+            self.completion = Some(self.complete_path(path, ns));
+        }
         for seg in &path.segments {
             self.walk_generic_args(seg.args.as_ref());
         }
@@ -1715,17 +1868,221 @@ impl<'a> Resolver<'a> {
         };
         let mut diagnostic = Diagnostic::error(message, name.span);
         if let Some(similar) = suggestion {
-            diagnostic = diagnostic.with_help(format!("a similar name exists: `{similar}`"));
+            diagnostic = diagnostic
+                .with_help(format!("a similar name exists: `{similar}`"))
+                .with_fix(format!("Replace with `{similar}`"), name.span, similar);
         }
         self.out.diagnostics.push(diagnostic);
     }
 
-    fn resolve_macro(&mut self, path: &'a Path) {
+    // ---- Completion ------------------------------------------------------------
+
+    fn complete_path(&self, path: &Path, ns: Ns) -> Completion {
+        let in_type_position = ns == Ns::Type;
+        if path.segments.len() == 1 && !path.global {
+            return Completion {
+                qualified: false,
+                in_type_position,
+                candidates: self.visible_names(),
+            };
+        }
+        let qualifier = Path {
+            global: path.global,
+            segments: path.segments[..path.segments.len() - 1].to_vec(),
+            span: path.span,
+        };
+        let owner = self.lookup_path(&qualifier, Ns::Type);
+        let mut candidates = Vec::new();
+        let mut seen = HashSet::new();
+        self.member_names(owner, &mut seen, &mut candidates, 0);
+        // Variants live in both namespaces; list each definition once.
+        candidates.sort();
+        candidates.dedup();
+        Completion {
+            qualified: true,
+            in_type_position,
+            candidates,
+        }
+    }
+
+    /// Every name visible at the current point of the walk: locals and
+    /// generic parameters (innermost first), block items, then module items.
+    fn visible_names(&self) -> Vec<(String, DefId)> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for frame in self.frames.iter().rev() {
+            Self::names_into(&frame.names, &mut seen, &mut out);
+            if let Some(m) = frame.module {
+                self.module_names(m, &mut seen, &mut out, 0);
+            }
+        }
+        self.module_names(self.current_module, &mut seen, &mut out, 0);
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    fn names_into(names: &Names, seen: &mut HashSet<(u8, String)>, out: &mut Vec<(String, DefId)>) {
+        for (tag, map) in [(0u8, &names.types), (1, &names.values), (2, &names.macros)] {
+            for (name, &def) in map {
+                if seen.insert((tag, name.clone())) {
+                    out.push((name.clone(), def));
+                }
+            }
+        }
+    }
+
+    /// A module's items, imports and glob imports.
+    fn module_names(
+        &self,
+        m: ModId,
+        seen: &mut HashSet<(u8, String)>,
+        out: &mut Vec<(String, DefId)>,
+        depth: u8,
+    ) {
+        if depth > 4 {
+            return; // glob cycles
+        }
+        let module = &self.modules[m];
+        Self::names_into(&module.names, seen, out);
+        for import in &module.imports {
+            for (tag, ns) in [(0u8, Ns::Type), (1, Ns::Value), (2, Ns::Macro)] {
+                let res = self.resolve_segments(
+                    m,
+                    import.global,
+                    &import.segments,
+                    ns,
+                    &mut HashSet::new(),
+                );
+                if let Some(def) = self.def_of(res)
+                    && seen.insert((tag, import.name.clone()))
+                {
+                    out.push((import.name.clone(), def));
+                }
+            }
+        }
+        for glob in &module.globs {
+            let res = self.resolve_segments(
+                m,
+                glob.global,
+                &glob.segments,
+                Ns::Type,
+                &mut HashSet::new(),
+            );
+            self.member_names(res, seen, out, depth + 1);
+        }
+    }
+
+    /// What can follow `owner::`.
+    fn member_names(
+        &self,
+        owner: Res,
+        seen: &mut HashSet<(u8, String)>,
+        out: &mut Vec<(String, DefId)>,
+        depth: u8,
+    ) {
+        match owner {
+            Res::Module(m) => self.module_names(m, seen, out, depth),
+            Res::Def(def) => {
+                if let Some(members) = self.members.get(&def) {
+                    let mut all = Vec::new();
+                    Self::names_into(members, seen, &mut all);
+                    // Fields are reached with `.`, not `::`.
+                    out.extend(
+                        all.into_iter()
+                            .filter(|(_, d)| self.out.defs[d.0 as usize].kind != DefKind::Field),
+                    );
+                }
+            }
+            Res::External | Res::NotFound => {}
+        }
+    }
+
+    // ---- Lints -------------------------------------------------------------------
+
+    /// Warns about variables that are never used.
+    fn report_unused(&mut self) {
+        let used: HashSet<DefId> = self.out.references.iter().map(|r| r.def).collect();
+        let mut warnings = Vec::new();
+        for (i, d) in self.out.defs.iter().enumerate() {
+            let id = DefId(i as u32);
+            if !matches!(d.kind, DefKind::Local | DefKind::Param)
+                || used.contains(&id)
+                || self.ignore_unused.contains(&id)
+                || d.name.starts_with('_')
+                || d.name == "self"
+                || self.macro_words.contains(&d.name)
+            {
+                continue;
+            }
+            // In `Point { x }` the name is both the field and the variable,
+            // so the fix has to keep the field name.
+            let replacement = if d.shorthand {
+                format!("{0}: _{0}", d.name)
+            } else {
+                format!("_{}", d.name)
+            };
+            warnings.push(
+                Diagnostic::warning(format!("unused variable: `{}`", d.name), d.name_span)
+                    .with_code("unused_variables")
+                    .with_help(format!(
+                        "if this is intentional, prefix it with an underscore: `_{}`",
+                        d.name
+                    ))
+                    .with_fix(format!("Rename to `_{}`", d.name), d.name_span, replacement),
+            );
+        }
+        self.out.diagnostics.extend(warnings);
+    }
+
+    fn resolve_macro(&mut self, mac: &'a MacroCall) {
+        // Macro bodies aren't parsed yet; remember the words in them so the
+        // variables they mention don't count as unused.
+        let body = &self.source[mac.body.span.range()];
+        for word in body.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
+            if !word.is_empty() {
+                self.macro_words.insert(word.to_owned());
+            }
+        }
+        let path = &mac.path;
         if let [seg] = path.segments.as_slice()
             && let Some(def) = self.lookup_local_or_item(&seg.ident.name, Ns::Macro)
         {
             self.refer(seg.ident.span, def);
         }
+    }
+}
+
+fn params_of(sig: &FnSig) -> Vec<ParamInfo> {
+    let mut params = Vec::new();
+    if let Some(sp) = &sig.self_param {
+        params.push(ParamInfo {
+            span: sp.span,
+            name: Some("self".to_owned()),
+        });
+    }
+    for p in &sig.params {
+        let name = match &p.pat.kind {
+            PatKind::Ident {
+                name, sub: None, ..
+            } => Some(name.name.clone()),
+            _ => None,
+        };
+        params.push(ParamInfo { span: p.span, name });
+    }
+    params
+}
+
+fn tuple_params(fields: &VariantData) -> Vec<ParamInfo> {
+    match fields {
+        VariantData::Tuple(fields) => fields
+            .iter()
+            .map(|f| ParamInfo {
+                span: f.span,
+                name: None,
+            })
+            .collect(),
+        _ => Vec::new(),
     }
 }
 

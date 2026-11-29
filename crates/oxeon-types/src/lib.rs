@@ -11,4 +11,7 @@
 
 pub mod resolve;
 
-pub use resolve::{Def, DefId, DefKind, Reference, Resolution, resolve};
+pub use resolve::{
+    Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,
+    resolve,
+};

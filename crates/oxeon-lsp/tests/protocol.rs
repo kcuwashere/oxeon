@@ -120,6 +120,11 @@ impl Drop for Client {
 
 const URI: &str = "file:///mods/test.ox";
 
+/// Whether published diagnostics contain no errors (warnings are fine).
+fn no_errors(diagnostics: &[Value]) -> bool {
+    diagnostics.iter().all(|d| d["severity"] != 1)
+}
+
 #[test]
 fn reports_and_clears_diagnostics() {
     let client = Client::start();
@@ -140,13 +145,13 @@ fn reports_and_clears_diagnostics() {
             "contentChanges": [{ "text": "fn main() {\n    let x = 1;\n}\n" }],
         }),
     );
-    assert!(client.diagnostics().is_empty());
+    assert!(no_errors(&client.diagnostics()));
 
     client.notify(
         "textDocument/didClose",
         json!({ "textDocument": { "uri": URI } }),
     );
-    assert!(client.diagnostics().is_empty());
+    assert!(no_errors(&client.diagnostics()));
 }
 
 #[test]
@@ -158,7 +163,7 @@ fn document_symbols_outline() {
     ))
     .unwrap();
     client.open(URI, &text);
-    assert!(client.diagnostics().is_empty());
+    assert!(no_errors(&client.diagnostics()));
 
     let symbols = client.request(
         "textDocument/documentSymbol",
@@ -238,7 +243,7 @@ fn invalid_params_get_an_error_and_the_server_keeps_running() {
     assert_eq!(response.response_result.unwrap_err().code, -32602); // InvalidParams
     // Still serving afterwards.
     client.open(URI, "fn f() {}");
-    assert!(client.diagnostics().is_empty());
+    assert!(no_errors(&client.diagnostics()));
 }
 
 #[test]
@@ -299,7 +304,7 @@ fn at(src: &str, needle: &str, n: usize) -> Value {
 fn go_to_definition() {
     let mut client = Client::start();
     client.open(URI, NAV_SRC);
-    assert!(client.diagnostics().is_empty());
+    assert!(no_errors(&client.diagnostics()));
 
     // `Regen` in `r: Regen` -> the struct name.
     let loc = client.request("textDocument/definition", at(NAV_SRC, "Regen", 1));
@@ -409,4 +414,309 @@ fn resolution_errors_are_published_once_the_file_parses() {
             .all(|d| !d["message"].as_str().unwrap().contains("Circel")),
         "{diags:?}"
     );
+}
+
+const FEATURES_SRC: &str = "/// A light.\n\
+struct Lamp {\n    level: u8,\n}\n\
+\n\
+trait Describe {\n    fn describe(&self) -> u8;\n}\n\
+\n\
+impl Lamp {\n    /// Makes a lamp.\n    fn new(level: u8, warm: bool) -> Self {\n        Lamp { level }\n    }\n}\n\
+\n\
+impl Describe for Lamp {\n    fn describe(&self) -> u8 {\n        0\n    }\n}\n\
+\n\
+fn main() {\n    let mut brightness = 3;\n    brightness += 1;\n    let lamp = Lamp::new(brightness, true);\n    let unused = 1;\n}\n";
+
+fn open_features(client: &mut Client) {
+    client.open(URI, FEATURES_SRC);
+    client.diagnostics();
+}
+
+fn labels(items: &Value) -> Vec<String> {
+    items
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["label"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn completion_in_scope_and_after_paths() {
+    let mut client = Client::start();
+    let src = "enum Shape { Circle, Square }\nimpl Shape { fn area(&self) {} }\nfn helper() {}\nfn f(param: u8) {\n    let local = 1;\n    \n    Shape::\n}\n";
+    client.open(URI, src);
+    client.diagnostics();
+
+    // On the blank line: locals, params, items and keywords.
+    let items = client.request(
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 5, "character": 4 } }),
+    );
+    let l = labels(&items);
+    for expected in ["local", "param", "helper", "Shape", "let", "match"] {
+        assert!(
+            l.contains(&expected.to_owned()),
+            "{expected} missing from {l:?}"
+        );
+    }
+    let local = items
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["label"] == "local")
+        .unwrap();
+    assert_eq!(local["kind"], 6); // Variable
+    assert_eq!(local["detail"], "let local");
+
+    // After `Shape::`: variants and associated functions only.
+    let items = client.request(
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 6, "character": 11 } }),
+    );
+    assert_eq!(labels(&items), ["Circle", "Square", "area"]);
+}
+
+#[test]
+fn signature_help_tracks_the_active_argument() {
+    let mut client = Client::start();
+    open_features(&mut client);
+    // Cursor just after `Lamp::new(brightness, `.
+    let line = FEATURES_SRC
+        .lines()
+        .position(|l| l.contains("Lamp::new("))
+        .unwrap();
+    let col = FEATURES_SRC
+        .lines()
+        .nth(line)
+        .unwrap()
+        .find("true")
+        .unwrap();
+    let help = client.request(
+        "textDocument/signatureHelp",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": line, "character": col } }),
+    );
+    let sig = &help["signatures"][0];
+    assert_eq!(sig["label"], "fn new(level: u8, warm: bool) -> Self");
+    assert_eq!(help["activeParameter"], 1);
+    assert_eq!(sig["parameters"][1]["label"], json!([18, 28])); // `warm: bool`
+    assert_eq!(sig["documentation"]["value"], "Makes a lamp.");
+}
+
+#[test]
+fn rename_variables_fields_and_shorthand() {
+    let mut client = Client::start();
+    open_features(&mut client);
+
+    // Renaming the parameter `level` keeps the field in `Lamp { level }`.
+    let mut params = at(FEATURES_SRC, "level", 2);
+    params["newName"] = json!("lvl");
+    let edit = client.request("textDocument/rename", params);
+    let mut texts: Vec<&str> = edit["changes"][URI]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["newText"].as_str().unwrap())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["level: lvl", "lvl"]);
+
+    // Renaming the field keeps the variable instead.
+    let mut params = at(FEATURES_SRC, "level", 0);
+    params["newName"] = json!("brightness_level");
+    let edit = client.request("textDocument/rename", params);
+    let mut texts: Vec<&str> = edit["changes"][URI]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["newText"].as_str().unwrap())
+        .collect();
+    texts.sort();
+    assert_eq!(texts, ["brightness_level", "brightness_level: level"]);
+
+    // Invalid names are refused with a message.
+    let mut params = at(FEATURES_SRC, "brightness", 0);
+    params["newName"] = json!("match");
+    let response = client.raw_request("textDocument/rename", params);
+    assert_eq!(
+        response.response_result.unwrap_err().message,
+        "`match` is not a valid identifier"
+    );
+
+    // `Self` can't be renamed from where it's written.
+    assert!(
+        client
+            .request("textDocument/prepareRename", at(FEATURES_SRC, "Self", 0))
+            .is_null()
+    );
+    let prepared = client.request(
+        "textDocument/prepareRename",
+        at(FEATURES_SRC, "brightness", 1),
+    );
+    assert_eq!(prepared["placeholder"], "brightness");
+}
+
+#[test]
+fn inlay_hints_for_parameter_names() {
+    let mut client = Client::start();
+    open_features(&mut client);
+    let hints = client.request(
+        "textDocument/inlayHint",
+        json!({ "textDocument": { "uri": URI }, "range": { "start": { "line": 0, "character": 0 }, "end": { "line": 99, "character": 0 } } }),
+    );
+    let labels: Vec<&str> = hints
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["label"].as_str().unwrap())
+        .collect();
+    // `brightness` gets `level:`; `true` gets `warm:`.
+    assert_eq!(labels, ["level:", "warm:"]);
+}
+
+#[test]
+fn unused_variables_warn_and_quick_fixes_apply() {
+    let client = Client::start();
+    client.open(URI, FEATURES_SRC);
+    let diags = client.diagnostics();
+    let unused: Vec<&Value> = diags
+        .iter()
+        .filter(|d| d["code"] == "unused_variables")
+        .collect();
+    let names: Vec<&str> = unused
+        .iter()
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        names.iter().filter(|m| m.contains("`unused`")).count(),
+        1,
+        "{names:?}"
+    );
+    assert!(names.iter().any(|m| m.contains("`warm`")));
+    assert!(names.iter().any(|m| m.contains("`lamp`")));
+    assert_eq!(unused[0]["severity"], 2);
+    assert_eq!(unused[0]["tags"], json!([1])); // Unnecessary: shown faded
+}
+
+#[test]
+fn code_actions_offer_fixes() {
+    let mut client = Client::start();
+    let src = "enum Shape { Circle, Square }\nfn f() { Shape::Sqare; let spare = 1; }\n";
+    client.open(URI, src);
+    client.diagnostics();
+    let range = |needle: &str| {
+        let p = pos(src, needle, 0);
+        json!({ "start": p, "end": p })
+    };
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": URI }, "range": range("Sqare"), "context": { "diagnostics": [] } }),
+    );
+    assert_eq!(actions[0]["title"], "Replace with `Square`");
+    assert_eq!(actions[0]["kind"], "quickfix");
+    assert_eq!(actions[0]["edit"]["changes"][URI][0]["newText"], "Square");
+
+    let actions = client.request(
+        "textDocument/codeAction",
+        json!({ "textDocument": { "uri": URI }, "range": range("spare"), "context": { "diagnostics": [] } }),
+    );
+    assert_eq!(actions[0]["title"], "Rename to `_spare`");
+}
+
+#[test]
+fn go_to_implementation() {
+    let mut client = Client::start();
+    open_features(&mut client);
+    let locations = client.request("textDocument/implementation", at(FEATURES_SRC, "Lamp", 0));
+    let lines: Vec<&Value> = locations
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| &l["range"]["start"]["line"])
+        .collect();
+    assert_eq!(lines.len(), 2); // `impl Lamp` and `impl Describe for Lamp`
+    let locations = client.request(
+        "textDocument/implementation",
+        at(FEATURES_SRC, "Describe", 0),
+    );
+    assert_eq!(locations.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn semantic_tokens_classify_names() {
+    let mut client = Client::start();
+    open_features(&mut client);
+    let tokens = client.request(
+        "textDocument/semanticTokens/full",
+        json!({ "textDocument": { "uri": URI } }),
+    );
+    let data: Vec<u64> = tokens["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
+        .collect();
+    assert_eq!(data.len() % 5, 0);
+    // Decode into (line, col, length, type, modifiers).
+    let legend = oxeon_lsp::capabilities();
+    let Some(lsp_types::SemanticTokensServerCapabilities::SemanticTokensOptions(opts)) =
+        legend.semantic_tokens_provider
+    else {
+        panic!("semantic tokens advertised")
+    };
+    let type_name = |i: u64| opts.legend.token_types[i as usize].as_str().to_owned();
+    let (mut line, mut col) = (0u64, 0u64);
+    let mut decoded = Vec::new();
+    for t in data.chunks(5) {
+        if t[0] > 0 {
+            line += t[0];
+            col = t[1];
+        } else {
+            col += t[1];
+        }
+        let text: String = FEATURES_SRC
+            .lines()
+            .nth(line as usize)
+            .unwrap()
+            .chars()
+            .skip(col as usize)
+            .take(t[2] as usize)
+            .collect();
+        decoded.push((text, type_name(t[3]), t[4]));
+    }
+    let find = |name: &str| decoded.iter().find(|(t, ..)| t == name).cloned().unwrap();
+    assert_eq!(find("Lamp").1, "struct");
+    assert_eq!(find("Describe").1, "interface");
+    assert_eq!(find("level").1, "property");
+    assert_eq!(find("describe").1, "method");
+    let brightness = find("brightness");
+    assert_eq!(brightness.1, "variable");
+    assert_eq!(brightness.2 & 0b1001, 0b1001, "declaration + mutable");
+}
+
+#[test]
+fn selection_expands_outwards() {
+    let mut client = Client::start();
+    open_features(&mut client);
+    let p = pos(FEATURES_SRC, "brightness", 1);
+    let ranges = client.request(
+        "textDocument/selectionRange",
+        json!({ "textDocument": { "uri": URI }, "positions": [p] }),
+    );
+    let mut sizes = Vec::new();
+    let mut node = &ranges[0];
+    while !node.is_null() {
+        let r = &node["range"];
+        sizes.push((
+            r["start"]["line"].as_u64().unwrap(),
+            r["end"]["line"].as_u64().unwrap(),
+            r["start"]["character"].as_u64().unwrap(),
+            r["end"]["character"].as_u64().unwrap(),
+        ));
+        node = &node["parent"];
+    }
+    // Word, then the `brightness += 1` expression, ... up to the whole file.
+    assert!(sizes.len() >= 5, "{sizes:?}");
+    assert_eq!(sizes[0].3 - sizes[0].2, "brightness".len() as u64);
+    assert_eq!(sizes.last().unwrap().0, 0);
 }

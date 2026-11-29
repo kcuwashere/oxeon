@@ -967,7 +967,11 @@ impl Parser<'_> {
             } else {
                 None
             };
-            self.expect(T::Semi)?;
+            // A missing `;` is reported, but the statement is kept: dropping
+            // it would hide its names from the resolver and the editor.
+            if !self.eat(T::Semi) {
+                self.error_expected("`;`");
+            }
             return Some(Stmt {
                 kind: StmtKind::Let(Box::new(LetStmt {
                     pat,
@@ -995,9 +999,9 @@ impl Parser<'_> {
         e.attrs.splice(0..0, attrs);
 
         let semi = self.eat(T::Semi);
-        if !semi && !self.at(T::CloseBrace) && !is_block_like(&e.kind) {
+        if !semi && !self.at(T::CloseBrace) && !self.at_eof() && !is_block_like(&e.kind) {
+            // Report, but keep the statement (see `let` above).
             self.error_expected("`;` or `}`");
-            return None;
         }
         Some(Stmt {
             kind: StmtKind::Expr { expr: e, semi },

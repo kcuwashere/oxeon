@@ -13,8 +13,13 @@
 //! Documents are re-parsed in full on each change; the parser is fast enough
 //! that incremental parsing can wait.
 
+mod completion;
 mod line_index;
 mod navigation;
+mod rename;
+mod selection;
+mod semantic_tokens;
+mod signature;
 mod symbols;
 
 use std::collections::HashMap;
@@ -31,9 +36,8 @@ use lsp_types::request::{
     HoverRequest, References, Request as _,
 };
 use lsp_types::{
-    Diagnostic, DiagnosticSeverity, DocumentSymbolResponse, FoldingRangeProviderCapability, OneOf,
-    PublishDiagnosticsParams, ServerCapabilities, ServerInfo, TextDocumentSyncCapability,
-    TextDocumentSyncKind, Uri,
+    Diagnostic, DiagnosticSeverity, DocumentSymbolResponse, PublishDiagnosticsParams,
+    ServerCapabilities, ServerInfo, Uri,
 };
 use navigation::Analysis;
 use oxeon_diagnostics::Severity;
@@ -56,7 +60,31 @@ impl lsp_types::request::Request for SyntaxTreeRequest {
 }
 
 pub fn capabilities() -> ServerCapabilities {
+    use lsp_types::*;
     ServerCapabilities {
+        completion_provider: Some(CompletionOptions {
+            trigger_characters: Some(vec![":".to_owned()]),
+            ..Default::default()
+        }),
+        signature_help_provider: Some(SignatureHelpOptions {
+            trigger_characters: Some(vec!["(".to_owned(), ",".to_owned()]),
+            ..Default::default()
+        }),
+        rename_provider: Some(OneOf::Right(RenameOptions {
+            prepare_provider: Some(true),
+            work_done_progress_options: Default::default(),
+        })),
+        inlay_hint_provider: Some(OneOf::Left(true)),
+        selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
+        code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
+        implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
+        semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
+            SemanticTokensOptions {
+                legend: semantic_tokens::legend(),
+                full: Some(SemanticTokensFullOptions::Bool(true)),
+                ..Default::default()
+            },
+        )),
         text_document_sync: Some(TextDocumentSyncCapability::Kind(TextDocumentSyncKind::FULL)),
         document_symbol_provider: Some(OneOf::Left(true)),
         folding_range_provider: Some(FoldingRangeProviderCapability::Simple(true)),
@@ -163,6 +191,80 @@ impl Server<'_> {
                 let doc = s.documents.get(&p.text_document.uri)?;
                 Analysis::new(&doc.text).hover(p.position)
             }),
+            lsp_types::request::Completion::METHOD => self
+                .handle::<lsp_types::request::Completion>(request, |s, params| {
+                    let p = params.text_document_position;
+                    let doc = s.documents.get(&p.text_document.uri)?;
+                    Some(lsp_types::CompletionResponse::Array(
+                        completion::completions(&doc.text, p.position),
+                    ))
+                }),
+            lsp_types::request::SignatureHelpRequest::METHOD => {
+                self.handle::<lsp_types::request::SignatureHelpRequest>(request, |s, params| {
+                    let p = params.text_document_position_params;
+                    let doc = s.documents.get(&p.text_document.uri)?;
+                    Analysis::new(&doc.text).signature_help(p.position)
+                })
+            }
+            lsp_types::request::PrepareRenameRequest::METHOD => {
+                self.handle::<lsp_types::request::PrepareRenameRequest>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
+                    Analysis::new(&doc.text).prepare_rename(params.position)
+                })
+            }
+            lsp_types::request::Rename::METHOD => self.handle_rename(request),
+            lsp_types::request::InlayHintRequest::METHOD => {
+                self.handle::<lsp_types::request::InlayHintRequest>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
+                    Some(Analysis::new(&doc.text).inlay_hints(params.range))
+                })
+            }
+            lsp_types::request::SelectionRangeRequest::METHOD => {
+                self.handle::<lsp_types::request::SelectionRangeRequest>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
+                    let analysis = Analysis::new(&doc.text);
+                    Some(
+                        params
+                            .positions
+                            .iter()
+                            .map(|p| analysis.selection_range(*p))
+                            .collect(),
+                    )
+                })
+            }
+            lsp_types::request::CodeActionRequest::METHOD => {
+                self.handle::<lsp_types::request::CodeActionRequest>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
+                    Some(
+                        Analysis::new(&doc.text)
+                            .code_actions(&params.text_document.uri, params.range),
+                    )
+                })
+            }
+            lsp_types::request::GotoImplementation::METHOD => {
+                self.handle::<lsp_types::request::GotoImplementation>(request, |s, params| {
+                    let p = params.text_document_position_params;
+                    let doc = s.documents.get(&p.text_document.uri)?;
+                    let locations =
+                        Analysis::new(&doc.text).implementations(&p.text_document.uri, p.position);
+                    Some(lsp_types::GotoDefinitionResponse::Array(locations))
+                })
+            }
+            lsp_types::request::SemanticTokensFullRequest::METHOD => {
+                self.handle::<lsp_types::request::SemanticTokensFullRequest>(
+                    request,
+                    |s, params| {
+                        let doc = s.documents.get(&params.text_document.uri)?;
+                        let data = semantic_tokens::semantic_tokens(&Analysis::new(&doc.text));
+                        Some(lsp_types::SemanticTokensResult::Tokens(
+                            lsp_types::SemanticTokens {
+                                result_id: None,
+                                data,
+                            },
+                        ))
+                    },
+                )
+            }
             SyntaxTreeRequest::METHOD => self.handle::<SyntaxTreeRequest>(request, |s, params| {
                 let doc = s.documents.get(&params.text_document.uri)?;
                 Some(format!("{:#?}", oxeon_syntax::parse(&doc.text).file))
@@ -175,6 +277,31 @@ impl Server<'_> {
         };
         self.connection.sender.send(Message::Response(response))?;
         Ok(())
+    }
+
+    /// Rename can fail with a message for the user (an invalid new name).
+    fn handle_rename(&self, request: Request) -> Response {
+        let id = request.id.clone();
+        let params = match request.extract::<lsp_types::RenameParams>("textDocument/rename") {
+            Ok((_, params)) => params,
+            Err(err) => {
+                return Response::new_err(
+                    id,
+                    lsp_server::ErrorCode::InvalidParams as i32,
+                    format!("invalid params for textDocument/rename: {err:?}"),
+                );
+            }
+        };
+        let p = params.text_document_position;
+        let Some(doc) = self.documents.get(&p.text_document.uri) else {
+            return Response::new_ok(id, None::<lsp_types::WorkspaceEdit>);
+        };
+        match Analysis::new(&doc.text).rename(&p.text_document.uri, p.position, &params.new_name) {
+            Ok(edit) => Response::new_ok(id, edit),
+            Err(message) => {
+                Response::new_err(id, lsp_server::ErrorCode::RequestFailed as i32, message)
+            }
+        }
     }
 
     /// Runs a request handler. Invalid parameters get an `InvalidParams`
@@ -268,7 +395,10 @@ impl Server<'_> {
     }
 }
 
-fn to_lsp_diagnostic(d: &oxeon_diagnostics::Diagnostic, index: &LineIndex) -> Diagnostic {
+pub(crate) fn to_lsp_diagnostic(
+    d: &oxeon_diagnostics::Diagnostic,
+    index: &LineIndex,
+) -> Diagnostic {
     let severity = match d.severity {
         Severity::Error => DiagnosticSeverity::ERROR,
         Severity::Warning => DiagnosticSeverity::WARNING,
@@ -283,11 +413,18 @@ fn to_lsp_diagnostic(d: &oxeon_diagnostics::Diagnostic, index: &LineIndex) -> Di
         message.push_str("\nhelp: ");
         message.push_str(help);
     }
+    // Unused code is shown faded, as rust-analyzer does.
+    let tags =
+        (d.code == Some("unused_variables")).then(|| vec![lsp_types::DiagnosticTag::UNNECESSARY]);
     Diagnostic {
         range: index.range(d.span),
         severity: Some(severity),
+        code: d
+            .code
+            .map(|c| lsp_types::NumberOrString::String(c.to_owned())),
         source: Some("oxeon".to_owned()),
         message,
+        tags,
         ..Default::default()
     }
 }

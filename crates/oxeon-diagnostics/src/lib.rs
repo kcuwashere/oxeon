@@ -81,6 +81,24 @@ pub struct Diagnostic {
     pub notes: Vec<String>,
     /// Suggestions for fixing the problem, shown as `= help: ...`.
     pub help: Vec<String>,
+    /// A stable identifier for the kind of problem, e.g. `unused_variables`.
+    pub code: Option<&'static str>,
+    /// Edits an editor can apply to fix the problem.
+    pub fixes: Vec<Fix>,
+}
+
+/// A machine-applicable fix: a set of text replacements.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fix {
+    pub title: String,
+    pub edits: Vec<Edit>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Edit {
+    /// The text to replace; empty to insert at `span.start`.
+    pub span: Span,
+    pub text: String,
 }
 
 impl Diagnostic {
@@ -100,6 +118,8 @@ impl Diagnostic {
             labels: Vec::new(),
             notes: Vec::new(),
             help: Vec::new(),
+            code: None,
+            fixes: Vec::new(),
         }
     }
 
@@ -118,6 +138,28 @@ impl Diagnostic {
 
     pub fn with_help(mut self, help: impl Into<String>) -> Self {
         self.help.push(help.into());
+        self
+    }
+
+    pub fn with_code(mut self, code: &'static str) -> Self {
+        self.code = Some(code);
+        self
+    }
+
+    /// Adds a fix that replaces `span` with `text`.
+    pub fn with_fix(
+        mut self,
+        title: impl Into<String>,
+        span: Span,
+        text: impl Into<String>,
+    ) -> Self {
+        self.fixes.push(Fix {
+            title: title.into(),
+            edits: vec![Edit {
+                span,
+                text: text.into(),
+            }],
+        });
         self
     }
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Completion, rename, signature help, parameter-name inlay hints and semantic highlighting.
+- Unused-variable warnings (shown faded) and quick fixes.
+- Go to implementation and expand selection.
+
 - Go to definition, find references and highlighting of other uses.
 - Hover with the declaration and doc comments.
 - Errors for duplicate definitions and misspelled variants or module paths, with "did you mean" suggestions.
