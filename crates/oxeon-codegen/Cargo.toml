@@ -8,7 +8,6 @@ repository.workspace = true
 authors.workspace = true
 
 [dependencies]
-oxeon-mir.workspace = true
 wasm-encoder.workspace = true
 
 [dev-dependencies]

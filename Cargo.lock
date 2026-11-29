@@ -1941,7 +1941,6 @@ dependencies = [
 name = "oxeon-codegen"
 version = "0.0.1"
 dependencies = [
- "oxeon-mir",
  "wasm-encoder",
  "wasmparser",
 ]
@@ -1978,7 +1977,6 @@ name = "oxeon-mir"
 version = "0.0.1"
 dependencies = [
  "oxeon-diagnostics",
- "oxeon-types",
 ]
 
 [[package]]
@@ -2011,7 +2009,6 @@ name = "oxeon-types"
 version = "0.0.1"
 dependencies = [
  "oxeon-diagnostics",
- "oxeon-syntax",
 ]
 
 [[package]]

@@ -69,7 +69,7 @@ fn main() -> ExitCode {
         },
         Command::Build { file, output } => match oxeon_compiler::compile(&source) {
             Ok(compiled) => {
-                report(&name, &source, &compiled.warnings);
+                print_diagnostics(&name, &source, &compiled.warnings);
                 let output = output.unwrap_or_else(|| file.with_extension("wasm"));
                 if let Err(err) = std::fs::write(&output, &compiled.wasm) {
                     eprintln!("error: could not write {}: {err}", output.display());
@@ -82,28 +82,33 @@ fn main() -> ExitCode {
     }
 }
 
-fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
-    // Color only on a terminal, and never when NO_COLOR is set (https://no-color.org).
-    let color = std::io::stderr().is_terminal()
-        && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty());
-    let options = RenderOptions { color };
+/// Color only on a terminal, and never when NO_COLOR is set (https://no-color.org).
+fn use_color() -> bool {
+    std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+}
+
+/// Prints diagnostics to stderr, with source snippets.
+fn print_diagnostics(name: &str, source: &str, diagnostics: &[Diagnostic]) {
+    let options = RenderOptions { color: use_color() };
     for diagnostic in diagnostics {
         eprintln!("{}", diagnostic.render(name, source, options));
     }
+}
+
+/// Prints diagnostics and turns them into the process exit code.
+fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
+    print_diagnostics(name, source, diagnostics);
     let errors = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)
         .count();
     if errors > 0 {
         let summary = format!("{errors} error{}", if errors == 1 { "" } else { "s" });
-        eprintln!(
-            "{}",
-            if color {
-                format!("\x1b[1;31merror\x1b[0m\x1b[1m: {summary}\x1b[0m")
-            } else {
-                format!("error: {summary}")
-            }
-        );
+        if use_color() {
+            eprintln!("\x1b[1;31merror\x1b[0m\x1b[1m: {summary}\x1b[0m");
+        } else {
+            eprintln!("error: {summary}");
+        }
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS
