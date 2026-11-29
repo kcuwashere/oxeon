@@ -34,6 +34,7 @@ visitor ──https──▶ Cloudflare (oxeon.dev, proxied) ──Origin Rule: 
 - Images: run `python3 scripts/optimize-png.py <file>.png` on a new or changed PNG before committing it. It recompresses losslessly and refuses to write a file whose pixels would change.
 - `deploy/oxeon-web/` holds the server setup: a standalone nginx instance (`oxeon-web.service`) that listens only on port 8443 and only accepts connections from Cloudflare. It's separate from the VPS's other services; port 443 belongs to another site, and port 80 is kept free for its certificate renewals.
 - To set the server up again, copy `deploy/oxeon-web/` to the VPS and run `install.sh` as root. It's safe to re-run, and it also refreshes Cloudflare's IP ranges.
+- Caching: pages, `llms.txt` and other text are revalidated on every visit (a cheap 304 when unchanged), so a deploy shows up on the next load. The stylesheet and images are referenced with a content hash (`/style.css?v=…`, added to the staged copy by `scripts/minify-website.py`) and cached for a year; a changed file gets a new URL. The playground's assets have hashes in their names and are cached for good too. Changing `nginx.conf` takes a re-run of `install.sh` on the server.
 
 ## Docs pages and AI tools
 

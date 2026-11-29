@@ -170,3 +170,38 @@ impl Sound {
         Sound { frequency: self.frequency, duration: self.duration, volume: self.volume, wave: self.wave, slide_to: frequency }
     }
 }
+
+impl Draw3d {
+    /// A white box.
+    pub fn cuboid(width: f32, height: f32, depth: f32) -> Draw3d { Draw3d::solid(0, width, height, depth) }
+    /// A white cube.
+    pub fn cube(side: f32) -> Draw3d { Draw3d::solid(0, side, side, side) }
+    /// A white sphere `diameter` across.
+    pub fn sphere(diameter: f32) -> Draw3d { Draw3d::solid(1, diameter, diameter, diameter) }
+    /// A white cylinder standing along y.
+    pub fn cylinder(diameter: f32, height: f32) -> Draw3d { Draw3d::solid(2, diameter, height, diameter) }
+    fn solid(kind: u32, width: f32, height: f32, depth: f32) -> Draw3d {
+        Draw3d { kind, width, height, depth, r: 1.0, g: 1.0, b: 1.0, a: 1.0 }
+    }
+    /// The same solid in another color (each part from 0 to 1).
+    pub fn color(self, r: f32, g: f32, b: f32) -> Draw3d {
+        Draw3d { kind: self.kind, width: self.width, height: self.height, depth: self.depth, r, g, b, a: self.a }
+    }
+    /// The same solid, see-through (`a` from 0 to 1).
+    pub fn alpha(self, a: f32) -> Draw3d {
+        Draw3d { kind: self.kind, width: self.width, height: self.height, depth: self.depth, r: self.r, g: self.g, b: self.b, a }
+    }
+}
+
+impl View3d {
+    /// Turns the 3D view on, with the camera at `eye` looking at `target`.
+    pub fn look(&mut self, eye: Vec3, target: Vec3) {
+        self.on = true;
+        self.x = eye.x;
+        self.y = eye.y;
+        self.z = eye.z;
+        self.target_x = target.x;
+        self.target_y = target.y;
+        self.target_z = target.z;
+    }
+}
