@@ -17,6 +17,7 @@
 //! as "isn't compiled to WebAssembly yet: it ...".
 
 pub mod adt;
+pub mod borrowck;
 pub mod build;
 mod pretty;
 
@@ -41,6 +42,10 @@ pub struct Context<'a> {
     /// Each trait's methods in declaration order: a `dyn` method table's
     /// slots.
     pub traits: HashMap<DefId, Vec<DefId>>,
+    /// How each method takes `self`: `Some(mutable)` for `&self` /
+    /// `&mut self`, `None` by value. From the syntax, so trait method
+    /// declarations (which have no checked body) are included.
+    pub self_refs: HashMap<DefId, Option<bool>>,
 }
 
 impl<'a> Context<'a> {
@@ -52,8 +57,92 @@ impl<'a> Context<'a> {
             adts: AdtTable::new(&file.items, res),
             closures: collect_closures(file),
             traits: collect_traits(&file.items, res),
+            self_refs: collect_self_refs(&file.items, res),
         }
     }
+}
+
+/// Borrow-checks every function and closure in the file that lowers to
+/// MIR (the rest is reported by code generation as not compiled yet).
+pub fn borrowck_file(cx: &Context, file: &ast::SourceFile) -> Vec<oxeon_diagnostics::Diagnostic> {
+    fn fns<'a>(items: &'a [ast::Item], out: &mut Vec<&'a ast::FnItem>) {
+        for item in items {
+            match &item.kind {
+                ast::ItemKind::Fn(f) => out.push(f),
+                ast::ItemKind::Impl(i) => {
+                    out.extend(i.items.iter().filter_map(|a| match &a.kind {
+                        ast::AssocItemKind::Fn(f) => Some(f),
+                        _ => None,
+                    }))
+                }
+                ast::ItemKind::Trait(t) => {
+                    out.extend(t.items.iter().filter_map(|a| match &a.kind {
+                        ast::AssocItemKind::Fn(f) => Some(f),
+                        _ => None,
+                    }))
+                }
+                ast::ItemKind::Mod(m) => {
+                    if let Some(items) = &m.items {
+                        fns(items, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut items = Vec::new();
+    fns(&file.items, &mut items);
+    let mut errors = Vec::new();
+    for f in items {
+        if f.body.is_none() {
+            continue;
+        }
+        if let Ok(body) = build_fn(cx, f) {
+            errors.extend(borrowck::check(&body, cx.res, cx.types));
+        }
+    }
+    let mut closures: Vec<u32> = cx.closures.keys().copied().collect();
+    closures.sort();
+    for id in closures {
+        if let Ok(body) = build_closure(cx, id, &HashMap::new()) {
+            errors.extend(borrowck::check(&body, cx.res, cx.types));
+        }
+    }
+    errors.sort_by_key(|d| d.span.start);
+    errors
+}
+
+/// How each method takes `self`.
+fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Option<bool>> {
+    fn add(f: &ast::FnItem, res: &Resolution, out: &mut HashMap<DefId, Option<bool>>) {
+        if let (Some(sp), Some(def)) = (&f.sig.self_param, build::def_named(res, &f.sig.name)) {
+            let by_ref = match &sp.kind {
+                ast::SelfKind::Ref(_, m) => Some(*m == ast::Mutability::Mut),
+                ast::SelfKind::Value(_) | ast::SelfKind::Explicit(..) => None,
+            };
+            out.insert(def, by_ref);
+        }
+    }
+    let mut out = HashMap::new();
+    for item in items {
+        let assoc = match &item.kind {
+            ast::ItemKind::Impl(i) => &i.items,
+            ast::ItemKind::Trait(t) => &t.items,
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    out.extend(collect_self_refs(items, res));
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        for a in assoc {
+            if let ast::AssocItemKind::Fn(f) = &a.kind {
+                add(f, res, &mut out);
+            }
+        }
+    }
+    out
 }
 
 /// Each trait's methods, in order.
@@ -102,6 +191,7 @@ fn collect_closures(file: &ast::SourceFile) -> HashMap<u32, ast::Closure> {
     find.0
 }
 
+use oxeon_diagnostics::Span;
 use oxeon_syntax::ast::{BinaryOp, UnaryOp};
 use oxeon_types::{DefId, Ty};
 
@@ -141,12 +231,39 @@ pub struct LocalDecl {
     pub ty: Ty,
     /// The variable's name; `None` for temporaries.
     pub name: Option<String>,
+    /// Declared `mut` (temporaries are always mutable).
+    pub mutable: bool,
+    /// Where the variable is declared (for diagnostics).
+    pub span: Option<Span>,
 }
 
 #[derive(Debug, Clone)]
 pub struct BlockData {
     pub statements: Vec<Statement>,
+    /// Where each statement comes from, and why it's there.
+    pub info: Vec<StatementInfo>,
     pub terminator: Terminator,
+    pub terminator_span: Span,
+}
+
+/// The source of a statement, for the borrow checker's diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StatementInfo {
+    pub span: Span,
+    pub kind: StatementKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatementKind {
+    /// Made up by lowering (temporaries, loop counters, ...).
+    Temp,
+    /// Initializes a variable: `let`, a pattern binding, a parameter.
+    Binding,
+    /// An assignment the user wrote: `x = ..`, `x += ..`.
+    User,
+    /// The implicit `&mut` of a method call's receiver. Like Rust's
+    /// two-phase borrows, it only conflicts with reads once the call runs.
+    TwoPhaseBorrow,
 }
 
 #[derive(Debug, Clone, PartialEq)]

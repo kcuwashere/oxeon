@@ -807,3 +807,42 @@ fn message_readers_and_writers() {
     let imports: Vec<String> = module.imports().map(|i| i.name().to_owned()).collect();
     assert_eq!(imports, ["write"]);
 }
+
+/// Numbers whose address is taken live in the stack frame, so `&x` works
+/// for them too, including parameters.
+#[test]
+fn references_to_local_numbers() {
+    let mut run = Run::new(
+        "fn bump(x: &mut i32, by: i32) { *x += by; }\n\
+         fn read(x: &i32) -> i32 { *x }\n\
+         fn twice(start: i32) -> i32 {\n\
+             let mut n = start;\n\
+             bump(&mut n, 5);\n\
+             bump(&mut n, read(&n));\n\
+             n\n\
+         }\n\
+         fn param(mut p: i64) -> i64 { let r = &mut p; *r = *r * 3; p }",
+    );
+    assert_eq!(run.call::<i32, i32>("twice", 1), 12);
+    assert_eq!(run.call::<i64, i64>("param", 7), 21);
+}
+
+/// A `&mut self` method called on a value changes that value (the receiver
+/// is borrowed, not copied).
+#[test]
+fn methods_borrow_their_receiver() {
+    let mut run = Run::new(
+        "struct Counter { n: i32 }\n\
+         impl Counter {\n\
+             fn add(&mut self, k: i32) { self.n += k; }\n\
+             fn get(&self) -> i32 { self.n }\n\
+         }\n\
+         fn count(start: i32) -> i32 {\n\
+             let mut c = Counter { n: start };\n\
+             c.add(5);\n\
+             c.add(c.get());\n\
+             c.n\n\
+         }",
+    );
+    assert_eq!(run.call::<i32, i32>("count", 1), 12);
+}

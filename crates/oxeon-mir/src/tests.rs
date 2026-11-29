@@ -166,3 +166,145 @@ fn literals() {
     assert_eq!(parse_int("1_000u32"), Some(1000));
     assert_eq!(parse_int("0xFF"), Some(255));
 }
+
+/// The borrow checker's messages for `src`.
+fn borrow_errors(src: &str) -> Vec<String> {
+    let parsed = oxeon_syntax::parse(src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let res = oxeon_types::resolve(&parsed.file, src);
+    let types = oxeon_types::check(&parsed.file, &res);
+    assert!(
+        types.diagnostics.is_empty(),
+        "type errors: {:?}",
+        types.diagnostics
+    );
+    let cx = Context::new(&parsed.file, &res, &types);
+    crate::borrowck_file(&cx, &parsed.file)
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+const TYPES: &str = "struct P { x: i32 }\n\
+    #[derive(Clone, Copy)] struct Q { x: i32 }\n\
+    struct Two { a: P, b: P }\n\
+    fn take(p: P) {}\n\
+    fn take_q(q: Q) {}\n";
+
+#[test]
+fn moves() {
+    let errors = |body: &str| borrow_errors(&format!("{TYPES}fn f() {{ {body} }}"));
+    assert_eq!(
+        errors("let p = P { x: 1 }; take(p); take(p);"),
+        ["use of moved value `p`"]
+    );
+    // `Copy` values are copied.
+    assert!(errors("let q = Q { x: 1 }; take_q(q); take_q(q);").is_empty());
+    // Fields move separately.
+    assert!(
+        errors("let t = Two { a: P { x: 1 }, b: P { x: 2 } }; take(t.a); take(t.b);").is_empty()
+    );
+    assert_eq!(
+        errors("let t = Two { a: P { x: 1 }, b: P { x: 2 } }; take(t.a); take(t.a);"),
+        ["use of moved value `t.a`"]
+    );
+    // Assigning again makes it usable.
+    assert!(errors("let mut p = P { x: 1 }; take(p); p = P { x: 2 }; take(p);").is_empty());
+    // Moved in an earlier iteration.
+    assert_eq!(
+        errors("let p = P { x: 1 }; loop { take(p); }"),
+        ["use of moved value `p`"]
+    );
+    // Reading a field (a number) doesn't move the struct.
+    assert!(errors("let p = P { x: 1 }; let a = p.x; let b = p.x; take(p);").is_empty());
+}
+
+#[test]
+fn mutability() {
+    let errors = |body: &str| borrow_errors(&format!("{TYPES}fn f() {{ {body} }}"));
+    assert_eq!(
+        errors("let x = 1; x = 2;"),
+        ["cannot assign twice to immutable variable `x`"]
+    );
+    assert!(errors("let mut y = 1; y = 2; y += 1;").is_empty());
+    assert_eq!(
+        errors("let z = 1; let r = &mut z;"),
+        ["cannot borrow `z` as mutable, as `z` isn't declared `mut`"]
+    );
+    assert_eq!(
+        borrow_errors(&format!("{TYPES}fn g(r: &P) {{ r.x = 1; }}")),
+        ["cannot assign to `*r.x`, which is behind a `&` reference"]
+    );
+    assert!(borrow_errors(&format!("{TYPES}fn g(r: &mut P) {{ r.x = 1; }}")).is_empty());
+}
+
+#[test]
+fn borrows_last_until_their_last_use() {
+    let errors = |body: &str| borrow_errors(&format!("{TYPES}fn f() {{ {body} }}"));
+    assert_eq!(
+        errors("let mut x = 1; let r = &x; x = 2; let y = *r;"),
+        ["cannot assign to `x` because it is borrowed"]
+    );
+    // The borrow ended at its last use.
+    assert!(errors("let mut x = 1; let r = &x; let y = *r; x = 2;").is_empty());
+    assert_eq!(
+        errors("let mut x = 1; let r = &mut x; let y = x; *r = 3;"),
+        ["cannot use `x` because it was mutably borrowed"]
+    );
+    assert!(errors("let mut x = 1; let r = &mut x; *r = 3; let y = x;").is_empty());
+    // Two shared borrows are fine.
+    assert!(errors("let x = 1; let a = &x; let b = &x; let c = *a + *b;").is_empty());
+    // A method's `&mut self` doesn't conflict with reading the receiver in
+    // its arguments (two-phase borrows).
+    assert!(borrow_errors(&format!(
+        "{TYPES}struct C {{ n: i32 }}\n\
+         impl C {{ fn add(&mut self, k: i32) {{ self.n += k; }} fn get(&self) -> i32 {{ self.n }} }}\n\
+         fn h() {{ let mut c = C {{ n: 1 }}; c.add(c.get()); }}"
+    ))
+    .is_empty());
+    // A closure's `&mut` capture is a borrow too.
+    assert!(errors("let mut n = 0; let mut f = || n += 1; f(); let k = n;").is_empty());
+    assert_eq!(
+        errors("let mut n = 0; let mut f = || n += 1; let k = n; f();"),
+        ["cannot use `n` because it was mutably borrowed"]
+    );
+}
+
+#[test]
+fn references_stay_valid() {
+    assert_eq!(
+        borrow_errors(&format!("{TYPES}fn bad() -> &i32 {{ let x = 1; &x }}")),
+        ["cannot return a reference to `x`, which is local to this function"]
+    );
+    // Borrowing from a parameter's referent is fine.
+    assert!(borrow_errors(&format!("{TYPES}fn first(p: &P) -> &i32 {{ &p.x }}")).is_empty());
+    assert_eq!(
+        borrow_errors(&format!("{TYPES}fn m(r: &P) -> P {{ *r }}")),
+        ["cannot move out of `*r`, which is behind a reference"]
+    );
+}
+
+#[test]
+fn every_example_borrow_checks() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
+    let mut dirs = vec![root];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|e| e == "ox") {
+                let src = std::fs::read_to_string(&path).unwrap();
+                let parsed = oxeon_syntax::parse(&src);
+                let res = oxeon_types::resolve(&parsed.file, &src);
+                let types = oxeon_types::check(&parsed.file, &res);
+                let cx = Context::new(&parsed.file, &res, &types);
+                let errors: Vec<String> = crate::borrowck_file(&cx, &parsed.file)
+                    .into_iter()
+                    .map(|d| d.message)
+                    .collect();
+                assert!(errors.is_empty(), "{}: {errors:?}", path.display());
+            }
+        }
+    }
+}

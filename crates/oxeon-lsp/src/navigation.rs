@@ -24,6 +24,8 @@ pub struct Analysis<'a> {
     /// checker linked, so navigation and rename cover those too.
     pub resolution: Resolution,
     pub types: TypeckResults,
+    /// Borrow checker errors, once the file otherwise checks cleanly.
+    pub borrow: Vec<oxeon_diagnostics::Diagnostic>,
     pub index: LineIndex<'a>,
 }
 
@@ -34,6 +36,19 @@ impl<'a> Analysis<'a> {
         let parse = oxeon_syntax::parse(text);
         let mut resolution = oxeon_types::resolve(&parse.file, text);
         let types = oxeon_types::check(&parse.file, &resolution);
+        let has_errors = |ds: &[oxeon_diagnostics::Diagnostic]| {
+            ds.iter()
+                .any(|d| d.severity == oxeon_diagnostics::Severity::Error)
+        };
+        let borrow = if parse.diagnostics.is_empty()
+            && !has_errors(&resolution.diagnostics)
+            && !has_errors(&types.diagnostics)
+        {
+            let cx = oxeon_mir::Context::new(&parse.file, &resolution, &types);
+            oxeon_mir::borrowck_file(&cx, &parse.file)
+        } else {
+            Vec::new()
+        };
         resolution
             .references
             .extend(types.member_refs.iter().copied());
@@ -43,6 +58,7 @@ impl<'a> Analysis<'a> {
             parse,
             resolution,
             types,
+            borrow,
             index: LineIndex::new(text),
         }
     }
@@ -72,6 +88,7 @@ impl<'a> Analysis<'a> {
             .iter()
             .chain(resolution)
             .chain(types)
+            .chain(self.borrow.iter())
             .filter(|d| self.in_doc(d.span))
     }
 

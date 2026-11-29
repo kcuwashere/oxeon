@@ -403,7 +403,8 @@ fn closures_and_fn_bounds() {
             .find(|c| c.params.len() == 2)
             .expect("the add closure");
     assert_eq!(add.captures.len(), 1, "captures `base`");
-    assert_eq!(add.captures[0].1, Ty::Int(IntTy::U8));
+    assert_eq!(add.captures[0].ty, Ty::Int(IntTy::U8));
+    assert_eq!(add.captures[0].mode, crate::check::CaptureMode::Ref);
 }
 
 #[test]

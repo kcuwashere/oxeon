@@ -176,6 +176,12 @@ fn compile_text(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     if !errors.is_empty() {
         return Err(errors);
     }
+    // Ownership and borrowing, as in Rust.
+    let cx = oxeon_mir::Context::new(&parsed.file, &resolution, &types);
+    let borrow_errors = oxeon_mir::borrowck_file(&cx, &parsed.file);
+    if !borrow_errors.is_empty() {
+        return Err(borrow_errors);
+    }
     let output = oxeon_codegen::generate(&parsed.file, &resolution, &types);
     warnings.extend(output.notes);
     warnings.sort_by_key(|d| d.span.start);
@@ -287,22 +293,23 @@ mod tests {
     }
 
     #[test]
-    fn closures_that_change_captures_are_refused() {
-        let compiled = super::compile(
-            "fn count(n: i32) -> i32 { let mut total = 0; let add = |x: i32| total += x; add(n); total }",
-        )
-        .unwrap();
-        let notes: Vec<&str> = compiled
-            .warnings
-            .iter()
-            .map(|w| w.message.as_str())
-            .collect();
-        assert!(
-            notes
-                .iter()
-                .any(|n| n.contains("changes a variable its closure captured")),
-            "{notes:?}"
-        );
+    fn closures_capture_by_reference() {
+        use oxeon_runtime::Value::I32;
+        let src = "fn count(n: i32) -> i32 {\n\
+                       let mut total = 0;\n\
+                       let mut add = |x: i32| total += x;\n\
+                       add(n);\n\
+                       add(1);\n\
+                       total\n\
+                   }\n\
+                   fn seen(n: i32) -> i32 { let base = n * 2; let f = |x: i32| x + base; f(1) + base }\n\
+                   fn moved(n: i32) -> i32 { let mut k = n; let f = move |x: i32| x + k; k = 100; f(1) + k }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args).unwrap();
+        // The closure changes the variable itself, not a copy.
+        assert_eq!(call("count", &[I32(5)]), [I32(6)]);
+        assert_eq!(call("seen", &[I32(3)]), [I32(7 + 6)]);
+        // `move` copies: changing `k` afterwards doesn't affect the closure.
+        assert_eq!(call("moved", &[I32(3)]), [I32(4 + 100)]);
     }
 
     #[test]
@@ -408,6 +415,19 @@ mod tests {
                 .any(|n| n.contains("its method `grow` doesn't take `&self` or `&mut self`")),
             "{notes:?}"
         );
+    }
+
+    #[test]
+    fn borrow_errors_fail_compilation() {
+        let errors = super::compile(
+            "struct P { x: i32 }\n\
+             fn take(p: P) -> i32 { p.x }\n\
+             fn twice() -> i32 { let p = P { x: 1 }; take(p) + take(p) }",
+        )
+        .err()
+        .expect("an error");
+        assert_eq!(errors[0].message, "use of moved value `p`");
+        assert_eq!(errors[0].labels[0].message, "value moved here");
     }
 
     #[test]

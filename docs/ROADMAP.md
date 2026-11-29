@@ -37,7 +37,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Traits and impls, generic functions and types (monomorphized)
 - [ ] Associated types
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
-- [ ] Borrow checker with non-lexical lifetimes
+- [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
+- [ ] Lifetimes in signatures (references returned or stored across functions are checked conservatively)
 - [ ] Drop elaboration
 
 ## M3: Codegen
@@ -52,8 +53,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?` (same error type, no `From` conversion yet)
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
 - [x] Methods on `Option` and `Result` (`is_some`, `unwrap_or`, `ok_or`, `ok`, ...), written in Oxeon in the prelude; `panic!` traps
-- [x] Closures: their own types, captures by value, called directly or through `Fn`/`FnMut`/`FnOnce`-bounded generics (monomorphized); `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and`, `map_err`, ... in the prelude
-- [ ] Closures that change captured variables (by-reference captures)
+- [x] Closures: their own types, called directly or through `Fn`/`FnMut`/`FnOnce`-bounded generics (monomorphized); `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and`, `map_err`, ... in the prelude
+- [x] Closures capture by reference (`&`, or `&mut` for variables they change), or by value with `move`
 - [x] The language server knows the built-in prelude (`Option`, `Result`, Bevy's types) and the game's types (from the bindings file `OxeonPlugin` writes)
 - [x] Monomorphization
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
