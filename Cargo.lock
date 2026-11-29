@@ -1934,6 +1934,7 @@ dependencies = [
  "clap",
  "oxeon-compiler",
  "oxeon-diagnostics",
+ "oxeon-runtime",
  "oxeon-syntax",
 ]
 
@@ -1941,8 +1942,12 @@ dependencies = [
 name = "oxeon-codegen"
 version = "0.0.1"
 dependencies = [
+ "oxeon-diagnostics",
+ "oxeon-syntax",
+ "oxeon-types",
  "wasm-encoder",
  "wasmparser",
+ "wasmtime",
 ]
 
 [[package]]

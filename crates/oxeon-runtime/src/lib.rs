@@ -8,7 +8,7 @@
 //! - **No ambient authority**: modules get no imports unless the host links
 //!   them explicitly.
 
-use wasmtime::{Config, Engine, Instance, Module, Store};
+use wasmtime::{Config, Engine, Instance, Module, Store, Val, ValType};
 
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
@@ -93,8 +93,99 @@ impl ModInstance {
         func.call(&mut self.store, ()).map_err(RuntimeError::Trap)
     }
 
+    /// Calls an exported function with numeric arguments.
+    pub fn call(&mut self, name: &str, args: &[Value]) -> Result<Vec<Value>, RuntimeError> {
+        let func = self
+            .instance
+            .get_func(&mut self.store, name)
+            .ok_or_else(|| RuntimeError::MissingExport(name.to_owned()))?;
+        let ty = func.ty(&self.store);
+        let params: Vec<ValType> = ty.params().collect();
+        let matches = params.len() == args.len()
+            && params
+                .iter()
+                .zip(args)
+                .all(|(p, a)| a.kind() == ValueKind::from_val_type(p));
+        if !matches {
+            return Err(RuntimeError::MissingExport(name.to_owned()));
+        }
+        let args: Vec<Val> = args.iter().map(|a| a.to_val()).collect();
+        let mut results: Vec<Val> = ty.results().map(|_| Val::I32(0)).collect();
+        func.call(&mut self.store, &args, &mut results)
+            .map_err(RuntimeError::Trap)?;
+        Ok(results.iter().filter_map(Value::from_val).collect())
+    }
+
+    /// The parameter kinds of an exported function.
+    pub fn params(&mut self, name: &str) -> Option<Vec<ValueKind>> {
+        let func = self.instance.get_func(&mut self.store, name)?;
+        func.ty(&self.store)
+            .params()
+            .map(|p| ValueKind::from_val_type(&p))
+            .collect()
+    }
+
     pub fn remaining_fuel(&self) -> u64 {
         self.store.get_fuel().unwrap_or(0)
+    }
+}
+
+/// A WebAssembly value passed to or returned from a mod.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Value {
+    I32(i32),
+    I64(i64),
+    F32(f32),
+    F64(f64),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValueKind {
+    I32,
+    I64,
+    F32,
+    F64,
+}
+
+impl ValueKind {
+    fn from_val_type(ty: &ValType) -> Option<Self> {
+        Some(match ty {
+            ValType::I32 => ValueKind::I32,
+            ValType::I64 => ValueKind::I64,
+            ValType::F32 => ValueKind::F32,
+            ValType::F64 => ValueKind::F64,
+            _ => return None,
+        })
+    }
+}
+
+impl Value {
+    pub fn kind(&self) -> Option<ValueKind> {
+        Some(match self {
+            Value::I32(_) => ValueKind::I32,
+            Value::I64(_) => ValueKind::I64,
+            Value::F32(_) => ValueKind::F32,
+            Value::F64(_) => ValueKind::F64,
+        })
+    }
+
+    fn to_val(self) -> Val {
+        match self {
+            Value::I32(v) => Val::I32(v),
+            Value::I64(v) => Val::I64(v),
+            Value::F32(v) => Val::F32(v.to_bits()),
+            Value::F64(v) => Val::F64(v.to_bits()),
+        }
+    }
+
+    fn from_val(v: &Val) -> Option<Self> {
+        Some(match v {
+            Val::I32(v) => Value::I32(*v),
+            Val::I64(v) => Value::I64(*v),
+            Val::F32(bits) => Value::F32(f32::from_bits(*bits)),
+            Val::F64(bits) => Value::F64(f64::from_bits(*bits)),
+            _ => return None,
+        })
     }
 }
 
@@ -139,5 +230,28 @@ mod tests {
             instance.call_i32("nope"),
             Err(RuntimeError::MissingExport(_))
         ));
+    }
+
+    #[test]
+    fn typed_calls() {
+        const ADD: &str = r#"(module (func (export "mix") (param i64 f64) (result f64)
+            local.get 1 local.get 0 f64.convert_i64_s f64.add))"#;
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let module = rt.load(ADD.as_bytes()).unwrap();
+        let mut instance = rt.instantiate(&module).unwrap();
+        assert_eq!(
+            instance.params("mix"),
+            Some(vec![ValueKind::I64, ValueKind::F64])
+        );
+        let out = instance
+            .call("mix", &[Value::I64(2), Value::F64(0.5)])
+            .unwrap();
+        assert_eq!(out, [Value::F64(2.5)]);
+        // Wrong argument types are refused rather than passed through.
+        assert!(
+            instance
+                .call("mix", &[Value::I32(2), Value::F64(0.5)])
+                .is_err()
+        );
     }
 }
