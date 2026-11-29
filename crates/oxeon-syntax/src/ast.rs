@@ -78,6 +78,19 @@ pub enum AttrArgs {
     Delimited(TokenTree),
     /// `#[doc = "..."]`
     Eq(Box<Expr>),
+    /// A doc comment (`/// text` or `//! text`), stored with its path as
+    /// `doc`. Holds the text after the `///` or `//!` marker, unchanged.
+    Doc(String),
+}
+
+impl Attribute {
+    /// The text of a doc comment attribute.
+    pub fn doc_text(&self) -> Option<&str> {
+        match &self.args {
+            AttrArgs::Doc(text) => Some(text),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -17,6 +17,7 @@ pub enum LexError {
     #[default]
     UnexpectedChar,
     UnterminatedBlockComment,
+    UnterminatedRawString,
 }
 
 #[derive(Logos, Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,6 +27,12 @@ pub enum TokenKind {
     // ---- Comments (filtered out by `lex`) ----
     #[regex(r"//[^\n]*", allow_greedy = true)]
     LineComment,
+    /// `/// text`: documents the item that follows. `////` is a plain comment.
+    #[regex(r"///([^/\n][^\n]*)?", priority = 10, allow_greedy = true)]
+    OuterDocComment,
+    /// `//! text`: documents the enclosing file, module or block.
+    #[regex(r"//![^\n]*", priority = 10, allow_greedy = true)]
+    InnerDocComment,
     #[token("/*", block_comment)]
     BlockComment,
 
@@ -124,8 +131,10 @@ pub enum TokenKind {
     #[regex(r"[0-9][0-9_]*(f32|f64)")]
     Float,
     #[regex(r#""([^"\\]|\\.)*""#)]
+    #[regex(r##"r#*""##, raw_string)]
     Str,
     #[regex(r#"b"([^"\\]|\\.)*""#)]
+    #[regex(r##"br#*""##, raw_string)]
     ByteStr,
     #[regex(r"'([^'\\\n]|\\.|\\u\{[0-9A-Fa-f]{1,6}\})'")]
     Char,
@@ -249,6 +258,8 @@ impl TokenKind {
         match self {
             TokenKind::LineComment => "comment",
             TokenKind::BlockComment => "comment",
+            TokenKind::OuterDocComment => "doc comment",
+            TokenKind::InnerDocComment => "inner doc comment (`//!`)",
             TokenKind::As => "`as`",
             TokenKind::Async => "`async`",
             TokenKind::Await => "`await`",
@@ -376,6 +387,30 @@ fn block_comment(lex: &mut logos::Lexer<TokenKind>) -> Result<(), LexError> {
     Err(LexError::UnterminatedBlockComment)
 }
 
+/// Consumes the rest of a raw string after its opening `r#…"`: everything up
+/// to a `"` followed by as many `#` as the opening had.
+fn raw_string(lex: &mut logos::Lexer<TokenKind>) -> Result<(), LexError> {
+    let hashes = lex.slice().bytes().filter(|&b| b == b'#').count();
+    let rest = lex.remainder().as_bytes();
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == b'"'
+            && rest[i + 1..]
+                .iter()
+                .take(hashes)
+                .filter(|&&b| b == b'#')
+                .count()
+                == hashes
+        {
+            lex.bump(i + 1 + hashes);
+            return Ok(());
+        }
+        i += 1;
+    }
+    lex.bump(rest.len());
+    Err(LexError::UnterminatedRawString)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Token {
     pub kind: TokenKind,
@@ -391,6 +426,20 @@ impl Token {
 /// Tokenizes `source`, dropping comments. Lexing continues past errors so
 /// that every bad character in a file is reported at once.
 pub fn lex(source: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    let lexed = lex_detailed(source);
+    (lexed.tokens, lexed.diagnostics)
+}
+
+pub(crate) struct Lexed {
+    pub tokens: Vec<Token>,
+    pub diagnostics: Vec<Diagnostic>,
+    /// An unterminated raw string or block comment ran to the end of the
+    /// file, so the token stream ends early.
+    pub truncated: bool,
+}
+
+pub(crate) fn lex_detailed(source: &str) -> Lexed {
+    let mut truncated = false;
     let mut tokens = Vec::new();
     let mut diagnostics = Vec::new();
     let mut lexer = TokenKind::lexer(source);
@@ -403,16 +452,31 @@ pub fn lex(source: &str) -> (Vec<Token>, Vec<Diagnostic>) {
                 format!("unexpected character {:?}", lexer.slice()),
                 span,
             )),
-            Err(LexError::UnterminatedBlockComment) => diagnostics.push(
-                Diagnostic::error(
-                    "unterminated block comment",
-                    Span::new(span.start, span.start + 2),
+            Err(LexError::UnterminatedBlockComment) => {
+                truncated = true;
+                diagnostics.push(
+                    Diagnostic::error(
+                        "unterminated block comment",
+                        Span::new(span.start, span.start + 2),
+                    )
+                    .with_note("block comments nest; every `/*` needs a matching `*/`"),
                 )
-                .with_note("block comments nest; every `/*` needs a matching `*/`"),
-            ),
+            }
+            Err(LexError::UnterminatedRawString) => {
+                truncated = true;
+                let opening = lexer.slice().find('"').map_or(1, |i| i + 1) as u32;
+                diagnostics.push(
+                    Diagnostic::error("unterminated raw string", Span::new(span.start, span.start + opening))
+                        .with_note("a raw string that starts with `r#\"` must end with `\"#`, with the same number of `#`"),
+                )
+            }
         }
     }
-    (tokens, diagnostics)
+    Lexed {
+        tokens,
+        diagnostics,
+        truncated,
+    }
 }
 
 #[cfg(test)]
@@ -464,6 +528,37 @@ mod tests {
         // Ranges and tuple indices must not lex as floats.
         assert_eq!(kinds("0..10"), [Int, DotDot, Int]);
         assert_eq!(kinds("x.0"), [Ident, Dot, Int]);
+    }
+
+    #[test]
+    fn raw_strings() {
+        assert_eq!(
+            kinds(r####"r"a\b" r#"say "hi""# r##"a "# b"## br#"x"#"####),
+            [Str, Str, Str, ByteStr]
+        );
+        // Raw-looking identifiers stay identifiers.
+        assert_eq!(kinds("r rust br"), [Ident, Ident, Ident]);
+        let (tokens, _) = lex(r###"r#"one "two" three"# x"###);
+        assert_eq!(
+            tokens[0].text(r###"r#"one "two" three"# x"###),
+            r###"r#"one "two" three"#"###
+        );
+    }
+
+    #[test]
+    fn unterminated_raw_string() {
+        let (_, diags) = lex(r###"let s = r#"never closed" ;"###);
+        assert_eq!(diags.len(), 1);
+        assert_eq!(diags[0].message, "unterminated raw string");
+        assert_eq!(diags[0].span, Span::new(8, 11));
+    }
+
+    #[test]
+    fn doc_comments() {
+        assert_eq!(
+            kinds("/// outer\n//! inner\n//// plain\n// plain\n///"),
+            [OuterDocComment, InnerDocComment, OuterDocComment]
+        );
     }
 
     #[test]

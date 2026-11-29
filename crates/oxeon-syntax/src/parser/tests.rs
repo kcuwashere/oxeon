@@ -291,3 +291,87 @@ fn spans_cover_items() {
     let file = ok(src);
     assert_eq!(&src[file.items[0].span.range()], "fn foo() {}");
 }
+
+#[test]
+fn doc_comments_become_doc_attributes() {
+    let file = ok(
+        "//! The mod.\n\n/// Regenerates health.\n/// Every frame.\nfn regen() {}\n\nstruct S {\n    /// Per second.\n    rate: f32,\n}\n",
+    );
+    assert_eq!(file.attrs.len(), 1);
+    assert!(file.attrs[0].inner);
+    assert_eq!(file.attrs[0].doc_text(), Some(" The mod."));
+
+    let docs: Vec<_> = file.items[0]
+        .attrs
+        .iter()
+        .filter_map(|a| a.doc_text())
+        .collect();
+    assert_eq!(docs, [" Regenerates health.", " Every frame."]);
+    assert_eq!(file.items[0].attrs[0].path.as_ident().unwrap().name, "doc");
+
+    let ItemKind::Struct(s) = &file.items[1].kind else {
+        panic!()
+    };
+    let VariantData::Named(fields) = &s.fields else {
+        panic!()
+    };
+    assert_eq!(fields[0].attrs[0].doc_text(), Some(" Per second."));
+}
+
+#[test]
+fn doc_comments_mix_with_attributes() {
+    let file = ok("/// A component.\n#[derive(Component)]\n/// More docs.\nstruct S;");
+    assert_eq!(file.items[0].attrs.len(), 3);
+}
+
+#[test]
+fn four_slashes_is_a_plain_comment() {
+    let file = ok("//// not docs\nfn f() {}");
+    assert!(file.items[0].attrs.is_empty());
+}
+
+#[test]
+fn misplaced_inner_doc_comment() {
+    let parsed = parse("fn a() {}\n//! too late\nfn b() {}");
+    assert_eq!(
+        parsed
+            .diagnostics
+            .iter()
+            .map(|d| d.message.as_str())
+            .collect::<Vec<_>>(),
+        ["inner doc comments (`//!`) are only allowed at the start of a file, module or block"]
+    );
+    assert_eq!(
+        parsed.file.items.len(),
+        2,
+        "parsing continues past the error"
+    );
+}
+
+#[test]
+fn inner_doc_comments_in_modules_and_blocks() {
+    ok(
+        "mod m {\n    //! Module docs.\n    fn f() {\n        //! Block docs.\n        let x = 1;\n    }\n}",
+    );
+}
+
+#[test]
+fn raw_string_literals() {
+    let e = tail_expr(r###"r#"say "hi""#"###);
+    let ExprKind::Lit(lit) = e.kind else { panic!() };
+    assert_eq!(lit.kind, LitKind::Str);
+    assert_eq!(lit.text, r###"r#"say "hi""#"###);
+    ok(r####"const Q: &str = r##"a "# b"##; const B: &[u8] = br"\x";"####);
+}
+
+#[test]
+fn no_follow_on_errors_after_unterminated_raw_string() {
+    assert_eq!(
+        messages("fn f() {\n    let s = r#\"never closed\n}\n"),
+        ["unterminated raw string"]
+    );
+    assert_eq!(
+        messages("fn f() {\n    /* never closed\n}\n"),
+        ["unterminated block comment"]
+    );
+}

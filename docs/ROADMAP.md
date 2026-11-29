@@ -20,9 +20,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Error recovery that keeps parsing and reports several errors
 - [x] `oxeon parse` CLI subcommand that dumps the AST
 - [x] Every file in `examples/syntax` parses
-- [ ] Doc comments as attributes (the lexer currently drops them)
-- [ ] Raw string literals in the lexer
-- [ ] Rich diagnostic rendering with source snippets
+- [x] Doc comments (`///`, `//!`) as `doc` attributes; block doc comments (`/** */`) are still plain comments
+- [x] Raw string literals (`r"…"`, `r#"…"#`, `br"…"`)
+- [x] Diagnostic rendering with source snippets, labels, notes and color
 
 ## M2: Semantics
 

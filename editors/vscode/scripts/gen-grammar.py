@@ -22,6 +22,7 @@ grammar = {
     "patterns": [
         {"include": "#comments"},
         {"include": "#attributes"},
+        {"include": "#raw-strings"},
         {"include": "#strings"},
         {"include": "#chars"},
         {"include": "#lifetimes"},
@@ -67,6 +68,18 @@ grammar = {
                 {"include": "#punctuation"},
                 {"include": "#operators"},
             ],
+        },
+        # r"...", r#"..."#, br##"..."##: ends at a quote followed by the same
+        # number of #. No escapes inside.
+        "raw-strings": {
+            "name": "string.quoted.double.raw.oxeon",
+            "begin": r'\b(b?r)(#*)(")',
+            "beginCaptures": {
+                "1": {"name": "string.quoted.byte.raw.oxeon"},
+                "3": {"name": "punctuation.definition.string.begin.oxeon"},
+            },
+            "end": r'(")(\2)',
+            "endCaptures": {"1": {"name": "punctuation.definition.string.end.oxeon"}},
         },
         "strings": {
             "name": "string.quoted.double.oxeon",

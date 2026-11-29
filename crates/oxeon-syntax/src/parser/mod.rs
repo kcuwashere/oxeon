@@ -12,8 +12,10 @@ mod pat;
 mod path;
 mod ty;
 
-use crate::ast::{self, AttrArgs, Attribute, Delimiter, Ident, Lifetime, SourceFile, TokenTree};
-use crate::lexer::{Token, TokenKind, lex};
+use crate::ast::{
+    self, AttrArgs, Attribute, Delimiter, Ident, Lifetime, Path, SourceFile, TokenTree,
+};
+use crate::lexer::{Token, TokenKind, lex_detailed};
 use oxeon_diagnostics::{Diagnostic, Span};
 
 use TokenKind as T;
@@ -30,9 +32,17 @@ pub struct Parse {
 
 /// Lexes and parses a whole source file.
 pub fn parse(source: &str) -> Parse {
-    let (tokens, mut diagnostics) = lex(source);
-    let mut parser = Parser::new(source, tokens);
+    let lexed = lex_detailed(source);
+    let mut diagnostics = lexed.diagnostics;
+    let mut parser = Parser::new(source, lexed.tokens);
     let file = parser.parse_file();
+    if lexed.truncated {
+        // The lexer already explained why the file ends early; errors about
+        // the missing rest would only be noise.
+        parser
+            .diagnostics
+            .retain(|d| !d.message.ends_with("found end of file"));
+    }
     diagnostics.append(&mut parser.diagnostics);
     diagnostics.sort_by_key(|d| d.span.start);
     Parse {
@@ -335,13 +345,49 @@ impl<'src> Parser<'src> {
 
     // ---- Attributes --------------------------------------------------------
 
-    /// Parses consecutive inner (`#![...]`) or outer (`#[...]`) attributes.
+    /// Parses consecutive inner (`#![...]`, `//!`) or outer (`#[...]`, `///`)
+    /// attributes. Doc comments become `doc` attributes, as in Rust.
     fn attrs(&mut self, inner: bool) -> Option<Vec<Attribute>> {
         let mut attrs = Vec::new();
-        while self.at(T::Pound) && self.nth_at(1, T::Not) == inner {
-            attrs.push(self.attr()?);
+        loop {
+            match self.peek() {
+                Some(T::Pound) if self.nth_at(1, T::Not) == inner => attrs.push(self.attr()?),
+                Some(T::OuterDocComment) if !inner => attrs.push(self.doc_attr(false)),
+                Some(T::InnerDocComment) if inner => attrs.push(self.doc_attr(true)),
+                // A `//!` among outer attributes: report it and keep going,
+                // rather than failing on whatever follows.
+                Some(T::InnerDocComment) => {
+                    let span = self.current_span();
+                    self.error(
+                        "inner doc comments (`//!`) are only allowed at the start of a file, module or block",
+                        span,
+                    );
+                    self.bump();
+                }
+                _ => break,
+            }
         }
         Some(attrs)
+    }
+
+    fn doc_attr(&mut self, inner: bool) -> Attribute {
+        let token = self.bump();
+        let text = &self.source[token.span.range()][3..]; // after `///` or `//!`
+        let ident = Ident {
+            name: "doc".to_owned(),
+            span: token.span,
+        };
+        let path = Path {
+            global: false,
+            segments: vec![ast::PathSegment { ident, args: None }],
+            span: token.span,
+        };
+        Attribute {
+            inner,
+            path,
+            args: AttrArgs::Doc(text.to_owned()),
+            span: token.span,
+        }
     }
 
     fn outer_attrs(&mut self) -> Option<Vec<Attribute>> {
@@ -389,6 +435,7 @@ impl<'src> Parser<'src> {
                     | T::Mod
                     | T::Static
                     | T::Pub
+                    | T::OuterDocComment
                     | T::Pound
             )
         ) || (self.at(T::Const) && matches!(self.nth(1), Some(T::Ident | T::Fn | T::Underscore)))

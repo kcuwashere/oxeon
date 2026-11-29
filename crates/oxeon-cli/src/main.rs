@@ -1,10 +1,12 @@
 //! `oxeon` command-line tool.
 
+use std::io::IsTerminal;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use clap::{Parser, Subcommand};
-use oxeon_compiler::Diagnostic;
+use oxeon_compiler::{Diagnostic, Severity};
+use oxeon_diagnostics::RenderOptions;
 
 #[derive(Parser)]
 #[command(name = "oxeon", version, about = "The Oxeon compiler")]
@@ -80,20 +82,33 @@ fn main() -> ExitCode {
     }
 }
 
-/// Prints diagnostics to stderr.
+/// Color only on a terminal, and never when NO_COLOR is set (https://no-color.org).
+fn use_color() -> bool {
+    std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+}
+
+/// Prints diagnostics to stderr, with source snippets.
 fn print_diagnostics(name: &str, source: &str, diagnostics: &[Diagnostic]) {
+    let options = RenderOptions { color: use_color() };
     for diagnostic in diagnostics {
-        eprintln!("{}", diagnostic.render_plain(name, source));
+        eprintln!("{}", diagnostic.render(name, source, options));
     }
 }
 
 /// Prints diagnostics and turns them into the process exit code.
 fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
     print_diagnostics(name, source, diagnostics);
-    let failed = diagnostics
+    let errors = diagnostics
         .iter()
-        .any(|d| d.severity == oxeon_compiler::Severity::Error);
-    if failed {
+        .filter(|d| d.severity == Severity::Error)
+        .count();
+    if errors > 0 {
+        let summary = format!("{errors} error{}", if errors == 1 { "" } else { "s" });
+        if use_color() {
+            eprintln!("\x1b[1;31merror\x1b[0m\x1b[1m: {summary}\x1b[0m");
+        } else {
+            eprintln!("error: {summary}");
+        }
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

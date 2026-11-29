@@ -95,6 +95,16 @@ test("embedded WAT", () => {
   assert.ok(!after[1].includes("meta.embedded.block.wat"));
 });
 
+test("raw strings", () => {
+  // A quote inside the raw string doesn't end it; `fn` after it is still code.
+  const src = 'let s = r#"say "hi" now"#; fn after() {}';
+  const tokens = tokenize(src);
+  const inner = tokens.find(([t]) => t.includes("hi"));
+  assert.ok(inner[1].includes("string.quoted.double.raw.oxeon"), inner[1].join(" "));
+  expectScope(src, "after", "entity.name.function.oxeon");
+  expectScope('br##"a "# b"##; fn x() {}', "x", "entity.name.function.oxeon");
+});
+
 test("numbers", () => {
   expectScope("1_000u32", "1_000u32", "constant.numeric.integer.decimal.oxeon");
   expectScope("0xFF", "0xFF", "constant.numeric.integer.hexadecimal.oxeon");
