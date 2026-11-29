@@ -59,6 +59,8 @@ body.play-page {
   display: flex;
   gap: 4px;
   overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ink-700) transparent;
 }
 
 .play-tab {

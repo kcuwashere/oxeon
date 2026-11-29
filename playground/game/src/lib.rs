@@ -104,6 +104,8 @@ pub fn app(canvas: Option<String>) -> App {
             api::draw_numbers,
             api::draw_outlines,
             api::apply_view,
+            api::draw_solids,
+            api::apply_view_3d,
         ),
     );
     app
@@ -140,7 +142,39 @@ impl Plugin for ModApi {
 struct HudText;
 
 fn setup(mut commands: Commands) {
-    commands.spawn(Camera2d);
+    // The 3D camera draws first, when a mod turns it on (`View3d`); the 2D
+    // camera draws over it (numbers, 2D shapes and outlines).
+    commands.spawn((
+        Camera3d::default(),
+        Camera {
+            order: 0,
+            is_active: false,
+            ..default()
+        },
+        // No lookup tables needed (the 3D feature set without them is smaller).
+        bevy::render::view::Tonemapping::Reinhard,
+        Transform::from_xyz(0.0, 6.0, 12.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.spawn((
+        Camera2d,
+        Camera {
+            order: 1,
+            ..default()
+        },
+    ));
+    commands.spawn((
+        DirectionalLight {
+            illuminance: 9_000.0,
+            shadow_maps_enabled: false,
+            ..default()
+        },
+        Transform::from_xyz(4.0, 10.0, 6.0).looking_at(Vec3::ZERO, Vec3::Y),
+    ));
+    commands.insert_resource(GlobalAmbientLight {
+        color: Color::WHITE,
+        brightness: 400.0,
+        ..default()
+    });
     commands.spawn((
         HudText,
         Text::new(""),

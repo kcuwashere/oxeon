@@ -99,6 +99,8 @@ fn emit(event: serde_json::Value) {
     });
 }
 
+// A Bevy system: its parameters are what it changes.
+#[allow(clippy::too_many_arguments)]
 fn apply_requests(
     mut loads: MessageWriter<LoadModSource>,
     mut unloads: MessageWriter<UnloadMod>,
@@ -107,6 +109,7 @@ fn apply_requests(
     mut hud: ResMut<crate::Hud>,
     mut view: ResMut<crate::api::View>,
     mut background: ResMut<crate::api::Background>,
+    mut view3d: ResMut<crate::api::View3d>,
 ) {
     for request in INBOX.with(|inbox| std::mem::take(&mut *inbox.borrow_mut())) {
         match request {
@@ -129,6 +132,7 @@ fn apply_requests(
                 *hud = crate::Hud::default();
                 *view = crate::api::View::default();
                 *background = crate::api::Background::default();
+                *view3d = crate::api::View3d::default();
             }
         }
     }
