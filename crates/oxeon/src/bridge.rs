@@ -146,6 +146,7 @@ pub(crate) fn run_system(
                 write_fields(
                     value.as_partial_reflect(),
                     &layout,
+                    &m.layouts,
                     &mut buf[at..at + layout.size as usize],
                 )?;
                 if *mutable {
@@ -182,7 +183,7 @@ pub(crate) fn run_system(
                     let mut out = Vec::new();
                     for value in (fns.read)(world, cursor) {
                         let mut bytes = vec![0; size];
-                        write_fields(value.as_ref(), &layout, &mut bytes)?;
+                        write_fields(value.as_ref(), &layout, &m.layouts, &mut bytes)?;
                         out.push(bytes);
                     }
                     out
@@ -308,6 +309,7 @@ pub(crate) fn run_system(
                                         write_fields(
                                             value.as_partial_reflect(),
                                             layout,
+                                            &m.layouts,
                                             &mut buf[at..at + size],
                                         )?;
                                     }
@@ -366,7 +368,12 @@ pub(crate) fn run_system(
                 let mut value = reflect
                     .reflect_mut(&mut entity)
                     .ok_or("a component disappeared")?;
-                read_fields(value.as_partial_reflect_mut(), &wb.layout, &bytes)?;
+                read_fields(
+                    value.as_partial_reflect_mut(),
+                    &wb.layout,
+                    &m.layouts,
+                    &bytes,
+                )?;
             }
             ComponentRef::Mod { id, .. } => {
                 if !write_bytes(world, wb.entity, *id, &bytes) {
@@ -431,7 +438,8 @@ fn apply_commands(
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                        let value = component_value(registration.type_info(), layout, &bytes)?;
+                        let value =
+                            component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
                         reflect.insert(
                             &mut world.entity_mut(e),
                             value.as_partial_reflect(),
@@ -460,7 +468,8 @@ fn apply_commands(
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                        let value = component_value(registration.type_info(), layout, &bytes)?;
+                        let value =
+                            component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
                         if !(fns.write)(world, value.as_partial_reflect()) {
                             return Err(format!("couldn't build a `{name}` message"));
                         }
@@ -484,10 +493,29 @@ fn apply_commands(
 fn component_value(
     info: &'static TypeInfo,
     layout: &Layout,
+    layouts: &HashMap<String, Layout>,
     bytes: &[u8],
 ) -> Result<Box<dyn PartialReflect>, String> {
     let field = |f: &oxeon_compiler::FieldLayout| -> Result<Box<dyn PartialReflect>, String> {
         let o = f.offset as usize;
+        // A struct field (`Vec3` in `Transform`): built the same way.
+        if let Some(inner) = layouts.get(&f.ty) {
+            let nested = match info {
+                TypeInfo::Struct(s) => s.field(&f.name).and_then(|f| f.type_info()),
+                TypeInfo::TupleStruct(s) => f
+                    .name
+                    .parse()
+                    .ok()
+                    .and_then(|i| s.field_at(i))
+                    .and_then(|f| f.type_info()),
+                _ => None,
+            }
+            .ok_or_else(|| format!("`{}.{}` has no type information", layout.name, f.name))?;
+            let sub = bytes
+                .get(o..o + inner.size as usize)
+                .ok_or("a component is cut short")?;
+            return component_value(nested, inner, layouts, sub);
+        }
         macro_rules! get {
             ($t:ty) => {{
                 let size = std::mem::size_of::<$t>();
@@ -574,12 +602,22 @@ fn field_mut<'a>(
     }
 }
 
-/// Serializes a component's fields into `out`, at the layout's offsets.
-fn write_fields(value: &dyn PartialReflect, layout: &Layout, out: &mut [u8]) -> Result<(), String> {
+/// Serializes a component's fields into `out`, at the layout's offsets
+/// (struct fields through their own layouts).
+fn write_fields(
+    value: &dyn PartialReflect,
+    layout: &Layout,
+    layouts: &HashMap<String, Layout>,
+    out: &mut [u8],
+) -> Result<(), String> {
     for f in &layout.fields {
         let v = field(value, &f.name)
             .ok_or_else(|| format!("`{}` has no field `{}`", layout.name, f.name))?;
         let o = f.offset as usize;
+        if let Some(inner) = layouts.get(&f.ty) {
+            write_fields(v, inner, layouts, &mut out[o..o + inner.size as usize])?;
+            continue;
+        }
         macro_rules! put {
             ($t:ty) => {{
                 let x = v
@@ -624,6 +662,7 @@ fn write_fields(value: &dyn PartialReflect, layout: &Layout, out: &mut [u8]) -> 
 fn read_fields(
     value: &mut dyn PartialReflect,
     layout: &Layout,
+    layouts: &HashMap<String, Layout>,
     bytes: &[u8],
 ) -> Result<(), String> {
     for f in &layout.fields {
@@ -631,6 +670,10 @@ fn read_fields(
         let v = field_mut(value, &f.name)
             .ok_or_else(|| format!("`{name}` has no field `{}`", f.name))?;
         let o = f.offset as usize;
+        if let Some(inner) = layouts.get(&f.ty) {
+            read_fields(v, inner, layouts, &bytes[o..o + inner.size as usize])?;
+            continue;
+        }
         macro_rules! get {
             ($t:ty) => {{
                 let size = std::mem::size_of::<$t>();

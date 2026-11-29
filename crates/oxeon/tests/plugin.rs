@@ -5,6 +5,7 @@ use bevy_asset::{AssetPlugin, AssetServer, Assets, Handle, LoadState};
 use bevy_ecs::prelude::*;
 use bevy_reflect::Reflect;
 use bevy_time::{TimePlugin, TimeUpdateStrategy};
+use bevy_transform::components::Transform;
 use oxeon::prelude::*;
 
 #[derive(Component, Reflect, Debug)]
@@ -49,6 +50,7 @@ fn game(assets: &str) -> App {
     .expose_to_mods::<Health>()
     .expose_to_mods::<Regen>()
     .expose_to_mods::<Score>()
+    .expose_to_mods::<Transform>()
     .init_resource::<Score>()
     .add_message::<Hit>()
     .add_message::<Scored>()
@@ -293,6 +295,50 @@ fn writes_the_bindings_file_for_editors() {
     assert!(!text.contains("struct Commands"), "{text}");
     assert!(oxeon_compiler::compile(&text).is_ok(), "{text}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn mods_use_components_whose_fields_are_structs() {
+    let mut app = game("tests");
+    let rust_side = app
+        .world_mut()
+        .spawn(Transform::from_xyz(5.0, 0.0, 0.0))
+        .id();
+    load(&mut app, "mods/moves.ox");
+    for _ in 0..3 {
+        app.update();
+    }
+    let mut q = app.world_mut().query::<(Entity, &Transform)>();
+    let all: Vec<(Entity, Transform)> = q.iter(app.world()).map(|(e, t)| (e, *t)).collect();
+    assert_eq!(all.len(), 2, "the game's entity and the mod's");
+    let (_, game_t) = all.iter().find(|(e, _)| *e == rust_side).unwrap();
+    // `drift` ran in each update after loading, 100 ms each: +1 per frame.
+    assert!(game_t.translation.x > 5.5, "{game_t:?}");
+    assert_eq!((game_t.translation.y, game_t.scale.y), (0.0, 2.0));
+    let (_, mod_t) = all.iter().find(|(e, _)| *e != rust_side).unwrap();
+    assert_eq!((mod_t.translation.y, mod_t.translation.z), (2.0, 3.0));
+    assert_eq!(
+        mod_t.rotation,
+        bevy_transform::components::Transform::IDENTITY.rotation
+    );
+    assert_eq!(mod_t.scale.y, 2.0);
+    // Unchanged fields of the game's entity are left alone.
+    assert_eq!(game_t.rotation, Transform::IDENTITY.rotation);
+}
+
+#[test]
+fn transform_bindings_declare_its_field_types() {
+    let app = game("tests");
+    let bindings = app.world().resource::<oxeon::OxeonBindings>();
+    let text = &bindings.declarations;
+    assert!(
+        text.contains("pub struct Vec3 {\n    pub x: f32,\n    pub y: f32,\n    pub z: f32,\n}"),
+        "{text}"
+    );
+    assert!(text.contains("pub struct Quat {"), "{text}");
+    assert!(text.contains("pub struct Transform {\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}"), "{text}");
+    // Declared once, though `Transform` uses `Vec3` twice.
+    assert_eq!(text.matches("pub struct Vec3").count(), 1, "{text}");
 }
 
 #[test]

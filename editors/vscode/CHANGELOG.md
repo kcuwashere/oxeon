@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The game's bindings can include structs used as fields, such as `Transform`'s `Vec3` and `Quat`.
 - `Box<T>` and `Box<dyn Trait>` are typed: `*b`, methods and fields through a box, and `if`/`match` branches that become a `Box<dyn Trait>`.
 - Rust's methods on numbers (`count_ones`, `sqrt`, `round`, `min`, `to_bits`, ...) are known, with their docs, and `u8::MAX`-style limits have their type.
 - `wat! { .. }` blocks are no longer highlighted as WebAssembly text: Oxeon reaches WebAssembly instructions through Rust's primitive methods instead.

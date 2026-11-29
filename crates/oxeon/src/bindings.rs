@@ -9,7 +9,8 @@ use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::ReflectComponent;
 use bevy_reflect::{TypeInfo, TypeRegistry};
 
-/// Field types a binding can use: those with a fixed memory layout.
+/// Field types a binding can use as they are (structs of them are declared
+/// too): those with a fixed memory layout.
 const PRIMITIVES: &[&str] = &[
     "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "bool",
     "char",
@@ -53,6 +54,9 @@ pub(crate) fn generate(
         messages: HashMap::new(),
     };
     let mut problems = Vec::new();
+    // Structs used as fields (`Vec3` in `Transform`), declared once, by
+    // name, with their type paths.
+    let mut declared: HashMap<String, &'static str> = HashMap::new();
     let kinds = exposed
         .iter()
         .map(|id| (id, false))
@@ -69,25 +73,16 @@ pub(crate) fn generate(
             ));
             continue;
         }
-        let declaration = match info {
-            TypeInfo::Struct(s) if s.field_len() == 0 => Ok(format!("pub struct {name};\n")),
-            TypeInfo::Struct(s) => s
-                .iter()
-                .map(|f| {
-                    primitive(f.type_path()).map(|ty| format!("    pub {}: {ty},\n", f.name()))
-                })
-                .collect::<Result<String, String>>()
-                .map(|fields| format!("pub struct {name} {{\n{fields}}}\n")),
-            TypeInfo::TupleStruct(s) => s
-                .iter()
-                .map(|f| primitive(f.type_path()).map(|ty| format!("pub {ty}")))
-                .collect::<Result<Vec<String>, String>>()
-                .map(|fields| format!("pub struct {name}({});\n", fields.join(", "))),
-            _ => Err("it isn't a struct".to_owned()),
-        };
+        let mut nested = String::new();
+        // A type that can't be exposed declares nothing, nested types included.
+        let before = declared.clone();
+        let declaration = declare(info, &mut declared, &mut nested);
+        if declaration.is_err() {
+            declared = before;
+        }
         match declaration {
             Ok(text) => {
-                let declaration = format!("/// The game's `{name}`.\n{text}");
+                let declaration = format!("{nested}/// The game's `{name}`.\n{text}");
                 bindings.prelude.push_str(&declaration);
                 bindings.declarations.push_str(&declaration);
                 if is_message {
@@ -100,6 +95,64 @@ pub(crate) fn generate(
         }
     }
     (bindings, problems)
+}
+
+/// The Oxeon declaration of an exposed type's fields: numbers, `bool`,
+/// `char`, and structs of those, whose own declarations go into `nested`
+/// (each once).
+fn declare(
+    info: &'static TypeInfo,
+    declared: &mut HashMap<String, &'static str>,
+    nested: &mut String,
+) -> Result<String, String> {
+    let name = info.type_path_table().short_path();
+    let mut field_ty = |type_path: &str,
+                        info: Option<&'static TypeInfo>|
+     -> Result<String, String> {
+        if let Ok(p) = primitive(type_path) {
+            return Ok(p.to_owned());
+        }
+        let Some(info @ (TypeInfo::Struct(_) | TypeInfo::TupleStruct(_))) = info else {
+            return Err(format!(
+                "its field of type `{type_path}` isn't a number, `bool`, `char` or a struct of those"
+            ));
+        };
+        if info.generics().iter().next().is_some() {
+            return Err(format!("its field of type `{type_path}` is generic"));
+        }
+        let short = info.type_path_table().short_path().to_owned();
+        match declared.get(&short) {
+            Some(path) if *path == info.type_path() => {}
+            Some(path) => {
+                return Err(format!(
+                    "its field of type `{type_path}` has the same name as `{path}`, which is exposed too"
+                ));
+            }
+            None => {
+                declared.insert(short.clone(), info.type_path());
+                let text = declare(info, declared, nested)?;
+                nested.push_str(&format!("/// The game's `{short}`.\n{text}"));
+            }
+        }
+        Ok(short)
+    };
+    match info {
+        TypeInfo::Struct(s) if s.field_len() == 0 => Ok(format!("pub struct {name};\n")),
+        TypeInfo::Struct(s) => s
+            .iter()
+            .map(|f| {
+                field_ty(f.type_path(), f.type_info())
+                    .map(|ty| format!("    pub {}: {ty},\n", f.name()))
+            })
+            .collect::<Result<String, String>>()
+            .map(|fields| format!("pub struct {name} {{\n{fields}}}\n")),
+        TypeInfo::TupleStruct(s) => s
+            .iter()
+            .map(|f| field_ty(f.type_path(), f.type_info()).map(|ty| format!("pub {ty}")))
+            .collect::<Result<Vec<String>, String>>()
+            .map(|fields| format!("pub struct {name}({});\n", fields.join(", "))),
+        _ => Err("it isn't a struct".to_owned()),
+    }
 }
 
 fn primitive(type_path: &str) -> Result<&str, String> {

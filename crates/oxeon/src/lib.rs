@@ -48,7 +48,8 @@
 //! `MessageReader`/`MessageWriter` (the game's messages and their own), and
 //! `Query`s over exposed components and components the mod defines, with
 //! `Entity` and `With`, `Without`, `Changed` and `Added` filters, and run in
-//! `Startup` and `Update`. Fields must be numbers, `bool` or `char`.
+//! `Startup` and `Update`. Fields must be numbers, `bool`, `char`, or
+//! structs of those, such as `Transform`.
 
 mod asset;
 mod bindings;
@@ -136,7 +137,8 @@ impl Plugin for OxeonPlugin {
 /// Lets a game choose which of its types mods can use.
 pub trait OxeonAppExt {
     /// Makes a component or resource available to mods, under its type
-    /// name. Its fields must be numbers, `bool` or `char`, and it needs
+    /// name. Its fields must be numbers, `bool`, `char`, or structs of those
+    /// (like `Transform`'s `Vec3`s, which are declared too), and it needs
     /// `#[derive(Reflect)]` with `#[reflect(Component)]` (or
     /// `#[reflect(Resource)]`).
     fn expose_to_mods<T: Component + Reflect + GetTypeRegistration + TypePath>(
@@ -145,7 +147,8 @@ pub trait OxeonAppExt {
 
     /// Lets mods read and send a message type with `MessageReader<M>` and
     /// `MessageWriter<M>`. Add it to the app as usual too (`add_message`).
-    /// Its fields must be numbers, `bool` or `char`, and it needs
+    /// Its fields must be numbers, `bool`, `char`, or structs of those, and it
+    /// needs
     /// `#[derive(Reflect)]`.
     fn expose_message_to_mods<
         M: bevy_ecs::message::Message

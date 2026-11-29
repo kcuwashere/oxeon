@@ -24,6 +24,9 @@ bevy_tasks.workspace = true
 bevy_time.workspace = true
 oxeon-diagnostics.workspace = true
 
+[dev-dependencies]
+bevy_transform.workspace = true
+
 [features]
 # Recompile mods when their files change (Bevy's asset file watcher).
 hot-reload = ["bevy_asset/file_watcher"]
