@@ -20,6 +20,12 @@ bevy_ecs.workspace = true
 bevy_log.workspace = true
 bevy_reflect.workspace = true
 bevy_tasks.workspace = true
+bevy_time.workspace = true
+oxeon-diagnostics.workspace = true
+
+[features]
+# Recompile mods when their files change (Bevy's asset file watcher).
+hot-reload = ["bevy_asset/file_watcher"]
 
 [package.metadata.docs.rs]
 all-features = true

@@ -34,6 +34,7 @@ bevy_ecs = "0.20"
 bevy_log = "0.20"
 bevy_reflect = "0.20"
 bevy_tasks = "0.20"
+bevy_time = "0.20"
 
 # CLI
 clap = { version = "4", features = ["derive"] }

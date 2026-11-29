@@ -14,7 +14,9 @@ pub use oxeon_syntax::{Token, TokenKind};
 /// File extension for Oxeon source files.
 pub const SOURCE_EXTENSION: &str = "ox";
 
-pub use oxeon_codegen::FunctionInfo;
+pub use oxeon_codegen::{
+    FieldLayout, FunctionInfo, Layout, QueryComponent, SystemInfo, SystemParam,
+};
 
 pub struct Compiled {
     pub wasm: Vec<u8>,
@@ -22,6 +24,10 @@ pub struct Compiled {
     pub warnings: Vec<Diagnostic>,
     /// The functions the module exports.
     pub functions: Vec<FunctionInfo>,
+    /// The Bevy systems among them, and how to call them.
+    pub systems: Vec<SystemInfo>,
+    /// Memory layouts of the structs the module uses.
+    pub layouts: Vec<Layout>,
 }
 
 /// Compiles one source file to a WebAssembly module.
@@ -29,6 +35,49 @@ pub struct Compiled {
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_with_prelude(source, "")
+}
+
+/// Compiles `source` together with `prelude`: declarations the host
+/// provides, such as the game's components (see the `oxeon` crate). The
+/// mod sees them as if it had declared them itself.
+///
+/// Diagnostics point into `source`; problems inside the prelude are
+/// reported as errors at the start of the file, and its warnings and notes
+/// are dropped.
+pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
+    if prelude.is_empty() {
+        return compile_text(source);
+    }
+    let text = format!("{source}\n{prelude}");
+    let end = source.len() as u32;
+    let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {
+        diagnostics
+            .into_iter()
+            .filter_map(|mut d| {
+                if d.span.start < end {
+                    return Some(d);
+                }
+                if d.severity != Severity::Error {
+                    return None;
+                }
+                d.message = format!("in the host bindings: {}", d.message);
+                d.span = Span::new(0, 0);
+                d.labels.clear();
+                Some(d)
+            })
+            .collect()
+    };
+    match compile_text(&text) {
+        Ok(mut compiled) => {
+            compiled.warnings = remap(compiled.warnings);
+            Ok(compiled)
+        }
+        Err(errors) => Err(remap(errors)),
+    }
+}
+
+fn compile_text(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     let parsed = oxeon_syntax::parse(source);
     let diagnostics = parsed.diagnostics;
     // Resolve names only once the file parses; errors in a half-parsed file
@@ -56,6 +105,8 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
         wasm: output.wasm,
         warnings,
         functions: output.functions,
+        systems: output.systems,
+        layouts: output.layouts,
     })
 }
 

@@ -6,25 +6,32 @@ Mods are written in a subset of Rust, compiled to WebAssembly and run sandboxed 
 
 ```rust
 // mods/regen.ox
-#[derive(Component, Reflect)]
-struct Regen { per_sec: f32 }
-
 fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
     for (mut hp, regen) in &mut q {
         hp.0 += regen.per_sec * time.delta_secs();
     }
 }
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, regen);
+}
 ```
 
 ```rust
 // In the game
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Health(f32);
+
 App::new()
     .add_plugins(DefaultPlugins)
     .add_plugins(oxeon::OxeonPlugin::default())
+    .expose_to_mods::<Health>() // mods see the game's real types
+    .expose_to_mods::<Regen>()
     .run();
 ```
 
-> **Status:** early development. The lexer, parser, language server, VS Code extension, sandboxed runtime and Bevy asset loading work. Type checking is next. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** early development. Mods run in Bevy: systems that take `Res<Time>` and `Query`s over the game's components run in `Startup` and `Update`, with fuel limits and hot reloading. The compiler handles a first slice of the language (numbers, structs, control flow, methods); generics, traits, enums in codegen, mod-defined components and `Commands` come next. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Features (planned)
 
@@ -54,6 +61,7 @@ The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ```sh
 cargo test --workspace
+cargo run -p oxeon --example regen        # a headless game running a mod
 cargo run -p oxeon-cli -- parse examples/mods/regen.ox
 ```
 
