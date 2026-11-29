@@ -1,0 +1,56 @@
+# Release notes and changelog
+
+> What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-runtime, ...) and the VS Code extension.
+
+Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
+
+## Unreleased
+
+Merged, not yet released:
+
+- Reflection for mods' own types: `oxeon::reflect::ModTypes`, with fields, types, offsets, docs and component ids, and values as `DynamicStruct`.
+- Saving and loading mods' data by field name with serde (`oxeon::save`).
+- Hot reloads keep data when a component's or resource's fields change; `#[oxeon(was = "old")]` follows a renamed field, and `add_mod_migration` rewrites values.
+- A system that spawns an entity and stores its id in another component in the same run stores the real id; `Entity::PLACEHOLDER`.
+- `vec![..]` elements coerce to an expected `Box<dyn Trait>`.
+
+## 0.0.6 (VS Code extension 0.0.8)
+
+- A formatter: `oxeon fmt [--check]`, formatting in the language server, and format on save in VS Code (on by default).
+- Deref coercion: `&arena` where `arena: Res<Arena>` passes as `&Arena`, and `&mut x` for a `ResMut`.
+- Calling a method on a number of unknown type (`let x = 2.0; x.cos()`) is an error, as in Rust.
+- `OxeonAppExt::add_mod_source`: a game gives mods its own Oxeon code.
+- `ModReport::Loaded` carries the compiler's notes.
+- `OxeonPlugin::restart_on_reload`.
+- The playground: a general game API (shapes, numbers, outlines, keyboard, mouse, camera, sound), share links, and new examples.
+
+## 0.0.5 (VS Code extension 0.0.7)
+
+- Logging: `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!`, with Rust's format strings.
+- Mods' own resources: `#[derive(Resource)]` with `init_resource` and `insert_resource`.
+- Random numbers: `rand::random`, `random_range`, `random_bool`.
+- Bevy's math types in every mod (`Vec2`, `Vec3`, `Vec4`, `Quat`), operators on your own types through `std::ops`, and the float math functions.
+- Mods from source text (`LoadModSource`, `UnloadMod`) and `ModReport`.
+- The [playground](/play/).
+
+## 0.0.4 (VS Code extension 0.0.6)
+
+- Traits: bounds, default methods and `&dyn Trait`. `Box<T>` and `Box<dyn Trait>`.
+- The borrow checker. A heap, `Vec<T>` and `vec![..]`.
+- Rust's methods on numbers. Components with struct fields (`Transform`).
+- A browser backend for the runtime, with fuel counted by the compiler.
+- Tab completion for the CLI.
+
+## 0.0.3 (VS Code extension 0.0.5)
+
+- Enums and `match`, generic structs and enums, `Option`, `Result` and `?`, closures, and monomorphization.
+- Commands, `Entity` in queries, `With`/`Without`/`Changed`/`Added` filters, resources, messages, and components defined by mods.
+
+## 0.0.2 (VS Code extension 0.0.4)
+
+- The type checker and code generation: mods compile to WebAssembly and run in Bevy games.
+- `oxeon run`. The language server: completion, rename, hover, inlay hints and more.
+
+## 0.0.1
+
+- The parser, the language server and the VS Code extension.

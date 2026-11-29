@@ -1,0 +1,75 @@
+# ECS components
+
+> Using the game's components in a mod, declaring a mod's own components, and spawning, inserting and despawning with Commands.
+
+## The game's components
+
+A mod uses the components the game exposes (`app.expose_to_mods::<Health>()`) by name, without declaring them. The compiler gets their definitions from the game's type registry, so a mod is type-checked against the real fields:
+
+```oxeon
+fn heal(mut q: Query<&mut Health>) {
+    for mut hp in &mut q {
+        hp.current = hp.max;
+    }
+}
+```
+
+Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, or structs of those, like `Transform` (with `Vec3` and `Quat`).
+
+## A mod's own components
+
+A struct with `#[derive(Component)]` is a component. It becomes a Bevy component named after the mod (`mods/regen.ox::Shield`), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.
+
+```oxeon
+#[derive(Component)]
+struct Shield {
+    strength: f32,
+}
+
+fn protect(mut commands: Commands, q: Query<(Entity, &Health), Without<Shield>>) {
+    for (e, hp) in &q {
+        if hp.current < hp.max * 0.25 {
+            commands.entity(e).insert(Shield { strength: 50.0 });
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, protect);
+}
+```
+
+Only the mod that declares a component sees it.
+
+## Commands
+
+`Commands` queues changes, applied after the system returns, in order, as in Bevy:
+
+| Call | Does |
+|---|---|
+| `commands.spawn(component)`, `spawn((a, b))` | Spawns an entity with a component or a tuple of them; returns `EntityCommands` |
+| `.id()` | The new entity, usable at once (in components, queries next frame) |
+| `commands.entity(e).insert(component)` | Adds or replaces components |
+| `commands.entity(e).despawn()` | Removes the entity |
+
+```oxeon
+#[derive(Component)]
+struct Follows {
+    target: Entity,
+}
+
+fn spawn_pair(mut commands: Commands) {
+    let leader = commands.spawn(Health { current: 10.0, max: 10.0 }).id();
+    commands.spawn((Health { current: 5.0, max: 5.0 }, Follows { target: leader }));
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn_pair);
+}
+```
+
+An entity spawned and stored in the same system run (`target: leader` above) gets its real id when the commands are applied.
+
+## Not yet
+
+Components whose fields are enums, `Vec`s, strings or references; removing a single component; relationships and hooks.

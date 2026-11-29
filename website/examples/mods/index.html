@@ -31,6 +31,7 @@
       </a>
       <nav aria-label="Main">
         <ul>
+          <li><a href="/docs/latest/">Docs</a></li>
           <li><a href="/learn/">Learn</a></li>
           <li><a href="/examples/" aria-current="page">Examples</a></li>
           <li><a href="/play/">Playground</a></li>
@@ -49,6 +50,8 @@
       <div class="status status-works"><span class="pill pill-done">Works today</span><p>Every mod on this page runs in Bevy today. They&rsquo;re the mods Oxeon&rsquo;s own test suite runs (<code>crates/oxeon/tests/plugin.rs</code>), and the regen mod is the <code>cargo run -p oxeon --example regen</code> demo.</p></div>
       <article class="prose">
 <p>In these mods, <code>Health</code>, <code>Regen</code>, <code>Score</code>, <code>Hit</code>, <code>Scored</code> and <code>Time</code> are types from the game. The game makes components and resources available with <code>app.expose_to_mods::&lt;T&gt;()</code>, and message types with <code>app.expose_message_to_mods::&lt;M&gt;()</code>. In the demo game, <code>Health</code> has <code>current</code> and <code>max</code> fields; in the test game it&rsquo;s a tuple struct, <code>Health(f32)</code>, so those mods write <code>hp.0</code>.</p>
+<h2 id="regen-rs-the-game">regen.rs: the game</h2>
+<p>The Rust side of the demo: a headless Bevy app that declares <code>Health</code> and <code>Regen</code>, exposes them to mods with <code>expose_to_mods</code>, spawns three units, and loads <code>regen.ox</code> by spawning <code>OxeonMod</code> with an asset handle. In a game with a window, <code>DefaultPlugins</code> replaces the headless plugins. The test game behind the other mods is set up the same way (<code>game()</code> in <code>crates/oxeon/tests/plugin.rs</code>).</p>
 <h2 id="regen-ox-the-demo">regen.ox: the demo</h2>
 <p>Heals every entity that has both <code>Health</code> and <code>Regen</code>, scaled by the frame time and capped at <code>max</code>. The query only matches entities with both components, so the demo&rsquo;s statue, which has no <code>Regen</code>, isn&rsquo;t touched. With <code>--features hot-reload</code>, changing the mod while the demo runs takes effect within a frame.</p>
 <figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/regen.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/regen.ox</span></div>
@@ -286,7 +289,119 @@
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/broken.ox">crates/oxeon/tests/mods/broken.ox on GitHub</a></p>
+<h2 id="regen-rs">regen.rs</h2>
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/regen.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/regen.rs</span></div>
+<pre><code><span class="c">//! A headless game whose health regeneration is written as an Oxeon mod</span>
+<span class="c">//! (`examples/assets/mods/regen.ox`).</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example regen</span>
+<span class="c">//! cargo run -p oxeon --example regen --features hot-reload   # edit the mod while it runs</span>
+<span class="c">//! ```</span>
 
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>, <span class="t">Update</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_log::<span class="t">LogPlugin</span>;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::{<span class="t">Time</span>, <span class="t">TimePlugin</span>};
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span> {
+    current: <span class="t">f32</span>,
+    max: <span class="t">f32</span>,
+}
+
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Regen</span> {
+    per_sec: <span class="t">f32</span>,
+}
+
+<span class="a">#[derive(Component)]</span>
+<span class="k">struct</span> <span class="t">Name</span>(&amp;<span class="a">'static</span> <span class="t">str</span>);
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>((
+        <span class="t">Name</span>(<span class="s">"knight"</span>),
+        <span class="t">Health</span> {
+            current: <span class="n">20.0</span>,
+            max: <span class="n">100.0</span>,
+        },
+        <span class="t">Regen</span> { per_sec: <span class="n">15.0</span> },
+    ));
+    commands.<span class="f">spawn</span>((
+        <span class="t">Name</span>(<span class="s">"troll"</span>),
+        <span class="t">Health</span> {
+            current: <span class="n">50.0</span>,
+            max: <span class="n">200.0</span>,
+        },
+        <span class="t">Regen</span> { per_sec: <span class="n">40.0</span> },
+    ));
+    commands.<span class="f">spawn</span>((
+        <span class="t">Name</span>(<span class="s">"statue"</span>),
+        <span class="t">Health</span> {
+            current: <span class="n">10.0</span>,
+            max: <span class="n">10.0</span>,
+        },
+    ));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/regen.ox"</span>)));
+}
+
+<span class="c">/// Prints everyone's health twice a second, and stops after a few seconds</span>
+<span class="c">/// (unless hot reloading is on).</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    time: <span class="t">Res</span>&lt;<span class="t">Time</span>&gt;,
+    <span class="k">mut</span> next: <span class="t">Local</span>&lt;<span class="t">f32</span>&gt;,
+    q: <span class="t">Query</span>&lt;(&amp;<span class="t">Name</span>, &amp;<span class="t">Health</span>)&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">if</span> time.<span class="f">elapsed_secs</span>() &lt; *next {
+        <span class="k">return</span>;
+    }
+    *next += <span class="n">0.5</span>;
+    <span class="k">let</span> line: <span class="t">Vec</span>&lt;<span class="t">String</span>&gt; = q
+        .<span class="f">iter</span>()
+        .<span class="f">map</span>(|(name, hp)| <span class="f">format!</span>(<span class="s">"{} {:&gt;5.1}/{:&lt;5.1}"</span>, name.<span class="n">0</span>, hp.current, hp.max))
+        .<span class="f">collect</span>();
+    <span class="f">println!</span>(<span class="s">"{:&gt;4.1}s  {}"</span>, time.<span class="f">elapsed_secs</span>(), line.<span class="f">join</span>(<span class="s">"   "</span>));
+    <span class="k">if</span> !<span class="f">cfg!</span>(feature = <span class="s">"hot-reload"</span>) &amp;&amp; time.<span class="f">elapsed_secs</span>() &gt;= <span class="n">5.0</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_secs_f64</span>(<span class="n">1.0</span> / <span class="n">30.0</span>)),
+            <span class="t">LogPlugin</span>::<span class="f">default</span>(),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span> {
+                <span class="c">// Editors read this to know the game's types in the mods.</span>
+                bindings_file: <span class="t">Some</span>(
+                    std::path::<span class="t">Path</span>::<span class="f">new</span>(<span class="f">env!</span>(<span class="s">"CARGO_MANIFEST_DIR"</span>))
+                        .<span class="f">join</span>(<span class="s">"examples/assets/oxeon-bindings.ox"</span>),
+                ),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Regen</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">Update</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/regen.rs">crates/oxeon/examples/regen.rs on GitHub</a></p>
       </article>
       <nav class="pager-links" aria-label="More examples"><a href="/examples/">&larr; All examples</a><a href="/examples/basics/">Basics &rarr;</a></nav>
     </div>

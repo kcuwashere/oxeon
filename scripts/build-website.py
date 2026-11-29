@@ -5,6 +5,9 @@
   website/content/examples.toml  -> website/examples/index.html, website/examples/<slug>/index.html
   (both, plus the .ox files)     -> website/llms.txt, website/llms-full.txt, website/sitemap.xml
   (the crawler policy below)     -> website/robots.txt
+  website/content/docs.toml, docs/*.md
+                                 -> website/docs/latest/<page>/, website/docs/<version>/<page>/
+                                    (earlier versions' directories are kept, frozen)
 
 The example pages embed the .ox files from the repository, so they can't drift
 from the examples. Run it after changing any of those sources:
@@ -147,12 +150,22 @@ def markdown(text: str, code_labels: dict | None = None) -> tuple[str, list[tupl
             i += 1
             continue
         if line.startswith("```"):
-            lang = line[3:].strip()
+            info = line[3:].strip()
+            lang, _, flag = info.split(" ")[0].partition(",")
             j = i + 1
             while not lines[j].startswith("```"):
                 j += 1
             code = "\n".join(lines[i + 1:j])
             label = ""
+            # ```rust file=path anchor=name: the code is (part of) a file in
+            # the repository, so it's the code that builds and runs.
+            attrs = dict(a.split("=", 1) for a in info.split(" ")[1:] if "=" in a)
+            if "file" in attrs:
+                code = include_code(attrs["file"], attrs.get("anchor"))
+                out.append(code_window(code, lang, attrs["file"].rsplit("/", 1)[-1]))
+                out.append(f'<p class="source-link"><a href="{SOURCE}/{attrs["file"]}">{html.escape(attrs["file"])} on GitHub</a></p>')
+                i = j + 1
+                continue
             first = code.split("\n", 1)[0]
             m = re.match(r"//\s*(\S+\.(?:ox|rs))$", first)
             if m:
@@ -160,7 +173,7 @@ def markdown(text: str, code_labels: dict | None = None) -> tuple[str, list[tupl
             elif lang in ("rust",):
                 label = "src/main.rs" if "fn main" in code else "Rust"
             elif lang in ("oxeon", "ox"):
-                label = "Oxeon"
+                label = "Oxeon (planned, not compiled yet)" if flag == "ignore" else "Oxeon"
             elif lang in ("sh", "shell", "console"):
                 label = "Terminal"
             out.append(code_window(code, lang, label))
@@ -211,13 +224,25 @@ def markdown(text: str, code_labels: dict | None = None) -> tuple[str, list[tupl
     return "\n".join(out), toc
 
 
+def include_code(path: str, anchor: str | None) -> str:
+    """A repository file, or the part of it between `// ANCHOR: name` and
+    `// ANCHOR_END: name` (mdBook's convention), without anchor lines."""
+    text = (ROOT / path).read_text()
+    if anchor:
+        m = re.search(rf"// ANCHOR: {re.escape(anchor)}\n(.*?)// ANCHOR_END: {re.escape(anchor)}\n", text, re.S)
+        if not m:
+            raise SystemExit(f"{path} has no anchor `{anchor}`")
+        text = m.group(1)
+    return "\n".join(l for l in text.rstrip("\n").split("\n") if not re.match(r"\s*// ANCHOR(_END)?: ", l))
+
+
 # ---- Page template ----
 
-NAV = [("/learn/", "Learn"), ("/examples/", "Examples"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
+NAV = [("/docs/latest/", "Docs"), ("/learn/", "Learn"), ("/examples/", "Examples"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
 
 
-def page(path: str, title: str, description: str, body: str, section: str) -> str:
-    url = ORIGIN + path
+def page(path: str, title: str, description: str, body: str, section: str, canonical: str | None = None) -> str:
+    url = ORIGIN + (canonical or path)
     current = ' aria-current="page"'
     wide = ' class="nav-wide"'
     nav = "\n".join(
@@ -419,6 +444,143 @@ def build_example_index(examples: list[dict]) -> str:
     return page("/examples/", "Examples", description, content, "Examples")
 
 
+# ---- Documentation pages (/docs/<version>/) ----
+
+def read_docs() -> list[dict]:
+    """The pages in docs.toml order: slug, group, title, description, body."""
+    index = tomllib.loads((CONTENT / "docs.toml").read_text())
+    pages = []
+    for group in index["group"]:
+        for slug in group["pages"]:
+            text = (CONTENT / "docs" / f"{slug}.md").read_text()
+            title = re.match(r"# (.*)", text).group(1)
+            description = re.search(r"^> (.*)$", text, re.M).group(1)
+            body = re.sub(r"^> .*\n", "", text.split("\n", 1)[1], count=1, flags=re.M).strip()
+            pages.append({"slug": slug, "group": group["title"], "title": title,
+                          "description": description, "body": body})
+    return pages
+
+
+def doc_versions(current: str) -> list[str]:
+    """The versions with documentation: the current one and frozen earlier ones, newest first."""
+    found = {p.name for p in (SITE / "docs").glob("*") if p.is_dir() and re.fullmatch(r"\d+\.\d+\.\d+", p.name)}
+    found.add(current)
+    return sorted(found, key=lambda v: tuple(int(x) for x in v.split(".")), reverse=True)
+
+
+def docs_sidebar(pages: list[dict], base: str, current_slug: str | None, version: str, all_versions: list[str]) -> str:
+    groups, out = [], []
+    for p in pages:
+        if p["group"] not in groups:
+            groups.append(p["group"])
+    for g in groups:
+        items = "".join(
+            f'<li><a href="{base}{p["slug"]}/"{" aria-current=\"page\"" if p["slug"] == current_slug else ""}>{html.escape(p["title"])}</a></li>'
+            for p in pages if p["group"] == g
+        )
+        out.append(f'<p class="docs-group">{html.escape(g)}</p><ul>{items}</ul>')
+    versions = " ".join(
+        f'<a href="/docs/{v}/"{" aria-current=\"true\"" if v == version else ""}>{v}</a>' for v in all_versions
+    )
+    return (f'<nav class="docs-nav" aria-label="Documentation">'
+            f'<p class="docs-version">Oxeon {version} &middot; <a href="/docs/latest/">latest</a></p>'
+            f'{"".join(out)}<p class="docs-group">Versions</p><p class="docs-versions">{versions}</p></nav>')
+
+
+def build_doc_page(pages: list[dict], i: int, base: str, version: str, all_versions: list[str], canonical: str) -> str:
+    p = pages[i]
+    body, toc = markdown(p["body"])
+    prev = pages[i - 1] if i > 0 else None
+    nxt = pages[i + 1] if i + 1 < len(pages) else None
+    pager = []
+    if prev:
+        pager.append(f'<a href="{base}{prev["slug"]}/">&larr; {html.escape(prev["title"])}</a>')
+    if nxt:
+        pager.append(f'<a href="{base}{nxt["slug"]}/">{html.escape(nxt["title"])} &rarr;</a>')
+    toc_html = "".join(f'<li><a href="#{a}">{t}</a></li>' for a, t in toc)
+    toc_block = f'<nav class="toc" aria-label="On this page"><p>On this page</p><ul>{toc_html}</ul></nav>' if len(toc) > 2 else ""
+    content = f"""      <div class="docs-layout">
+      {docs_sidebar(pages, base, p["slug"], version, all_versions)}
+      <div class="docs-main">
+      <p class="crumbs"><a href="/">Oxeon</a> / <a href="{base}">Docs</a> / {html.escape(p["group"])}</p>
+      <h1>{html.escape(p["title"])}</h1>
+      <p class="doc-lede">{inline(p["description"])}</p>
+      {toc_block}
+      <article class="prose">
+{body}
+      </article>
+      <nav class="pager-links" aria-label="More documentation">{"".join(pager)}</nav>
+      </div>
+      </div>"""
+    return page(f"{base}{p['slug']}/", p["title"], p["description"], content, "Docs", canonical=canonical)
+
+
+def build_doc_index(pages: list[dict], base: str, version: str, all_versions: list[str], canonical: str) -> str:
+    groups = []
+    for p in pages:
+        if p["group"] not in groups:
+            groups.append(p["group"])
+    sections = []
+    for g in groups:
+        cards = "".join(
+            f'<li class="feature example-card"><a href="{base}{p["slug"]}/"><div class="feature-head"><h3>{html.escape(p["title"])}</h3></div>'
+            f'<p>{inline(p["description"])}</p></a></li>'
+            for p in pages if p["group"] == g
+        )
+        sections.append(f'<h2 id="{slugify(g)}">{html.escape(g)}</h2><ul class="features example-grid">{cards}</ul>')
+    description = f"The Oxeon documentation for version {version}: the language, its Bevy ECS integration, the WebAssembly sandbox, the compiler, and troubleshooting."
+    content = f"""      <div class="docs-layout">
+      {docs_sidebar(pages, base, None, version, all_versions)}
+      <div class="docs-main">
+      <p class="crumbs"><a href="/">Oxeon</a> / Docs</p>
+      <h1>Oxeon documentation</h1>
+      <p class="doc-lede">For Oxeon {version}, the latest release. Every Oxeon example on these pages is compiled by the test suite; features that aren't implemented yet are marked as planned. New to Oxeon? Start with the <a href="{base}introduction/">introduction</a>, or try the <a href="/play/">playground</a>.</p>
+      <article class="prose">
+{"".join(sections)}
+      </article>
+      </div>
+      </div>"""
+    return page(base, "Documentation", description, content, "Docs", canonical=canonical)
+
+
+def build_docs(pages: list[dict], current: str) -> dict[str, str]:
+    """latest/ and the current version's copy (whose canonical is latest/)."""
+    out = {}
+    all_versions = doc_versions(current)
+    for base, canon in (("/docs/latest/", "/docs/latest/"), (f"/docs/{current}/", "/docs/latest/")):
+        rel = base.strip("/")
+        out[f"{rel}/index.html"] = build_doc_index(pages, base, current, all_versions, canon)
+        for i, p in enumerate(pages):
+            out[f"{rel}/{p['slug']}/index.html"] = build_doc_page(pages, i, base, current, all_versions, f"{canon}{p['slug']}/")
+    return out
+
+
+FROZEN = "<!-- frozen: an earlier release's documentation -->"
+
+
+def freeze_old_docs(current: str) -> dict[str, str]:
+    """Earlier versions' pages, as kept: canonical to themselves, links to
+    their own version, and a banner pointing at the latest release."""
+    out = {}
+    for d in (SITE / "docs").glob("*"):
+        v = d.name
+        if not d.is_dir() or v in ("latest", current) or not re.fullmatch(r"\d+\.\d+\.\d+", v):
+            continue
+        for f in d.rglob("index.html"):
+            text = f.read_text()
+            if FROZEN not in text:
+                rel = "/" + str(f.parent.relative_to(SITE)) + "/"
+                latest = rel.replace(f"/docs/{v}/", "/docs/latest/")
+                text = text.replace('href="/docs/latest/', f'href="/docs/{v}/')
+                text = re.sub(r'<link rel="canonical" href="[^"]*">', f'<link rel="canonical" href="{ORIGIN}{rel}">', text)
+                text = re.sub(r'<meta property="og:url" content="[^"]*">', f'<meta property="og:url" content="{ORIGIN}{rel}">', text)
+                banner = (f'{FROZEN}\n      <p class="docs-old">This is the documentation for Oxeon {v}, an earlier release. '
+                          f'<a href="{latest}">See this page for the latest release</a>.</p>')
+                text = text.replace('<div class="docs-main">', f'<div class="docs-main">\n      {banner}', 1)
+            out[str(f.relative_to(SITE))] = text
+    return out
+
+
 # ---- Plain-text versions for AI tools (https://llmstxt.org) ----
 
 def strip_md_links(text: str) -> str:
@@ -426,7 +588,7 @@ def strip_md_links(text: str) -> str:
     return re.sub(r"\]\((/[^)]*)\)", lambda m: f"]({ORIGIN}{m.group(1)})", text)
 
 
-def build_llms_txt(examples: list[dict], description: str) -> str:
+def build_llms_txt(examples: list[dict], description: str, docs: list[dict] | None = None) -> str:
     lines = [
         "# Oxeon",
         "",
@@ -444,6 +606,8 @@ def build_llms_txt(examples: list[dict], description: str) -> str:
         "",
         "## Docs",
         "",
+        f"- [Documentation]({ORIGIN}/docs/latest/): the language, its Bevy ECS integration, the sandbox and the compiler, page by page (versioned: /docs/<version>/)",
+        *[f"  - [{d['title']}]({ORIGIN}/docs/latest/{d['slug']}/): {d['description']}" for d in (docs or [])],
         f"- [Language guide]({ORIGIN}/learn/): what Oxeon is, a first mod, how mods run, what works today, what's planned, and how it differs from Rust",
         f"- [Full documentation as plain text]({ORIGIN}/llms-full.txt): the guide and every example with its source code, in one file",
         "",
@@ -469,7 +633,7 @@ def build_llms_txt(examples: list[dict], description: str) -> str:
     return "\n".join(lines)
 
 
-def build_llms_full(guide: str, examples: list[dict]) -> str:
+def build_llms_full(guide: str, examples: list[dict], docs: list[dict] | None = None) -> str:
     parts = [
         "# Oxeon documentation",
         "",
@@ -478,6 +642,20 @@ def build_llms_full(guide: str, examples: list[dict]) -> str:
         "",
         strip_md_links(guide.split("\n", 1)[1].strip()),
         "",
+        f"# Documentation (Oxeon {versions()[0]})",
+        "",
+    ]
+    for d in docs or []:
+        body = re.sub(
+            r"^```(\w+)[^\n]* file=(\S+)(?: anchor=(\S+))?\n```$",
+            lambda m: f"```{'rust' if m.group(1) in ('oxeon', 'rust') else m.group(1)}\n// {m.group(2)}\n{include_code(m.group(2), m.group(3))}\n```",
+            d["body"],
+            flags=re.M,
+        )
+        body = re.sub(r"^## ", "### ", body, flags=re.M)
+        body = re.sub(r"^```oxeon(?:,(?:fragment|ignore))?$", "```rust", body, flags=re.M)
+        parts += [f"## {d['title']}", "", f"Page: {ORIGIN}/docs/latest/{d['slug']}/", "", d["description"], "", strip_md_links(body), ""]
+    parts += [
         "# Examples",
         "",
     ]
@@ -566,12 +744,14 @@ def main() -> int:
     check = "--check" in sys.argv[1:]
     guide, title, description = read_guide()
     examples = tomllib.loads((CONTENT / "examples.toml").read_text())["example"]
+    docs = read_docs()
+    current = versions()[0]
 
     out = {
         "learn/index.html": build_learn(guide, title, description),
         "examples/index.html": build_example_index(examples),
-        "llms.txt": build_llms_txt(examples, description),
-        "llms-full.txt": build_llms_full(guide, examples),
+        "llms.txt": build_llms_txt(examples, description, docs),
+        "llms-full.txt": build_llms_full(guide, examples, docs),
         "sitemap.xml": build_sitemap(
             [
                 ("/", last_changed("website/index.html")),
@@ -583,9 +763,18 @@ def main() -> int:
                 (f"/examples/{e['slug']}/", last_changed("website/content/examples.toml", *example_files(e)))
                 for e in examples
             ]
+            + [("/docs/latest/", last_changed("website/content/docs.toml", "website/content/docs"))]
+            + [(f"/docs/latest/{d['slug']}/", last_changed(f"website/content/docs/{d['slug']}.md")) for d in docs]
+            + [
+                ("/" + str(p.parent.relative_to(SITE)) + "/", last_changed(str(p.parent.relative_to(ROOT))))
+                for v in doc_versions(current) if v != current
+                for p in sorted((SITE / "docs" / v).rglob("index.html"))
+            ]
         ),
         "robots.txt": build_robots(),
     }
+    out.update(build_docs(docs, current))
+    out.update(freeze_old_docs(current))
     for i, ex in enumerate(examples):
         prev = examples[i - 1] if i > 0 else None
         nxt = examples[i + 1] if i + 1 < len(examples) else None
