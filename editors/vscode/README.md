@@ -56,3 +56,11 @@ npm run package:universal   # .vsix without a bundled server
 The grammar is generated: edit `scripts/gen-grammar.py`, then run `npm run grammar`.
 
 To try local changes, open this folder in VS Code and press F5, or install a packaged build with `code --install-extension dist/<file>.vsix`.
+
+### Releasing
+
+1. Update `version` in `package.json` and add a section to `CHANGELOG.md`. A Marketplace version can't be published twice.
+2. On GitHub, run **Actions → Release VS Code extension → Run workflow**. It tests and builds every package, then publishes them to the Visual Studio Marketplace (Trusted Publishing, no secret) and Open VSX (the `OVSX_PAT` secret).
+
+One-time setup is described at the top of `.github/workflows/release-vscode.yml`.
+
