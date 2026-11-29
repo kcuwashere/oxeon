@@ -2199,6 +2199,7 @@ dependencies = [
  "oxeon-types",
  "serde",
  "serde_json",
+ "wasm-bindgen",
 ]
 
 [[package]]

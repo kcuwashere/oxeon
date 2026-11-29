@@ -67,4 +67,4 @@ jobs:
         env:
           CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER: wasm-bindgen-test-runner
         run: cargo test --locked --target wasm32-unknown-unknown -p oxeon-runtime -p oxeon-compiler --lib
-      - run: cargo clippy --locked --target wasm32-unknown-unknown -p oxeon-runtime -p oxeon --all-targets -- -D warnings
+      - run: cargo clippy --locked --target wasm32-unknown-unknown -p oxeon-runtime -p oxeon -p oxeon-lsp --all-targets -- -D warnings
