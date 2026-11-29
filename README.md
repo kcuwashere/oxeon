@@ -55,7 +55,7 @@ The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
 | [`editors/vscode`](editors/vscode) | VS Code extension |
 | [`oxeon-compiler`](crates/oxeon-compiler) | Compiler pipeline driver |
 | [`oxeon-syntax`](crates/oxeon-syntax), [`oxeon-types`](crates/oxeon-types), [`oxeon-mir`](crates/oxeon-mir), [`oxeon-codegen`](crates/oxeon-codegen) | Compiler stages |
-| [`oxeon-runtime`](crates/oxeon-runtime) | Sandboxed Wasmtime runtime |
+| [`oxeon-runtime`](crates/oxeon-runtime) | Sandboxed runtime: Wasmtime natively, the browser's engine on the web |
 | [`oxeon-diagnostics`](crates/oxeon-diagnostics) | Spans and error reporting |
 
 ```sh

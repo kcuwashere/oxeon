@@ -47,6 +47,10 @@ use crate::{
 const SP: u32 = 0;
 /// The heap pointer global (the next free byte of the call's arena).
 const HEAP: u32 = 2;
+/// The fuel global (`oxeon_fuel`, an `i64`): what's left of the call's
+/// budget. Functions charge it on entry and loops on each iteration, and a
+/// mod that runs out traps, in any WebAssembly engine.
+pub(crate) const FUEL: u32 = 3;
 
 /// How a MIR local is stored.
 #[derive(Clone)]
@@ -269,6 +273,26 @@ impl Emitted {
     /// real indices of the indirect calls' types.
     pub fn finish(&self, imports: u32, indirect_types: &[u32]) -> Function {
         let mut f = Function::new_with_locals_types(self.locals.clone());
+        let costs = fuel_costs(&self.code);
+        let mut next_cost = costs.iter();
+        let mut charge = |f: &mut Function| {
+            let cost = *next_cost.next().expect("a cost for each charge");
+            for i in [
+                I::GlobalGet(FUEL),
+                I::I64Const(cost as i64),
+                I::I64Sub,
+                I::GlobalSet(FUEL),
+                I::GlobalGet(FUEL),
+                I::I64Const(0),
+                I::I64LtS,
+                I::If(BlockType::Empty),
+                I::Unreachable,
+                I::End,
+            ] {
+                f.instruction(&i);
+            }
+        };
+        charge(&mut f);
         for i in &self.code {
             match i {
                 I::Call(x) if *x >= IMPORT_BASE => f.instruction(&I::Call(x - IMPORT_BASE)),
@@ -282,10 +306,52 @@ impl Emitted {
                 }),
                 i => f.instruction(i),
             };
+            if matches!(i, I::Loop(_)) {
+                charge(&mut f);
+            }
         }
         f.instruction(&I::End);
         f
     }
+}
+
+/// What each stretch of code charges: the function's body (first), then
+/// each loop's body, in order. A stretch costs its instructions, not
+/// counting nested loops' bodies (they charge on their own), so the fuel
+/// roughly counts instructions run (both arms of an `if` count, so it's an
+/// upper bound).
+pub(crate) fn fuel_costs(code: &[I<'static>]) -> Vec<u64> {
+    let mut costs = vec![0u64];
+    // For each open block: the stretch it charges to.
+    let mut open: Vec<usize> = Vec::new();
+    for i in code {
+        let current = open.last().copied().unwrap_or(0);
+        // Like Wasmtime's fuel: structure costs nothing.
+        let free = matches!(
+            i,
+            I::Nop
+                | I::Drop
+                | I::Block(_)
+                | I::Loop(_)
+                | I::Else
+                | I::End
+                | I::Unreachable
+                | I::Return
+        );
+        costs[current] += u64::from(!free);
+        match i {
+            I::Loop(_) => {
+                costs.push(0);
+                open.push(costs.len() - 1);
+            }
+            I::Block(_) | I::If(_) => open.push(current),
+            I::End => {
+                open.pop();
+            }
+            _ => {}
+        }
+    }
+    costs
 }
 
 impl Emitter<'_, '_> {

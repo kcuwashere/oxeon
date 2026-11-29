@@ -232,6 +232,11 @@ fn compile_text(source: &str, own_len: usize) -> Result<Compiled, Vec<Diagnostic
 
 #[cfg(test)]
 mod tests {
+    // On wasm32, the tests run in a JavaScript engine through the
+    // runtime's web backend: `wasm-bindgen-test`.
+    #[cfg(target_arch = "wasm32")]
+    use wasm_bindgen_test::wasm_bindgen_test as test;
+
     #[test]
     fn lex_errors_fail_compilation() {
         assert!(super::compile("fn main() {}").is_ok());
@@ -738,6 +743,23 @@ mod tests {
         assert_eq!(
             errors("let b = Box::new(P { x: 1 }); let p = *b; let q = b;"),
             ["use of moved value `*b`"]
+        );
+    }
+
+    #[test]
+    fn runaway_loops_and_recursion_run_out_of_fuel() {
+        let src = "fn spin() -> i32 { let mut i = 0; loop { i += 1; } }\n\
+                   fn deep(n: i32) -> i32 { if n == 0 { 0 } else { deep(n - 1) + 1 } }\n\
+                   fn fine() -> i32 { let mut t = 0; let mut i = 0; while i < 1000 { t += i; i += 1; } t }";
+        let err = run(src, "spin", &[]).unwrap_err();
+        assert!(err.contains("ran out of fuel"), "{err}");
+        assert_eq!(
+            run(src, "fine", &[]).unwrap(),
+            [oxeon_runtime::Value::I32(499500)]
+        );
+        assert_eq!(
+            run(src, "deep", &[oxeon_runtime::Value::I32(100)]).unwrap(),
+            [oxeon_runtime::Value::I32(100)]
         );
     }
 

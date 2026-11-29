@@ -452,7 +452,7 @@ pub fn generate(
     // data goes after it. The host grows memory when it needs more room.
     memory_section.memory(MemoryType {
         minimum: 2,
-        maximum: None,
+        maximum: Some(MAX_MEMORY_PAGES),
         memory64: false,
         shared: false,
         page_size_log2: None,
@@ -487,6 +487,17 @@ pub fn generate(
         &ConstExpr::i32_const(DATA_BASE as i32),
     );
     export_section.export("oxeon_heap", ExportKind::Global, 2);
+    // Fuel: the host sets the budget before each call; until then there's
+    // no limit (functions called without a host still run).
+    global_section.global(
+        GlobalType {
+            val_type: ValType::I64,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i64_const(i64::MAX),
+    );
+    export_section.export("oxeon_fuel", ExportKind::Global, emit::FUEL);
     module.section(&type_section);
     if n_imports > 0 {
         module.section(&import_section);
@@ -716,6 +727,12 @@ fn host_layout(
     layout.size = align_to(layout.size, layout.align);
     Some(layout)
 }
+
+/// The most memory a module declares: 64 MiB, the runtime's default limit.
+/// Natively the runtime enforces its own limit too; in the browser, where
+/// nothing else can, this maximum is the limit (the web backend refuses
+/// modules whose maximum is above the configured one).
+const MAX_MEMORY_PAGES: u64 = 1024;
 
 /// Where the stack starts (it grows down): the end of the first page.
 const STACK_TOP: u32 = 65536;

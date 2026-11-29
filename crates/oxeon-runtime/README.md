@@ -1,6 +1,6 @@
 # oxeon-runtime
 
-Runs compiled Oxeon modules in a sandbox, on [Wasmtime](https://wasmtime.dev). It doesn't depend on Bevy.
+Runs compiled Oxeon modules in a sandbox: on [Wasmtime](https://wasmtime.dev) natively, and on the browser's own WebAssembly engine when built for `wasm32-unknown-unknown`. Both backends have the same API. It doesn't depend on Bevy.
 
 ```rust
 use oxeon_runtime::{Runtime, RuntimeConfig, Value};
@@ -13,10 +13,10 @@ assert_eq!(instance.call("double", &[Value::I32(21)])?, [Value::I32(42)]);
 ```
 
 The runtime owns the sandbox policy:
-- **Fuel:** each call gets a budget, so a mod stuck in a loop traps instead of freezing the game.
-- **A memory limit:** 64 MiB per instance by default. A mod that tries to grow past it traps.
+- **Fuel:** each call gets a budget, so a mod stuck in a loop traps instead of freezing the game. Oxeon's compiler meters every module: functions and loop iterations charge an exported `oxeon_fuel` global, which works in any engine, including browsers, which have no fuel of their own. In the browser, a module without it is refused. Natively, Wasmtime's own fuel is a backstop.
+- **A memory limit:** 64 MiB per instance by default. A mod that tries to grow past it traps. In the browser, a module's memory must declare a maximum within the limit.
 - **No ambient authority:** a module gets only the host functions the runtime links explicitly, and no file, network or clock access.
-- **Identical float results across machines:** NaNs are canonicalized.
+- **Identical float results across machines** (native only): NaNs are canonicalized.
 
 Every limit is set in `RuntimeConfig`. A trap, including running out of fuel or memory, is returned as an error, and the host keeps running.
 
