@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.0.8 (preview)
+
+Formatting, and Rust's deref coercion.
+
+- `&arena` where `arena: Res<Arena>` is accepted as `&Arena`, as in Rust (and `&mut x` for a `ResMut`), and calling a method on a number whose type isn't known yet (`let a = 2.0; a.cos()`) is an error, as in Rust.
 - Formatting: **Format Document** (Shift+Alt+F) lays out `.ox` files in Rust's style, and **format on save is on for Oxeon files** by default (turn it off with `"[oxeon]": { "editor.formatOnSave": false }`). Only whitespace changes; a file with syntax errors is left alone.
 
 ## 0.0.7 (preview)
