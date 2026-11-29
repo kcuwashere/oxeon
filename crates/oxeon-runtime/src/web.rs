@@ -424,6 +424,25 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     );
     let s = state.clone();
     add(
+        "init_resource",
+        Closure::<dyn FnMut(u32)>::new(move |ty| {
+            s.borrow_mut().calls.push(HostCall::InitResource { ty });
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "insert_resource",
+        Closure::<dyn FnMut(u32, u32, u32)>::new(move |ty, ptr, len| {
+            let mut state = s.borrow_mut();
+            if let Some(bytes) = state.copy_out(ptr, len) {
+                state.calls.push(HostCall::InsertResource { ty, bytes });
+            }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
         "log_arg",
         Closure::<dyn FnMut(u32, u64)>::new(move |kind, bits| {
             let args = &mut s.borrow_mut().log_args;

@@ -292,6 +292,22 @@ impl<M> MessageWriter<M> {
     /// Sends a message. Like commands, it's sent after the system returns.
     pub fn write(&mut self, message: M) { panic!() }
 }
+
+/// The game, as a mod's `plugin` function sees it (Bevy's `App`).
+pub struct App { unused: u8 }
+
+impl App {
+    /// Runs `systems` (one, a tuple, or `(a, b).chain()`) in `schedule`
+    /// (`Startup` or `Update`).
+    pub fn add_systems<L, S>(&mut self, schedule: L, systems: S) -> &mut App { self }
+    /// Adds the resource `R` with its default value (all zeros), unless the
+    /// game already has one. `R` derives `Resource` and `Default`.
+    pub fn init_resource<R>(&mut self) -> &mut App { self }
+    /// Adds a resource, replacing the one of its type if there is one.
+    pub fn insert_resource<R>(&mut self, resource: R) -> &mut App { self }
+    /// Adds a message type (mods' message types need nothing else).
+    pub fn add_message<M>(&mut self) -> &mut App { self }
+}
 "#;
 
 /// The integer types: name, width in bits (`usize` is 32 bits on wasm32),

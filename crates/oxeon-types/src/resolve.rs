@@ -145,6 +145,10 @@ pub struct Resolution {
     pub copy_types: std::collections::HashSet<DefId>,
     /// The structs and enums that derive `Debug`, so mods can log them.
     pub debug_types: std::collections::HashSet<DefId>,
+    /// The structs that derive `Default`.
+    pub default_types: std::collections::HashSet<DefId>,
+    /// The structs that derive `Resource`.
+    pub resource_types: std::collections::HashSet<DefId>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -268,7 +272,8 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     (r.out, r.completion)
 }
 
-/// Records the structs and enums that derive `Copy`, and `Debug`.
+/// Records the structs and enums that derive `Copy`, `Debug`, `Default`
+/// and `Resource`.
 fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
     for item in items {
         let name = match &item.kind {
@@ -294,18 +299,22 @@ fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
                     })
             })
         };
-        let (copy, debug) = (derives("Copy"), derives("Debug"));
-        if (copy || debug)
-            && let Some(def) = out
-                .defs
-                .iter()
-                .position(|d| d.name_span == name.span && d.name == name.name)
-        {
-            if copy {
-                out.copy_types.insert(DefId(def as u32));
-            }
-            if debug {
-                out.debug_types.insert(DefId(def as u32));
+        let Some(def) = out
+            .defs
+            .iter()
+            .position(|d| d.name_span == name.span && d.name == name.name)
+            .map(|i| DefId(i as u32))
+        else {
+            continue;
+        };
+        for (derive, set) in [
+            ("Copy", &mut out.copy_types),
+            ("Debug", &mut out.debug_types),
+            ("Default", &mut out.default_types),
+            ("Resource", &mut out.resource_types),
+        ] {
+            if derives(derive) {
+                set.insert(def);
             }
         }
     }

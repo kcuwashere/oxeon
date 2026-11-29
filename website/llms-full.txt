@@ -124,6 +124,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - `Commands`: `commands.spawn(component)` or `spawn((a, b))`, `.insert(..)`, `commands.entity(e).insert(..)` and `commands.entity(e).despawn()`, applied after the system returns
 - Messages: `MessageReader<M>` (`for m in reader.read()`) and `MessageWriter<M>` (`writer.write(m)`), for the game's exposed message types and for message structs the mod declares. Mods that declare the same message type the same way share it
 - Components defined by the mod with `#[derive(Component)]`. They become dynamic Bevy components named after the mod
+- Resources defined by the mod with `#[derive(Resource)]`, added in `plugin` with `app.init_resource::<T>()` (which needs `#[derive(Default)]` and starts at zero) or `app.insert_resource(T { .. })`, and used with `Res<T>` and `ResMut<T>`. Only the mod that declares a resource sees it. A hot reload keeps a resource that `init_resource` added and replaces one that `insert_resource` added, as in Bevy
 - `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A mod's systems run one at a time, not in parallel
 - A fuel limit on every call, disabling of mods that trap, and hot reloading
 - Mods from source text instead of files (`LoadModSource`), for an editor inside the game, with a `ModReport` message for each: loaded, doesn't compile, or disabled, and why, and a `ModLog` message for each line a mod logs
@@ -148,7 +149,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - `Drop`
 - Modules in other files (`mod name;`) and the rest of `std`, such as `HashMap`
 - Exhaustiveness checking for `match`. For now, a value that no arm matches traps at run time
-- In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; resources defined by mods; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
+- In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
 - Sandbox: per-mod capabilities and a fuel budget per frame
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work

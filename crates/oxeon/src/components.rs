@@ -176,3 +176,104 @@ pub(crate) fn insert_bytes(world: &mut World, entity: Entity, id: ComponentId, b
             .insert_by_id(id, OwningPtr::new(ptr));
     }
 }
+
+/// Resources mods declare (`#[derive(Resource)]`), each a dynamic component
+/// on an entity of its own, by qualified name. Only the mod that declares
+/// one uses it.
+#[derive(Resource, Default)]
+pub(crate) struct ModResources(Vec<ModResource>);
+
+pub(crate) struct ModResource {
+    /// `{mod path}::{Name}`.
+    name: String,
+    pub id: ComponentId,
+    pub size: usize,
+    pub entity: Entity,
+}
+
+fn resource_name(mod_path: &str, name: &str) -> String {
+    format!("{mod_path}::{name}")
+}
+
+/// The mod's resource `name`, if it was added.
+pub(crate) fn mod_resource<'w>(
+    world: &'w World,
+    mod_path: &str,
+    name: &str,
+) -> Option<&'w ModResource> {
+    let qualified = resource_name(mod_path, name);
+    world
+        .get_resource::<ModResources>()?
+        .0
+        .iter()
+        .find(|r| r.name == qualified && world.get_entity(r.entity).is_ok())
+}
+
+/// Adds the mod's resource `name` (`init_resource` when `bytes` is
+/// `None`: all zeros, and an existing one is kept), or replaces it
+/// (`insert_resource`). One with the same layout survives hot reloads.
+pub(crate) fn set_mod_resource(
+    world: &mut World,
+    mod_path: &str,
+    name: &str,
+    layout: &Layout,
+    bytes: Option<&[u8]>,
+) -> Result<(), String> {
+    let qualified = resource_name(mod_path, name);
+    // Named apart from a component of the same struct, which queries see.
+    let id = mod_component(world, &format!("{qualified} (resource)"), layout)?;
+    world.init_resource::<ModResources>();
+    let existing = world
+        .resource::<ModResources>()
+        .0
+        .iter()
+        .position(|r| r.name == qualified);
+    if let Some(i) = existing {
+        let (old_id, entity) = {
+            let r = &world.resource::<ModResources>().0[i];
+            (r.id, r.entity)
+        };
+        if old_id == id && world.get_entity(entity).is_ok() {
+            if let Some(bytes) = bytes {
+                write_bytes(world, entity, id, bytes);
+            }
+            return Ok(());
+        }
+        // Its layout changed (or it's gone): start again.
+        if world.get_entity(entity).is_ok() {
+            world.despawn(entity);
+        }
+        world.resource_mut::<ModResources>().0.remove(i);
+    }
+    let zeros = vec![0; layout.size as usize];
+    let entity = world.spawn_empty().id();
+    insert_bytes(world, entity, id, bytes.unwrap_or(&zeros));
+    world.resource_mut::<ModResources>().0.push(ModResource {
+        name: qualified,
+        id,
+        size: layout.size as usize,
+        entity,
+    });
+    Ok(())
+}
+
+/// Removes a mod's resources, when the mod is removed.
+pub(crate) fn remove_mod_resources(world: &mut World, mod_path: &str) {
+    let Some(mut resources) = world.get_resource_mut::<ModResources>() else {
+        return;
+    };
+    let prefix = format!("{mod_path}::");
+    let mut gone = Vec::new();
+    resources.0.retain(|r| {
+        let keep = !r.name.starts_with(&prefix);
+        if !keep {
+            gone.push(r.entity);
+        }
+        keep
+    });
+    for entity in gone {
+        if world.get_entity(entity).is_ok() {
+            world.despawn(entity);
+        }
+    }
+}

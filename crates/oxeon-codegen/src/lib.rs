@@ -77,7 +77,8 @@ pub struct Output {
     pub systems: Vec<SystemInfo>,
     /// Memory layouts of the structs the module uses.
     pub layouts: Vec<Layout>,
-    /// The types `oxeon.insert` and `oxeon.write` refer to, by index.
+    /// The types `oxeon.insert`, `oxeon.write` and the resource imports
+    /// refer to, by index.
     pub command_components: Vec<String>,
     /// What each `oxeon.log` call fills in, by the site index it passes.
     pub log_sites: Vec<oxeon_syntax::format::Site>,
@@ -427,7 +428,9 @@ pub fn generate(
             ),
             "despawn" => (vec![ValType::I64], vec![]),
             // type index, address, size
-            "write" => (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
+            "write" | "insert_resource" => (vec![ValType::I32, ValType::I32, ValType::I32], vec![]),
+            // type index
+            "init_resource" => (vec![ValType::I32], vec![]),
             // kind, value bits
             "log_arg" => (vec![ValType::I32, ValType::I64], vec![]),
             // site index

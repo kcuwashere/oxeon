@@ -817,6 +817,39 @@ impl<'a> Tables<'a> {
         }
     }
 
+    /// Why `ty` can't be added as a resource by a mod (with `init_resource`
+    /// if `init`): it must be a struct that derives `Resource`, and
+    /// `Default` for `init_resource`. The span is set by the caller.
+    fn resource_problem(&self, ty: &Ty, init: bool) -> Option<Diagnostic> {
+        let at = Span::new(0, 0);
+        let Ty::Adt(d, _) = ty else {
+            return match ty {
+                Ty::Unknown | Ty::Infer(_) => None,
+                _ => Some(
+                    Diagnostic::error(format!("`{}` isn't a resource", ty.display(self.res)), at)
+                        .with_help("resources are structs with `#[derive(Resource)]`"),
+                ),
+            };
+        };
+        let name = &self.res.def(*d).name;
+        if !self.res.resource_types.contains(d) {
+            return Some(
+                Diagnostic::error(format!("`{name}` isn't a resource"), at)
+                    .with_help(format!("add `#[derive(Resource)]` to `{name}`"))
+                    .with_note("a mod adds its own resources; the game adds the game's"),
+            );
+        }
+        if init && !self.res.default_types.contains(d) {
+            return Some(
+                Diagnostic::error(format!("`{name}` doesn't implement `Default`"), at)
+                    .with_help(format!(
+                        "add `#[derive(Default)]` to `{name}`, or give it a starting value with `app.insert_resource({name} {{ .. }})`"
+                    )),
+            );
+        }
+        None
+    }
+
     /// The definition the prelude's `impl u32 { .. }` gives a primitive type.
     fn primitive(&self, ty: &Ty) -> Option<DefId> {
         let name = match ty {
@@ -1237,6 +1270,9 @@ struct FnCx<'t, 'a> {
     /// Arguments of logging macros and how they're formatted, checked to
     /// be printable once their types are known.
     format_checks: Vec<(Span, Ty, format::Kind)>,
+    /// Types given to `App::init_resource` (true) and `insert_resource`,
+    /// checked to be the mod's resources once known.
+    resource_checks: Vec<(Span, Ty, bool)>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
     /// The signature a closure argument is expected to have, from the
@@ -1265,6 +1301,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             dyn_coercions: Vec::new(),
             copy_checks: Vec::new(),
             format_checks: Vec::new(),
+            resource_checks: Vec::new(),
             expected: None,
             branches: None,
             explicit_type_args: Vec::new(),
@@ -1726,6 +1763,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.diagnostics_for_copy(&ty, *span, out);
             }
         }
+        for (span, ty, init) in &self.resource_checks {
+            let ty = self.finalize(ty);
+            if let Some(mut problem) = self.t.resource_problem(&ty, *init) {
+                problem.span = *span;
+                out.diagnostics.push(problem);
+            }
+        }
         for (span, ty, kind) in &self.format_checks {
             let ty = self.finalize(ty);
             if let Err(problem) = self.t.printable(&ty, *kind) {
@@ -2000,7 +2044,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 receiver,
                 method,
                 args,
-                ..
+                turbofish,
             } => {
                 let recv = self.expr(receiver);
                 let base = self.deep(&recv).strip_refs().clone();
@@ -2039,6 +2083,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             span: method.span,
                             def: m,
                         });
+                        // `x.f::<T>(..)`: explicit type arguments.
+                        if let Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) =
+                            turbofish
+                        {
+                            self.explicit_type_args = targs
+                                .iter()
+                                .filter_map(|a| match a {
+                                    ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
                         self.call(m, args, Some(&recv), e.span)
                     }
                     None => {
@@ -2426,6 +2482,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// Checks a call. `receiver` is the receiver's type for method calls.
     fn call(&mut self, def: DefId, args: &[ast::Expr], receiver: Option<&Ty>, span: Span) -> Ty {
+        // Explicit type arguments (`f::<T>`) are for this call only.
+        let explicit = std::mem::take(&mut self.explicit_type_args);
         let raw_params = self.t.signature(def).map(|s| s.0).unwrap_or_default();
         let is_method = receiver.is_some();
         let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
@@ -2436,7 +2494,6 @@ impl<'t, 'a> FnCx<'t, 'a> {
         };
         // Each call has its own type arguments; `f::<T>` gives the last ones.
         let map = self.instantiate(&generics);
-        let explicit = std::mem::take(&mut self.explicit_type_args);
         if explicit.len() <= generics.len() {
             let own = &generics[generics.len() - explicit.len()..];
             for (g, t) in own.iter().zip(&explicit) {
@@ -2447,6 +2504,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if !generics.is_empty() {
             let args = generics.iter().map(|g| map[g].clone()).collect();
             self.call_type_args.push((span, args));
+        }
+        let d = self.t.res.def(def);
+        if let (Some(parent), Some(r)) = (d.parent, generics.last())
+            && self.t.res.def(parent).name == "App"
+            && matches!(d.name.as_str(), "init_resource" | "insert_resource")
+        {
+            let at = args.first().map_or(span, |a| a.span);
+            let init = d.name == "init_resource";
+            self.resource_checks.push((at, map[r].clone(), init));
         }
         let params: Vec<Ty> = params.iter().map(|p| p.subst(&map)).collect();
         let ret = ret.subst(&map);

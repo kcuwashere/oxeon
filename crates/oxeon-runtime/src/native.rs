@@ -276,6 +276,25 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     )?;
     linker.func_wrap(
         "oxeon",
+        "init_resource",
+        |mut caller: Caller<'_, HostState>, ty: u32| {
+            caller.data_mut().calls.push(HostCall::InitResource { ty });
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "insert_resource",
+        |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            let bytes = copy_out(&mut caller, ptr, len)?;
+            caller
+                .data_mut()
+                .calls
+                .push(HostCall::InsertResource { ty, bytes });
+            Ok(())
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
         "log_arg",
         |mut caller: Caller<'_, HostState>, kind: u32, bits: u64| {
             let args = &mut caller.data_mut().log_args;

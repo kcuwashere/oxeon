@@ -87,6 +87,16 @@ pub enum HostCall {
         ty: u32,
         bytes: Vec<u8>,
     },
+    /// Adds the mod's resource of the type with index `ty`, all zeros,
+    /// unless it exists.
+    InitResource {
+        ty: u32,
+    },
+    /// Adds or replaces the mod's resource of the type with index `ty`.
+    InsertResource {
+        ty: u32,
+        bytes: Vec<u8>,
+    },
     /// Logs the message at index `site` (in the module's list), filled in
     /// with `args`: each a kind and a value's bits.
     Log {

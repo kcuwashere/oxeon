@@ -17,7 +17,9 @@ use oxeon_runtime::{HostCall, ModInstance, PROVISIONAL, Value};
 
 use crate::ModLog;
 use crate::bindings::OxeonBindings;
-use crate::components::{ComponentRef, insert_bytes, read_bytes, write_bytes};
+use crate::components::{
+    ComponentRef, insert_bytes, mod_resource, read_bytes, set_mod_resource, write_bytes,
+};
 use crate::messages::{Cursor, MessageFnsMap, ModMessages};
 
 /// A compiled, running mod.
@@ -30,6 +32,9 @@ pub(crate) struct LoadedMod {
     pub command_components: Vec<String>,
     /// What each of the mod's logging calls says, by index.
     pub log_sites: Vec<oxeon_compiler::format::Site>,
+    /// It has a compiled `plugin(app: &mut App)` function, run once before
+    /// its `Startup` systems (for the resources it adds).
+    pub has_plugin: bool,
     /// When each system last ran, for `Changed` and `Added` filters.
     pub last_run: HashMap<String, Tick>,
     /// Each message reader's position in the game's messages, by system
@@ -118,6 +123,34 @@ pub(crate) fn run_system(
                     };
                     let o = at + field.offset as usize;
                     buf[o..o + 4].copy_from_slice(&value.to_le_bytes());
+                }
+                args.push(Value::I32((base + at) as i32));
+            }
+            SystemParam::Res { ty, mutable } if !bindings.components.contains_key(ty) => {
+                // One the mod declares.
+                let r = mod_resource(world, &m.path, ty).ok_or_else(|| {
+                    format!(
+                        "the mod's resource `{ty}` hasn't been added: add `app.init_resource::<{ty}>()` or `app.insert_resource({ty} {{ .. }})` to `plugin`"
+                    )
+                })?;
+                let (id, size, entity) = (r.id, r.size, r.entity);
+                let layout = m
+                    .layouts
+                    .get(ty)
+                    .ok_or_else(|| format!("no layout for `{ty}`"))?
+                    .clone();
+                let bytes = read_bytes(world, entity, id, size)
+                    .ok_or_else(|| format!("the `{ty}` resource disappeared"))?;
+                let at = align(&mut buf, 8);
+                buf.extend_from_slice(&bytes);
+                if *mutable {
+                    write_backs.push(WriteBack {
+                        entity,
+                        component: ComponentRef::Mod { id, size },
+                        offset: at,
+                        before: bytes,
+                        layout,
+                    });
                 }
                 args.push(Value::I32((base + at) as i32));
             }
@@ -398,6 +431,45 @@ pub(crate) fn run_system(
     Ok(())
 }
 
+/// Runs the mod's `plugin` function, which adds its resources (its
+/// `add_systems` calls were read from the source when it compiled).
+pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), String> {
+    let instance = &mut m.instance;
+    instance.refuel().map_err(|e| e.to_string())?;
+    instance.take_host_calls();
+    let base = instance.global_i32("oxeon_data_base").unwrap_or(0);
+    instance.set_global_i32("oxeon_heap", (base + 7) / 8 * 8);
+    // `app` is never read: `App`'s methods are host calls.
+    let result = instance.call("plugin", &[Value::I32(0)]);
+    let calls = instance.take_host_calls();
+    for call in calls {
+        let resource = |ty: u32| -> Result<(String, Layout), String> {
+            let name = m
+                .command_components
+                .get(ty as usize)
+                .ok_or("a resource of an unknown type")?;
+            let layout = m
+                .layouts
+                .get(name)
+                .ok_or_else(|| format!("no layout for `{name}`"))?;
+            Ok((name.clone(), layout.clone()))
+        };
+        match call {
+            HostCall::InitResource { ty } if result.is_ok() => {
+                let (name, layout) = resource(ty)?;
+                set_mod_resource(world, &m.path, &name, &layout, None)?;
+            }
+            HostCall::InsertResource { ty, bytes } if result.is_ok() => {
+                let (name, layout) = resource(ty)?;
+                set_mod_resource(world, &m.path, &name, &layout, Some(&bytes))?;
+            }
+            HostCall::Log { site, args } => log(world, m, site, &args),
+            _ => {}
+        }
+    }
+    result.map(|_| ()).map_err(|e| e.to_string())
+}
+
 /// Applies a system's commands in order, after it returned. Entities it
 /// spawned are known by provisional ids until now.
 fn apply_commands(
@@ -494,6 +566,8 @@ fn apply_commands(
                     world.despawn(e);
                 }
             }
+            // Only `plugin` adds resources: systems have no `App`.
+            HostCall::InitResource { .. } | HostCall::InsertResource { .. } => {}
             HostCall::Log { site, mut args } => {
                 // Entities spawned by this system, by their real ids.
                 let entity = oxeon_compiler::format::ArgKind::Entity.code();

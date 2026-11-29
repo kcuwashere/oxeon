@@ -663,7 +663,7 @@ impl Builder<'_> {
                         )
                     })?;
                 if let Some(host) = self.host_method(def) {
-                    return self.host_command(host, receiver, args, ty);
+                    return self.host_command(host, receiver, args, ty, e.span);
                 }
                 // The receiver's references and boxes, outermost first, down
                 // to the value the method is on (or a `dyn Trait`).
@@ -1072,8 +1072,9 @@ impl Builder<'_> {
         Ok(Operand::Copy(value))
     }
 
-    /// `Commands::spawn`, `EntityCommands::insert` and
-    /// `EntityCommands::despawn`: done by the host, not compiled.
+    /// `Commands::spawn`, `EntityCommands::insert`,
+    /// `EntityCommands::despawn`, `MessageWriter::write` and `App`'s
+    /// methods: done by the host, not compiled.
     fn host_method(&self, def: DefId) -> Option<&'static str> {
         let d = self.res.def(def);
         let owner = self.res.def(d.parent?).name.as_str();
@@ -1082,6 +1083,9 @@ impl Builder<'_> {
             ("EntityCommands", "insert") => Some("insert"),
             ("EntityCommands", "despawn") => Some("despawn"),
             ("MessageWriter", "write") => Some("write"),
+            ("App", "add_systems" | "add_message") => Some("app"),
+            ("App", "init_resource") => Some("init_resource"),
+            ("App", "insert_resource") => Some("insert_resource"),
             _ => None,
         }
     }
@@ -1136,9 +1140,39 @@ impl Builder<'_> {
         receiver: &ast::Expr,
         args: &[ast::Expr],
         ty: Ty,
+        span: oxeon_diagnostics::Span,
     ) -> Result<Operand> {
         let u64_ty = Ty::Int(IntTy::U64);
         match host {
+            // `App`'s methods return the app, so calls chain.
+            "app" => {
+                // Systems are read from the source, not run here.
+                self.expr(receiver)
+            }
+            "init_resource" => {
+                let app = self.expr(receiver)?;
+                let resource = self
+                    .types
+                    .call_type_args
+                    .get(&span)
+                    .and_then(|a| a.last())
+                    .map(|t| t.subst(&self.subst))
+                    .ok_or("adds a resource of an unknown type")?;
+                self.host_call(HostFn::InitResource(resource), Vec::new(), Ty::Unit);
+                Ok(app)
+            }
+            "insert_resource" => {
+                let app = self.expr(receiver)?;
+                let value = args.first().ok_or("inserts no resource")?;
+                let ty = self.ty(value)?;
+                let place = self.place_or_temp(value)?;
+                self.host_call(
+                    HostFn::InsertResource(ty),
+                    vec![Operand::Copy(place)],
+                    Ty::Unit,
+                );
+                Ok(app)
+            }
             "spawn" => {
                 let bundle = args.first().ok_or("spawns nothing")?;
                 let bits = self.host_call(HostFn::Spawn, Vec::new(), u64_ty);

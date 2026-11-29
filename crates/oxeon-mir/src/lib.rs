@@ -433,6 +433,12 @@ pub enum HostFn {
     /// `writer.write(message)`: sends a message of this type (args: the
     /// message).
     Write(Ty),
+    /// `app.init_resource::<R>()`: adds the mod's resource `R`, all zeros,
+    /// unless it exists.
+    InitResource(Ty),
+    /// `app.insert_resource(value)`: adds or replaces the mod's resource of
+    /// this type (args: the value).
+    InsertResource(Ty),
     /// `info!(..)` and the other logging macros: fills in `site` with the
     /// args (numbers, `bool`s and `char`s of these kinds, one per
     /// placeholder).
