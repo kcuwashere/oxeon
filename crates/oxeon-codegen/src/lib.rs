@@ -135,6 +135,10 @@ pub enum SystemParam {
         /// Components entities must have (`With<T>`) or lack (`Without<T>`).
         with: Vec<String>,
         without: Vec<String>,
+        /// Components that must have changed (`Changed<T>`) or been added
+        /// (`Added<T>`) since the system last ran.
+        changed: Vec<String>,
+        added: Vec<String>,
     },
     /// `Commands`: a pointer the system doesn't use (commands go through
     /// the `oxeon` imports).
@@ -765,17 +769,26 @@ fn bevy_param_kind(ty: &ast::Ty) -> Option<&str> {
     matches!(name, "Res" | "ResMut" | "Query" | "Commands").then_some(name)
 }
 
-/// The `With<T>` and `Without<T>` filters of `Query<D, F>`, by component
-/// name. `F` is one filter or a tuple of them.
-fn query_filters(ty: &ast::Ty) -> (Vec<String>, Vec<String>) {
-    let (mut with, mut without) = (Vec::new(), Vec::new());
+/// The filters of `Query<D, F>`, by component name.
+#[derive(Default)]
+struct Filters {
+    with: Vec<String>,
+    without: Vec<String>,
+    changed: Vec<String>,
+    added: Vec<String>,
+}
+
+/// The `With`, `Without`, `Changed` and `Added` filters of `Query<D, F>`.
+/// `F` is one filter or a tuple of them.
+fn query_filters(ty: &ast::Ty) -> Filters {
+    let mut out = Filters::default();
     let ast::TyKind::Path(path) = &ty.kind else {
-        return (with, without);
+        return out;
     };
     let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
         path.segments.last().and_then(|s| s.args.as_ref())
     else {
-        return (with, without);
+        return out;
     };
     let types: Vec<&ast::Ty> = args
         .iter()
@@ -785,7 +798,7 @@ fn query_filters(ty: &ast::Ty) -> (Vec<String>, Vec<String>) {
         })
         .collect();
     let Some(filter) = types.get(1) else {
-        return (with, without);
+        return out;
     };
     let filters: Vec<&ast::Ty> = match &filter.kind {
         ast::TyKind::Tuple(ts) => ts.iter().collect(),
@@ -811,12 +824,14 @@ fn query_filters(ty: &ast::Ty) -> (Vec<String>, Vec<String>) {
             continue;
         };
         match last.ident.name.as_str() {
-            "With" => with.push(component),
-            "Without" => without.push(component),
+            "With" => out.with.push(component),
+            "Without" => out.without.push(component),
+            "Changed" => out.changed.push(component),
+            "Added" => out.added.push(component),
             _ => {}
         }
     }
-    (with, without)
+    out
 }
 
 fn candidate<'a>(
@@ -890,12 +905,14 @@ fn candidate<'a>(
                 });
             }
             q.row_size = align_to(q.row_size, row_align);
-            let (with, without) = query_filters(&p.ty);
+            let filters = query_filters(&p.ty);
             system.push(SystemParam::Query {
                 row_size: q.row_size,
                 components,
-                with,
-                without,
+                with: filters.with,
+                without: filters.without,
+                changed: filters.changed,
+                added: filters.added,
             });
             params.push((pdef, ParamRepr::Query(q)));
         } else {

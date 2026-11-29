@@ -11,6 +11,13 @@ use oxeon::prelude::*;
 #[reflect(Component)]
 struct Health(f32);
 
+#[derive(Resource, Reflect, Default, Debug, PartialEq)]
+#[reflect(Resource)]
+struct Score {
+    changed: u32,
+    added: u32,
+}
+
 #[derive(Component, Reflect)]
 #[reflect(Component)]
 struct Regen {
@@ -31,6 +38,8 @@ fn game(assets: &str) -> App {
     ))
     .expose_to_mods::<Health>()
     .expose_to_mods::<Regen>()
+    .expose_to_mods::<Score>()
+    .init_resource::<Score>()
     .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
         100,
     )));
@@ -191,4 +200,53 @@ fn mods_spawn_filter_and_despawn() {
     // The test's protected entity, and the two the mod spawned with `Regen`
     // (one through `insert`).
     assert_eq!(seen, [(1.0, Some(5.0)), (3.0, Some(0.0)), (4.0, Some(0.0))]);
+}
+
+#[test]
+fn mods_use_resources_and_change_filters() {
+    let mut app = game("tests");
+    let ticking = app
+        .world_mut()
+        .spawn((Health(1.0), Regen { per_sec: 0.0 }))
+        .id();
+    app.world_mut().spawn(Health(1.0));
+    load(&mut app, "mods/changes.ox");
+    let start = app.world().resource::<Score>().changed;
+    let added = app.world().resource::<Score>().added;
+    assert_eq!(added, 2, "both entities count as added on the first run");
+    // Each frame `touch` changes only the entity with `Regen`; the other is
+    // left alone, so it doesn't count as changed again.
+    for _ in 0..3 {
+        app.update();
+    }
+    assert_eq!(app.world().resource::<Score>().changed, start + 3);
+    // A new entity is added (and changed) once.
+    app.world_mut().spawn(Health(5.0));
+    app.update();
+    let score = app.world().resource::<Score>();
+    assert_eq!(
+        *score,
+        Score {
+            changed: start + 5,
+            added: 3
+        }
+    );
+    // `Res<Score>` was read: the mod copied `added` into `Regen`.
+    assert_eq!(app.world().get::<Regen>(ticking).unwrap().per_sec, 3.0);
+}
+
+#[test]
+fn mods_define_their_own_components() {
+    let mut app = game("tests");
+    let entity = app.world_mut().spawn(Health(10.0)).id();
+    load(&mut app, "mods/poison.ox");
+    for _ in 0..6 {
+        app.update();
+    }
+    // Infected once (it then has `Poisoned`, so `Without<Poisoned>` skips
+    // it), then three frames of poison.
+    assert_eq!(health(&app, entity), 7.0);
+    // The mod's component is a real component on the entity (its name,
+    // `mods/poison.ox::Poisoned`, needs Bevy's `debug` feature to show).
+    assert_eq!(app.world().inspect_entity(entity).unwrap().count(), 2);
 }

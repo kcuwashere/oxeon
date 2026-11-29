@@ -342,6 +342,8 @@ fn systems_are_described_for_the_host() {
                 ],
                 with: vec![],
                 without: vec![],
+                changed: vec![],
+                added: vec![],
             },
         ]
     );
@@ -405,6 +407,8 @@ fn commands_entities_and_filters() {
                 ],
                 with: vec!["Regen".into()],
                 without: vec!["Boss".into()],
+                changed: vec![],
+                added: vec![],
             },
         ]
     );

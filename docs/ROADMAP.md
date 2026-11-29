@@ -68,14 +68,16 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
 - [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns
 - [x] `Entity` in queries; `With` and `Without` filters
-- [ ] `Changed`/`Added` filters, other resources, nested and non-primitive fields, messages
+- [x] `Changed` and `Added` filters (ticks tracked per mod system; unchanged values aren't written back, so they don't count as changed)
+- [x] Game resources: `Res<T>` and `ResMut<T>` for resources exposed with `expose_to_mods`
+- [ ] Nested and non-primitive fields, messages
 - [ ] Per-mod capabilities and a fuel budget per frame
 
 ## M5: Mod features
 
 - [x] Hot reload (`hot-reload` feature): a mod is recompiled on change; a version with errors leaves the previous one running
 - [ ] Hot reload: mod state carried over through reflection
-- [ ] Mod-defined dynamic components
+- [x] Mod-defined components: dynamic Bevy components named `{mod path}::{Name}`, kept across reloads with the same layout
 - [ ] `async`/`.await` with a `bevy_tasks` adapter
 - [ ] Procedural macros compiled to WASM and run sandboxed
 - [ ] Compile-time evaluation

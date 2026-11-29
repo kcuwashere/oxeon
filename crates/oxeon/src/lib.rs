@@ -43,15 +43,17 @@
 //! }
 //! ```
 //!
-//! **Status:** early development. Mod systems can use `Res<Time>`,
-//! `Commands` (spawn, insert, despawn) and `Query`s over exposed components
-//! whose fields are numbers, `bool` or `char`, with `Entity` and `With` /
-//! `Without` filters, and run in `Startup` and `Update`. Components defined
-//! by mods, other resources and messages come later.
+//! **Status:** early development. Mod systems can use `Res`/`ResMut` of
+//! exposed resources, `Commands` (spawn, insert, despawn) and `Query`s over
+//! exposed components and components the mod defines, with `Entity` and
+//! `With`, `Without`, `Changed` and `Added` filters, and run in `Startup`
+//! and `Update`. Fields must be numbers, `bool` or `char`. Messages come
+//! later.
 
 mod asset;
 mod bindings;
 mod bridge;
+mod components;
 
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;
@@ -108,9 +110,10 @@ impl Plugin for OxeonPlugin {
 
 /// Lets a game choose which of its types mods can use.
 pub trait OxeonAppExt {
-    /// Makes a component available to mods, under its type name. Its fields
-    /// must be numbers, `bool` or `char`, and it needs
-    /// `#[derive(Reflect)]` and `#[reflect(Component)]`.
+    /// Makes a component or resource available to mods, under its type
+    /// name. Its fields must be numbers, `bool` or `char`, and it needs
+    /// `#[derive(Reflect)]` with `#[reflect(Component)]` (or
+    /// `#[reflect(Resource)]`).
     fn expose_to_mods<T: Component + Reflect + GetTypeRegistration + TypePath>(
         &mut self,
     ) -> &mut Self;
@@ -235,6 +238,7 @@ fn compile_mods(
                         systems: compiled.systems,
                         layouts,
                         command_components: compiled.command_components,
+                        last_run: HashMap::new(),
                         started: false,
                         failed: false,
                     },

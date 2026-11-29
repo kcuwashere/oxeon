@@ -31,7 +31,7 @@ App::new()
     .run();
 ```
 
-> **Status:** early development. Mods run in Bevy: systems that take `Res<Time>`, `Commands` and `Query`s over the game's components (with `Entity`, `With` and `Without`) run in `Startup` and `Update`, with fuel limits and hot reloading. The compiler handles numbers, structs, enums and tuples by value, `match` and patterns, control flow and methods; generics, `Option` and `Result` with `?`; traits, closures, more resources and mod-defined components come next. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** early development. Mods run in Bevy: systems that take `Res`/`ResMut` of the game's resources, `Commands`, and `Query`s over the game's components and their own (with `Entity`, `With`, `Without`, `Changed` and `Added`) run in `Startup` and `Update`, with fuel limits and hot reloading. The compiler handles numbers, structs, enums and tuples by value, `match` and patterns, control flow and methods; generics, `Option` and `Result` with `?`; traits, closures and messages come next. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Features (planned)
 
