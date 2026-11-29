@@ -28,7 +28,7 @@ pages = ["ecs-components", "ecs-systems", "queries-and-resources", "reflection"]
 
 [[group]]
 title = "Runtime"
-pages = ["webassembly", "sandbox", "capabilities"]
+pages = ["webassembly", "sandbox", "capabilities", "benchmarks"]
 
 [[group]]
 title = "Internals"
