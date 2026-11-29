@@ -5,7 +5,7 @@
 //! source ─lex→ tokens ─parse→ AST ─check→ typed HIR ─lower→ MIR ─codegen→ .wasm
 //! ```
 //!
-//! Only lexing is implemented so far.
+//! Lexing and parsing are implemented so far.
 
 pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
 pub use oxeon_syntax::{Token, TokenKind};
@@ -20,10 +20,10 @@ pub struct Compiled {
 
 /// Compiles one source file to a WebAssembly module.
 ///
-/// Today this lexes the source and, if lexing succeeds, returns an empty
-/// placeholder module.
+/// Today this lexes and parses the source and, if that succeeds, returns an
+/// empty placeholder module.
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
-    let (_tokens, diagnostics) = oxeon_syntax::lex(source);
+    let diagnostics = oxeon_syntax::parse(source).diagnostics;
     let (errors, warnings): (Vec<_>, Vec<_>) = diagnostics
         .into_iter()
         .partition(|d| d.severity == Severity::Error);
@@ -42,5 +42,6 @@ mod tests {
     fn lex_errors_fail_compilation() {
         assert!(super::compile("fn main() {}").is_ok());
         assert!(super::compile("fn main() { ` }").is_err());
+        assert!(super::compile("fn main() { let }").is_err());
     }
 }

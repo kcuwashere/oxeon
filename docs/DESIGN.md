@@ -32,15 +32,18 @@ Non-goals for now: being a general-purpose language outside Bevy, self-hosting, 
 | `oxeon-runtime` | Wasmtime wrapper and sandbox policy | no |
 | `oxeon` | Published crate: `OxeonPlugin`, asset loader, ECS bridge | yes |
 | `oxeon-shim` | The mod API implemented natively in Rust | yes |
-| `oxeon-cli` | `oxeon` binary: lex, check, build | no |
+| `oxeon-cli` | `oxeon` binary: lex, parse, check, build | no |
+| `oxeon-lsp` | Language server (`oxeon-lsp` binary) | no |
 
-The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, lets the CLI and a future LSP work without Bevy, and keeps Bevy's breaking releases confined to `oxeon` and `oxeon-shim`.
+The VS Code extension lives in `editors/vscode`. It provides highlighting through a TextMate grammar and starts `oxeon-lsp` for everything else.
+
+The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, lets the CLI and the language server work without Bevy, and keeps Bevy's breaking releases confined to `oxeon` and `oxeon-shim`.
 
 ## Language
 
 - **Syntax:** a strict subset of Rust. A mod that uses only the core subset and `oxeon_shim::prelude` also compiles as a native Bevy plugin.
 - **Oxeon-only extensions** are explicit and opt-in. A file that uses them is no longer valid Rust.
-  - Inline WAT, only inside `unsafe` blocks (for example `unsafe { wat! { ... } }`). The ABI it can rely on (locals, linear memory layout, stack pointer) will be specified with codegen.
+  - Inline WAT, only inside `unsafe` blocks: `unsafe { wat! { (local.get {x}) i32.popcnt (local.set {out}) } }`. `{name}` placeholders bind Oxeon locals, as in Rust's `asm!`. The rest of the ABI it can rely on (linear memory layout, stack pointer) will be specified with codegen.
   - Procedural macros that are compiled to WASM and run sandboxed in the Oxeon runtime.
   - Compile-time evaluation beyond `const fn`, which runs on the same sandboxed engine as macros.
 - **Error handling** works like Rust's: `Result`, `Option`, `?`. A panic traps the mod's instance. The host disables that mod and the game keeps running.
@@ -56,6 +59,7 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
 - **Bindings** are generated from the host's `TypeRegistry`. Mods see the game's real components, resources and messages with full type checking. Nobody writes bindings by hand.
 - **Component data** stays in the Bevy World, in host memory. For each system run, the host copies matching components into the guest's memory, runs the guest code, and writes back the changes. Values are converted through reflection, because Rust's memory layout isn't stable. Zero-copy access is a possible later optimization.
 - **Mod-defined components** are registered as dynamic Bevy components, with names namespaced by mod ID.
+- **Entry point:** a mod exports `pub fn plugin(app: &mut App)`. Bevy already accepts a `fn(&mut App)` as a plugin, so the same function works natively through `oxeon-shim`.
 - **Loading:** `.ox` files are Bevy assets (`OxeonSourceLoader`).
 - **Hot reload:** Bevy's file watcher triggers a reload. Mod state is carried across through reflection: fields are matched by name, new fields get their defaults, removed fields are dropped. If the new version traps, the mod rolls back to the previous one.
 
@@ -78,7 +82,7 @@ Dual-licensed MIT OR Apache-2.0, the same as Rust and Bevy. More permissive lice
 
 ## Open questions
 
-- Exact syntax and ABI for inline WAT.
+- Remaining syntax and ABI details for inline WAT (placeholders are decided).
 - Where the per-frame fuel budget is enforced (per system, or per mod).
 - How mod packages and dependencies are described: a manifest format and a registry.
 - Whether to use the Wasmtime Winch baseline compiler for faster startup, and whether it can be tiered with Cranelift.

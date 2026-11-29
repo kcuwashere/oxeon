@@ -1,0 +1,293 @@
+use super::parse;
+use crate::ast::*;
+
+/// Parses `src`, asserting there are no diagnostics.
+fn ok(src: &str) -> SourceFile {
+    let parsed = parse(src);
+    assert!(
+        parsed.diagnostics.is_empty(),
+        "unexpected diagnostics for {src:?}:\n{}",
+        parsed
+            .diagnostics
+            .iter()
+            .map(|d| d.render_plain("test.ox", src))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    parsed.file
+}
+
+/// Parses `src` as the body of a function and returns its single tail expression.
+fn tail_expr(src: &str) -> Expr {
+    let file = ok(&format!("fn f() {{ {src} }}"));
+    let ItemKind::Fn(f) = &file.items[0].kind else {
+        panic!("not a fn")
+    };
+    f.body
+        .as_ref()
+        .unwrap()
+        .tail()
+        .expect("tail expression")
+        .clone()
+}
+
+fn messages(src: &str) -> Vec<String> {
+    parse(src)
+        .diagnostics
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn empty_file() {
+    assert!(ok("").items.is_empty());
+}
+
+#[test]
+fn precedence() {
+    let e = tail_expr("1 + 2 * 3 == 7 && !done");
+    let ExprKind::Binary {
+        op: BinaryOp::And,
+        lhs,
+        ..
+    } = e.kind
+    else {
+        panic!("{e:?}")
+    };
+    let ExprKind::Binary {
+        op: BinaryOp::Eq,
+        lhs,
+        ..
+    } = lhs.kind
+    else {
+        panic!()
+    };
+    let ExprKind::Binary {
+        op: BinaryOp::Add,
+        rhs,
+        ..
+    } = lhs.kind
+    else {
+        panic!()
+    };
+    assert!(matches!(
+        rhs.kind,
+        ExprKind::Binary {
+            op: BinaryOp::Mul,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn cast_binds_tighter_than_arithmetic() {
+    let e = tail_expr("2.0 + i as f32");
+    let ExprKind::Binary {
+        op: BinaryOp::Add,
+        rhs,
+        ..
+    } = e.kind
+    else {
+        panic!()
+    };
+    assert!(matches!(rhs.kind, ExprKind::Cast { .. }));
+}
+
+#[test]
+fn assignment_is_right_associative() {
+    let e = tail_expr("a = b = c");
+    let ExprKind::Assign { rhs, .. } = e.kind else {
+        panic!()
+    };
+    assert!(matches!(rhs.kind, ExprKind::Assign { .. }));
+}
+
+#[test]
+fn nested_generics_split_shr() {
+    ok("fn f(x: Vec<Box<dyn FnMut()>>) {}");
+    ok("fn f(q: Query<(&mut Transform, &Orbit), Without<Regen>>) {}");
+    ok("fn f() { let v = a.collect::<Vec<Vec<u8>>>(); }");
+}
+
+#[test]
+fn double_ampersand_splits() {
+    let e = tail_expr("&&x");
+    let ExprKind::Ref { expr, .. } = e.kind else {
+        panic!()
+    };
+    assert!(matches!(expr.kind, ExprKind::Ref { .. }));
+    ok("fn f() { v.filter(|&&n| n > 1); }");
+}
+
+#[test]
+fn empty_closure_from_oror() {
+    let e = tail_expr("|| count += 1");
+    let ExprKind::Closure(c) = e.kind else {
+        panic!()
+    };
+    assert!(c.params.is_empty());
+    assert!(matches!(c.body.kind, ExprKind::AssignOp { .. }));
+}
+
+#[test]
+fn struct_literal_not_allowed_in_conditions() {
+    // `x {` here starts the `if` body, not a struct literal.
+    let e = tail_expr("if x { 1 } else { 2 }");
+    let ExprKind::If { cond, .. } = e.kind else {
+        panic!()
+    };
+    assert!(matches!(cond.kind, ExprKind::Path(_)));
+    ok("fn f() { for (a, b) in &mut q { a.0 += b; } }");
+    ok("fn f() { let p = Point { x, y: 2, ..base }; }");
+}
+
+#[test]
+fn open_range_before_block() {
+    ok("fn f() { for i in 0.. { break; } }");
+    ok("fn f() { let s = &input[pos..]; }");
+}
+
+#[test]
+fn let_chains_and_let_else() {
+    ok("fn f() { if let Some(x) = a && x > 1 { } }");
+    ok("fn f() { let Some(v) = maybe else { return -1; }; }");
+}
+
+#[test]
+fn labeled_loops() {
+    ok("fn f() { let found = 'outer: loop { for i in 0.. { break 'outer i; } }; }");
+}
+
+#[test]
+fn block_like_statements_need_no_semicolon() {
+    ok("fn f() { if a { b(); } match x { _ => {} } loop {} while c {} unsafe {} c() }");
+}
+
+#[test]
+fn match_arm_block_body_ends_arm() {
+    // Without special handling `{} &x` would parse as a bitwise and.
+    ok("fn f() { match v { 1 => {} &x => {} } }");
+}
+
+#[test]
+fn tuple_index_float_split() {
+    let e = tail_expr("x.0.1");
+    let ExprKind::Field { expr, name } = e.kind else {
+        panic!()
+    };
+    assert_eq!(name.name, "1");
+    assert!(matches!(expr.kind, ExprKind::Field { ref name, .. } if name.name == "0"));
+}
+
+#[test]
+fn patterns() {
+    ok(
+        "fn f() { match v { 0 => {}, 1..=9 => {}, x @ 10..=99 if x > 1 => {}, -1 | -2 => {}, _ => {} } }",
+    );
+    ok("fn f() { match s { [] => {}, [only] => {}, [first, .., last] => {} } }");
+    ok(
+        "fn f() { match c { Command::Move { dx: 0, .. } => {}, Some(ref msg) => {}, (a, Err(_)) => {} } }",
+    );
+}
+
+#[test]
+fn items() {
+    let file = ok("
+        pub(crate) struct S<'a, T: Clone + 'a, const N: usize> where T: Default { pub x: &'a [T; N] }
+        struct Unit;
+        struct Tuple(pub f32, u8);
+        enum E { A, B(u8), C { x: i32 } = 3 }
+        trait Tr: Sized { type Item; const N: usize; fn f(&self) -> Self::Item; fn g(&mut self) {} }
+        impl<T> Tr for S<T> { type Item = T; const N: usize = 1; fn f(&self) -> T { todo!() } }
+        impl !Send for Unit {}
+        use a::b::{self, c as d, e::*};
+        mod m;
+        mod n { fn inner() {} }
+        const X: u32 = 1;
+        static mut Y: &str = \"y\";
+        type Alias<T> = Vec<T>;
+        macro_rules! m { () => {} }
+        components! { A { x: f32 } }
+        unsafe fn raw(p: *mut u8, q: *const u8) {}
+        async fn a() -> Result<(), E> { b().await?; Ok(()) }
+        const fn c() -> u64 { 0 }
+    ");
+    assert_eq!(file.items.len(), 18);
+}
+
+#[test]
+fn self_params() {
+    ok(
+        "impl S { fn a(self) {} fn b(mut self) {} fn c(&self) {} fn d(&mut self) {} fn e(&'a self) {} fn f(self: Box<Self>) {} }",
+    );
+}
+
+#[test]
+fn types() {
+    ok(
+        "fn f(a: (), b: (u8,), c: [u8], d: fn(i32) -> i32, e: impl Iterator<Item = u32> + Send, f: &dyn Fn(i32) -> i32, g: <T as Trait>::Out, h: !) {}",
+    );
+}
+
+#[test]
+fn attributes() {
+    let file = ok(
+        "#![allow(dead_code)]\n#[derive(Component, Reflect)]\n#[reflect(Component)]\n#[doc = \"hi\"]\nstruct S;",
+    );
+    assert_eq!(file.attrs.len(), 1);
+    assert_eq!(file.items[0].attrs.len(), 3);
+}
+
+#[test]
+fn async_closures_and_blocks() {
+    ok(
+        "fn f() { let a = async move { 1 }; let b = async { 2 }; let c = move |x| x; let d = async move |x| x; }",
+    );
+}
+
+#[test]
+fn reports_missing_semicolon() {
+    assert_eq!(
+        messages("fn f() { let x = 1 let y = 2; }"),
+        ["expected `;`, found `let`"]
+    );
+}
+
+#[test]
+fn recovers_and_reports_multiple_errors() {
+    let src = "fn a() { let = 1; }\nfn b() {}\nstruct { }\nfn c() { 1 + ; }\nfn d() {}";
+    let parsed = parse(src);
+    assert_eq!(parsed.diagnostics.len(), 3, "{:?}", parsed.diagnostics);
+    let names: Vec<_> = parsed
+        .file
+        .items
+        .iter()
+        .filter_map(|i| i.name())
+        .map(|n| n.name.as_str())
+        .collect();
+    assert_eq!(names, ["a", "b", "c", "d"]);
+}
+
+#[test]
+fn unclosed_delimiters_terminate() {
+    for src in [
+        "fn f() {",
+        "fn f(",
+        "struct S { x: ",
+        "fn f() { foo!( }",
+        "impl X {",
+        "}",
+        "mod m { fn",
+    ] {
+        let parsed = parse(src);
+        assert!(!parsed.diagnostics.is_empty(), "{src:?} should have errors");
+    }
+}
+
+#[test]
+fn spans_cover_items() {
+    let src = "  fn foo() {}  ";
+    let file = ok(src);
+    assert_eq!(&src[file.items[0].span.range()], "fn foo() {}");
+}

@@ -17,6 +17,8 @@ struct Cli {
 enum Command {
     /// Print the tokens of a source file (debugging aid).
     Lex { file: PathBuf },
+    /// Print the syntax tree of a source file (debugging aid).
+    Parse { file: PathBuf },
     /// Check a source file for errors without producing output.
     Check { file: PathBuf },
     /// Compile a source file to a WebAssembly module.
@@ -31,7 +33,10 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let file = match &cli.command {
-        Command::Lex { file } | Command::Check { file } | Command::Build { file, .. } => file,
+        Command::Lex { file }
+        | Command::Parse { file }
+        | Command::Check { file }
+        | Command::Build { file, .. } => file,
     };
     let source = match std::fs::read_to_string(file) {
         Ok(source) => source,
@@ -50,6 +55,11 @@ fn main() -> ExitCode {
                 println!("{line}:{col}\t{:?}\t{}", token.kind, token.text(&source));
             }
             report(&name, &source, &diagnostics)
+        }
+        Command::Parse { .. } => {
+            let parsed = oxeon_syntax::parse(&source);
+            println!("{:#?}", parsed.file);
+            report(&name, &source, &parsed.diagnostics)
         }
         Command::Check { .. } => match oxeon_compiler::compile(&source) {
             Ok(compiled) => report(&name, &source, &compiled.warnings),

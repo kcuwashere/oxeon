@@ -1,0 +1,121 @@
+// Tokenizes Oxeon code with VS Code's TextMate engine and checks scopes.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import textmate from "vscode-textmate";
+import oniguruma from "vscode-oniguruma";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const require = createRequire(import.meta.url);
+const wasm = readFileSync(join(dirname(require.resolve("vscode-oniguruma")), "onig.wasm"));
+await oniguruma.loadWASM(wasm.buffer);
+
+const registry = new textmate.Registry({
+  onigLib: Promise.resolve({
+    createOnigScanner: (patterns) => new oniguruma.OnigScanner(patterns),
+    createOnigString: (s) => new oniguruma.OnigString(s),
+  }),
+  loadGrammar: async () =>
+    textmate.parseRawGrammar(readFileSync(join(here, "../syntaxes/oxeon.tmLanguage.json"), "utf8"), "oxeon.json"),
+});
+const grammar = await registry.loadGrammar("source.oxeon");
+
+/** Returns [text, innermost scope] pairs for every token in `source`. */
+function tokenize(source) {
+  let state = textmate.INITIAL;
+  const tokens = [];
+  for (const line of source.split("\n")) {
+    const result = grammar.tokenizeLine(line, state);
+    for (const t of result.tokens) {
+      const text = line.slice(t.startIndex, t.endIndex);
+      if (text.trim() !== "") tokens.push([text, t.scopes]);
+    }
+    state = result.ruleStack;
+  }
+  return tokens;
+}
+
+/** Asserts that the first token with exactly `text` has `scope` among its scopes. */
+function expectScope(source, text, scope) {
+  const token = tokenize(source).find(([t]) => t === text);
+  assert.ok(token, `no token ${JSON.stringify(text)} in ${JSON.stringify(source)}`);
+  assert.ok(
+    token[1].includes(scope),
+    `${JSON.stringify(text)} has scopes ${token[1].join(" ")}, expected ${scope}`,
+  );
+}
+
+test("function declarations and calls", () => {
+  expectScope("fn regen(time: Res<Time>) {}", "regen", "entity.name.function.oxeon");
+  expectScope("fn regen() {}", "fn", "storage.type.function.oxeon");
+  expectScope("let r = add_offset(5);", "add_offset", "entity.name.function.oxeon");
+  expectScope("x.collect::<Vec<u8>>()", "collect", "entity.name.function.oxeon");
+});
+
+test("types, primitives and constants", () => {
+  expectScope("struct Vec2 { x: f32 }", "Vec2", "entity.name.type.oxeon");
+  expectScope("let q: Query<&Regen>;", "Query", "entity.name.type.oxeon");
+  expectScope("let x: u64 = 0;", "u64", "entity.name.type.primitive.oxeon");
+  expectScope("const MAX_PLAYERS: usize = 16;", "MAX_PLAYERS", "constant.other.caps.oxeon");
+  expectScope("fn f<T>(x: T) {}", "T", "entity.name.type.oxeon");
+});
+
+test("chars versus lifetimes", () => {
+  expectScope("let c = 'x';", "'x'", "string.quoted.single.char.oxeon");
+  expectScope("fn f<'a>(x: &'a str) {}", "a", "storage.modifier.lifetime.oxeon");
+  expectScope("'search: loop {}", "search", "storage.modifier.lifetime.oxeon");
+});
+
+test("comments nest", () => {
+  const tokens = tokenize("/* outer /* inner */ still comment */ fn");
+  const still = tokens.find(([t]) => t.includes("still"));
+  assert.ok(still[1].includes("comment.block.oxeon"));
+  expectScope("/* a /* b */ c */ fn x() {}", "fn", "storage.type.function.oxeon");
+  expectScope("/// docs", "/// docs", "comment.line.documentation.oxeon");
+});
+
+test("macros and attributes", () => {
+  expectScope('format!("{x}")', "format", "entity.name.function.macro.oxeon");
+  expectScope('format!("{x} {y:?}")', "{y:?}", "meta.interpolation.oxeon");
+  expectScope("#[derive(Component, Reflect)]", "derive", "entity.name.function.attribute.oxeon");
+  expectScope("macro_rules! square {}", "square", "entity.name.function.macro.oxeon");
+});
+
+test("embedded WAT", () => {
+  const src = "unsafe {\n    wat! {\n        (local.get {x})\n        i32.popcnt\n        (local.set {result})\n    }\n}";
+  expectScope(src, "local.get", "support.function.instruction.wat");
+  expectScope(src, "i32.popcnt", "support.function.instruction.wat");
+  expectScope(src, "x", "variable.other.oxeon");
+  // The WAT block ends at its own `}`, so Oxeon highlighting resumes after it.
+  const tokens = tokenize(src + "\nfn after() {}");
+  const after = tokens.find(([t]) => t === "after");
+  assert.ok(!after[1].includes("meta.embedded.block.wat"));
+});
+
+test("numbers", () => {
+  expectScope("1_000u32", "1_000u32", "constant.numeric.integer.decimal.oxeon");
+  expectScope("0xFF", "0xFF", "constant.numeric.integer.hexadecimal.oxeon");
+  expectScope("2.0e-3f32", "2.0e-3f32", "constant.numeric.float.oxeon");
+});
+
+test("every example file tokenizes, and code after it is not stuck in a string or comment", () => {
+  const root = join(here, "../../../examples");
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name);
+      if (entry.isDirectory()) walk(path);
+      else if (entry.name.endsWith(".ox")) files.push(path);
+    }
+  };
+  walk(root);
+  assert.ok(files.length >= 15);
+  for (const file of files) {
+    const tokens = tokenize(readFileSync(file, "utf8") + "\nfn sentinel() {}");
+    const sentinel = tokens.find(([t]) => t === "sentinel");
+    assert.deepEqual(sentinel[1], ["source.oxeon", "entity.name.function.oxeon"], file);
+  }
+});

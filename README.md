@@ -24,7 +24,7 @@ App::new()
     .run();
 ```
 
-> **Status:** early development. The lexer, sandboxed runtime and Bevy asset loading work. The parser is next. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** early development. The lexer, parser, language server, VS Code extension, sandboxed runtime and Bevy asset loading work. Type checking is next. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Features (planned)
 
@@ -45,6 +45,8 @@ The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
 | [`oxeon`](crates/oxeon) | The Bevy plugin, which is the crate games depend on |
 | [`oxeon-shim`](crates/oxeon-shim) | The mod API implemented natively in Rust |
 | [`oxeon-cli`](crates/oxeon-cli) | The `oxeon` command-line tool |
+| [`oxeon-lsp`](crates/oxeon-lsp) | Language server |
+| [`editors/vscode`](editors/vscode) | VS Code extension |
 | [`oxeon-compiler`](crates/oxeon-compiler) | Compiler pipeline driver |
 | [`oxeon-syntax`](crates/oxeon-syntax), [`oxeon-types`](crates/oxeon-types), [`oxeon-mir`](crates/oxeon-mir), [`oxeon-codegen`](crates/oxeon-codegen) | Compiler stages |
 | [`oxeon-runtime`](crates/oxeon-runtime) | Sandboxed Wasmtime runtime |
@@ -52,7 +54,7 @@ The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
 
 ```sh
 cargo test --workspace
-cargo run -p oxeon-cli -- lex examples/mods/regen.ox
+cargo run -p oxeon-cli -- parse examples/mods/regen.ox
 ```
 
 ## License
