@@ -1,0 +1,79 @@
+name: VS Code extension
+
+on:
+  push:
+    branches: [main]
+    paths: ["editors/vscode/**", "crates/oxeon-lsp/**", "crates/oxeon-syntax/**", "crates/oxeon-diagnostics/**", ".github/workflows/vscode.yml"]
+  pull_request:
+    paths: ["editors/vscode/**", "crates/oxeon-lsp/**", "crates/oxeon-syntax/**", "crates/oxeon-diagnostics/**", ".github/workflows/vscode.yml"]
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: editors/vscode
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: End-to-end tests in VS Code
+        run: xvfb-run -a npm run test:e2e
+
+  # Builds a .vsix per platform, each with oxeon-lsp bundled. Nothing is published.
+  package:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          # Apple Silicon runners build both macOS targets.
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - run: node scripts/package.mjs --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.target }}
+          path: editors/vscode/dist/*.vsix
+
+  package-universal:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: editors/vscode/package-lock.json
+      - run: npm ci
+      - run: node scripts/package.mjs --universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-universal
+          path: editors/vscode/dist/*.vsix

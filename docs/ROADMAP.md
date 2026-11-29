@@ -63,6 +63,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 - [x] Language server (`oxeon-lsp`): parser diagnostics, document outline, folding
 - [x] VS Code extension (`editors/vscode`): highlighting with embedded WAT, LSP client
+- [x] VS Code extension: bundled server builds, snippets, syntax tree view, status bar, icons
+- [x] VS Code extension CI: grammar and end-to-end tests, per-platform `.vsix` artifacts
 - [ ] LSP: hover, go to definition, completion (need name resolution and types from M2)
 - [ ] Publish the extension to the VS Code Marketplace and Open VSX
 - [ ] Formatter

@@ -1,0 +1,96 @@
+const assert = require("node:assert/strict");
+const path = require("node:path");
+const vscode = require("vscode");
+
+const workspace = () => vscode.workspace.workspaceFolders[0].uri;
+const file = (name) => vscode.Uri.joinPath(workspace(), name);
+
+/** Polls `check` until it returns a truthy value or the timeout passes. */
+async function waitFor(check, what, timeoutMs = 10000) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+async function open(name) {
+  const doc = await vscode.workspace.openTextDocument(file(name));
+  await vscode.window.showTextDocument(doc);
+  return doc;
+}
+
+describe("Oxeon extension", () => {
+  let api;
+
+  before(async () => {
+    await open("good.ox");
+    const extension = vscode.extensions.all.find((e) => e.packageJSON.name === "oxeon");
+    assert.ok(extension, "extension is installed");
+    api = await extension.activate();
+    await waitFor(() => api.client()?.isRunning(), "the language server to start");
+  });
+
+  it("recognizes .ox files", async () => {
+    const doc = await open("good.ox");
+    assert.equal(doc.languageId, "oxeon");
+  });
+
+  it("uses the server from the workspace setting", () => {
+    const configured = vscode.workspace.getConfiguration("oxeon").get("server.path");
+    assert.ok(path.isAbsolute(configured));
+  });
+
+  it("shows parser errors as diagnostics", async () => {
+    const doc = await open("broken.ox");
+    const diagnostics = await waitFor(() => {
+      const d = vscode.languages.getDiagnostics(doc.uri);
+      return d.length > 0 && d;
+    }, "diagnostics");
+    assert.equal(diagnostics[0].message, "expected expression, found `}`");
+    assert.equal(diagnostics[0].range.start.line, 2);
+    assert.equal(diagnostics[0].source, "oxeon");
+  });
+
+  it("clears diagnostics once the error is fixed", async () => {
+    const doc = await open("broken.ox");
+    const editor = vscode.window.activeTextEditor;
+    await editor.edit((e) => e.replace(new vscode.Range(1, 0, 1, 12), "    let x = 1;"));
+    await waitFor(() => vscode.languages.getDiagnostics(doc.uri).length === 0, "diagnostics to clear");
+    await vscode.commands.executeCommand("workbench.action.files.revert");
+  });
+
+  it("provides the document outline", async () => {
+    const doc = await open("good.ox");
+    const symbols = await waitFor(
+      () => vscode.commands.executeCommand("vscode.executeDocumentSymbolProvider", doc.uri),
+      "document symbols",
+    );
+    assert.deepEqual(symbols.map((s) => s.name), ["Health", "regen"]);
+  });
+
+  it("shows the syntax tree", async () => {
+    await open("good.ox");
+    await vscode.commands.executeCommand("oxeon.showSyntaxTree");
+    const tree = await waitFor(
+      () => vscode.workspace.textDocuments.find((d) => d.uri.scheme === "oxeon-syntax-tree"),
+      "the syntax tree document",
+    );
+    assert.match(tree.getText(), /name: "regen"/);
+  });
+
+  it("provides snippets", async () => {
+    // Snippets are offered where a new word starts, as on an empty line.
+    const doc = await vscode.workspace.openTextDocument({ language: "oxeon", content: "" });
+    await vscode.window.showTextDocument(doc);
+    const list = await vscode.commands.executeCommand(
+      "vscode.executeCompletionItemProvider",
+      doc.uri,
+      new vscode.Position(0, 0),
+    );
+    const labels = list.items.map((i) => (typeof i.label === "string" ? i.label : i.label.label));
+    assert.ok(labels.includes("plugin"), `snippets: ${labels.join(", ")}`);
+  });
+});

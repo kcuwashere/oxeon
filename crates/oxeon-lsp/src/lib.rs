@@ -5,6 +5,8 @@
 //! - diagnostics from the lexer and parser, updated on every edit
 //! - document outline (`textDocument/documentSymbol`)
 //! - folding ranges
+//! - `oxeon/syntaxTree`: a debug dump of the parsed syntax tree, used by the
+//!   VS Code extension's "Show Syntax Tree" command
 //!
 //! Documents are re-parsed in full on each change; the parser is fast enough
 //! that incremental parsing can wait.
@@ -30,6 +32,21 @@ use lsp_types::{
 use oxeon_diagnostics::Severity;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+/// Custom request returning the parsed syntax tree of a document as text.
+pub enum SyntaxTreeRequest {}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyntaxTreeParams {
+    pub text_document: lsp_types::TextDocumentIdentifier,
+}
+
+impl lsp_types::request::Request for SyntaxTreeRequest {
+    type Params = SyntaxTreeParams;
+    type Result = Option<String>;
+    const METHOD: &'static str = "oxeon/syntaxTree";
+}
 
 pub fn capabilities() -> ServerCapabilities {
     ServerCapabilities {
@@ -103,6 +120,14 @@ impl Server<'_> {
                     symbols::folding_ranges(&parsed.file, &LineIndex::new(&doc.text))
                 });
                 Response::new_ok(id, ranges)
+            }
+            SyntaxTreeRequest::METHOD => {
+                let (id, params) = extract::<SyntaxTreeRequest>(request)?;
+                let tree = self.documents.get(&params.text_document.uri).map(|doc| {
+                    let parsed = oxeon_syntax::parse(&doc.text);
+                    format!("{:#?}", parsed.file)
+                });
+                Response::new_ok(id, tree)
             }
             _ => Response::new_err(
                 request.id,

@@ -1,38 +1,58 @@
 # Oxeon for Visual Studio Code
 
-Language support for [Oxeon](https://github.com/kcuwashere/oxeon), the Rust-like scripting language for modding Bevy games.
+Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting language for modding Bevy games. Source code and issues are on [GitHub](https://github.com/kcuwashere/oxeon).
 
 ## Features
 
-- Syntax highlighting for `.ox` files, including inline WebAssembly text in `wat! { ... }` blocks
-- Errors from the Oxeon parser as you type
-- Document outline and breadcrumbs
-- Code folding
-- Comment toggling, bracket matching and auto-closing
+- **Syntax highlighting** for `.ox` files, including inline WebAssembly text in `wat! { ... }` blocks
+- **Errors as you type**, from the Oxeon parser
+- **Outline and breadcrumbs** for structs, enums, traits, impls and functions
+- **Code folding** for items and groups of `use` declarations
+- **Snippets** for Bevy mods: `plugin`, `system`, `component`, `resource`, `message`, plus common Rust constructs
+- **Oxeon: Show Syntax Tree**, a live view of the parsed syntax tree beside your file
+- A **status bar item** showing whether the language server is running
 
-## Requirements
+## Language server
 
-The editor features beyond highlighting come from the `oxeon-lsp` language server. Install it with Cargo:
+The editor features beyond highlighting and snippets come from the `oxeon-lsp` language server. The extension finds it in this order:
 
-```sh
-cargo install oxeon-lsp
-```
+1. The `oxeon.server.path` setting
+2. The server bundled with the extension. Platform-specific builds (Linux, Windows, macOS) include it, so no setup is needed.
+3. `oxeon-lsp` on your `PATH`. On platforms without a bundled server, install it from source:
 
-The extension looks for `oxeon-lsp` on your `PATH`. To use a different binary, for example one built from source, set `oxeon.server.path`.
+   ```sh
+   cargo install --git https://github.com/kcuwashere/oxeon oxeon-lsp
+   ```
 
 ## Settings
 
 | Setting | Description |
 |---|---|
-| `oxeon.server.path` | Path to the `oxeon-lsp` executable |
+| `oxeon.server.path` | Path to the `oxeon-lsp` executable. Relative paths resolve against the workspace folder. |
 | `oxeon.server.extraEnv` | Extra environment variables for the server |
 | `oxeon.trace.server` | Log LSP messages to the output panel (`off`, `messages`, `verbose`) |
 
 ## Commands
 
 - **Oxeon: Restart Language Server**
+- **Oxeon: Show Syntax Tree**
 - **Oxeon: Show Language Server Output**
 
 ## Status
 
-Oxeon is in early development. The language server currently reports syntax errors only. Type checking, completion, hover and go-to-definition will follow as the compiler grows.
+This extension is a preview, and Oxeon itself is in early development. The language server currently reports syntax errors only. Type checking, completion, hover and go-to-definition will follow as the compiler grows.
+
+## Development
+
+```sh
+npm ci
+npm run build        # bundle the extension into out/
+npm test             # grammar tests
+npm run test:e2e     # end-to-end tests in a real VS Code (opens a window; use xvfb-run in CI)
+npm run package      # .vsix for this platform with oxeon-lsp bundled, in dist/
+npm run package:universal   # .vsix without a bundled server
+```
+
+The grammar is generated: edit `scripts/gen-grammar.py`, then run `npm run grammar`.
+
+To try local changes, open this folder in VS Code and press F5, or install a packaged build with `code --install-extension dist/<file>.vsix`.

@@ -1,0 +1,99 @@
+{
+  "Mod entry point": {
+    "prefix": "plugin",
+    "description": "The function Bevy calls to set up the mod",
+    "body": [
+      "pub fn plugin(app: &mut App) {",
+      "    app.add_systems(${1|Update,Startup,FixedUpdate|}, ${2:system});",
+      "}"
+    ]
+  },
+  "System": {
+    "prefix": "system",
+    "description": "A Bevy system with a query",
+    "body": [
+      "fn ${1:name}(${2:mut q: Query<${3:&mut Transform}>}) {",
+      "    for ${4:item} in &mut q {",
+      "        $0",
+      "    }",
+      "}"
+    ]
+  },
+  "Component": {
+    "prefix": "component",
+    "description": "A reflected component",
+    "body": [
+      "#[derive(Component, Reflect, Default)]",
+      "#[reflect(Component)]",
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:f32},",
+      "}"
+    ]
+  },
+  "Resource": {
+    "prefix": "resource",
+    "description": "A reflected resource",
+    "body": [
+      "#[derive(Resource, Reflect, Default)]",
+      "#[reflect(Resource)]",
+      "struct ${1:Name} {",
+      "    ${2:field}: ${3:f32},",
+      "}"
+    ]
+  },
+  "Message": {
+    "prefix": "message",
+    "description": "A message type that systems can write and read",
+    "body": [
+      "#[derive(Message)]",
+      "struct ${1:Name} {",
+      "    ${2:entity}: ${3:Entity},",
+      "}"
+    ]
+  },
+  "Function": {
+    "prefix": "fn",
+    "description": "Function",
+    "body": ["fn ${1:name}(${2}) ${3:-> ${4:()} }{", "    $0", "}"]
+  },
+  "Struct": {
+    "prefix": "struct",
+    "description": "Struct with named fields",
+    "body": ["struct ${1:Name} {", "    ${2:field}: ${3:Type},", "}"]
+  },
+  "Enum": {
+    "prefix": "enum",
+    "description": "Enum",
+    "body": ["enum ${1:Name} {", "    ${2:Variant},", "}"]
+  },
+  "Impl": {
+    "prefix": "impl",
+    "description": "Impl block",
+    "body": ["impl ${1:Type} {", "    $0", "}"]
+  },
+  "Trait impl": {
+    "prefix": "impltrait",
+    "description": "Trait implementation",
+    "body": ["impl ${1:Trait} for ${2:Type} {", "    $0", "}"]
+  },
+  "Match": {
+    "prefix": "match",
+    "description": "Match expression",
+    "body": ["match ${1:value} {", "    ${2:pattern} => ${3:expr},", "    _ => ${4:expr},", "}"]
+  },
+  "If let": {
+    "prefix": "iflet",
+    "description": "if let",
+    "body": ["if let ${1:Some(${2:x})} = ${3:value} {", "    $0", "}"]
+  },
+  "For loop": {
+    "prefix": "for",
+    "description": "for loop",
+    "body": ["for ${1:item} in ${2:iter} {", "    $0", "}"]
+  },
+  "Unsafe WAT": {
+    "prefix": "wat",
+    "description": "Inline WebAssembly text in an unsafe block",
+    "body": ["unsafe {", "    wat! {", "        (local.get {${1:x}})", "        $0", "    }", "}"]
+  }
+}
