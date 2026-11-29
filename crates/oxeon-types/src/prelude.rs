@@ -229,7 +229,24 @@ pub fn __reinterpret<T, U>(x: T) -> U { panic!() }
 /// Bevy's types that every game provides to mods: the clock (filled from
 /// Bevy's `Time` before each call), entities and commands. The plugin adds
 /// these to the bindings it generates for the game's own types.
-pub const BEVY_PRELUDE: &str = r#"
+/// The Bevy declarations mods are compiled with: [`BEVY_TYPES`], and
+/// Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) with glam's methods
+/// and operators.
+pub fn bevy_prelude() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        let mut text = BEVY_TYPES.to_owned();
+        text.push_str(&vector("Vec2", &["x", "y"], "a 2D vector"));
+        text.push_str(&vector("Vec3", &["x", "y", "z"], "a 3D vector"));
+        text.push_str(&vector("Vec4", &["x", "y", "z", "w"], "a 4D vector"));
+        text.push_str(QUAT);
+        text
+    })
+}
+
+/// Bevy's types that every game provides to mods: the clock, entities and
+/// commands.
+pub const BEVY_TYPES: &str = r#"
 /// The game's clock (Bevy's `Time`).
 pub struct Time { delta: f32, elapsed: f32 }
 impl Time {
@@ -466,3 +483,354 @@ fn f32_libm() -> String {
     );
     text
 }
+
+/// Bevy's (glam's) vector type `name` with fields `fields`: the methods and
+/// operators glam has, with its names.
+// Every line is a `format!` template, those without arguments too, so they
+// read the same.
+#[allow(clippy::useless_format)]
+fn vector(name: &str, fields: &[&str], what: &str) -> String {
+    let n = fields.len();
+    let each = |f: &dyn Fn(&str) -> String, sep: &str| {
+        fields.iter().map(|c| f(c)).collect::<Vec<_>>().join(sep)
+    };
+    let all = |v: &str| format!("{name} {{ {} }}", each(&|c| format!("{c}: {v}"), ", "));
+    let unit = |axis: &str, v: &str| {
+        format!(
+            "{name} {{ {} }}",
+            each(
+                &|c| format!("{c}: {}", if c == axis { v } else { "0.0" }),
+                ", "
+            )
+        )
+    };
+    let params = each(&|c| format!("{c}: f32"), ", ");
+    let map = |f: &str| {
+        format!(
+            "{name} {{ {} }}",
+            each(&|c| format!("{c}: self.{c}.{f}()"), ", ")
+        )
+    };
+    let zip = |op: &str| {
+        format!(
+            "{name} {{ {} }}",
+            each(&|c| format!("{c}: self.{c} {op} rhs.{c}"), ", ")
+        )
+    };
+    let zip_scalar = |op: &str| {
+        format!(
+            "{name} {{ {} }}",
+            each(&|c| format!("{c}: self.{c} {op} rhs"), ", ")
+        )
+    };
+    let scalar_zip = |op: &str| {
+        format!(
+            "{name} {{ {} }}",
+            each(&|c| format!("{c}: self {op} rhs.{c}"), ", ")
+        )
+    };
+    let zip_fn = |f: &str| {
+        format!(
+            "{name} {{ {} }}",
+            each(&|c| format!("{c}: self.{c}.{f}(rhs.{c})"), ", ")
+        )
+    };
+    let upper = |c: &str| c.to_uppercase();
+    let mut t = format!(
+        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy)]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
+        each(&|c| format!("pub {c}: f32"), ", ")
+    );
+    t += &format!(
+        "    /// All zeros.\n    pub const ZERO: {name} = {};\n",
+        all("0.0")
+    );
+    t += &format!(
+        "    /// All ones.\n    pub const ONE: {name} = {};\n",
+        all("1.0")
+    );
+    t += &format!(
+        "    /// All negative ones.\n    pub const NEG_ONE: {name} = {};\n",
+        all("-1.0")
+    );
+    for c in fields {
+        t += &format!(
+            "    /// A unit vector along the {c} axis.\n    pub const {}: {name} = {};\n",
+            upper(c),
+            unit(c, "1.0")
+        );
+        t += &format!(
+            "    /// A unit vector along the negative {c} axis.\n    pub const NEG_{}: {name} = {};\n",
+            upper(c),
+            unit(c, "-1.0")
+        );
+    }
+    t += &format!(
+        "    /// A vector with these components.\n    pub const fn new({params}) -> {name} {{ {name} {{ {} }} }}\n",
+        fields.join(", ")
+    );
+    t += &format!(
+        "    /// A vector with every component `v`.\n    pub const fn splat(v: f32) -> {name} {{ {} }}\n",
+        all("v")
+    );
+    t += &format!(
+        "    /// The dot product.\n    pub fn dot(self, rhs: {name}) -> f32 {{ {} }}\n",
+        each(&|c| format!("self.{c} * rhs.{c}"), " + ")
+    );
+    t += &format!(
+        "    /// The squared length (cheaper than `length`).\n    pub fn length_squared(self) -> f32 {{ self.dot(self) }}\n"
+    );
+    t += &format!(
+        "    /// The length.\n    pub fn length(self) -> f32 {{ self.length_squared().sqrt() }}\n"
+    );
+    t += &format!(
+        "    /// `1.0 / length`.\n    pub fn length_recip(self) -> f32 {{ 1.0 / self.length() }}\n"
+    );
+    t += &format!(
+        "    /// The distance to `rhs`.\n    pub fn distance(self, rhs: {name}) -> f32 {{ (self - rhs).length() }}\n"
+    );
+    t += &format!(
+        "    /// The squared distance to `rhs`.\n    pub fn distance_squared(self, rhs: {name}) -> f32 {{ (self - rhs).length_squared() }}\n"
+    );
+    t += &format!(
+        "    /// The vector with length 1 in the same direction. NaN for a zero vector.\n    pub fn normalize(self) -> {name} {{ self * self.length_recip() }}\n"
+    );
+    t += &format!(
+        "    /// The vector with length 1 in the same direction, or zero if it can't be normalized.\n    pub fn normalize_or_zero(self) -> {name} {{ let r = self.length_recip(); if r.is_finite() && r > 0.0 {{ self * r }} else {{ {name}::ZERO }} }}\n"
+    );
+    t += &format!(
+        "    /// The vector with length 1 in the same direction, or `None` if it can't be normalized.\n    pub fn try_normalize(self) -> Option<{name}> {{ let r = self.length_recip(); if r.is_finite() && r > 0.0 {{ Some(self * r) }} else {{ None }} }}\n"
+    );
+    t += &format!(
+        "    /// Whether the length is 1 (within 2e-4 of its square).\n    pub fn is_normalized(self) -> bool {{ (self.length_squared() - 1.0).abs() <= 2e-4 }}\n"
+    );
+    t += &format!(
+        "    /// The point a fraction `s` of the way to `rhs`.\n    pub fn lerp(self, rhs: {name}, s: f32) -> {name} {{ self + (rhs - self) * s }}\n"
+    );
+    t += &format!(
+        "    /// Moves toward `rhs` by at most `d`.\n    pub fn move_towards(&self, rhs: {name}, d: f32) -> {name} {{ let a = rhs - *self; let len = a.length(); if len <= d || len <= 1e-4 {{ rhs }} else {{ *self + a / len * d }} }}\n"
+    );
+    t += &format!(
+        "    /// The component-wise minimum.\n    pub fn min(self, rhs: {name}) -> {name} {{ {} }}\n",
+        zip_fn("min")
+    );
+    t += &format!(
+        "    /// The component-wise maximum.\n    pub fn max(self, rhs: {name}) -> {name} {{ {} }}\n",
+        zip_fn("max")
+    );
+    t += &format!(
+        "    /// Each component limited to `min..=max`.\n    pub fn clamp(self, min: {name}, max: {name}) -> {name} {{ self.max(min).min(max) }}\n"
+    );
+    t += &format!(
+        "    /// The vector, shortened to at most `max` long.\n    pub fn clamp_length_max(self, max: f32) -> {name} {{ let l2 = self.length_squared(); if l2 > max * max {{ self * (max / l2.sqrt()) }} else {{ self }} }}\n"
+    );
+    t += &format!(
+        "    /// The vector, with its length limited to `min..=max`.\n    pub fn clamp_length(self, min: f32, max: f32) -> {name} {{ let l2 = self.length_squared(); if l2 < min * min {{ self * (min / l2.sqrt()) }} else if l2 > max * max {{ self * (max / l2.sqrt()) }} else {{ self }} }}\n"
+    );
+    for f in [
+        "abs", "signum", "floor", "ceil", "round", "trunc", "fract", "recip",
+    ] {
+        t += &format!(
+            "    /// `{f}` of each component.\n    pub fn {f}(self) -> {name} {{ {} }}\n",
+            map(f)
+        );
+    }
+    t += &format!(
+        "    /// The smallest component.\n    pub fn min_element(self) -> f32 {{ {} }}\n",
+        fields[1..]
+            .iter()
+            .fold(format!("self.{}", fields[0]), |acc, c| format!(
+                "{acc}.min(self.{c})"
+            ))
+    );
+    t += &format!(
+        "    /// The largest component.\n    pub fn max_element(self) -> f32 {{ {} }}\n",
+        fields[1..]
+            .iter()
+            .fold(format!("self.{}", fields[0]), |acc, c| format!(
+                "{acc}.max(self.{c})"
+            ))
+    );
+    t += &format!(
+        "    /// The sum of the components.\n    pub fn element_sum(self) -> f32 {{ {} }}\n",
+        each(&|c| format!("self.{c}"), " + ")
+    );
+    t += &format!(
+        "    /// The product of the components.\n    pub fn element_product(self) -> f32 {{ {} }}\n",
+        each(&|c| format!("self.{c}"), " * ")
+    );
+    t += &format!(
+        "    /// Whether each component is within `max_abs_diff` of `rhs`'s.\n    pub fn abs_diff_eq(self, rhs: {name}, max_abs_diff: f32) -> bool {{ {} }}\n",
+        each(
+            &|c| format!("(self.{c} - rhs.{c}).abs() <= max_abs_diff"),
+            " && "
+        )
+    );
+    t += &format!(
+        "    /// Whether every component is finite.\n    pub fn is_finite(self) -> bool {{ {} }}\n",
+        each(&|c| format!("self.{c}.is_finite()"), " && ")
+    );
+    t += &format!(
+        "    /// Whether any component is NaN.\n    pub fn is_nan(self) -> bool {{ {} }}\n",
+        each(&|c| format!("self.{c}.is_nan()"), " || ")
+    );
+    t += &format!(
+        "    /// The part of the vector along `rhs`.\n    pub fn project_onto(self, rhs: {name}) -> {name} {{ rhs * (self.dot(rhs) / rhs.dot(rhs)) }}\n"
+    );
+    t += &format!(
+        "    /// The part of the vector at right angles to `rhs`.\n    pub fn reject_from(self, rhs: {name}) -> {name} {{ self - self.project_onto(rhs) }}\n"
+    );
+    t += &format!(
+        "    /// The vector reflected off a surface with this `normal` (length 1).\n    pub fn reflect(self, normal: {name}) -> {name} {{ self - normal * (2.0 * self.dot(normal)) }}\n"
+    );
+    t += &format!(
+        "    /// The angle to `rhs`, in radians in `[0, pi]`.\n    pub fn angle_between(self, rhs: {name}) -> f32 {{ (self.dot(rhs) / (self.length_squared() * rhs.length_squared()).sqrt()).clamp(-1.0, 1.0).acos() }}\n"
+    );
+    match n {
+        2 => {
+            t += "    /// The vector rotated a quarter turn counterclockwise.\n    pub fn perp(self) -> Vec2 { Vec2 { x: -self.y, y: self.x } }\n";
+            t += "    /// `self.perp().dot(rhs)`: the signed area of the parallelogram the two span.\n    pub fn perp_dot(self, rhs: Vec2) -> f32 { self.x * rhs.y - self.y * rhs.x }\n";
+            t += "    /// The unit vector at `angle` radians from the x axis.\n    pub fn from_angle(angle: f32) -> Vec2 { let (s, c) = angle.sin_cos(); Vec2 { x: c, y: s } }\n";
+            t += "    /// The angle from the x axis, in radians in `[-pi, pi]`.\n    pub fn to_angle(self) -> f32 { self.y.atan2(self.x) }\n";
+            t += "    /// The signed angle to `rhs`, in radians in `[-pi, pi]`.\n    pub fn angle_to(self, rhs: Vec2) -> f32 { self.perp_dot(rhs).atan2(self.dot(rhs)) }\n";
+            t += "    /// The vector rotated by `rhs`, a unit vector (`Vec2::from_angle(a)`).\n    pub fn rotate(self, rhs: Vec2) -> Vec2 { Vec2 { x: self.x * rhs.x - self.y * rhs.y, y: self.y * rhs.x + self.x * rhs.y } }\n";
+            t += "    /// A `Vec3` with this and `z`.\n    pub fn extend(self, z: f32) -> Vec3 { Vec3 { x: self.x, y: self.y, z } }\n";
+        }
+        3 => {
+            t += "    /// The cross product.\n    pub fn cross(self, rhs: Vec3) -> Vec3 { Vec3 { x: self.y * rhs.z - rhs.y * self.z, y: self.z * rhs.x - rhs.z * self.x, z: self.x * rhs.y - rhs.x * self.y } }\n";
+            t += "    /// The `x` and `y` components.\n    pub fn truncate(self) -> Vec2 { Vec2 { x: self.x, y: self.y } }\n";
+            t += "    /// The `x` and `y` components.\n    pub fn xy(self) -> Vec2 { Vec2 { x: self.x, y: self.y } }\n";
+            t += "    /// A `Vec4` with this and `w`.\n    pub fn extend(self, w: f32) -> Vec4 { Vec4 { x: self.x, y: self.y, z: self.z, w } }\n";
+        }
+        _ => {
+            t += "    /// The `x`, `y` and `z` components.\n    pub fn truncate(self) -> Vec3 { Vec3 { x: self.x, y: self.y, z: self.z } }\n";
+        }
+    }
+    t += "}\n";
+    for (tr, m, op) in [
+        ("Add", "add", "+"),
+        ("Sub", "sub", "-"),
+        ("Mul", "mul", "*"),
+        ("Div", "div", "/"),
+    ] {
+        t += &format!(
+            "impl {tr} for {name} {{ type Output = {name}; fn {m}(self, rhs: {name}) -> {name} {{ {} }} }}\n",
+            zip(op)
+        );
+        t += &format!(
+            "impl {tr}<f32> for {name} {{ type Output = {name}; fn {m}(self, rhs: f32) -> {name} {{ {} }} }}\n",
+            zip_scalar(op)
+        );
+        t += &format!(
+            "impl {tr}<{name}> for f32 {{ type Output = {name}; fn {m}(self, rhs: {name}) -> {name} {{ {} }} }}\n",
+            scalar_zip(op)
+        );
+        t += &format!(
+            "impl {tr}Assign for {name} {{ fn {m}_assign(&mut self, rhs: {name}) {{ {} }} }}\n",
+            each(&|c| format!("self.{c} = self.{c} {op} rhs.{c};"), " ")
+        );
+        t += &format!(
+            "impl {tr}Assign<f32> for {name} {{ fn {m}_assign(&mut self, rhs: f32) {{ {} }} }}\n",
+            each(&|c| format!("self.{c} = self.{c} {op} rhs;"), " ")
+        );
+    }
+    t += &format!(
+        "impl Neg for {name} {{ type Output = {name}; fn neg(self) -> {name} {{ {name} {{ {} }} }} }}\n",
+        each(&|c| format!("{c}: -self.{c}"), ", ")
+    );
+    t
+}
+
+/// Bevy's (glam's) `Quat`: a rotation.
+const QUAT: &str = r#"
+/// Bevy's `Quat` (glam's): a rotation, as a unit quaternion.
+#[derive(Clone, Copy)]
+pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
+
+impl Quat {
+    /// No rotation.
+    pub const IDENTITY: Quat = Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    /// A quaternion with these components (normalize it to use it as a rotation).
+    pub const fn from_xyzw(x: f32, y: f32, z: f32, w: f32) -> Quat { Quat { x, y, z, w } }
+    /// A rotation of `angle` radians around `axis` (length 1).
+    pub fn from_axis_angle(axis: Vec3, angle: f32) -> Quat {
+        let (s, c) = (angle * 0.5).sin_cos();
+        Quat { x: axis.x * s, y: axis.y * s, z: axis.z * s, w: c }
+    }
+    /// A rotation of `angle` radians around the x axis.
+    pub fn from_rotation_x(angle: f32) -> Quat { let (s, c) = (angle * 0.5).sin_cos(); Quat { x: s, y: 0.0, z: 0.0, w: c } }
+    /// A rotation of `angle` radians around the y axis.
+    pub fn from_rotation_y(angle: f32) -> Quat { let (s, c) = (angle * 0.5).sin_cos(); Quat { x: 0.0, y: s, z: 0.0, w: c } }
+    /// A rotation of `angle` radians around the z axis (a 2D rotation).
+    pub fn from_rotation_z(angle: f32) -> Quat { let (s, c) = (angle * 0.5).sin_cos(); Quat { x: 0.0, y: 0.0, z: s, w: c } }
+    /// The axis and the angle (radians) of the rotation.
+    pub fn to_axis_angle(self) -> (Vec3, f32) {
+        let scale_sq = (1.0 - self.w * self.w).max(0.0);
+        if scale_sq >= 1.4210855e-14 {
+            (Vec3 { x: self.x, y: self.y, z: self.z } * scale_sq.sqrt().recip(), 2.0 * self.w.acos())
+        } else {
+            (Vec3::X, 0.0)
+        }
+    }
+    /// The rotation in the other direction (for a unit quaternion).
+    pub fn conjugate(self) -> Quat { Quat { x: -self.x, y: -self.y, z: -self.z, w: self.w } }
+    /// The rotation in the other direction.
+    pub fn inverse(self) -> Quat { self.conjugate() }
+    /// The dot product.
+    pub fn dot(self, rhs: Quat) -> f32 { self.x * rhs.x + self.y * rhs.y + self.z * rhs.z + self.w * rhs.w }
+    /// The squared length.
+    pub fn length_squared(self) -> f32 { self.dot(self) }
+    /// The length.
+    pub fn length(self) -> f32 { self.length_squared().sqrt() }
+    /// The quaternion scaled to length 1.
+    pub fn normalize(self) -> Quat { self * (1.0 / self.length()) }
+    /// Whether the length is 1 (within 2e-4 of its square).
+    pub fn is_normalized(self) -> bool { (self.length_squared() - 1.0).abs() <= 2e-4 }
+    /// `rhs` rotated by this.
+    pub fn mul_vec3(self, rhs: Vec3) -> Vec3 {
+        let b = Vec3 { x: self.x, y: self.y, z: self.z };
+        let b2 = b.dot(b);
+        rhs * (self.w * self.w - b2) + b * (rhs.dot(b) * 2.0) + b.cross(rhs) * (self.w * 2.0)
+    }
+    /// This rotation after `rhs`.
+    pub fn mul_quat(self, rhs: Quat) -> Quat {
+        Quat {
+            x: self.w * rhs.x + self.x * rhs.w + self.y * rhs.z - self.z * rhs.y,
+            y: self.w * rhs.y - self.x * rhs.z + self.y * rhs.w + self.z * rhs.x,
+            z: self.w * rhs.z + self.x * rhs.y - self.y * rhs.x + self.z * rhs.w,
+            w: self.w * rhs.w - self.x * rhs.x - self.y * rhs.y - self.z * rhs.z,
+        }
+    }
+    /// The angle between two rotations, in radians.
+    pub fn angle_between(self, rhs: Quat) -> f32 { self.dot(rhs).abs().min(1.0).acos() * 2.0 }
+    /// The rotation a fraction `s` of the way to `end`, normalized.
+    pub fn lerp(self, end: Quat, s: f32) -> Quat {
+        let bias = if self.dot(end) >= 0.0 { 1.0 } else { -1.0 };
+        (self * (1.0 - s) + end * (bias * s)).normalize()
+    }
+    /// The rotation a fraction `s` of the way to `end`, at a constant speed.
+    pub fn slerp(self, end: Quat, s: f32) -> Quat {
+        let mut end = end;
+        let mut dot = self.dot(end);
+        if dot < 0.0 {
+            end = -end;
+            dot = -dot;
+        }
+        if dot > 1.0 - 1e-6 {
+            return self.lerp(end, s);
+        }
+        let theta = dot.acos();
+        let scale1 = (theta * (1.0 - s)).sin();
+        let scale2 = (theta * s).sin();
+        let theta_sin = theta.sin();
+        (self * scale1 + end * scale2) * (1.0 / theta_sin)
+    }
+}
+impl Mul for Quat { type Output = Quat; fn mul(self, rhs: Quat) -> Quat { self.mul_quat(rhs) } }
+impl Mul<Vec3> for Quat { type Output = Vec3; fn mul(self, rhs: Vec3) -> Vec3 { self.mul_vec3(rhs) } }
+impl Mul<f32> for Quat { type Output = Quat; fn mul(self, rhs: f32) -> Quat { Quat { x: self.x * rhs, y: self.y * rhs, z: self.z * rhs, w: self.w * rhs } } }
+impl Div<f32> for Quat { type Output = Quat; fn div(self, rhs: f32) -> Quat { Quat { x: self.x / rhs, y: self.y / rhs, z: self.z / rhs, w: self.w / rhs } } }
+impl Add for Quat { type Output = Quat; fn add(self, rhs: Quat) -> Quat { Quat { x: self.x + rhs.x, y: self.y + rhs.y, z: self.z + rhs.z, w: self.w + rhs.w } } }
+impl Sub for Quat { type Output = Quat; fn sub(self, rhs: Quat) -> Quat { Quat { x: self.x - rhs.x, y: self.y - rhs.y, z: self.z - rhs.z, w: self.w - rhs.w } } }
+impl Neg for Quat { type Output = Quat; fn neg(self) -> Quat { Quat { x: -self.x, y: -self.y, z: -self.z, w: -self.w } } }
+impl MulAssign for Quat { fn mul_assign(&mut self, rhs: Quat) { *self = self.mul_quat(rhs); } }
+"#;

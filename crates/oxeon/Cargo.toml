@@ -25,6 +25,7 @@ bevy_time.workspace = true
 oxeon-diagnostics.workspace = true
 
 [dev-dependencies]
+bevy_math.workspace = true
 bevy_transform.workspace = true
 
 [features]

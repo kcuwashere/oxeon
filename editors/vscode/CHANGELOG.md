@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) are known everywhere, with glam's methods, constants and operators, and `Transform` has its methods.
 - The float math functions (`sin`, `cos`, `atan2`, `exp`, `ln`, `powf`, ...) are known, with their docs.
 - Operators on your own types are typed through their `std::ops` impls (`a + b`, `-a`, `a += b`), and a missing impl is an error.
 ## 0.0.6 (preview)
