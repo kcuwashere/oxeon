@@ -74,6 +74,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] `String`, slices; collections and boxes in components
 - [ ] Panics as traps
 - [x] Reflection for mods' types (`oxeon::reflect::ModTypes`): each struct a mod declares, with its mod, path, kind (component, resource, message), derives, docs, fields (types, offsets, docs) and Bevy `ComponentId`; components and resources read as `DynamicStruct`/`DynamicTupleStruct` and written back from any reflected value
+- [x] Saving mods' data (`oxeon::save`): components and resources as serde values by field name (`SavedMods`, JSON or anything serde writes); loading matches fields by name, converts numbers that fit, maps `Entity` fields to the new world's entities, and reports what didn't line up
 - [ ] Reflection metadata in a custom section, for modules compiled ahead of time
 - [x] Rust's methods on the primitive types, each on its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `trailing_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max`, `clamp`, `wrapping_*` on integers; `sqrt`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, `min`, `max` (Rust's NaN rules), `is_nan`, `powi`, `to_bits`, `from_bits` on floats
 - [x] Float functions WebAssembly has no instructions for, written in Oxeon after fdlibm: `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions; `f64` within 2 ULP of Rust's (`powf` within 1e-12), `f32` equal to Rust's in tests
@@ -104,7 +105,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `OxeonAppExt::add_mod_source`: a game gives mods Oxeon code of its own (methods on its types, constants, enums), compiled with them and shown to editors with the bindings
 - [x] `ModReport::Loaded` carries the compiler's notes (functions it couldn't compile yet, and why)
 - [x] `OxeonPlugin::restart_on_reload`: reloading or removing a mod despawns what it spawned and removes its resources, so each version starts from scratch (for editors and playgrounds)
-- [ ] Hot reload: mod state carried over through reflection
+- [x] Hot reload keeps data when a mod's component or resource changes: values move to the new layout by field name (or `#[oxeon(was = "old")]`), numbers convert, new fields start at zero, and `add_mod_migration` lets the game rewrite values matching by name can't follow (also used when loading saves)
 - [x] Bevy's math types in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat` with glam's constants, methods and operators (`Copy`, as in glam), and `Transform`'s methods when the game exposes it
 - [x] Mods from source text (`LoadModSource`, `UnloadMod`), for editors and playgrounds, and a `ModReport` message for each mod: loaded (with its systems), doesn't compile (with the errors, and whether the previous version keeps running) or disabled (with the system and why)
 - [x] Mod-defined components: dynamic Bevy components named `{mod path}::{Name}`, kept across reloads with the same layout

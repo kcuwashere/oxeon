@@ -57,6 +57,7 @@ mod bridge;
 mod components;
 mod messages;
 pub mod reflect;
+pub mod save;
 
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;
@@ -194,6 +195,28 @@ pub trait OxeonAppExt {
     /// );
     /// ```
     fn add_mod_source(&mut self, source: &str) -> &mut Self;
+
+    /// Updates values of a mod's type (by its path in the mod, like
+    /// `Health`) whose fields changed in ways matching fields by name
+    /// can't follow: run on saved data when it's loaded, and on what
+    /// entities hold when a reload changes the type. A rename is simpler
+    /// with `#[oxeon(was = "old")]` on the field.
+    ///
+    /// ```ignore
+    /// app.add_mod_migration("Health", |v| {
+    ///     // `hp` was out of 10; now it's out of 100.
+    ///     if let SavedValue::Struct(f) = v
+    ///         && let Some(SavedValue::Float(hp)) = f.get_mut("hp")
+    ///     {
+    ///         *hp *= 10.0;
+    ///     }
+    /// });
+    /// ```
+    fn add_mod_migration(
+        &mut self,
+        path: &str,
+        migration: impl Fn(&mut save::SavedValue) + Send + Sync + 'static,
+    ) -> &mut Self;
 }
 
 /// Oxeon code the game added with [`OxeonAppExt::add_mod_source`].
@@ -201,6 +224,20 @@ pub trait OxeonAppExt {
 struct ModSource(Vec<String>);
 
 impl OxeonAppExt for App {
+    fn add_mod_migration(
+        &mut self,
+        path: &str,
+        migration: impl Fn(&mut save::SavedValue) + Send + Sync + 'static,
+    ) -> &mut Self {
+        self.world_mut()
+            .get_resource_or_init::<save::ModMigrations>()
+            .0
+            .entry(path.to_owned())
+            .or_default()
+            .push(Box::new(migration));
+        self
+    }
+
     fn add_mod_source(&mut self, source: &str) -> &mut Self {
         self.world_mut()
             .get_resource_or_init::<ModSource>()

@@ -82,6 +82,9 @@ pub struct ModField {
     /// Where it starts, in bytes.
     pub offset: usize,
     pub doc: Option<String>,
+    /// Names it had before (`#[oxeon(was = "old")]`): values saved or held
+    /// under them move to it.
+    pub aliases: Vec<String>,
 }
 
 /// A field's type.
@@ -149,6 +152,11 @@ impl FieldType {
 }
 
 impl ModType {
+    /// Its name without inline modules, as layouts and Bevy name it.
+    pub(crate) fn bevy_name(&self) -> String {
+        self.name.clone()
+    }
+
     /// `{mod path}::{name}`: also its Bevy component's name.
     pub fn qualified_name(&self) -> String {
         format!("{}::{}", self.mod_path, self.name)
@@ -187,7 +195,7 @@ impl ModType {
             .get(&self.mod_path)
             .cloned()
             .unwrap_or_default();
-        write_value(&self.layout(), &layouts, value, &mut bytes)?;
+        write_value(&self.mod_layout(), &layouts, value, &mut bytes)?;
         if write_bytes(world, entity, id, &bytes) {
             Ok(())
         } else {
@@ -219,7 +227,7 @@ impl ModType {
             .get(&self.mod_path)
             .cloned()
             .unwrap_or_default();
-        write_value(&self.layout(), &layouts, value, &mut bytes)?;
+        write_value(&self.mod_layout(), &layouts, value, &mut bytes)?;
         write_bytes(world, entity, id, &bytes);
         Ok(())
     }
@@ -230,10 +238,11 @@ impl ModType {
         bytes: &[u8],
         layouts: &HashMap<String, Layout>,
     ) -> Box<dyn PartialReflect> {
-        read_value(&self.layout(), layouts, bytes)
+        read_value(&self.mod_layout(), layouts, bytes)
     }
 
-    fn layout(&self) -> Layout {
+    /// Its layout, as the compiler described it.
+    pub(crate) fn mod_layout(&self) -> Layout {
         Layout {
             name: self.name.clone(),
             size: self.size as u32,
@@ -274,6 +283,21 @@ impl ModTypes {
         self.types.iter().find(|t| t.component == Some(id))
     }
 
+    /// A mod's types' fields' earlier names: by type name, then field.
+    pub(crate) fn aliases(&self, mod_path: &str) -> HashMap<String, HashMap<String, Vec<String>>> {
+        self.of_mod(mod_path)
+            .map(|t| {
+                let fields = t
+                    .fields
+                    .iter()
+                    .filter(|f| !f.aliases.is_empty())
+                    .map(|f| (f.name.clone(), f.aliases.clone()))
+                    .collect();
+                (t.name.clone(), fields)
+            })
+            .collect()
+    }
+
     /// The layouts a mod's types use, by name.
     pub fn layouts(&self, mod_path: &str) -> Option<&HashMap<String, Layout>> {
         self.layouts.get(mod_path)
@@ -284,6 +308,13 @@ impl ModTypes {
 /// components and resources with Bevy.
 pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], layouts: &[Layout]) {
     world.init_resource::<ModTypes>();
+    // The version this replaces, for moving its data over.
+    let old_types: Vec<ModType> = world
+        .resource::<ModTypes>()
+        .of_mod(mod_path)
+        .cloned()
+        .collect();
+    let old_fit = crate::save::Fit::of(world, mod_path);
     let mut found = Vec::new();
     for t in types {
         let kind = if t.derives("Component") {
@@ -317,12 +348,13 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
                 .layout
                 .fields
                 .iter()
-                .zip(t.field_docs.iter().chain(std::iter::repeat(&None)))
-                .map(|(f, doc)| ModField {
+                .enumerate()
+                .map(|(i, f)| ModField {
                     name: f.name.clone(),
                     ty: FieldType::parse(&f.ty),
                     offset: f.offset as usize,
-                    doc: doc.clone(),
+                    doc: t.field_docs.get(i).cloned().flatten(),
+                    aliases: t.field_aliases.get(i).cloned().unwrap_or_default(),
                 })
                 .collect(),
             component,
@@ -340,6 +372,116 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
             .map(|l| (l.name.clone(), l.clone()))
             .collect(),
     );
+    migrate(world, mod_path, &old_types, &old_fit);
+}
+
+/// Moves what a mod's components and resources hold to their new layouts,
+/// after a reload changed them: fields by name (or earlier name), numbers
+/// converted, the game's migrations applied; new fields start at zero.
+fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &crate::save::Fit) {
+    use crate::save::{Fit, LoadReport, from_saved, migrated, to_saved};
+    let new_types: Vec<ModType> = world
+        .resource::<ModTypes>()
+        .of_mod(mod_path)
+        .cloned()
+        .collect();
+    let fit = Fit::of(world, mod_path);
+    let no_entities = HashMap::new();
+    for new in &new_types {
+        let Some(new_id) = new.component else {
+            continue;
+        };
+        let Some(old) = old_types.iter().find(|o| {
+            o.name == new.name && o.kind == new.kind && o.component.is_some_and(|id| id != new_id)
+        }) else {
+            continue;
+        };
+        let old_id = old.component.expect("checked");
+        let old_layout = old.mod_layout();
+        let new_layout = new.mod_layout();
+        let convert = |world: &World, bytes: &[u8], report: &mut LoadReport| {
+            let saved = to_saved(&old_layout, &old_fit.layouts, bytes);
+            let saved = migrated(world, &new.path, &saved);
+            let mut out = vec![0; new.size];
+            from_saved(
+                &new_layout,
+                &fit,
+                &saved,
+                &mut out,
+                &new.path,
+                &no_entities,
+                report,
+            );
+            out
+        };
+        let mut report = LoadReport::default();
+        let mut moved = 0;
+        match new.kind {
+            ModTypeKind::Component => {
+                let entities: Vec<Entity> = world
+                    .query::<bevy_ecs::world::EntityRef>()
+                    .iter(world)
+                    .filter(|e| e.contains_id(old_id))
+                    .map(|e| e.id())
+                    .collect();
+                for e in entities {
+                    let Some(bytes) = read_bytes(world, e, old_id, old.size) else {
+                        continue;
+                    };
+                    let out = convert(world, &bytes, &mut report);
+                    world.entity_mut(e).remove_by_id(old_id);
+                    crate::components::insert_bytes(world, e, new_id, &out);
+                    moved += 1;
+                }
+            }
+            ModTypeKind::Resource => {
+                let Some((entity, size)) =
+                    mod_resource(world, mod_path, &old.name).map(|r| (r.entity, r.size))
+                else {
+                    continue;
+                };
+                let Some(bytes) = read_bytes(world, entity, old_id, size) else {
+                    continue;
+                };
+                let out = convert(world, &bytes, &mut report);
+                if crate::components::set_mod_resource(
+                    world,
+                    mod_path,
+                    &new.name,
+                    &new_layout,
+                    Some(&out),
+                )
+                .is_ok()
+                {
+                    moved = 1;
+                }
+            }
+            _ => {}
+        }
+        if moved > 0 {
+            // Only the field names: the same ones come up for every value.
+            let names = |paths: &[String]| {
+                let mut v: Vec<String> = paths.to_vec();
+                v.sort();
+                v.dedup();
+                v.join(", ")
+            };
+            bevy_log::info!(
+                "{mod_path}: `{}` changed; moved {moved} value(s) to the new layout{}{}",
+                new.path,
+                if report.unknown.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (dropped: {})", names(&report.unknown))
+                },
+                if report.missing.is_empty() {
+                    String::new()
+                } else {
+                    format!(" (new, zero: {})", names(&report.missing))
+                },
+            );
+        }
+    }
 }
 
 /// Forgets a mod's types, when it's removed.

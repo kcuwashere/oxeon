@@ -500,7 +500,7 @@ fn apply_commands(
             HostCall::Insert {
                 entity,
                 component,
-                bytes,
+                mut bytes,
             } => {
                 let name = m
                     .command_components
@@ -510,6 +510,7 @@ fn apply_commands(
                     .layouts
                     .get(name)
                     .ok_or_else(|| format!("no layout for `{name}`"))?;
+                resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
                 let component =
                     ComponentRef::resolve(world, registry, bindings, &m.path, &m.layouts, name)?;
                 // A command for an entity that's gone does nothing, as in Bevy.
@@ -534,7 +535,7 @@ fn apply_commands(
                     ComponentRef::Mod { id, .. } => insert_bytes(world, e, id, &bytes),
                 }
             }
-            HostCall::Write { ty, bytes } => {
+            HostCall::Write { ty, mut bytes } => {
                 let name = m
                     .command_components
                     .get(ty as usize)
@@ -543,6 +544,7 @@ fn apply_commands(
                     .layouts
                     .get(name)
                     .ok_or_else(|| format!("no layout for `{name}`"))?;
+                resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
                 match bindings.messages.get(name) {
                     Some(&type_id) => {
                         let fns = *world
@@ -587,6 +589,34 @@ fn apply_commands(
         }
     }
     Ok(())
+}
+
+/// Entities this system spawned, in a value's `Entity` fields, by their
+/// real ids (the mod only knew provisional ones).
+fn resolve_entities(
+    bytes: &mut [u8],
+    layout: &Layout,
+    layouts: &HashMap<String, Layout>,
+    spawned: &HashMap<u64, Entity>,
+) {
+    for f in &layout.fields {
+        let at = f.offset as usize;
+        if f.ty == "Entity" {
+            let Some(slot) = bytes.get_mut(at..at + 8) else {
+                continue;
+            };
+            let bits = u64::from_le_bytes(slot.try_into().expect("8 bytes"));
+            if bits & PROVISIONAL != 0
+                && let Some(e) = spawned.get(&bits)
+            {
+                slot.copy_from_slice(&e.to_bits().to_le_bytes());
+            }
+        } else if let Some(inner) = layouts.get(&f.ty)
+            && let Some(slice) = bytes.get_mut(at..at + inner.size as usize)
+        {
+            resolve_entities(slice, inner, layouts, spawned);
+        }
+    }
 }
 
 /// Writes a message the mod logged to Bevy's log, and as a [`ModLog`].

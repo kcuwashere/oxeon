@@ -1,0 +1,467 @@
+//! Saving and loading what mods' components and resources hold, for save
+//! games and editor projects.
+//!
+//! Values are saved by field name, as [`SavedValue`]s (serde types: save
+//! them as JSON, RON or anything else serde writes). Loading matches fields
+//! by name, so saved data keeps working when a mod's struct changes: new
+//! fields keep their current value (zero, for a new component), fields that
+//! are gone are skipped, and numbers convert between number types when they
+//! fit. [`LoadReport`] says what didn't line up.
+//!
+//! ```ignore
+//! let saved = oxeon::save::save_mods(world);
+//! let text = serde_json::to_string(&saved)?;
+//! // later, or in another session:
+//! let saved: SavedMods = serde_json::from_str(&text)?;
+//! let report = oxeon::save::load_mods(world, &saved, &mut HashMap::new());
+//! ```
+
+use std::collections::{BTreeMap, HashMap};
+
+use bevy_ecs::prelude::*;
+use bevy_ecs::world::EntityRef;
+use oxeon_compiler::Layout;
+use serde::{Deserialize, Serialize};
+
+use crate::components::{insert_bytes, mod_resource, read_bytes, set_mod_resource, write_bytes};
+use crate::reflect::{ModType, ModTypeKind, ModTypes};
+
+/// A saved value: a number, `bool`, `char`, or a struct's fields by name.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum SavedValue {
+    Bool(bool),
+    Int(i64),
+    UInt(u64),
+    Float(f64),
+    Char(char),
+    Struct(BTreeMap<String, SavedValue>),
+}
+
+/// One component or resource of a mod.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedComponent {
+    /// The mod it's from.
+    pub mod_path: String,
+    /// Its type's path in the mod (`Health`, `enemy::Speed`).
+    pub path: String,
+    pub value: SavedValue,
+}
+
+/// An entity's mod components.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedEntity {
+    /// The entity's id when saved ([`Entity::to_bits`]): loading maps it
+    /// to an entity of the new world.
+    pub entity: u64,
+    pub components: Vec<SavedComponent>,
+}
+
+/// Everything the loaded mods hold in a world.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct SavedMods {
+    pub entities: Vec<SavedEntity>,
+    pub resources: Vec<SavedComponent>,
+}
+
+/// What didn't line up when loading, by field path (`Mover.heading.x`).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LoadReport {
+    /// Fields the type has but the data doesn't: kept as they were.
+    pub missing: Vec<String>,
+    /// Fields the data has but the type doesn't: skipped.
+    pub unknown: Vec<String>,
+    /// Values that don't fit their field's type: skipped.
+    pub mismatched: Vec<String>,
+    /// Types the data has but no loaded mod declares: skipped.
+    pub unknown_types: Vec<String>,
+}
+
+impl LoadReport {
+    /// Whether everything lined up.
+    pub fn is_clean(&self) -> bool {
+        self.missing.is_empty()
+            && self.unknown.is_empty()
+            && self.mismatched.is_empty()
+            && self.unknown_types.is_empty()
+    }
+
+    fn extend(&mut self, other: LoadReport) {
+        self.missing.extend(other.missing);
+        self.unknown.extend(other.unknown);
+        self.mismatched.extend(other.mismatched);
+        self.unknown_types.extend(other.unknown_types);
+    }
+}
+
+impl ModType {
+    /// This component's value on `entity`, to save.
+    pub fn save(&self, world: &World, entity: Entity) -> Option<SavedValue> {
+        let bytes = read_bytes(world, entity, self.component?, self.size)?;
+        let layouts = world.resource::<ModTypes>().layouts(&self.mod_path)?;
+        Some(to_saved(&self.mod_layout(), layouts, &bytes))
+    }
+
+    /// This resource's value, to save; `None` if the mod hasn't added it.
+    pub fn save_resource(&self, world: &World) -> Option<SavedValue> {
+        let r = mod_resource(world, &self.mod_path, &self.bevy_name())?;
+        let bytes = read_bytes(world, r.entity, r.id, r.size)?;
+        let layouts = world.resource::<ModTypes>().layouts(&self.mod_path)?;
+        Some(to_saved(&self.mod_layout(), layouts, &bytes))
+    }
+
+    /// Sets this component on `entity` from saved data, adding it if the
+    /// entity doesn't have it (fields the data lacks are then zero).
+    /// `entities` maps saved entity ids in `Entity` fields to this world's.
+    pub fn load(
+        &self,
+        world: &mut World,
+        entity: Entity,
+        value: &SavedValue,
+        entities: &HashMap<u64, Entity>,
+    ) -> Result<LoadReport, String> {
+        let id = self
+            .component
+            .ok_or_else(|| format!("`{}` isn't a component", self.path))?;
+        let existing = read_bytes(world, entity, id, self.size);
+        let mut bytes = existing.clone().unwrap_or_else(|| vec![0; self.size]);
+        let fit = Fit::of(world, &self.mod_path);
+        let value = migrated(world, &self.path, value);
+        let mut report = LoadReport::default();
+        from_saved(
+            &self.mod_layout(),
+            &fit,
+            &value,
+            &mut bytes,
+            &self.path,
+            entities,
+            &mut report,
+        );
+        if existing.is_some() {
+            write_bytes(world, entity, id, &bytes);
+        } else {
+            insert_bytes(world, entity, id, &bytes);
+        }
+        Ok(report)
+    }
+
+    /// Sets this resource from saved data, adding it if the mod hasn't.
+    pub fn load_resource(
+        &self,
+        world: &mut World,
+        value: &SavedValue,
+        entities: &HashMap<u64, Entity>,
+    ) -> Result<LoadReport, String> {
+        let layout = self.mod_layout();
+        let mut bytes = mod_resource(world, &self.mod_path, &self.bevy_name())
+            .and_then(|r| read_bytes(world, r.entity, r.id, r.size))
+            .unwrap_or_else(|| vec![0; self.size]);
+        let fit = Fit::of(world, &self.mod_path);
+        let value = migrated(world, &self.path, value);
+        let mut report = LoadReport::default();
+        from_saved(
+            &layout,
+            &fit,
+            &value,
+            &mut bytes,
+            &self.path,
+            entities,
+            &mut report,
+        );
+        set_mod_resource(
+            world,
+            &self.mod_path,
+            &self.bevy_name(),
+            &layout,
+            Some(&bytes),
+        )?;
+        Ok(report)
+    }
+}
+
+/// Saves every mod component of every entity, and every mod resource.
+pub fn save_mods(world: &mut World) -> SavedMods {
+    let types: Vec<ModType> = world.resource::<ModTypes>().iter().cloned().collect();
+    let mut saved = SavedMods::default();
+    let entities: Vec<Entity> = world
+        .query::<EntityRef>()
+        .iter(world)
+        .filter(|e| {
+            types.iter().any(|t| {
+                t.kind == ModTypeKind::Component && t.component.is_some_and(|c| e.contains_id(c))
+            })
+        })
+        .map(|e| e.id())
+        .collect();
+    for entity in entities {
+        let components = types
+            .iter()
+            .filter(|t| t.kind == ModTypeKind::Component)
+            .filter_map(|t| {
+                Some(SavedComponent {
+                    mod_path: t.mod_path.clone(),
+                    path: t.path.clone(),
+                    value: t.save(world, entity)?,
+                })
+            })
+            .collect();
+        saved.entities.push(SavedEntity {
+            entity: entity.to_bits(),
+            components,
+        });
+    }
+    for t in types.iter().filter(|t| t.kind == ModTypeKind::Resource) {
+        if let Some(value) = t.save_resource(world) {
+            saved.resources.push(SavedComponent {
+                mod_path: t.mod_path.clone(),
+                path: t.path.clone(),
+                value,
+            });
+        }
+    }
+    saved
+}
+
+/// Loads saved mod data into `world`. Each saved entity goes to the entity
+/// `entities` maps its id to (as a scene load would fill it in), or to a
+/// new entity, which is added to the map. Types no loaded mod declares are
+/// skipped, and reported.
+pub fn load_mods(
+    world: &mut World,
+    saved: &SavedMods,
+    entities: &mut HashMap<u64, Entity>,
+) -> LoadReport {
+    // Every saved entity gets its entity first, so `Entity` fields can
+    // point at any of them.
+    for e in &saved.entities {
+        entities
+            .entry(e.entity)
+            .or_insert_with(|| world.spawn_empty().id());
+    }
+    let mut report = LoadReport::default();
+    let find = |world: &World, c: &SavedComponent| {
+        world
+            .resource::<ModTypes>()
+            .get(&c.mod_path, &c.path)
+            .cloned()
+    };
+    for e in &saved.entities {
+        let target = entities[&e.entity];
+        for c in &e.components {
+            match find(world, c) {
+                Some(t) => match t.load(world, target, &c.value, entities) {
+                    Ok(r) => report.extend(r),
+                    Err(e) => report.mismatched.push(e),
+                },
+                None => report
+                    .unknown_types
+                    .push(format!("{}::{}", c.mod_path, c.path)),
+            }
+        }
+    }
+    for c in &saved.resources {
+        match find(world, c) {
+            Some(t) => match t.load_resource(world, &c.value, entities) {
+                Ok(r) => report.extend(r),
+                Err(e) => report.mismatched.push(e),
+            },
+            None => report
+                .unknown_types
+                .push(format!("{}::{}", c.mod_path, c.path)),
+        }
+    }
+    report
+}
+
+/// A value laid out as `layout`, by field name.
+pub(crate) fn to_saved(
+    layout: &Layout,
+    layouts: &HashMap<String, Layout>,
+    bytes: &[u8],
+) -> SavedValue {
+    let mut fields = BTreeMap::new();
+    for f in &layout.fields {
+        let at = bytes.get(f.offset as usize..).unwrap_or(&[]);
+        let value = match layouts.get(&f.ty) {
+            Some(inner) => to_saved(inner, layouts, at),
+            None => scalar(&f.ty, at).unwrap_or(SavedValue::Int(0)),
+        };
+        fields.insert(f.name.clone(), value);
+    }
+    SavedValue::Struct(fields)
+}
+
+fn scalar(ty: &str, b: &[u8]) -> Option<SavedValue> {
+    macro_rules! int {
+        ($t:ty, $variant:ident, $wide:ty) => {
+            SavedValue::$variant(
+                <$t>::from_le_bytes(b.get(..size_of::<$t>())?.try_into().ok()?) as $wide,
+            )
+        };
+    }
+    Some(match ty {
+        "bool" => SavedValue::Bool(*b.first()? != 0),
+        "char" => SavedValue::Char(char::from_u32(u32::from_le_bytes(
+            b.get(..4)?.try_into().ok()?,
+        ))?),
+        "i8" => int!(i8, Int, i64),
+        "i16" => int!(i16, Int, i64),
+        "i32" | "isize" => int!(i32, Int, i64),
+        "i64" => int!(i64, Int, i64),
+        "u8" => int!(u8, UInt, u64),
+        "u16" => int!(u16, UInt, u64),
+        "u32" | "usize" => int!(u32, UInt, u64),
+        "u64" => int!(u64, UInt, u64),
+        "f32" => SavedValue::Float(f64::from(f32::from_le_bytes(b.get(..4)?.try_into().ok()?))),
+        "f64" => SavedValue::Float(f64::from_le_bytes(b.get(..8)?.try_into().ok()?)),
+        _ => return None,
+    })
+}
+
+/// What loading needs to know about a mod's types: their layouts, and
+/// their fields' earlier names.
+pub(crate) struct Fit {
+    pub layouts: HashMap<String, Layout>,
+    /// By type name, then field: the field's earlier names.
+    pub aliases: HashMap<String, HashMap<String, Vec<String>>>,
+}
+
+impl Fit {
+    /// For the types of the mod `mod_path`, as they are now.
+    pub(crate) fn of(world: &World, mod_path: &str) -> Fit {
+        let types = world.resource::<ModTypes>();
+        Fit {
+            layouts: types.layouts(mod_path).cloned().unwrap_or_default(),
+            aliases: types.aliases(mod_path),
+        }
+    }
+
+    fn aliases(&self, ty: &str, field: &str) -> &[String] {
+        self.aliases
+            .get(ty)
+            .and_then(|fields| fields.get(field))
+            .map_or(&[], Vec::as_slice)
+    }
+}
+
+/// A function that updates saved values of a type whose fields changed in
+/// ways matching by name can't follow (see
+/// [`crate::OxeonAppExt::add_mod_migration`]).
+pub type Migration = Box<dyn Fn(&mut SavedValue) + Send + Sync>;
+
+/// The game's migrations, by type path.
+#[derive(Resource, Default)]
+pub(crate) struct ModMigrations(pub HashMap<String, Vec<Migration>>);
+
+/// `value`, after the game's migrations for the type `path`.
+pub(crate) fn migrated(world: &World, path: &str, value: &SavedValue) -> SavedValue {
+    let mut value = value.clone();
+    if let Some(migrations) = world
+        .get_resource::<ModMigrations>()
+        .and_then(|m| m.0.get(path))
+    {
+        for m in migrations {
+            m(&mut value);
+        }
+    }
+    value
+}
+
+/// Writes the fields of `value` into `bytes`, laid out as `layout`,
+/// matching them by name.
+pub(crate) fn from_saved(
+    layout: &Layout,
+    fit: &Fit,
+    value: &SavedValue,
+    bytes: &mut [u8],
+    path: &str,
+    entities: &HashMap<u64, Entity>,
+    report: &mut LoadReport,
+) {
+    let SavedValue::Struct(given) = value else {
+        report.mismatched.push(path.to_owned());
+        return;
+    };
+    let aliases = |field: &str| fit.aliases(&layout.name, field);
+    for name in given.keys() {
+        if !layout
+            .fields
+            .iter()
+            .any(|f| &f.name == name || aliases(&f.name).iter().any(|a| a == name))
+        {
+            report.unknown.push(format!("{path}.{name}"));
+        }
+    }
+    for f in &layout.fields {
+        let field_path = format!("{path}.{}", f.name);
+        // Under its name, or a name it had (`#[oxeon(was = "..")]`).
+        let found = given
+            .get(&f.name)
+            .or_else(|| aliases(&f.name).iter().find_map(|a| given.get(a)));
+        let Some(v) = found else {
+            report.missing.push(field_path);
+            continue;
+        };
+        let at = f.offset as usize;
+        if let Some(inner) = fit.layouts.get(&f.ty) {
+            let Some(slice) = bytes.get_mut(at..at + inner.size as usize) else {
+                continue;
+            };
+            from_saved(inner, fit, v, slice, &field_path, entities, report);
+            // An entity saved in another world: this world's entity.
+            if f.ty == "Entity"
+                && let Some(bits) = slice
+                    .get(..8)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u64::from_le_bytes)
+                && let Some(e) = entities.get(&bits)
+            {
+                slice[..8].copy_from_slice(&e.to_bits().to_le_bytes());
+            }
+            continue;
+        }
+        match encode(&f.ty, v) {
+            Some(new) => {
+                if let Some(slot) = bytes.get_mut(at..at + new.len()) {
+                    slot.copy_from_slice(&new);
+                }
+            }
+            None => report.mismatched.push(field_path),
+        }
+    }
+}
+
+/// A saved value as a field of type `ty`, if it fits.
+fn encode(ty: &str, v: &SavedValue) -> Option<Vec<u8>> {
+    // Every number as an integer (if it is one) and as a float.
+    let (int, float): (Option<i128>, Option<f64>) = match *v {
+        SavedValue::Int(i) => (Some(i128::from(i)), Some(i as f64)),
+        SavedValue::UInt(u) => (Some(i128::from(u)), Some(u as f64)),
+        SavedValue::Float(f) => {
+            let whole = f.fract() == 0.0 && f.abs() < 1e30;
+            (whole.then_some(f as i128), Some(f))
+        }
+        _ => (None, None),
+    };
+    macro_rules! int {
+        ($t:ty) => {
+            <$t>::try_from(int?).ok()?.to_le_bytes().to_vec()
+        };
+    }
+    Some(match (ty, v) {
+        ("bool", SavedValue::Bool(b)) => vec![u8::from(*b)],
+        ("char", SavedValue::Char(c)) => (*c as u32).to_le_bytes().to_vec(),
+        ("bool" | "char", _) => return None,
+        ("i8", _) => int!(i8),
+        ("i16", _) => int!(i16),
+        ("i32" | "isize", _) => int!(i32),
+        ("i64", _) => int!(i64),
+        ("u8", _) => int!(u8),
+        ("u16", _) => int!(u16),
+        ("u32" | "usize", _) => int!(u32),
+        ("u64", _) => int!(u64),
+        ("f32", _) => (float? as f32).to_le_bytes().to_vec(),
+        ("f64", _) => float?.to_le_bytes().to_vec(),
+        _ => return None,
+    })
+}
