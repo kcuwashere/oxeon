@@ -20,11 +20,20 @@ use crate::{
 type Result<T> = std::result::Result<T, String>;
 
 /// Lowers a function body. `params` are the parameters in order (including
-/// `self`) with their types, and `ret` is the return type.
-pub fn build(cx: &Context, body: &ast::Block, params: &[(DefId, Ty)], ret: Ty) -> Result<Body> {
+/// `self`) with their types, and `ret` is the return type. For an instance
+/// of a generic function, `subst` gives its type arguments: every type in
+/// the body is substituted with them.
+pub fn build(
+    cx: &Context,
+    body: &ast::Block,
+    params: &[(DefId, Ty)],
+    ret: Ty,
+    subst: &HashMap<DefId, Ty>,
+) -> Result<Body> {
     let res = cx.res;
     let mut b = Builder {
         res,
+        subst: subst.clone(),
         types: cx.types,
         consts: &cx.consts,
         adts: &cx.adts,
@@ -90,7 +99,7 @@ pub fn build_fn(cx: &Context, f: &ast::FnItem) -> Result<Body> {
         params.push((def, ty.clone()));
     }
     let ret = f.sig.ret.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res));
-    build(cx, body, &params, ret)
+    build(cx, body, &params, ret, &HashMap::new())
 }
 
 /// The definition of a function's `self` parameter.
@@ -171,6 +180,8 @@ struct Builder<'a> {
     loops: Vec<LoopScope>,
     /// Constants being inlined, to stop runaway recursion.
     inlining: HashSet<DefId>,
+    /// Type arguments of the instance being lowered.
+    subst: HashMap<DefId, Ty>,
 }
 
 impl Builder<'_> {
@@ -236,7 +247,7 @@ impl Builder<'_> {
         self.types
             .expr_types
             .get(&e.span)
-            .cloned()
+            .map(|t| t.subst(&self.subst))
             .ok_or_else(|| "has an expression without a type".to_owned())
     }
 
@@ -244,7 +255,7 @@ impl Builder<'_> {
         self.types
             .binding_types
             .get(&def)
-            .cloned()
+            .map(|t| t.subst(&self.subst))
             .ok_or_else(|| "has an untyped variable".to_owned())
     }
 
@@ -399,7 +410,7 @@ impl Builder<'_> {
                     .iter()
                     .map(|a| self.expr(a))
                     .collect::<Result<Vec<_>>>()?;
-                Ok(self.call(def, args, ty))
+                Ok(self.call(def, args, ty, e.span))
             }
             ExprKind::MethodCall {
                 receiver,
@@ -433,7 +444,7 @@ impl Builder<'_> {
                 for a in args {
                     operands.push(self.expr(a)?);
                 }
-                Ok(self.call(def, operands, ty))
+                Ok(self.call(def, operands, ty, e.span))
             }
             ExprKind::Block { label: None, block }
             | ExprKind::Unsafe(block)
@@ -528,6 +539,19 @@ impl Builder<'_> {
             }
             ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty),
             ExprKind::Closure(_) => Err("uses a closure".to_owned()),
+            // Panicking stops the mod: the call traps.
+            ExprKind::MacroCall(m)
+                if m.path.segments.last().is_some_and(|s| {
+                    matches!(
+                        s.ident.name.as_str(),
+                        "panic" | "unreachable" | "todo" | "unimplemented"
+                    )
+                }) =>
+            {
+                self.terminate(Terminator::Unreachable);
+                self.unreachable_continuation();
+                Ok(Operand::unit())
+            }
             ExprKind::MacroCall(m) => Err(format!(
                 "calls the macro `{}!`",
                 m.path.segments.last().map_or("", |s| s.ident.name.as_str())
@@ -548,12 +572,26 @@ impl Builder<'_> {
         }
     }
 
-    fn call(&mut self, func: DefId, args: Vec<Operand>, ty: Ty) -> Operand {
+    /// A call; `span` is the call expression's (for its type arguments).
+    fn call(
+        &mut self,
+        func: DefId,
+        args: Vec<Operand>,
+        ty: Ty,
+        span: oxeon_diagnostics::Span,
+    ) -> Operand {
+        let type_args = self
+            .types
+            .call_type_args
+            .get(&span)
+            .map(|args| args.iter().map(|t| t.subst(&self.subst)).collect())
+            .unwrap_or_default();
         let never = ty == Ty::Never;
         let dest = self.temp(ty);
         let target = (!never).then(|| self.new_block());
         self.terminate(Terminator::Call {
             func,
+            type_args,
             args,
             dest: Place::local(dest),
             target,
@@ -1434,7 +1472,20 @@ impl Builder<'_> {
     }
 
     /// A unit variant, unit struct or constant used as a pattern.
-    fn test_path_def(&mut self, def: DefId, place: Place, ty: Ty, fail: BasicBlock) -> Result<()> {
+    fn test_path_def(
+        &mut self,
+        def: DefId,
+        mut place: Place,
+        mut ty: Ty,
+        fail: BasicBlock,
+    ) -> Result<()> {
+        // A bare name (`None`) skipped auto-deref, which only structural
+        // patterns get; a unit variant or constant still matches through
+        // references.
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
         match self.res.def(def).kind {
             DefKind::Variant | DefKind::Struct => self.enter(def, &place, &ty, fail).map(|_| ()),
             DefKind::Const => {

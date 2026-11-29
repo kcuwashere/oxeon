@@ -47,9 +47,12 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms except slices; guards
 - [ ] Exhaustiveness checking (a non-exhaustive `match` traps for now)
 - [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?` (same error type, no `From` conversion yet)
-- [ ] Generic functions and methods (monomorphization), and methods on `Option`/`Result`
+- [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
+- [x] Methods on `Option` and `Result` (`is_some`, `unwrap_or`, `ok_or`, `ok`, ...), written in Oxeon in the prelude; `panic!` traps
+- [ ] Closures, so `map` and `and_then` can join them
 - [ ] The language server knows the built-in prelude (`Option`, `Result`)
-- [ ] Monomorphization; `dyn Trait` vtables
+- [x] Monomorphization
+- [ ] `dyn Trait` vtables
 - [ ] Panics as traps
 - [ ] Reflection metadata in a custom section
 - [ ] Inline WAT in `unsafe` blocks

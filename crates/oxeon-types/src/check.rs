@@ -203,6 +203,10 @@ pub struct TypeckResults {
     pub binding_types: HashMap<DefId, Ty>,
     /// Field accesses and method calls (`.name`) linked to their definitions.
     pub member_refs: Vec<Reference>,
+    /// The type arguments of each call to a generic function or method, by
+    /// the call expression's span, in the order of the callee's generic
+    /// parameters (the impl's, then its own).
+    pub call_type_args: HashMap<Span, Vec<Ty>>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -827,6 +831,7 @@ struct FnCx<'t, 'a> {
     locals: HashMap<DefId, Ty>,
     expr_types: Vec<(Span, Ty)>,
     member_refs: Vec<Reference>,
+    call_type_args: Vec<(Span, Vec<Ty>)>,
     diagnostics: Vec<Diagnostic>,
     ret: Ty,
     loops: Vec<LoopCx>,
@@ -843,6 +848,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             locals: HashMap::new(),
             expr_types: Vec::new(),
             member_refs: Vec::new(),
+            call_type_args: Vec::new(),
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
             loops: Vec::new(),
@@ -1072,6 +1078,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         for (def, ty) in &self.locals {
             out.binding_types.insert(*def, self.finalize(ty));
+        }
+        for (span, args) in &self.call_type_args {
+            let args = args.iter().map(|t| self.finalize(t)).collect();
+            out.call_type_args.insert(*span, args);
         }
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
@@ -1615,6 +1625,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
         };
         // Each call has its own type arguments.
         let map = self.instantiate(&generics);
+        if !generics.is_empty() {
+            let args = generics.iter().map(|g| map[g].clone()).collect();
+            self.call_type_args.push((span, args));
+        }
         let params: Vec<Ty> = params.iter().map(|p| p.subst(&map)).collect();
         let ret = ret.subst(&map);
         // A method call's receiver is the `self` argument; matching it

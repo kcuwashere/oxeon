@@ -646,3 +646,59 @@ fn generic_enums_and_question_mark() {
     assert_eq!(run.call::<i64, i64>("found_y", 5), 0);
     assert_eq!(run.call::<u32, u32>("pair_sum", 3), 3004);
 }
+
+/// Generic functions and methods are compiled once per set of type
+/// arguments they're called with.
+#[test]
+fn generic_functions_are_monomorphized() {
+    let src = "enum Option<T> { None, Some(T) }\n\
+         use Option::{None, Some};\n\
+         struct Pair<A, B> { a: A, b: B }\n\
+         struct Stack<T> { top: T, below: Option<T>, len: u32 }\n\
+         fn larger<T>(a: T, b: T) -> T { if a > b { a } else { b } }\n\
+         fn swap<A, B>(p: Pair<A, B>) -> Pair<B, A> { Pair { a: p.b, b: p.a } }\n\
+         fn first_some<T>(a: Option<T>, b: Option<T>) -> Option<T> {\n\
+             match a { Some(v) => Some(v), None => b }\n\
+         }\n\
+         fn or_else<T>(o: Option<T>, d: T) -> T { match first_some(o, None) { Some(v) => v, None => d } }\n\
+         impl<T> Stack<T> {\n\
+             fn new(top: T) -> Stack<T> { Stack { top, below: None, len: 1 } }\n\
+             fn push(self, v: T) -> Stack<T> { Stack { top: v, below: Some(self.top), len: self.len + 1 } }\n\
+             fn peek(&self) -> &T { &self.top }\n\
+             fn size(&self) -> u32 { self.len }\n\
+         }\n\
+         fn larger_i32(a: i32, b: i32) -> i32 { larger(a, b) }\n\
+         fn larger_f64(a: f64, b: f64) -> f64 { larger(a, b) }\n\
+         fn larger_u8(a: u32, b: u32) -> u32 { larger(a as u8, b as u8) as u32 }\n\
+         fn swapped(x: i64, y: bool) -> i64 { let p = swap(Pair { a: x, b: y }); if p.a { p.b } else { -p.b } }\n\
+         fn defaults(x: i32, have: bool) -> i32 {\n\
+             let o = if have { Some(x) } else { None };\n\
+             or_else(o, -1) + or_else(Some(1.5), 0.0) as i32\n\
+         }\n\
+         fn stack(a: i32, b: i32) -> i32 {\n\
+             let s = Stack::new(a).push(b);\n\
+             let below = match s.below { Some(v) => v, None => 0 };\n\
+             *s.peek() * 100 + below * 10 + s.size() as i32\n\
+         }";
+    let out = build(src);
+    // One instance per set of type arguments used, none exported.
+    assert!(
+        out.exports.iter().all(|e| !e.contains("::<")),
+        "{:?}",
+        out.exports
+    );
+    assert!(
+        out.notes.is_empty(),
+        "{:?}",
+        out.notes.iter().map(|n| &n.message).collect::<Vec<_>>()
+    );
+    let mut run = Run::new(src);
+    assert_eq!(run.call::<(i32, i32), i32>("larger_i32", (-3, 2)), 2);
+    assert_eq!(run.call::<(f64, f64), f64>("larger_f64", (2.5, -1.0)), 2.5);
+    assert_eq!(run.call::<(u32, u32), u32>("larger_u8", (200, 300)), 200);
+    assert_eq!(run.call::<(i64, i32), i64>("swapped", (9, 1)), 9);
+    assert_eq!(run.call::<(i64, i32), i64>("swapped", (9, 0)), -9);
+    assert_eq!(run.call::<(i32, i32), i32>("defaults", (5, 1)), 6);
+    assert_eq!(run.call::<(i32, i32), i32>("defaults", (5, 0)), 0);
+    assert_eq!(run.call::<(i32, i32), i32>("stack", (3, 7)), 732);
+}
