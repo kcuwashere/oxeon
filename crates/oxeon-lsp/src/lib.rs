@@ -96,20 +96,97 @@ pub fn capabilities() -> ServerCapabilities {
     }
 }
 
-/// Runs the initialize handshake and then the main loop until `exit`.
-pub fn run(connection: Connection) -> Result<()> {
-    let init = serde_json::json!({
+#[cfg(target_arch = "wasm32")]
+pub mod web {
+    //! The language server for a browser (a Web Worker): JSON-RPC
+    //! messages in, JSON-RPC messages out.
+    use wasm_bindgen::prelude::*;
+
+    /// [`crate::LanguageServer`], for JavaScript.
+    #[wasm_bindgen]
+    pub struct WebLanguageServer(crate::LanguageServer);
+
+    #[wasm_bindgen]
+    impl WebLanguageServer {
+        #[wasm_bindgen(constructor)]
+        pub fn new() -> WebLanguageServer {
+            WebLanguageServer(crate::LanguageServer::new())
+        }
+
+        /// Handles one JSON-RPC message, and returns the messages to send
+        /// back to the editor, as JSON.
+        pub fn handle(&mut self, message: &str) -> Vec<String> {
+            self.0.handle_json(message)
+        }
+    }
+
+    impl Default for WebLanguageServer {
+        fn default() -> Self {
+            Self::new()
+        }
+    }
+}
+
+/// The `initialize` result: what the server can do.
+fn initialize_result() -> serde_json::Value {
+    serde_json::json!({
         "capabilities": capabilities(),
         "serverInfo": ServerInfo { name: "oxeon-lsp".into(), version: Some(env!("CARGO_PKG_VERSION").into()) },
-    });
+    })
+}
+
+/// Runs the initialize handshake and then the main loop until `exit`, over
+/// a connection (stdio in the binary).
+pub fn run(connection: Connection) -> Result<()> {
     connection
         .initialize_start()
-        .and_then(|(id, _params)| connection.initialize_finish(id, init))?;
-    Server {
-        connection: &connection,
-        documents: HashMap::new(),
+        .and_then(|(id, _params)| connection.initialize_finish(id, initialize_result()))?;
+    let mut server = LanguageServer::new();
+    for message in &connection.receiver {
+        if let Message::Request(request) = &message
+            && connection.handle_shutdown(request)?
+        {
+            return Ok(());
+        }
+        for out in server.handle(message) {
+            connection.sender.send(out)?;
+        }
     }
-    .main_loop()
+    Ok(())
+}
+
+/// A custom notification: the game's bindings (the text of its
+/// `oxeon-bindings.ox`), for editors without the file, like a playground
+/// in a browser. Replaces the bindings file for every document.
+pub enum SetBindings {}
+
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetBindingsParams {
+    pub text: String,
+}
+
+impl lsp_types::notification::Notification for SetBindings {
+    type Params = SetBindingsParams;
+    const METHOD: &'static str = "oxeon/setBindings";
+}
+
+/// The language server, without a transport: each message in gives the
+/// messages to send back (responses, and notifications such as
+/// diagnostics). [`run`] drives it over a connection; a browser worker can
+/// drive it directly.
+pub struct LanguageServer {
+    documents: HashMap<Uri, Document>,
+    /// Bindings from [`SetBindings`], used instead of a bindings file.
+    bindings: Option<String>,
+    /// Messages to send, gathered while handling one.
+    outbox: Vec<Message>,
+}
+
+impl Default for LanguageServer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// An open document, and the preludes it's analyzed with.
@@ -125,18 +202,18 @@ struct Document {
 pub const BINDINGS_FILE: &str = "oxeon-bindings.ox";
 
 impl Document {
-    fn new(uri: &Uri, text: String) -> Self {
+    fn new(uri: &Uri, text: String, bindings: Option<&str>) -> Self {
         let mut doc = Document {
             text,
             full: String::new(),
         };
-        doc.update(uri);
+        doc.update(uri, bindings);
         doc
     }
 
-    /// Recomputes `full` after the text changed.
-    fn update(&mut self, uri: &Uri) {
-        self.full = format!("{}\n{}", self.text, prelude_for(uri));
+    /// Recomputes `full` after the text (or the bindings) changed.
+    fn update(&mut self, uri: &Uri, bindings: Option<&str>) {
+        self.full = format!("{}\n{}", self.text, prelude_for(uri, bindings));
     }
 
     fn analysis(&self) -> Analysis<'_> {
@@ -145,14 +222,17 @@ impl Document {
 }
 
 /// What a mod is compiled with: the language's prelude, Bevy's types, and
-/// the game's bindings if a bindings file is found.
-fn prelude_for(uri: &Uri) -> String {
+/// the game's bindings: `bindings` if given, or a bindings file if one is
+/// found.
+fn prelude_for(uri: &Uri, bindings: Option<&str>) -> String {
     let mut prelude = format!(
         "{}{}",
         oxeon_types::prelude::core_prelude(),
         oxeon_types::prelude::bevy_prelude()
     );
-    if let Some(path) = file_path(uri) {
+    if let Some(bindings) = bindings {
+        prelude.push_str(bindings);
+    } else if let Some(path) = file_path(uri) {
         let mut dir = path.parent();
         while let Some(d) = dir {
             let candidate = d.join(BINDINGS_FILE);
@@ -198,32 +278,53 @@ fn file_path(uri: &Uri) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(path))
 }
 
-struct Server<'c> {
-    connection: &'c Connection,
-    documents: HashMap<Uri, Document>,
-}
-
-impl Server<'_> {
-    fn main_loop(&mut self) -> Result<()> {
-        for message in &self.connection.receiver {
-            match message {
-                Message::Request(request) => {
-                    if self.connection.handle_shutdown(&request)? {
-                        return Ok(());
-                    }
-                    self.handle_request(request)?;
-                }
-                Message::Notification(notification) => self.handle_notification(notification)?,
-                Message::Response(_) => {}
-            }
+impl LanguageServer {
+    pub fn new() -> Self {
+        LanguageServer {
+            documents: HashMap::new(),
+            bindings: None,
+            outbox: Vec::new(),
         }
-        Ok(())
     }
 
-    fn handle_request(&mut self, request: Request) -> Result<()> {
+    /// Handles one message, and returns the messages to send back.
+    ///
+    /// Driven directly (not by [`run`]), the server also answers
+    /// `initialize` and `shutdown` itself.
+    pub fn handle(&mut self, message: Message) -> Vec<Message> {
+        match message {
+            Message::Request(request) => match request.method.as_str() {
+                "initialize" => self.outbox.push(Message::Response(Response::new_ok(
+                    request.id,
+                    initialize_result(),
+                ))),
+                "shutdown" => self
+                    .outbox
+                    .push(Message::Response(Response::new_ok(request.id, ()))),
+                _ => self.handle_request(request),
+            },
+            Message::Notification(notification) => self.handle_notification(notification),
+            Message::Response(_) => {}
+        }
+        std::mem::take(&mut self.outbox)
+    }
+
+    /// [`LanguageServer::handle`] for a message as JSON text, giving JSON
+    /// texts back. A message that isn't valid JSON-RPC is ignored.
+    pub fn handle_json(&mut self, message: &str) -> Vec<String> {
+        let Ok(message) = serde_json::from_str::<Message>(message) else {
+            return Vec::new();
+        };
+        self.handle(message)
+            .into_iter()
+            .filter_map(|m| serde_json::to_string(&m).ok())
+            .collect()
+    }
+
+    fn handle_request(&mut self, request: Request) {
         let response = match request.method.as_str() {
             DocumentSymbolRequest::METHOD => {
-                self.handle::<DocumentSymbolRequest>(request, |s, params| {
+                self.respond::<DocumentSymbolRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
                     let parsed = oxeon_syntax::parse(&doc.text);
                     let index = LineIndex::new(&doc.text);
@@ -235,7 +336,7 @@ impl Server<'_> {
                 })
             }
             FoldingRangeRequest::METHOD => {
-                self.handle::<FoldingRangeRequest>(request, |s, params| {
+                self.respond::<FoldingRangeRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
                     let parsed = oxeon_syntax::parse(&doc.text);
                     Some(symbols::folding_ranges(
@@ -244,7 +345,7 @@ impl Server<'_> {
                     ))
                 })
             }
-            GotoDefinition::METHOD => self.handle::<GotoDefinition>(request, |s, params| {
+            GotoDefinition::METHOD => self.respond::<GotoDefinition>(request, |s, params| {
                 let p = params.text_document_position_params;
                 let doc = s.documents.get(&p.text_document.uri)?;
                 let location = doc
@@ -252,7 +353,7 @@ impl Server<'_> {
                     .definition(&p.text_document.uri, p.position)?;
                 Some(lsp_types::GotoDefinitionResponse::Scalar(location))
             }),
-            References::METHOD => self.handle::<References>(request, |s, params| {
+            References::METHOD => self.respond::<References>(request, |s, params| {
                 let p = params.text_document_position;
                 let doc = s.documents.get(&p.text_document.uri)?;
                 let analysis = doc.analysis();
@@ -263,19 +364,19 @@ impl Server<'_> {
                 ))
             }),
             DocumentHighlightRequest::METHOD => {
-                self.handle::<DocumentHighlightRequest>(request, |s, params| {
+                self.respond::<DocumentHighlightRequest>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
                     Some(doc.analysis().highlights(p.position))
                 })
             }
-            HoverRequest::METHOD => self.handle::<HoverRequest>(request, |s, params| {
+            HoverRequest::METHOD => self.respond::<HoverRequest>(request, |s, params| {
                 let p = params.text_document_position_params;
                 let doc = s.documents.get(&p.text_document.uri)?;
                 doc.analysis().hover(p.position)
             }),
             lsp_types::request::Completion::METHOD => self
-                .handle::<lsp_types::request::Completion>(request, |s, params| {
+                .respond::<lsp_types::request::Completion>(request, |s, params| {
                     let p = params.text_document_position;
                     let doc = s.documents.get(&p.text_document.uri)?;
                     Some(lsp_types::CompletionResponse::Array(
@@ -283,27 +384,27 @@ impl Server<'_> {
                     ))
                 }),
             lsp_types::request::SignatureHelpRequest::METHOD => {
-                self.handle::<lsp_types::request::SignatureHelpRequest>(request, |s, params| {
+                self.respond::<lsp_types::request::SignatureHelpRequest>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
                     doc.analysis().signature_help(p.position)
                 })
             }
             lsp_types::request::PrepareRenameRequest::METHOD => {
-                self.handle::<lsp_types::request::PrepareRenameRequest>(request, |s, params| {
+                self.respond::<lsp_types::request::PrepareRenameRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
                     doc.analysis().prepare_rename(params.position)
                 })
             }
             lsp_types::request::Rename::METHOD => self.handle_rename(request),
             lsp_types::request::InlayHintRequest::METHOD => {
-                self.handle::<lsp_types::request::InlayHintRequest>(request, |s, params| {
+                self.respond::<lsp_types::request::InlayHintRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
                     Some(doc.analysis().inlay_hints(params.range))
                 })
             }
             lsp_types::request::SelectionRangeRequest::METHOD => {
-                self.handle::<lsp_types::request::SelectionRangeRequest>(request, |s, params| {
+                self.respond::<lsp_types::request::SelectionRangeRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
                     let analysis = doc.analysis();
                     Some(
@@ -316,7 +417,7 @@ impl Server<'_> {
                 })
             }
             lsp_types::request::CodeActionRequest::METHOD => {
-                self.handle::<lsp_types::request::CodeActionRequest>(request, |s, params| {
+                self.respond::<lsp_types::request::CodeActionRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
                     Some(
                         doc.analysis()
@@ -325,7 +426,7 @@ impl Server<'_> {
                 })
             }
             lsp_types::request::GotoImplementation::METHOD => {
-                self.handle::<lsp_types::request::GotoImplementation>(request, |s, params| {
+                self.respond::<lsp_types::request::GotoImplementation>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
                     let locations = doc
@@ -335,7 +436,7 @@ impl Server<'_> {
                 })
             }
             lsp_types::request::SemanticTokensFullRequest::METHOD => {
-                self.handle::<lsp_types::request::SemanticTokensFullRequest>(
+                self.respond::<lsp_types::request::SemanticTokensFullRequest>(
                     request,
                     |s, params| {
                         let doc = s.documents.get(&params.text_document.uri)?;
@@ -349,7 +450,7 @@ impl Server<'_> {
                     },
                 )
             }
-            SyntaxTreeRequest::METHOD => self.handle::<SyntaxTreeRequest>(request, |s, params| {
+            SyntaxTreeRequest::METHOD => self.respond::<SyntaxTreeRequest>(request, |s, params| {
                 let doc = s.documents.get(&params.text_document.uri)?;
                 Some(format!("{:#?}", oxeon_syntax::parse(&doc.text).file))
             }),
@@ -359,8 +460,7 @@ impl Server<'_> {
                 format!("unsupported request: {}", request.method),
             ),
         };
-        self.connection.sender.send(Message::Response(response))?;
-        Ok(())
+        self.outbox.push(Message::Response(response));
     }
 
     /// Rename can fail with a message for the user (an invalid new name).
@@ -393,7 +493,7 @@ impl Server<'_> {
 
     /// Runs a request handler. Invalid parameters get an `InvalidParams`
     /// error response instead of stopping the server.
-    fn handle<R>(
+    fn respond<R>(
         &self,
         request: Request,
         handler: impl FnOnce(&Self, R::Params) -> R::Result,
@@ -419,8 +519,23 @@ impl Server<'_> {
         }
     }
 
-    fn handle_notification(&mut self, notification: Notification) -> Result<()> {
+    fn handle_notification(&mut self, notification: Notification) {
         match notification.method.as_str() {
+            SetBindings::METHOD => {
+                let Ok(params) = serde_json::from_value::<SetBindingsParams>(notification.params)
+                else {
+                    return;
+                };
+                self.bindings = Some(params.text);
+                // Every open document is analyzed with the new bindings.
+                let uris: Vec<Uri> = self.documents.keys().cloned().collect();
+                for uri in uris {
+                    if let Some(doc) = self.documents.get_mut(&uri) {
+                        doc.update(&uri, self.bindings.as_deref());
+                    }
+                    self.publish_diagnostics(&uri);
+                }
+            }
             DidOpenTextDocument::METHOD => {
                 // A notification that doesn't parse (a malformed URI, say)
                 // is ignored: notifications get no reply, and one bad
@@ -428,12 +543,12 @@ impl Server<'_> {
                 let Ok(params) = serde_json::from_value::<lsp_types::DidOpenTextDocumentParams>(
                     notification.params,
                 ) else {
-                    return Ok(());
+                    return;
                 };
                 let uri = params.text_document.uri;
-                let doc = Document::new(&uri, params.text_document.text);
+                let doc = Document::new(&uri, params.text_document.text, self.bindings.as_deref());
                 self.documents.insert(uri.clone(), doc);
-                self.publish_diagnostics(&uri)?;
+                self.publish_diagnostics(&uri);
             }
             DidChangeTextDocument::METHOD => {
                 // A notification that doesn't parse (a malformed URI, say)
@@ -442,7 +557,7 @@ impl Server<'_> {
                 let Ok(params) = serde_json::from_value::<lsp_types::DidChangeTextDocumentParams>(
                     notification.params,
                 ) else {
-                    return Ok(());
+                    return;
                 };
                 // Full sync: the last change holds the whole document.
                 if let (Some(change), Some(doc)) = (
@@ -450,9 +565,9 @@ impl Server<'_> {
                     self.documents.get_mut(&params.text_document.uri),
                 ) {
                     doc.text = change.text;
-                    doc.update(&params.text_document.uri);
+                    doc.update(&params.text_document.uri, self.bindings.as_deref());
                 }
-                self.publish_diagnostics(&params.text_document.uri)?;
+                self.publish_diagnostics(&params.text_document.uri);
             }
             DidCloseTextDocument::METHOD => {
                 // A notification that doesn't parse (a malformed URI, say)
@@ -461,39 +576,35 @@ impl Server<'_> {
                 let Ok(params) = serde_json::from_value::<lsp_types::DidCloseTextDocumentParams>(
                     notification.params,
                 ) else {
-                    return Ok(());
+                    return;
                 };
                 self.documents.remove(&params.text_document.uri);
-                self.send_diagnostics(params.text_document.uri, Vec::new())?;
+                self.send_diagnostics(params.text_document.uri, Vec::new());
             }
             _ => {}
         }
-        Ok(())
     }
 
-    fn publish_diagnostics(&self, uri: &Uri) -> Result<()> {
+    fn publish_diagnostics(&mut self, uri: &Uri) {
         let Some(doc) = self.documents.get(uri) else {
-            return Ok(());
+            return;
         };
         let analysis = doc.analysis();
         let diagnostics = analysis
             .diagnostics()
             .map(|d| to_lsp_diagnostic(d, &analysis.index))
             .collect();
-        self.send_diagnostics(uri.clone(), diagnostics)
+        self.send_diagnostics(uri.clone(), diagnostics);
     }
 
-    fn send_diagnostics(&self, uri: Uri, diagnostics: Vec<Diagnostic>) -> Result<()> {
+    fn send_diagnostics(&mut self, uri: Uri, diagnostics: Vec<Diagnostic>) {
         let params = PublishDiagnosticsParams {
             uri,
             diagnostics,
             version: None,
         };
         let notification = Notification::new(PublishDiagnostics::METHOD.to_owned(), params);
-        self.connection
-            .sender
-            .send(Message::Notification(notification))?;
-        Ok(())
+        self.outbox.push(Message::Notification(notification));
     }
 }
 
@@ -528,5 +639,80 @@ pub(crate) fn to_lsp_diagnostic(
         message,
         tags,
         ..Default::default()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn send(server: &mut LanguageServer, message: serde_json::Value) -> Vec<serde_json::Value> {
+        server
+            .handle_json(&message.to_string())
+            .iter()
+            .map(|m| serde_json::from_str(m).unwrap())
+            .collect()
+    }
+
+    fn diagnostics(out: &[serde_json::Value]) -> Vec<String> {
+        out.iter()
+            .filter(|m| m["method"] == "textDocument/publishDiagnostics")
+            .flat_map(|m| m["params"]["diagnostics"].as_array().unwrap().clone())
+            .map(|d| d["message"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    /// Driven without a transport, as a browser worker does: `initialize`,
+    /// then the game's bindings arrive as a notification instead of a file.
+    #[test]
+    fn works_without_a_transport_and_takes_bindings_as_a_notification() {
+        let mut server = LanguageServer::new();
+        let init = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        assert_eq!(init[0]["id"], 1);
+        assert!(init[0]["result"]["capabilities"]["hoverProvider"] == true);
+        // A field of `Ship` the game hasn't described yet: unknown, so no
+        // error, but nothing known about it either.
+        let uri = "inmemory://playground/mods/ship.ox";
+        let open = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": uri, "languageId": "oxeon", "version": 1,
+                "text": "fn f(s: Ship) -> u32 { let x: u32 = s.speed; x }"
+            }}}),
+        );
+        assert_eq!(diagnostics(&open), Vec::<String>::new());
+        // The game's bindings say `speed` is an `f32`: now it's an error.
+        let bound = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "oxeon/setBindings", "params": {
+                "text": "pub struct Ship { pub speed: f32 }"
+            }}),
+        );
+        let errors = diagnostics(&bound);
+        assert!(
+            errors.iter().any(|e| e.contains("mismatched types")),
+            "{errors:?}"
+        );
+        // Hover knows the game's type too.
+        let hover = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": uri}, "position": {"line": 0, "character": 9}
+            }}),
+        );
+        assert!(
+            hover[0]["result"]["contents"].to_string().contains("Ship"),
+            "{hover:?}"
+        );
+        let shutdown = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "shutdown"}),
+        );
+        assert_eq!(shutdown[0]["id"], 3);
+        // Not JSON-RPC: ignored.
+        assert!(server.handle_json("not json").is_empty());
     }
 }
