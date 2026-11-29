@@ -304,6 +304,8 @@ fn apply_mod_sources(
 /// Compiles mods when they load or change. Recompiling replaces the
 /// running module; game state lives in the ECS, so nothing is lost. A
 /// version that doesn't compile leaves the previous one running.
+// A Bevy system: its parameters are what it uses.
+#[allow(clippy::too_many_arguments)]
 fn compile_mods(
     mut events: MessageReader<AssetEvent<OxeonSource>>,
     sources: Res<Assets<OxeonSource>>,
@@ -312,6 +314,7 @@ fn compile_mods(
     runtime: Res<OxeonRuntime>,
     mut mods: ResMut<LoadedMods>,
     mut reports: MessageWriter<ModReport>,
+    mut commands: Commands,
 ) {
     // A change can arrive as several events; handle each mod once.
     let mut changed = Vec::new();
@@ -332,7 +335,11 @@ fn compile_mods(
                 }
             }
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
-                mods.0.remove(id);
+                if let Some(m) = mods.0.remove(id) {
+                    commands.queue(move |world: &mut World| {
+                        components::remove_mod_resources(world, &m.path);
+                    });
+                }
                 changed.retain(|c| c != id);
             }
         }
@@ -419,6 +426,10 @@ fn compile_mods(
                         layouts,
                         command_components: compiled.command_components,
                         log_sites: compiled.log_sites,
+                        has_plugin: compiled
+                            .functions
+                            .iter()
+                            .any(|f| f.name == "plugin" && f.params.len() == 1),
                         last_run: HashMap::new(),
                         cursors: HashMap::new(),
                         messages_seen: HashMap::new(),
@@ -453,6 +464,19 @@ fn run_mods(world: &mut World) {
             }
             let first_run = !m.started;
             m.started = true;
+            if first_run
+                && m.has_plugin
+                && let Err(e) = bridge::run_plugin(world, m)
+            {
+                bevy_log::error!("{}: `plugin` failed, so the mod is disabled: {e}", m.path);
+                world.write_message(ModReport::Disabled {
+                    name: m.path.clone(),
+                    system: "plugin".to_owned(),
+                    error: e,
+                });
+                m.failed = true;
+                continue;
+            }
             for system in m.systems.clone() {
                 let runs = match system.schedule.as_deref() {
                     Some("Update") => true,

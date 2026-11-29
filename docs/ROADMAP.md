@@ -87,6 +87,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `Entity` in queries; `With` and `Without` filters
 - [x] `Changed` and `Added` filters (ticks tracked per mod system; unchanged values aren't written back, so they don't count as changed)
 - [x] Game resources: `Res<T>` and `ResMut<T>` for resources exposed with `expose_to_mods`
+- [x] Mod resources: `#[derive(Resource)]` structs added in `plugin` with `init_resource::<T>()` (zeroed; needs `Default`) or `insert_resource(value)`, stored as dynamic components on their own entities; `plugin` is compiled and run once before `Startup` (its `add_systems` calls are still read from the source)
 - [x] Messages: `MessageReader<M>` and `MessageWriter<M>` for the game's message types (`expose_message_to_mods`) and for message types mods declare (shared between mods that declare them the same way)
 - [ ] Nested and non-primitive fields
 - [ ] Per-mod capabilities and a fuel budget per frame

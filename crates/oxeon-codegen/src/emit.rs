@@ -601,9 +601,19 @@ impl Emitter<'_, '_> {
                         self.emit(I::I32Const(layout.size as i32));
                         self.emit(I::Call(import));
                     }
-                    HostFn::Write(message) => {
+                    HostFn::InitResource(resource) => {
+                        let index = self.calls.borrow_mut().component(resource)?;
+                        let import = self.calls.borrow_mut().import("init_resource");
+                        self.emit(I::I32Const(index as i32));
+                        self.emit(I::Call(import));
+                    }
+                    HostFn::Write(message) | HostFn::InsertResource(message) => {
                         let index = self.calls.borrow_mut().component(message)?;
-                        let import = self.calls.borrow_mut().import("write");
+                        let name = match func {
+                            HostFn::Write(_) => "write",
+                            _ => "insert_resource",
+                        };
+                        let import = self.calls.borrow_mut().import(name);
                         // (type index, address, size)
                         let Operand::Copy(place) = &args[0] else {
                             return Err("writes a constant message".to_owned());

@@ -617,3 +617,122 @@ fn mods_log_entities_like_bevy() {
         ]
     );
 }
+
+/// A mod's own resources: added in `plugin` with `init_resource` (zeros)
+/// or `insert_resource`, used with `Res`/`ResMut`, kept across a reload
+/// when `init_resource` adds them, and removed with the mod.
+#[test]
+fn mods_define_their_own_resources() {
+    let mut app = game("tests");
+    let mod_source = |extra: &str| {
+        format!(
+            r#"
+            #[derive(Resource, Default)]
+            struct Counter {{ ticks: u32, total: f32 }}
+
+            #[derive(Resource)]
+            struct Settings {{ step: f32, on: bool }}
+
+            fn count(mut c: ResMut<Counter>, s: Res<Settings>) {{
+                if s.on {{
+                    c.ticks += 1;
+                    c.total += s.step;
+                }}
+                info!("{{}} {{}}", c.ticks, c.total);
+            }}
+
+            pub fn plugin(app: &mut App) {{
+                app.init_resource::<Counter>()
+                    .insert_resource(Settings {{ step: {extra}, on: true }})
+                    .add_systems(Update, count);
+            }}
+            "#
+        )
+    };
+    load_source(&mut app, &mod_source("0.5"));
+    let reports = next_reports(&mut app);
+    assert!(
+        matches!(&reports[..], [ModReport::Loaded { .. }]),
+        "{reports:?}"
+    );
+    drain_logs(&mut app);
+    app.update();
+    app.update();
+    let logs = drain_logs(&mut app);
+    let last = &logs.last().expect("it logged").1;
+    assert!(last.ends_with(" 1.5") && last.starts_with("3 "), "{logs:?}");
+
+    // A reload keeps the counter (`init_resource`) and replaces the
+    // settings (`insert_resource`).
+    load_source(&mut app, &mod_source("10.0"));
+    next_reports(&mut app);
+    let logs = drain_logs(&mut app);
+    assert_eq!(logs.last().map(|l| l.1.as_str()), Some("5 12"), "{logs:?}");
+
+    // Removing the mod removes its resources.
+    app.world_mut().write_message(UnloadMod {
+        name: "playground/heal.ox".to_owned(),
+    });
+    for _ in 0..3 {
+        app.update();
+    }
+    let left = app
+        .world_mut()
+        .query::<bevy_ecs::world::EntityRef>()
+        .iter(app.world())
+        .filter(|e| {
+            e.archetype().components().iter().any(|c| {
+                app.world()
+                    .components()
+                    .get_name(*c)
+                    .is_some_and(|n| n.ends_with("(resource)"))
+            })
+        })
+        .count();
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn mod_resources_must_be_added_first() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        r#"
+        #[derive(Resource)]
+        struct Lost { n: u32 }
+        fn use_it(l: Res<Lost>) {}
+        pub fn plugin(app: &mut App) { app.add_systems(Update, use_it); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    match &reports[..] {
+        [ModReport::Loaded { .. }, ModReport::Disabled { error, .. }] => {
+            assert!(error.contains("app.init_resource::<Lost>()"), "{error}")
+        }
+        r => panic!("{r:?}"),
+    }
+}
+
+#[test]
+fn mod_resources_need_their_derives() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        r#"
+        struct Plain { n: u32 }
+        #[derive(Resource)]
+        struct NoDefault { n: u32 }
+        pub fn plugin(app: &mut App) {
+            app.insert_resource(Plain { n: 1 }).init_resource::<NoDefault>();
+        }
+        "#,
+    );
+    match &next_reports(&mut app)[..] {
+        [ModReport::CompileFailed { errors, .. }] => {
+            let text = errors.join("\n");
+            assert!(text.contains("`Plain` isn't a resource"), "{text}");
+            assert!(text.contains("`NoDefault` doesn't implement `Default`"), "{text}");
+        }
+        r => panic!("{r:?}"),
+    }
+}
