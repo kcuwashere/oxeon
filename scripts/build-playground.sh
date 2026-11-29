@@ -14,11 +14,15 @@ if [ "$want" != "$have" ]; then
   exit 1
 fi
 
+# Source paths end up in the modules (in log and panic messages): name them
+# without the build machine's directories.
+repo=$(cd .. && pwd)
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$repo=oxeon --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=rustup"
 cargo build --locked --target wasm32-unknown-unknown --profile web -p oxeon-playground -p oxeon-playground-lsp
 rm -rf dist
 for crate in oxeon_playground oxeon_playground_lsp; do
   "$wasm_bindgen" --target web --no-typescript --remove-name-section --remove-producers-section \
-    --out-dir dist "target/wasm32-unknown-unknown/web/$crate.wasm"
+    --out-dir dist "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/web/$crate.wasm"
   wasm-opt -Oz --all-features "dist/${crate}_bg.wasm" -o "dist/${crate}_bg.wasm"
 done
 
