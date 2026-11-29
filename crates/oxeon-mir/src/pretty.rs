@@ -114,6 +114,16 @@ fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
         Rvalue::Ref(false, place) => format!("&{}", place_str(place)),
         Rvalue::QueryLen(q) => format!("query_len(_{})", q.0),
         Rvalue::Discriminant(place) => format!("discriminant({})", place_str(place)),
+        Rvalue::MakeDyn {
+            value,
+            ty,
+            trait_def,
+        } => format!(
+            "{} as &dyn {} ({})",
+            operand_str(value, res),
+            res.def(*trait_def).name,
+            ty.display(res)
+        ),
         Rvalue::Aggregate(kind, fields) => {
             let fields: Vec<String> = fields
                 .iter()
@@ -198,6 +208,22 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
             format!(
                 "{} = {name}({}) -> bb{}",
                 place_str(dest),
+                args.join(", "),
+                target.0
+            )
+        }
+        Terminator::CallDyn {
+            trait_def,
+            method,
+            args,
+            dest,
+            target,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
+            format!(
+                "{} = dyn {}[{method}]({}) -> bb{}",
+                place_str(dest),
+                res.def(*trait_def).name,
                 args.join(", "),
                 target.0
             )

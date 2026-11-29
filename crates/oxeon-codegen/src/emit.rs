@@ -226,13 +226,21 @@ pub(crate) struct Emitted {
 pub(crate) const IMPORT_BASE: u32 = 1 << 30;
 
 impl Emitted {
-    /// The final function, given how many imports the module has.
-    pub fn finish(&self, imports: u32) -> Function {
+    /// The final function, given how many imports the module has and the
+    /// real indices of the indirect calls' types.
+    pub fn finish(&self, imports: u32, indirect_types: &[u32]) -> Function {
         let mut f = Function::new_with_locals_types(self.locals.clone());
         for i in &self.code {
             match i {
                 I::Call(x) if *x >= IMPORT_BASE => f.instruction(&I::Call(x - IMPORT_BASE)),
                 I::Call(x) => f.instruction(&I::Call(x + imports)),
+                I::CallIndirect {
+                    type_index,
+                    table_index,
+                } => f.instruction(&I::CallIndirect {
+                    type_index: indirect_types[*type_index as usize],
+                    table_index: *table_index,
+                }),
                 i => f.instruction(i),
             };
         }
@@ -426,6 +434,16 @@ impl Emitter<'_, '_> {
                 self.emit(I::Return);
             }
             Terminator::Unreachable => self.emit(I::Unreachable),
+            Terminator::CallDyn {
+                method,
+                args,
+                dest,
+                target,
+                ..
+            } => {
+                self.call_dyn(*method, args, dest)?;
+                self.branch(x, *target)?;
+            }
             Terminator::CallClosure {
                 closure,
                 args,
@@ -529,6 +547,62 @@ impl Emitter<'_, '_> {
             self.argument(a)?;
         }
         self.emit(I::Call(index));
+        if let Class::Scalar(s) = dest_class {
+            self.store_result(dest, s)?;
+        }
+        Ok(())
+    }
+
+    /// Calls method slot `method` of the `&dyn Trait` in `args[0]`: its data
+    /// pointer is the `self` argument, and its method table says which
+    /// function to call.
+    fn call_dyn(&mut self, method: usize, args: &[Operand], dest: &Place) -> Result<()> {
+        let Operand::Copy(receiver) = &args[0] else {
+            return Err("calls a `dyn` method on a constant".to_owned());
+        };
+        let Access::Memory {
+            base: fat,
+            offset: fat_offset,
+            ..
+        } = self.access(receiver)?
+        else {
+            return Err("calls a `dyn` method on something that isn't a `&dyn`".to_owned());
+        };
+        let mut params = Vec::new();
+        let dest_class = self.class(&self.body.place_ty(dest))?;
+        if let Class::Memory(_) = dest_class {
+            let Access::Memory { base, offset, .. } = self.access(dest)? else {
+                return Err("returns a struct into a place it can't address".to_owned());
+            };
+            self.push_address(base, offset);
+            params.push(ValType::I32);
+        }
+        // `self`: the data pointer.
+        self.emit(I::LocalGet(fat));
+        self.load(POINTER, fat_offset);
+        params.push(ValType::I32);
+        for a in &args[1..] {
+            params.push(match self.class(&self.body.operand_ty(a))? {
+                Class::Scalar(s) => s.val_type(),
+                Class::Memory(_) => ValType::I32,
+                Class::None => continue,
+            });
+            self.argument(a)?;
+        }
+        let results = match dest_class {
+            Class::Scalar(s) => vec![s.val_type()],
+            _ => Vec::new(),
+        };
+        // The slot: the table's start for this type, plus the method.
+        self.emit(I::LocalGet(fat));
+        self.load(POINTER, fat_offset + 4);
+        self.emit(I::I32Const(method as i32));
+        self.emit(I::I32Add);
+        let type_index = self.calls.borrow_mut().indirect_type(params, results);
+        self.emit(I::CallIndirect {
+            type_index,
+            table_index: 0,
+        });
         if let Class::Scalar(s) = dest_class {
             self.store_result(dest, s)?;
         }
@@ -774,6 +848,21 @@ impl Emitter<'_, '_> {
                 Rvalue::Aggregate(kind, fields) => {
                     self.aggregate(*kind, fields, base, offset, &layout)
                 }
+                // `&dyn Trait`: the pointer, then the type's method table.
+                Rvalue::MakeDyn {
+                    value,
+                    ty,
+                    trait_def,
+                } => {
+                    let vtable = self.calls.borrow_mut().vtable(*trait_def, ty)?;
+                    self.emit(I::LocalGet(base));
+                    self.operand(value)?;
+                    self.store(POINTER, offset);
+                    self.emit(I::LocalGet(base));
+                    self.emit(I::I32Const(vtable as i32));
+                    self.store(POINTER, offset + 4);
+                    Ok(())
+                }
                 _ => Err("computes a struct in a way it can't compile yet".to_owned()),
             },
         }
@@ -968,7 +1057,9 @@ impl Emitter<'_, '_> {
                 }
                 _ => Err("matches on something that isn't an enum".to_owned()),
             },
-            Rvalue::Aggregate(..) => Err("builds a struct in a number context".to_owned()),
+            Rvalue::Aggregate(..) | Rvalue::MakeDyn { .. } => {
+                Err("builds a struct in a number context".to_owned())
+            }
             Rvalue::QueryLen(q) => {
                 let Repr::Query { count, .. } = self.reprs[q.index()] else {
                     return Err("uses a query that isn't a parameter".to_owned());

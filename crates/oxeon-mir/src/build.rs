@@ -173,6 +173,7 @@ struct Builder<'a> {
     types: &'a TypeckResults,
     consts: &'a HashMap<DefId, &'a ast::Expr>,
     adts: &'a AdtTable,
+    traits: &'a HashMap<DefId, Vec<DefId>>,
     locals: Vec<LocalDecl>,
     blocks: Vec<PartialBlock>,
     current: BasicBlock,
@@ -196,6 +197,7 @@ impl<'a> Builder<'a> {
             types: cx.types,
             consts: &cx.consts,
             adts: &cx.adts,
+            traits: &cx.traits,
             locals: vec![LocalDecl {
                 ty: ret,
                 name: None,
@@ -395,7 +397,26 @@ impl Builder<'_> {
 
     // ---- Expressions -------------------------------------------------------------
 
+    /// Lowers an expression; where the type checker recorded a coercion to
+    /// `&dyn Trait`, the value becomes a fat pointer.
     fn expr(&mut self, e: &ast::Expr) -> Result<Operand> {
+        let value = self.expr_value(e)?;
+        let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
+            return Ok(value);
+        };
+        let ty = ty.subst(&self.subst);
+        let dyn_ty = Ty::Ref(false, Box::new(Ty::Dyn(trait_def)));
+        Ok(self.rvalue_temp(
+            dyn_ty,
+            Rvalue::MakeDyn {
+                value,
+                ty,
+                trait_def,
+            },
+        ))
+    }
+
+    fn expr_value(&mut self, e: &ast::Expr) -> Result<Operand> {
         let ty = self.ty(e)?;
         match &e.kind {
             ExprKind::Lit(lit) => self.lit(lit, ty),
@@ -501,6 +522,31 @@ impl Builder<'_> {
                     })?;
                 if let Some(host) = self.host_method(def) {
                     return self.host_command(host, receiver, args, ty);
+                }
+                // A method of a `&dyn Trait`: through its method table.
+                if let Ty::Ref(_, inner) = self.ty(receiver)?
+                    && let Ty::Dyn(trait_def) = *inner
+                {
+                    let method = self
+                        .traits
+                        .get(&trait_def)
+                        .and_then(|ms| ms.iter().position(|m| *m == def))
+                        .ok_or("calls a `dyn` method it can't find")?;
+                    let mut operands = vec![self.expr(receiver)?];
+                    for a in args {
+                        operands.push(self.expr(a)?);
+                    }
+                    let dest = self.temp(ty);
+                    let target = self.new_block();
+                    self.terminate(Terminator::CallDyn {
+                        trait_def,
+                        method,
+                        args: operands,
+                        dest: Place::local(dest),
+                        target,
+                    });
+                    self.current = target;
+                    return Ok(Operand::Copy(Place::local(dest)));
                 }
                 // Borrow the receiver when the method takes `&self` or
                 // `&mut self` and it isn't a reference already.

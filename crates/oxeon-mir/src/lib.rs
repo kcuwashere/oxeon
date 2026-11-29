@@ -38,6 +38,9 @@ pub struct Context<'a> {
     /// Every closure expression, by the start of its span (its id, as in
     /// `Ty::Closure`).
     pub closures: HashMap<u32, ast::Closure>,
+    /// Each trait's methods in declaration order: a `dyn` method table's
+    /// slots.
+    pub traits: HashMap<DefId, Vec<DefId>>,
 }
 
 impl<'a> Context<'a> {
@@ -48,8 +51,38 @@ impl<'a> Context<'a> {
             consts: collect_consts(&file.items, res),
             adts: AdtTable::new(&file.items, res),
             closures: collect_closures(file),
+            traits: collect_traits(&file.items, res),
         }
     }
+}
+
+/// Each trait's methods, in order.
+fn collect_traits(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Vec<DefId>> {
+    let mut out = HashMap::new();
+    for item in items {
+        match &item.kind {
+            ast::ItemKind::Trait(t) => {
+                if let Some(def) = build::def_named(res, &t.name) {
+                    let methods = t
+                        .items
+                        .iter()
+                        .filter_map(|a| match &a.kind {
+                            ast::AssocItemKind::Fn(f) => build::def_named(res, &f.sig.name),
+                            _ => None,
+                        })
+                        .collect();
+                    out.insert(def, methods);
+                }
+            }
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    out.extend(collect_traits(items, res));
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// The closure expressions in a file (copied out of the syntax tree).
@@ -202,6 +235,13 @@ pub enum Rvalue {
     Aggregate(AggregateKind, Vec<(String, Operand)>),
     /// The variant index of the enum in `place`.
     Discriminant(Place),
+    /// A `&dyn Trait` for the reference `value`, to a `ty` (which
+    /// implements `trait_def`).
+    MakeDyn {
+        value: Operand,
+        ty: Ty,
+        trait_def: DefId,
+    },
 }
 
 /// What a mod asks the host to do. Commands are queued and applied after
@@ -241,6 +281,15 @@ pub enum Terminator {
     },
     /// Calls a function of this file, stores the result in `dest`, then
     /// continues at `target`. `None` for functions that never return.
+    /// Calls method number `method` of `trait_def` through a `&dyn Trait`
+    /// (the first argument): the slot `method` of its method table.
+    CallDyn {
+        trait_def: DefId,
+        method: usize,
+        args: Vec<Operand>,
+        dest: Place,
+        target: BasicBlock,
+    },
     /// Calls the body of the closure with this id. The first argument is
     /// the closure value (its captures).
     CallClosure {
@@ -282,7 +331,9 @@ impl Terminator {
                 .chain(std::iter::once(*otherwise))
                 .collect(),
             Terminator::Call { target, .. } => target.iter().copied().collect(),
-            Terminator::HostCall { target, .. } | Terminator::CallClosure { target, .. } => {
+            Terminator::HostCall { target, .. }
+            | Terminator::CallClosure { target, .. }
+            | Terminator::CallDyn { target, .. } => {
                 vec![*target]
             }
             Terminator::Return | Terminator::Unreachable => Vec::new(),

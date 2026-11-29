@@ -104,6 +104,9 @@ pub enum Ty {
     /// The type of one closure expression, by the start of its span. Its
     /// signature and captures are in [`TypeckResults::closures`].
     Closure(u32),
+    /// `dyn Trait`, behind a reference: `&dyn Shape` is a pointer to some
+    /// type implementing the trait, plus that type's method table.
+    Dyn(DefId),
     /// An inference variable (only during checking).
     Infer(u32),
     /// Defined outside the file, or not inferable yet. Compatible with
@@ -168,6 +171,7 @@ impl Ty {
                 }
             }
             Ty::Closure(_) => "{closure}".to_owned(),
+            Ty::Dyn(t) => format!("dyn {}", res.def(*t).name),
             Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
         }
     }
@@ -252,6 +256,9 @@ pub struct TypeckResults {
     pub call_type_args: HashMap<Span, Vec<Ty>>,
     /// Each closure's signature and the variables it captures (by value).
     pub closures: HashMap<u32, ClosureInfo>,
+    /// Where a reference becomes a `&dyn Trait` (by the expression's span):
+    /// the referenced type and the trait.
+    pub dyn_coercions: HashMap<Span, (Ty, DefId)>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -515,6 +522,16 @@ impl<'a> Tables<'a> {
             TyKind::Array { elem, .. } => Ty::Array(Box::new(self.lower(elem, self_ty, allowed))),
             TyKind::Slice(t) => Ty::Slice(Box::new(self.lower(t, self_ty, allowed))),
             TyKind::Never => Ty::Never,
+            // `dyn Trait` for a trait in the file.
+            TyKind::DynTrait(bounds) => bounds
+                .iter()
+                .find_map(|b| match b {
+                    ast::GenericBound::Trait { path, .. } => self
+                        .path_def(path)
+                        .filter(|d| self.res.def(*d).kind == DefKind::Trait),
+                    _ => None,
+                })
+                .map_or(Ty::Unknown, Ty::Dyn),
             _ => Ty::Unknown,
         }
     }
@@ -929,6 +946,7 @@ struct FnCx<'t, 'a> {
     member_refs: Vec<Reference>,
     call_type_args: Vec<(Span, Vec<Ty>)>,
     closures: HashMap<u32, ClosureInfo>,
+    dyn_coercions: Vec<(Span, Ty, DefId)>,
     /// The signature a closure argument is expected to have, from the
     /// callee's `Fn` bound (so `|v| v + 1` gets its parameter types).
     expected_closure: Option<(Vec<Ty>, Ty)>,
@@ -950,6 +968,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             member_refs: Vec::new(),
             call_type_args: Vec::new(),
             closures: HashMap::new(),
+            dyn_coercions: Vec::new(),
             expected_closure: None,
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
@@ -1086,6 +1105,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             (Ty::FnDef(x), Ty::FnDef(y)) | (Ty::Param(x), Ty::Param(y)) => x == y,
             (Ty::Closure(x), Ty::Closure(y)) => x == y,
+            (Ty::Dyn(x), Ty::Dyn(y)) => x == y,
             (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && self.unify(x, y),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => {
                 xs.len() == ys.len()
@@ -1115,6 +1135,39 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn coerce(&mut self, actual: &Ty, expected: &Ty, span: Span) {
         let (a, e) = (self.shallow(actual), self.shallow(expected));
         let ok = match (&a, &e) {
+            // `&T` (or `&mut T`) where `&dyn Trait` is expected, for a type
+            // that implements the trait.
+            (Ty::Ref(m1, ai), Ty::Ref(m2, ei))
+                if (*m1 || !*m2)
+                    && matches!(self.shallow(ei), Ty::Dyn(_))
+                    && !matches!(self.shallow(ai), Ty::Dyn(_)) =>
+            {
+                let Ty::Dyn(tr) = self.shallow(ei) else {
+                    unreachable!()
+                };
+                let inner = self.deep(ai);
+                if let Ty::Adt(d, _) = inner {
+                    let implemented = self
+                        .t
+                        .res
+                        .impls
+                        .iter()
+                        .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
+                    if !implemented {
+                        let ty = self.t.res.def(d).name.clone();
+                        let trait_name = self.t.res.def(tr).name.clone();
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                format!("`{ty}` doesn't implement `{trait_name}`, so it can't be used as `dyn {trait_name}`"),
+                                span,
+                            )
+                            .with_code("trait_not_implemented"),
+                        );
+                    }
+                }
+                self.dyn_coercions.push((span, inner, tr));
+                true
+            }
             // `&mut T` where `&T` is expected.
             (Ty::Ref(true, ai), Ty::Ref(false, ei)) => self.unify(ai, ei),
             // `&[T; N]` where `&[T]` is expected.
@@ -1193,6 +1246,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     .collect(),
             };
             out.closures.insert(*id, info);
+        }
+        for (span, ty, tr) in &self.dyn_coercions {
+            out.dyn_coercions.insert(*span, (self.finalize(ty), *tr));
         }
         for (span, args) in &self.call_type_args {
             let args = args.iter().map(|t| self.finalize(t)).collect();
@@ -1385,6 +1441,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 let found = match base {
                     Ty::Adt(d, _) => self.t.method(d, &method.name),
+                    Ty::Dyn(tr) => self.t.method(tr, &method.name),
                     Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
                         self.t.method(tr, &method.name)
                     }

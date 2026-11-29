@@ -56,8 +56,9 @@ use oxeon_mir::build::def_named;
 use oxeon_syntax::ast::{self, ExprKind, PatKind};
 use oxeon_types::{DefId, DefKind, FloatTy, IntTy, Resolution, Ty, TypeckResults};
 use wasm_encoder::{
-    CodeSection, ConstExpr, EntityType, ExportKind, ExportSection, FunctionSection, GlobalSection,
-    GlobalType, ImportSection, MemorySection, MemoryType, Module, TypeSection, ValType,
+    CodeSection, ConstExpr, ElementSection, Elements, EntityType, ExportKind, ExportSection,
+    FunctionSection, GlobalSection, GlobalType, ImportSection, MemorySection, MemoryType, Module,
+    RefType, TableSection, TableType, TypeSection, ValType,
 };
 
 /// Emits an empty but valid WebAssembly module.
@@ -293,7 +294,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
     // it (and, on the next round, its callers) and start over, until
     // nothing fails.
     let mut skipped: HashMap<Key, String> = HashMap::new();
-    let (bodies, compiled, imports, command_components) = loop {
+    let (bodies, compiled, imports, command_components, table, indirect_types) = loop {
         let calls = RefCell::new(Instances {
             res,
             keys: Vec::new(),
@@ -303,6 +304,11 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
             imports: Vec::new(),
             components: Vec::new(),
             host_layouts: layouts.keys().copied().collect(),
+            types,
+            traits: &cx.traits,
+            vtables: HashMap::new(),
+            table: Vec::new(),
+            indirect_types: Vec::new(),
         });
         for c in &candidates {
             let key = (Callee::Fn(c.def), Vec::new());
@@ -357,7 +363,14 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         }
         if !failed {
             let calls = calls.into_inner();
-            break (bodies, compiled, calls.imports, calls.components);
+            break (
+                bodies,
+                compiled,
+                calls.imports,
+                calls.components,
+                calls.table,
+                calls.indirect_types,
+            );
         }
     };
 
@@ -399,6 +412,11 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         import_section.import("oxeon", name, EntityType::Function(t));
     }
     let n_imports = imports.len() as u32;
+    // The types of indirect (`dyn`) calls, by provisional index.
+    let indirect: Vec<u32> = indirect_types
+        .into_iter()
+        .map(|(p, r)| type_of(p, r, &mut type_section))
+        .collect();
     for (i, (c, body)) in compiled.iter().zip(&bodies).enumerate() {
         let params = c.wasm_params();
         let results: Vec<ValType> = match c.ret {
@@ -410,7 +428,7 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         if c.exported() {
             export_section.export(&c.export_name, ExportKind::Func, i as u32 + n_imports);
         }
-        code_section.function(&body.finish(n_imports));
+        code_section.function(&body.finish(n_imports, &indirect));
     }
     // The stack takes the first page, growing down from its end; the host's
     // data goes after it. The host grows memory when it needs more room.
@@ -445,9 +463,32 @@ pub fn generate(file: &ast::SourceFile, res: &Resolution, types: &TypeckResults)
         module.section(&import_section);
     }
     module.section(&func_section);
+    // The function table `dyn` method calls go through (needed by any
+    // module with an indirect call, even with no method tables).
+    if !table.is_empty() || !indirect.is_empty() {
+        let mut tables = TableSection::new();
+        tables.table(TableType {
+            element_type: RefType::FUNCREF,
+            minimum: table.len() as u64,
+            maximum: Some(table.len() as u64),
+            table64: false,
+            shared: false,
+        });
+        module.section(&tables);
+    }
     module.section(&memory_section);
     module.section(&global_section);
     module.section(&export_section);
+    if !table.is_empty() {
+        let functions: Vec<u32> = table.iter().map(|i| i + n_imports).collect();
+        let mut elements = ElementSection::new();
+        elements.active(
+            Some(0),
+            &ConstExpr::i32_const(0),
+            Elements::Functions(std::borrow::Cow::Owned(functions)),
+        );
+        module.section(&elements);
+    }
     module.section(&code_section);
 
     let mut notes: Vec<Diagnostic> = candidates
@@ -1169,6 +1210,17 @@ struct Instances<'r> {
     components: Vec<String>,
     /// Structs the host can build: those with a host [`Layout`].
     host_layouts: HashSet<DefId>,
+    types: &'r TypeckResults,
+    /// Each trait's methods, in order (a method table's slots).
+    traits: &'r HashMap<DefId, Vec<DefId>>,
+    /// Method tables for `&dyn Trait`, by trait and type: where their slots
+    /// start in `table`.
+    vtables: HashMap<(DefId, Ty), u32>,
+    /// The function table `call_indirect` goes through: provisional
+    /// function indices, like calls.
+    table: Vec<u32>,
+    /// Signatures of indirect calls, by provisional type index.
+    indirect_types: Vec<(Vec<ValType>, Vec<ValType>)>,
 }
 
 impl Instances<'_> {
@@ -1214,6 +1266,60 @@ impl Instances<'_> {
                 self.components.len() as u32 - 1
             }
         })
+    }
+
+    /// Where the method table of `ty` as a `dyn trait_def` starts in the
+    /// function table, building it the first time.
+    fn vtable(&mut self, trait_def: DefId, ty: &Ty) -> Result<u32> {
+        if let Some(&base) = self.vtables.get(&(trait_def, ty.clone())) {
+            return Ok(base);
+        }
+        let trait_name = self.res.def(trait_def).name.clone();
+        let methods = self.traits.get(&trait_def).cloned().unwrap_or_default();
+        let mut slots = Vec::new();
+        for m in methods {
+            // Object safety: called through a pointer, a method must take
+            // `self` by reference. Look at the method that runs (the type's,
+            // or the trait's default): a declaration has no typed `self`.
+            let (runs, _) = self.resolve_trait_method(m, std::slice::from_ref(ty));
+            // Its `self` parameter: the one inside its signature.
+            let decl = self.res.def(runs).decl;
+            let self_param = self
+                .res
+                .defs
+                .iter()
+                .position(|d| {
+                    d.kind == DefKind::Param
+                        && d.name == "self"
+                        && decl.start <= d.name_span.start
+                        && d.name_span.end <= decl.end
+                })
+                .and_then(|p| self.types.binding_types.get(&DefId(p as u32)));
+            if !matches!(self_param, Some(Ty::Ref(..))) {
+                return Err(format!(
+                    "uses `dyn {trait_name}`, but its method `{}` doesn't take `&self` or `&mut self`",
+                    self.res.def(m).name
+                ));
+            }
+            slots.push(self.callee(m, std::slice::from_ref(ty))?);
+        }
+        let base = self.table.len() as u32;
+        self.table.extend(slots);
+        self.vtables.insert((trait_def, ty.clone()), base);
+        Ok(base)
+    }
+
+    /// A provisional type index for an indirect call's signature.
+    fn indirect_type(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
+        let sig = (params, results);
+        let i = match self.indirect_types.iter().position(|t| *t == sig) {
+            Some(i) => i,
+            None => {
+                self.indirect_types.push(sig);
+                self.indirect_types.len() - 1
+            }
+        };
+        i as u32
     }
 
     /// The function index of a closure's body.

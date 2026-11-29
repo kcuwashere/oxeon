@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `&dyn Trait`: methods are found through trait objects, and using a type that doesn't implement the trait as one is an error.
 - Traits: methods are found through bounds (`T: Shape`) and default methods, and a type that doesn't implement a bound's trait is an error with a hint.
 
 ## 0.0.5 (preview)
