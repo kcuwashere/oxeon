@@ -37,7 +37,7 @@ pub struct Compiled {
 ///
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
-pub use oxeon_types::prelude::{BEVY_PRELUDE, core_prelude};
+pub use oxeon_types::prelude::{bevy_prelude, core_prelude};
 
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     compile_with_prelude(source, "")
@@ -629,7 +629,7 @@ mod tests {
     /// Mods only borrow-check their own code, so the prelude is checked here.
     #[test]
     fn the_prelude_type_checks_and_borrow_checks() {
-        let text = format!("{}{}", super::core_prelude(), super::BEVY_PRELUDE);
+        let text = format!("{}{}", super::core_prelude(), super::bevy_prelude());
         let parsed = oxeon_syntax::parse(&text);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let res = oxeon_types::resolve(&parsed.file, &text);

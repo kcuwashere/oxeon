@@ -9,8 +9,10 @@ fn place(mut commands: Commands) {
 
 fn drift(time: Res<Time>, mut q: Query<&mut Transform>) {
     for mut t in &mut q {
-        t.translation.x += 10.0 * time.delta_secs();
+        // Bevy's math: vector operators, and `Transform`'s methods.
+        t.translation += Vec3::X * 10.0 * time.delta_secs();
         t.scale.y = 2.0;
+        t.rotate_z(0.5);
     }
 }
 

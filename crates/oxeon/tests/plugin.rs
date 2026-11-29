@@ -317,13 +317,22 @@ fn mods_use_components_whose_fields_are_structs() {
     assert_eq!((game_t.translation.y, game_t.scale.y), (0.0, 2.0));
     let (_, mod_t) = all.iter().find(|(e, _)| *e != rust_side).unwrap();
     assert_eq!((mod_t.translation.y, mod_t.translation.z), (2.0, 3.0));
-    assert_eq!(
-        mod_t.rotation,
-        bevy_transform::components::Transform::IDENTITY.rotation
-    );
     assert_eq!(mod_t.scale.y, 2.0);
-    // Unchanged fields of the game's entity are left alone.
-    assert_eq!(game_t.rotation, Transform::IDENTITY.rotation);
+    // `rotate_z(0.5)` once a frame (including the first, whose time delta
+    // is 0), the same as Bevy's to float precision.
+    let angle = 2.0 * game_t.rotation.z.atan2(game_t.rotation.w);
+    let frames = (angle / 0.5).round() as usize;
+    assert!(frames >= 2, "{angle}");
+    let mut expected = Transform::IDENTITY;
+    for _ in 0..frames {
+        expected.rotate_z(0.5);
+    }
+    assert!(
+        game_t.rotation.abs_diff_eq(expected.rotation, 1e-6),
+        "{:?} vs {:?}",
+        game_t.rotation,
+        expected.rotation
+    );
 }
 
 #[test]
@@ -331,14 +340,15 @@ fn transform_bindings_declare_its_field_types() {
     let app = game("tests");
     let bindings = app.world().resource::<oxeon::OxeonBindings>();
     let text = &bindings.declarations;
+    assert!(text.contains("#[derive(Clone, Copy)]\npub struct Transform {\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}"), "{text}");
     assert!(
-        text.contains("pub struct Vec3 {\n    pub x: f32,\n    pub y: f32,\n    pub z: f32,\n}"),
+        text.contains("pub fn rotate_z(&mut self, angle: f32)"),
         "{text}"
     );
-    assert!(text.contains("pub struct Quat {"), "{text}");
-    assert!(text.contains("pub struct Transform {\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}"), "{text}");
-    // Declared once, though `Transform` uses `Vec3` twice.
-    assert_eq!(text.matches("pub struct Vec3").count(), 1, "{text}");
+    // `Vec3` and `Quat` are Bevy's math types, in the prelude with their
+    // methods: not declared again.
+    assert!(!text.contains("pub struct Vec3"), "{text}");
+    assert!(bindings.prelude.contains("pub struct Vec3"));
 }
 
 #[test]

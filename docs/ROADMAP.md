@@ -93,6 +93,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 - [x] Hot reload (`hot-reload` feature): a mod is recompiled on change; a version with errors leaves the previous one running
 - [ ] Hot reload: mod state carried over through reflection
+- [x] Bevy's math types in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat` with glam's constants, methods and operators (`Copy`, as in glam), and `Transform`'s methods when the game exposes it
 - [x] Mod-defined components: dynamic Bevy components named `{mod path}::{Name}`, kept across reloads with the same layout
 - [ ] `async`/`.await` with a `bevy_tasks` adapter
 - [ ] Procedural macros compiled to WASM and run sandboxed

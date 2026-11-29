@@ -156,6 +156,20 @@ pub fn collect_consts<'a>(
                     out.extend(collect_consts(items, res));
                 }
             }
+            // `impl Vec3 { pub const ZERO: Vec3 = ..; }`
+            ast::ItemKind::Impl(i) => {
+                for assoc in &i.items {
+                    if let ast::AssocItemKind::Const {
+                        name,
+                        value: Some(value),
+                        ..
+                    } = &assoc.kind
+                        && let Some(def) = def_named(res, name)
+                    {
+                        out.insert(def, value);
+                    }
+                }
+            }
             _ => {}
         }
     }
@@ -969,7 +983,7 @@ impl Builder<'_> {
                     .ok_or("uses a variable it can't store")?;
                 Ok(Operand::Copy(Place::local(local)))
             }
-            DefKind::Const => {
+            DefKind::Const | DefKind::AssocConst => {
                 let value = *self
                     .consts
                     .get(&def)
@@ -2278,7 +2292,7 @@ impl Builder<'_> {
         }
         match self.res.def(def).kind {
             DefKind::Variant | DefKind::Struct => self.enter(def, &place, &ty, fail).map(|_| ()),
-            DefKind::Const => {
+            DefKind::Const | DefKind::AssocConst => {
                 let path_value = *self
                     .consts
                     .get(&def)

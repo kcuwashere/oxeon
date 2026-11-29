@@ -42,6 +42,7 @@ bevy_log = "0.20"
 bevy_reflect = "0.20"
 bevy_tasks = "0.20"
 bevy_time = "0.20"
+bevy_math = "0.20"
 bevy_transform = "0.20"
 
 # CLI

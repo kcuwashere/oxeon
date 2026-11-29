@@ -50,7 +50,7 @@ The game exposes everything a mod needs to make a game. Most of the work is in t
 
 - **Struct fields:** `Transform`, `Vec2`, `Vec3`, `Quat`. Done: nested host layouts and declarations.
 - **Math:**
-  - constructors and methods for the math types (`Vec3::new`, `length`, `normalize`, `dot`, `Quat::from_rotation_z`);
+  - constructors and methods for the math types (`Vec3::new`, `length`, `normalize`, `dot`, `Quat::from_rotation_z`) (done);
   - operators (`a + b` on vectors) through `std::ops` traits (done: the language side; the math types still need their impls);
   - `sin`, `cos`, `atan2`, `sqrt` and friends, as software implementations, since WebAssembly has no instructions for them (done).
 - **Drawing without asset handles:** the game defines simple components (`Shape { kind, size, color }`, `Label`) and turns them into sprites, meshes and text itself.
