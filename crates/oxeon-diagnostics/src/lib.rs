@@ -1,7 +1,11 @@
 //! Source spans and diagnostics shared by every stage of the Oxeon compiler.
 //!
-//! Rendering (snippets, colors) is intentionally left out for now; the data
-//! model is what the rest of the compiler depends on.
+//! [`Diagnostic::render`] prints a diagnostic with the source lines it points
+//! at, rustc-style; [`Diagnostic::render_plain`] gives a one-line summary.
+
+mod render;
+
+pub use render::RenderOptions;
 
 use std::fmt;
 use std::ops::Range;

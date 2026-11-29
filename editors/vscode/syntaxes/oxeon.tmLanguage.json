@@ -13,6 +13,9 @@
       "include": "#attributes"
     },
     {
+      "include": "#raw-strings"
+    },
+    {
       "include": "#strings"
     },
     {
@@ -122,6 +125,24 @@
           "include": "#operators"
         }
       ]
+    },
+    "raw-strings": {
+      "name": "string.quoted.double.raw.oxeon",
+      "begin": "\\b(b?r)(#*)(\")",
+      "beginCaptures": {
+        "1": {
+          "name": "string.quoted.byte.raw.oxeon"
+        },
+        "3": {
+          "name": "punctuation.definition.string.begin.oxeon"
+        }
+      },
+      "end": "(\")(\\2)",
+      "endCaptures": {
+        "1": {
+          "name": "punctuation.definition.string.end.oxeon"
+        }
+      }
     },
     "strings": {
       "name": "string.quoted.double.oxeon",
