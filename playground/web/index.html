@@ -1,0 +1,57 @@
+<!doctype html>
+<!-- Built by scripts/build-playground.sh from playground/web/. Don't edit the copy in website/play/. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Playground · Oxeon</title>
+  <meta name="description" content="Write Oxeon mods for a small Bevy game and play it, in your browser: the compiler, the sandbox and the game all run on the page.">
+  <link rel="canonical" href="https://oxeon.dev/play/">
+  <meta name="theme-color" content="#16141f">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="%STYLE%">
+</head>
+<body class="play-page">
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="/" aria-label="Oxeon home">
+        <img src="/logo.svg" alt="" width="32" height="32">
+        <span>Oxeon</span>
+      </a>
+      <nav aria-label="Main">
+        <ul>
+          <li><a href="/learn/">Learn</a></li>
+          <li><a href="/examples/">Examples</a></li>
+          <li><a href="/play/" aria-current="page">Playground</a></li>
+          <li><a class="nav-gh" href="https://github.com/kcuwashere/oxeon">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main" class="play">
+    <section class="play-editor" aria-label="Mods">
+      <div class="play-bar">
+        <div class="play-tabs" role="tablist" aria-label="Mod files"></div>
+        <button type="button" class="play-button" id="new-mod" title="Add a mod">+ New</button>
+        <button type="button" class="play-button" id="reset-mod" title="Undo your changes to this mod">Reset</button>
+        <label class="play-toggle" title="Run every mod at once, instead of only the open one"><input type="checkbox" id="run-all"> Run all</label>
+      </div>
+      <div id="editor" class="play-code"></div>
+    </section>
+
+    <section class="play-game" aria-label="Game">
+      <div class="play-canvas">
+        <canvas id="game" tabindex="0" aria-label="The game. Click it to use the keyboard."></canvas>
+        <div class="play-loading" id="loading">Loading the game…</div>
+      </div>
+      <p class="play-hint">Click the game to give it the keyboard. Your changes run as you type, and stay in this browser.</p>
+      <div class="play-console" id="console" role="log" aria-live="polite"></div>
+    </section>
+  </main>
+
+  <noscript><p class="play-noscript">The playground needs JavaScript and WebAssembly.</p></noscript>
+  <script type="module" src="%SCRIPT%"></script>
+</body>
+</html>

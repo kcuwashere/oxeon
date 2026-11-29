@@ -193,7 +193,7 @@ def markdown(text: str, code_labels: dict | None = None) -> tuple[str, list[tupl
 
 # ---- Page template ----
 
-NAV = [("/learn/", "Learn"), ("/examples/", "Examples"), ("/#roadmap", "Roadmap")]
+NAV = [("/learn/", "Learn"), ("/examples/", "Examples"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
 
 
 def page(path: str, title: str, description: str, body: str, section: str) -> str:
@@ -492,7 +492,7 @@ def main() -> int:
         "examples/index.html": build_example_index(examples),
         "llms.txt": build_llms_txt(examples, description),
         "llms-full.txt": build_llms_full(guide, examples),
-        "sitemap.xml": build_sitemap(["/", "/learn/", "/examples/"] + [f"/examples/{e['slug']}/" for e in examples]),
+        "sitemap.xml": build_sitemap(["/", "/learn/", "/examples/", "/play/"] + [f"/examples/{e['slug']}/" for e in examples]),
     }
     for i, ex in enumerate(examples):
         prev = examples[i - 1] if i > 0 else None

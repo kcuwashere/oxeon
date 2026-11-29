@@ -15,6 +15,13 @@ fi
 
 python3 scripts/build-website.py --check  # generated pages must be current
 
+# The playground isn't in git: it's built by scripts/build-playground.sh.
+# Without it, the upload (with --delete) would remove /play/ from the site.
+if [ ! -f website/play/index.html ]; then
+  echo "website/play/ isn't built: run scripts/build-playground.sh first" >&2
+  exit 1
+fi
+
 # Upload a minified copy; the files in website/ stay readable.
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT

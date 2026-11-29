@@ -1,0 +1,169 @@
+/* The playground page: the editor on the left, the game on the right. */
+
+body.play-page {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.play {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px;
+}
+
+.play-editor,
+.play-game {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ink-950);
+  border: 1px solid var(--ink-800);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+
+.play-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--ink-800);
+  background: var(--ink-850);
+}
+
+.play-tabs {
+  flex: 1;
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+}
+
+.play-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: none;
+  color: var(--text-dim);
+  font: 14px var(--mono);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.play-tab[aria-selected="true"] {
+  background: var(--ink-800);
+  border-color: var(--ink-700);
+  color: var(--text);
+}
+
+.play-tab .dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-faint);
+}
+
+.play-tab .dot.ok { background: var(--teal); }
+.play-tab .dot.error { background: #f87171; }
+
+.play-tab .close {
+  color: var(--text-faint);
+  padding: 0 2px;
+}
+
+.play-tab .close:hover { color: var(--text); }
+
+.play-button {
+  padding: 4px 10px;
+  border: 1px solid var(--ink-700);
+  border-radius: 8px;
+  background: var(--ink-800);
+  color: var(--text);
+  font: 14px var(--font);
+  cursor: pointer;
+}
+
+.play-button:hover { border-color: var(--teal); }
+
+.play-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 14px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.play-code {
+  flex: 1;
+  min-height: 0;
+}
+
+.play-canvas {
+  position: relative;
+  flex: 3;
+  min-height: 0;
+}
+
+#game {
+  display: block;
+  width: 100%;
+  height: 100%;
+  outline: none;
+}
+
+#game:focus-visible { box-shadow: inset 0 0 0 2px var(--teal); }
+
+.play-loading {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: var(--text-dim);
+  background: var(--ink-950);
+}
+
+.play-loading[hidden] { display: none; }
+
+.play-hint {
+  margin: 0;
+  padding: 6px 12px;
+  font-size: 13px;
+  color: var(--text-faint);
+  border-top: 1px solid var(--ink-800);
+}
+
+.play-console {
+  flex: 1;
+  min-height: 80px;
+  max-height: 30%;
+  overflow-y: auto;
+  padding: 8px 12px;
+  border-top: 1px solid var(--ink-800);
+  font: 13px/1.5 var(--mono);
+  color: var(--text-dim);
+  white-space: pre-wrap;
+}
+
+.play-console .ok { color: var(--teal); }
+.play-console .error { color: #f87171; }
+
+.play-noscript {
+  padding: 24px;
+  text-align: center;
+}
+
+@media (max-width: 900px) {
+  body.play-page { height: auto; overflow: auto; }
+  .play { grid-template-columns: 1fr; }
+  .play-editor { height: 60vh; }
+  .play-game { height: 80vh; }
+}
