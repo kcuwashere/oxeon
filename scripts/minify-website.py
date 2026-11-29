@@ -4,11 +4,17 @@
   python3 scripts/minify-website.py OUT_DIR
 
 deploy-website.sh uploads the staging folder, so the files in the repo stay
-readable while the server gets the small ones. Pages render exactly the same:
+readable while the server gets the small ones.
+
+References to the site's stylesheet and images get a content hash
+(`/style.css?v=3fa9c2d1`): nginx caches versioned URLs for a year, so
+browsers keep them, and a changed file gets a new URL, so a deploy shows
+up on the next page load. HTML is revalidated on every visit. Pages render exactly the same:
 it only removes whitespace that browsers don't render, comments, optional
 attribute quotes (outside <head>) and optional semicolons. Everything else is copied as is.
 Standard library only.
 """
+import hashlib
 import json
 import pathlib
 import re
@@ -125,8 +131,46 @@ def main() -> int:
             shutil.copy2(src, dest)
         before += src.stat().st_size
         after += dest.stat().st_size
-    print(f"staged website/ in {out}: {before} -> {after} bytes")
+    versioned = fingerprint(out)
+    print(f"staged website/ in {out}: {before} -> {after} bytes; {versioned} versioned references")
     return 0
+
+
+# Static files referenced from pages, versioned by their content.
+VERSIONED = (".css", ".svg", ".png", ".ico")
+REF = re.compile(r'((?:href|src|content)=["\']?)((?:https://oxeon\.dev)?/[^"\'\s>?#]+)(?=["\'\s>])')
+
+
+def fingerprint(out: pathlib.Path) -> int:
+    """Adds `?v=<hash of the file>` to references to static files in the
+    staged pages. Returns how many references changed."""
+    hashes: dict[str, str] = {}
+
+    def version(url: str) -> str | None:
+        path = re.sub(r"^https://oxeon\.dev", "", url)
+        if not path.endswith(VERSIONED):
+            return None
+        if path not in hashes:
+            f = out / path.lstrip("/")
+            hashes[path] = hashlib.sha256(f.read_bytes()).hexdigest()[:10] if f.is_file() else ""
+        return hashes[path] or None
+
+    count = 0
+    for page in out.rglob("*.html"):
+        text = page.read_text()
+
+        def add(m: re.Match) -> str:
+            nonlocal count
+            v = version(m.group(2))
+            if not v:
+                return m.group(0)
+            count += 1
+            return f"{m.group(1)}{m.group(2)}?v={v}"
+
+        new = REF.sub(add, text)
+        if new != text:
+            page.write_text(new)
+    return count
 
 
 if __name__ == "__main__":
