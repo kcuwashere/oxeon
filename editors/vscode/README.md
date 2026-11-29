@@ -8,6 +8,7 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 - **Errors as you type**, from the Oxeon parser
 - **Outline and breadcrumbs** for structs, enums, traits, impls and functions
 - **Code folding** for items and groups of `use` declarations
+- **Highlighting in Markdown:** code blocks fenced with ` ```oxeon ` (or ` ```ox `) are highlighted as Oxeon in the Markdown editor
 - **Snippets** for Bevy mods: `plugin`, `system`, `component`, `resource`, `message`, plus common Rust constructs
 - **Oxeon: Show Syntax Tree**, a live view of the parsed syntax tree beside your file
 - A **status bar item** showing whether the language server is running

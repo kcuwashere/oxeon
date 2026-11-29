@@ -53,6 +53,16 @@
         "language": "oxeon",
         "scopeName": "source.oxeon",
         "path": "./syntaxes/oxeon.tmLanguage.json"
+      },
+      {
+        "scopeName": "markdown.oxeon.codeblock",
+        "path": "./syntaxes/oxeon.markdown.tmLanguage.json",
+        "injectTo": [
+          "text.html.markdown"
+        ],
+        "embeddedLanguages": {
+          "meta.embedded.block.oxeon": "oxeon"
+        }
       }
     ],
     "commands": [

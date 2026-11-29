@@ -18,17 +18,34 @@ const registry = new textmate.Registry({
     createOnigScanner: (patterns) => new oniguruma.OnigScanner(patterns),
     createOnigString: (s) => new oniguruma.OnigString(s),
   }),
-  loadGrammar: async () =>
-    textmate.parseRawGrammar(readFileSync(join(here, "../syntaxes/oxeon.tmLanguage.json"), "utf8"), "oxeon.json"),
+  loadGrammar: async (scopeName) => {
+    const files = {
+      "source.oxeon": "oxeon.tmLanguage.json",
+      "markdown.oxeon.codeblock": "oxeon.markdown.tmLanguage.json",
+    };
+    if (files[scopeName]) {
+      return textmate.parseRawGrammar(readFileSync(join(here, "../syntaxes", files[scopeName]), "utf8"), files[scopeName]);
+    }
+    if (scopeName === "text.html.markdown") {
+      // Stand-in for VS Code's Markdown grammar, which isn't available here:
+      // enough to host the injection.
+      return textmate.parseRawGrammar(
+        JSON.stringify({ scopeName, patterns: [{ match: ".+", name: "meta.paragraph.markdown" }] }),
+        "markdown.json",
+      );
+    }
+    return null;
+  },
+  getInjections: (scopeName) => (scopeName === "text.html.markdown" ? ["markdown.oxeon.codeblock"] : undefined),
 });
 const grammar = await registry.loadGrammar("source.oxeon");
 
-/** Returns [text, innermost scope] pairs for every token in `source`. */
-function tokenize(source) {
+/** Returns [text, scopes] pairs for every token in `source`. */
+function tokenize(source, using = grammar) {
   let state = textmate.INITIAL;
   const tokens = [];
   for (const line of source.split("\n")) {
-    const result = grammar.tokenizeLine(line, state);
+    const result = using.tokenizeLine(line, state);
     for (const t of result.tokens) {
       const text = line.slice(t.startIndex, t.endIndex);
       if (text.trim() !== "") tokens.push([text, t.scopes]);
@@ -128,4 +145,34 @@ test("every example file tokenizes, and code after it is not stuck in a string o
     const sentinel = tokens.find(([t]) => t === "sentinel");
     assert.deepEqual(sentinel[1], ["source.oxeon", "entity.name.function.oxeon"], file);
   }
+});
+
+test("```oxeon fences in Markdown are highlighted as Oxeon", async () => {
+  const markdown = await registry.loadGrammar("text.html.markdown");
+  const doc = [
+    "Some prose with fn inside.",
+    "",
+    "```oxeon",
+    "fn regen(q: Query<&Regen>) {}",
+    "```",
+    "",
+    "~~~ox",
+    "struct Health(f32);",
+    "~~~",
+    "",
+    "```rust",
+    "fn not_oxeon() {}",
+    "```",
+    "fn after_fences() {}",
+  ].join("\n");
+  const tokens = tokenize(doc, markdown);
+  const scopesOf = (text) => tokens.find(([t]) => t === text)?.[1] ?? [];
+
+  assert.ok(scopesOf("regen").includes("entity.name.function.oxeon"), scopesOf("regen").join(" "));
+  assert.ok(scopesOf("regen").includes("meta.embedded.block.oxeon"));
+  assert.ok(scopesOf("Health").includes("entity.name.type.oxeon"), "~~~ox fences work too");
+  // Other languages' fences and text after the fences are left alone.
+  assert.ok(!tokens.some(([t, s]) => t.includes("not_oxeon") && s.includes("source.oxeon")));
+  assert.ok(!tokens.some(([t, s]) => t.includes("after_fences") && s.includes("source.oxeon")));
+  assert.ok(!tokens.some(([t, s]) => t.includes("prose") && s.includes("source.oxeon")));
 });
