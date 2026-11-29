@@ -1,15 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.0.3 (preview)
 
-- Completion, rename, signature help, parameter-name inlay hints and semantic highlighting.
-- Unused-variable warnings (shown faded) and quick fixes.
-- Go to implementation and expand selection.
+Editor features from name resolution:
 
-- Go to definition, find references and highlighting of other uses.
-- Hover with the declaration and doc comments.
+- Go to definition, find references, highlighting of other uses, and go to implementation.
+- Hover showing the declaration and doc comments.
+- Completion of names in scope, members after `::`, keywords and primitive types.
+- Rename that keeps shorthand fields (`Point { x }`) and imported aliases correct.
+- Signature help, and parameter-name inlay hints at call sites.
+- Semantic highlighting: parameters, variables, fields, constants and `mut` bindings are told apart.
 - Errors for duplicate definitions and misspelled variants or module paths, with "did you mean" suggestions.
-- Code blocks fenced with ` ```oxeon ` or ` ```ox ` are highlighted as Oxeon in the Markdown editor.
+- Unused-variable warnings, shown faded, and quick fixes for them and for suggestions.
+- Expand selection.
+- Code blocks fenced with ` ```oxeon ` or ` ```ox ` are highlighted in the Markdown editor.
 
 ## 0.0.2 (preview)
 
