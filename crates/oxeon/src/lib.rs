@@ -56,6 +56,7 @@ mod bindings;
 mod bridge;
 mod components;
 mod messages;
+pub mod reflect;
 
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;
@@ -105,6 +106,7 @@ impl Plugin for OxeonPlugin {
         app.insert_resource(OxeonRuntime(runtime))
             .insert_resource(RestartOnReload(self.restart_on_reload))
             .init_resource::<ModSpawns>()
+            .init_resource::<reflect::ModTypes>()
             .init_resource::<ExposedTypes>()
             .init_resource::<OxeonBindings>()
             .init_resource::<LoadedMods>()
@@ -418,6 +420,7 @@ fn compile_mods(
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
                 if let Some(m) = mods.0.remove(id) {
                     commands.queue(move |world: &mut World| {
+                        reflect::unregister(world, &m.path);
                         if restart {
                             restart_mod(world, &m.path);
                         } else {
@@ -508,6 +511,16 @@ fn compile_mods(
                     .iter()
                     .map(|l| (l.name.clone(), l.clone()))
                     .collect();
+                {
+                    let (path, types, layouts) = (
+                        path.clone(),
+                        compiled.types.clone(),
+                        compiled.layouts.clone(),
+                    );
+                    commands.queue(move |world: &mut World| {
+                        reflect::register(world, &path, &types, &layouts);
+                    });
+                }
                 if restart && let Some(old) = mods.0.get(&id) {
                     let path = old.path.clone();
                     commands.queue(move |world: &mut World| restart_mod(world, &path));

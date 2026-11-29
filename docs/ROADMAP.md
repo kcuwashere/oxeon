@@ -73,7 +73,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`
 - [ ] `String`, slices; collections and boxes in components
 - [ ] Panics as traps
-- [ ] Reflection metadata in a custom section
+- [x] Reflection for mods' types (`oxeon::reflect::ModTypes`): each struct a mod declares, with its mod, path, kind (component, resource, message), derives, docs, fields (types, offsets, docs) and Bevy `ComponentId`; components and resources read as `DynamicStruct`/`DynamicTupleStruct` and written back from any reflected value
+- [ ] Reflection metadata in a custom section, for modules compiled ahead of time
 - [x] Rust's methods on the primitive types, each on its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `trailing_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max`, `clamp`, `wrapping_*` on integers; `sqrt`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, `min`, `max` (Rust's NaN rules), `is_nan`, `powi`, `to_bits`, `from_bits` on floats
 - [x] Float functions WebAssembly has no instructions for, written in Oxeon after fdlibm: `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions; `f64` within 2 ULP of Rust's (`powf` within 1e-12), `f32` equal to Rust's in tests
 - [ ] `mul_add` (it must round once: in software) and precise reduction of trigonometric arguments above about 1.6 million radians

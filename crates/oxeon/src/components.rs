@@ -89,7 +89,11 @@ impl ComponentRef {
 }
 
 /// The dynamic component for a mod's struct, registering it the first time.
-fn mod_component(world: &mut World, name: &str, layout: &Layout) -> Result<ComponentId, String> {
+pub(crate) fn mod_component(
+    world: &mut World,
+    name: &str,
+    layout: &Layout,
+) -> Result<ComponentId, String> {
     world.init_resource::<ModComponents>();
     if let Some((_, _, id)) = world
         .resource::<ModComponents>()

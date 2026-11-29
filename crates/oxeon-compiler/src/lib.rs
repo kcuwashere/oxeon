@@ -34,6 +34,100 @@ pub struct Compiled {
     /// What each logging call fills in, by the index it passes the host
     /// (see [`format::render`]).
     pub log_sites: Vec<format::Site>,
+    /// The structs the mod declares that the host can hold (numbers,
+    /// `bool`, `char` and structs of those): their derives, docs and
+    /// layouts, for reflection, inspectors and saving.
+    pub types: Vec<TypeInfo>,
+}
+
+/// A struct a mod declares, as the host sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TypeInfo {
+    /// Its name, with the inline modules it's in: `Health`, `enemy::Speed`.
+    pub path: String,
+    /// What it derives: `Component`, `Resource`, `Message`, `Debug`, ...
+    pub derives: Vec<String>,
+    /// Its doc comment.
+    pub doc: Option<String>,
+    /// Each field's doc comment, in the layout's order.
+    pub field_docs: Vec<Option<String>>,
+    pub layout: Layout,
+}
+
+impl TypeInfo {
+    /// Whether it derives `name` (`"Component"`, `"Resource"`, ...).
+    pub fn derives(&self, name: &str) -> bool {
+        self.derives.iter().any(|d| d == name)
+    }
+}
+
+/// The structs declared in `items` (before `own_len`), with their layouts.
+fn declared_types(
+    items: &[oxeon_syntax::ast::Item],
+    source: &str,
+    own_len: usize,
+    prefix: &str,
+    layouts: &[Layout],
+    out: &mut Vec<TypeInfo>,
+) {
+    use oxeon_syntax::ast::{ItemKind, VariantData};
+    let doc = |attrs: &[oxeon_syntax::ast::Attribute]| {
+        let lines: Vec<&str> = attrs
+            .iter()
+            .filter_map(|a| a.doc_text())
+            .map(|t| t.strip_prefix(' ').unwrap_or(t))
+            .collect();
+        (!lines.is_empty()).then(|| lines.join("\n"))
+    };
+    for item in items {
+        if item.span.start as usize >= own_len {
+            continue;
+        }
+        match &item.kind {
+            ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    let prefix = format!("{prefix}{}::", m.name.name);
+                    declared_types(items, source, own_len, &prefix, layouts, out);
+                }
+            }
+            ItemKind::Struct(s) => {
+                let Some(layout) = layouts.iter().find(|l| l.name == s.name.name) else {
+                    continue;
+                };
+                let derives = item
+                    .attrs
+                    .iter()
+                    .filter(|a| {
+                        a.path
+                            .segments
+                            .last()
+                            .is_some_and(|s| s.ident.name == "derive")
+                    })
+                    .flat_map(|a| {
+                        let text = &source[a.span.range()];
+                        let inner = text.find('(').map_or("", |i| &text[i + 1..]);
+                        inner
+                            .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                            .filter(|w| !w.is_empty())
+                            .map(|w| w.to_owned())
+                            .collect::<Vec<_>>()
+                    })
+                    .collect();
+                let fields = match &s.fields {
+                    VariantData::Named(f) | VariantData::Tuple(f) => f.as_slice(),
+                    VariantData::Unit => &[],
+                };
+                out.push(TypeInfo {
+                    path: format!("{prefix}{}", s.name.name),
+                    derives,
+                    doc: doc(&item.attrs),
+                    field_docs: fields.iter().map(|f| doc(&f.attrs)).collect(),
+                    layout: layout.clone(),
+                });
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Compiles one source file to a WebAssembly module.
@@ -222,6 +316,15 @@ fn compile_text(source: &str, own_len: usize) -> Result<Compiled, Vec<Diagnostic
         return Err(borrow_errors);
     }
     let output = oxeon_codegen::generate(&parsed.file, &resolution, &types, own_len);
+    let mut declared = Vec::new();
+    declared_types(
+        &parsed.file.items,
+        source,
+        own_len,
+        "",
+        &output.layouts,
+        &mut declared,
+    );
     warnings.extend(output.notes);
     warnings.sort_by_key(|d| d.span.start);
     Ok(Compiled {
@@ -232,6 +335,7 @@ fn compile_text(source: &str, own_len: usize) -> Result<Compiled, Vec<Diagnostic
         layouts: output.layouts,
         command_components: output.command_components,
         log_sites: output.log_sites,
+        types: declared,
     })
 }
 
@@ -891,5 +995,46 @@ mod tests {
             1,
             "a note explains why `later` is skipped"
         );
+    }
+
+    /// What a mod's structs are, for the host: derives, docs and layouts.
+    #[test]
+    fn declared_types_are_described() {
+        let compiled = super::compile(
+            "/// How healthy something is.\n\
+             #[derive(Component, Clone, Copy)]\n\
+             pub struct Health {\n\
+                 /// Hit points.\n\
+                 pub hp: f32,\n\
+                 pub alive: bool,\n\
+             }\n\
+             mod enemy {\n\
+                 #[derive(Resource, Default)]\n\
+                 pub struct Wave(pub u32);\n\
+             }\n\
+             pub fn f(h: Health) -> f32 { h.hp }\n",
+        )
+        .unwrap();
+        let health = compiled.types.iter().find(|t| t.path == "Health").unwrap();
+        assert_eq!(health.derives, ["Component", "Clone", "Copy"]);
+        assert!(health.derives("Component"));
+        assert_eq!(health.doc.as_deref(), Some("How healthy something is."));
+        assert_eq!(health.field_docs, [Some("Hit points.".to_owned()), None]);
+        let fields: Vec<(&str, &str, u32)> = health
+            .layout
+            .fields
+            .iter()
+            .map(|f| (f.name.as_str(), f.ty.as_str(), f.offset))
+            .collect();
+        assert_eq!(fields, [("hp", "f32", 0), ("alive", "bool", 4)]);
+        let wave = compiled
+            .types
+            .iter()
+            .find(|t| t.path == "enemy::Wave")
+            .unwrap();
+        assert!(wave.derives("Resource"));
+        assert_eq!(wave.layout.fields[0].name, "0");
+        // The prelude's structs aren't the mod's.
+        assert!(compiled.types.iter().all(|t| t.path != "Vec3"));
     }
 }
