@@ -45,6 +45,11 @@ impl Runtime {
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
+        // Before instantiating: setting up memory can use fuel (on some
+        // platforms, data segments are copied by compiled code).
+        store
+            .set_fuel(self.config.fuel_per_instance.saturating_mul(BACKSTOP))
+            .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
         let linker =
             host_functions(&self.engine).map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
         let instance = linker
