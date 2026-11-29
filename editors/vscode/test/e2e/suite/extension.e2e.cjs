@@ -54,11 +54,21 @@ describe("Oxeon extension", () => {
     assert.equal(diagnostics[0].source, "oxeon");
   });
 
-  it("clears diagnostics once the error is fixed", async () => {
+  it("clears errors once the code is fixed", async () => {
     const doc = await open("broken.ox");
     const editor = vscode.window.activeTextEditor;
     await editor.edit((e) => e.replace(new vscode.Range(1, 0, 1, 12), "    let x = 1;"));
-    await waitFor(() => vscode.languages.getDiagnostics(doc.uri).length === 0, "diagnostics to clear");
+    // The syntax error goes away; `x` is now unused, which is only a warning.
+    const diagnostics = await waitFor(() => {
+      const d = vscode.languages.getDiagnostics(doc.uri);
+      return d.every((x) => x.severity !== vscode.DiagnosticSeverity.Error) && d;
+    }, "errors to clear");
+    assert.deepEqual(
+      diagnostics.map((d) => d.message.split("\n")[0]),
+      ["unused variable: `x`"],
+    );
+    assert.equal(diagnostics[0].severity, vscode.DiagnosticSeverity.Warning);
+    assert.ok(diagnostics[0].tags?.includes(vscode.DiagnosticTag.Unnecessary), "shown faded");
     await vscode.commands.executeCommand("workbench.action.files.revert");
   });
 
