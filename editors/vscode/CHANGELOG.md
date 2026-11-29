@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.0.6 (preview)
+
+The editor knows more of the language: the borrow checker, traits, `Vec`, `Box` and Rust's methods on numbers.
+
 - The game's bindings can include structs used as fields, such as `Transform`'s `Vec3` and `Quat`.
 - `Box<T>` and `Box<dyn Trait>` are typed: `*b`, methods and fields through a box, and `if`/`match` branches that become a `Box<dyn Trait>`.
 - Rust's methods on numbers (`count_ones`, `sqrt`, `round`, `min`, `to_bits`, ...) are known, with their docs, and `u8::MAX`-style limits have their type.
