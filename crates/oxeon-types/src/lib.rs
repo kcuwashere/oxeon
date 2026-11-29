@@ -2,15 +2,18 @@
 //!
 //! Pipeline position: **AST → typed HIR**. See `docs/ROADMAP.md`, milestone M2.
 //!
-//! Done so far: name resolution ([`resolve`]). Type checking is next.
+//! Done so far: name resolution ([`resolve`]) and a first slice of type
+//! checking ([`check`]).
 //!
 //! Generics are monomorphized by default; `dyn Trait` gives shared code.
 //! Types visible to mods also come from the host's Bevy `TypeRegistry`
 //! (via generated bindings), so the checker must treat host types as
 //! external, opaque-layout declarations.
 
+pub mod check;
 pub mod resolve;
 
+pub use check::{FloatTy, IntTy, Ty, TypeckResults, check};
 pub use resolve::{
     Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,
     resolve,

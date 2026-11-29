@@ -5,7 +5,8 @@
 //! source ─lex→ tokens ─parse→ AST ─check→ typed HIR ─lower→ MIR ─codegen→ .wasm
 //! ```
 //!
-//! Lexing, parsing and name resolution are implemented so far.
+//! Lexing, parsing, name resolution and a first slice of type checking are
+//! implemented so far.
 
 pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
 pub use oxeon_syntax::{Token, TokenKind};
@@ -28,7 +29,9 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     // Resolve names only once the file parses; errors in a half-parsed file
     // would mostly be follow-on noise.
     if diagnostics.is_empty() {
-        diagnostics = oxeon_types::resolve(&parsed.file, source).diagnostics;
+        let resolution = oxeon_types::resolve(&parsed.file, source);
+        diagnostics = resolution.diagnostics.clone();
+        diagnostics.extend(oxeon_types::check(&parsed.file, &resolution).diagnostics);
     }
     let (errors, warnings): (Vec<_>, Vec<_>) = diagnostics
         .into_iter()
@@ -51,5 +54,7 @@ mod tests {
         assert!(super::compile("fn main() { let }").is_err());
         // Name resolution errors fail compilation too.
         assert!(super::compile("enum E { A }\nfn main() { E::B; }").is_err());
+        // So do type errors.
+        assert!(super::compile("fn main() { let x: bool = 1; }").is_err());
     }
 }

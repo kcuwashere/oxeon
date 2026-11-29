@@ -2088,7 +2088,7 @@ fn tuple_params(fields: &VariantData) -> Vec<ParamInfo> {
 
 /// The candidate closest to `name`, if it's close enough to be a likely typo:
 /// at most one edit for short names, two for longer ones.
-fn similar_name<'c>(name: &str, candidates: &'c [String]) -> Option<&'c str> {
+pub(crate) fn similar_name<'c>(name: &str, candidates: &'c [String]) -> Option<&'c str> {
     let limit = if name.chars().count() <= 4 { 1 } else { 2 };
     candidates
         .iter()

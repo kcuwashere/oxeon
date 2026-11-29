@@ -379,7 +379,7 @@ fn hover_shows_declaration_and_docs() {
     );
 
     let hover = client.request("textDocument/hover", at(NAV_SRC, "rate", 1));
-    assert_eq!(hover["contents"]["value"], "```oxeon\nlet rate\n```");
+    assert_eq!(hover["contents"]["value"], "```oxeon\nlet rate: f32\n```");
 
     assert!(
         client
@@ -570,8 +570,9 @@ fn inlay_hints_for_parameter_names() {
         .iter()
         .map(|h| h["label"].as_str().unwrap())
         .collect();
-    // `brightness` gets `level:`; `true` gets `warm:`.
-    assert_eq!(labels, ["level:", "warm:"]);
+    // Types for variables without a written type (`brightness` is `u8`
+    // because it's passed as `level: u8`), then parameter names.
+    assert_eq!(labels, [": u8", ": Lamp", ": i32", "level:", "warm:"]);
 }
 
 #[test]
@@ -719,4 +720,43 @@ fn selection_expands_outwards() {
     assert!(sizes.len() >= 5, "{sizes:?}");
     assert_eq!(sizes[0].3 - sizes[0].2, "brightness".len() as u64);
     assert_eq!(sizes.last().unwrap().0, 0);
+}
+
+#[test]
+fn completion_after_a_dot_lists_fields_and_methods() {
+    let mut client = Client::start();
+    let src = "struct Lamp { level: u8, warm: bool }\nimpl Lamp { fn toggle(&mut self) {} fn new() -> Self { todo!() } }\nfn f(lamp: &Lamp) {\n    lamp.\n}\n";
+    client.open(URI, src);
+    client.diagnostics();
+    let items = client.request(
+        "textDocument/completion",
+        json!({ "textDocument": { "uri": URI }, "position": { "line": 3, "character": 9 } }),
+    );
+    // Fields first, then methods that take `self` (not `new`).
+    assert_eq!(labels(&items), ["level", "warm", "toggle"]);
+    assert_eq!(items[0]["detail"], "level: u8");
+}
+
+#[test]
+fn fields_after_a_dot_navigate_and_type_errors_are_reported() {
+    let mut client = Client::start();
+    let src = "struct Lamp { level: u8 }\nfn f(lamp: Lamp) -> u8 {\n    let on: bool = 1;\n    lamp.level\n}\n";
+    client.open(URI, src);
+    let diags = client.diagnostics();
+    let messages: Vec<&str> = diags
+        .iter()
+        .map(|d| d["message"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m.starts_with("mismatched types: expected `bool`"))
+            .count(),
+        1,
+        "{messages:?}"
+    );
+
+    // `.level` goes to the field.
+    let loc = client.request("textDocument/definition", at(src, "level", 1));
+    assert_eq!(loc["range"]["start"], pos(src, "level", 0));
 }

@@ -120,10 +120,11 @@ impl Analysis<'_> {
         commas
     }
 
-    /// `name:` hints before arguments, where the name adds information.
+    /// `name:` hints before arguments, and `: Type` hints after variables
+    /// whose type was inferred.
     pub fn inlay_hints(&self, range: Range) -> Vec<InlayHint> {
         let (start, end) = (self.index.offset(range.start), self.index.offset(range.end));
-        let mut hints = Vec::new();
+        let mut hints = self.type_hints(start, end);
         for (call, _, id, args) in calls(self) {
             if call.end < start || call.start > end {
                 continue;
@@ -172,4 +173,70 @@ fn doc_markdown(def: &Def) -> Option<Documentation> {
         kind: MarkupKind::Markdown,
         value: lines.join("\n"),
     }))
+}
+
+/// Variables declared without a written type: `let x = ..`, `for x in ..`.
+struct UntypedBindings {
+    names: Vec<oxeon_syntax::ast::Ident>,
+}
+
+impl UntypedBindings {
+    fn note(&mut self, pat: &oxeon_syntax::ast::Pat) {
+        use oxeon_syntax::ast::PatKind;
+        match &pat.kind {
+            PatKind::Ident {
+                name, sub: None, ..
+            } => self.names.push(name.clone()),
+            PatKind::Tuple(ps) => ps.iter().for_each(|p| self.note(p)),
+            PatKind::Paren(p) => self.note(p),
+            _ => {}
+        }
+    }
+}
+
+impl Visitor for UntypedBindings {
+    fn visit_stmt(&mut self, stmt: &oxeon_syntax::ast::Stmt) {
+        if let oxeon_syntax::ast::StmtKind::Let(l) = &stmt.kind
+            && l.ty.is_none()
+        {
+            self.note(&l.pat);
+        }
+        visit::walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &Expr) {
+        if let ExprKind::For { pat, .. } = &expr.kind {
+            self.note(pat);
+        }
+        visit::walk_expr(self, expr);
+    }
+}
+
+impl Analysis<'_> {
+    fn type_hints(&self, start: u32, end: u32) -> Vec<InlayHint> {
+        let mut v = UntypedBindings { names: Vec::new() };
+        v.visit_file(&self.parse.file);
+        v.names
+            .into_iter()
+            .filter(|name| start <= name.span.start && name.span.end <= end)
+            .filter_map(|name| {
+                let def = self
+                    .resolution
+                    .defs
+                    .iter()
+                    .position(|d| d.name_span == name.span)?;
+                let ty = self.binding_type(DefId(def as u32))?;
+                Some(InlayHint {
+                    position: self.index.position(name.span.end),
+                    label: InlayHintLabel::String(format!(": {ty}")),
+                    kind: Some(InlayHintKind::TYPE),
+                    text_edits: None,
+                    tooltip: None,
+                    padding_left: None,
+                    padding_right: None,
+                    data: None,
+                })
+            })
+            .collect()
+    }
 }
