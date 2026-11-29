@@ -63,7 +63,8 @@ jobs:
           test -f "$universal"
           platform=$(ls dist/oxeon-*-"$version".vsix)
           echo "Publishing $universal"; echo "$platform"
-          npx vsce publish --oidc --packagePath "$universal" $platform
+          # --skip-duplicate makes re-runs safe after a partial failure.
+          npx vsce publish --oidc --skip-duplicate --packagePath "$universal" $platform
 
   openvsx:
     if: inputs.openvsx
@@ -88,7 +89,7 @@ jobs:
           pattern: vsix-*
           path: editors/vscode/dist
           merge-multiple: true
-      - name: Publish each package with its target
+      - name: Publish each package
         env:
           OVSX_TOKEN: ${{ secrets.OVSX_PAT }}
         run: |
@@ -99,9 +100,10 @@ jobs:
             npx ovsx create-namespace "$publisher"
           fi
           version=$(node -p "require('./package.json').version")
-          npx ovsx publish --packagePath "dist/oxeon-$version.vsix"
+          # Universal package first. ovsx reads each platform package's target
+          # from the package itself. --skip-duplicate makes re-runs safe.
+          npx ovsx publish --skip-duplicate --packagePath "dist/oxeon-$version.vsix"
           for f in dist/oxeon-*-"$version".vsix; do
-            target=$(basename "$f" | sed -E "s/^oxeon-(.+)-$version\.vsix$/\1/")
-            echo "Publishing $f for $target"
-            npx ovsx publish --packagePath "$f" --target "$target"
+            echo "Publishing $f"
+            npx ovsx publish --skip-duplicate --packagePath "$f"
           done
