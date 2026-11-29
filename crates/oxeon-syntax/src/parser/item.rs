@@ -120,6 +120,7 @@ impl Parser<'_> {
             path,
             body,
             span: self.span_from(start),
+            args: None,
         })
     }
 

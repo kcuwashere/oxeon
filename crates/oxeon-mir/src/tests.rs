@@ -192,6 +192,20 @@ const TYPES: &str = "struct P { x: i32 }\n\
     fn take_q(q: Q) {}\n";
 
 #[test]
+fn a_moved_value_is_reported_where_it_is_used() {
+    let src = format!("{TYPES}fn f() {{ let p = P {{ x: 1 }}; take(p); let q = p; }}");
+    let parsed = oxeon_syntax::parse(&src);
+    let res = oxeon_types::resolve(&parsed.file, &src);
+    let types = oxeon_types::check(&parsed.file, &res);
+    let cx = Context::new(&parsed.file, &res, &types);
+    let errors = crate::borrowck_file(&cx, &parsed.file);
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    // At the `p` in `let q = p`, not at the start of the file.
+    let at = src.rfind("= p").unwrap() + 2;
+    assert_eq!(errors[0].span.range(), at..at + 1);
+}
+
+#[test]
 fn moves() {
     let errors = |body: &str| borrow_errors(&format!("{TYPES}fn f() {{ {body} }}"));
     assert_eq!(

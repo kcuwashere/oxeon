@@ -45,12 +45,12 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Ownership and borrowing</p>
       <h1>Ownership and borrowing</h1>
       <p class="doc-lede">Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust&rsquo;s ownership rules.</p>
-      <div class="status status-planned"><span class="pill pill-plan">Planned</span><p>References compile today. Not yet: the borrow checker, so ownership and borrowing rules aren&rsquo;t enforced; lifetime checking; <code>Drop</code>; and <code>String</code>.</p></div>
+      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>The borrow checker enforces these rules today: moves, <code>Copy</code> types, <code>&amp;</code> and <code>&amp;mut</code>, and conflicting borrows, with non-lexical lifetimes. The functions here don&rsquo;t compile yet because they use <code>String</code>. Not yet: lifetimes in signatures (<code>longest</code>, <code>Parser&lt;'src&gt;</code>) and <code>Drop</code>.</p></div>
       <article class="prose">
 <p>Oxeon follows Rust&rsquo;s ownership model, checked at compile time. Passing a <code>String</code> by value moves it: after <code>let b = a;</code>, using <code>a</code> is an error. <code>&amp;T</code> borrows a value to read it, and <code>&amp;mut T</code> borrows it exclusively to change it.</p>
 <p>Lifetimes connect borrows. In <code>longest</code>, <code>'a</code> says the result borrows from the inputs, so it can&rsquo;t outlive them. A struct can hold borrows too (<code>Parser&lt;'src&gt;</code>).</p>
 <p><code>Drop</code> runs code when a value goes out of scope, at a predictable point.</p>
-<p>The borrow checker is planned to use non-lexical lifetimes, as Rust&rsquo;s does, and to run on Oxeon&rsquo;s MIR.</p>
+<p>The borrow checker uses non-lexical lifetimes, as Rust&rsquo;s does, and runs on Oxeon&rsquo;s MIR: a borrow lasts until its last use, not to the end of its scope.</p>
 <h2 id="05-ownership-ox">05_ownership.ox</h2>
 <figure class="code-window code-small" aria-label="examples/syntax/05_ownership.ox"><div class="code-bar"><span class="code-file">examples/syntax/05_ownership.ox</span></div>
 <pre><code><span class="c">// Moves, borrows, lifetimes and Drop. Checked exactly like Rust.</span>

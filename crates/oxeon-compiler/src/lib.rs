@@ -490,6 +490,59 @@ mod tests {
     }
 
     #[test]
+    fn vec_macro() {
+        use oxeon_runtime::Value::{I32, I64};
+        let src = "#[derive(Clone, Copy)] struct Point { x: i32, y: i32 }\n\
+                   fn list() -> i32 {\n\
+                       let v = vec![1, 2, 3, 40];\n\
+                       let mut total = 0;\n\
+                       for x in &v { total += *x; }\n\
+                       total * 100 + v.len() as i32 * 10 + v.capacity() as i32\n\
+                   }\n\
+                   fn repeat(n: i64) -> i32 {\n\
+                       let mut v = vec![Point { x: 1, y: 2 }; n as usize];\n\
+                       v[1].y = 10;\n\
+                       let mut total = 0;\n\
+                       for p in &v { total += p.x + p.y; }\n\
+                       total\n\
+                   }\n\
+                   fn empty() -> i32 { let v: Vec<u8> = vec![]; (v.len() + v.capacity()) as i32 }\n\
+                   fn nested() -> i32 { let v = vec![vec![1, 2], vec![3]]; v[0][1] * 10 + v[1][0] }\n\
+                   fn captured(a: i32) -> i32 { let f = || vec![a, a + 1]; let v = f(); v[0] + v[1] }\n\
+                   fn too_big(n: i64) -> i32 { let v = vec![0u64; n as usize]; v.len() as i32 }";
+        let call = |f: &str, args: &[oxeon_runtime::Value]| run(src, f, args);
+        assert_eq!(call("list", &[]).unwrap(), [I32(4600 + 40 + 4)]);
+        assert_eq!(call("repeat", &[I64(3)]).unwrap(), [I32(3 + 2 + 2 + 10)]);
+        assert_eq!(call("empty", &[]).unwrap(), [I32(0)]);
+        assert_eq!(call("nested", &[]).unwrap(), [I32(23)]);
+        assert_eq!(call("captured", &[I32(4)]).unwrap(), [I32(9)]);
+        // 8 GB doesn't fit in a 32-bit address space: it traps, instead of
+        // the size wrapping around to a small allocation.
+        assert!(call("too_big", &[I64(1 << 30)]).is_err());
+    }
+
+    #[test]
+    fn vec_repeat_needs_copy() {
+        let errors = |body: &str| {
+            super::compile(&format!("struct P {{ x: i32 }}\nfn f() {{ {body} }}"))
+                .err()
+                .expect("an error")
+                .into_iter()
+                .map(|d| d.message)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            errors("let v = vec![P { x: 1 }; 3];"),
+            ["`vec![value; n]` copies the value, but `P` isn't `Copy`"]
+        );
+        // Copies of a `&mut` would alias it.
+        assert_eq!(
+            errors("let mut x = 1; let v = vec![&mut x; 2];"),
+            ["`vec![value; n]` copies the value, but `&mut i32` isn't `Copy`"]
+        );
+    }
+
+    #[test]
     fn compiles_supported_functions() {
         let compiled =
             super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: [u8; 4]) {}").unwrap();

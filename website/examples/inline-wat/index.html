@@ -68,7 +68,9 @@
     result
 }
 
-<span class="k">fn</span> <span class="f">fused_multiply_add</span>(a: <span class="t">f32</span>, b: <span class="t">f32</span>, c: <span class="t">f32</span>) -&gt; <span class="t">f32</span> {
+<span class="c">// `a * b + c`, rounded after the multiply and again after the add. It isn't</span>
+<span class="c">// a fused multiply-add (one rounding): WebAssembly has no scalar FMA.</span>
+<span class="k">fn</span> <span class="f">multiply_add</span>(a: <span class="t">f32</span>, b: <span class="t">f32</span>, c: <span class="t">f32</span>) -&gt; <span class="t">f32</span> {
     <span class="k">let</span> out: <span class="t">f32</span>;
     <span class="k">unsafe</span> {
         <span class="f">wat!</span> {

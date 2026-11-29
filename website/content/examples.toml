@@ -88,7 +88,7 @@ title = "Structs and enums"
 file = "examples/syntax/02_structs_enums.ox"
 summary = "Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon."
 status = "partial"
-works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today. Not yet: `Vec`, float methods such as `sqrt`, and struct update syntax (`..a`)."
+works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today. `Vec` works too. Not yet: float methods such as `sqrt`, and struct update syntax (`..a`)."
 body = '''
 Structs come in three forms: with named fields (`Vec2`), tuple structs (`Meters(pub f32)`) and unit structs (`Marker`). `pub` controls visibility as in Rust.
 
@@ -121,14 +121,14 @@ slug = "traits-generics"
 title = "Traits and generics"
 file = "examples/syntax/04_traits_generics.ox"
 summary = "Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon."
-status = "planned"
-works = "Generic functions, structs and enums compile today, monomorphized for each set of type arguments they're used with, and so do methods from `impl Trait for Type` called on a concrete type. Not yet: trait bounds, default methods, associated types, `impl Trait`, `dyn Trait` and blanket impls."
+status = "partial"
+works = "Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), and `&dyn Trait` compile today. Not yet: associated types (`Container`), slices (`largest`), `impl Trait` (`evens`), `Box<dyn Trait>` (`hit_all`), supertraits and blanket impls (`Greeter`), and `String`."
 body = '''
 A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
 
 Bounds restrict generic parameters, either inline (`T: PartialOrd + Copy`) or in a `where` clause. Generics are monomorphized: each set of type arguments gets its own compiled copy, so there's no runtime cost.
 
-`impl Trait` in return position hides the concrete type. `dyn Trait` is planned to compile to a vtable in linear memory, for shared code over values of different types.
+`impl Trait` in return position hides the concrete type. `dyn Trait` gives shared code over values of different types: a `&dyn Trait` is a pointer plus the type's method table, and calls go through that table.
 
 `impl<T: Named> Greeter for T {}` is a blanket implementation: every type that implements `Named` also gets `Greeter`.
 '''
@@ -138,8 +138,8 @@ slug = "ownership"
 title = "Ownership and borrowing"
 file = "examples/syntax/05_ownership.ox"
 summary = "Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules."
-status = "planned"
-works = "References compile today. Not yet: the borrow checker, so ownership and borrowing rules aren't enforced; lifetime checking; `Drop`; and `String`."
+status = "partial"
+works = "The borrow checker enforces these rules today: moves, `Copy` types, `&` and `&mut`, and conflicting borrows, with non-lexical lifetimes. The functions here don't compile yet because they use `String`. Not yet: lifetimes in signatures (`longest`, `Parser<'src>`) and `Drop`."
 body = '''
 Oxeon follows Rust's ownership model, checked at compile time. Passing a `String` by value moves it: after `let b = a;`, using `a` is an error. `&T` borrows a value to read it, and `&mut T` borrows it exclusively to change it.
 
@@ -147,7 +147,7 @@ Lifetimes connect borrows. In `longest`, `'a` says the result borrows from the i
 
 `Drop` runs code when a value goes out of scope, at a predictable point.
 
-The borrow checker is planned to use non-lexical lifetimes, as Rust's does, and to run on Oxeon's MIR.
+The borrow checker uses non-lexical lifetimes, as Rust's does, and runs on Oxeon's MIR: a borrow lasts until its last use, not to the end of its scope.
 '''
 
 [[example]]
@@ -156,7 +156,7 @@ title = "Closures and iterators"
 file = "examples/syntax/06_closures_iterators.ox"
 summary = "Closures, move closures, Fn bounds and iterator chains in Oxeon."
 status = "partial"
-works = "Closures that capture by value work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Not yet: closures that change a captured variable (`bump`), iterators and `Vec`, returning `impl Fn`, and `Box<dyn FnMut()>`."
+works = "Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Not yet: `String` (in `closures`), iterator chains such as `map(..).collect()`, returning `impl Fn`, and `Box<dyn FnMut()>`."
 body = '''
 Closures capture variables from their surroundings. `add_offset` borrows `offset`, `bump` borrows `count` mutably, and a `move` closure takes ownership of what it captures.
 

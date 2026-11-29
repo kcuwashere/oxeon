@@ -383,10 +383,27 @@ impl Builder<'_> {
         let tail = b.tail().map(|e| e.span);
         let mut value = Operand::unit();
         for stmt in &b.stmts {
+            // Statements made for it (like a `let` binding reading its
+            // value) point at it.
+            let saved = std::mem::replace(&mut self.span, stmt.span);
+            let r = self.stmt(stmt, tail, &mut value);
+            self.span = saved;
+            r?;
+        }
+        Ok(value)
+    }
+
+    fn stmt(
+        &mut self,
+        stmt: &ast::Stmt,
+        tail: Option<oxeon_diagnostics::Span>,
+        value: &mut Operand,
+    ) -> Result<()> {
+        {
             match &stmt.kind {
                 StmtKind::Let(l) => self.let_stmt(l)?,
                 StmtKind::Expr { expr, .. } if Some(expr.span) == tail => {
-                    value = self.expr(expr)?;
+                    *value = self.expr(expr)?;
                 }
                 StmtKind::Expr { expr, .. } => {
                     self.expr(expr)?;
@@ -394,7 +411,7 @@ impl Builder<'_> {
                 StmtKind::Item(_) | StmtKind::Empty => {}
             }
         }
-        Ok(value)
+        Ok(())
     }
 
     fn let_stmt(&mut self, l: &ast::LetStmt) -> Result<()> {
@@ -409,6 +426,10 @@ impl Builder<'_> {
                 };
                 let local = self.bind(name)?;
                 if let Some(init) = init {
+                    // Reading the value happens here: point at it.
+                    if let Some(e) = &l.init {
+                        self.span = e.span;
+                    }
                     self.assign_as(
                         Place::local(local),
                         Rvalue::Use(init),
@@ -791,6 +812,9 @@ impl Builder<'_> {
                 self.unreachable_continuation();
                 Ok(Operand::unit())
             }
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(args), ..
+            }) => self.vec_macro(e, args),
             ExprKind::MacroCall(m) => Err(format!(
                 "calls the macro `{}!`",
                 m.path.segments.last().map_or("", |s| s.ident.name.as_str())
@@ -825,6 +849,17 @@ impl Builder<'_> {
             .get(&span)
             .map(|args| args.iter().map(|t| t.subst(&self.subst)).collect())
             .unwrap_or_default();
+        self.call_with(func, type_args, args, ty)
+    }
+
+    /// A call with these type arguments.
+    fn call_with(
+        &mut self,
+        func: DefId,
+        type_args: Vec<Ty>,
+        args: Vec<Operand>,
+        ty: Ty,
+    ) -> Operand {
         let never = ty == Ty::Never;
         let dest = self.temp(ty);
         let target = (!never).then(|| self.new_block());
@@ -1125,6 +1160,7 @@ impl Builder<'_> {
             "__alloc" => Intrinsic::Alloc,
             "__size_of" => Intrinsic::SizeOf(ty_arg()),
             "__align_of" => Intrinsic::AlignOf(ty_arg()),
+            "__array_bytes" => Intrinsic::ArrayBytes(ty_arg()),
             "__write" => Intrinsic::Write(ty_arg()),
             "__read" => Intrinsic::Read(ty_arg()),
             "__ref" | "__mut" => Intrinsic::Ref(ty_arg()),
@@ -1144,6 +1180,98 @@ impl Builder<'_> {
         });
         self.current = target;
         Operand::Copy(Place::local(dest))
+    }
+
+    /// `vec![a, b]` (a `Vec` with room for them, and a `push` of each) and
+    /// `vec![x; n]` (`x` is `Copy`, which the type checker checks: `n`
+    /// pushes of it).
+    fn vec_macro(&mut self, e: &ast::Expr, args: &ast::MacroArgs) -> Result<Operand> {
+        let vec_ty = self.ty(e)?;
+        let Ty::Adt(vec_def, targs) = &vec_ty else {
+            return Err("builds a `Vec` without knowing its type".to_owned());
+        };
+        let (vec_def, elem) = (*vec_def, targs[0].clone());
+        let method = |name: &str| {
+            self.res
+                .defs
+                .iter()
+                .position(|d| d.parent == Some(vec_def) && d.name == name)
+                .map(|i| DefId(i as u32))
+                .ok_or_else(|| format!("builds a `Vec`, but `Vec::{name}` is missing"))
+        };
+        let (with_capacity, push) = (method("with_capacity")?, method("push")?);
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let v = self.temp(vec_ty.clone());
+        let push_value = |b: &mut Self, value: Operand| {
+            let r = b.rvalue_temp(
+                Ty::Ref(true, Box::new(vec_ty.clone())),
+                Rvalue::Ref(true, Place::local(v)),
+            );
+            b.call_with(push, vec![elem.clone()], vec![r, value], Ty::Unit);
+        };
+        match args {
+            ast::MacroArgs::List(es) => {
+                let cap = Self::int_const(usize_ty, es.len() as u128);
+                let new =
+                    self.call_with(with_capacity, vec![elem.clone()], vec![cap], vec_ty.clone());
+                self.assign(Place::local(v), Rvalue::Use(new));
+                for e in es {
+                    let value = self.expr(e)?;
+                    push_value(self, value);
+                }
+            }
+            ast::MacroArgs::Repeat { value, count } => {
+                let value = self.expr(value)?;
+                let x = self.temp(elem.clone());
+                self.assign(Place::local(x), Rvalue::Use(value));
+                let count = self.expr(count)?;
+                let n = self.temp(usize_ty.clone());
+                self.assign(Place::local(n), Rvalue::Use(count));
+                let new = self.call_with(
+                    with_capacity,
+                    vec![elem.clone()],
+                    vec![Operand::Copy(Place::local(n))],
+                    vec_ty.clone(),
+                );
+                self.assign(Place::local(v), Rvalue::Use(new));
+                let i = self.temp(usize_ty.clone());
+                self.assign(
+                    Place::local(i),
+                    Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+                );
+                let header = self.new_block();
+                let body = self.new_block();
+                let exit = self.new_block();
+                self.goto(header);
+                self.current = header;
+                let more = self.rvalue_temp(
+                    Ty::Bool,
+                    Rvalue::Binary(
+                        BinaryOp::Lt,
+                        Operand::Copy(Place::local(i)),
+                        Operand::Copy(Place::local(n)),
+                    ),
+                );
+                self.terminate(Terminator::SwitchInt {
+                    discr: more,
+                    targets: vec![(0, exit)],
+                    otherwise: body,
+                });
+                self.current = body;
+                push_value(self, Operand::Copy(Place::local(x)));
+                self.assign(
+                    Place::local(i),
+                    Rvalue::Binary(
+                        BinaryOp::Add,
+                        Operand::Copy(Place::local(i)),
+                        Self::int_const(usize_ty, 1),
+                    ),
+                );
+                self.goto(header);
+                self.current = exit;
+            }
+        }
+        Ok(Operand::Copy(Place::local(v)))
     }
 
     /// `T` for a `Vec<T>` or a reference to one.

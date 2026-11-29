@@ -10,7 +10,7 @@ oxeon-lsp
 The [VS Code extension](https://marketplace.visualstudio.com/items?itemName=oxeon.oxeon) (also on [Open VSX](https://open-vsx.org/extension/oxeon/oxeon)) bundles it, so you only need this crate for other editors.
 
 Features:
-- syntax, name and type errors, updated as you type, with quick fixes (borrow checker errors are reported when the mod compiles);
+- errors from the parser, the type checker and the borrow checker, updated as you type, with quick fixes;
 - completion, signature help, hover and inlay type hints;
 - go to definition and implementation, find references, highlights and rename;
 - semantic highlighting, the document outline, folding and selection ranges.

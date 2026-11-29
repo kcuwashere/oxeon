@@ -369,6 +369,9 @@ pub enum Intrinsic {
     Alloc,
     SizeOf(Ty),
     AlignOf(Ty),
+    /// `__array_bytes::<T>(count)`: the size of `count` values of this
+    /// type. A size too large to address traps instead of wrapping around.
+    ArrayBytes(Ty),
     /// `__write(addr, value)`: stores a value of this type.
     Write(Ty),
     /// `__read(addr)`: loads (moves out) a value of this type.

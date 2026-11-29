@@ -678,6 +678,26 @@ impl Emitter<'_, '_> {
                 self.emit(I::I32Const(v as i32));
                 self.store_result(dest, u32_s)
             }
+            Intrinsic::ArrayBytes(t) => {
+                let size = self.lcx.layout(t)?.size;
+                // Values of size 0 take no memory, however many there are.
+                if let Some(max) = u32::MAX.checked_div(size) {
+                    let count = local_of(self, &args[0])?;
+                    // More than fits in the address space: trap.
+                    self.emit(I::LocalGet(count));
+                    self.emit(I::I32Const(max as i32));
+                    self.emit(I::I32GtU);
+                    self.emit(I::If(BlockType::Empty));
+                    self.emit(I::Unreachable);
+                    self.emit(I::End);
+                    self.emit(I::LocalGet(count));
+                    self.emit(I::I32Const(size as i32));
+                    self.emit(I::I32Mul);
+                } else {
+                    self.emit(I::I32Const(0));
+                }
+                self.store_result(dest, u32_s)
+            }
             Intrinsic::Write(t) => {
                 let addr = local_of(self, &args[0])?;
                 match self.class(t)? {

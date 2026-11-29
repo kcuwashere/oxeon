@@ -67,6 +67,13 @@ pub struct Vec<T> { ptr: usize, len: usize, cap: usize }
 impl<T> Vec<T> {
     /// An empty list.
     pub fn new() -> Vec<T> { Vec { ptr: 0, len: 0, cap: 0 } }
+    /// An empty list with room for `capacity` elements.
+    pub fn with_capacity(capacity: usize) -> Vec<T> {
+        if capacity == 0 { return Vec::new(); }
+        Vec { ptr: __alloc(__array_bytes::<T>(capacity), __align_of::<T>()), len: 0, cap: capacity }
+    }
+    /// How many elements fit before it needs more memory.
+    pub fn capacity(&self) -> usize { self.cap }
     /// The number of elements.
     pub fn len(&self) -> usize { self.len }
     /// Whether there are no elements.
@@ -100,10 +107,9 @@ impl<T> Vec<T> {
     /// The elements to change, for `for x in v.iter_mut()`.
     pub fn iter_mut(&mut self) -> &mut Vec<T> { self }
     fn grow(&mut self) {
-        let size = __size_of::<T>();
         let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
-        let ptr = __alloc(cap * size, __align_of::<T>());
-        __copy(ptr, self.ptr, self.len * size);
+        let ptr = __alloc(__array_bytes::<T>(cap), __align_of::<T>());
+        __copy(ptr, self.ptr, self.len * __size_of::<T>());
         self.ptr = ptr;
         self.cap = cap;
     }
@@ -114,6 +120,8 @@ impl<T> Vec<T> {
 pub fn __alloc(size: usize, align: usize) -> usize { panic!() }
 pub fn __size_of<T>() -> usize { panic!() }
 pub fn __align_of<T>() -> usize { panic!() }
+/// The size of `count` values of `T`; too many to address traps.
+pub fn __array_bytes<T>(count: usize) -> usize { panic!() }
 pub fn __write<T>(addr: usize, value: T) { panic!() }
 pub fn __read<T>(addr: usize) -> T { panic!() }
 pub fn __ref<'a, T>(addr: usize) -> &'a T { panic!() }

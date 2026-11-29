@@ -419,6 +419,9 @@ struct Tables<'a> {
     /// The traits (defined in the file) each generic parameter is bounded by.
     trait_bounds: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
+    /// The prelude's `Vec`, which `vec![..]` builds. The prelude comes after
+    /// the file, so it's the last top-level `Vec`.
+    vec_def: Option<DefId>,
 }
 
 impl<'a> Tables<'a> {
@@ -438,6 +441,11 @@ impl<'a> Tables<'a> {
             fn_bounds: HashMap::new(),
             trait_bounds: HashMap::new(),
             consts: HashMap::new(),
+            vec_def: res
+                .defs
+                .iter()
+                .rposition(|d| d.kind == DefKind::Struct && d.parent.is_none() && d.name == "Vec")
+                .map(|i| DefId(i as u32)),
         }
     }
 
@@ -1009,6 +1017,9 @@ struct FnCx<'t, 'a> {
     call_type_args: Vec<(Span, Vec<Ty>)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,
+    /// Values `vec![value; n]` copies, checked to be `Copy` once their
+    /// types are known.
+    copy_checks: Vec<(Span, Ty)>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
     /// The signature a closure argument is expected to have, from the
@@ -1033,6 +1044,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             call_type_args: Vec::new(),
             closures: HashMap::new(),
             dyn_coercions: Vec::new(),
+            copy_checks: Vec::new(),
             explicit_type_args: Vec::new(),
             expected_closure: None,
             diagnostics: Vec::new(),
@@ -1293,6 +1305,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// `vec![a, b]` and `vec![x; n]` are a `Vec`; other macros aren't typed.
+    fn macro_call(&mut self, m: &ast::MacroCall) -> Ty {
+        let (Some(args), Some(vec)) = (&m.args, self.t.vec_def) else {
+            return Ty::Unknown;
+        };
+        let elem = self.fresh(VarKind::General);
+        match args {
+            ast::MacroArgs::List(es) => {
+                for e in es {
+                    let t = self.expr(e);
+                    self.coerce(&t, &elem, e.span);
+                }
+            }
+            ast::MacroArgs::Repeat { value, count } => {
+                let t = self.expr(value);
+                self.coerce(&t, &elem, value.span);
+                let c = self.expr(count);
+                self.coerce(&c, &Ty::Int(IntTy::Usize), count.span);
+                self.copy_checks.push((value.span, elem.clone()));
+            }
+        }
+        Ty::Adt(vec, vec![elem])
+    }
+
     fn finish(self, out: &mut TypeckResults) {
         for (span, ty) in &self.expr_types {
             out.expr_types.insert(*span, self.finalize(ty));
@@ -1322,8 +1358,45 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let args = args.iter().map(|t| self.finalize(t)).collect();
             out.call_type_args.insert(*span, args);
         }
+        for (span, ty) in &self.copy_checks {
+            let ty = self.finalize(ty);
+            if !self.is_copy(&ty) {
+                self.diagnostics_for_copy(&ty, *span, out);
+            }
+        }
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
+    }
+
+    /// Whether values of `ty` are copied rather than moved. Unlike the borrow
+    /// checker's, `&mut T` isn't: copying one would alias it.
+    fn is_copy(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::FnDef(_) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::Ref(mutable, _) => !mutable,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
+            Ty::Array(t) | Ty::Range(t) => self.is_copy(t),
+            Ty::Adt(d, args) => {
+                self.t.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
+            }
+            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Param(_) => false,
+            Ty::Closure(_) => false,
+        }
+    }
+
+    fn diagnostics_for_copy(&self, ty: &Ty, span: Span, out: &mut TypeckResults) {
+        out.diagnostics.push(
+            Diagnostic::error(
+                format!(
+                    "`vec![value; n]` copies the value, but `{}` isn't `Copy`",
+                    ty.display(self.t.res)
+                ),
+                span,
+            )
+            .with_note("build the list with `push` in a loop instead")
+            .with_code("vec_repeat_not_copy"),
+        );
     }
 
     // ---- Functions -------------------------------------------------------------
@@ -1794,7 +1867,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.expr(inner);
                 Ty::Unknown
             }
-            ExprKind::MacroCall(_) => Ty::Unknown,
+            ExprKind::MacroCall(m) => self.macro_call(m),
         }
     }
 

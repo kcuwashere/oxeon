@@ -45,11 +45,11 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Traits and generics</p>
       <h1>Traits and generics</h1>
       <p class="doc-lede">Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon.</p>
-      <div class="status status-planned"><span class="pill pill-plan">Planned</span><p>Generic functions, structs and enums compile today, monomorphized for each set of type arguments they&rsquo;re used with, and so do methods from <code>impl Trait for Type</code> called on a concrete type. Not yet: trait bounds, default methods, associated types, <code>impl Trait</code>, <code>dyn Trait</code> and blanket impls.</p></div>
+      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), and <code>&amp;dyn Trait</code> compile today. Not yet: associated types (<code>Container</code>), slices (<code>largest</code>), <code>impl Trait</code> (<code>evens</code>), <code>Box&lt;dyn Trait&gt;</code> (<code>hit_all</code>), supertraits and blanket impls (<code>Greeter</code>), and <code>String</code>.</p></div>
       <article class="prose">
 <p>A trait declares methods that types implement, and a method can have a default body (<code>is_dead</code>). <code>Container</code> has an associated type, <code>Item</code>, which each implementation chooses.</p>
 <p>Bounds restrict generic parameters, either inline (<code>T: PartialOrd + Copy</code>) or in a <code>where</code> clause. Generics are monomorphized: each set of type arguments gets its own compiled copy, so there&rsquo;s no runtime cost.</p>
-<p><code>impl Trait</code> in return position hides the concrete type. <code>dyn Trait</code> is planned to compile to a vtable in linear memory, for shared code over values of different types.</p>
+<p><code>impl Trait</code> in return position hides the concrete type. <code>dyn Trait</code> gives shared code over values of different types: a <code>&amp;dyn Trait</code> is a pointer plus the type&rsquo;s method table, and calls go through that table.</p>
 <p><code>impl&lt;T: Named&gt; Greeter for T {}</code> is a blanket implementation: every type that implements <code>Named</code> also gets <code>Greeter</code>.</p>
 <h2 id="04-traits-generics-ox">04_traits_generics.ox</h2>
 <figure class="code-window code-small" aria-label="examples/syntax/04_traits_generics.ox"><div class="code-bar"><span class="code-file">examples/syntax/04_traits_generics.ox</span></div>

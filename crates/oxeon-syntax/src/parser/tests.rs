@@ -386,3 +386,32 @@ fn statements_missing_a_semicolon_are_kept() {
     // All three statements survive, so their names stay visible.
     assert_eq!(f.body.as_ref().unwrap().stmts.len(), 3);
 }
+
+#[test]
+fn vec_macro_arguments_are_expressions() {
+    let args = |src: &str| match tail_expr(src).kind {
+        ExprKind::MacroCall(m) => m.args,
+        k => panic!("not a macro call: {k:?}"),
+    };
+    let Some(MacroArgs::List(es)) = args("vec![1, a + b, f(x),]") else {
+        panic!("not a list")
+    };
+    assert_eq!(es.len(), 3);
+    assert!(matches!(args("vec![]"), Some(MacroArgs::List(es)) if es.is_empty()));
+    assert!(matches!(
+        args("vec![0u8; n * 2]"),
+        Some(MacroArgs::Repeat { .. })
+    ));
+    // `Vec<Vec<u8>>` splits `>>` while parsing the arguments; the tokens
+    // the call keeps are still balanced.
+    assert!(matches!(
+        args("vec![Vec::<Vec<u8>>::new()]"),
+        Some(MacroArgs::List(_))
+    ));
+    // Other macros keep only their tokens.
+    assert_eq!(args("println!(\"{}\", x)"), None);
+    assert_eq!(
+        messages("fn f() { vec![1 2]; }"),
+        ["expected `]`, found integer literal"]
+    );
+}
