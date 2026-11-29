@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.0.5 (preview)
+
+The editor knows what mods are compiled with:
+
 - `Option`, `Result` and their methods, and Bevy's `Time`, `Entity`, `Commands` and `MessageWriter`, are known: hover shows them with their docs, completion offers them, and types are inferred through them (`let quarter: i32` from `half(x).unwrap_or(0)`).
 - Closures: parameter types are inferred from where they're passed (`opt.map(|v| v + 1)`), and `Option`/`Result` methods that take closures (`map`, `and_then`, `unwrap_or_else`, ...) are known.
 - The game's own types: a game using `OxeonPlugin { bindings_file: Some(..) }` writes `oxeon-bindings.ox`, which the editor reads from the mod's folder or a folder above it.
