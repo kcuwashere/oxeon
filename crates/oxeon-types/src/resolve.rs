@@ -1446,13 +1446,11 @@ impl<'a> Resolver<'a> {
     }
 
     fn bind_generics(&mut self, generics: &'a Generics) {
+        // Every parameter first: a bound may name one declared after it
+        // (`impl<F: Fn(i32) -> B, B>`), as in Rust.
         for param in &generics.params {
             match param {
-                GenericParam::Type {
-                    name,
-                    bounds,
-                    default,
-                } => {
+                GenericParam::Type { name, .. } => {
                     let def =
                         self.new_def(DefKind::GenericParam, name, name.span, Vec::new(), None);
                     self.frames
@@ -1461,17 +1459,28 @@ impl<'a> Resolver<'a> {
                         .names
                         .types
                         .insert(name.name.clone(), def);
-                    self.walk_bounds(bounds);
-                    if let Some(d) = default {
-                        self.walk_ty(d);
-                    }
                 }
-                GenericParam::Const { name, ty, default } => {
+                GenericParam::Const { name, .. } => {
                     let def =
                         self.new_def(DefKind::GenericParam, name, name.span, Vec::new(), None);
                     let frame = self.frames.last_mut().expect("frame");
                     frame.names.values.insert(name.name.clone(), def);
                     frame.names.types.insert(name.name.clone(), def);
+                }
+                GenericParam::Lifetime { .. } => {}
+            }
+        }
+        for param in &generics.params {
+            match param {
+                GenericParam::Type {
+                    bounds, default, ..
+                } => {
+                    self.walk_bounds(bounds);
+                    if let Some(d) = default {
+                        self.walk_ty(d);
+                    }
+                }
+                GenericParam::Const { ty, default, .. } => {
                     self.walk_ty(ty);
                     if let Some(d) = default {
                         self.walk_expr(d);

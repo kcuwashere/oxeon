@@ -1103,11 +1103,13 @@ fn candidate<'a>(
     let mut param_tys = Vec::new();
     if let Some(sp) = &f.sig.self_param {
         let self_def = oxeon_mir::build::self_param(res, sp).ok_or("has an unresolved `self`")?;
-        let ty = &types
-            .binding_types
-            .get(&self_def)
-            .ok_or("has an untyped `self`")?
-            .subst(subst);
+        let ty = &types.normalize(
+            &types
+                .binding_types
+                .get(&self_def)
+                .ok_or("has an untyped `self`")?
+                .subst(subst),
+        );
         params.push((self_def, param_repr(lcx, ty)?));
         param_tys.push(ty.clone());
     }
@@ -1121,11 +1123,13 @@ fn candidate<'a>(
             return Err("takes a parameter pattern".to_owned());
         };
         let pdef = def_named(res, name).ok_or("has an unresolved parameter")?;
-        let ty = &types
-            .binding_types
-            .get(&pdef)
-            .ok_or("has an untyped parameter")?
-            .subst(subst);
+        let ty = &types.normalize(
+            &types
+                .binding_types
+                .get(&pdef)
+                .ok_or("has an untyped parameter")?
+                .subst(subst),
+        );
         let kind = bevy_param_kind(&p.ty);
         if let Ty::Query(items) = ty {
             let mut q = QueryLocal {
@@ -1197,7 +1201,7 @@ fn candidate<'a>(
         }
         param_tys.push(ty.clone());
     }
-    let ret_ty = oxeon_mir::build::return_type(f, res, types).subst(subst);
+    let ret_ty = types.normalize(&oxeon_mir::build::return_type(f, res, types).subst(subst));
     let ret = match lcx.class(&ret_ty)? {
         Class::None => RetRepr::None,
         Class::Scalar(s) => RetRepr::Value(s),
