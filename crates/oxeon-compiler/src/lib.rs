@@ -1139,19 +1139,19 @@ mod tests {
         };
         assert_eq!(
             errors("let v = vec![P { x: 1 }; 3];"),
-            ["`vec![value; n]` copies the value, but `P` isn't `Copy`"]
+            ["`[value; n]` and `vec![value; n]` copy the value, but `P` isn't `Copy`"]
         );
         // Copies of a `&mut` would alias it.
         assert_eq!(
             errors("let mut x = 1; let v = vec![&mut x; 2];"),
-            ["`vec![value; n]` copies the value, but `&mut i32` isn't `Copy`"]
+            ["`[value; n]` and `vec![value; n]` copy the value, but `&mut i32` isn't `Copy`"]
         );
     }
 
     #[test]
     fn compiles_supported_functions() {
         let compiled =
-            super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: [u8; 4]) {}").unwrap();
+            super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: &[u8]) {}").unwrap();
         let names: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["square"]);
         assert_eq!(compiled.functions[0].params, ["i32"]);
