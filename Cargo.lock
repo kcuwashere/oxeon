@@ -2235,6 +2235,7 @@ name = "oxeon-runtime"
 version = "0.0.8"
 dependencies = [
  "js-sys",
+ "oxeon-syntax",
  "thiserror 2.0.21",
  "wasm-bindgen",
  "wasm-bindgen-test",
