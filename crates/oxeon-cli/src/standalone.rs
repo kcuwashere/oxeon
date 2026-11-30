@@ -14,7 +14,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 use std::process::ExitCode;
 
-use oxeon_compiler::format::{Align, Kind, Level, Piece, Site, Spec};
+use oxeon_compiler::format::{Level, Piece, Site};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 const MAGIC: &[u8; 8] = b"OXEONRUN";
@@ -222,82 +222,14 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
 }
 
 fn write_pieces(w: &mut Writer, pieces: &[Piece]) {
-    w.u32(pieces.len() as u32);
-    for piece in pieces {
-        match piece {
-            Piece::Text(text) => {
-                w.u8(0);
-                w.str(text);
-            }
-            Piece::Arg(spec) => {
-                w.u8(1);
-                w.u32(spec.fill as u32);
-                w.u8(match spec.align {
-                    None => 0,
-                    Some(Align::Left) => 1,
-                    Some(Align::Center) => 2,
-                    Some(Align::Right) => 3,
-                });
-                w.u8(spec.plus as u8 | (spec.alternate as u8) << 1 | (spec.zero as u8) << 2);
-                w.opt(spec.width);
-                w.opt(spec.precision);
-                w.u8(kind_code(spec.kind));
-            }
-            Piece::Choice(choices) => {
-                w.u8(2);
-                w.u32(choices.len() as u32);
-                for choice in choices {
-                    write_pieces(w, choice);
-                }
-            }
-        }
-    }
+    oxeon_compiler::format::encode_pieces(&mut w.0, pieces);
 }
 
-/// Pieces, nested at most `depth` (an enum in an enum in ...) deep.
-fn read_pieces(r: &mut Reader, depth: usize) -> Option<Vec<Piece>> {
-    if depth > 64 {
-        return None;
-    }
-    let mut pieces = Vec::new();
-    for _ in 0..r.u32()? {
-        pieces.push(match r.u8()? {
-            0 => Piece::Text(r.str()?),
-            1 => {
-                let fill = char::from_u32(r.u32()?)?;
-                let align = match r.u8()? {
-                    0 => None,
-                    1 => Some(Align::Left),
-                    2 => Some(Align::Center),
-                    3 => Some(Align::Right),
-                    _ => return None,
-                };
-                let flags = r.u8()?;
-                Piece::Arg(Spec {
-                    fill,
-                    align,
-                    plus: flags & 1 != 0,
-                    alternate: flags & 2 != 0,
-                    zero: flags & 4 != 0,
-                    width: r.opt()?,
-                    precision: r.opt()?,
-                    kind: kind_of(r.u8()?)?,
-                })
-            }
-            2 => {
-                let mut choices = Vec::new();
-                for _ in 0..r.u32()? {
-                    choices.push(read_pieces(r, depth + 1)?);
-                }
-                Piece::Choice(choices)
-            }
-            _ => return None,
-        });
-    }
-    Some(pieces)
+fn read_pieces(r: &mut Reader, _depth: usize) -> Option<Vec<Piece>> {
+    oxeon_compiler::format::decode_pieces(&mut r.0)
 }
 
-const LEVELS: [Level; 8] = [
+const LEVELS: [Level; 9] = [
     Level::Trace,
     Level::Debug,
     Level::Info,
@@ -306,16 +238,7 @@ const LEVELS: [Level; 8] = [
     Level::Print,
     Level::EPrint,
     Level::Panic,
-];
-const KINDS: [Kind; 8] = [
-    Kind::Display,
-    Kind::Debug,
-    Kind::LowerHex,
-    Kind::UpperHex,
-    Kind::Binary,
-    Kind::Octal,
-    Kind::LowerExp,
-    Kind::UpperExp,
+    Level::Format,
 ];
 
 fn level_code(level: Level) -> u8 {
@@ -324,14 +247,6 @@ fn level_code(level: Level) -> u8 {
 
 fn level_of(code: u8) -> Option<Level> {
     LEVELS.get(code as usize).copied()
-}
-
-fn kind_code(kind: Kind) -> u8 {
-    KINDS.iter().position(|k| *k == kind).unwrap_or(0) as u8
-}
-
-fn kind_of(code: u8) -> Option<Kind> {
-    KINDS.get(code as usize).copied()
 }
 
 struct Writer(Vec<u8>);
@@ -352,9 +267,6 @@ impl Writer {
     }
     fn str(&mut self, s: &str) {
         self.bytes(s.as_bytes());
-    }
-    fn opt(&mut self, v: Option<usize>) {
-        self.u64(v.map_or(0, |v| v as u64 + 1));
     }
 }
 
@@ -385,19 +297,12 @@ impl<'a> Reader<'a> {
     fn str(&mut self) -> Option<String> {
         String::from_utf8(self.bytes()?.to_vec()).ok()
     }
-    fn opt(&mut self) -> Option<Option<usize>> {
-        let v = self.u64()?;
-        Some(if v == 0 {
-            None
-        } else {
-            Some(usize::try_from(v - 1).ok()?)
-        })
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxeon_compiler::format::{Align, Kind, Spec};
 
     #[test]
     fn payloads_round_trip() {

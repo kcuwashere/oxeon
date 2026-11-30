@@ -41,3 +41,73 @@ pub fn unescape_char(text: &str) -> Option<char> {
         c => Some(c),
     }
 }
+
+/// The text of a string literal like `"a\tb"`, `r"C:\path"` or `r#"..."#`.
+pub fn unescape_str(text: &str) -> Option<String> {
+    if let Some(raw) = text.strip_prefix('r') {
+        let hashes = raw.len() - raw.trim_start_matches('#').len();
+        let inner = raw.get(hashes..raw.len() - hashes)?;
+        return Some(inner.strip_prefix('"')?.strip_suffix('"')?.to_owned());
+    }
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            out.push(c);
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push('\n'),
+            't' => out.push('\t'),
+            'r' => out.push('\r'),
+            '0' => out.push('\0'),
+            '\\' => out.push('\\'),
+            '\'' => out.push('\''),
+            '"' => out.push('"'),
+            'x' => {
+                let hex: String = chars.by_ref().take(2).collect();
+                out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+            }
+            'u' => {
+                if chars.next()? != '{' {
+                    return None;
+                }
+                let hex: String = chars.by_ref().take_while(|&c| c != '}').collect();
+                out.push(char::from_u32(u32::from_str_radix(&hex, 16).ok()?)?);
+            }
+            // A line continuation: the newline and the next line's
+            // indentation are left out.
+            '\n' => {
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unescape_str;
+
+    #[test]
+    fn string_literals() {
+        assert_eq!(unescape_str(r#""a\tb\n""#).as_deref(), Some("a\tb\n"));
+        assert_eq!(
+            unescape_str(r#""\u{1F600} \x41 \"q\"""#).as_deref(),
+            Some("😀 A \"q\"")
+        );
+        assert_eq!(
+            unescape_str("\"one \\\n    two\"").as_deref(),
+            Some("one two")
+        );
+        assert_eq!(
+            unescape_str(r##"r#"C:\path "q""#"##).as_deref(),
+            Some(r#"C:\path "q""#)
+        );
+        assert_eq!(unescape_str(r#"r"\n""#).as_deref(), Some(r"\n"));
+    }
+}

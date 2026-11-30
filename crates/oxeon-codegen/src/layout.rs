@@ -104,7 +104,8 @@ impl<'a> LayoutCx<'a> {
             Ty::Box(inner) => return self.class(&Ty::Ref(true, inner.clone())),
             Ty::Unit | Ty::Never => Class::None,
             // `&dyn Trait`: the data pointer and the method table index.
-            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_)) => {
+            // `&str`: the text's address and length.
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_) | Ty::Str) => {
                 Class::Memory(self.layout(ty)?)
             }
             Ty::Ref(_, inner) => {
@@ -154,6 +155,18 @@ impl<'a> LayoutCx<'a> {
 
     fn compute(&self, ty: &Ty) -> Result<TyLayout> {
         match ty {
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Str) => {
+                let fields = vec![
+                    ("ptr".to_owned(), Ty::Int(oxeon_types::IntTy::Usize)),
+                    ("len".to_owned(), Ty::Int(oxeon_types::IntTy::Usize)),
+                ];
+                let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                Ok(TyLayout {
+                    size,
+                    align,
+                    shape: Shape::Struct(fields),
+                })
+            }
             Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_)) => {
                 let fields = vec![
                     ("data".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),

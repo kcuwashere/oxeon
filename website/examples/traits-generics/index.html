@@ -48,7 +48,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Traits and generics</p>
       <h1>Traits and generics</h1>
       <p class="doc-lede">Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), <code>&amp;dyn Trait</code> and <code>Box&lt;dyn Trait&gt;</code> compile today. Not yet: associated types (<code>Container</code>), slices (<code>largest</code>, <code>hit_all</code>), <code>impl Trait</code> (<code>evens</code>), supertraits and blanket impls (<code>Greeter</code>), and <code>String</code>.</p></div>
+      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), <code>&amp;dyn Trait</code> and <code>Box&lt;dyn Trait&gt;</code> compile today. Associated types (<code>Container</code>) and <code>String</code> work too. Not yet: slices (<code>hit_all</code>) and returning <code>impl Trait</code> (<code>evens</code>).</p></div>
       <article class="prose">
 <p>A trait declares methods that types implement, and a method can have a default body (<code>is_dead</code>). <code>Container</code> has an associated type, <code>Item</code>, which each implementation chooses.</p>
 <p>Bounds restrict generic parameters, either inline (<code>T: PartialOrd + Copy</code>) or in a <code>where</code> clause. Generics are monomorphized: each set of type arguments gets its own compiled copy, so there&rsquo;s no runtime cost.</p>

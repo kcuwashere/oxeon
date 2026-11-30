@@ -8,6 +8,11 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Strings: string literals and `&str`, and `String` (`new`, `from`, `push_str`, `push`, `pop`, `+`, `+=`, ...), as UTF-8. A `&String` passes as a `&str`, and a `String` has `str`'s methods: `chars`, `bytes`, `split`, `split_whitespace`, `lines`, `find`, `contains`, `starts_with`, `ends_with`, `trim`, `to_uppercase`, `repeat`, `replace` and `parse` (integers, floats, `bool`). `char` has `to_digit`, `is_alphabetic` (ASCII for now) and their kind. Text compares with `==` and `<`, `match` compares it with string literals, and `{}`/`{:?}` print it.
+- `format!`, filled in by the host into the mod's memory, and `to_string()` on numbers, `bool` and `char`.
+- `{:?}` prints `Vec`s: `[1, 2, 3]`, with `{:#?}` over several lines.
+- `Option::ok_or_else`.
+- Fixed: a method taking `self` by value called through a reference (`x.abs()` with `x: &i32`) got the reference instead of the value.
 - Arrays, `[T; N]`: `[a, b, c]` and `[x; N]` (with a number or constant `N`), `a[i]` with a bounds check, `for` over `a`, `&a` and `&mut a`, array patterns (`[first, .., last]`), `{:?}`, `==` and `<`, `clone`, `to_vec`, and `Vec`'s reading methods plus `sort`, `sort_by_key`, `reverse` and `swap`. A length that isn't a constant is an error (E0435).
 - `{:?}` and `{:#?}` print enums with `#[derive(Debug)]`, and `Option` and `Result`, as Rust does: `Move { x: 2, y: -1 }`, `Some(4)`, `Err(true)`. `None::<u8>` and `Option::<u8>::None` take the written type.
 - `#[derive(PartialEq)]`, `#[derive(PartialOrd)]` and `#[derive(Clone)]`: `==`, `!=`, `<`, `<=`, `>` and `>=` compare structs and enums field by field (an enum's variants in order), and `.clone()` copies a value and what it holds. `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does, so `contains`, `sort` and `binary_search` work on them. Comparing or cloning a type without the derive is an error, as in Rust (E0369, E0599). `Vec::clone`; `Entity`, `Vec2`, `Vec3`, `Vec4` and `Quat` compare with `==`.

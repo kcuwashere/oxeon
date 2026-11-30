@@ -178,6 +178,7 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
                 "f64" => Ty::Float(FloatTy::F64),
                 "bool" => Ty::Bool,
                 "char" => Ty::Char,
+                "str" => Ty::Str,
                 _ => IntTy::from_name(name).map_or(Ty::Unknown, Ty::Int),
             }
         }

@@ -289,7 +289,7 @@ pub(crate) fn trap_message(raw: &str) -> String {
 }
 
 /// The most arguments one log message can have; more are dropped.
-pub const MAX_LOG_ARGS: usize = 1024;
+pub const MAX_LOG_ARGS: usize = 4096;
 
 /// A WebAssembly value passed to or returned from a mod.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -317,6 +317,68 @@ impl Value {
             Value::F64(_) => ValueKind::F64,
         }
     }
+}
+
+/// Adds a log argument the mod sent. Text (`ArgKind::Str`) arrives as its
+/// address and length, and `text` holds its bytes, read from the mod's
+/// memory: it becomes its length and the bytes themselves.
+pub(crate) fn push_log_arg(
+    args: &mut Vec<(u32, u64)>,
+    kind: u32,
+    bits: u64,
+    text: Option<Vec<u8>>,
+) {
+    use oxeon_syntax::format::{ArgKind, text_args};
+    let new = if kind == ArgKind::Str.code() {
+        text_args(&text.unwrap_or_default())
+    } else {
+        vec![(kind, bits)]
+    };
+    for arg in new {
+        if args.len() < MAX_LOG_ARGS {
+            args.push(arg);
+        }
+    }
+}
+
+/// Where the text a `Str` log argument points at is, if `kind` is one:
+/// its address and length (at most the most a message shows).
+pub(crate) fn text_at(kind: u32, bits: u64) -> Option<(u32, u32)> {
+    use oxeon_syntax::format::{ArgKind, MAX_TEXT_BYTES};
+    (kind == ArgKind::Str.code()).then(|| {
+        (
+            bits as u32,
+            ((bits >> 32) as u32).min(MAX_TEXT_BYTES as u32),
+        )
+    })
+}
+
+/// The messages `format!` fills in, from the module's `oxeon.format`
+/// custom section (written by the compiler).
+pub(crate) fn format_sites(wasm: &[u8]) -> Vec<Vec<oxeon_syntax::format::Piece>> {
+    use wasmparser::{Parser, Payload};
+    for payload in Parser::new(0).parse_all(wasm).flatten() {
+        if let Payload::CustomSection(section) = payload
+            && section.name() == "oxeon.format"
+        {
+            let mut bytes = section.data();
+            let mut sites = Vec::new();
+            while !bytes.is_empty() {
+                match oxeon_syntax::format::decode_pieces(&mut bytes) {
+                    Some(pieces) => sites.push(pieces),
+                    None => break,
+                }
+            }
+            return sites;
+        }
+    }
+    Vec::new()
+}
+
+/// Where `format!`'s text of `len` bytes goes: the heap's next 8-aligned
+/// address, from its current top `heap`.
+pub(crate) fn format_address(heap: u32) -> u32 {
+    heap.div_ceil(8) * 8
 }
 
 #[cfg(test)]

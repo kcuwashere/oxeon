@@ -457,6 +457,11 @@ pub struct TypeckResults {
     /// `sort`, `reverse` and `swap`, copied back). `a.to_vec()` is in it too,
     /// with no method.
     pub array_methods: HashSet<Span>,
+    /// `&String`s passed as `&str`, by the expression's span: `as_str()`.
+    pub string_derefs: HashSet<Span>,
+    /// `str`'s methods called on a `String` (`s.contains("x")`), by the
+    /// call's span: on `s.as_str()`.
+    pub string_methods: HashSet<Span>,
     /// Each function's return type, as the checker lowered it (it knows
     /// `Self::Output` in an impl).
     pub fn_returns: HashMap<DefId, Ty>,
@@ -588,6 +593,8 @@ struct Tables<'a> {
     /// The prelude's `Vec`, which `vec![..]` builds. The prelude comes after
     /// the file, so it's the last top-level `Vec`.
     vec_def: Option<DefId>,
+    /// The prelude's `String`.
+    string_def: Option<DefId>,
     /// The prelude's `Box`, which is [`Ty::Box`].
     box_def: Option<DefId>,
     /// Associated types an impl defines (`type Output = Vec3;`), with the
@@ -644,6 +651,7 @@ impl<'a> Tables<'a> {
                 .map(|(i, _)| DefId(i as u32))
                 .collect(),
             vec_def: prelude_struct(res, "Vec"),
+            string_def: prelude_struct(res, "String"),
             box_def: prelude_struct(res, "Box"),
         }
     }
@@ -1126,9 +1134,7 @@ impl<'a> Tables<'a> {
                 scalar(arg_kind(ty).expect("a scalar"))
             }
             Ty::Unknown | Ty::Never => Ok(()),
-            Ty::Str => Err(NotPrintable::Unsupported(
-                "logging text values isn't supported yet; write the text in the format string",
-            )),
+            Ty::Str => scalar(format::ArgKind::Str),
             Ty::Unit | Ty::Tuple(_) if kind != format::Kind::Debug => {
                 Err(NotPrintable::Trait(ty.display(self.res), kind))
             }
@@ -1139,6 +1145,17 @@ impl<'a> Tables<'a> {
             }
             Ty::Array(t, _) => self.printable(t, format::Kind::Debug),
             Ty::Adt(..) if is_entity(ty, self.res) => scalar(format::ArgKind::Entity),
+            Ty::Adt(d, _) if Some(*d) == prelude_struct(self.res, "String") => {
+                scalar(format::ArgKind::Str)
+            }
+            // A list: its elements, `[1, 2, 3]`.
+            Ty::Adt(d, args) if Some(*d) == prelude_struct(self.res, "Vec") => {
+                if kind != format::Kind::Debug {
+                    return Err(NotPrintable::Trait(ty.display(self.res), kind));
+                }
+                args.iter()
+                    .try_for_each(|t| self.printable(t, format::Kind::Debug))
+            }
             Ty::Adt(d, args) => {
                 let glam = is_glam(self.res, *d);
                 let traits_ok = match kind {
@@ -1223,6 +1240,7 @@ impl<'a> Tables<'a> {
             Ty::Float(FloatTy::F64) => "f64",
             Ty::Bool => "bool",
             Ty::Char => "char",
+            Ty::Str => "str",
             _ => return None,
         };
         self.res
@@ -1409,7 +1427,13 @@ pub fn prelude_struct(res: &Resolution, name: &str) -> Option<DefId> {
 fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
     let allowed: HashSet<DefId> = tables.generics(&item.generics).into_iter().collect();
     match tables.lower(&item.self_ty, &Ty::Unknown, &allowed) {
-        t @ (Ty::Adt(..) | Ty::Box(_) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) => t,
+        t @ (Ty::Adt(..)
+        | Ty::Box(_)
+        | Ty::Int(_)
+        | Ty::Float(_)
+        | Ty::Bool
+        | Ty::Char
+        | Ty::Str) => t,
         _ => Ty::Unknown,
     }
 }
@@ -1724,6 +1748,8 @@ struct FnCx<'t, 'a> {
     clone_checks: Vec<(Span, Ty)>,
     clones: Vec<Span>,
     array_methods: Vec<Span>,
+    string_derefs: Vec<Span>,
+    string_methods: Vec<Span>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
     /// The `Self` type of a trait method called as `T::f(..)`.
@@ -1766,6 +1792,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             clone_checks: Vec::new(),
             clones: Vec::new(),
             array_methods: Vec::new(),
+            string_derefs: Vec::new(),
+            string_methods: Vec::new(),
             expected: None,
             branches: None,
             explicit_type_args: Vec::new(),
@@ -2008,6 +2036,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.deref_coercions.push((span, derefs));
             }
         }
+        // `&String` where `&str` is expected: its text.
+        if let (Ty::Ref(m1, ai), Ty::Ref(false, ei)) = (&a, &e)
+            && matches!(self.shallow(ei), Ty::Str)
+            && matches!(self.shallow(ai), Ty::Adt(d, _) if Some(d) == self.t.string_def)
+        {
+            let _ = m1;
+            self.string_derefs.push(span);
+            a = Ty::Ref(false, Box::new(Ty::Str));
+        }
         let ok = match (&a, &e) {
             // `&T` (or `&mut T`) where `&dyn Trait` is expected, for a type
             // that implements the trait.
@@ -2100,11 +2137,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.format_checks.push((e.span, ty.clone(), spec.kind));
                 }
             }
-            // `panic!` and friends don't return.
-            return if f.level == format::Level::Panic {
-                Ty::Never
-            } else {
-                Ty::Unit
+            // `panic!` and friends don't return; `format!` makes a `String`.
+            return match f.level {
+                format::Level::Panic => Ty::Never,
+                format::Level::Format => self
+                    .t
+                    .string_def
+                    .map_or(Ty::Unknown, |d| Ty::Adt(d, Vec::new())),
+                _ => Ty::Unit,
             };
         }
         let (Some(args), Some(vec)) = (&m.args, self.t.vec_def) else {
@@ -2172,6 +2212,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 VarKind::General => true,
             },
             (Ty::Adt(a, _), Ty::Adt(b, _)) => a == *b,
+            // `&String` where `&str` is expected.
+            (Ty::Ref(_, a), Ty::Ref(_, b))
+                if matches!(**b, Ty::Str)
+                    && matches!(self.shallow(&a), Ty::Adt(d, _) if Some(d) == self.t.string_def) =>
+            {
+                true
+            }
             (Ty::Ref(_, a), Ty::Ref(_, b)) => self.could_pass(&a, b),
             (a, b) => {
                 std::mem::discriminant(&a) == std::mem::discriminant(b)
@@ -2344,6 +2391,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         out.clones.extend(self.clones.iter().copied());
         out.array_methods.extend(self.array_methods.iter().copied());
+        out.string_derefs.extend(self.string_derefs.iter().copied());
+        out.string_methods
+            .extend(self.string_methods.iter().copied());
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
     }
@@ -2354,7 +2404,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn comparable(&self, ty: &Ty, ordered: bool) -> bool {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::Str => true,
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) => self.comparable(t, ordered),
             Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t, ordered)),
             Ty::Adt(d, args) => {
@@ -2717,6 +2767,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 turbofish,
             } => {
                 let recv = self.expr(receiver);
+                // `42.to_string()`, `1.5.clone()`: Rust's are trait methods, so
+                // an unsuffixed number gets its default type (`i32`, `f64`)
+                // rather than being ambiguous.
+                if matches!(method.name.as_str(), "to_string" | "clone")
+                    && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
+                {
+                    match self.vars[v as usize].0 {
+                        VarKind::Int => {
+                            self.unify(&Ty::Infer(v), &Ty::Int(IntTy::I32));
+                        }
+                        VarKind::Float => {
+                            self.unify(&Ty::Infer(v), &Ty::Float(FloatTy::F64));
+                        }
+                        VarKind::General => {}
+                    }
+                }
                 let base = self.deep(&recv).strip_refs().clone();
                 // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` /
                 // `&mut q`, and so does `reader.read()` on a message reader.
@@ -2780,11 +2846,37 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         return Ty::Unknown;
                     }
                 }
+                // `str`'s methods on a `String`: on its text.
+                if let Ty::Adt(d, _) = base
+                    && Some(d) == self.t.string_def
+                    && self.t.method(d, &method.name).is_none()
+                    && let Some(m) = self
+                        .t
+                        .primitive(&Ty::Str)
+                        .and_then(|p| self.t.method(p, &method.name))
+                {
+                    self.string_methods.push(e.span);
+                    self.member_refs.push(Reference {
+                        span: method.span,
+                        def: m,
+                    });
+                    if let Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) = turbofish {
+                        self.explicit_type_args = targs
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    let recv = Ty::Ref(false, Box::new(Ty::Str));
+                    return self.call(m, args, Some(&recv), e.span);
+                }
                 let found = match base {
                     Ty::Adt(d, _) => self.t.method(d, &method.name),
                     Ty::Dyn(tr) => self.t.method(tr, &method.name),
                     // `x.count_ones()`: the prelude's `impl u32 { .. }`.
-                    Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => self
+                    Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => self
                         .t
                         .primitive(&base)
                         .and_then(|p| self.t.method(p, &method.name)),

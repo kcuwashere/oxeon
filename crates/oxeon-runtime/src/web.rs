@@ -11,9 +11,7 @@ use js_sys::{Array, Function, Object, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::{
-    FUEL_GLOBAL, HostCall, MAX_LOG_ARGS, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind,
-};
+use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
 
 /// The browser compiles modules itself; this only holds the policy.
 #[derive(Clone)]
@@ -53,13 +51,18 @@ impl Runtime {
         }
         let module = WebAssembly::Module::new(&Uint8Array::from(wasm).into())
             .map_err(|e| RuntimeError::Compile(message(&e)))?;
-        Ok(LoadedModule { module, info })
+        Ok(LoadedModule {
+            module,
+            info,
+            format_sites: Rc::new(crate::format_sites(wasm)),
+        })
     }
 
     /// Creates an isolated instance with its own memory and fuel budget.
     pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
         let state = Rc::new(RefCell::new(HostState {
             rng: Some(crate::Rng::new(self.config.random_seed)),
+            format_sites: module.format_sites.clone(),
             ..HostState::default()
         }));
         let (imports, closures) = host_functions(&state);
@@ -70,6 +73,11 @@ impl Runtime {
             && let Ok(memory) = memory.dyn_into::<WebAssembly::Memory>()
         {
             state.borrow_mut().memory = Some(memory);
+        }
+        if let Ok(heap) = Reflect::get(&exports, &"oxeon_heap".into())
+            && let Ok(heap) = heap.dyn_into::<WebAssembly::Global>()
+        {
+            state.borrow_mut().heap = Some(heap);
         }
         let mut instance = ModInstance {
             exports,
@@ -86,6 +94,8 @@ impl Runtime {
 pub struct LoadedModule {
     module: WebAssembly::Module,
     info: ModuleInfo,
+    /// The messages its `format!` calls fill in.
+    format_sites: Rc<Vec<Vec<oxeon_syntax::format::Piece>>>,
 }
 
 /// What the sandbox needs to know about a module, read from its binary
@@ -364,12 +374,36 @@ struct HostState {
     log_args: Vec<(u32, u64)>,
     rng: Option<crate::Rng>,
     memory: Option<WebAssembly::Memory>,
+    /// The mod's heap pointer, for `format!`'s text.
+    heap: Option<WebAssembly::Global>,
+    format_sites: Rc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// A host function's failure (a pointer outside memory, say), reported
     /// as a trap when the call returns.
     error: Option<String>,
 }
 
 impl HostState {
+    /// Puts `bytes` on the mod's heap (growing its memory if needed): their
+    /// address.
+    fn write_heap(&mut self, bytes: &[u8]) -> Option<u32> {
+        let memory = self.memory.as_ref()?;
+        let heap = self.heap.as_ref()?;
+        let top = heap.value().as_f64()? as u32;
+        let ptr = crate::format_address(top);
+        let end = ptr.checked_add(bytes.len() as u32)?;
+        let have = byte_len(memory);
+        if end > have {
+            let grow: Function = Reflect::get(memory, &"grow".into()).ok()?.dyn_into().ok()?;
+            grow.call1(memory, &JsValue::from((end - have).div_ceil(65536)))
+                .ok()?;
+        }
+        Uint8Array::new(&memory.buffer())
+            .subarray(ptr, end)
+            .copy_from(bytes);
+        heap.set_value(&JsValue::from(end as i32));
+        Some(ptr)
+    }
+
     /// Copies `len` bytes at `ptr` out of the mod's memory.
     fn copy_out(&mut self, ptr: u32, len: u32) -> Option<Vec<u8>> {
         let memory = self.memory.as_ref()?;
@@ -469,9 +503,29 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     add(
         "log_arg",
         Closure::<dyn FnMut(u32, u64)>::new(move |kind, bits| {
-            let args = &mut s.borrow_mut().log_args;
-            if args.len() < MAX_LOG_ARGS {
-                args.push((kind, bits));
+            let mut state = s.borrow_mut();
+            let text = crate::text_at(kind, bits).and_then(|(ptr, len)| state.copy_out(ptr, len));
+            crate::push_log_arg(&mut state.log_args, kind, bits, text);
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "format",
+        Closure::<dyn FnMut(u32) -> u64>::new(move |site| {
+            let mut state = s.borrow_mut();
+            let args = std::mem::take(&mut state.log_args);
+            let text = state
+                .format_sites
+                .get(site as usize)
+                .map(|pieces| oxeon_syntax::format::render(pieces, &args))
+                .unwrap_or_default();
+            match state.write_heap(text.as_bytes()) {
+                Some(ptr) => ptr as u64 | (text.len() as u64) << 32,
+                None => {
+                    state.error = Some("`format!` couldn't store its text".to_owned());
+                    0
+                }
             }
         })
         .into_js_value(),

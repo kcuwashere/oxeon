@@ -222,6 +222,7 @@ impl Checker<'_> {
                     Rvalue::Discriminant(place) | Rvalue::Duplicate(place) => {
                         Self::read(place, span, &mut acc)
                     }
+                    Rvalue::StrLit(_) => {}
                     Rvalue::MakeDyn { value, .. } => Self::read_operand(value, span, &mut acc),
                 }
                 acc.push(Access {

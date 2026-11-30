@@ -24,6 +24,8 @@ pub enum Level {
     /// `panic!`, `unreachable!`, `todo!` and `unimplemented!`: the message
     /// the program stops with.
     Panic,
+    /// `format!`: the text, as a `String` for the program.
+    Format,
 }
 
 impl Level {
@@ -38,6 +40,7 @@ impl Level {
             "println" | "print" => Level::Print,
             "eprintln" | "eprint" => Level::EPrint,
             "panic" | "unreachable" | "todo" | "unimplemented" => Level::Panic,
+            "format" => Level::Format,
             _ => return None,
         })
     }
@@ -52,6 +55,7 @@ impl Level {
             Level::Print => "print",
             Level::EPrint => "eprint",
             Level::Panic => "panic",
+            Level::Format => "format",
         }
     }
 }
@@ -74,6 +78,16 @@ pub enum Piece {
     /// One of these, by the next argument (an enum's variant, for `{:?}`):
     /// the arguments that follow are that one's only.
     Choice(Vec<Vec<Piece>>),
+    /// `item` as many times as the next argument says (a list's elements,
+    /// for `{:?}`), each with its own arguments: `before` and `after` each
+    /// one, `between` two, and `end` after the last, if there are any.
+    Each {
+        item: Vec<Piece>,
+        before: String,
+        after: String,
+        between: String,
+        end: String,
+    },
 }
 
 /// What follows the `:` in `{x:>8.2}`.
@@ -528,10 +542,16 @@ pub enum ArgKind {
     Char,
     /// A Bevy `Entity`, by its bits: printed as Bevy does, `{index}v{generation}`.
     Entity,
+    /// Text (`&str`, `String`). The mod sends its address and length
+    /// (`address | length << 32`); the runtime replaces that with its length
+    /// and the text itself, in `TextBytes` arguments of 8 bytes each.
+    Str,
+    /// 8 bytes of text after a `Str` (little-endian; the last may be short).
+    TextBytes,
 }
 
 impl ArgKind {
-    const ALL: [ArgKind; 15] = [
+    const ALL: [ArgKind; 17] = [
         ArgKind::I8,
         ArgKind::I16,
         ArgKind::I32,
@@ -547,6 +567,8 @@ impl ArgKind {
         ArgKind::Bool,
         ArgKind::Char,
         ArgKind::Entity,
+        ArgKind::Str,
+        ArgKind::TextBytes,
     ];
 
     /// The number the mod sends for this kind.
@@ -568,6 +590,9 @@ impl ArgKind {
 
     /// Whether values of this kind can be formatted with `kind`.
     pub fn supports(self, kind: Kind) -> bool {
+        if self == ArgKind::TextBytes {
+            return false;
+        }
         match kind {
             Kind::Display | Kind::Debug => true,
             Kind::LowerHex | Kind::UpperHex | Kind::Binary | Kind::Octal => {
@@ -597,6 +622,21 @@ fn render_into<'a>(
         match piece {
             Piece::Text(t) => out.push_str(t),
             Piece::Arg(spec) => match args.next() {
+                Some(&(code, bits)) if code == ArgKind::Str.code() => {
+                    // The text's bytes follow, 8 to an argument.
+                    let len = bits as usize;
+                    let mut bytes = Vec::with_capacity(len);
+                    while bytes.len() < len {
+                        match args.next() {
+                            Some(&(c, chunk)) if c == ArgKind::TextBytes.code() => {
+                                let take = (len - bytes.len()).min(8);
+                                bytes.extend_from_slice(&chunk.to_le_bytes()[..take]);
+                            }
+                            _ => break,
+                        }
+                    }
+                    out.push_str(&format_text(&String::from_utf8_lossy(&bytes), spec));
+                }
                 Some(&(code, bits)) => out.push_str(&format_value(code, bits, spec)),
                 None => out.push('?'),
             },
@@ -607,6 +647,26 @@ fn render_into<'a>(
                 {
                     Some(chosen) => render_into(chosen, args, out),
                     None => out.push('?'),
+                }
+            }
+            Piece::Each {
+                item,
+                before,
+                after,
+                between,
+                end,
+            } => {
+                let count = args.next().map_or(0, |&(_, bits)| bits);
+                for i in 0..count {
+                    if i > 0 {
+                        out.push_str(between);
+                    }
+                    out.push_str(before);
+                    render_into(item, args, out);
+                    out.push_str(after);
+                }
+                if count > 0 {
+                    out.push_str(end);
                 }
             }
         }
@@ -634,6 +694,8 @@ pub fn format_value(code: u32, bits: u64, spec: &Spec) -> String {
         ArgKind::F64 => float(f64::from_bits(bits), spec),
         ArgKind::Bool => truncate((bits != 0).to_string(), spec),
         ArgKind::Entity => truncate(entity(bits), spec),
+        // Text is put together by `render` from its arguments.
+        ArgKind::Str | ArgKind::TextBytes => return "?".to_owned(),
         ArgKind::Char => match char::from_u32(bits as u32) {
             Some(c) if spec.kind == Kind::Debug => format!("{c:?}"),
             Some(c) => truncate(c.to_string(), spec),
@@ -653,6 +715,183 @@ fn entity(bits: u64) -> String {
         format!("{index}v{generation}")
     }
 }
+
+/// Text, as `{}` (cut short by a precision) or `{:?}` (quoted, escaped)
+/// shows it, padded.
+fn format_text(text: &str, spec: &Spec) -> String {
+    let body = match spec.kind {
+        Kind::Debug => format!("{text:?}"),
+        _ => truncate(text.to_owned(), spec),
+    };
+    pad(body, spec, false)
+}
+
+/// The most text one argument carries; more is cut off.
+pub const MAX_TEXT_BYTES: usize = 8192;
+
+/// The arguments for the text `bytes`: its length, then its bytes, 8 to an
+/// argument (see [`ArgKind::Str`]). Text past [`MAX_TEXT_BYTES`] is cut off.
+pub fn text_args(bytes: &[u8]) -> Vec<(u32, u64)> {
+    let bytes = &bytes[..bytes.len().min(MAX_TEXT_BYTES)];
+    let mut out = vec![(ArgKind::Str.code(), bytes.len() as u64)];
+    for chunk in bytes.chunks(8) {
+        let mut word = [0u8; 8];
+        word[..chunk.len()].copy_from_slice(chunk);
+        out.push((ArgKind::TextBytes.code(), u64::from_le_bytes(word)));
+    }
+    out
+}
+
+/// Message pieces as bytes, for the runtime (`format!` in a module's
+/// `oxeon.format` section) and standalone programs.
+pub fn encode_pieces(out: &mut Vec<u8>, pieces: &[Piece]) {
+    fn u32(out: &mut Vec<u8>, v: u32) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    fn opt(out: &mut Vec<u8>, v: Option<usize>) {
+        out.extend_from_slice(&v.map_or(0u64, |v| v as u64 + 1).to_le_bytes());
+    }
+    u32(out, pieces.len() as u32);
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => {
+                out.push(0);
+                u32(out, text.len() as u32);
+                out.extend_from_slice(text.as_bytes());
+            }
+            Piece::Arg(spec) => {
+                out.push(1);
+                u32(out, spec.fill as u32);
+                out.push(match spec.align {
+                    None => 0,
+                    Some(Align::Left) => 1,
+                    Some(Align::Center) => 2,
+                    Some(Align::Right) => 3,
+                });
+                out.push(spec.plus as u8 | (spec.alternate as u8) << 1 | (spec.zero as u8) << 2);
+                opt(out, spec.width);
+                opt(out, spec.precision);
+                out.push(KINDS.iter().position(|k| *k == spec.kind).unwrap_or(0) as u8);
+            }
+            Piece::Choice(choices) => {
+                out.push(2);
+                u32(out, choices.len() as u32);
+                for choice in choices {
+                    encode_pieces(out, choice);
+                }
+            }
+            Piece::Each {
+                item,
+                before,
+                after,
+                between,
+                end,
+            } => {
+                out.push(3);
+                encode_pieces(out, item);
+                for text in [before, after, between, end] {
+                    u32(out, text.len() as u32);
+                    out.extend_from_slice(text.as_bytes());
+                }
+            }
+        }
+    }
+}
+
+/// Reads what [`encode_pieces`] wrote, from the start of `bytes`; the rest
+/// is left in `bytes`.
+pub fn decode_pieces(bytes: &mut &[u8]) -> Option<Vec<Piece>> {
+    decode_at(bytes, 0)
+}
+
+fn decode_at(bytes: &mut &[u8], depth: usize) -> Option<Vec<Piece>> {
+    fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Option<&'a [u8]> {
+        if bytes.len() < n {
+            return None;
+        }
+        let (head, rest) = bytes.split_at(n);
+        *bytes = rest;
+        Some(head)
+    }
+    fn u8(bytes: &mut &[u8]) -> Option<u8> {
+        take(bytes, 1).map(|b| b[0])
+    }
+    fn u32(bytes: &mut &[u8]) -> Option<u32> {
+        take(bytes, 4).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")))
+    }
+    fn opt(bytes: &mut &[u8]) -> Option<Option<usize>> {
+        let v = u64::from_le_bytes(take(bytes, 8)?.try_into().expect("8 bytes"));
+        Some(v.checked_sub(1).map(|v| v as usize))
+    }
+    if depth > 64 {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    for _ in 0..u32(bytes)? {
+        pieces.push(match u8(bytes)? {
+            0 => {
+                let len = u32(bytes)? as usize;
+                Piece::Text(String::from_utf8(take(bytes, len)?.to_vec()).ok()?)
+            }
+            1 => {
+                let fill = char::from_u32(u32(bytes)?)?;
+                let align = match u8(bytes)? {
+                    0 => None,
+                    1 => Some(Align::Left),
+                    2 => Some(Align::Center),
+                    3 => Some(Align::Right),
+                    _ => return None,
+                };
+                let flags = u8(bytes)?;
+                Piece::Arg(Spec {
+                    fill,
+                    align,
+                    plus: flags & 1 != 0,
+                    alternate: flags & 2 != 0,
+                    zero: flags & 4 != 0,
+                    width: opt(bytes)?,
+                    precision: opt(bytes)?,
+                    kind: *KINDS.get(u8(bytes)? as usize)?,
+                })
+            }
+            2 => {
+                let mut choices = Vec::new();
+                for _ in 0..u32(bytes)? {
+                    choices.push(decode_at(bytes, depth + 1)?);
+                }
+                Piece::Choice(choices)
+            }
+            3 => {
+                let item = decode_at(bytes, depth + 1)?;
+                let mut text = || -> Option<String> {
+                    let len = u32(bytes)? as usize;
+                    String::from_utf8(take(bytes, len)?.to_vec()).ok()
+                };
+                let (before, after, between, end) = (text()?, text()?, text()?, text()?);
+                Piece::Each {
+                    item,
+                    before,
+                    after,
+                    between,
+                    end,
+                }
+            }
+            _ => return None,
+        });
+    }
+    Some(pieces)
+}
+
+const KINDS: [Kind; 8] = [
+    Kind::Display,
+    Kind::Debug,
+    Kind::LowerHex,
+    Kind::UpperHex,
+    Kind::Binary,
+    Kind::Octal,
+    Kind::LowerExp,
+    Kind::UpperExp,
+];
 
 /// For `Display`, a precision cuts text short.
 fn truncate(s: String, spec: &Spec) -> String {

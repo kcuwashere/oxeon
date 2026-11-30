@@ -310,7 +310,7 @@ pub fn generate(
     // it (and, on the next round, its callers) and start over, until
     // nothing fails.
     let mut skipped: HashMap<Key, String> = HashMap::new();
-    let (bodies, compiled, imports, command_components, log_sites, table, indirect_types) = loop {
+    let (bodies, compiled, imports, command_components, log_sites, table, indirect_types, strings) = loop {
         let calls = RefCell::new(Instances {
             res,
             keys: Vec::new(),
@@ -331,6 +331,8 @@ pub fn generate(
             vtables: HashMap::new(),
             table: Vec::new(),
             indirect_types: Vec::new(),
+            strings: Vec::new(),
+            string_addrs: HashMap::new(),
         });
         for c in candidates.iter().filter(|c| own(c)) {
             let key = (Callee::Fn(c.def), Vec::new());
@@ -393,6 +395,7 @@ pub fn generate(
                 calls.log_sites,
                 calls.table,
                 calls.indirect_types,
+                calls.strings,
             );
         }
     };
@@ -437,6 +440,8 @@ pub fn generate(
             "log_arg" => (vec![ValType::I32, ValType::I64], vec![]),
             // site index
             "log" | "panic" => (vec![ValType::I32], vec![]),
+            // site index; the text's address and length
+            "format" => (vec![ValType::I32], vec![ValType::I64]),
             _ => unreachable!("emit only imports these"),
         };
         let t = type_of(params, results, &mut type_section);
@@ -461,10 +466,12 @@ pub fn generate(
         }
         code_section.function(&body.finish(n_imports, &indirect));
     }
-    // The stack takes the first page, growing down from its end; the host's
-    // data goes after it. The host grows memory when it needs more room.
+    // The stack takes the first page, growing down from its end; string
+    // literals come after it, then the host's data. The host grows memory
+    // when it needs more room.
+    let data_base = (STACK_TOP + strings.len() as u32).div_ceil(16) * 16;
     memory_section.memory(MemoryType {
-        minimum: 2,
+        minimum: u64::from(2.max(data_base.div_ceil(65536) + 1)),
         maximum: Some(MAX_MEMORY_PAGES),
         memory64: false,
         shared: false,
@@ -486,7 +493,7 @@ pub fn generate(
             mutable: false,
             shared: false,
         },
-        &ConstExpr::i32_const(DATA_BASE as i32),
+        &ConstExpr::i32_const(data_base as i32),
     );
     export_section.export("oxeon_data_base", ExportKind::Global, 1);
     // The heap: a bump allocator over the call's arena. The host moves it
@@ -497,7 +504,7 @@ pub fn generate(
             mutable: true,
             shared: false,
         },
-        &ConstExpr::i32_const(DATA_BASE as i32),
+        &ConstExpr::i32_const(data_base as i32),
     );
     export_section.export("oxeon_heap", ExportKind::Global, 2);
     // Fuel: the host sets the budget before each call; until then there's
@@ -543,6 +550,30 @@ pub fn generate(
         module.section(&elements);
     }
     module.section(&code_section);
+    if !strings.is_empty() {
+        let mut data = wasm_encoder::DataSection::new();
+        data.active(
+            0,
+            &ConstExpr::i32_const(STACK_TOP as i32),
+            strings.iter().copied(),
+        );
+        module.section(&data);
+    }
+    // `format!`'s messages, for the runtime that fills them in: every
+    // message's pieces, in order (their indexes are the sites').
+    if log_sites
+        .iter()
+        .any(|s| s.level == oxeon_syntax::format::Level::Format)
+    {
+        let mut data = Vec::new();
+        for site in &log_sites {
+            oxeon_syntax::format::encode_pieces(&mut data, &site.pieces);
+        }
+        module.section(&wasm_encoder::CustomSection {
+            name: "oxeon.format".into(),
+            data: data.into(),
+        });
+    }
 
     let mut notes: Vec<Diagnostic> = candidates
         .iter()
@@ -798,9 +829,6 @@ const MAX_MEMORY_PAGES: u64 = 1024;
 
 /// Where the stack starts (it grows down): the end of the first page.
 const STACK_TOP: u32 = 65536;
-/// Where the host puts the data it passes to systems. Exported as the
-/// global `oxeon_data_base`.
-const DATA_BASE: u32 = 65536;
 
 /// How a parameter arrives.
 #[derive(Clone)]
@@ -1364,6 +1392,9 @@ struct Instances<'r> {
     components: Vec<String>,
     /// The logging calls, by the index `oxeon.log` gets.
     log_sites: Vec<oxeon_syntax::format::Site>,
+    /// The text of string literals, placed after the stack.
+    strings: Vec<u8>,
+    string_addrs: HashMap<String, u32>,
     /// Structs the host can build: those with a host [`Layout`].
     host_layouts: HashSet<DefId>,
     types: &'r TypeckResults,
@@ -1398,6 +1429,18 @@ impl Instances<'_> {
             }
         };
         emit::IMPORT_BASE + i as u32
+    }
+
+    /// Where the text of a string literal is in the module's memory (each
+    /// distinct text once, after the stack).
+    fn intern_str(&mut self, text: &str) -> u32 {
+        if let Some(&addr) = self.string_addrs.get(text) {
+            return addr;
+        }
+        let addr = STACK_TOP + self.strings.len() as u32;
+        self.strings.extend_from_slice(text.as_bytes());
+        self.string_addrs.insert(text.to_owned(), addr);
+        addr
     }
 
     /// The index of a logging call, for `oxeon.log`.

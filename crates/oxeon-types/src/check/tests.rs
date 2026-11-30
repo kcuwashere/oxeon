@@ -474,7 +474,6 @@ fn logged_values_must_be_printable() {
             "`F` doesn't implement `Debug`",
             "`Hidden` doesn't implement `Debug`",
             "logging 128-bit integers isn't supported yet",
-            "logging text values isn't supported yet; write the text in the format string",
         ]
     );
 }

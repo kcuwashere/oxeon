@@ -15,15 +15,14 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ## Types
 
-- **No strings as values.** String literals appear only as format strings, in `println!("..")` and the other logging macros. `&str` and `String` variables, fields and parameters are planned.
+- **Text can't be sliced by position** (`&s[1..3]`), there's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](/book/strings/)).
 - **No slices.** `&[T]` is planned. Arrays (`[T; N]`) work, with `Vec`'s reading methods and `sort`, `reverse` and `swap`, but not the rest of the slice methods (`windows`, `chunks`, `split_at`, ...). Their length must be a number or a constant, at most 65,536.
 - **No `HashMap`, `HashSet` or other collections** besides `Vec`.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
 ## Printing
 
-- **`{}` needs a type the host knows how to show**: numbers, `bool`, `char` and the math types. `impl Display` for your own types isn't used yet; `{:?}` with `#[derive(Debug)]` works for structs, enums, `Option`, `Result`, tuples and `Entity`.
-- Text values can't be printed, because there aren't any yet (see above).
+- **`{}` needs a type the host knows how to show**: numbers, `bool`, `char`, text and the math types. `impl Display` for your own types isn't used yet; `{:?}` works with `#[derive(Debug)]` on structs and enums, and for `Option`, `Result`, tuples, arrays, `Vec`s, text and `Entity`.
 
 ## Patterns and matching
 
