@@ -40,6 +40,22 @@ error: the mod ran out of fuel (it ran too long)
 
 `--stats` prints the sandbox's settings and how much fuel the run used, which helps when choosing a limit.
 
+A program that runs for a long time, like an animation, runs one frame at a time instead: `--frames` and `--fps` call a function again and again, as a game calls a system, and each call gets the whole fuel budget and a fresh heap. A function that takes one more integer than the arguments given gets the frame number:
+
+```oxeon
+pub fn frame(n: u32) {
+    let marks = ['|', '/', '-', '\\'];
+    print!("\r{} loading", marks[(n % 4) as usize]);
+}
+```
+
+```sh
+oxeon run spinner.ox frame --fps 10      # until Ctrl-C
+oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run
+```
+
+What a program prints shows as it prints it, frames or not.
+
 ## When a program fails
 
 A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust's words:

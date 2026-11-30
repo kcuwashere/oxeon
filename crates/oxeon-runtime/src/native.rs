@@ -195,6 +195,14 @@ impl ModInstance {
         std::mem::take(&mut state.calls)
     }
 
+    /// Sends logged messages to `sink` as they're logged (a terminal can show
+    /// them while the call runs), instead of recording them as
+    /// [`HostCall::Log`]s; `None` records them again. Panics are still
+    /// recorded.
+    pub fn set_log_sink(&mut self, sink: Option<crate::LogSink>) {
+        self.store.data_mut().log_sink = sink;
+    }
+
     /// Sets an exported mutable `i32` global; false if the module has none.
     pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
         match self.instance.get_global(&mut self.store, name) {
@@ -230,6 +238,8 @@ pub struct HostState {
     next_provisional: u64,
     /// The arguments of the log message being sent.
     log_args: Vec<(u32, u64)>,
+    /// Where logged messages go as they're logged, if not into `calls`.
+    log_sink: Option<crate::LogSink>,
     rng: Option<crate::Rng>,
     limits: wasmtime::StoreLimits,
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
@@ -371,7 +381,10 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
         |mut caller: Caller<'_, HostState>, site: u32| {
             let state = caller.data_mut();
             let args = std::mem::take(&mut state.log_args);
-            state.calls.push(HostCall::Log { site, args });
+            match &mut state.log_sink {
+                Some(sink) => sink(site, &args),
+                None => state.calls.push(HostCall::Log { site, args }),
+            }
         },
     )?;
     linker.func_wrap(

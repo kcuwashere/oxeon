@@ -88,8 +88,9 @@ seed = 42
 allow = ["log", "random"]   # only these; or: deny = ["random"]</code></pre>
 </figure>
 <p><code>--stats</code> prints the settings and the fuel the call used.</p>
+<p><code>--frames N</code> and <code>--fps RATE</code> call the function again and again (until Ctrl-C, with only <code>--fps</code>). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. <code>--stats</code> then prints the most fuel one frame used.</p>
 <h2 id="planned">Planned</h2>
-<ul><li><strong>Per-mod capabilities:</strong> granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.</li><li><strong>Separate permission sets</strong> for game mods, editor tools and general-purpose programs, including controlled file and network access.</li><li><strong>A fuel budget per frame</strong>, not just per call.</li></ul>
+<ul><li><strong>Per-mod capabilities:</strong> granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.</li><li><strong>Separate permission sets</strong> for game mods, editor tools and general-purpose programs, including controlled file and network access.</li></ul>
 <p>These are on the <a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">roadmap</a>.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/sandbox/">&larr; Sandbox architecture</a><a href="/docs/latest/benchmarks/">Performance and benchmarks &rarr;</a></nav>

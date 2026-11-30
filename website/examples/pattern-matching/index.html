@@ -48,7 +48,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Pattern matching</p>
       <h1>Pattern matching</h1>
       <p class="doc-lede">match, guards, @ bindings, ranges, slice patterns, if let and let-else in Oxeon.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p><code>match</code> with guards, <code>@</code> bindings and ranges, <code>if let</code> and <code>let ... else</code> compile today, and so does <code>optional</code>. Every <code>match</code> is checked to cover all values, as in Rust. Strings and arrays work too. Not yet: slices (<code>slices</code> takes a <code>&amp;[i32]</code>).</p></div>
+      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p><code>match</code> with guards, <code>@</code> bindings and ranges, <code>if let</code> and <code>let ... else</code> compile today, and so does <code>optional</code>. Every <code>match</code> is checked to cover all values, as in Rust. Strings, arrays and slices work too.</p></div>
       <article class="prose">
 <p>Patterns work as in Rust. <code>describe</code> matches on enum variants and their fields: a literal field (<code>dx: 0</code>) only matches that value, <code>..</code> ignores the remaining fields, and an <code>if</code> guard adds a condition to an arm.</p>
 <p><code>classify</code> matches integer ranges. <code>x @ 10..=99</code> binds the value while also testing it.</p>

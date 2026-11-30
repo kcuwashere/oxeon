@@ -134,6 +134,11 @@ enum Command {
     ///     max_memory = "16MiB"
     ///     seed = 42
     ///     allow = ["log", "random"]   # or: deny = ["random"]
+    ///
+    /// With `--frames` or `--fps`, FUNCTION is called again and again, as a
+    /// game calls a system: each call gets the whole fuel budget and a fresh
+    /// heap. If FUNCTION takes one more integer than ARGS gives, it gets the
+    /// frame number (0, 1, 2, ...). Ctrl-C stops between frames.
     Run {
         /// A file to run instead of the package.
         #[arg(add = ox_files())]
@@ -149,6 +154,8 @@ enum Command {
         package: Option<String>,
         #[command(flatten)]
         sandbox: SandboxArgs,
+        #[command(flatten)]
+        frames: FrameArgs,
     },
     /// Format the package's files, or the given ones, in place (only whitespace changes)
     ///
@@ -215,8 +222,9 @@ fn main() -> ExitCode {
             file: None,
             package,
             sandbox,
+            frames,
             ..
-        } => return project::run(package.as_deref(), sandbox),
+        } => return project::run(package.as_deref(), sandbox, frames),
         _ => {}
     }
     let file = match &cli.command {
@@ -287,6 +295,7 @@ fn main() -> ExitCode {
             function,
             args,
             sandbox,
+            frames,
             ..
         } => match compile_file(file) {
             Ok((program, compiled)) => {
@@ -302,7 +311,7 @@ fn main() -> ExitCode {
                     print_settings(&config, config_file.as_deref());
                 }
                 let function = function.as_deref().unwrap_or("main");
-                match run(&compiled, function, &args, config, sandbox.stats) {
+                match run(&compiled, function, &args, config, sandbox.stats, &frames) {
                     Ok(output) => {
                         if let Some(output) = output {
                             println!("{output}");
@@ -469,6 +478,7 @@ fn run(
     args: &[String],
     config: oxeon_runtime::RuntimeConfig,
     stats: bool,
+    frames: &FrameArgs,
 ) -> Result<Option<String>, String> {
     use oxeon_runtime::{Runtime, Value};
     let Some(info) = compiled.functions.iter().find(|f| f.name == function) else {
@@ -482,7 +492,15 @@ fn run(
             )
         });
     };
-    if args.len() != info.params.len() {
+    // In frames, a last integer parameter without an argument is the frame
+    // number.
+    let frame_param = frames
+        .enabled()
+        .then(|| info.params.split_last())
+        .flatten()
+        .filter(|(last, rest)| rest.len() == args.len() && is_integer(last))
+        .map(|(last, _)| last.clone());
+    if args.len() != info.params.len() && frame_param.is_none() {
         return Err(format!(
             "`{function}` takes {} argument(s) ({}) but {} were given",
             info.params.len(),
@@ -499,25 +517,87 @@ fn run(
     let runtime = Runtime::new(config).map_err(|e| e.to_string())?;
     let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
     let mut instance = runtime.instantiate(&module).map_err(|e| e.to_string())?;
-    let results = instance.call(function, &values);
-    if stats {
-        let used = budget.saturating_sub(instance.remaining_fuel());
-        eprintln!("fuel used: {used} of {budget}");
-    }
-    // What it logged, even if it then failed.
-    let calls = instance.take_host_calls();
-    for call in &calls {
-        if let oxeon_runtime::HostCall::Log { site, args } = call
-            && let Some(site) = compiled.log_sites.get(*site as usize)
-        {
+    // What it logs is printed as it logs it.
+    let sites = std::sync::Arc::new(compiled.log_sites.clone());
+    instance.set_log_sink(Some(Box::new(move |site, args| {
+        if let Some(site) = sites.get(site as usize) {
             print_log(site, args);
         }
+    })));
+    if !frames.enabled() {
+        let results = instance.call(function, &values);
+        if stats {
+            let used = budget.saturating_sub(instance.remaining_fuel());
+            eprintln!("fuel used: {used} of {budget}");
+        }
+        let calls = instance.take_host_calls();
+        let results = results.map_err(|e| failure(&e, &calls, &compiled.log_sites))?;
+        return Ok(match (results.first(), &info.result) {
+            (Some(value), Some(ty)) => Some(format_value(*value, ty)),
+            _ => None,
+        });
     }
-    let results = results.map_err(|e| failure(&e, &calls, &compiled.log_sites))?;
-    Ok(match (results.first(), &info.result) {
-        (Some(value), Some(ty)) => Some(format_value(*value, ty)),
-        _ => None,
-    })
+    // Frames: the heap starts where it started for the first call.
+    let heap = instance.global_i32("oxeon_heap");
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let s = stop.clone();
+    // Without a handler (one is set already), Ctrl-C ends the process.
+    let _ = ctrlc::set_handler(move || s.store(true, std::sync::atomic::Ordering::SeqCst));
+    let period = frames
+        .fps
+        .map(|fps| std::time::Duration::from_secs_f64(1.0 / fps));
+    let start = std::time::Instant::now();
+    let mut most = 0;
+    let mut frame: u64 = 0;
+    while frames.frames.is_none_or(|n| frame < n) {
+        if stop.load(std::sync::atomic::Ordering::SeqCst) {
+            break;
+        }
+        if frame > 0 {
+            instance.refuel().map_err(|e| e.to_string())?;
+            if let Some(heap) = heap {
+                instance.set_global_i32("oxeon_heap", heap);
+            }
+        }
+        let mut values = values.clone();
+        if let Some(ty) = &frame_param {
+            values.push(parse_value(&frame.to_string(), ty)?);
+        }
+        let results = instance.call(function, &values);
+        most = most.max(budget.saturating_sub(instance.remaining_fuel()));
+        let calls = instance.take_host_calls();
+        results.map_err(|e| {
+            format!(
+                "frame {frame}: {}",
+                failure(&e, &calls, &compiled.log_sites)
+            )
+        })?;
+        frame += 1;
+        if let Some(period) = period {
+            let due = start + period.mul_f64(frame as f64);
+            let now = std::time::Instant::now();
+            if due > now && !stop.load(std::sync::atomic::Ordering::SeqCst) {
+                std::thread::sleep(due - now);
+            }
+        }
+    }
+    if stop.load(std::sync::atomic::Ordering::SeqCst) && std::io::stdout().is_terminal() {
+        // Undo colors and a hidden cursor, which animations often leave.
+        println!("\x1b[0m\x1b[?25h");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+    if stats {
+        eprintln!("frames: {frame}; most fuel in one frame: {most} of {budget}");
+    }
+    Ok(None)
+}
+
+/// Whether an Oxeon type name is an integer's.
+fn is_integer(ty: &str) -> bool {
+    matches!(
+        ty,
+        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
+    )
 }
 
 /// Why a call failed: its panic's message, if it panicked, or the trap.
@@ -722,6 +802,31 @@ struct SandboxArgs {
     /// Print the fuel the call used, and the settings it ran with
     #[arg(long)]
     stats: bool,
+}
+
+/// `oxeon run`'s options for calling a function frame after frame.
+#[derive(clap::Args, Debug, Default)]
+#[command(next_help_heading = "Frames")]
+struct FrameArgs {
+    /// Call the function this many times [default: until Ctrl-C, with --fps]
+    #[arg(long, value_name = "N")]
+    frames: Option<u64>,
+    /// Call the function this many times a second [default: as fast as it runs, with --frames]
+    #[arg(long, value_name = "RATE", value_parser = parse_fps)]
+    fps: Option<f64>,
+}
+
+impl FrameArgs {
+    fn enabled(&self) -> bool {
+        self.frames.is_some() || self.fps.is_some()
+    }
+}
+
+fn parse_fps(s: &str) -> Result<f64, String> {
+    match s.parse::<f64>() {
+        Ok(fps) if fps > 0.0 && fps <= 1000.0 => Ok(fps),
+        _ => Err("expected a rate from more than 0 to 1000".to_owned()),
+    }
 }
 
 /// The `oxeon.toml` for `file`: next to it, or in a folder above.

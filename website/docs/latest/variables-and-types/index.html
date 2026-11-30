@@ -87,7 +87,25 @@ score += <span class="n">10</span>;
 *m += <span class="n">1</span>;</code></pre>
 </figure>
 <p>Arrays, <code>[T; N]</code>, hold a fixed number of values of one type: <code>[1, 2, 3]</code>, or <code>[0; 16]</code> for 16 zeros. <code>N</code> must be a number or a constant (<code>const SIZE: usize = 4 * 4;</code>), at most 65,536. <code>a[i]</code> reads or changes an element and panics past the end; <code>for x in a</code>, <code>&amp;a</code> and <code>&amp;mut a</code> loop over them; patterns take them apart (<code>let [first, .., last] = a;</code>); <code>{:?}</code> prints them, and <code>==</code> and <code>&lt;</code> compare them element by element. Arrays have <code>Vec</code>&rsquo;s reading methods (<code>len</code>, <code>is_empty</code>, <code>iter</code>, <code>contains</code>, <code>first</code>, <code>last</code>, <code>get</code>, <code>binary_search</code>) and <code>sort</code>, <code>sort_unstable</code>, <code>sort_by_key</code>, <code>reverse</code> and <code>swap</code>; <code>to_vec()</code> copies one into a <code>Vec</code>.</p>
-<p>Slices (<code>&amp;[T]</code>) are planned. For lists that grow, use <code>Vec&lt;T&gt;</code> (see <a href="/docs/latest/standard-library/">Standard library</a>).</p>
+<p>A slice, <code>&amp;[T]</code> (or <code>&amp;mut [T]</code>), borrows a run of elements in a row: all of a <code>Vec</code> or an array, or part of one. A function that takes <code>&amp;[T]</code> takes a <code>&amp;Vec&lt;T&gt;</code> or a <code>&amp;[T; N]</code> too:</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">fn</span> <span class="f">sum</span>(xs: &amp;[<span class="t">i32</span>]) -&gt; <span class="t">i32</span> {
+    <span class="k">let</span> <span class="k">mut</span> t = <span class="n">0</span>;
+    <span class="k">for</span> x <span class="k">in</span> xs {
+        t += x;
+    }
+    t
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> v = <span class="f">vec!</span>[<span class="n">5</span>, <span class="n">3</span>, <span class="n">8</span>, <span class="n">1</span>];
+    <span class="k">let</span> total = <span class="f">sum</span>(&amp;v) + <span class="f">sum</span>(&amp;[<span class="n">1</span>, <span class="n">2</span>, <span class="n">3</span>]);
+    <span class="k">let</span> middle = &amp;v[<span class="n">1</span>..<span class="n">3</span>];      <span class="c">// [3, 8]; also &amp;v[2..], &amp;v[..2], &amp;v[..=1]</span>
+    <span class="k">let</span> (left, right) = v.<span class="f">split_at</span>(<span class="n">2</span>);
+    <span class="f">println!</span>(<span class="s">"{} {:?} {:?} {:?}"</span>, total, middle, left, right);
+}</code></pre>
+</figure>
+<p>A range outside the list panics, with Rust&rsquo;s messages. Slices have arrays&rsquo; methods (<code>len</code>, <code>iter</code>, <code>contains</code>, <code>first</code>, <code>get</code>, <code>sort</code>, <code>reverse</code>, <code>iter_mut</code>, ...), plus <code>split_at</code>, <code>windows</code> and <code>chunks</code>; <code>to_vec()</code> copies one into a <code>Vec</code>. Patterns match on their length: <code>[]</code>, <code>[one]</code>, <code>[first, .., last]</code>, <code>[head, rest @ ..]</code>. For lists that grow, use <code>Vec&lt;T&gt;</code> (see <a href="/docs/latest/standard-library/">Standard library</a>).</p>
 <h2 id="strings">Strings</h2>
 <p>Text is UTF-8, as in Rust. A string literal is a <code>&amp;str</code>: borrowed text. <code>String</code> owns text and grows (<code>String::new()</code>, <code>String::from("..")</code>, <code>push_str</code>, <code>push</code>, <code>+</code> and <code>+=</code>). A <code>&amp;String</code> passes where a <code>&amp;str</code> is expected, and a <code>String</code> has <code>str</code>&rsquo;s methods. <code>format!</code> builds a <code>String</code> like <code>println!</code> prints; <code>to_string()</code> and <code>parse()</code> convert numbers, <code>bool</code> and <code>char</code> to and from text. Strings compare with <code>==</code> and <code>&lt;</code>, <code>match</code> compares a <code>&amp;str</code> with string literals, and <code>{}</code> and <code>{:?}</code> print them. See <a href="/docs/latest/standard-library/">Standard library</a> for the methods.</p>
 <p>Like a <code>Vec</code>, a <code>String</code> lives in the call&rsquo;s memory, so components and resources can&rsquo;t hold one. Not yet: slicing text by position (<code>&amp;s[1..3]</code>), <code>&amp;mut str</code>, and Unicode-aware <code>char</code> classification (<code>is_alphabetic</code> and the like know ASCII).</p>

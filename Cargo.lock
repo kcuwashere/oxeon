@@ -2152,6 +2152,7 @@ version = "0.0.9"
 dependencies = [
  "clap",
  "clap_complete",
+ "ctrlc",
  "oxeon-compiler",
  "oxeon-diagnostics",
  "oxeon-package",

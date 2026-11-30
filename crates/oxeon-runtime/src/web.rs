@@ -324,6 +324,13 @@ impl ModInstance {
         std::mem::take(&mut state.calls)
     }
 
+    /// Sends logged messages to `sink` as they're logged, instead of
+    /// recording them as [`HostCall::Log`]s; `None` records them again.
+    /// Panics are still recorded.
+    pub fn set_log_sink(&mut self, sink: Option<crate::LogSink>) {
+        self.state.borrow_mut().log_sink = sink;
+    }
+
     /// Sets an exported mutable `i32` global; false if the module has none.
     pub fn set_global_i32(&mut self, name: &str, value: i32) -> bool {
         match self.global(name) {
@@ -372,6 +379,8 @@ struct HostState {
     next_provisional: u64,
     /// The arguments of the log message being sent.
     log_args: Vec<(u32, u64)>,
+    /// Where logged messages go as they're logged, if not into `calls`.
+    log_sink: Option<crate::LogSink>,
     rng: Option<crate::Rng>,
     memory: Option<WebAssembly::Memory>,
     /// The mod's heap pointer, for `format!`'s text.
@@ -536,7 +545,10 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
         Closure::<dyn FnMut(u32)>::new(move |site| {
             let mut state = s.borrow_mut();
             let args = std::mem::take(&mut state.log_args);
-            state.calls.push(HostCall::Log { site, args });
+            match &mut state.log_sink {
+                Some(sink) => sink(site, &args),
+                None => state.calls.push(HostCall::Log { site, args }),
+            }
         })
         .into_js_value(),
     );

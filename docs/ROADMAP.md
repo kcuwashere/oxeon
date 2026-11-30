@@ -111,6 +111,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Messages: `MessageReader<M>` and `MessageWriter<M>` for the game's message types (`expose_message_to_mods`) and for message types mods declare (shared between mods that declare them the same way)
 - [ ] Nested and non-primitive fields
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `oxeon.toml`
+- [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
+- [ ] Terminal input (keys, cursor) for `oxeon run`, behind a capability
 - [ ] Per-mod capabilities and a fuel budget per frame
 
 ## M5: Mod features
