@@ -1,7 +1,7 @@
 # Oxeon documentation
 
 Source: https://oxeon.dev/ . This file is generated from the pages of oxeon.dev, for AI tools and offline reading.
-Version: Oxeon 0.0.7 (the `oxeon` crates), VS Code extension 0.0.9. Repository: https://github.com/kcuwashere/oxeon
+Version: Oxeon 0.0.8 (the `oxeon` crates), VS Code extension 0.0.9. Repository: https://github.com/kcuwashere/oxeon
 
 Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
 
@@ -205,7 +205,7 @@ The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lex
 
 **Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.
 
-# Documentation (Oxeon 0.0.7)
+# Documentation (Oxeon 0.0.8)
 
 ## Introduction to Oxeon
 
@@ -274,7 +274,7 @@ Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` 
 
 ```sh
 cargo add bevy@0.20
-cargo add oxeon@0.0.6
+cargo add oxeon@0.0.8
 ```
 
 Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
@@ -386,13 +386,13 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 ### Hot reload
 
-Enable the `hot-reload` feature (`cargo add oxeon@0.0.6 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.8 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
 ### Give editors the game's types
 
-From the next release, the language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up.
+The language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up.
 
-For mods outside the game's crate, and with 0.0.6, set `bindings_file`: the plugin writes the game's bindings next to the mods, where the language server finds them (when both exist, the newer one is used):
+For mods outside the game's crate, set `bindings_file`: the plugin writes the game's bindings next to the mods, where the language server finds them (when both exist, the newer one is used):
 
 ```rust
 App::new().add_plugins(OxeonPlugin {
@@ -1538,7 +1538,7 @@ When a system runs, components and resources are copied into the mod's memory an
 
 ### Editors see the bindings
 
-With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. From the next release, the language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first.
+With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. The language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first.
 
 ### The game's own Oxeon code
 
@@ -1556,15 +1556,11 @@ The [playground](https://oxeon.dev/play/)'s game uses this for its builders and 
 
 `#[derive(Debug)]` on a mod's struct lets the logging macros print it with `{:?}` and `{:#?}`, laid out as Rust's derived `Debug` would. The game's exposed types and the math types can always be printed this way.
 
-### Coming in the next release
+### Mods' own types
 
-Merged, and in the next release after 0.0.6:
-
-- **Reflection for mods' own types**: a `ModTypes` resource describes every type a mod declares (its mod, fields, types, offsets, docs and Bevy `ComponentId`), and reads and writes their values as `DynamicStruct`, for inspectors and editor tools.
-- **Saving mods' data** by field name with serde, for save games and editor projects.
-- **Hot reloads that keep data** when a component's fields change.
-
-See the [changelog](https://oxeon.dev/docs/latest/changelog/).
+- **Reflection:** the `ModTypes` resource (`oxeon::reflect`) describes every type a mod declares (its mod, fields, types, offsets, docs and Bevy `ComponentId`), and reads and writes their values as `DynamicStruct`, for inspectors and editor tools.
+- **Saving mods' data** by field name with serde (`oxeon::save`), for save games and editor projects. See [Hot reload and saving](https://oxeon.dev/book/hot-reload-and-saving/).
+- **Hot reloads keep data** when a component's or resource's fields change: values move by field name, and `#[oxeon(was = "old")]` follows a rename.
 
 ## WebAssembly compilation
 
@@ -1674,7 +1670,7 @@ Everything a mod can reach is listed here. It has no file system, network or oth
 
 ### Runtime configuration
 
-`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.6`):
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.8`):
 
 ```rust
 use oxeon_runtime::RuntimeConfig;
@@ -1690,9 +1686,9 @@ App::new().add_plugins(OxeonPlugin {
 });
 ```
 
-### Capabilities and the CLI (next release)
+### Capabilities and the CLI
 
-Merged after 0.0.6: `RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
+`RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
 
 ```text
 error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
@@ -2039,9 +2035,7 @@ What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-run
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-### Unreleased
-
-Merged, not yet released:
+### 0.0.8 (VS Code extension 0.0.9)
 
 - Panics say why and where, in Rust's words: `panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2`, `panicked: called `Option::unwrap()` on a `None` value`, `attempt to divide by zero`. `panic!`, `unreachable!`, `todo!` and `unimplemented!` take a format string. In `oxeon run`, standalone programs, and `ModReport::Disabled`, instead of WebAssembly's trap with a backtrace. A panic's message needs no capability.
 - A `match` must cover every value, as in Rust: one that doesn't is an error (E0004) naming the patterns that aren't covered (`Shape::Circle(_)`, `101..=199`, `(false, false)`), and so is a `let` whose pattern might not match (E0005). Until now, a value no arm matched stopped the program at run time.
@@ -2064,7 +2058,7 @@ Merged, not yet released:
 - Programs of several files: `mod name;` loads `name.ox` (or `name/mod.ox`) as in Rust, in `oxeon check`, `build` and `run`; errors point into the file they're about. In such a program, a path to an unknown crate is an error (E0433). `rand` is visible from every module, as a crate.
 - More accurate float math: every function now gives exactly the results of Rust's `libm` crate (fdlibm's algorithms), except `exp2` and `cbrt`, within 1 ULP of it. `atanh` near ±1 was up to 169 ULP off (it used Rust's own shorter formula), and `powf` up to 732 ULP for extreme arguments.
 
-### 0.0.7 (VS Code extension 0.0.9)
+### 0.0.7 (VS Code extension 0.0.8; its changes are in 0.0.9)
 
 - Reflection for mods' own types: `oxeon::reflect::ModTypes`, with fields, types, offsets, docs and component ids, and values as `DynamicStruct`.
 - Saving and loading mods' data by field name with serde (`oxeon::save`).

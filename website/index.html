@@ -59,7 +59,7 @@
     <section class="hero">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.7</span></p>
+          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.8</span></p>
           <h1>Rust-like mods<br>for <span class="grad">Bevy games</span></h1>
           <p class="lede">
             Oxeon is a scripting language with Rust&rsquo;s syntax and ownership model.
@@ -102,11 +102,11 @@
         <ul class="features">
           <li class="feature">
             <div class="feature-head"><h3>Rust you already know</h3><span class="pill pill-wip">Type- and borrow-checked</span></div>
-            <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, pattern matching and <code>?</code>. A mod that sticks to the core also compiles as a native Bevy plugin.</p>
+            <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, exhaustive pattern matching, closures, iterators and <code>?</code>. A mod that sticks to the core also compiles as a native Bevy plugin. The <a href="/book/">Oxeon book</a> teaches it from the start.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">Limits and capabilities work</span></div>
-            <p>Each mod runs in its own WebAssembly instance with fuel and memory limits. The game chooses what mods may use (logging, commands, messages, resources, random numbers), and a mod that traps is disabled while the game keeps running.</p>
+            <p>Each mod runs in its own WebAssembly instance with fuel and memory limits. The game chooses what mods may use (logging, commands, messages, resources, random numbers), and a mod that panics is disabled, with Rust&rsquo;s message, while the game keeps running. Standalone programs built with <code>oxeon build</code> run in the same sandbox.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Bevy-native</h3><span class="pill pill-wip">Mods run in Bevy</span></div>
@@ -122,7 +122,7 @@
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Editor support</h3><span class="pill pill-wip">In progress</span></div>
-            <p>A language server and a VS Code extension: go to definition, completion, rename, hover, inlay hints, quick fixes and rustfmt-style formatting, plus type and borrow errors as you type, inferred types and completion after <code>.</code> from the type checker, and the game&rsquo;s types read from its Rust source.</p>
+            <p>A language server and a VS Code extension: go to definition, completion, rename, hover, inlay hints, quick fixes and rustfmt-style formatting, plus type and borrow errors as you type across a whole package, symbol search, the call hierarchy, <code>oxeon.toml</code> checking, and the game&rsquo;s types read from its Rust source.</p>
           </li>
         </ul>
       </div>
@@ -203,9 +203,9 @@
         <ol class="roadmap">
           <li class="done"><strong>Foundations</strong><span>Workspace, lexer, sandboxed runtime, Bevy asset loading</span></li>
           <li class="done"><strong>Parser</strong><span>The full Rust subset, with error recovery</span></li>
-          <li class="done"><strong>Editor tooling</strong><span>Language server and VS Code extension</span></li>
-          <li class="current"><strong>Semantics</strong><span>Name resolution, type checking with generics, closures and traits, MIR and the borrow checker done; lifetimes in signatures and associated types next</span></li>
-          <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, traits and <code>dyn Trait</code>, <code>Option</code>, <code>Result</code>, <code>Vec</code> and <code>Box</code> and operators on your own types compile; strings and SIMD next</span></li>
+          <li class="done"><strong>Editor tooling</strong><span>Language server and VS Code extension, packages and standalone programs with the <code>oxeon</code> command</span></li>
+          <li class="current"><strong>Semantics</strong><span>Name resolution, type checking with generics, closures and traits, associated types, exhaustiveness, MIR and the borrow checker done; lifetimes in signatures and supertraits next</span></li>
+          <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, traits and <code>dyn Trait</code>, <code>Option</code>, <code>Result</code>, <code>Vec</code>, <code>Box</code>, iterators and operators on your own types compile; strings and arrays next</span></li>
           <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings, <code>Commands</code>, resources, messages, their own components and resources, logging and the game&rsquo;s <code>Transform</code>; a browser runtime for web builds; more schedules and parallel systems next</span></li>
           <li class="current"><strong>Mod features</strong><span>Hot reload that keeps mods&rsquo; data, and saving it, done; async and sandboxed macros next</span></li>
         </ol>
