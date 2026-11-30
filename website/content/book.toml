@@ -1,0 +1,40 @@
+# The Oxeon book (website/content/book/<slug>.md), in order. Each chapter
+# starts with `# Title` and a `> description` line.
+#
+# Code blocks: ```oxeon,program is a package's src/main.ox, compiled and run
+# by crates/oxeon-compiler/tests/book.rs; the ```text,output block after it
+# must be what it prints. ```oxeon,fail must not compile, with the first line
+# of the ```text,error block after it among its errors. ```oxeon is a mod,
+# compiled against the docs' example game by crates/oxeon/tests/docs.rs.
+# ```oxeon,ignore isn't compiled (code split across files).
+
+[[part]]
+title = "Getting started"
+chapters = ["introduction", "installation", "first-package", "a-dice-game"]
+
+[[part]]
+title = "The language"
+chapters = [
+    "variables-and-types",
+    "functions",
+    "control-flow",
+    "ownership",
+    "structs",
+    "enums-and-match",
+    "option-and-result",
+    "collections",
+    "generics-and-traits",
+    "closures-and-iterators",
+]
+
+[[part]]
+title = "Programs"
+chapters = ["modules-and-packages", "the-sandbox", "experimental-features"]
+
+[[part]]
+title = "Modding Bevy games"
+chapters = ["mods", "systems-and-queries", "resources-commands-messages", "hot-reload-and-saving"]
+
+[[part]]
+title = "Appendix"
+chapters = ["differences-from-rust", "tools"]

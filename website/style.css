@@ -382,3 +382,8 @@ h2 { font-size: clamp(30px, 4vw, 40px); font-weight: 750; }
   .docs-nav { position: static; max-height: none; border-bottom: 1px solid var(--ink-800); padding-bottom: 8px; }
   .docs-nav ul { display: flex; flex-wrap: wrap; gap: 2px 4px; }
 }
+
+/* The book's table of contents. */
+.book-contents li {
+  margin: 0.45rem 0;
+}

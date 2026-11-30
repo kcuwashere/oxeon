@@ -632,7 +632,7 @@ The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error
 
 ### Not yet
 
-These parse but don't compile to WebAssembly yet: strings (`&str`, `String`) as values, slices, iterator chains, `async`/`.await`, `macro_rules!`, and modules in other files (`mod name;`). See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
+These parse but don't compile to WebAssembly yet: strings (`&str`, `String`) as values, arrays and slices, `async`/`.await`, and `macro_rules!`. See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
 
 ## Variables and types
 
@@ -2041,6 +2041,9 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- [The Oxeon book](https://oxeon.dev/book/): the language, packages, the sandbox and modding Bevy games, chapter by chapter. Every example in it is compiled and run by the tests.
+- `Option` and `Result` are `Copy` when what they hold is, and a generic `T: Copy` is copied instead of moved, as in Rust.
+- `&Box<T>` coerces to `&T` (deref coercion through a box), `for _ in 0..n` compiles, and closures take patterns as parameters (`.map(|(a, b)| a * b)`), also on a `zip`'s items.
 - Quick fixes: "Add the missing fields" (`y: todo!()` for each) on a struct literal missing some, and "Add missing match arms" (`Enum::Variant => todo!(),`) on a `match` over an enum without a catch-all arm.
 - The language server: **Run** and **Check** code lenses above a package's `main`, workspace symbol search, the call hierarchy (incoming and outgoing calls, across files), and a quick fix importing a name defined elsewhere in the program (`use crate::shapes::area;`).
 - The language server analyzes a package (or a mod with `mod name;`) as a whole: errors in all its files as you type, and go to definition, references, implementations, rename and hover across files and dependencies, with unsaved changes.
@@ -2110,6 +2113,2543 @@ Merged, not yet released:
 ### 0.0.1
 
 - The parser, the language server and the VS Code extension.
+
+# The Oxeon book
+
+## 1. Introduction
+
+Page: https://oxeon.dev/book/introduction/
+
+What Oxeon is, who this book is for, and how to read it.
+
+Oxeon is a programming language with Rust's syntax and semantics, made for two jobs:
+
+- **Modding games built with [Bevy](https://bevyengine.org).** A mod is Oxeon code that the game loads, compiles and runs while it plays. Mods use Bevy's own ECS: their systems take `Query`, `Res`, `Commands` and messages, like the game's systems do.
+- **Small standalone programs** that run in a sandbox: tools, simulations, puzzles, anything that computes.
+
+Either way, Oxeon code is compiled to WebAssembly and runs in a sandbox. It can only do what its host allows. A program that loops forever runs out of fuel and stops, and one that asks for too much memory is refused. A mod that crashes is stopped while the game keeps running.
+
+### Who this book is for
+
+You don't need to know Rust. The book starts from your first program and introduces each part of the language with examples. If you do know Rust, you'll recognize almost everything. Skim the language chapters, and read [Differences from Rust](https://oxeon.dev/book/differences-from-rust/) for what's missing or different.
+
+If you're here to mod a game, the chapters on the language come first, because mods are written in it. Then [Modding Bevy games](https://oxeon.dev/book/mods/) shows how a mod plugs into a game.
+
+### How to read it
+
+Read the chapters in order, or jump to the one you need. Every program in the book is compiled and run by Oxeon's test suite, and what it prints is checked against what the book shows. So the examples work, and they keep working as Oxeon changes.
+
+Programs look like this, with their output after them:
+
+```rust
+fn main() {
+    println!("Hello from the book!");
+}
+```
+
+```text
+Hello from the book!
+```
+
+Some examples show code that doesn't compile, to explain an error. The error follows them:
+
+```rust
+fn main() {
+    let x: i32 = true;
+}
+```
+
+```text
+error: mismatched types: expected `i32`, found `bool`
+```
+
+You can try every example in the [playground](https://oxeon.dev/play/) (mods), or with the `oxeon` command (programs), which the next chapter installs.
+
+Oxeon is young. Some of Rust isn't there yet, most notably strings and arrays: for now, text appears only in `println!` and the other logging macros. The book only uses what works today, and says so where something is planned.
+
+## 2. Installation
+
+Page: https://oxeon.dev/book/installation/
+
+Installing the oxeon command and the editor support, or trying Oxeon in the browser.
+
+### The oxeon command
+
+`oxeon` compiles, runs and formats Oxeon code, and manages packages (like `cargo` does for Rust). Install it with Rust's `cargo`:
+
+```sh
+cargo install oxeon-cli
+oxeon --version
+```
+
+If you don't have `cargo`, install Rust from [rustup.rs](https://rustup.rs) first. You only need it to install `oxeon`: Oxeon programs don't use Rust's compiler.
+
+### Editor support
+
+The Oxeon extension for VS Code (`oxeon.oxeon`, on the Marketplace and Open VSX) gives you errors as you type, completion, go to definition, rename, hover with types and docs, formatting on save, and **Run** and **Check** buttons above `main`. It includes the language server, so there's nothing else to install. Other editors can use the same language server, `oxeon-lsp` (`cargo install oxeon-lsp`).
+
+Shell completion for `oxeon`: `source <(oxeon completions bash)` (or `zsh`, `fish`, `powershell`).
+
+### Without installing anything
+
+The [playground](https://oxeon.dev/play/) runs the compiler, the language server and a small game in your browser. You write mods for the game there, and they run as you type.
+
+### Modding a game
+
+To load mods into your own Bevy game, add the `oxeon` crate to it. [Mods](https://oxeon.dev/book/mods/) shows how. To write mods for someone else's game, you need only the game, and an editor with the extension.
+
+## 3. Your first package
+
+Page: https://oxeon.dev/book/first-package/
+
+Making a package with oxeon new, running it, and building a standalone executable.
+
+### Hello, world
+
+Make a package:
+
+```sh
+oxeon new hello
+cd hello
+```
+
+`oxeon new` creates a folder with this in it:
+
+```text
+hello/
+├── oxeon.toml       the package's settings
+├── .gitignore
+└── src/
+    └── main.ox      the program
+```
+
+`src/main.ox` is a program that says hello:
+
+```rust
+fn main() {
+    println!("Hello, world!");
+}
+```
+
+```text
+Hello, world!
+```
+
+Run it:
+
+```sh
+oxeon run
+```
+
+`oxeon run` compiles the package and calls its `main` function. A program starts there. `fn main() { .. }` declares a function named `main` that takes nothing, and `println!` prints a line. (The `!` means it's a macro: it takes a format string, like `"{} apples"`, and the values for it.)
+
+### oxeon.toml
+
+```toml
+[package]
+name = "hello"
+version = "0.1.0"
+
+[dependencies]
+```
+
+That's the package's name and version. Its dependencies, other packages it uses, are listed under `[dependencies]` (see [Modules and packages](https://oxeon.dev/book/modules-and-packages/)). The file can also set the sandbox the program runs in, as [The sandbox](https://oxeon.dev/book/the-sandbox/) explains.
+
+### The commands
+
+In the package's folder (or any folder inside it):
+
+| Command | What it does |
+|---|---|
+| `oxeon run` | Compiles the program and runs `main` |
+| `oxeon check` | Reports errors, without running anything |
+| `oxeon build` | Writes `target/hello`, a standalone executable |
+| `oxeon fmt` | Formats every `.ox` file in `src/` |
+
+`oxeon build` makes an executable you can run on its own, on any machine of the same kind, with nothing installed:
+
+```sh
+oxeon build
+./target/hello
+```
+
+It runs the program in the same sandbox as `oxeon run`.
+
+### Errors
+
+Change `main` to have a mistake in it:
+
+```rust
+fn main() {
+    let count = 3;
+    println!("{}", cuont);
+}
+```
+
+```text
+error: cannot find value `cuont` in this scope
+```
+
+`oxeon check` (and `oxeon run`) shows where it is, and suggests the name you probably meant:
+
+```text
+error: cannot find value `cuont` in this scope
+ --> src/main.ox:3:20
+  |
+3 |     println!("{}", cuont);
+  |                    ^^^^^
+  |
+  = help: a similar name exists: `count`
+```
+
+In VS Code, the same error shows as you type, with a quick fix that replaces the name.
+
+## 4. A dice game
+
+Page: https://oxeon.dev/book/a-dice-game/
+
+A first real program: random numbers, variables, loops and functions, before the chapters that explain each one.
+
+This chapter writes a small program without explaining every detail: the following chapters do that. The game: roll two dice until they show a double, counting the rolls.
+
+### Rolling a die
+
+```oxeon,program seed=1
+fn main() {
+    let die: u32 = rand::random_range(1..=6);
+    println!("You rolled {die}");
+}
+```
+
+```text
+You rolled 6
+```
+
+`let die: u32 = ..` makes a variable named `die`, holding a `u32`: an unsigned 32-bit integer. `rand::random_range(1..=6)` picks a number from 1 to 6, both included. `{die}` in the format string prints the variable.
+
+The number is random, so your run prints whatever it rolled. This chapter's runs use a fixed seed for the random numbers, so they print the same numbers every time; `oxeon run --seed 1` does that too.
+
+### Rolling until a double
+
+```oxeon,program seed=1
+fn roll() -> u32 {
+    rand::random_range(1..=6)
+}
+
+fn main() {
+    let mut rolls = 0;
+    loop {
+        let a = roll();
+        let b = roll();
+        rolls += 1;
+        println!("{a} and {b}");
+        if a == b {
+            break;
+        }
+    }
+    println!("A double after {rolls} rolls!");
+}
+```
+
+```text
+6 and 2
+1 and 6
+4 and 3
+4 and 4
+A double after 4 rolls!
+```
+
+A few new things:
+
+- `fn roll() -> u32` is a function that returns a `u32`. Its last expression, with no `;` after it, is what it returns.
+- `let mut rolls = 0;` makes a variable that can change (`mut`). Variables can't change unless they say so.
+- `loop { .. }` repeats forever, until `break` leaves it.
+- `if a == b { .. }` runs its block when the condition is true.
+
+### Counting the rolls
+
+Let's roll a thousand times and count how often each total comes up, keeping the counts in a `Vec`, a list that grows:
+
+```oxeon,program seed=1
+fn roll() -> u32 {
+    rand::random_range(1..=6)
+}
+
+fn main() {
+    // How many times each total, 2 to 12, came up (index 0 and 1 unused).
+    let mut counts = vec![0; 13];
+    for _ in 0..1000 {
+        let total = roll() + roll();
+        counts[total as usize] += 1;
+    }
+    let mut best = 2;
+    for total in 2..13 {
+        if counts[total] > counts[best] {
+            best = total;
+        }
+    }
+    println!("Most common total: {best}");
+    let sevens = counts[7];
+    println!("Sevens: {sevens} of 1000");
+}
+```
+
+```text
+Most common total: 7
+Sevens: 149 of 1000
+```
+
+`vec![0; 13]` is a list of thirteen zeros. `for total in 2..13` runs its body with `total` set to 2, 3, and so on up to 12. `counts[total]` reads an element, and `total as usize` converts the total to the type indexes are.
+
+Seven comes up most, as it should: there are six ways to roll a seven, and only one way to roll a two.
+
+That's a complete program, using most of what the next chapters explain: variables and their types, functions, control flow, and collections.
+
+## 5. Variables and types
+
+Page: https://oxeon.dev/book/variables-and-types/
+
+let and mut, shadowing, constants, the number types, bool and char, tuples, and how types are inferred.
+
+### Variables
+
+`let` gives a value a name. A variable can't change unless it's declared `mut`:
+
+```rust
+fn main() {
+    let lives = 3;
+    let mut score = 0;
+    score += 10;
+    score += 5;
+    println!("{lives} lives, {score} points");
+}
+```
+
+```text
+3 lives, 15 points
+```
+
+Changing `lives` is an error, because it isn't `mut`:
+
+```rust
+fn main() {
+    let lives = 3;
+    lives -= 1;
+}
+```
+
+```text
+error: cannot assign twice to immutable variable `lives`
+```
+
+A new `let` with the same name *shadows* the old variable: it's a new variable, which can even have another type.
+
+```rust
+fn main() {
+    let speed = 2;
+    let speed = speed * 10;
+    let speed = speed as f32 / 3.0;
+    println!("{speed:.2}");
+}
+```
+
+```text
+6.67
+```
+
+`{speed:.2}` prints the number with two decimals. The format strings are Rust's: `{}` for a value, `{:?}` for a debug view, width and precision, and the variable's name inside the braces.
+
+### Constants
+
+`const` declares a value that never changes, known when the program compiles. Its type is always written:
+
+```rust
+const MAX_LIVES: u32 = 5;
+const GRAVITY: f32 = 9.81;
+
+fn main() {
+    println!("{MAX_LIVES} lives, gravity {GRAVITY}");
+}
+```
+
+```text
+5 lives, gravity 9.81
+```
+
+### Numbers
+
+| Integers | Signed | Unsigned |
+|---|---|---|
+| 8 bits | `i8` | `u8` |
+| 16 bits | `i16` | `u16` |
+| 32 bits | `i32` | `u32` |
+| 64 bits | `i64` | `u64` |
+| pointer-sized | `isize` | `usize` |
+
+Floats are `f32` and `f64`. A whole number literal is an `i32` unless something says otherwise, and one with a `.` is an `f64`. A suffix picks the type: `5u8`, `2.5f32`. `_` separates digits: `1_000_000`.
+
+`as` converts between number types:
+
+```rust
+fn main() {
+    let big: u32 = 300;
+    let small = big as u8;
+    let ratio = 7 as f32 / 2.0;
+    let rounded = ratio as i32;
+    println!("{small} {ratio} {rounded}");
+}
+```
+
+```text
+44 3.5 3
+```
+
+`300 as u8` keeps the low 8 bits (300 - 256 = 44); a float becomes an integer by dropping its fraction. Integer arithmetic wraps around when it overflows, so `255u8 + 1` is 0. Dividing an integer by zero stops the program.
+
+Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `sqrt`, `sin`, `powf`, `floor`, `round` and the rest.
+
+```rust
+fn main() {
+    let x: f64 = 2.0;
+    println!("{:.4} {} {}", x.sqrt(), (-7i32).abs(), 3i32.pow(4));
+}
+```
+
+```text
+1.4142 7 81
+```
+
+### bool and char
+
+`bool` is `true` or `false`; `&&`, `||` and `!` combine them. `char` is one Unicode character, in single quotes:
+
+```rust
+fn main() {
+    let raining = true;
+    let cold = false;
+    let grade = 'B';
+    println!("{} {} {grade}", raining && !cold, raining || cold);
+}
+```
+
+```text
+true true B
+```
+
+### Tuples
+
+A tuple groups a few values of any types. Its parts are `.0`, `.1` and so on, or a `let` takes it apart:
+
+```rust
+fn main() {
+    let point = (3, 4.5, 'x');
+    let (a, b, c) = point;
+    println!("{} {b} {c} {a}", point.0);
+}
+```
+
+```text
+3 4.5 x 3
+```
+
+`()`, the empty tuple, is the "unit" value: what a function that returns nothing returns.
+
+### Inference
+
+Oxeon works out most types from how values are used, as Rust does, so you only write a type where it matters: function signatures, constants, and where a value could be several types.
+
+```rust
+fn main() {
+    let mut list = Vec::new();
+    list.push(1.5);
+    let total = list[0] * 2.0;
+    println!("{total}");
+}
+```
+
+```text
+3
+```
+
+`list` is a `Vec<f64>`, from the value pushed into it. When a number's type can't be worked out, it's an `i32` (or an `f64` with a `.`).
+
+Strings and arrays are planned: for now, text appears only in `println!` and the other logging macros, and lists are `Vec`s (see [Collections](https://oxeon.dev/book/collections/)).
+
+## 6. Functions
+
+Page: https://oxeon.dev/book/functions/
+
+Declaring functions, parameters and return values, expressions and statements, and recursion.
+
+### Declaring a function
+
+```rust
+fn area(width: f32, height: f32) -> f32 {
+    width * height
+}
+
+fn greet(times: u32) {
+    for _ in 0..times {
+        println!("hi");
+    }
+}
+
+fn main() {
+    greet(2);
+    println!("{}", area(3.0, 4.5));
+}
+```
+
+```text
+hi
+hi
+13.5
+```
+
+Each parameter's type is written. `-> f32` is what the function returns; without it, it returns `()`. Functions can be declared in any order.
+
+### Expressions and statements
+
+A block's last expression, with no `;` after it, is its value. That's what a function returns, and it works anywhere a value is expected:
+
+```rust
+fn sign(x: i32) -> i32 {
+    if x > 0 {
+        1
+    } else if x < 0 {
+        -1
+    } else {
+        0
+    }
+}
+
+fn main() {
+    let y = {
+        let a = 3;
+        a * a + 1
+    };
+    println!("{} {} {y}", sign(-5), sign(0));
+}
+```
+
+```text
+-1 0 10
+```
+
+`return value;` leaves a function early:
+
+```rust
+fn first_even(a: i32, b: i32) -> i32 {
+    if a % 2 == 0 {
+        return a;
+    }
+    b
+}
+
+fn main() {
+    println!("{} {}", first_even(4, 7), first_even(3, 8));
+}
+```
+
+```text
+4 8
+```
+
+A `;` after the last expression makes it a statement, and the block's value is `()`. Returning a number from a function that says `-> i32` and ending with a `;` is a common mistake:
+
+```rust
+fn double(x: i32) -> i32 {
+    x * 2;
+}
+
+fn main() {
+    println!("{}", double(2));
+}
+```
+
+```text
+error: mismatched types: expected `i32`, found `()`
+```
+
+### Recursion
+
+A function can call itself:
+
+```rust
+fn fib(n: u64) -> u64 {
+    if n < 2 { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+fn main() {
+    println!("{}", fib(20));
+}
+```
+
+```text
+6765
+```
+
+Every call costs fuel (see [The sandbox](https://oxeon.dev/book/the-sandbox/)), so a recursion that never ends stops when the fuel runs out, instead of hanging.
+
+### Constant functions
+
+`const fn` can be called in a `const`: the value is worked out when the program compiles.
+
+```rust
+const fn kib(n: u32) -> u32 {
+    n * 1024
+}
+
+const BUFFER: u32 = kib(16);
+
+fn main() {
+    println!("{BUFFER}");
+}
+```
+
+```text
+16384
+```
+
+## 7. Control flow
+
+Page: https://oxeon.dev/book/control-flow/
+
+if and else, loop, while and for, break and continue with labels and values.
+
+### if
+
+```rust
+fn main() {
+    let temperature = 31;
+    if temperature > 30 {
+        println!("hot");
+    } else if temperature < 10 {
+        println!("cold");
+    } else {
+        println!("fine");
+    }
+    let label = if temperature % 2 == 0 { 0 } else { 1 };
+    println!("{label}");
+}
+```
+
+```text
+hot
+1
+```
+
+The condition must be a `bool`; there's no "truthy" number. `if` is an expression, so both branches of a value-producing `if` have the same type.
+
+### loop
+
+`loop` repeats until `break`. `break value` makes the loop an expression with that value:
+
+```rust
+fn main() {
+    let mut n = 27;
+    let mut steps = 0;
+    let steps_to_one = loop {
+        if n == 1 {
+            break steps;
+        }
+        n = if n % 2 == 0 { n / 2 } else { 3 * n + 1 };
+        steps += 1;
+    };
+    println!("{steps_to_one}");
+}
+```
+
+```text
+111
+```
+
+### while
+
+```rust
+fn main() {
+    let mut n = 1;
+    while n < 1000 {
+        n *= 3;
+    }
+    println!("{n}");
+}
+```
+
+```text
+2187
+```
+
+### for
+
+`for` goes through a range, a `Vec`, or any other iterator (see [Closures and iterators](https://oxeon.dev/book/closures-and-iterators/)). `a..b` counts from `a` up to, not including, `b`; `a..=b` includes `b`.
+
+```rust
+fn main() {
+    let mut sum = 0;
+    for i in 1..=10 {
+        sum += i;
+    }
+    println!("{sum}");
+    for i in (0..3).rev() {
+        println!("{i}...");
+    }
+    println!("liftoff");
+}
+```
+
+```text
+55
+2...
+1...
+0...
+liftoff
+```
+
+### break and continue
+
+`continue` skips to the next round. A label (`'name:`) on a loop lets `break` or `continue` leave an outer loop:
+
+```rust
+fn main() {
+    let mut found = (0, 0);
+    'search: for a in 1..20 {
+        for b in a..20 {
+            if a * b == 36 && b - a == 5 {
+                found = (a, b);
+                break 'search;
+            }
+            if b > 12 {
+                continue 'search;
+            }
+        }
+    }
+    println!("{} x {}", found.0, found.1);
+}
+```
+
+```text
+4 x 9
+```
+
+`match`, which picks a branch by the shape of a value, gets its own chapter: [Enums and match](https://oxeon.dev/book/enums-and-match/).
+
+## 8. Ownership and borrowing
+
+Page: https://oxeon.dev/book/ownership/
+
+Moves, copies, references, mutable references, and the borrow checker's rules.
+
+Oxeon manages memory the way Rust does: every value has one owner, and other code *borrows* it through references. The compiler checks the rules, so programs can't use a value after it's been moved away or change something while it's being read.
+
+### Moves
+
+Assigning a value or passing it to a function *moves* it: the new owner has it, and the old name can't be used any more.
+
+```rust
+struct Ship {
+    fuel: u32,
+}
+
+fn launch(ship: Ship) -> u32 {
+    ship.fuel
+}
+
+fn main() {
+    let ship = Ship { fuel: 10 };
+    launch(ship);
+    println!("{}", ship.fuel);
+}
+```
+
+```text
+error: use of moved value `ship`
+```
+
+### Copies
+
+Small values that are just bits (numbers, `bool`, `char`, and tuples of them) are *copied* instead: both names stay usable. A struct or enum is copied too if it says `#[derive(Clone, Copy)]`.
+
+```rust
+#[derive(Clone, Copy)]
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let a = 5;
+    let b = a;
+    let p = Point { x: 1, y: 2 };
+    let q = p;
+    println!("{a} {b} {} {}", p.x, q.y);
+}
+```
+
+```text
+5 5 1 2
+```
+
+### References
+
+`&value` borrows a value without taking it. The function reads it through the reference, and the owner keeps it:
+
+```rust
+struct Ship {
+    fuel: u32,
+}
+
+fn fuel_of(ship: &Ship) -> u32 {
+    ship.fuel
+}
+
+fn main() {
+    let ship = Ship { fuel: 10 };
+    let a = fuel_of(&ship);
+    let b = fuel_of(&ship);
+    println!("{a} {b} {}", ship.fuel);
+}
+```
+
+```text
+10 10 10
+```
+
+`&mut value` borrows it to change it:
+
+```rust
+struct Ship {
+    fuel: u32,
+}
+
+fn refuel(ship: &mut Ship, amount: u32) {
+    ship.fuel += amount;
+}
+
+fn main() {
+    let mut ship = Ship { fuel: 10 };
+    refuel(&mut ship, 5);
+    refuel(&mut ship, 1);
+    println!("{}", ship.fuel);
+}
+```
+
+```text
+16
+```
+
+### The rules
+
+At any moment a value has either any number of `&` references, or exactly one `&mut` reference, but not both. That's what makes it safe to change something through a `&mut`: nothing else is reading it.
+
+```rust
+fn main() {
+    let mut score = 10;
+    let reader = &score;
+    let writer = &mut score;
+    *writer += 1;
+    println!("{}", *reader);
+}
+```
+
+```text
+error: cannot borrow `score` as mutable because it is also borrowed
+```
+
+A borrow lasts only as long as the reference is used, so this is fine: `reader` isn't used after `writer` starts.
+
+```rust
+fn main() {
+    let mut score = 10;
+    let reader = &score;
+    println!("{}", *reader);
+    let writer = &mut score;
+    *writer += 1;
+    println!("{score}");
+}
+```
+
+```text
+10
+11
+```
+
+`*` reads or writes the value behind a reference. Field access and method calls go through references on their own (`ship.fuel` works on a `&Ship`), so you mostly write `*` with numbers.
+
+A reference can't outlive what it points to. Returning a reference to a function's own variable is an error, because the variable is gone when the function returns.
+
+## 9. Structs
+
+Page: https://oxeon.dev/book/structs/
+
+Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy and Default.
+
+### Defining and using a struct
+
+```rust
+struct Player {
+    health: i32,
+    speed: f32,
+    alive: bool,
+}
+
+fn main() {
+    let mut p = Player { health: 100, speed: 1.5, alive: true };
+    p.health -= 30;
+    let alive = p.alive;
+    let fast = Player { health: 50, speed: 3.0, alive };
+    println!("{} {} {}", p.health, fast.speed, fast.alive);
+}
+```
+
+```text
+70 3 true
+```
+
+When a variable has the same name as a field, it can be written once: `Player { health: 50, speed: 3.0, alive }` uses the variable `alive` for the field `alive`. (Rust's `..other` to take the remaining fields from another value is planned.)
+
+Tuple structs have unnamed fields, and unit structs have none:
+
+```rust
+struct Meters(f32);
+struct Marker;
+
+fn main() {
+    let d = Meters(12.5);
+    let _m = Marker;
+    println!("{}", d.0 * 2.0);
+}
+```
+
+```text
+25
+```
+
+### Methods
+
+`impl` gives a type methods. A method's first parameter is `self`, `&self` or `&mut self`: the value it's called on, taken, borrowed, or borrowed to change.
+
+```rust
+struct Counter {
+    count: u32,
+}
+
+impl Counter {
+    /// A counter at zero (an associated function: no `self`).
+    fn new() -> Counter {
+        Counter { count: 0 }
+    }
+
+    fn tick(&mut self) {
+        self.count += 1;
+    }
+
+    fn is_even(&self) -> bool {
+        self.count % 2 == 0
+    }
+}
+
+fn main() {
+    let mut c = Counter::new();
+    c.tick();
+    c.tick();
+    c.tick();
+    println!("{} {}", c.count, c.is_even());
+}
+```
+
+```text
+3 false
+```
+
+Functions without `self` are called on the type: `Counter::new()`. Inside an `impl`, `Self` is the type itself.
+
+### Derives
+
+`#[derive(..)]` gives a struct standard behavior:
+
+- `Debug` lets `{:?}` print it.
+- `Clone` and `Copy` make it copied rather than moved (see [Ownership](https://oxeon.dev/book/ownership/)).
+- `Default` lets a mod's resources start at their defaults (`app.init_resource::<T>()`, in [Resources, commands and messages](https://oxeon.dev/book/resources-commands-messages/)).
+
+```rust
+#[derive(Debug, Clone, Copy)]
+struct Stats {
+    attack: u32,
+    defense: u32,
+}
+
+fn main() {
+    let a = Stats { attack: 5, defense: 2 };
+    let b = a;
+    println!("{a:?}");
+    println!("{:?}", (b.attack, b.defense));
+}
+```
+
+```text
+Stats { attack: 5, defense: 2 }
+(5, 2)
+```
+
+`{:#?}` prints it over several lines, indented.
+
+## 10. Enums and match
+
+Page: https://oxeon.dev/book/enums-and-match/
+
+Enums with data, match and its patterns, if let, while let and let else.
+
+### Enums
+
+An enum is a type whose value is one of several variants. Variants can hold data:
+
+```rust
+enum Shape {
+    Circle(f32),
+    Rect { w: f32, h: f32 },
+    Point,
+}
+
+fn area(s: &Shape) -> f32 {
+    match s {
+        Shape::Circle(r) => 3.14 * r * r,
+        Shape::Rect { w, h } => w * h,
+        Shape::Point => 0.0,
+    }
+}
+
+fn main() {
+    let shapes = vec![Shape::Circle(1.0), Shape::Rect { w: 2.0, h: 3.0 }, Shape::Point];
+    for s in &shapes {
+        println!("{}", area(s));
+    }
+}
+```
+
+```text
+3.14
+6
+0
+```
+
+### match
+
+`match` compares a value against patterns, top to bottom, and runs the first arm that fits. Patterns can be literals, ranges, `|` alternatives, `_` (anything), bindings with `@`, and guards with `if`:
+
+```rust
+fn describe(n: i32) -> u32 {
+    match n {
+        0 => 0,
+        1 | 2 | 3 => 1,
+        4..=9 => 2,
+        x if x < 0 => 3,
+        big @ 10..=99 => 4 + big as u32 % 2,
+        _ => 9,
+    }
+}
+
+fn main() {
+    println!(
+        "{} {} {} {} {} {}",
+        describe(0),
+        describe(2),
+        describe(7),
+        describe(-4),
+        describe(15),
+        describe(500)
+    );
+}
+```
+
+```text
+0 1 2 3 5 9
+```
+
+Every `match` is an expression, so its arms have the same type. Tuples and structs can be matched by shape:
+
+```rust
+fn side(point: (i32, i32)) -> u32 {
+    match point {
+        (0, 0) => 0,
+        (x, y) if x > 0 && y > 0 => 1,
+        (x, _) if x > 0 => 2,
+        _ => 3,
+    }
+}
+
+fn main() {
+    println!("{} {} {}", side((0, 0)), side((3, -2)), side((-1, 4)));
+}
+```
+
+```text
+0 2 3
+```
+
+In VS Code, a `match` on an enum that leaves out variants has a quick fix, **Add missing match arms**.
+
+### if let, while let and let else
+
+When only one pattern matters, `if let` is shorter than `match`:
+
+```rust
+enum Event {
+    Key(char),
+    Click(i32, i32),
+}
+
+fn main() {
+    let events = vec![Event::Click(1, 2), Event::Key('q'), Event::Click(5, 5)];
+    for e in &events {
+        if let Event::Click(x, y) = e {
+            println!("click at {x},{y}");
+        }
+    }
+}
+```
+
+```text
+click at 1,2
+click at 5,5
+```
+
+`while let` loops as long as the pattern matches, and `let .. else` binds a pattern or leaves the function:
+
+```rust
+fn half(n: i32) -> Option<i32> {
+    if n % 2 == 0 { Some(n / 2) } else { None }
+}
+
+fn halvings(start: i32) -> u32 {
+    let mut n = start;
+    let mut count = 0;
+    while let Some(h) = half(n) {
+        n = h;
+        count += 1;
+        if n == 0 {
+            break;
+        }
+    }
+    count
+}
+
+fn must_be_even(n: i32) -> i32 {
+    let Some(h) = half(n) else {
+        return -1;
+    };
+    h
+}
+
+fn main() {
+    println!("{} {} {}", halvings(40), must_be_even(10), must_be_even(7));
+}
+```
+
+```text
+3 5 -1
+```
+
+Oxeon doesn't check yet that a `match` covers every case: a value no arm matches stops the program. Rust's check is planned.
+
+## 11. Option and Result
+
+Page: https://oxeon.dev/book/option-and-result/
+
+Values that may be missing, operations that may fail, and the ? operator.
+
+### Option
+
+`Option<T>` is either `Some(value)` or `None`. It's how Oxeon says "maybe": there's no null, so a value that might be missing has a type that says so, and you have to handle `None` to get at it.
+
+```rust
+fn find_even(list: &Vec<i32>) -> Option<i32> {
+    for x in list {
+        if x % 2 == 0 {
+            return Some(*x);
+        }
+    }
+    None
+}
+
+fn main() {
+    let a = vec![3, 7, 8, 5];
+    let b = vec![1, 9];
+    match find_even(&a) {
+        Some(x) => println!("found {x}"),
+        None => println!("none"),
+    }
+    println!("{}", find_even(&b).unwrap_or(-1));
+}
+```
+
+```text
+found 8
+-1
+```
+
+`Option` has the methods you'd expect from Rust: `is_some`, `is_none`, `unwrap` (stops the program on `None`), `unwrap_or`, `unwrap_or_else`, `map`, `and_then`, `map_or`, `ok_or`, `is_some_and`, `take`.
+
+```rust
+fn main() {
+    let maybe: Option<i32> = Some(4);
+    let doubled = maybe.map(|x| x * 2);
+    let nothing: Option<i32> = None;
+    println!("{} {} {}", doubled.unwrap(), nothing.map_or(0, |x| x + 1), maybe.is_some_and(|x| x > 3));
+}
+```
+
+```text
+8 0 true
+```
+
+### Result
+
+`Result<T, E>` is `Ok(value)` or `Err(error)`: the result of something that can fail, with the reason it failed.
+
+```rust
+enum ParseError {
+    Empty,
+    TooBig(u32),
+}
+
+fn check(n: u32) -> Result<u32, ParseError> {
+    if n == 0 {
+        Err(ParseError::Empty)
+    } else if n > 100 {
+        Err(ParseError::TooBig(n))
+    } else {
+        Ok(n * 2)
+    }
+}
+
+fn show(r: Result<u32, ParseError>) {
+    match r {
+        Ok(n) => println!("ok: {n}"),
+        Err(ParseError::Empty) => println!("empty"),
+        Err(ParseError::TooBig(n)) => println!("{n} is too big"),
+    }
+}
+
+fn main() {
+    show(check(21));
+    show(check(0));
+    show(check(500));
+}
+```
+
+```text
+ok: 42
+empty
+500 is too big
+```
+
+`Result` has `is_ok`, `is_err`, `unwrap`, `unwrap_or`, `map`, `map_err`, `and_then` and `ok`.
+
+### The ? operator
+
+`?` after a `Result` gives the `Ok` value, or returns the `Err` from the function right away. It turns a chain of checks into straight-line code:
+
+```rust
+fn parse_digit(c: char) -> Result<u32, char> {
+    let d = c as u32 - '0' as u32;
+    if d < 10 { Ok(d) } else { Err(c) }
+}
+
+fn add_digits(a: char, b: char) -> Result<u32, char> {
+    let x = parse_digit(a)?;
+    let y = parse_digit(b)?;
+    Ok(x + y)
+}
+
+fn main() {
+    println!("{}", add_digits('4', '5').unwrap_or(0));
+    match add_digits('4', 'x') {
+        Ok(n) => println!("{n}"),
+        Err(c) => println!("not a digit: {c}"),
+    }
+}
+```
+
+```text
+9
+not a digit: x
+```
+
+It works on `Option` too, in a function that returns an `Option`. The error types must be the same for now: Rust's conversion of errors with `From` is planned.
+
+## 12. Collections
+
+Page: https://oxeon.dev/book/collections/
+
+Vec for lists that grow, and Box for values on the heap.
+
+### Vec
+
+`Vec<T>` is a list of values of one type that can grow:
+
+```rust
+fn main() {
+    let mut scores = Vec::new();
+    scores.push(30);
+    scores.push(12);
+    scores.push(45);
+    let last = scores.pop().unwrap();
+    println!("{} {last} {}", scores.len(), scores[0]);
+    let mut more = vec![1, 2, 3];
+    more[1] = 20;
+    for x in &more {
+        println!("{x}");
+    }
+    for x in &mut more {
+        *x *= 10;
+    }
+    println!("{}", more.get(2).unwrap());
+    println!("{}", more.get(9).is_none());
+}
+```
+
+```text
+2 45 30
+1
+20
+3
+30
+true
+```
+
+`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and stops the program if there's no element `i`; `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`.
+
+`for x in &v` visits references to the elements, and `for x in &mut v` mutable references. `v.iter()` and `v.into_iter()` are iterators over them (see [Closures and iterators](https://oxeon.dev/book/closures-and-iterators/)).
+
+A `Vec` of structs works the same way:
+
+```rust
+struct Enemy {
+    hp: i32,
+}
+
+fn main() {
+    let mut enemies = vec![Enemy { hp: 10 }, Enemy { hp: 3 }, Enemy { hp: 7 }];
+    for e in &mut enemies {
+        e.hp -= 5;
+    }
+    let mut alive = 0;
+    for e in &enemies {
+        if e.hp > 0 {
+            alive += 1;
+        }
+    }
+    println!("{alive} alive");
+}
+```
+
+```text
+2 alive
+```
+
+### Box
+
+`Box<T>` puts a value on the heap, and owns it. It's what makes recursive types possible, and lists of different types behind a trait (see [Generics and traits](https://oxeon.dev/book/generics-and-traits/)):
+
+```rust
+enum List {
+    Cons(i32, Box<List>),
+    Nil,
+}
+
+fn sum(list: &List) -> i32 {
+    match list {
+        List::Cons(x, rest) => x + sum(rest),
+        List::Nil => 0,
+    }
+}
+
+fn main() {
+    let list = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Cons(3, Box::new(List::Nil))))));
+    println!("{}", sum(&list));
+}
+```
+
+```text
+6
+```
+
+Memory comes from an arena that's freed when the call into the program ends: when `main` returns, or after each system a mod runs. A mod keeps lasting state in components and resources, not in a `Vec`.
+
+`HashMap` and the rest of Rust's collections are planned.
+
+## 13. Generics and traits
+
+Page: https://oxeon.dev/book/generics-and-traits/
+
+Generic functions and types, traits with default methods, bounds, associated types, trait objects and operators.
+
+### Generics
+
+A generic function works for any type its caller picks. `T` is a type parameter:
+
+```rust
+fn largest<T: PartialOrd + Copy>(a: T, b: T) -> T {
+    if a > b { a } else { b }
+}
+
+struct Pair<T> {
+    first: T,
+    second: T,
+}
+
+impl<T: Copy> Pair<T> {
+    fn swap(&self) -> Pair<T> {
+        Pair { first: self.second, second: self.first }
+    }
+}
+
+fn main() {
+    println!("{} {}", largest(3, 9), largest(2.5, -1.0));
+    let p = Pair { first: 1, second: 2 }.swap();
+    println!("{} {}", p.first, p.second);
+}
+```
+
+```text
+9 2.5
+2 1
+```
+
+Each use with different types gets its own compiled copy (monomorphization, as in Rust), so generic code is as fast as code written for one type.
+
+### Traits
+
+A trait is a set of methods a type can implement. Methods can have a default body, which implementations get unless they write their own:
+
+```rust
+trait Shape {
+    fn area(&self) -> f32;
+
+    fn describe(&self) -> f32 {
+        self.area() * 100.0
+    }
+}
+
+struct Square {
+    side: f32,
+}
+
+struct Circle {
+    r: f32,
+}
+
+impl Shape for Square {
+    fn area(&self) -> f32 {
+        self.side * self.side
+    }
+}
+
+impl Shape for Circle {
+    fn area(&self) -> f32 {
+        3.0 * self.r * self.r
+    }
+    fn describe(&self) -> f32 {
+        -1.0
+    }
+}
+
+fn total_area<S: Shape>(shapes: &Vec<S>) -> f32 {
+    let mut sum = 0.0;
+    for s in shapes {
+        sum += s.area();
+    }
+    sum
+}
+
+fn main() {
+    let squares = vec![Square { side: 1.0 }, Square { side: 2.0 }];
+    println!("{}", total_area(&squares));
+    println!("{} {}", squares[1].describe(), Circle { r: 1.0 }.describe());
+}
+```
+
+```text
+5
+400 -1
+```
+
+`<S: Shape>` is a *bound*: `total_area` takes a `Vec` of any type implementing `Shape`, and can call its methods. Several bounds are joined with `+`, and they can go in a `where` clause:
+
+```rust
+fn show<T>(x: T) where T: Shape + Copy { .. }
+```
+
+### Trait objects
+
+`dyn Trait` is "some type implementing the trait", decided when the program runs. Behind a reference or a `Box`, it lets a list hold different types:
+
+```rust
+trait Animal {
+    fn legs(&self) -> u32;
+}
+
+struct Bird;
+struct Dog;
+
+impl Animal for Bird {
+    fn legs(&self) -> u32 {
+        2
+    }
+}
+
+impl Animal for Dog {
+    fn legs(&self) -> u32 {
+        4
+    }
+}
+
+fn main() {
+    let zoo: Vec<Box<dyn Animal>> = vec![Box::new(Bird), Box::new(Dog), Box::new(Dog)];
+    let mut legs = 0;
+    for a in &zoo {
+        legs += a.legs();
+    }
+    println!("{legs} legs");
+}
+```
+
+```text
+10 legs
+```
+
+### Associated types
+
+A trait can declare a type each implementation picks, like `Item` in an iterator. Generic code refers to it as `T::Item`, and a bound can fix it: `T: Source<Item = u32>`.
+
+```rust
+trait Source {
+    type Item;
+    fn take(&mut self) -> Option<Self::Item>;
+}
+
+struct Countdown {
+    left: u32,
+}
+
+impl Source for Countdown {
+    type Item = u32;
+    fn take(&mut self) -> Option<u32> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        Some(self.left)
+    }
+}
+
+fn total<S: Source<Item = u32>>(mut s: S) -> u32 {
+    let mut sum = 0;
+    while let Some(x) = s.take() {
+        sum += x;
+    }
+    sum
+}
+
+fn main() {
+    println!("{}", total(Countdown { left: 5 }));
+}
+```
+
+```text
+10
+```
+
+That's exactly how `Iterator` is built, in the [next chapter](https://oxeon.dev/book/closures-and-iterators/).
+
+### Operators
+
+Operators on your own types come from the `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms):
+
+```rust
+use std::ops::{Add, Mul};
+
+#[derive(Clone, Copy, Debug)]
+struct V2 {
+    x: f32,
+    y: f32,
+}
+
+impl Add for V2 {
+    type Output = V2;
+    fn add(self, o: V2) -> V2 {
+        V2 { x: self.x + o.x, y: self.y + o.y }
+    }
+}
+
+impl Mul<f32> for V2 {
+    type Output = V2;
+    fn mul(self, k: f32) -> V2 {
+        V2 { x: self.x * k, y: self.y * k }
+    }
+}
+
+fn main() {
+    let a = V2 { x: 1.0, y: 2.0 };
+    println!("{:?}", (a + a) * 3.0);
+}
+```
+
+```text
+V2 { x: 6.0, y: 12.0 }
+```
+
+Mods also get Bevy's math types (`Vec2`, `Vec3`, `Quat`, ...) with their operators.
+
+## 14. Closures and iterators
+
+Page: https://oxeon.dev/book/closures-and-iterators/
+
+Anonymous functions that capture their surroundings, and Rust's iterators: adapters, consumers, ranges and for loops.
+
+### Closures
+
+A closure is a function without a name, written `|params| body`. It can use the variables around it:
+
+```rust
+fn apply<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {
+    f(x)
+}
+
+fn main() {
+    let bonus = 10;
+    let add_bonus = |x| x + bonus;
+    println!("{} {}", add_bonus(5), apply(|x| x * x, 7));
+
+    let mut count = 0;
+    let mut tick = || count += 1;
+    tick();
+    tick();
+    println!("{count}");
+}
+```
+
+```text
+15 49
+2
+```
+
+A closure borrows what it uses (or borrows it mutably, if it changes it, like `tick`). `move |x| ..` takes it instead. A function takes a closure through a generic bounded by `Fn`, `FnMut` (it may change what it captured) or `FnOnce` (it may be called once).
+
+### Iterators
+
+An iterator gives values one at a time, from `next()`. Anything implementing `Iterator` gets the rest of the methods:
+
+```rust
+struct Countdown {
+    n: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.n == 0 {
+            return None;
+        }
+        self.n -= 1;
+        Some(self.n + 1)
+    }
+}
+
+fn main() {
+    for x in (Countdown { n: 3 }) {
+        println!("{x}");
+    }
+    let evens: u32 = Countdown { n: 10 }.filter(|x| x % 2 == 0).sum();
+    println!("{evens}");
+}
+```
+
+```text
+3
+2
+1
+30
+```
+
+Ranges are iterators, and so are `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves):
+
+```rust
+fn main() {
+    let squares: Vec<u32> = (1..=5).map(|x| x * x).collect();
+    println!("{}", squares[4]);
+    let total: u32 = squares.iter().sum();
+    let biggest = squares.iter().max().unwrap();
+    println!("{total} {biggest}");
+    for (i, x) in squares.iter().enumerate().skip(3) {
+        println!("{i}: {x}");
+    }
+    let firsts: Vec<i32> = (0..10).step_by(4).collect();
+    println!("{}", firsts.len());
+}
+```
+
+```text
+25
+55 25
+3: 16
+4: 25
+3
+```
+
+Adapters make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` and, on ranges, `rev`. Nothing happens until something consumes them: `for`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` or `collect`.
+
+```rust
+fn main() {
+    let words = vec![3, 1, 4, 1, 5, 9, 2, 6];
+    let first_big = words.iter().position(|x| *x > 4).unwrap();
+    let all_small = words.iter().all(|x| *x < 10);
+    let product = (1..=5).fold(1, |acc, x| acc * x);
+    let pairs = (1..4).zip(10..20).map(|(a, b)| a * b).sum::<i32>();
+    println!("{first_big} {all_small} {product} {pairs}");
+}
+```
+
+```text
+4 true 120 68
+```
+
+`sum`, `product` and `collect` need to know the type they make: write it on the variable (`let total: u32 = ..`) or with `::<>` (`.sum::<i32>()`, `.collect::<Vec<_>>()`). `collect` makes a `Vec`.
+
+## 15. Modules and packages
+
+Page: https://oxeon.dev/book/modules-and-packages/
+
+Splitting a program into modules and files, privacy and use, libraries, dependencies and workspaces.
+
+A program that grows past a screen or two is easier to work with in pieces. Oxeon organizes code the way Rust does: functions and types go in **modules**, modules go in **files**, and files make up **packages**.
+
+### Modules
+
+`mod name { .. }` declares a module: a named group of items. Inside it, items are private unless they're marked `pub`. From outside, a path names them: `module::item`.
+
+```rust
+mod geometry {
+    pub struct Rect {
+        pub width: f32,
+        pub height: f32,
+    }
+
+    impl Rect {
+        pub fn area(&self) -> f32 {
+            self.width * self.height
+        }
+
+        pub fn is_square(&self) -> bool {
+            close(self.width, self.height)
+        }
+    }
+
+    // Private: only `geometry` can call it.
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.001
+    }
+}
+
+fn main() {
+    let r = geometry::Rect { width: 3.0, height: 4.0 };
+    println!("{} {}", r.area(), r.is_square());
+}
+```
+
+```text
+12 false
+```
+
+Calling `geometry::close(..)` from `main` would be an error, because `close` isn't `pub`. A struct's fields are private on their own too: `Rect`'s are `pub` so that `main` can build one.
+
+### use
+
+`use` brings a name into scope, so it doesn't need its whole path every time:
+
+```rust
+mod shapes {
+    pub mod circle {
+        pub fn area(r: f32) -> f32 {
+            3.0 * r * r
+        }
+    }
+
+    pub fn double(x: f32) -> f32 {
+        x * 2.0
+    }
+}
+
+use shapes::circle;
+use shapes::double;
+
+fn main() {
+    println!("{}", double(circle::area(2.0)));
+}
+```
+
+```text
+24
+```
+
+Inside a module, `crate::` starts a path at the root of the program, `super::` at the module around this one, and `self::` at this one.
+
+### Modules in files
+
+`mod name;`, with a semicolon instead of a body, loads the module from a file: `src/name.ox`, or `src/name/mod.ox`. A module's own modules go in a folder named after it.
+
+```text
+src/
+├── main.ox        mod ship; mod world;
+├── ship.ox        mod engine;
+├── ship/
+│   └── engine.ox
+└── world/
+    └── mod.ox
+```
+
+```rust
+// src/main.ox
+mod ship;
+mod world;
+
+fn main() {
+    let speed = ship::engine::thrust(3);
+    println!("speed {speed}");
+}
+```
+
+```rust
+// src/ship/engine.ox
+pub fn thrust(level: u32) -> u32 {
+    level * 10
+}
+```
+
+This works the same as writing the modules inline. Errors point into the file they're about, and a missing file is an error at its `mod name;` that says where Oxeon looked.
+
+### Libraries
+
+A package can be a program (`src/main.ox`), a library (`src/lib.ox`), or both. `oxeon new --lib physics` makes a library. A library has no `main`: it's code for other packages to use.
+
+When a package has both, the program uses the library by the package's name, with `-` turned into `_`. In a package named `space-game`, `main.ox` calls `space_game::launch()`.
+
+### Dependencies
+
+A package uses other packages by listing them under `[dependencies]` in its `oxeon.toml`, by their folder:
+
+```toml
+[package]
+name = "asteroids"
+
+[dependencies]
+physics = { path = "../physics" }
+```
+
+```rust
+// asteroids/src/main.ox
+use physics::Body;
+
+fn main() {
+    let rock = Body::new(10.0);
+    println!("{}", physics::fall(&rock, 2.0));
+}
+```
+
+Each dependency is a crate of its own, as in Rust. Only its `pub` items are visible, and inside it `crate::` means its own root. A package sees its own dependencies but not theirs. Dependencies from a registry or a git repository aren't supported yet: only folders.
+
+In a package, every name must be known. A misspelled function is error E0425, a misspelled type E0412, and a path through a crate that isn't a dependency E0433. When a similar name exists, the error suggests it.
+
+### Workspaces
+
+A larger project can hold several packages in one **workspace**: a folder whose `oxeon.toml` lists them.
+
+```toml
+[workspace]
+members = ["game", "crates/*"]    # `*`: every folder in crates/ with an oxeon.toml
+exclude = ["crates/experiments"]
+```
+
+In the workspace's folder, `oxeon check`, `build` and `fmt` work on every member, compiling each package after the ones it depends on. `oxeon run -p game` picks which program to run. In a member's folder, the commands work on that member alone. All members share one `target` folder.
+
+### Summary
+
+- `mod name { .. }` groups items; `pub` makes them visible outside it.
+- `use path::to::item;` brings a name into scope. Paths start with `crate::`, `super::` or `self::`, or with a module or crate name.
+- `mod name;` loads `src/name.ox` or `src/name/mod.ox`.
+- `[dependencies]` lists other packages by folder, and `[workspace]` groups packages that are built together.
+
+The reference for all of this is [Packages and workspaces](https://oxeon.dev/docs/latest/packages/).
+
+## 16. The sandbox
+
+Page: https://oxeon.dev/book/the-sandbox/
+
+What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in oxeon.toml.
+
+Every Oxeon program runs in a sandbox. That's true of a mod in a game and of a program run with `oxeon run` or built with `oxeon build`. The sandbox is why a game can load mods it has never seen, and why you can run an Oxeon program from someone you don't know.
+
+### What a program can reach
+
+An Oxeon program is compiled to WebAssembly and runs in its own instance, with its own memory. It can't read or write anything outside that memory. It can't open files, use the network or read the clock. It reaches the world only through the host (the game, or the `oxeon` command), which offers a short list of **capabilities**:
+
+| Capability | Lets the program | Used by |
+|---|---|---|
+| `log` | Print and log | `println!`, `info!` and the other logging macros |
+| `random` | Get random numbers | `rand::random`, `rand::random_range`, `rand::random_bool` |
+| `commands` | Spawn, change and despawn entities | `Commands`, in mods |
+| `messages` | Send messages | `MessageWriter`, in mods |
+| `resources` | Add resources | `app.init_resource` and `insert_resource`, in mods |
+
+All of them are allowed by default. A program that uses one that's denied doesn't start at all: it's refused when it loads, with an error naming what it needs.
+
+```text
+$ oxeon run --deny random
+error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
+```
+
+### Limits
+
+Two limits stop a program from taking over the machine it runs on.
+
+**Fuel.** Each instruction the program runs uses fuel. When the fuel is gone, the program is stopped. An infinite loop ends instead of hanging, and a mod can't freeze its game. A mod gets fresh fuel for every system call, and a program gets it for one run of `main`. The default is 10,000,000, which is plenty for most programs.
+
+**Memory.** A program may use up to 64 MiB, by default. Asking for more fails.
+
+```text
+$ oxeon run --fuel 100000 --stats
+fuel: 100000; memory: up to 65536 KiB; seed: new each run; allowed: log, random, commands, messages, resources
+fuel used: 100000 of 100000
+error: the mod ran out of fuel (it ran too long)
+```
+
+`--stats` prints the sandbox's settings and how much fuel the run used, which helps when choosing a limit.
+
+### When a program fails
+
+A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there.
+
+- With `oxeon run`, the error is printed and the command exits with status 1.
+- A standalone executable from `oxeon build` prints the error and exits with status 101, as a Rust program that panics does.
+- A mod is disabled, and the game keeps running. The system call that failed changes nothing in the game, and the game gets a report saying why.
+
+### Random numbers and determinism
+
+Without randomness from outside, an Oxeon program does the same thing every time it runs, on every platform. Even float math gives the same bits everywhere. `rand::random` is the one exception. Its numbers come from the host, from a **seed**: a new one each run unless you give one. With a seed, the "random" numbers repeat, which helps with tests and replays.
+
+```sh
+oxeon run --seed 42
+```
+
+### Setting the sandbox in oxeon.toml
+
+Options on the command line are good for one run. A program that always needs more fuel, or should never use random numbers, says so in a `[sandbox]` table in its `oxeon.toml`:
+
+```toml
+[sandbox]
+fuel = 50_000_000
+max_memory = "16MiB"
+seed = 42
+allow = ["log", "random"]    # only these; or: deny = ["random"]
+```
+
+`oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `oxeon.toml` applies to every member that doesn't have its own.
+
+A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/)).
+
+### Summary
+
+- A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.
+- Fuel and a memory cap bound what a run can use.
+- A failing program stops by itself. A failing mod is disabled, and the game goes on.
+- `[sandbox]` in `oxeon.toml` sets all of this for a package.
+
+## 17. Experimental features
+
+Page: https://oxeon.dev/book/experimental-features/
+
+Opting into parts of Oxeon, or of a game's API, whose design may still change.
+
+Some parts of Oxeon, and of the APIs games give their mods, are **experimental**. They work, but their design may still change, so code has to ask for each one by name. That way nothing comes to depend on an experimental part by accident, and when one changes, you know which code to look at.
+
+### Asking for a feature
+
+There are three ways to enable a feature. Choose the one that matches how long you want it:
+
+- In the code, for a crate: `#![feature(name)]` at the top of `src/main.ox` or `src/lib.ox` (or of a mod's file). Several go in one list: `#![feature(a, b)]`.
+- In `oxeon.toml`, for a package: `experimental = ["name"]` under `[package]`.
+- On the command line, for one command: `oxeon run --experimental name` (also `check` and `build`).
+
+```toml
+[package]
+name = "starship"
+experimental = ["warp"]
+```
+
+### When a feature is missing
+
+Using an experimental item without its feature is error E0658. The error names the feature and how to enable it:
+
+```text
+error[E0658]: use of unstable `warp` (feature `warp`): its range may change
+ --> src/main.ox:4:5
+  |
+4 |     warp(2.0);
+  |     ^^^^
+  |
+  = help: it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in oxeon.toml, or `--experimental warp`
+```
+
+Enabling a feature that doesn't exist is error E0635, which lists the ones that do. `#![feature(..)]` anywhere but the top of a crate's root file is an error too, because a feature applies to a whole crate.
+
+### Which features exist
+
+Oxeon's own language has no experimental features at the moment. New parts of the language will start out as features, and the [reference](https://oxeon.dev/docs/latest/experimental-features/) lists them.
+
+Games are the other source. A game can mark parts of the Oxeon code it gives its mods with `#[unstable(feature = "..", reason = "..")]`. Its documentation says what the features are, and the language server completes their names in `oxeon.toml` and `#![feature(..)]`.
+
+### Summary
+
+- Experimental items need their feature, from `#![feature(..)]`, `experimental = [..]` or `--experimental`.
+- Without it, the code doesn't compile (E0658), and the error says how to fix that.
+
+## 18. Mods
+
+Page: https://oxeon.dev/book/mods/
+
+What a mod is, how a game loads one, and a first mod that changes a game's units.
+
+Everything so far has been about programs that run on their own. Oxeon was made for something else as well: **mods** for games built with [Bevy](https://bevyengine.org/). A mod is an Oxeon file that a game loads while it runs. It adds behavior to the game: new rules, new enemies, a different score.
+
+If you know Bevy, a mod will look familiar. It's written the way a Bevy plugin is, with systems, queries, resources and commands, and it uses the game's own components by name.
+
+### The two sides
+
+There are two kinds of code here, written by different people.
+
+- **The game** is a Bevy app written in Rust. Its developers add the `oxeon` plugin and choose what mods may see.
+- **The mods** are `.ox` files. Their authors need only an editor: no Rust and no build step. The game compiles each mod itself, in the sandbox from [The sandbox](https://oxeon.dev/book/the-sandbox/).
+
+This part of the book is mostly about the second side. The game's side is short. Here are the types used in this book's examples: two components, a resource and a message, as the docs' example game declares them.
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=types
+```
+
+The game adds Oxeon, and **exposes** each type it wants mods to use:
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=plugin
+```
+
+A mod can't see anything the game doesn't expose. `Transform` and `Time` are always there.
+
+### A first mod
+
+A mod is a file with a `plugin` function. The function has the same shape as a Bevy plugin function: it gets the `App` and registers the mod's systems.
+
+```rust
+fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
+    for (mut hp, regen) in &mut q {
+        hp.current = (hp.current + regen.per_sec * time.delta_secs()).min(hp.max);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, regen);
+}
+```
+
+Each frame, `regen` gets every entity that has both a `Health` and a `Regen` component, and heals it a little, up to its maximum. `Health` and `Regen` aren't declared in the mod. They're the game's, and the compiler knows their fields from the game, so `hp.curent` would be an error, as it would in Rust.
+
+### Loading a mod
+
+A mod is a Bevy asset. The game loads one by spawning an `OxeonMod` with a handle to it:
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=load
+```
+
+The plugin compiles the mod and calls its `plugin` function. From then on, the mod's systems run with the game's. If the mod doesn't compile, the errors are logged with the source line, as rustc prints them, and the game goes on without it.
+
+### Writing mods in an editor
+
+The language server shows a mod's errors as you type, and it needs the game's types for that. For a mod inside the game's Rust crate (in `assets/mods/`, for example), it reads them from the game's source, with nothing to set up. For mods elsewhere, the game writes its bindings to a file the editor finds (see [Installation and setup](https://oxeon.dev/docs/latest/installation/#give-editors-the-games-types)).
+
+The [playground](https://oxeon.dev/play/) works the same way: it's a small Bevy game running in the browser, with the compiler and language server beside it. It's the quickest way to try the examples in this part of the book.
+
+### Summary
+
+- A game exposes components, resources and messages to mods. A mod uses them by name.
+- A mod is an `.ox` file with `pub fn plugin(app: &mut App)`, which registers its systems.
+- The game loads mods as assets and compiles them itself. A mod that doesn't compile is left out.
+
+## 19. Systems and queries
+
+Page: https://oxeon.dev/book/systems-and-queries/
+
+Systems as plain functions, schedules and ordering, and queries over the game's entities with filters.
+
+### Systems
+
+A system is an ordinary function. Its parameters say what it needs from the game: entities with certain components, a resource, the time. The game passes those in each time the system runs.
+
+```rust
+fn report(q: Query<&Health>) {
+    let mut low = 0;
+    for hp in &q {
+        if hp.current < hp.max * 0.25 {
+            low += 1;
+        }
+    }
+    if low > 0 {
+        warn!("{low} units are low on health");
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, report);
+}
+```
+
+### Schedules and order
+
+`add_systems` takes a **schedule** and the systems to run in it. `Startup` systems run once, when the mod loads. `Update` systems run every frame.
+
+```rust
+fn hello() {
+    info!("mod loaded");
+}
+
+fn heal(mut q: Query<&mut Health>) {
+    for mut hp in &mut q {
+        hp.current = (hp.current + 0.1).min(hp.max);
+    }
+}
+
+fn clamp(mut q: Query<&mut Health>) {
+    for mut hp in &mut q {
+        hp.current = hp.current.max(0.0);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, hello);
+    app.add_systems(Update, (heal, clamp).chain());
+}
+```
+
+A tuple registers several systems at once. `.chain()` runs them in the order written, so `clamp` always sees what `heal` did. A mod's systems run one at a time.
+
+### Queries
+
+`Query<D>` gives the entities that have the components `D` names. `D` is one component or a tuple of them:
+
+| Query | Gives, for each matching entity |
+|---|---|
+| `Query<&Health>` | Its `Health`, to read |
+| `Query<&mut Health>` | Its `Health`, to change |
+| `Query<(&mut Health, &Regen)>` | Both, for entities that have both |
+| `Query<(Entity, &Health)>` | Its id too |
+
+Loop over a query with `for x in &q`, or `for x in &mut q` when it has `&mut` items. A tuple query gives tuples, which a pattern takes apart:
+
+```rust
+fn regen(time: Res<Time>, mut q: Query<(Entity, &mut Health, &Regen)>) {
+    for (e, mut hp, regen) in &mut q {
+        hp.current += regen.per_sec * time.delta_secs();
+        if hp.current >= hp.max {
+            hp.current = hp.max;
+            debug!("{e:?} is fully healed");
+        }
+    }
+}
+```
+
+What a system changes through `&mut` is written back to the game when the system returns.
+
+### Filters
+
+A second type parameter filters the entities, without giving their components:
+
+| Filter | Keeps entities that |
+|---|---|
+| `With<T>` | Have a `T` |
+| `Without<T>` | Don't have a `T` |
+| `Changed<T>` | Had their `T` changed since this system last ran |
+| `Added<T>` | Got a `T` since this system last ran |
+
+Several filters go in a tuple, and all of them must hold:
+
+```rust
+fn no_regen(q: Query<&Health, (Without<Regen>, Changed<Health>)>) {
+    for hp in &q {
+        info!("a unit without regen is at {}", hp.current);
+    }
+}
+```
+
+### Time
+
+`Res<Time>` gives the game's clock: `delta_secs()` is the time since the previous frame, in seconds, and `elapsed_secs()` the time since the game started. Multiplying a speed by `delta_secs()`, as `regen` does, makes it the same at any frame rate.
+
+### Summary
+
+- A system is a function. Its parameters, such as `Query`, `Res` and `Commands`, are what it needs.
+- `app.add_systems(Startup or Update, systems)` registers systems. `.chain()` orders them.
+- `Query<D, F>` loops over entities with the components in `D` that pass the filters in `F`.
+
+The reference is [ECS systems](https://oxeon.dev/docs/latest/ecs-systems/) and [Queries and resources](https://oxeon.dev/docs/latest/queries-and-resources/).
+
+## 20. Resources, commands and messages
+
+Page: https://oxeon.dev/book/resources-commands-messages/
+
+A mod's own components and resources, spawning and despawning with Commands, and messages between the game and mods.
+
+### A mod's own components
+
+A mod isn't limited to the game's components. A struct with `#[derive(Component)]` is a component of the mod's own. The mod can add it to any entity, the game's or its own:
+
+```rust
+#[derive(Component)]
+struct Poisoned {
+    per_sec: f32,
+}
+
+fn poison(time: Res<Time>, mut q: Query<(&mut Health, &Poisoned)>) {
+    for (mut hp, p) in &mut q {
+        hp.current -= p.per_sec * time.delta_secs();
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, poison);
+}
+```
+
+Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, and structs of those.
+
+### Commands
+
+A system can't add an entity or a component while it runs, because it's in the middle of looking at them. It queues the change with `Commands`, and the change is applied when the system returns:
+
+| Call | Does |
+|---|---|
+| `commands.spawn(component)` or `spawn((a, b))` | Spawns an entity with those components |
+| `.id()` | Gives the new entity's id |
+| `commands.entity(e).insert(component)` | Adds a component, or replaces it |
+| `commands.entity(e).despawn()` | Removes the entity |
+
+```rust
+#[derive(Component)]
+struct Poisoned {
+    per_sec: f32,
+}
+
+fn spread(mut commands: Commands, q: Query<(Entity, &Health), Without<Poisoned>>) {
+    for (e, hp) in &q {
+        if hp.current < 20.0 {
+            commands.entity(e).insert(Poisoned { per_sec: 1.0 });
+        }
+    }
+}
+
+fn spawn_enemies(mut commands: Commands) {
+    for _ in 0..3 {
+        commands.spawn((Health { current: 30.0, max: 30.0 }, Poisoned { per_sec: 0.5 }));
+    }
+}
+
+fn remove_dead(mut commands: Commands, q: Query<(Entity, &Health)>) {
+    for (e, hp) in &q {
+        if hp.current <= 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn_enemies);
+    app.add_systems(Update, (spread, remove_dead));
+}
+```
+
+### Resources
+
+A **resource** is a single value shared by systems, rather than one per entity: a score, settings, a timer. `Res<T>` reads one and `ResMut<T>` changes it. `Score` is the game's resource. A mod declares its own with `#[derive(Resource)]` and adds it in `plugin`:
+
+```rust
+#[derive(Resource, Default)]
+struct Kills {
+    count: u32,
+}
+
+#[derive(Resource)]
+struct Bounty {
+    points: u32,
+}
+
+fn reward(
+    mut commands: Commands,
+    q: Query<(Entity, &Health)>,
+    mut kills: ResMut<Kills>,
+    bounty: Res<Bounty>,
+    mut score: ResMut<Score>,
+) {
+    for (e, hp) in &q {
+        if hp.current <= 0.0 {
+            commands.entity(e).despawn();
+            kills.count += 1;
+            score.points += bounty.points;
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Kills>()
+        .insert_resource(Bounty { points: 10 })
+        .add_systems(Update, reward);
+}
+```
+
+`init_resource` starts a resource at its default (all zeros, which is why `Kills` derives `Default`). `insert_resource` gives it a starting value.
+
+### Messages
+
+A **message** is something that happened, sent by one system and read by others in the same frame or the next. `MessageWriter<M>` sends and `MessageReader<M>` reads. `Hit` is the game's message, so the game's own Rust systems see what a mod sends, and the other way round:
+
+```rust
+fn thorns(q: Query<&Health, With<Regen>>, mut hits: MessageWriter<Hit>) {
+    for hp in &q {
+        if hp.current > hp.max * 0.9 {
+            hits.write(Hit { damage: 2.0 });
+        }
+    }
+}
+
+fn score_hits(mut hits: MessageReader<Hit>, mut score: ResMut<Score>) {
+    for hit in hits.read() {
+        score.points += hit.damage as u32;
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (thorns, score_hits).chain());
+}
+```
+
+A mod can declare its own message types with `#[derive(Message)]`. Mods that declare the same message the same way share it, so they can talk to each other.
+
+### Summary
+
+- `#[derive(Component)]` and `#[derive(Resource)]` declare a mod's own data. Only that mod sees it.
+- `Commands` queues spawning, inserting and despawning, applied after the system returns.
+- `Res` and `ResMut` read and change resources. `MessageWriter` and `MessageReader` send and read messages.
+
+## 21. Hot reload and saving
+
+Page: https://oxeon.dev/book/hot-reload-and-saving/
+
+Changing a mod while the game runs, what happens to its data when its types change, and saving mods' data in save games.
+
+### Hot reload
+
+With the `oxeon` crate's `hot-reload` feature on, saving a mod's file recompiles it while the game runs. Its new systems replace the old ones from the next frame. A version that doesn't compile changes nothing: the previous one keeps running, and the errors are logged. You can fix the mistake and save again without restarting anything.
+
+### What happens to a mod's data
+
+Entities keep the mod's components across a reload, and resources added with `init_resource` keep their values. This holds even when the struct changed, because values move to the new version **by field name**:
+
+- A field that's still there keeps its value. If its type changed between number types (`u32` to `f32`, say), the value converts.
+- A new field starts at zero.
+- A field that's gone is dropped.
+
+Say a mod has this component, and some entities have it:
+
+```rust
+#[derive(Component)]
+struct Shield {
+    strength: f32,
+}
+
+fn decay(mut q: Query<&mut Shield>) {
+    for mut s in &mut q {
+        s.strength *= 0.99;
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, decay);
+}
+```
+
+The next version renames `strength` and adds a field. `#[oxeon(was = "strength")]` tells the reload where the renamed field's value comes from:
+
+```rust
+#[derive(Component)]
+struct Shield {
+    #[oxeon(was = "strength")]
+    power: f32,
+    hits_taken: u32,
+}
+
+fn decay(mut q: Query<&mut Shield>) {
+    for mut s in &mut q {
+        s.power *= 0.99;
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, decay);
+}
+```
+
+After the reload, each shield's `power` is what its `strength` was, and `hits_taken` is 0.
+
+For changes that matching by name can't follow, such as a value that changes meaning, the game can register a migration in Rust: `app.add_mod_migration("Shield", |value| ..)` rewrites each saved value before it's loaded.
+
+A resource added with `insert_resource` is replaced by the new version's starting value, as Bevy replaces one inserted again.
+
+### Starting from scratch
+
+Some games would rather start each version of a mod fresh. With `OxeonPlugin { restart_on_reload: true, .. }`, reloading a mod (or removing it) despawns every entity it spawned and removes its resources first. The playground does this, so each edit runs the mod from its `Startup` systems.
+
+### Saving
+
+A game that saves its world needs to save mods' data too. Mods' components aren't ordinary Rust types, so the game uses `oxeon::save`:
+
+```rust
+let saved = oxeon::save::save_mods(world);      // every mod component and resource
+let text = serde_json::to_string(&saved)?;
+// later, maybe after the mods changed:
+let saved: SavedMods = serde_json::from_str(&text)?;
+let report = oxeon::save::load_mods(world, &saved, &mut HashMap::new());
+```
+
+Values are saved by field name, so loading follows the same rules as a hot reload: an old save still loads after a mod's structs change, `#[oxeon(was = ..)]` and migrations apply, and `Entity` fields follow their entities. The `LoadReport` says what didn't line up, such as types that no loaded mod declares any more.
+
+### Summary
+
+- Saving a mod's file reloads it while the game runs. A version with errors leaves the old one running.
+- Data moves to a mod's new version by field name, and `#[oxeon(was = "old")]` follows a rename.
+- `oxeon::save` saves and loads mods' data by field name, for save games.
+
+## 22. Differences from Rust
+
+Page: https://oxeon.dev/book/differences-from-rust/
+
+What works differently from Rust, and what Rust has that Oxeon doesn't have yet.
+
+Oxeon is meant to be Rust: code that compiles in Oxeon should mean the same thing in Rust. It doesn't have all of Rust yet, though. This page lists the gaps, so that someone who knows Rust can find out what to avoid. Most of them are planned (see the [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md)).
+
+When a function uses something the compiler can't turn into WebAssembly yet, `oxeon check` says so in a note: "`main` isn't compiled to WebAssembly yet: it builds an array". The rest of the program still compiles, but calling that function fails.
+
+### Different on purpose
+
+- **No `unsafe`, no raw pointers, no FFI.** Everything a program can do goes through the sandbox.
+- **No standard library beyond the prelude.** There's no `std::fs`, `std::net`, `std::thread` or `std::time`. A program reaches the outside only through the host's capabilities (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
+- **Random numbers come from the host**, through `rand::random` and friends, which are always in scope.
+- **Mods name the game's types without importing them.** The game's exposed components, resources and messages, Bevy's math types and `Time` are in scope in every mod.
+
+### Types
+
+- **No strings as values.** String literals appear only as format strings, in `println!("..")` and the other logging macros. `&str` and `String` variables, fields and parameters are planned.
+- **No arrays or slices.** `[1, 2, 3]` and `&[T]` are planned. Use `Vec<T>` and `vec![..]`.
+- **No `HashMap`, `HashSet` or other collections** besides `Vec`.
+- **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
+
+### Printing
+
+- **`{:?}` works for structs with `#[derive(Debug)]`, but not for enums, `Option` or `Result`.** Print those with a `match`, as [Option and Result](https://oxeon.dev/book/option-and-result/) does.
+- Text values can't be printed, because there aren't any yet (see above).
+
+### Patterns and matching
+
+- **`match` isn't checked for exhaustiveness.** A `match` that misses a case compiles, and stops the program if that case comes up. The editor's quick fix adds the missing variants.
+- Everything else in patterns works: tuples, structs, enums, `ref`, `@` bindings, ranges, `|`, guards, `if let`, `while let` and `let else`.
+
+### Structs and traits
+
+- **No struct update syntax** (`Point { x: 1.0, ..p }`).
+- **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
+- **No `Drop`.** Values are freed, but no code runs when they are.
+- **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
+- **`?` doesn't convert errors with `From`.** The error types must match.
+- **No `Clone` for `Vec`** and no `clone()` on it.
+
+### Functions and closures
+
+- **No function pointers** (`fn(i32) -> i32`) or functions as values. Pass a closure instead.
+- **No returning closures.**
+- **No `macro_rules!`**, `async` or `.await`.
+- **No `static` items.** `const` works.
+
+### Lifetimes
+
+Lifetime annotations (`fn f<'a>(x: &'a T) -> &'a T`) are accepted but not yet used. Without them, references returned from functions or kept in structs are checked conservatively, so some code Rust accepts is refused.
+
+### Iterators
+
+Iterators work as in Rust, with most adapters and consumers (see [Closures and iterators](https://oxeon.dev/book/closures-and-iterators/)). Missing so far:
+
+- `cloned()` and `copied()`, so `v.iter().map(|x| *x)` is the way to get values.
+- `rev()` on anything but ranges.
+- `IntoIterator` for your own types (implementing `Iterator` is enough for `for`).
+- `collect()` into anything but a `Vec`.
+
+### Vec
+
+`Vec` has `new`, `with_capacity`, `push`, `pop`, `len`, `is_empty`, `capacity`, `clear`, `first`, `last`, `get`, `get_mut`, `iter`, `iter_mut`, `into_iter` and indexing. Others, such as `insert`, `remove`, `contains`, `extend` and `sort`, are planned.
+
+## 23. Tools
+
+Page: https://oxeon.dev/book/tools/
+
+The oxeon command, the language server and the VS Code extension, the formatter, and the playground.
+
+### The oxeon command
+
+`oxeon` is the compiler and the package manager in one, as `cargo` and `rustc` are together. Install it with `cargo install oxeon-cli`.
+
+| Command | Does |
+|---|---|
+| `oxeon new NAME` (`--lib`) | Makes a package in a new folder |
+| `oxeon init` (`--lib`) | Makes the current folder a package |
+| `oxeon check` | Reports errors and notes, and writes nothing |
+| `oxeon run` | Compiles the program and runs `main` in the sandbox |
+| `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
+| `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |
+| `oxeon completions SHELL` | Prints the script for Tab completion in `bash`, `zsh`, `fish` or `powershell` |
+
+In a package, the commands need no file. In a workspace, they work on every member, and `-p NAME` picks one. Given a file instead, they work on that file and the modules it declares: `oxeon check mods/regen.ox` checks a mod, and `oxeon run math.ox fib 10` calls `fib(10)` and prints what it returns.
+
+`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`), and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
+
+### The editor
+
+The Oxeon extension for VS Code (`oxeon.oxeon`, on the Marketplace and Open VSX) includes the language server, `oxeon-lsp`. Other editors that speak the Language Server Protocol can run `oxeon-lsp` themselves.
+
+It knows a whole package at once, and a mod's game:
+
+- Errors from the parser, the type checker and the borrow checker, as you type, in every file of the package.
+- Completion, hover with types and docs, signature help, and inferred types as inlay hints.
+- Go to definition, find references, rename and go to implementation, across files.
+- Symbol search across the workspace, the outline, and the call hierarchy.
+- Quick fixes: a misspelled name, an unused variable, an import for a name defined elsewhere, a struct literal's missing fields, a `match`'s missing variants.
+- **Run** and **Check** above a package's `main`, which run the `oxeon` command in a terminal.
+- `oxeon.toml`: problems as you type, completion of its tables, keys and values, and each key's docs on hover.
+
+### The formatter
+
+`oxeon fmt`, Format Document in the editor and format on save (on by default in VS Code) all lay out code the way rustfmt lays out Rust, with its default settings. Only whitespace changes, and a file with syntax errors is left alone.
+
+### The playground
+
+The [playground](https://oxeon.dev/play/) runs the compiler, the language server and a small game in a browser tab. Edit a mod and the game reloads it at once. Share links keep the code in the URL. It's a good place to try out the [modding chapters](https://oxeon.dev/book/mods/) without setting up a game.
+
+### Help and reference
+
+- The [reference](https://oxeon.dev/docs/latest/) describes each part of Oxeon in full, and [Errors and troubleshooting](https://oxeon.dev/docs/latest/errors-and-troubleshooting/) explains the error messages.
+- The [Oxeon repository](https://github.com/kcuwashere/oxeon) has the source, the issue tracker and the roadmap.
 
 # Examples
 
