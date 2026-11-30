@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Programs of several files: `mod name;` loads `name.ox` (or `name/mod.ox`) as in Rust, in `oxeon check`, `build` and `run`; errors point into the file they're about. In such a program, a path to an unknown crate is an error (E0433). `rand` is visible from every module, as a crate.
 - More accurate float math: `atanh` near ±1 was up to 169 ULP off (it used Rust's own shorter formula); `exp_m1`, `ln_1p`, `tanh`, `asinh`, `acosh` and `atanh` are now fdlibm's, as in Rust's `libm` crate, and match it exactly.
 
 ## 0.0.7 (VS Code extension 0.0.9)

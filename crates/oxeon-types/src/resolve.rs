@@ -265,6 +265,7 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.probe = probe;
     let root = r.new_module(None, None, false);
     r.collect_items(&file.items, root);
+    r.link_externs();
     r.attach_impls();
     r.check_imports();
     r.walk_items(&file.items, root);
@@ -376,6 +377,12 @@ struct Module<'a> {
     globs: Vec<GlobImport<'a>>,
     /// Declared as `mod name;`: its contents live in another file.
     external_file: bool,
+    /// The root of the crate it's in: what `crate::` means here. The file's
+    /// root module, or a dependency's (see `oxeon_compiler::sources`).
+    crate_root: ModId,
+    /// For a crate's root: the crates it depends on, by the names its
+    /// modules use for them.
+    externs: Vec<(String, ModId)>,
 }
 
 /// Where a path segment led.
@@ -410,6 +417,15 @@ struct Resolver<'a> {
     out: Resolution,
     modules: Vec<Module<'a>>,
     module_of_def: HashMap<DefId, ModId>,
+    /// Crates' dependencies from their attributes, linked once every
+    /// module is known: the crate's root, the name, the module's name, and
+    /// the module it's in.
+    pending_externs: Vec<(ModId, String, String, ModId)>,
+    /// Every crate the program can use is known (it was loaded from files
+    /// with `oxeon_compiler::sources`): a path to any other is an error.
+    /// A mod's game provides names the file can't see, so there they're
+    /// allowed.
+    closed: bool,
     /// Primitive types with methods, by name.
     primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
@@ -473,6 +489,8 @@ impl<'a> Resolver<'a> {
             primitives: HashMap::new(),
             members: HashMap::new(),
             impls: Vec::new(),
+            pending_externs: Vec::new(),
+            closed: false,
             frames: Vec::new(),
             current_module: 0,
             attached_impls: 0,
@@ -490,6 +508,7 @@ impl<'a> Resolver<'a> {
         parent: Option<ModId>,
         external_file: bool,
     ) -> ModId {
+        let id = self.modules.len();
         self.modules.push(Module {
             def,
             parent,
@@ -497,8 +516,9 @@ impl<'a> Resolver<'a> {
             imports: Vec::new(),
             globs: Vec::new(),
             external_file,
+            crate_root: parent.map_or(id, |p| self.modules[p].crate_root),
+            externs: Vec::new(),
         });
-        let id = self.modules.len() - 1;
         if let Some(def) = def {
             self.module_of_def.insert(def, id);
         }
@@ -724,6 +744,34 @@ impl<'a> Resolver<'a> {
                 let def = self.new_def(DefKind::Module, &m.name, decl, doc, parent);
                 self.declare_in_module(module, Ns::Type, def);
                 let child = self.new_module(Some(def), Some(module), m.items.is_none());
+                for attr in &item.attrs {
+                    let name = attr.path.segments.last().map(|s| s.ident.name.as_str());
+                    let crate_root = match name {
+                        // The module holding the dependencies: its
+                        // attribute lists the crate's own.
+                        Some(EXTERN_ATTR) => {
+                            self.closed = true;
+                            self.modules[module].crate_root
+                        }
+                        // A dependency's root.
+                        Some(CRATE_ATTR) => {
+                            self.modules[child].crate_root = child;
+                            child
+                        }
+                        _ => continue,
+                    };
+                    let text = self.source.get(attr.span.range()).unwrap_or("");
+                    // Its dependencies are the root's own, or siblings.
+                    let siblings = if name == Some(EXTERN_ATTR) {
+                        child
+                    } else {
+                        module
+                    };
+                    for (alias, target) in attr_pairs(text) {
+                        self.pending_externs
+                            .push((crate_root, alias, target, siblings));
+                    }
+                }
                 if let Some(items) = &m.items {
                     self.collect_items(items, child);
                 }
@@ -1004,7 +1052,7 @@ impl<'a> Resolver<'a> {
             Res::External // `::name` is always another crate
         } else {
             match first.name.as_str() {
-                "crate" => Res::Module(0),
+                "crate" => Res::Module(self.modules[module].crate_root),
                 "self" => Res::Module(module),
                 "super" => self.modules[module]
                     .parent
@@ -1012,11 +1060,20 @@ impl<'a> Resolver<'a> {
                 name => {
                     let ns_here = if rest.is_empty() { ns } else { Ns::Type };
                     match self.lookup_in_module(module, name, ns_here, visiting) {
+                        Res::NotFound if let Some(c) = self.extern_crate(module, name, ns_here) => {
+                            Res::Module(c)
+                        }
                         // An unknown first segment names another crate.
                         Res::NotFound if !rest.is_empty() && self.primitives.contains_key(name) => {
                             Res::Def(self.primitives[name])
                         }
-                        Res::NotFound if !rest.is_empty() || ns == Ns::Type => Res::External,
+                        // (Unless every crate is known.)
+                        Res::NotFound
+                            if (!rest.is_empty() || ns == Ns::Type)
+                                && (!self.closed || KNOWN_EXTERNAL.contains(&name)) =>
+                        {
+                            Res::External
+                        }
                         res => self.as_module(res),
                     }
                 }
@@ -1127,6 +1184,8 @@ impl<'a> Resolver<'a> {
                 self.lookup_in_module(module, first, Ns::Type, &mut HashSet::new()),
                 Res::Def(_) | Res::Module(_)
             )
+            || self.extern_crate(module, first, Ns::Type).is_some()
+            || (self.closed && !KNOWN_EXTERNAL.contains(&first))
     }
 
     fn link_segments(
@@ -1884,7 +1943,43 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        self.lookup_in_module(self.current_module, name, ns, &mut HashSet::new())
+        match self.lookup_in_module(self.current_module, name, ns, &mut HashSet::new()) {
+            Res::NotFound => self
+                .extern_crate(self.current_module, name, ns)
+                .map_or(Res::NotFound, Res::Module),
+            found => found,
+        }
+    }
+
+    /// The crate `name` names in `module`: one of its crate's
+    /// dependencies, or a built-in one (`rand`, in the prelude).
+    fn extern_crate(&self, module: ModId, name: &str, ns: Ns) -> Option<ModId> {
+        if ns != Ns::Type {
+            return None;
+        }
+        let root = self.modules[module].crate_root;
+        if let Some(&(_, m)) = self.modules[root].externs.iter().find(|(a, _)| a == name) {
+            return Some(m);
+        }
+        if BUILTIN_CRATES.contains(&name)
+            && let Some(def) = self.modules[0].names.get(Ns::Type, name)
+        {
+            return self.module_of_def.get(&def).copied();
+        }
+        None
+    }
+
+    /// Gives each crate root the crates its attribute lists.
+    fn link_externs(&mut self) {
+        for (owner, alias, target, siblings) in std::mem::take(&mut self.pending_externs) {
+            let found = self.modules[siblings]
+                .names
+                .get(Ns::Type, &target)
+                .and_then(|def| self.module_of_def.get(&def).copied());
+            if let Some(m) = found {
+                self.modules[owner].externs.push((alias, m));
+            }
+        }
     }
 
     fn lookup_path(&self, path: &Path, ns: Ns) -> Res {
@@ -1897,7 +1992,7 @@ impl<'a> Resolver<'a> {
         let module = self.innermost_module();
         let first_ns = if rest.is_empty() { ns } else { Ns::Type };
         let mut current = match first.ident.name.as_str() {
-            "crate" => Res::Module(0),
+            "crate" => Res::Module(self.modules[module].crate_root),
             "self" if !rest.is_empty() => Res::Module(module),
             "super" => self.modules[module]
                 .parent
@@ -1940,7 +2035,7 @@ impl<'a> Resolver<'a> {
             let name = seg.ident.name.as_str();
             let next = if i == 0 {
                 match name {
-                    "crate" => Res::Module(0),
+                    "crate" => Res::Module(self.modules[module].crate_root),
                     "self" if !last => Res::Module(module),
                     "super" => self.modules[module]
                         .parent
@@ -1962,7 +2057,11 @@ impl<'a> Resolver<'a> {
                         if res == Res::NotFound && last && ns == Ns::Type {
                             res = self.lookup_name(name, Ns::Value);
                         }
-                        self.or_primitive(name, !last, res)
+                        let res = self.or_primitive(name, !last, res);
+                        if !last && matches!(res, Res::NotFound | Res::External) {
+                            self.report_unknown_crate(&seg.ident);
+                        }
+                        res
                     }
                 }
             } else {
@@ -1988,6 +2087,32 @@ impl<'a> Resolver<'a> {
             }
         }
         current
+    }
+
+    /// In a program whose crates are all known, `name::..` naming none of
+    /// them.
+    fn report_unknown_crate(&mut self, name: &Ident) {
+        if !self.closed || KNOWN_EXTERNAL.contains(&name.name.as_str()) {
+            return;
+        }
+        let module = self.innermost_module();
+        if self.modules[module].external_file {
+            return;
+        }
+        self.out.diagnostics.push(
+            Diagnostic::error(
+                format!(
+                    "failed to resolve: use of undeclared crate or module `{}`",
+                    name.name
+                ),
+                name.span,
+            )
+            .with_code("E0433")
+            .with_help(format!(
+                "to use a crate named `{}`, add it to `[dependencies]` in oxeon.toml",
+                name.name
+            )),
+        );
     }
 
     fn report_missing_member(&mut self, owner: Res, name: &Ident) {
@@ -2300,3 +2425,32 @@ fn self_keyword_span(source: &str, param: Span) -> Span {
 
 #[cfg(test)]
 mod tests;
+
+/// The module holding a program's dependencies; its attribute lists the
+/// program's (see `oxeon_compiler::sources`).
+const EXTERN_ATTR: &str = "oxeon_extern";
+/// The attribute on a dependency's root module, listing its dependencies.
+const CRATE_ATTR: &str = "oxeon_crate";
+
+/// Crates in the prelude, which every module sees by name.
+const BUILTIN_CRATES: &[&str] = &["rand"];
+/// Crates whose paths the type checker knows by name (`std::ops::Add`).
+const KNOWN_EXTERNAL: &[&str] = &["std", "core", "alloc"];
+
+/// `alias = "module"` pairs in an attribute's text.
+fn attr_pairs(text: &str) -> Vec<(String, String)> {
+    let inner = text
+        .split_once('(')
+        .and_then(|(_, rest)| rest.rsplit_once(')'))
+        .map_or("", |(inner, _)| inner);
+    inner
+        .split(',')
+        .filter_map(|pair| {
+            let (alias, target) = pair.split_once('=')?;
+            Some((
+                alias.trim().to_owned(),
+                target.trim().trim_matches('"').to_owned(),
+            ))
+        })
+        .collect()
+}

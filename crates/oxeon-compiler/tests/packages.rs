@@ -1,0 +1,197 @@
+//! Programs of several files and crates (`oxeon_compiler::sources`),
+//! compiled and run.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use oxeon_compiler::sources::{Crate, Files, Program, load, load_file};
+use oxeon_runtime::{Runtime, RuntimeConfig, Value};
+
+struct Mem(HashMap<PathBuf, String>);
+
+impl Files for Mem {
+    fn read(&self, path: &Path) -> Option<String> {
+        self.0.get(path).cloned()
+    }
+}
+
+fn mem(files: &[(&str, &str)]) -> Mem {
+    Mem(files
+        .iter()
+        .map(|(p, t)| (PathBuf::from(p), t.to_string()))
+        .collect())
+}
+
+/// Compiles `program` and calls `function`, which returns an `i32`.
+fn run(program: &Program, function: &str) -> i32 {
+    let compiled = match oxeon_compiler::compile_program(program, "") {
+        Ok(c) => c,
+        Err(errors) => {
+            let shown: Vec<String> = errors
+                .iter()
+                .map(|e| {
+                    let (file, d) = program.map.locate(e);
+                    d.render_plain(&file.path.display().to_string(), &file.text)
+                })
+                .collect();
+            panic!("{}", shown.join("\n"));
+        }
+    };
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    match instance.call(function, &[]).unwrap()[..] {
+        [Value::I32(v)] => v,
+        ref other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn modules_in_files() {
+    let fs = mem(&[
+        (
+            "src/main.ox",
+            "mod shapes;\nmod util;\n\npub fn answer() -> i32 {\n    shapes::square::area(3) + util::double(crate::util::ONE)\n}\n",
+        ),
+        ("src/shapes/mod.ox", "pub mod square;\n"),
+        (
+            "src/shapes/square.ox",
+            "pub fn area(side: i32) -> i32 {\n    super::super::util::double(side) * side / 2\n}\n",
+        ),
+        (
+            "src/util.ox",
+            "pub const ONE: i32 = 1;\n\npub fn double(x: i32) -> i32 {\n    x * 2\n}\n",
+        ),
+    ]);
+    let program = load_file(Path::new("src/main.ox"), &fs);
+    assert_eq!(run(&program, "answer"), 9 + 2);
+}
+
+#[test]
+fn crates_and_their_dependencies() {
+    let fs = mem(&[
+        (
+            "app/src/main.ox",
+            "mod scoring;\n\npub fn answer() -> i32 {\n    scoring::score() + numbers::triple(1)\n}\n",
+        ),
+        (
+            "app/src/scoring.ox",
+            "use stats::total;\n\npub fn score() -> i32 {\n    total(10)\n}\n",
+        ),
+        (
+            "stats/src/lib.ox",
+            "mod inner;\n\npub fn total(x: i32) -> i32 {\n    crate::inner::bonus() + numbers::triple(x)\n}\n",
+        ),
+        (
+            "stats/src/inner.ox",
+            "pub fn bonus() -> i32 {\n    100\n}\n",
+        ),
+        (
+            "numbers/src/lib.ox",
+            "pub fn triple(x: i32) -> i32 {\n    x * 3\n}\n",
+        ),
+    ]);
+    // app depends on stats and numbers; stats on numbers (once).
+    let mut app = Crate::new("app", "app/src/main.ox");
+    app.deps = vec![("stats".into(), 1), ("numbers".into(), 2)];
+    let mut stats = Crate::new("stats", "stats/src/lib.ox");
+    stats.deps = vec![("numbers".into(), 2)];
+    let numbers = Crate::new("numbers", "numbers/src/lib.ox");
+    let program = load(&[app, stats, numbers], &fs);
+    assert_eq!(run(&program, "answer"), 100 + 30 + 3);
+}
+
+#[test]
+fn a_crate_only_sees_its_own_dependencies() {
+    let fs = mem(&[
+        (
+            "app/src/main.ox",
+            "pub fn answer() -> i32 {\n    hidden::f()\n}\n",
+        ),
+        ("lib/src/lib.ox", "pub fn g() -> i32 {\n    1\n}\n"),
+        ("hidden/src/lib.ox", "pub fn f() -> i32 {\n    2\n}\n"),
+    ]);
+    let mut app = Crate::new("app", "app/src/main.ox");
+    app.deps = vec![("lib".into(), 1)];
+    let mut lib = Crate::new("lib", "lib/src/lib.ox");
+    lib.deps = vec![("hidden".into(), 2)];
+    let hidden = Crate::new("hidden", "hidden/src/lib.ox");
+    let program = load(&[app, lib, hidden], &fs);
+    // `hidden` is lib's dependency, not app's.
+    let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
+        panic!("compiled");
+    };
+    let (file, d) = program.map.locate(&errors[0]);
+    assert_eq!(file.path, Path::new("app/src/main.ox"));
+    assert_eq!(
+        d.message,
+        "failed to resolve: use of undeclared crate or module `hidden`"
+    );
+    assert_eq!(&file.text[d.span.range()], "hidden");
+}
+
+#[test]
+fn unknown_crates_in_use_are_errors_but_std_and_rand_are_known() {
+    let fs = mem(&[
+        (
+            "src/main.ox",
+            "use std::ops::Add;\nuse nowhere::thing;\n\nmod inner;\n\npub fn answer() -> i32 {\n    inner::roll()\n}\n",
+        ),
+        (
+            "src/inner.ox",
+            "pub fn roll() -> i32 {\n    rand::random_range(1..2)\n}\n",
+        ),
+    ]);
+    let program = load_file(Path::new("src/main.ox"), &fs);
+    let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
+        panic!("compiled");
+    };
+    let shown: Vec<String> = errors
+        .iter()
+        .map(|e| {
+            let (file, d) = program.map.locate(e);
+            format!("{}: {}", file.path.display(), d.message)
+        })
+        .collect();
+    assert_eq!(shown, ["src/main.ox: unresolved import `nowhere::thing`"]);
+}
+
+#[test]
+fn errors_point_into_their_file() {
+    let fs = mem(&[
+        (
+            "src/main.ox",
+            "mod a;\n\npub fn answer() -> i32 {\n    a::f()\n}\n",
+        ),
+        ("src/a.ox", "pub fn f() -> i32 {\n    true\n}\n"),
+    ]);
+    let program = load_file(Path::new("src/main.ox"), &fs);
+    let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
+        panic!("compiled");
+    };
+    let (file, d) = program.map.locate(&errors[0]);
+    assert_eq!(file.path, Path::new("src/a.ox"));
+    assert_eq!(&file.text[d.span.range()], "true");
+    assert!(
+        d.render_plain("src/a.ox", &file.text)
+            .starts_with("src/a.ox:2:5: error"),
+        "{}",
+        d.render_plain("src/a.ox", &file.text)
+    );
+}
+
+#[test]
+fn rand_and_std_work_from_submodules() {
+    let fs = mem(&[
+        (
+            "src/main.ox",
+            "mod inner;\n\npub fn answer() -> i32 {\n    inner::roll()\n}\n",
+        ),
+        (
+            "src/inner.ox",
+            "use std::ops::Add;\n\n#[derive(Clone, Copy)]\nstruct P(i32);\n\nimpl Add for P {\n    type Output = P;\n    fn add(self, o: P) -> P {\n        P(self.0 + o.0)\n    }\n}\n\npub fn roll() -> i32 {\n    (P(rand::random_range(5..6)) + P(1)).0\n}\n",
+        ),
+    ]);
+    let program = load_file(Path::new("src/main.ox"), &fs);
+    assert_eq!(run(&program, "answer"), 6);
+}
