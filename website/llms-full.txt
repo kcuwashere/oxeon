@@ -1984,7 +1984,7 @@ pub fn plugin(app: &mut App) {
 ### More
 
 - [Mods that run today](https://oxeon.dev/examples/mods/): complete mods from Oxeon's test suite, including what happens when a mod loops forever or has a type error.
-- [The playground](https://oxeon.dev/play/): breakout, an asteroids-style game, orbits and rain, each a single mod you can edit in the browser.
+- [The playground](https://oxeon.dev/play/): a 3D tower-stacking game, breakout, an asteroids-style game, orbits and rain, each a single mod you can edit in the browser.
 - The [examples](https://oxeon.dev/examples/) for each language feature, marked with what works today.
 
 ## Release notes and changelog

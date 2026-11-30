@@ -193,6 +193,22 @@ fn breakout_serves_and_breaks_bricks() {
     };
     assert_eq!(bricks(&mut app), 60);
     assert_eq!(numbers(&mut app), [0.0, 3.0]);
+    // The paddle (110 wide, 14 high) follows the arrow keys.
+    let paddle_x = |app: &mut App| {
+        draws(app)
+            .iter()
+            .find(|(_, d)| d.width == 110.0 && d.height == 14.0)
+            .map(|(t, _)| t.translation.x)
+            .expect("a paddle")
+    };
+    let start = paddle_x(&mut app);
+    hold(&mut app, &["Right"]);
+    step(&mut app, 10);
+    assert!(paddle_x(&mut app) > start + 10.0, "the paddle didn't move right");
+    hold(&mut app, &["Left"]);
+    step(&mut app, 20);
+    assert!(paddle_x(&mut app) < start - 10.0, "the paddle didn't move left");
+    hold(&mut app, &[]);
     // Serve straight up from the middle: the ball reaches the wall.
     press(&mut app, &["Space"]);
     step(&mut app, 1);

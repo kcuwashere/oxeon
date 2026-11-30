@@ -9,7 +9,7 @@ import initGame, {
 // Asset URLs, filled in by the build (their names have content hashes).
 const ASSETS = __ASSETS__;
 // The examples, in the order a new visitor sees them.
-const TEMPLATES = ["breakout.ox", "stack.ox", "ship.ox", "orbit.ox", "rain.ox"];
+const TEMPLATES = ["stack.ox", "breakout.ox", "ship.ox", "orbit.ox", "rain.ox"];
 const DESCRIPTIONS = {
   "breakout.ox": "Bricks, a paddle and a ball",
   "stack.ox": "3D: drop blocks to build a tower",
