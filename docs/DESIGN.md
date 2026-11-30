@@ -82,6 +82,7 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
 - **Capabilities:** a mod gets no imports by default. Access to resources, messages, assets, time and randomness is granted per mod.
 - **Determinism:** designed in from the start, built when a game needs it. That means no ambient time or randomness, canonical NaNs (on by default), and single-threaded execution in a future deterministic mode.
 - **Isolation:** each mod has its own Wasmtime store and linear memory.
+- **Threads and the operating system:** mods run in parallel only as whole system calls, each on its own instance, and never reach the OS. Standalone programs may use threads and the OS, each behind a capability. See [THREADS.md](THREADS.md) and [STD.md](STD.md).
 
 ## Runtime
 
@@ -95,6 +96,6 @@ Dual-licensed MIT OR Apache-2.0, the same as Rust and Bevy. More permissive lice
 
 ## Open questions
 
-- Where the per-frame fuel budget is enforced (per system, or per mod).
+- Where the per-frame fuel budget is enforced (per system, or per mod). [THREADS.md](THREADS.md) proposes both: per call, and per mod per frame.
 - How mod packages and dependencies are described: a manifest format and a registry.
 - Whether to use the Wasmtime Winch baseline compiler for faster startup, and whether it can be tiered with Cranelift.
