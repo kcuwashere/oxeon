@@ -1151,7 +1151,8 @@ mod tests {
     #[test]
     fn compiles_supported_functions() {
         let compiled =
-            super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: &[u8]) {}").unwrap();
+            super::compile("fn square(x: i32) -> i32 { x * x }\nfn later(_v: [u8; 70000]) {}")
+                .unwrap();
         let names: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, ["square"]);
         assert_eq!(compiled.functions[0].params, ["i32"]);

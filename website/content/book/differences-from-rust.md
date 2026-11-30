@@ -15,8 +15,8 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ## Types
 
-- **Text can't be sliced by position** (`&s[1..3]`), there's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](/book/strings/)).
-- **No slices.** `&[T]` is planned. Arrays (`[T; N]`) work, with `Vec`'s reading methods and `sort`, `reverse` and `swap`, but not the rest of the slice methods (`windows`, `chunks`, `split_at`, ...). Their length must be a number or a constant, at most 65,536.
+- There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](/book/strings/)).
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `sort_by`, `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
 - **No `HashMap`, `HashSet` or other collections** besides `Vec`.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
@@ -59,4 +59,4 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ## Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and the slice methods (`windows`, `chunks`, `join`).
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and `join`.
