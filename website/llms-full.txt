@@ -101,7 +101,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Functions, constants and `const fn`
 - Structs (named, tuple and unit), enums whose variants carry data, and tuples, all passed by value; references
 - `impl` blocks with associated functions and methods
-- `match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`. Every pattern form works except slice patterns
+- `match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`. Every pattern form works, slice patterns included
 - Generic functions, structs and enums, compiled once for each set of type arguments they're used with (monomorphization)
 - Traits, implemented with `impl Trait for Type`: methods through bounds (`T: Shape`, `T: A + B`), default methods, and `&dyn Trait` for values of different types behind one reference type, with a check that the trait can be used that way
 - Closures, which capture by reference (`&`, or `&mut` for variables they change) or by value with `move`. They can be called directly or passed to generic functions with `Fn`, `FnMut` and `FnOnce` bounds, and their parameter types are inferred from those bounds, so `|v| v + 1` needs no annotations
@@ -150,7 +150,6 @@ When the compiler can't compile a function yet, it skips it with a note that say
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Slices: `&[T]`, and slicing text by position
 - Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
@@ -631,7 +630,7 @@ The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error
 
 ### Not yet
 
-These parse but don't compile to WebAssembly yet: slices, `async`/`.await`, and `macro_rules!`. See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
+These parse but don't compile to WebAssembly yet: `async`/`.await`, and `macro_rules!`. See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
 
 ## Variables and types
 
@@ -691,7 +690,27 @@ let m = &mut n;             // a mutable reference
 
 Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), at most 65,536. `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`.
 
-Slices (`&[T]`) are planned. For lists that grow, use `Vec<T>` (see [Standard library](https://oxeon.dev/docs/latest/standard-library/)).
+A slice, `&[T]` (or `&mut [T]`), borrows a run of elements in a row: all of a `Vec` or an array, or part of one. A function that takes `&[T]` takes a `&Vec<T>` or a `&[T; N]` too:
+
+```rust
+fn sum(xs: &[i32]) -> i32 {
+    let mut t = 0;
+    for x in xs {
+        t += x;
+    }
+    t
+}
+
+fn main() {
+    let v = vec![5, 3, 8, 1];
+    let total = sum(&v) + sum(&[1, 2, 3]);
+    let middle = &v[1..3];      // [3, 8]; also &v[2..], &v[..2], &v[..=1]
+    let (left, right) = v.split_at(2);
+    println!("{} {:?} {:?} {:?}", total, middle, left, right);
+}
+```
+
+A range outside the list panics, with Rust's messages. Slices have arrays' methods (`len`, `iter`, `contains`, `first`, `get`, `sort`, `reverse`, `iter_mut`, ...), plus `split_at`, `windows` and `chunks`; `to_vec()` copies one into a `Vec`. Patterns match on their length: `[]`, `[one]`, `[first, .., last]`, `[head, rest @ ..]`. For lists that grow, use `Vec<T>` (see [Standard library](https://oxeon.dev/docs/latest/standard-library/)).
 
 ### Strings
 
@@ -864,7 +883,7 @@ pub fn total_area() -> f32 {
 
 ### Patterns
 
-`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs and enums. Slice patterns are planned.
+`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs, enums, arrays and slices (`[first, .., last]`).
 
 ```rust
 let n = 42;
@@ -1173,14 +1192,14 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ### Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `binary_search`, `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `binary_search`, `as_slice`, `to_vec`, `split_at`, `windows` and `chunks` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 ### Text
 
 `&str` (string literals, and borrowed text) and `String` (owned text), as UTF-8:
 
 - `String`: `new`, `with_capacity`, `from`, `as_str`, `push_str`, `push`, `pop`, `len` (in bytes), `is_empty`, `capacity`, `clear`, `truncate`, `clone`; `+` and `+=` add a `&str`. A `&String` passes as a `&str`, and a `String` has `str`'s methods.
-- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split` (by a `char`), `split_whitespace`, `lines`, `find`, `contains`, `starts_with`, `ends_with`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `replace`, and `parse::<T>()` for integers (`ParseIntError`: `Empty`, `InvalidDigit`, `PosOverflow`, `NegOverflow`), floats (`ParseFloatError`) and `bool`.
+- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split` (by a `char`), `split_whitespace`, `lines`, `find`, `contains`, `starts_with`, `ends_with`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `replace`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`: `Empty`, `InvalidDigit`, `PosOverflow`, `NegOverflow`), floats (`ParseFloatError`) and `bool`.
 - `char`: `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`, `is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_whitespace`, `is_ascii_punctuation`, `is_ascii`, `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` (these know ASCII so far), `to_ascii_uppercase`, `to_ascii_lowercase`, `to_digit`, `len_utf8`, `char::from_digit`, `char::from_u32`.
 - `format!("..", ..)` gives a `String`, filled in as `println!` prints (the host formats it). Numbers, `bool` and `char` have `to_string()`.
 
@@ -1723,11 +1742,12 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 `--stats` prints the settings and the fuel the call used.
 
+`--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used.
+
 ### Planned
 
 - **Per-mod capabilities:** granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.
 - **Separate permission sets** for game mods, editor tools and general-purpose programs, including controlled file and network access.
-- **A fuel budget per frame**, not just per call.
 
 These are on the [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md).
 
@@ -1863,7 +1883,7 @@ Oxeon reports errors as rustc does: a message, the code it points at, and often 
 note: `waves` isn't compiled to WebAssembly yet: it calls `new_rock`, which isn't compiled yet
 ```
 
-The function uses something that type-checks but that code generation doesn't support yet (a slice, `..` in a struct expression, a macro you wrote, ...). The rest of the mod compiles and runs without it. The note says what the function uses; the [Language pages](https://oxeon.dev/docs/latest/syntax/) list what works. If a system is affected, it doesn't run: `ModReport::Loaded` carries these notes so they're visible, and the playground prints them.
+The function uses something that type-checks but that code generation doesn't support yet (`..` in a struct expression, a macro you wrote, ...). The rest of the mod compiles and runs without it. The note says what the function uses; the [Language pages](https://oxeon.dev/docs/latest/syntax/) list what works. If a system is affected, it doesn't run: `ModReport::Loaded` carries these notes so they're visible, and the playground prints them.
 
 ### Runtime failures
 
@@ -2052,6 +2072,10 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `oxeon run` prints what a program prints as it prints it, not when the call ends.
+- `oxeon run --frames N` and `--fps RATE` call a function again and again, like a game calls a system, so a program can animate in the terminal: each call gets the whole fuel budget and a fresh heap, a function that takes one more integer than the arguments given gets the frame number, and Ctrl-C stops between frames. Hosts can do the same with `ModInstance::set_log_sink`, which receives each logged message as it's logged.
+- Slices, `&[T]` and `&mut [T]`: a function taking `&[T]` takes a `&Vec<T>` or an array; `&v[1..3]`, `&v[2..]`, `&v[..=1]` and `&s[1..3]` on text, with Rust's panics for bad ranges (and for text cut inside a character); `s[i]`, `for x in s`, slice patterns (`[first, .., last]`, `[head, rest @ ..]`), `{:?}`, `==` and `<` (also against an array: `s == &[1, 2]`), `to_vec`, `Vec`'s reading methods plus `sort`, `reverse`, `swap` and `iter_mut`, and `split_at`, `windows` and `chunks` (on `Vec`s too). Changing the elements through a `&[T]` is an error (E0596).
+- Arrays' methods work on the array itself: `sort`, `reverse` and `swap` no longer copy it into a `Vec` and back.
 - Faster compiles: the prelude's functions are type-checked only when the program uses them (a third of the prelude is the math library). A small program compiles in about 6 ms instead of 10.
 
 ### 0.0.9 (VS Code extension 0.0.9)
@@ -3844,7 +3868,8 @@ fn main() {
 
 - `&str` is borrowed text: string literals, and parts of other text. `String` owns text and grows.
 - `format!` builds a `String` the way `println!` prints. `to_string()` and `parse()` convert to and from text.
-- Not yet: slicing text by position (`&s[1..3]`), and `impl Display` for your own types.
+- `&s[1..3]` is part of the text, by byte position; cutting inside a character panics.
+- Not yet: `impl Display` for your own types.
 
 ## 14. Generics and traits
 
@@ -4393,6 +4418,22 @@ error: the mod ran out of fuel (it ran too long)
 
 `--stats` prints the sandbox's settings and how much fuel the run used, which helps when choosing a limit.
 
+A program that runs for a long time, like an animation, runs one frame at a time instead: `--frames` and `--fps` call a function again and again, as a game calls a system, and each call gets the whole fuel budget and a fresh heap. A function that takes one more integer than the arguments given gets the frame number:
+
+```rust
+pub fn frame(n: u32) {
+    let marks = ['|', '/', '-', '\\'];
+    print!("\r{} loading", marks[(n % 4) as usize]);
+}
+```
+
+```sh
+oxeon run spinner.ox frame --fps 10      # until Ctrl-C
+oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run
+```
+
+What a program prints shows as it prints it, frames or not.
+
 ### When a program fails
 
 A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust's words:
@@ -4923,8 +4964,8 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ### Types
 
-- **Text can't be sliced by position** (`&s[1..3]`), there's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **No slices.** `&[T]` is planned. Arrays (`[T; N]`) work, with `Vec`'s reading methods and `sort`, `reverse` and `swap`, but not the rest of the slice methods (`windows`, `chunks`, `split_at`, ...). Their length must be a number or a constant, at most 65,536.
+- There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `sort_by`, `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
 - **No `HashMap`, `HashSet` or other collections** besides `Vec`.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
@@ -4967,7 +5008,7 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ### Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and the slice methods (`windows`, `chunks`, `join`).
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and `join`.
 
 ## 24. Tools
 
@@ -4991,7 +5032,7 @@ The oxeon command, the language server and the VS Code extension, the formatter,
 
 In a package, the commands need no file. In a workspace, they work on every member, and `-p NAME` picks one. Given a file instead, they work on that file and the modules it declares: `oxeon check mods/regen.ox` checks a mod, and `oxeon run math.ox fib 10` calls `fib(10)` and prints what it returns.
 
-`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`), and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
+`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`), `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
 
 ### The editor
 
@@ -5579,7 +5620,7 @@ fn update_syntax() {
 
 Page: https://oxeon.dev/examples/pattern-matching/
 
-Status: Partly works today. `match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Every `match` is checked to cover all values, as in Rust. Strings and arrays work too. Not yet: slices (`slices` takes a `&[i32]`).
+Status: Partly works today. `match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Every `match` is checked to cover all values, as in Rust. Strings, arrays and slices work too.
 
 Patterns work as in Rust. `describe` matches on enum variants and their fields: a literal field (`dx: 0`) only matches that value, `..` ignores the remaining fields, and an `if` guard adds a condition to an arm.
 
@@ -5651,7 +5692,7 @@ fn nested(pair: (Option<u8>, Result<u8, String>)) {
 
 Page: https://oxeon.dev/examples/traits-generics/
 
-Status: Partly works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`) and `String` work too. Not yet: slices (`hit_all`) and returning `impl Trait` (`evens`).
+Status: Partly works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too. Not yet: returning `impl Trait` (`evens`).
 
 A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
 
@@ -5744,7 +5785,7 @@ impl<T: Named> Greeter for T {}
 
 Page: https://oxeon.dev/examples/ownership/
 
-Status: Partly works today. The borrow checker enforces these rules today: moves, `Copy` types, `&` and `&mut`, and conflicting borrows, with non-lexical lifetimes. The functions here compile, `String`s included, except `Parser::rest`, which slices a `&str` (`&self.src[self.pos..]`). Lifetimes in signatures are accepted but not checked yet, and `Drop` isn't supported.
+Status: Partly works today. The borrow checker enforces these rules today: moves, `Copy` types, `&` and `&mut`, and conflicting borrows, with non-lexical lifetimes. The functions here compile, `String`s and slices of text (`&self.src[self.pos..]`) included. Lifetimes in signatures are accepted but not checked yet, and `Drop` isn't supported.
 
 Oxeon follows Rust's ownership model, checked at compile time. Passing a `String` by value moves it: after `let b = a;`, using `a` is an error. `&T` borrows a value to read it, and `&mut T` borrows it exclusively to change it.
 
@@ -5869,7 +5910,7 @@ fn boxed_callbacks() -> Vec<Box<dyn FnMut()>> {
 
 Page: https://oxeon.dev/examples/error-handling/
 
-Status: Partly works today. `Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. Not yet: `.into()` (`From` and `Into`, used in `parse_speed`), slices (`options`) and `assert!` (`invariant`). `?` doesn't convert errors with `From` yet, so both sides need the same error type.
+Status: Partly works today. `Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. Not yet: `.into()` (`From` and `Into`, used in `parse_speed`) and `assert!` (`invariant`). `?` doesn't convert errors with `From` yet, so both sides need the same error type.
 
 Errors are values, as in Rust. A function that can fail returns `Result<T, E>`, and a value that may be missing is an `Option<T>`. Both are ordinary generic enums, defined in Oxeon in a small prelude that's compiled with every mod.
 

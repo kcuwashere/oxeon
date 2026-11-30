@@ -73,6 +73,18 @@ fuel used: 100000 of 100000
 error: the mod ran out of fuel (it ran too long)</code></pre>
 </figure>
 <p><code>--stats</code> prints the sandbox&rsquo;s settings and how much fuel the run used, which helps when choosing a limit.</p>
+<p>A program that runs for a long time, like an animation, runs one frame at a time instead: <code>--frames</code> and <code>--fps</code> call a function again and again, as a game calls a system, and each call gets the whole fuel budget and a fresh heap. A function that takes one more integer than the arguments given gets the frame number:</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">pub</span> <span class="k">fn</span> <span class="f">frame</span>(n: <span class="t">u32</span>) {
+    <span class="k">let</span> marks = [<span class="s">'|'</span>, <span class="s">'/'</span>, <span class="s">'-'</span>, <span class="s">'\\'</span>];
+    <span class="f">print!</span>(<span class="s">"\r{} loading"</span>, marks[(n % <span class="n">4</span>) <span class="k">as</span> <span class="t">usize</span>]);
+}</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
+<pre><code>oxeon run spinner.ox frame --fps 10      # until Ctrl-C
+oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run</code></pre>
+</figure>
+<p>What a program prints shows as it prints it, frames or not.</p>
 <h2 id="when-a-program-fails">When a program fails</h2>
 <p>A program fails when it panics (<code>panic!</code>, <code>unwrap()</code> on <code>None</code>, an index past the end of a <code>Vec</code>, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust&rsquo;s words:</p>
 <figure class="code-window code-small" aria-label="Code example">
