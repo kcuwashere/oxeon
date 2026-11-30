@@ -65,7 +65,9 @@ async function startClient(context: vscode.ExtensionContext): Promise<void> {
   };
   const serverOptions: ServerOptions = { run, debug: run };
   const clientOptions: LanguageClientOptions = {
-    documentSelector: [{ language: "oxeon" }],
+    // `.ox` files, and packages' settings (`oxeon.toml`: problems,
+    // completion and docs on hover).
+    documentSelector: [{ language: "oxeon" }, { scheme: "file", pattern: "**/oxeon.toml" }],
     outputChannel: output,
   };
 

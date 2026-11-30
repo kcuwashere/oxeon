@@ -1,0 +1,217 @@
+//! What `oxeon.toml` may contain, with docs: for editors (completion,
+//! hover) and for checks beyond its structure (names, capabilities, sizes).
+
+/// A table of `oxeon.toml`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Table {
+    pub name: &'static str,
+    pub doc: &'static str,
+    /// Its keys. Empty for `[dependencies]`, whose keys are names.
+    pub keys: &'static [Key],
+}
+
+/// A key of a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Key {
+    pub name: &'static str,
+    pub doc: &'static str,
+    /// What a completion inserts after `name = `.
+    pub snippet: &'static str,
+}
+
+/// Every table, in the order a file usually has them.
+pub const TABLES: &[Table] = &[
+    Table {
+        name: "package",
+        doc: "The package: its name and details. A package has `src/main.ox` (a program), `src/lib.ox` (a library), or both.",
+        keys: &[
+            Key {
+                name: "name",
+                doc: "The package's name: letters, digits, `-` and `_`, starting with a letter. Code uses it with `-` as `_` (`my-lib` is `my_lib`).",
+                snippet: "\"$1\"",
+            },
+            Key {
+                name: "version",
+                doc: "Its version, like `\"0.1.0\"`.",
+                snippet: "\"${1:0.1.0}\"",
+            },
+            Key {
+                name: "description",
+                doc: "What it is, in a sentence.",
+                snippet: "\"$1\"",
+            },
+            Key {
+                name: "authors",
+                doc: "Who wrote it.",
+                snippet: "[\"$1\"]",
+            },
+            Key {
+                name: "license",
+                doc: "Its license, as an SPDX expression: `\"MIT OR Apache-2.0\"`.",
+                snippet: "\"$1\"",
+            },
+            Key {
+                name: "experimental",
+                doc: "Experimental features its code uses, as `#![feature(..)]` enables them. They also apply to the programs that depend on it.",
+                snippet: "[\"$1\"]",
+            },
+        ],
+    },
+    Table {
+        name: "dependencies",
+        doc: "Packages this one uses, by the name its code calls them: `physics = { path = \"../physics\" }`. Each is a crate of its own, and must have a `src/lib.ox`.",
+        keys: &[],
+    },
+    Table {
+        name: "workspace",
+        doc: "Packages built together, sharing one `target` folder. In the workspace's folder, commands work on every member.",
+        keys: &[
+            Key {
+                name: "members",
+                doc: "The packages' folders, relative to this file. A last `*` stands for every folder with an `oxeon.toml` in it: `\"crates/*\"`.",
+                snippet: "[\"$1\"]",
+            },
+            Key {
+                name: "exclude",
+                doc: "Folders `members` matches that aren't members.",
+                snippet: "[\"$1\"]",
+            },
+        ],
+    },
+    Table {
+        name: "sandbox",
+        doc: "How `oxeon run` and built programs run: their limits and what they may do. In a workspace, it applies to members without their own.",
+        keys: &[
+            Key {
+                name: "fuel",
+                doc: "Roughly, how many instructions a call may run before it's stopped. Default: 10 000 000.",
+                snippet: "${1:10_000_000}",
+            },
+            Key {
+                name: "max_memory",
+                doc: "The most memory it may use: bytes, or a size like `\"16MiB\"` (KiB, MiB, GiB). Default: 64 MiB.",
+                snippet: "\"${1:16MiB}\"",
+            },
+            Key {
+                name: "seed",
+                doc: "Seed for random numbers, so that a run can be repeated. Default: a new one each run.",
+                snippet: "${1:42}",
+            },
+            Key {
+                name: "allow",
+                doc: "Only these capabilities. The others are denied.",
+                snippet: "[\"$1\"]",
+            },
+            Key {
+                name: "deny",
+                doc: "These capabilities are denied.",
+                snippet: "[\"$1\"]",
+            },
+        ],
+    },
+];
+
+/// A dependency's keys (`name = { path = ".." }`).
+pub const DEPENDENCY_KEYS: &[Key] = &[
+    Key {
+        name: "path",
+        doc: "The dependency's folder (with its `oxeon.toml`), relative to this file.",
+        snippet: "\"../$1\"",
+    },
+    Key {
+        name: "version",
+        doc: "A version from a registry. Not supported yet: use `path`.",
+        snippet: "\"$1\"",
+    },
+    Key {
+        name: "git",
+        doc: "A git repository. Not supported yet: use `path`.",
+        snippet: "\"$1\"",
+    },
+];
+
+/// The capabilities `[sandbox]` can allow or deny, with what each covers.
+pub const CAPABILITIES: &[(&str, &str)] = &[
+    ("log", "`info!`, `println!` and the other logging macros."),
+    ("random", "`rand::random` and the other random numbers."),
+    (
+        "commands",
+        "`Commands`: spawning, inserting and despawning.",
+    ),
+    ("messages", "Writing messages (`MessageWriter::write`)."),
+    (
+        "resources",
+        "Adding resources (`app.init_resource`, `app.insert_resource`).",
+    ),
+];
+
+/// The table named `name`.
+pub fn table(name: &str) -> Option<&'static Table> {
+    TABLES.iter().find(|t| t.name == name)
+}
+
+/// A size: bytes, or with `KiB`, `MiB` or `GiB` (also `K`, `M`, `G`).
+pub fn parse_size(text: &str) -> Result<usize, String> {
+    let t = text.trim();
+    let split = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (n, unit) = t.split_at(split);
+    let n: usize = n
+        .parse()
+        .map_err(|_| format!("`{text}` isn't a size (like `16MiB`)"))?;
+    let scale = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kib" | "kb" => 1 << 10,
+        "m" | "mib" | "mb" => 1 << 20,
+        "g" | "gib" | "gb" => 1 << 30,
+        _ => {
+            return Err(format!(
+                "`{text}` has an unknown unit (use KiB, MiB or GiB)"
+            ));
+        }
+    };
+    n.checked_mul(scale)
+        .ok_or_else(|| format!("`{text}` is too big"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The schema lists every key the format accepts, and nothing else.
+    #[test]
+    fn the_schema_matches_the_format() {
+        for t in TABLES {
+            for key in t.keys {
+                let toml = format!("[{}]\n{} = {}\n", t.name, key.name, sample(key.name));
+                let r = crate::Manifest::parse(&toml);
+                assert!(
+                    r.as_ref()
+                        .err()
+                        .is_none_or(|e| !e.contains("unknown field")),
+                    "{toml}: {r:?}"
+                );
+            }
+        }
+        for key in DEPENDENCY_KEYS {
+            let toml = format!("[dependencies]\nx = {{ {} = \"a\" }}\n", key.name);
+            let r = crate::Manifest::parse(&toml);
+            assert!(r.is_ok(), "{toml}: {r:?}");
+        }
+    }
+
+    fn sample(key: &str) -> &'static str {
+        match key {
+            "fuel" | "seed" => "1",
+            "authors" | "experimental" | "members" | "exclude" | "allow" | "deny" => "[]",
+            "name" => "\"x\"",
+            _ => "\"x\"",
+        }
+    }
+
+    #[test]
+    fn sizes() {
+        assert_eq!(parse_size("16MiB"), Ok(16 << 20));
+        assert_eq!(parse_size("512"), Ok(512));
+        assert!(parse_size("16 parsecs").is_err());
+    }
+}

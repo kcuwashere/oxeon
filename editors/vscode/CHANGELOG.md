@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- `oxeon.toml`: problems as you type (unknown keys, package names, dependency folders, capabilities, sizes, experimental features), completion of tables, keys and values, and docs on hover. The extension starts in a folder with an `oxeon.toml`.
+- Experimental features: using one that isn't enabled, or enabling one that doesn't exist, is an error as you type.
+
 ## 0.0.9 (preview)
 
 Formatting like rustfmt, and the game's types from its Rust source.

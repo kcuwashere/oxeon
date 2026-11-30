@@ -4747,11 +4747,13 @@ dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
  "oxeon-mir",
+ "oxeon-package",
  "oxeon-syntax",
  "oxeon-types",
  "serde",
  "serde_json",
  "syn 2.0.119",
+ "toml",
  "wasm-bindgen",
 ]
 
@@ -4762,6 +4764,14 @@ dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
  "oxeon-types",
+]
+
+[[package]]
+name = "oxeon-package"
+version = "0.0.7"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]

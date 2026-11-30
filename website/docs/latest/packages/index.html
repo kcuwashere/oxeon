@@ -144,6 +144,7 @@ max_memory = "16MiB"
 seed = 42
 allow = ["log", "random"]    # or: deny = ["random"]</code></pre>
 </figure>
+<p>In VS Code (and other editors with the Oxeon language server), <code>oxeon.toml</code> is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.</p>
 <p>Every table is optional, but a package needs <code>[package]</code> and a workspace <code>[workspace]</code>. An unknown key is an error, naming the file and line. The <code>[sandbox]</code> table is described in <a href="/docs/latest/capabilities/">Runtime capabilities</a>; a workspace&rsquo;s applies to members that don&rsquo;t have their own.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/installation/">&larr; Installation and setup</a><a href="/docs/latest/syntax/">Language syntax &rarr;</a></nav>

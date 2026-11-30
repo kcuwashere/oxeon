@@ -413,3 +413,16 @@ mod tests {
         assert_eq!(payload_len(&file), Some(7));
     }
 }
+
+#[cfg(test)]
+mod schema_tests {
+    /// `oxeon.toml`'s documented capabilities are the runtime's.
+    #[test]
+    fn capabilities_match_the_runtime() {
+        let documented: Vec<&str> = oxeon_package::schema::CAPABILITIES
+            .iter()
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(documented, oxeon_runtime::Capabilities::NAMES);
+    }
+}
