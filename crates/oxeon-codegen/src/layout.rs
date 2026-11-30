@@ -120,7 +120,7 @@ impl<'a> LayoutCx<'a> {
                     _ => Class::Scalar(POINTER),
                 }
             }
-            Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(_) => Class::Memory(self.layout(ty)?),
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) => Class::Memory(self.layout(ty)?),
             _ => match scalar(ty, self.res, &HashMap::new())? {
                 Some(s) => Class::Scalar(s),
                 None => Class::None,
@@ -164,13 +164,20 @@ impl<'a> LayoutCx<'a> {
                     shape: Shape::Struct(fields),
                 })
             }
-            Ty::Closure(id) => {
+            Ty::Closure(id, args) => {
                 let info = self.closures.get(id).ok_or("has an untyped closure")?;
+                // Its captures, for this instance of the function it's in.
+                let map: HashMap<DefId, Ty> = info
+                    .generics
+                    .iter()
+                    .copied()
+                    .zip(args.iter().cloned())
+                    .collect();
                 let fields: Vec<(String, Ty)> = info
                     .captures
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| (i.to_string(), c.stored_ty()))
+                    .map(|(i, c)| (i.to_string(), c.stored_ty().subst(&map)))
                     .collect();
                 let (fields, size, align) = self.struct_fields(&fields, 0)?;
                 Ok(TyLayout {

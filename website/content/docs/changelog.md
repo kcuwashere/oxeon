@@ -4,6 +4,14 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
+## Unreleased
+
+Merged, not yet released:
+
+- `Vec`: `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort`, `sort_unstable`, `sort_by_key`, `binary_search`, `first_mut` and `last_mut`. Bad indices panic with Rust's messages.
+- Closures inside generic functions compile, once for each instance of the function: closures whose parameters or captures have generic types (`|a: &T, b: &T| *a < *b`), and closures that call a generic closure they capture. Before, they were left out with a note.
+- `print!` and `eprint!` no longer end the line; `println!` and `eprintln!` do.
+
 ## 0.0.8 (VS Code extension 0.0.9)
 
 - Panics say why and where, in Rust's words: `panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2`, `panicked: called `Option::unwrap()` on a `None` value`, `attempt to divide by zero`. `panic!`, `unreachable!`, `todo!` and `unimplemented!` take a format string. In `oxeon run`, standalone programs, and `ModReport::Disabled`, instead of WebAssembly's trap with a backtrace. A panic's message needs no capability.

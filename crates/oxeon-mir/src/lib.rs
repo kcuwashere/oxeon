@@ -489,10 +489,12 @@ pub enum Terminator {
         dest: Place,
         target: BasicBlock,
     },
-    /// Calls the body of the closure with this id. The first argument is
-    /// the closure value (its captures).
+    /// Calls the body of the closure with this id, for these generic
+    /// arguments of the function it's in (see `Ty::Closure`). The first
+    /// argument is the closure value (its captures).
     CallClosure {
         closure: u32,
+        generics: Vec<Ty>,
         args: Vec<Operand>,
         dest: Place,
         target: BasicBlock,

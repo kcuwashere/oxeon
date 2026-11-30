@@ -127,11 +127,17 @@ impl Checker<'_> {
             Ty::Adt(d, args) => {
                 self.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
             }
-            Ty::Closure(id) => self
-                .types
-                .closures
-                .get(id)
-                .is_none_or(|c| c.captures.iter().all(|cap| self.is_copy(&cap.stored_ty()))),
+            Ty::Closure(id, args) => self.types.closures.get(id).is_none_or(|c| {
+                let map = c
+                    .generics
+                    .iter()
+                    .copied()
+                    .zip(args.iter().cloned())
+                    .collect();
+                c.captures
+                    .iter()
+                    .all(|cap| self.is_copy(&cap.stored_ty().subst(&map)))
+            }),
             // A box owns its value: moved, like Rust's.
             Ty::Param(p) => self.types.copy_params.contains(p),
             Ty::Dyn(_) | Ty::Box(_) => false,
@@ -663,10 +669,16 @@ impl Checker<'_> {
             Ty::Ref(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(|t| self.may_hold_reference(t)),
             Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => self.may_hold_reference(t),
-            Ty::Closure(id) => self.types.closures.get(id).is_none_or(|c| {
+            Ty::Closure(id, args) => self.types.closures.get(id).is_none_or(|c| {
+                let map = c
+                    .generics
+                    .iter()
+                    .copied()
+                    .zip(args.iter().cloned())
+                    .collect();
                 c.captures
                     .iter()
-                    .any(|cap| self.may_hold_reference(&cap.stored_ty()))
+                    .any(|cap| self.may_hold_reference(&cap.stored_ty().subst(&map)))
             }),
             Ty::Query(_) => true,
             _ => false,

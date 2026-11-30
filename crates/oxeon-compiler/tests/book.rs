@@ -126,7 +126,7 @@ fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> String {
             let site = &compiled.log_sites[*site as usize];
             let text = render(&site.pieces, args);
             match site.level {
-                Level::Print | Level::EPrint => out.push_str(&format!("{text}\n")),
+                Level::Print | Level::EPrint => out.push_str(&text),
                 level => out.push_str(&format!("{}: {text}\n", level.name())),
             }
         }

@@ -346,7 +346,7 @@ pub fn generate(
             let key = calls.borrow().keys[i].clone();
             i += 1;
             let candidate = match key.0 {
-                Callee::Closure(id) => closure_candidate(id, types, &lcx),
+                Callee::Closure(id) => closure_candidate(id, &key.1, types, &lcx),
                 Callee::Fn(def) => match generic_fns.get(&def) {
                     Some(g) => {
                         let subst: HashMap<DefId, Ty> = g
@@ -1484,9 +1484,10 @@ impl Instances<'_> {
         i as u32
     }
 
-    /// The function index of a closure's body.
-    fn closure(&mut self, id: u32) -> Result<u32> {
-        let key = (Callee::Closure(id), Vec::new());
+    /// The function index of a closure's body, for these generic arguments
+    /// of the function it's in.
+    fn closure(&mut self, id: u32, generics: &[Ty]) -> Result<u32> {
+        let key = (Callee::Closure(id), generics.to_vec());
         if self.skipped.contains_key(&key) {
             return Err("calls a closure that isn't compiled yet".to_owned());
         }
@@ -1632,17 +1633,31 @@ fn compile_fn(
 
 /// A closure body, compiled as a function: its environment (the closure
 /// value) by pointer, then its parameters.
-fn closure_candidate<'a>(id: u32, types: &TypeckResults, lcx: &LayoutCx) -> Result<Candidate<'a>> {
+fn closure_candidate<'a>(
+    id: u32,
+    generics: &[Ty],
+    types: &TypeckResults,
+    lcx: &LayoutCx,
+) -> Result<Candidate<'a>> {
     let info = types.closures.get(&id).ok_or("has an untyped closure")?;
+    // The generic parameters of the function it's in, for this instance.
+    let subst: HashMap<DefId, Ty> = info
+        .generics
+        .iter()
+        .copied()
+        .zip(generics.iter().cloned())
+        .collect();
     // Closures aren't functions with definitions; this one is never used.
     let none = DefId(u32::MAX);
     let mut params = vec![(none, ParamRepr::Memory)];
-    let mut param_tys = vec![Ty::Closure(id)];
+    let mut param_tys = vec![Ty::Closure(id, generics.to_vec())];
     for t in &info.params {
-        params.push((none, param_repr(lcx, t)?));
-        param_tys.push(t.clone());
+        let t = types.normalize(&t.subst(&subst));
+        params.push((none, param_repr(lcx, &t)?));
+        param_tys.push(t);
     }
-    let ret = match lcx.class(&info.ret)? {
+    let ret_ty = types.normalize(&info.ret.subst(&subst));
+    let ret = match lcx.class(&ret_ty)? {
         Class::None => RetRepr::None,
         Class::Scalar(s) => RetRepr::Value(s),
         Class::Memory(_) => RetRepr::Memory,
@@ -1650,14 +1665,19 @@ fn closure_candidate<'a>(id: u32, types: &TypeckResults, lcx: &LayoutCx) -> Resu
     Ok(Candidate {
         def: none,
         type_args: Vec::new(),
-        subst: HashMap::new(),
-        export_name: format!("{{closure@{id}}}"),
+        subst,
+        export_name: if generics.is_empty() {
+            format!("{{closure@{id}}}")
+        } else {
+            let tys: Vec<String> = generics.iter().map(|t| t.display(lcx.res)).collect();
+            format!("{{closure@{id}}}::<{}>", tys.join(", "))
+        },
         item: None,
         closure: Some(id),
         params,
         param_tys,
         ret,
-        ret_ty: info.ret.clone(),
+        ret_ty,
         system: None,
     })
 }

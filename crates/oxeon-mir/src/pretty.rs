@@ -251,6 +251,7 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
         }
         Terminator::CallClosure {
             closure,
+            generics: _,
             args,
             dest,
             target,
