@@ -340,3 +340,19 @@ fn stack_drops_blocks_onto_the_tower() {
     assert!(solids(&mut app) >= 3, "{}", solids(&mut app));
     assert_eq!(numbers(&mut app), [1.0]);
 }
+
+/// `keys.ox` is what `key_enum` generates from the game's keys: regenerate
+/// it with `OXEON_WRITE_KEYS=1 cargo test` after changing `KEYS`.
+#[test]
+fn keys_ox_matches_the_games_keys() {
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/src/keys.ox");
+    let generated = oxeon_playground::api::key_enum();
+    if std::env::var("OXEON_WRITE_KEYS").is_ok() {
+        std::fs::write(path, &generated).unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap_or_default(),
+        generated,
+        "run with OXEON_WRITE_KEYS=1"
+    );
+}

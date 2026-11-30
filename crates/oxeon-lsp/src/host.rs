@@ -1,0 +1,478 @@
+//! The game's types, read from its Rust source: editors know what mods can
+//! use without running the game.
+//!
+//! The game's crate is the nearest folder above a mod with a `Cargo.toml`.
+//! Its Rust files are parsed (with `syn`) for `expose_to_mods::<T>()`,
+//! `expose_message_to_mods::<M>()` and `add_mod_source(..)`, and for the
+//! definitions of those types. From them come the same Oxeon declarations
+//! the game generates at startup (see `oxeon::bindings`), with the Rust
+//! doc comments added, so hover shows them.
+//!
+//! Results are cached per crate and rebuilt when a Rust file changes.
+
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::SystemTime;
+
+use syn::visit::Visit;
+
+/// Bevy's math types: the prelude declares them, with their methods.
+const PRELUDE_TYPES: &[&str] = &["Vec2", "Vec3", "Vec4", "Quat"];
+const PRIMITIVES: &[&str] = &[
+    "f32", "f64", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "isize", "usize", "bool",
+    "char",
+];
+
+/// A crate's bindings, with when its newest Rust file changed and how many
+/// there were.
+type Cached = (SystemTime, usize, Option<String>);
+
+/// The declarations for the game whose crate contains `mod_path`, if one
+/// is found and it exposes anything.
+pub fn bindings_for(mod_path: &Path) -> Option<String> {
+    let root = crate_root(mod_path)?;
+    let files = rust_files(&root);
+    let stamp = files
+        .iter()
+        .filter_map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+        .max()
+        .unwrap_or(SystemTime::UNIX_EPOCH);
+    static CACHE: Mutex<Option<HashMap<PathBuf, Cached>>> = Mutex::new(None);
+    let mut cache = CACHE.lock().ok()?;
+    let cache = cache.get_or_insert_with(HashMap::new);
+    if let Some((s, n, text)) = cache.get(&root)
+        && *s == stamp
+        && *n == files.len()
+    {
+        return text.clone();
+    }
+    let text = generate(&files);
+    cache.insert(root, (stamp, files.len(), text.clone()));
+    text
+}
+
+/// When the game's Rust sources last changed, for choosing between them
+/// and a bindings file.
+pub fn sources_modified(mod_path: &Path) -> Option<SystemTime> {
+    let root = crate_root(mod_path)?;
+    rust_files(&root)
+        .iter()
+        .filter_map(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok())
+        .max()
+}
+
+/// The nearest folder above `path` with a `Cargo.toml`.
+fn crate_root(path: &Path) -> Option<PathBuf> {
+    path.ancestors()
+        .skip(1)
+        .find(|d| d.join("Cargo.toml").is_file())
+        .map(Path::to_path_buf)
+}
+
+/// The Rust files under `root`, without build output and dependencies.
+fn rust_files(root: &Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if !matches!(name.as_ref(), "target" | "node_modules" | ".git" | "dist")
+                    && !name.starts_with('.')
+                {
+                    stack.push(path);
+                }
+            } else if name.ends_with(".rs") {
+                out.push(path);
+            }
+            // Very large workspaces: stop scanning rather than stall.
+            if out.len() > 5000 {
+                return out;
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// A struct the game defines.
+struct Struct {
+    doc: Option<String>,
+    fields: Fields,
+}
+
+enum Fields {
+    Named(Vec<(String, String, Option<String>)>),
+    Tuple(Vec<String>),
+    Unit,
+}
+
+/// Oxeon code the game adds: its text, or a constant's name.
+enum Source {
+    Text(String),
+    Const(String),
+}
+
+#[derive(Default)]
+struct Scan {
+    structs: HashMap<String, Struct>,
+    exposed: Vec<String>,
+    sources: Vec<Source>,
+    /// String constants (`const API: &str = include_str!(..)`), by name.
+    consts: HashMap<String, String>,
+    /// The file being visited, for `include_str!`.
+    file: PathBuf,
+}
+
+fn doc(attrs: &[syn::Attribute]) -> Option<String> {
+    let lines: Vec<String> = attrs
+        .iter()
+        .filter(|a| a.path().is_ident("doc"))
+        .filter_map(|a| match &a.meta {
+            syn::Meta::NameValue(nv) => match &nv.value {
+                syn::Expr::Lit(syn::ExprLit {
+                    lit: syn::Lit::Str(s),
+                    ..
+                }) => Some(s.value()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .map(|l| l.strip_prefix(' ').unwrap_or(&l).to_owned())
+        .collect();
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// The last name of a path type (`bevy::math::Vec3` is `Vec3`), and
+/// whether it has generic arguments.
+fn type_name(ty: &syn::Type) -> Option<(String, bool)> {
+    match ty {
+        syn::Type::Path(p) if p.qself.is_none() => {
+            let last = p.path.segments.last()?;
+            Some((last.ident.to_string(), !last.arguments.is_none()))
+        }
+        _ => None,
+    }
+}
+
+impl<'ast> Visit<'ast> for Scan {
+    fn visit_item_struct(&mut self, s: &'ast syn::ItemStruct) {
+        if s.generics.params.is_empty() {
+            let fields = match &s.fields {
+                syn::Fields::Named(f) => Fields::Named(
+                    f.named
+                        .iter()
+                        .map(|f| {
+                            let ty = type_name(&f.ty).map_or_else(
+                                || "?".to_owned(),
+                                |(n, g)| if g { "?".to_owned() } else { n },
+                            );
+                            (
+                                f.ident.as_ref().map(|i| i.to_string()).unwrap_or_default(),
+                                ty,
+                                doc(&f.attrs),
+                            )
+                        })
+                        .collect(),
+                ),
+                syn::Fields::Unnamed(f) => Fields::Tuple(
+                    f.unnamed
+                        .iter()
+                        .map(|f| {
+                            type_name(&f.ty).map_or_else(
+                                || "?".to_owned(),
+                                |(n, g)| if g { "?".to_owned() } else { n },
+                            )
+                        })
+                        .collect(),
+                ),
+                syn::Fields::Unit => Fields::Unit,
+            };
+            self.structs.entry(s.ident.to_string()).or_insert(Struct {
+                doc: doc(&s.attrs),
+                fields,
+            });
+        }
+        syn::visit::visit_item_struct(self, s);
+    }
+
+    fn visit_item_const(&mut self, c: &'ast syn::ItemConst) {
+        if let Some(text) = self.string(&c.expr) {
+            self.consts.insert(c.ident.to_string(), text);
+        }
+        syn::visit::visit_item_const(self, c);
+    }
+
+    fn visit_expr_method_call(&mut self, call: &'ast syn::ExprMethodCall) {
+        let method = call.method.to_string();
+        if matches!(method.as_str(), "expose_to_mods" | "expose_message_to_mods")
+            && let Some(turbofish) = &call.turbofish
+            && let Some(syn::GenericArgument::Type(ty)) = turbofish.args.first()
+            && let Some((name, _)) = type_name(ty)
+            && !self.exposed.contains(&name)
+        {
+            self.exposed.push(name);
+        }
+        if method == "add_mod_source"
+            && let Some(arg) = call.args.first()
+        {
+            if let Some(text) = self.string(arg) {
+                self.sources.push(Source::Text(text));
+            } else if let syn::Expr::Path(p) = arg
+                && let Some(last) = p.path.segments.last()
+            {
+                self.sources.push(Source::Const(last.ident.to_string()));
+            }
+        }
+        syn::visit::visit_expr_method_call(self, call);
+    }
+}
+
+impl Scan {
+    /// A string argument's text: a literal, or `include_str!("file")`.
+    fn string(&self, e: &syn::Expr) -> Option<String> {
+        match e {
+            syn::Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(s),
+                ..
+            }) => Some(s.value()),
+            syn::Expr::Macro(m) if m.mac.path.is_ident("include_str") => {
+                let lit: syn::LitStr = m.mac.parse_body().ok()?;
+                std::fs::read_to_string(self.file.parent()?.join(lit.value())).ok()
+            }
+            syn::Expr::Reference(r) => self.string(&r.expr),
+            _ => None,
+        }
+    }
+}
+
+/// The Oxeon declarations for what the game in `files` exposes.
+fn generate(files: &[PathBuf]) -> Option<String> {
+    let mut scan = Scan::default();
+    for f in files {
+        let Ok(text) = std::fs::read_to_string(f) else {
+            continue;
+        };
+        // Only files that could matter.
+        if !text.contains("struct") && !text.contains("expose_") && !text.contains("add_mod_source")
+        {
+            continue;
+        }
+        let Ok(file) = syn::parse_file(&text) else {
+            continue;
+        };
+        scan.file = f.clone();
+        scan.visit_file(&file);
+    }
+    if scan.exposed.is_empty() && scan.sources.is_empty() {
+        return None;
+    }
+    let mut out =
+        String::from("// The game's types, read from its Rust source by the language server.\n\n");
+    let mut declared: HashSet<String> = HashSet::new();
+    for name in &scan.exposed {
+        let mut nested = String::new();
+        if let Some(text) = declare(name, &scan, &mut declared, &mut nested) {
+            out.push_str(&nested);
+            out.push_str(&text);
+        }
+    }
+    for source in &scan.sources {
+        let text = match source {
+            Source::Text(t) => Some(t),
+            Source::Const(name) => scan.consts.get(name),
+        };
+        if let Some(text) = text {
+            out.push('\n');
+            out.push_str(text);
+            out.push('\n');
+        }
+    }
+    Some(out)
+}
+
+/// One exposed type's declaration (structs its fields use go to
+/// `nested`), or `None` if it can't be exposed, as the game would skip it.
+fn declare(
+    name: &str,
+    scan: &Scan,
+    declared: &mut HashSet<String>,
+    nested: &mut String,
+) -> Option<String> {
+    if name == "Transform" {
+        declared.insert(name.to_owned());
+        return Some(format!(
+            "/// The game's `Transform`.\n#[derive(Clone, Copy, Debug)]\npub struct Transform {{\n    pub translation: Vec3,\n    pub rotation: Quat,\n    pub scale: Vec3,\n}}\n{}",
+            oxeon_types::prelude::TRANSFORM_METHODS
+        ));
+    }
+    let s = scan.structs.get(name)?;
+    if !declared.insert(name.to_owned()) {
+        return Some(String::new());
+    }
+    let mut field_ty = |ty: &str| -> Option<String> {
+        if PRIMITIVES.contains(&ty) || PRELUDE_TYPES.contains(&ty) {
+            return Some(ty.to_owned());
+        }
+        if declared.contains(ty) {
+            return Some(ty.to_owned());
+        }
+        let text = declare(ty, scan, declared, nested)?;
+        nested.push_str(&text);
+        Some(ty.to_owned())
+    };
+    let body = match &s.fields {
+        Fields::Unit => format!("pub struct {name};\n"),
+        Fields::Named(fields) => {
+            let mut lines = String::new();
+            for (field, ty, doc) in fields {
+                let ty = field_ty(ty)?;
+                if let Some(doc) = doc {
+                    for l in doc.lines() {
+                        lines.push_str(&format!("    /// {l}\n"));
+                    }
+                }
+                lines.push_str(&format!("    pub {field}: {ty},\n"));
+            }
+            format!("pub struct {name} {{\n{lines}}}\n")
+        }
+        Fields::Tuple(fields) => {
+            let tys: Option<Vec<String>> = fields
+                .iter()
+                .map(|t| field_ty(t).map(|t| format!("pub {t}")))
+                .collect();
+            format!("pub struct {name}({});\n", tys?.join(", "))
+        }
+    };
+    let doc = match &s.doc {
+        Some(d) => d.lines().map(|l| format!("/// {l}\n")).collect::<String>(),
+        None => format!("/// The game's `{name}`.\n"),
+    };
+    Some(format!("{doc}#[derive(Debug)]\n{body}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A game crate in a temporary folder, with a mod in `assets/mods/`.
+    fn game(source: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "oxeon-host-{}-{}",
+            std::process::id(),
+            source.len()
+        ));
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::create_dir_all(dir.join("assets/mods")).unwrap();
+        std::fs::write(dir.join("Cargo.toml"), "[package]\nname = \"game\"\n").unwrap();
+        std::fs::write(dir.join("src/main.rs"), source).unwrap();
+        std::fs::write(dir.join("src/api.ox"), "pub const LIVES: u32 = 3;").unwrap();
+        dir.join("assets/mods/a.ox")
+    }
+
+    #[test]
+    fn reads_exposed_types_from_the_game() {
+        let mod_path = game(
+            r#"
+            use bevy::prelude::*;
+            /// How healthy something is.
+            #[derive(Component, Reflect)]
+            #[reflect(Component)]
+            struct Health {
+                /// Hit points.
+                current: f32,
+                max: f32,
+                regen: Regen,
+            }
+            #[derive(Reflect)]
+            struct Regen(f32);
+            #[derive(Component, Reflect)]
+            struct Name { text: String }
+            #[derive(Message, Reflect, Clone)]
+            struct Hit { damage: f32, at: Vec3 }
+            fn main() {
+                App::new()
+                    .expose_to_mods::<Health>()
+                    .expose_to_mods::<Name>()
+                    .expose_to_mods::<Transform>()
+                    .expose_message_to_mods::<Hit>()
+                    .add_mod_source("impl Health { pub fn low(&self) -> bool { self.current < 1.0 } }")
+                    .add_mod_source(include_str!("api.ox"));
+            }
+            "#,
+        );
+        let text = bindings_for(&mod_path).expect("bindings");
+        assert!(text.contains("/// How healthy something is.\n#[derive(Debug)]\npub struct Health {\n    /// Hit points.\n    pub current: f32,\n    pub max: f32,\n    pub regen: Regen,\n}"), "{text}");
+        assert!(text.contains("pub struct Regen(pub f32);"), "{text}");
+        assert!(
+            text.contains("pub struct Hit {\n    pub damage: f32,\n    pub at: Vec3,\n}"),
+            "{text}"
+        );
+        assert!(
+            text.contains("#[derive(Clone, Copy, Debug)]\npub struct Transform"),
+            "{text}"
+        );
+        // `String` can't be exposed: the game skips `Name`, and so do editors.
+        assert!(!text.contains("struct Name"), "{text}");
+        assert!(text.contains("pub fn low(&self)"), "{text}");
+        assert!(text.contains("pub const LIVES: u32 = 3;"), "{text}");
+        // It checks with the prelude: an Oxeon file using them compiles.
+        let full = format!(
+            "fn f(h: &Health, t: &Transform) -> f32 {{ if h.low() {{ 0.0 }} else {{ h.current + t.translation.x }} }}\n{}{}{text}",
+            oxeon_types::prelude::core_prelude(),
+            oxeon_types::prelude::bevy_prelude()
+        );
+        let parse = oxeon_syntax::parse(&full);
+        assert!(parse.diagnostics.is_empty(), "{:?}", parse.diagnostics);
+        let res = oxeon_types::resolve(&parse.file, &full);
+        let types = oxeon_types::check(&parse.file, &res);
+        let errors: Vec<&str> = res
+            .diagnostics
+            .iter()
+            .chain(&types.diagnostics)
+            .filter(|d| d.severity == oxeon_diagnostics::Severity::Error)
+            .map(|d| d.message.as_str())
+            .collect();
+        assert!(errors.is_empty(), "{errors:?}");
+    }
+
+    /// The playground's game, read from its source: every template checks
+    /// cleanly against it, as it does against the bindings the game makes.
+    #[test]
+    fn the_playground_templates_check_against_the_games_source() {
+        let templates = concat!(env!("CARGO_MANIFEST_DIR"), "/../../playground/templates");
+        let bindings = bindings_for(&Path::new(templates).join("ship.ox")).expect("bindings");
+        // The game's own Oxeon code, through a constant and include_str!.
+        assert!(bindings.contains("pub enum Key"), "{bindings}");
+        assert!(
+            bindings.contains("pub fn circle(diameter: f32)"),
+            "{bindings}"
+        );
+        for entry in std::fs::read_dir(templates).unwrap().flatten() {
+            let source = std::fs::read_to_string(entry.path()).unwrap();
+            let full = format!(
+                "{source}\n{}{}{bindings}",
+                oxeon_types::prelude::core_prelude(),
+                oxeon_types::prelude::bevy_prelude()
+            );
+            let parse = oxeon_syntax::parse(&full);
+            let res = oxeon_types::resolve(&parse.file, &full);
+            let types = oxeon_types::check(&parse.file, &res);
+            let errors: Vec<String> = parse
+                .diagnostics
+                .iter()
+                .chain(&res.diagnostics)
+                .chain(&types.diagnostics)
+                .filter(|d| d.severity == oxeon_diagnostics::Severity::Error)
+                .map(|d| format!("{}: {}", d.span.start, d.message))
+                .collect();
+            assert!(errors.is_empty(), "{}: {errors:?}", entry.path().display());
+        }
+    }
+}

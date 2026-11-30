@@ -162,7 +162,7 @@ fn declared_types(
 /// Lexes, parses, resolves names, type-checks and generates code. Functions
 /// that code generation doesn't support yet are left out, with a note.
 pub use oxeon_syntax::format;
-pub use oxeon_types::prelude::{bevy_prelude, core_prelude};
+pub use oxeon_types::prelude::{TRANSFORM_METHODS, bevy_prelude, core_prelude};
 
 pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
     compile_with_prelude(source, "")

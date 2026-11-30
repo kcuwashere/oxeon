@@ -67,7 +67,9 @@ Enable the `hot-reload` feature (`cargo add oxeon@0.0.6 --features hot-reload`):
 
 ## Give editors the game's types
 
-Set `bindings_file` and the plugin writes the game's bindings next to the mods, where the language server finds them:
+From the next release, the language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up.
+
+For mods outside the game's crate, and with 0.0.6, set `bindings_file`: the plugin writes the game's bindings next to the mods, where the language server finds them (when both exist, the newer one is used):
 
 ```rust
 App::new().add_plugins(OxeonPlugin {

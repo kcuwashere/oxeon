@@ -291,13 +291,17 @@ impl Plugin for GameApi {
             .expose_message_to_mods::<Circle>()
             .expose_message_to_mods::<Rect>()
             .expose_message_to_mods::<Sound>()
-            .add_mod_source(&key_enum())
+            .add_mod_source(KEYS_SOURCE)
             .add_mod_source(MOD_SOURCE);
     }
 }
 
 /// `pub enum Key { A, B, .. }` and its bits, from [`KEYS`].
-fn key_enum() -> String {
+/// `Key`, as Oxeon code: `keys.ox`, which is [`key_enum`]'s output (a test
+/// checks), so editors that read the game's source see it too.
+pub const KEYS_SOURCE: &str = include_str!("keys.ox");
+
+pub fn key_enum() -> String {
     let names: Vec<&str> = KEYS.iter().map(|(_, n)| *n).collect();
     let arms: Vec<String> = names
         .iter()

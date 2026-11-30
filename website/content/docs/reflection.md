@@ -21,7 +21,7 @@ When a system runs, components and resources are copied into the mod's memory an
 
 ## Editors see the bindings
 
-With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types.
+With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. From the next release, the language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first.
 
 ## The game's own Oxeon code
 

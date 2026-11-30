@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The game's types come from its Rust source: for a mod inside the game's crate, the language server reads the types the game exposes (and their docs) without the game having run, and updates as the Rust code changes. A bindings file the game wrote is used when it's newer.
+
 ## 0.0.8 (preview)
 
 Formatting, and Rust's deref coercion.

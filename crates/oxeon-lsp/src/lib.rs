@@ -14,6 +14,8 @@
 //! that incremental parsing can wait.
 
 mod completion;
+#[cfg(not(target_arch = "wasm32"))]
+mod host;
 mod line_index;
 mod navigation;
 mod rename;
@@ -233,21 +235,46 @@ fn prelude_for(uri: &Uri, bindings: Option<&str>) -> String {
     );
     if let Some(bindings) = bindings {
         prelude.push_str(bindings);
-    } else if let Some(path) = file_path(uri) {
-        let mut dir = path.parent();
-        while let Some(d) = dir {
-            let candidate = d.join(BINDINGS_FILE);
-            // The bindings file itself isn't analyzed with itself.
-            if candidate != path
-                && let Ok(bindings) = std::fs::read_to_string(&candidate)
-            {
-                prelude.push_str(&bindings);
-                break;
-            }
-            dir = d.parent();
-        }
+    } else if let Some(path) = file_path(uri)
+        && let Some(bindings) = game_bindings(&path)
+    {
+        prelude.push_str(&bindings);
     }
     prelude
+}
+
+/// The game's bindings for the mod at `path`: the bindings file the game
+/// writes (`OxeonPlugin::bindings_file`), or the types read from the
+/// game's Rust source, whichever is newer: the file is exact, but stale
+/// once the Rust code changes.
+fn game_bindings(path: &std::path::Path) -> Option<String> {
+    let mut file = None;
+    let mut dir = path.parent();
+    while let Some(d) = dir {
+        let candidate = d.join(BINDINGS_FILE);
+        // The bindings file itself isn't analyzed with itself.
+        if candidate != path && candidate.is_file() {
+            file = Some(candidate);
+            break;
+        }
+        dir = d.parent();
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let file_time = file
+            .as_ref()
+            .and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
+        let sources_time = host::sources_modified(path);
+        let prefer_source = match (file_time, sources_time) {
+            (Some(f), Some(s)) => s > f,
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        if prefer_source && let Some(text) = host::bindings_for(path) {
+            return Some(text);
+        }
+    }
+    file.and_then(|f| std::fs::read_to_string(f).ok())
 }
 
 /// The local path of a `file:` URI.

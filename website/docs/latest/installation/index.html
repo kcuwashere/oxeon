@@ -156,7 +156,8 @@ cargo add oxeon@0.0.6</code></pre>
 <h2 id="hot-reload">Hot reload</h2>
 <p>Enable the <code>hot-reload</code> feature (<code>cargo add oxeon@0.0.6 --features hot-reload</code>): editing a <code>.ox</code> file recompiles the mod while the game runs. A version with errors leaves the previous one running.</p>
 <h2 id="give-editors-the-game-s-types">Give editors the game&rsquo;s types</h2>
-<p>Set <code>bindings_file</code> and the plugin writes the game&rsquo;s bindings next to the mods, where the language server finds them:</p>
+<p>From the next release, the language server reads the game&rsquo;s types from its Rust source: for a mod inside the game&rsquo;s crate (<code>assets/mods/</code> in it, say), it finds <code>expose_to_mods::&lt;T&gt;()</code>, <code>expose_message_to_mods::&lt;M&gt;()</code> and <code>add_mod_source(..)</code> and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up.</p>
+<p>For mods outside the game&rsquo;s crate, and with 0.0.6, set <code>bindings_file</code>: the plugin writes the game&rsquo;s bindings next to the mods, where the language server finds them (when both exist, the newer one is used):</p>
 <figure class="code-window code-small" aria-label="Rust"><div class="code-bar"><span class="code-file">Rust</span></div>
 <pre><code><span class="t">App</span>::<span class="f">new</span>().<span class="f">add_plugins</span>(<span class="t">OxeonPlugin</span> {
     bindings_file: <span class="t">Some</span>(<span class="s">"assets/oxeon-bindings.ox"</span>.<span class="f">into</span>()),
