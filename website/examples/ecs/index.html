@@ -95,7 +95,10 @@
     <span class="k">for</span> i <span class="k">in</span> <span class="n">0</span>..<span class="n">4</span> {
         commands.<span class="f">spawn</span>((
             <span class="t">Transform</span>::<span class="f">default</span>(),
-            <span class="t">Orbit</span> { radius: <span class="n">2.0</span> + i <span class="k">as</span> <span class="t">f32</span>, speed: <span class="n">1.0</span> },
+            <span class="t">Orbit</span> {
+                radius: <span class="n">2.0</span> + i <span class="k">as</span> <span class="t">f32</span>,
+                speed: <span class="n">1.0</span>,
+            },
             <span class="t">Regen</span> { per_sec: <span class="n">5.0</span> },
         ));
     }

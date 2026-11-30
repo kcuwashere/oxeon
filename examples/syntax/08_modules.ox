@@ -13,7 +13,7 @@ mod combat {
     pub use damage::apply;
 }
 
-mod util;  // loads util.ox from the mod's directory
+mod util; // loads util.ox from the mod's directory
 
 use combat::damage::{self, apply as apply_damage};
 use std::collections::{HashMap, HashSet};

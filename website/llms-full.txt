@@ -489,7 +489,7 @@ The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error
 
 ### Formatting
 
-`oxeon fmt` and the editor (format on save in VS Code) lay files out in Rust's style, changing only whitespace. A file with syntax errors is left alone.
+`oxeon fmt` and the editor (format on save in VS Code, the playground's Format button) lay files out the way rustfmt lays out Rust, with its default settings: what fits in 100 columns stays on one line, within rustfmt's limits for call arguments, struct literals, arrays and method chains, and what doesn't breaks one item per line with a trailing comma. Comments and single blank lines stay. Two things rustfmt does are left out: `use` items keep their order, and a return isn't given a `;`. A file with syntax errors is left alone.
 
 ### Not yet
 
@@ -1421,6 +1421,30 @@ App::new().add_plugins(OxeonPlugin {
 });
 ```
 
+### Capabilities and the CLI (next release)
+
+Merged after 0.0.6: `RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
+
+```text
+error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
+```
+
+`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
+
+```sh
+oxeon run dice.ox roll --fuel 1000000 --max-memory 16MiB --seed 42 --deny random --stats
+```
+
+```text
+[sandbox]
+fuel = 5000000
+max_memory = "16MiB"
+seed = 42
+allow = ["log", "random"]   # only these; or: deny = ["random"]
+```
+
+`--stats` prints the settings and the fuel the call used.
+
 ### Planned
 
 - **Per-mod capabilities:** granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.
@@ -1751,6 +1775,9 @@ Merged, not yet released:
 - Hot reloads keep data when a component's or resource's fields change; `#[oxeon(was = "old")]` follows a renamed field, and `add_mod_migration` rewrites values.
 - A system that spawns an entity and stores its id in another component in the same run stores the real id; `Entity::PLACEHOLDER`.
 - `vec![..]` elements coerce to an expected `Box<dyn Trait>`.
+- Capabilities (`RuntimeConfig::capabilities`): logging, random numbers, commands, messages and resources can each be denied; a mod that uses a denied one is refused, naming it.
+- `oxeon run` sandbox options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`) and `oxeon.toml`.
+- The formatter lays files out as rustfmt does: long lines break (one item per line, with trailing commas), short ones join, and the last argument of a call can overflow (`spawn((`). It's also much faster on large files.
 - The language server reads the game's types from its Rust source (`expose_to_mods`, `expose_message_to_mods`, `add_mod_source`, with doc comments), without running the game.
 
 ### 0.0.6 (VS Code extension 0.0.8)
@@ -2054,7 +2081,11 @@ struct Killed {
     points: u32,
 }
 
-fn take_hits(mut hits: MessageReader<Hit>, mut q: Query<&mut Health>, mut killed: MessageWriter<Killed>) {
+fn take_hits(
+    mut hits: MessageReader<Hit>,
+    mut q: Query<&mut Health>,
+    mut killed: MessageWriter<Killed>,
+) {
     for hit in hits.read() {
         for mut hp in &mut q {
             let was_alive = hp.0 > 0.0;
@@ -2066,7 +2097,11 @@ fn take_hits(mut hits: MessageReader<Hit>, mut q: Query<&mut Health>, mut killed
     }
 }
 
-fn score(mut kills: MessageReader<Killed>, mut score: ResMut<Score>, mut out: MessageWriter<Scored>) {
+fn score(
+    mut kills: MessageReader<Killed>,
+    mut score: ResMut<Score>,
+    mut out: MessageWriter<Scored>,
+) {
     for kill in kills.read() {
         score.added += kill.points;
         out.write(Scored { total: score.added });
@@ -2090,7 +2125,10 @@ struct Poisoned {
 
 fn infect(mut commands: Commands, q: Query<Entity, (With<Health>, Without<Poisoned>)>) {
     for entity in &q {
-        commands.entity(entity).insert(Poisoned { per_frame: 1.0, frames: 3 });
+        commands.entity(entity).insert(Poisoned {
+            per_frame: 1.0,
+            frames: 3,
+        });
     }
 }
 
@@ -2719,7 +2757,7 @@ mod combat {
     pub use damage::apply;
 }
 
-mod util;  // loads util.ox from the mod's directory
+mod util; // loads util.ox from the mod's directory
 
 use combat::damage::{self, apply as apply_damage};
 use std::collections::{HashMap, HashSet};
@@ -2921,7 +2959,10 @@ fn spawn_orbs(mut commands: Commands) {
     for i in 0..4 {
         commands.spawn((
             Transform::default(),
-            Orbit { radius: 2.0 + i as f32, speed: 1.0 },
+            Orbit {
+                radius: 2.0 + i as f32,
+                speed: 1.0,
+            },
             Regen { per_sec: 5.0 },
         ));
     }

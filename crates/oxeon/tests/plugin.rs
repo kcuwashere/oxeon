@@ -1190,3 +1190,26 @@ fn reloads_move_data_to_new_layouts() {
     assert!(parts[2].parse::<u64>().unwrap() >= 20, "{logs:?}");
     assert_eq!(parts[3], "0");
 }
+
+/// A mod never does less silently: a system `plugin` adds that can't be
+/// compiled is a warning in the report, saying why.
+#[test]
+fn systems_that_wont_run_are_reported() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "fn tick(time: Res<Time>) { let s = \"text\"; }\n\
+         fn add(a: u32, b: u32) -> u32 { a + b }\n\
+         fn heal(mut q: Query<&mut Health>) { for mut h in &mut q { h.0 += 1.0; } }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, (tick, add, heal)); }",
+    );
+    match &next_reports(&mut app)[..] {
+        [ModReport::Loaded { systems, notes, .. }] => {
+            assert_eq!(systems, &["heal".to_owned()]);
+            let text = notes.join("\n");
+            assert!(text.contains("`tick` is added to `Update` but won't run: it isn't compiled to WebAssembly yet"), "{text}");
+            assert!(text.contains("`add` is added to `Update` but won't run: its parameters aren't all system parameters"), "{text}");
+        }
+        r => panic!("{r:?}"),
+    }
+}

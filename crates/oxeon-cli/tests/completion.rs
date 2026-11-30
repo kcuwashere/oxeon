@@ -75,8 +75,15 @@ fn completes_ox_files_and_directories() {
 #[test]
 fn completes_functions_with_their_signatures() {
     let dir = project();
+    // (`oxeon run`'s options are offered too.)
+    let values = |words: &[&str]| -> Vec<String> {
+        complete(dir.path(), words)
+            .into_iter()
+            .filter(|c| !c.starts_with("--"))
+            .collect()
+    };
     assert_eq!(
-        complete(dir.path(), &["run", "demo.ox", ""]),
+        values(&["run", "demo.ox", ""]),
         [
             "fib\tfn fib(u32) -> u32",
             "pick\tfn pick(bool, f32) -> f32",
@@ -88,18 +95,26 @@ fn completes_functions_with_their_signatures() {
         ["pick\tfn pick(bool, f32) -> f32"]
     );
     // A file that doesn't exist or doesn't compile has none.
-    assert!(complete(dir.path(), &["run", "nope.ox", ""]).is_empty());
+    assert!(values(&["run", "nope.ox", ""]).is_empty());
 }
 
 #[test]
 fn completes_bool_arguments() {
     let dir = project();
-    assert_eq!(
-        complete(dir.path(), &["run", "demo.ox", "pick", ""]),
-        ["true\tbool", "false\tbool"]
-    );
+    let values: Vec<String> = complete(dir.path(), &["run", "demo.ox", "pick", ""])
+        .into_iter()
+        .filter(|c| !c.starts_with("--"))
+        .collect();
+    assert_eq!(values, ["true\tbool", "false\tbool"]);
+    // Sandbox capabilities complete too.
+    let caps = complete(dir.path(), &["run", "demo.ox", "pick", "--allow", ""]);
+    assert!(caps.iter().any(|c| c.starts_with("random")), "{caps:?}");
     // The second parameter is an `f32`: nothing to pick from.
-    assert!(complete(dir.path(), &["run", "demo.ox", "pick", "true", ""]).is_empty());
+    assert!(
+        complete(dir.path(), &["run", "demo.ox", "pick", "true", ""])
+            .iter()
+            .all(|c| c.starts_with("--"))
+    );
 }
 
 #[test]

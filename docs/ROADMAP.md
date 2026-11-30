@@ -97,6 +97,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Mod resources: `#[derive(Resource)]` structs added in `plugin` with `init_resource::<T>()` (zeroed; needs `Default`) or `insert_resource(value)`, stored as dynamic components on their own entities; `plugin` is compiled and run once before `Startup` (its `add_systems` calls are still read from the source)
 - [x] Messages: `MessageReader<M>` and `MessageWriter<M>` for the game's message types (`expose_message_to_mods`) and for message types mods declare (shared between mods that declare them the same way)
 - [ ] Nested and non-primitive fields
+- [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `oxeon.toml`
 - [ ] Per-mod capabilities and a fuel budget per frame
 
 ## M5: Mod features
@@ -122,7 +123,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] The language server reads the game's types from its Rust source (`syn`): exposed types and their fields, docs, and the game's `add_mod_source` code; a newer bindings file wins
 - [x] The language server without a transport (`LanguageServer::handle`), for a browser worker (`WebLanguageServer` on wasm32), and an `oxeon/setBindings` notification for the game's bindings without a file
 - [x] The playground (oxeon.dev/play/): a 2D Bevy game built for the web and a mod editor (Monaco, with the language server in a worker), with three template mods; everything runs in the browser
-- [x] A formatter (`oxeon_syntax::fmt`): Rust's layout through whitespace alone, checked to change nothing else; `oxeon fmt [--check]`, `textDocument/formatting` (as small whitespace edits), format on save in VS Code by default and in the playground
+- [x] A formatter (`oxeon_syntax::fmt`): rustfmt's layout (width limits, overflowing last arguments, chains, `where` clauses, trailing commas, `=> x,` arms), checked to change only whitespace, commas and those arm braces, and tested against rustfmt itself; `oxeon fmt [--check]`, `textDocument/formatting` (as small whitespace edits), format on save in VS Code by default and in the playground
 - [x] Shell completion for the CLI (`oxeon completions <shell>`): subcommands, `.ox` files, and a file's functions with their signatures for `oxeon run`
 - [x] VS Code extension: bundled server builds, snippets, syntax tree view, status bar, icons
 - [x] VS Code extension CI: grammar and end-to-end tests, per-platform `.vsix` artifacts

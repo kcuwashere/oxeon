@@ -35,26 +35,47 @@ struct Game {
     over: bool,
 }
 
-fn setup(mut commands: Commands, arena: Res<Arena>, mut game: ResMut<Game>, mut background: ResMut<Background>) {
+fn setup(
+    mut commands: Commands,
+    arena: Res<Arena>,
+    mut game: ResMut<Game>,
+    mut background: ResMut<Background>,
+) {
     background.r = 0.02;
     background.g = 0.02;
     background.b = 0.06;
     commands.spawn((
         Transform::from_xyz(0.0, 0.0, 1.0),
         Draw::triangle(28.0, 36.0).color(0.4, 0.8, 1.0),
-        Ship { vx: 0.0, vy: 0.0, cooldown: 0.0 },
+        Ship {
+            vx: 0.0,
+            vy: 0.0,
+            cooldown: 0.0,
+        },
     ));
-    commands.spawn((Transform::from_xyz(0.0, arena.height * 0.5 - 30.0, 2.0), Number::new(0.0).size(28.0), Score));
+    commands.spawn((
+        Transform::from_xyz(0.0, arena.height * 0.5 - 30.0, 2.0),
+        Number::new(0.0).size(28.0),
+        Score,
+    ));
     game.next_wave = 0.5;
 }
 
 /// Wraps a position around the edges of the screen.
 fn wrap(t: &mut Transform, arena: &Arena) {
     let (hw, hh) = (arena.width * 0.5, arena.height * 0.5);
-    if t.translation.x > hw { t.translation.x -= arena.width; }
-    if t.translation.x < -hw { t.translation.x += arena.width; }
-    if t.translation.y > hh { t.translation.y -= arena.height; }
-    if t.translation.y < -hh { t.translation.y += arena.height; }
+    if t.translation.x > hw {
+        t.translation.x -= arena.width;
+    }
+    if t.translation.x < -hw {
+        t.translation.x += arena.width;
+    }
+    if t.translation.y > hh {
+        t.translation.y -= arena.height;
+    }
+    if t.translation.y < -hh {
+        t.translation.y += arena.height;
+    }
 }
 
 fn new_rock(size: f32, x: f32, y: f32) -> (Transform, Draw, Rock) {
@@ -64,11 +85,22 @@ fn new_rock(size: f32, x: f32, y: f32) -> (Transform, Draw, Rock) {
     (
         Transform::from_xyz(x, y, 0.0),
         Draw::rect(size, size).color(shade, shade * 0.9, shade * 0.8),
-        Rock { vx: angle.cos() * speed, vy: angle.sin() * speed, spin: rand::random_range(-2.0..2.0), size },
+        Rock {
+            vx: angle.cos() * speed,
+            vy: angle.sin() * speed,
+            spin: rand::random_range(-2.0..2.0),
+            size,
+        },
     )
 }
 
-fn waves(time: Res<Time>, arena: Res<Arena>, mut game: ResMut<Game>, mut commands: Commands, rocks: Query<&Rock>) {
+fn waves(
+    time: Res<Time>,
+    arena: Res<Arena>,
+    mut game: ResMut<Game>,
+    mut commands: Commands,
+    rocks: Query<&Rock>,
+) {
     if game.over {
         return;
     }
@@ -121,7 +153,10 @@ fn steer(
             // The flame, drawn this frame only.
             let back = t.translation - forward * 22.0;
             let flicker = rand::random_range(10.0..22.0);
-            lines.write(Line::new(back.truncate(), (back - forward * flicker).truncate()).color(1.0, 0.6, 0.2));
+            lines.write(
+                Line::new(back.truncate(), (back - forward * flicker).truncate())
+                    .color(1.0, 0.6, 0.2),
+            );
         }
         // A little drag.
         ship.vx *= 1.0 - 0.6 * dt;
@@ -135,9 +170,18 @@ fn steer(
             commands.spawn((
                 Transform::from_translation(t.translation + forward * 20.0),
                 Draw::circle(6.0).color(1.0, 0.95, 0.5),
-                Bullet { vx: forward.x * 560.0 + ship.vx, vy: forward.y * 560.0 + ship.vy, life: 1.0 },
+                Bullet {
+                    vx: forward.x * 560.0 + ship.vx,
+                    vy: forward.y * 560.0 + ship.vy,
+                    life: 1.0,
+                },
             ));
-            sounds.write(Sound::tone(880.0, 0.06).wave(Wave::Square).slide_to(440.0).volume(0.12));
+            sounds.write(
+                Sound::tone(880.0, 0.06)
+                    .wave(Wave::Square)
+                    .slide_to(440.0)
+                    .volume(0.12),
+            );
         }
     }
 }
@@ -192,10 +236,14 @@ fn hits(
             }
         }
         for ship_t in &ships {
-            if !game.over && (ship_t.translation - at).truncate().length() < rock.size * 0.5 + 12.0 {
+            if !game.over && (ship_t.translation - at).truncate().length() < rock.size * 0.5 + 12.0
+            {
                 game.over = true;
                 sounds.write(Sound::tone(400.0, 0.8).wave(Wave::Sawtooth).slide_to(40.0));
-                info!("Hit! You scored {}. Press Restart to fly again.", game.points);
+                info!(
+                    "Hit! You scored {}. Press Restart to fly again.",
+                    game.points
+                );
             }
         }
     }

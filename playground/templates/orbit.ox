@@ -12,7 +12,11 @@ fn spawn_one(commands: &mut Commands, index: f32) {
     commands.spawn((
         Transform::from_xyz(0.0, 0.0, 0.0),
         Draw::circle(rand::random_range(14.0..34.0)).alpha(0.8),
-        Orbiter { phase: index * 0.5236, radius: rand::random_range(80.0..220.0), speed: rand::random_range(0.4..1.4) },
+        Orbiter {
+            phase: index * 0.5236,
+            radius: rand::random_range(80.0..220.0),
+            speed: rand::random_range(0.4..1.4),
+        },
     ));
 }
 
@@ -58,7 +62,11 @@ fn orbit(
         draw.r = 0.5 + 0.5 * angle.cos();
         draw.g = 0.5 + 0.5 * (angle + 2.1).cos();
         draw.b = 0.5 + 0.5 * (angle + 4.2).cos();
-        lines.write(Line::new(center, at).color(draw.r, draw.g, draw.b).alpha(0.25));
+        lines.write(
+            Line::new(center, at)
+                .color(draw.r, draw.g, draw.b)
+                .alpha(0.25),
+        );
     }
 }
 

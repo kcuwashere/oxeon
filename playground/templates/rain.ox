@@ -32,7 +32,11 @@ fn setup(mut commands: Commands, arena: Res<Arena>, mut weather: ResMut<Weather>
         Bucket,
     ));
     let top = arena.height * 0.5 - 30.0;
-    commands.spawn((Transform::from_xyz(-arena.width * 0.4, top, 2.0), Number::new(0.0).size(28.0), Counter { lives: false }));
+    commands.spawn((
+        Transform::from_xyz(-arena.width * 0.4, top, 2.0),
+        Number::new(0.0).size(28.0),
+        Counter { lives: false },
+    ));
     commands.spawn((
         Transform::from_xyz(arena.width * 0.4, top, 2.0),
         Number::new(5.0).size(28.0).color(0.5, 0.7, 1.0),
@@ -49,8 +53,12 @@ fn rain(time: Res<Time>, arena: Res<Arena>, mut weather: ResMut<Weather>, mut co
         let x = rand::random_range(-0.45..0.45) * arena.width;
         commands.spawn((
             Transform::from_xyz(x, arena.height * 0.5 + 20.0, 0.0),
-            Draw::ellipse(12.0, 18.0).color(0.3, rand::random_range(0.6..1.0), 1.0).alpha(0.9),
-            Drop { speed: rand::random_range(140.0..260.0) + weather.caught * 4.0 },
+            Draw::ellipse(12.0, 18.0)
+                .color(0.3, rand::random_range(0.6..1.0), 1.0)
+                .alpha(0.9),
+            Drop {
+                speed: rand::random_range(140.0..260.0) + weather.caught * 4.0,
+            },
         ));
     }
 }
@@ -101,7 +109,12 @@ fn fall(
             commands.entity(e).despawn();
             if weather.lives > 0.0 {
                 weather.lives -= 1.0;
-                sounds.write(Sound::tone(220.0, 0.2).wave(Wave::Sawtooth).slide_to(110.0).volume(0.2));
+                sounds.write(
+                    Sound::tone(220.0, 0.2)
+                        .wave(Wave::Sawtooth)
+                        .slide_to(110.0)
+                        .volume(0.2),
+                );
                 if weather.lives == 0.0 {
                     info!("Game over! You caught {} drops.", weather.caught);
                 }
@@ -109,7 +122,11 @@ fn fall(
         }
     }
     for (mut n, counter) in &mut counters {
-        n.value = if counter.lives { weather.lives } else { weather.caught };
+        n.value = if counter.lives {
+            weather.lives
+        } else {
+            weather.caught
+        };
     }
 }
 

@@ -636,8 +636,10 @@ impl LanguageServer {
             return;
         };
         let analysis = doc.analysis();
+        let codegen = analysis.codegen_diagnostics();
         let diagnostics = analysis
             .diagnostics()
+            .chain(&codegen)
             .map(|d| to_lsp_diagnostic(d, &analysis.index))
             .collect();
         self.send_diagnostics(uri.clone(), diagnostics);
@@ -801,5 +803,30 @@ mod tests {
         assert_eq!(edits[3]["newText"], "\n    ");
         open(&mut server, "file:///b.ox", "fn f( {");
         assert!(format(&mut server, "file:///b.ox").is_null());
+    }
+
+    /// The editor shows what code generation says: a function that isn't
+    /// compiled yet, and a system that won't run because of it.
+    #[test]
+    fn shows_functions_that_wont_compile() {
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let open = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": "file:///m.ox", "languageId": "oxeon", "version": 1,
+                "text": "fn tick(time: Res<Time>) { let s = \"text\"; }\npub fn plugin(app: &mut App) { app.add_systems(Update, tick); }\n"
+            }}}),
+        );
+        let messages = diagnostics(&open);
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("`tick` is added to `Update` but won't run")),
+            "{messages:?}"
+        );
     }
 }

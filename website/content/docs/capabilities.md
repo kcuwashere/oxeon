@@ -34,6 +34,30 @@ App::new().add_plugins(OxeonPlugin {
 });
 ```
 
+## Capabilities and the CLI (next release)
+
+Merged after 0.0.6: `RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
+
+```text
+error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
+```
+
+`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
+
+```sh
+oxeon run dice.ox roll --fuel 1000000 --max-memory 16MiB --seed 42 --deny random --stats
+```
+
+```text
+[sandbox]
+fuel = 5000000
+max_memory = "16MiB"
+seed = 42
+allow = ["log", "random"]   # only these; or: deny = ["random"]
+```
+
+`--stats` prints the settings and the fuel the call used.
+
 ## Planned
 
 - **Per-mod capabilities:** granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.

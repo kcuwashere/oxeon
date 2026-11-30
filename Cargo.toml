@@ -56,6 +56,7 @@ lsp-server = "0.10"
 lsp-types = "0.97"
 serde = "1"
 serde_json = "1"
+toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 
 [profile.dev.package."*"]
 # Bevy and Wasmtime are much faster when optimized; our own crates stay debuggable.
