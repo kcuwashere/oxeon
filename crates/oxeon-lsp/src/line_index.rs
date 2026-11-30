@@ -8,19 +8,34 @@ use oxeon_diagnostics::Span;
 
 pub struct LineIndex<'a> {
     text: &'a str,
+    /// Where `text` starts in the text offsets are in (see
+    /// [`LineIndex::window`]).
+    base: u32,
     /// Byte offset where each line starts.
     line_starts: Vec<u32>,
 }
 
 impl<'a> LineIndex<'a> {
     pub fn new(text: &'a str) -> Self {
+        Self::window(text, 0, text.len() as u32)
+    }
+
+    /// The file `full[start..start + len]`: positions are in it, offsets in
+    /// `full` (a program's text, with this file in one piece).
+    pub fn window(full: &'a str, start: u32, len: u32) -> Self {
+        let end = (start + len).min(full.len() as u32);
+        let text = &full[start.min(end) as usize..end as usize];
         let mut line_starts = vec![0];
         line_starts.extend(text.match_indices('\n').map(|(i, _)| i as u32 + 1));
-        Self { text, line_starts }
+        Self {
+            text,
+            base: start,
+            line_starts,
+        }
     }
 
     pub fn position(&self, offset: u32) -> Position {
-        let offset = offset.min(self.text.len() as u32);
+        let offset = offset.saturating_sub(self.base).min(self.text.len() as u32);
         let line = self.line_starts.partition_point(|&start| start <= offset) - 1;
         let line_start = self.line_starts[line] as usize;
         let character = self.text[line_start..offset as usize]
@@ -32,6 +47,10 @@ impl<'a> LineIndex<'a> {
     /// The byte offset of an LSP position (UTF-16 columns), clamped to the
     /// line and the text.
     pub fn offset(&self, position: Position) -> u32 {
+        self.base + self.local_offset(position)
+    }
+
+    fn local_offset(&self, position: Position) -> u32 {
         let Some(&line_start) = self.line_starts.get(position.line as usize) else {
             return self.text.len() as u32;
         };

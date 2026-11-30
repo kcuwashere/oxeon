@@ -18,7 +18,14 @@ use oxeon_types::{DefId, DefKind, Resolution, TypeckResults};
 /// prelude) are left out.
 pub struct Analysis<'a> {
     pub text: &'a str,
+    /// Where the document is in `text`: a mod's is at the start; a file of
+    /// a package is somewhere in its program.
+    pub doc_start: u32,
     pub doc_len: u32,
+    /// The program's own text (its files), before the prelude.
+    pub own_len: u32,
+    /// The program's other files, for results in them.
+    pub files: Vec<ProgramFile>,
     pub parse: Parse,
     /// Name resolution, plus the field and method uses (`.name`) the type
     /// checker linked, so navigation and rename cover those too.
@@ -31,10 +38,32 @@ pub struct Analysis<'a> {
     pub index: LineIndex<'a>,
 }
 
+/// Another file of the program a document is in: where it is in the
+/// program's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramFile {
+    pub uri: Uri,
+    pub start: u32,
+    pub len: u32,
+}
+
 impl<'a> Analysis<'a> {
     /// Analyzes `text`, whose first `doc_len` bytes are the document and the
     /// rest the prelude.
     pub fn with_prelude(text: &'a str, doc_len: usize) -> Self {
+        Self::in_program(text, 0, doc_len as u32, doc_len as u32, Vec::new(), &[])
+    }
+
+    /// Analyzes a program's `text` (its files, `own_len` bytes, then the
+    /// prelude), for the document at `doc_start`.
+    pub fn in_program(
+        text: &'a str,
+        doc_start: u32,
+        doc_len: u32,
+        own_len: u32,
+        files: Vec<ProgramFile>,
+        experimental: &[String],
+    ) -> Self {
         let parse = oxeon_syntax::parse(text);
         let mut resolution = oxeon_types::resolve(&parse.file, text);
         let types = oxeon_types::check(&parse.file, &resolution);
@@ -47,7 +76,7 @@ impl<'a> Analysis<'a> {
             && !has_errors(&types.diagnostics)
         {
             let cx = oxeon_mir::Context::new(&parse.file, &resolution, &types);
-            oxeon_mir::borrowck_file(&cx, &parse.file, doc_len)
+            oxeon_mir::borrowck_file(&cx, &parse.file, own_len as usize)
         } else {
             Vec::new()
         };
@@ -56,27 +85,44 @@ impl<'a> Analysis<'a> {
             text,
             &resolution,
             &types,
-            doc_len as u32,
-            &[],
+            own_len,
+            experimental,
         );
         resolution
             .references
             .extend(types.member_refs.iter().copied());
         Self {
             text,
-            doc_len: doc_len as u32,
+            doc_start,
+            doc_len,
+            own_len,
+            files,
             parse,
             resolution,
             types,
             borrow,
             features,
-            index: LineIndex::new(text),
+            index: LineIndex::window(text, doc_start, doc_len),
         }
     }
 
     /// Whether a span is in the document (not the prelude).
     pub fn in_doc(&self, span: oxeon_diagnostics::Span) -> bool {
-        span.start < self.doc_len
+        self.doc_start <= span.start && span.start < self.doc_start + self.doc_len
+    }
+
+    /// Where `span` is: in the document, or in another of the program's
+    /// files. `None` in the prelude.
+    pub fn location(&self, uri: &Uri, span: oxeon_diagnostics::Span) -> Option<Location> {
+        if self.in_doc(span) {
+            return Some(Location::new(uri.clone(), self.index.range(span)));
+        }
+        let f = self
+            .files
+            .iter()
+            .find(|f| f.start <= span.start && span.start < f.start + f.len)?;
+        let index = LineIndex::window(self.text, f.start, f.len);
+        Some(Location::new(f.uri.clone(), index.range(span)))
     }
 
     /// What code generation says about a file that checks cleanly: functions
@@ -98,7 +144,7 @@ impl<'a> Analysis<'a> {
             &self.parse.file,
             &self.resolution,
             &self.types,
-            self.doc_len as usize,
+            self.own_len as usize,
         )
         .notes
         .into_iter()
@@ -106,7 +152,7 @@ impl<'a> Analysis<'a> {
         // covers it). Types the editor doesn't know are usually the game's,
         // before its bindings are known: not the mod's problem.
         .filter(|d| {
-            self.in_doc(d.span)
+            d.span.start < self.own_len
                 && !d.message.starts_with("a closure ")
                 && !d.message.contains("a type that isn't known yet")
                 && !d.message.contains("a name from outside this file")
@@ -118,6 +164,12 @@ impl<'a> Analysis<'a> {
     /// reported once the file parses, so half-typed code doesn't produce
     /// follow-on noise.
     pub fn diagnostics(&self) -> impl Iterator<Item = &oxeon_diagnostics::Diagnostic> {
+        self.own_diagnostics().filter(|d| self.in_doc(d.span))
+    }
+
+    /// [`Analysis::diagnostics`] for every file of the program, not only the
+    /// document.
+    pub fn own_diagnostics(&self) -> impl Iterator<Item = &oxeon_diagnostics::Diagnostic> {
         let clean = self.parse.diagnostics.is_empty();
         let resolution = if clean {
             &self.resolution.diagnostics[..]
@@ -137,7 +189,7 @@ impl<'a> Analysis<'a> {
             .chain(types)
             .chain(features)
             .chain(self.borrow.iter())
-            .filter(|d| self.in_doc(d.span))
+            .filter(|d| d.span.start < self.own_len)
     }
 
     /// The type of a variable or parameter, when it's fully known.
@@ -153,10 +205,7 @@ impl<'a> Analysis<'a> {
     pub fn definition(&self, uri: &Uri, position: Position) -> Option<Location> {
         let def = self.resolution.def(self.def_at(position)?);
         // Prelude definitions have no file to go to; hover shows them.
-        if !self.in_doc(def.name_span) {
-            return None;
-        }
-        Some(Location::new(uri.clone(), self.index.range(def.name_span)))
+        self.location(uri, def.name_span)
     }
 
     pub fn references(
@@ -174,8 +223,7 @@ impl<'a> Analysis<'a> {
         }
         spans
             .into_iter()
-            .filter(|s| self.in_doc(*s))
-            .map(|s| Location::new(uri.clone(), self.index.range(s)))
+            .filter_map(|s| self.location(uri, s))
             .collect()
     }
 
@@ -254,8 +302,7 @@ impl Analysis<'_> {
         self.resolution
             .implementations(id)
             .into_iter()
-            .filter(|span| self.in_doc(*span))
-            .map(|span| Location::new(uri.clone(), self.index.range(span)))
+            .filter_map(|span| self.location(uri, span))
             .collect()
     }
 

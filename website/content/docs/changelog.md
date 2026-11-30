@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- The language server analyzes a package (or a mod with `mod name;`) as a whole: errors in all its files as you type, and go to definition, references, implementations, rename and hover across files and dependencies, with unsaved changes.
 - Iterators: the prelude's `Iterator` (implement `type Item` and `next`) with `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` and `collect`. `for` loops over any iterator. Ranges are values and iterators (`(1..=5).map(..).sum()`, `(0..n).rev()`), and `Vec` has `iter()` and `into_iter()`.
 - Arithmetic and comparisons through references to numbers (`x % 2` with `x: &i32`) use the number, as in Rust; they used the reference.
 - A bound fixing an associated type (`I: Iterator<Item = i32>`) is checked where the function is called (E0271). Calls through a bound of a generic trait (`S::sum(..)` with `S: Sum<A>`) and two impls of one trait for one type (`Sum<i32>` and `Sum<&i32>`) work.

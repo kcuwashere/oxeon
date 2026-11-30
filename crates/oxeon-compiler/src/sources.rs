@@ -180,6 +180,14 @@ impl SourceMap {
         (&self.files[file], d)
     }
 
+    /// Where file `file` is in the program's text, if it's in one piece
+    /// (always, with [`Layout::Contiguous`]): its start and length.
+    pub fn window(&self, file: usize) -> Option<(u32, u32)> {
+        let mut pieces = self.segments.iter().filter(|s| s.file == file);
+        let first = *pieces.next()?;
+        (pieces.next().is_none() && first.file_start == 0).then_some((first.start, first.len))
+    }
+
     fn add_file(&mut self, path: &Path, text: &str) -> usize {
         self.files.push(File {
             path: path.to_owned(),
@@ -201,7 +209,27 @@ fn line_col(text: &str, offset: u32) -> (usize, usize) {
 /// package's (see [`load`]), its names aren't all known: a mod uses its
 /// game's, so a name it doesn't define isn't an error.
 pub fn load_file(path: &Path, files: &dyn Files) -> Program {
+    load_file_with(path, files, Layout::Spliced)
+}
+
+/// How a program's files are laid out in its text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layout {
+    /// Each `mod name;` is replaced by its file, as `rustc` reads it.
+    Spliced,
+    /// Each file's text stays in one piece, so a position in it is the
+    /// file's start plus the position (for editors). A `mod name;` is
+    /// blanked out (with spaces, keeping every position) and declared again,
+    /// with its file, after the text of the file it's in. Only `mod name;`
+    /// at a file's top level is loaded; inside an inline module, it stays as
+    /// it is (its names are unknown, not errors).
+    Contiguous,
+}
+
+/// [`load_file`] with a layout.
+pub fn load_file_with(path: &Path, files: &dyn Files, layout: Layout) -> Program {
     let mut b = Builder::new(files);
+    b.layout = layout;
     let name = path
         .file_stem()
         .map_or("main".to_owned(), |s| s.to_string_lossy().replace('-', "_"));
@@ -214,7 +242,13 @@ pub fn load_file(path: &Path, files: &dyn Files) -> Program {
 /// in the list, so a name none of them defines is an error. A root file
 /// that can't be read is an error at the start of the program.
 pub fn load(crates: &[Crate], files: &dyn Files) -> Program {
+    load_with(crates, files, Layout::Spliced)
+}
+
+/// [`load`] with a layout.
+pub fn load_with(crates: &[Crate], files: &dyn Files, layout: Layout) -> Program {
     let mut b = Builder::new(files);
+    b.layout = layout;
     let Some((root, deps)) = crates.split_first() else {
         return b.finish();
     };
@@ -251,6 +285,7 @@ fn attr_list(deps: &[(String, usize)], crates: &[Crate]) -> String {
 }
 
 struct Builder<'f> {
+    layout: Layout,
     text: String,
     map: SourceMap,
     errors: Vec<Diagnostic>,
@@ -260,6 +295,7 @@ struct Builder<'f> {
 impl<'f> Builder<'f> {
     fn new(files: &'f dyn Files) -> Builder<'f> {
         Builder {
+            layout: Layout::Spliced,
             text: String::new(),
             map: SourceMap::default(),
             errors: Vec::new(),
@@ -298,6 +334,9 @@ impl<'f> Builder<'f> {
     /// replaced by the module's file. Child modules' files are looked for
     /// in `dir`.
     fn file(&mut self, path: &Path, text: &str, dir: &Path, stack: &mut Vec<PathBuf>) {
+        if self.layout == Layout::Contiguous {
+            return self.contiguous_file(path, text, dir, stack);
+        }
         let file = self.map.add_file(path, text);
         stack.push(path.to_owned());
         let parsed = oxeon_syntax::parse(text);
@@ -357,6 +396,87 @@ impl<'f> Builder<'f> {
             }
         }
         self.copy(file, text, copied, text.len());
+        stack.pop();
+    }
+
+    /// [`Builder::file`] for [`Layout::Contiguous`].
+    fn contiguous_file(&mut self, path: &Path, text: &str, dir: &Path, stack: &mut Vec<PathBuf>) {
+        let file = self.map.add_file(path, text);
+        stack.push(path.to_owned());
+        let parsed = oxeon_syntax::parse(text);
+        let mut outlines = Vec::new();
+        for item in &parsed.file.items {
+            if let ItemKind::Mod(m) = &item.kind
+                && m.items.is_none()
+            {
+                outlines.push(OutOfLine {
+                    name: m.name.name.clone(),
+                    start: item.span.start as usize,
+                    semi: item.span.end as usize - 1,
+                    dir: dir.to_owned(),
+                });
+            }
+        }
+        let base = self.text.len() as u32;
+        // The children, and the text with their `mod name;` blanked.
+        let mut blanked = text.to_owned();
+        let mut children = Vec::new();
+        for o in outlines {
+            let candidates = [
+                o.dir.join(format!("{}.ox", o.name)),
+                o.dir.join(&o.name).join("mod.ox"),
+            ];
+            let found = candidates
+                .iter()
+                .find_map(|p| self.files.read(p).map(|t| (p.clone(), t)));
+            let item = Span::new(base + o.start as u32, base + o.semi as u32 + 1);
+            match found {
+                Some((child, _)) if stack.contains(&child) => {
+                    self.errors.push(Diagnostic::error(
+                        format!(
+                            "`{}` includes itself through `mod {};`",
+                            child.display(),
+                            o.name
+                        ),
+                        item,
+                    ));
+                }
+                Some((child, child_text)) => {
+                    let blank: String = text[o.start..=o.semi]
+                        .chars()
+                        .map(|c| if c == '\n' { '\n' } else { ' ' })
+                        .collect();
+                    blanked.replace_range(o.start..=o.semi, &blank);
+                    let child_dir = if child.file_name().is_some_and(|n| n == "mod.ox") {
+                        child.parent().unwrap_or(dir).to_owned()
+                    } else {
+                        o.dir.join(&o.name)
+                    };
+                    // `pub mod name`, with its attributes and docs.
+                    let header = text[o.start..o.semi].to_owned();
+                    children.push((header, child, child_text, child_dir));
+                }
+                None => {
+                    let shown = |p: &Path| format!("`{}`", p.display());
+                    let mut d =
+                        Diagnostic::error(format!("file not found for module `{}`", o.name), item);
+                    d.help.push(format!(
+                        "create {} or {}",
+                        shown(&candidates[0]),
+                        shown(&candidates[1])
+                    ));
+                    self.errors.push(d);
+                }
+            }
+        }
+        self.copy(file, &blanked, 0, blanked.len());
+        for (header, child, child_text, child_dir) in children {
+            self.text.push('\n');
+            self.text.push_str(&header);
+            self.text.push_str(" {\n");
+            self.contiguous_file(&child, &child_text, &child_dir, stack);
+            self.text.push_str("\n}");
+        }
         stack.pop();
     }
 
@@ -446,6 +566,29 @@ mod tests {
         let (file, pos) = p.map.position(at).unwrap();
         assert_eq!(p.map.files[file].path, Path::new("src/main.ox"));
         assert_eq!(pos, 14);
+    }
+
+    #[test]
+    fn contiguous_files_stay_in_one_piece() {
+        let fs = mem(&[
+            ("src/main.ox", "pub mod a;\nfn main() {}\n"),
+            ("src/a.ox", "mod c;\npub fn a() {}\n"),
+            ("src/a/c.ox", "pub fn c() {}\n"),
+        ]);
+        let p = load_file_with(Path::new("src/main.ox"), &fs, Layout::Contiguous);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(
+            p.text,
+            "          \nfn main() {}\n\npub mod a {\n      \npub fn a() {}\n\nmod c {\npub fn c() {}\n\n}\n}"
+        );
+        for (i, f) in p.map.files.iter().enumerate() {
+            let (start, len) = p.map.window(i).unwrap();
+            assert_eq!(len as usize, f.text.len());
+            let at = p.text[start as usize..].find("fn").unwrap() as u32 + start;
+            let (file, pos) = p.map.position(at).unwrap();
+            assert_eq!(file, i);
+            assert_eq!(pos, at - start);
+        }
     }
 
     #[test]

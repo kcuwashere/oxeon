@@ -14,6 +14,7 @@ oxeon-syntax.workspace = true
 oxeon-types.workspace = true
 oxeon-mir.workspace = true
 oxeon-codegen.workspace = true
+oxeon-compiler.workspace = true
 oxeon-package.workspace = true
 toml.workspace = true
 lsp-server.workspace = true
