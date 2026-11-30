@@ -41,6 +41,8 @@ pub enum RuntimeError {
     OutOfFuel,
     #[error("memory access failed: {0}")]
     Memory(String),
+    #[error("{0}")]
+    Denied(String),
 }
 
 #[derive(Debug, Clone)]
@@ -56,6 +58,9 @@ pub struct RuntimeConfig {
     /// instance differently. A fixed seed gives every instance the same
     /// numbers, for tests and replays.
     pub random_seed: Option<u64>,
+    /// What mods may do. A module that uses something denied is refused
+    /// when it's loaded, with an error saying what.
+    pub capabilities: Capabilities,
 }
 
 impl Default for RuntimeConfig {
@@ -65,6 +70,106 @@ impl Default for RuntimeConfig {
             canonicalize_nans: true,
             max_memory_bytes: 64 << 20,
             random_seed: None,
+            capabilities: Capabilities::default(),
+        }
+    }
+}
+
+/// What a mod may ask the host for, beyond computing: each is a group of
+/// host functions. All are allowed by default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Capabilities {
+    /// `info!`, `println!` and the other logging macros.
+    pub log: bool,
+    /// `rand::random` and friends.
+    pub random: bool,
+    /// `Commands`: spawning, inserting and despawning.
+    pub commands: bool,
+    /// `MessageWriter::write`.
+    pub messages: bool,
+    /// `app.init_resource` and `app.insert_resource` (a mod's own resources).
+    pub resources: bool,
+}
+
+impl Default for Capabilities {
+    fn default() -> Self {
+        Capabilities::ALL
+    }
+}
+
+impl Capabilities {
+    pub const ALL: Capabilities = Capabilities {
+        log: true,
+        random: true,
+        commands: true,
+        messages: true,
+        resources: true,
+    };
+    pub const NONE: Capabilities = Capabilities {
+        log: false,
+        random: false,
+        commands: false,
+        messages: false,
+        resources: false,
+    };
+    /// Their names, as `oxeon run --allow` takes them.
+    pub const NAMES: [&'static str; 5] = ["log", "random", "commands", "messages", "resources"];
+
+    /// The capability `name` (from [`Capabilities::NAMES`]), to change.
+    pub fn get_mut(&mut self, name: &str) -> Option<&mut bool> {
+        Some(match name {
+            "log" => &mut self.log,
+            "random" => &mut self.random,
+            "commands" => &mut self.commands,
+            "messages" => &mut self.messages,
+            "resources" => &mut self.resources,
+            _ => return None,
+        })
+    }
+
+    /// The capability a host function needs: its name, whether it's
+    /// allowed, and what in Oxeon uses it.
+    fn of_import(&self, name: &str) -> Option<(&'static str, bool, &'static str)> {
+        Some(match name {
+            "log" | "log_arg" => (
+                "log",
+                self.log,
+                "`info!`, `println!` and the other logging macros",
+            ),
+            "random" => ("random", self.random, "`rand::random` and friends"),
+            "spawn" | "insert" | "despawn" => ("commands", self.commands, "`Commands`"),
+            "write" => ("messages", self.messages, "`MessageWriter`"),
+            "init_resource" | "insert_resource" => (
+                "resources",
+                self.resources,
+                "`app.init_resource` and `app.insert_resource`",
+            ),
+            _ => return None,
+        })
+    }
+
+    /// Refuses a module whose imports (from the `oxeon` module) need a
+    /// capability that isn't allowed.
+    pub(crate) fn check<'a>(
+        &self,
+        imports: impl IntoIterator<Item = &'a str>,
+    ) -> Result<(), RuntimeError> {
+        let mut denied: Vec<String> = Vec::new();
+        for name in imports {
+            if let Some((cap, false, what)) = self.of_import(name) {
+                let line = format!("`{cap}`, which it needs for {what}");
+                if !denied.contains(&line) {
+                    denied.push(line);
+                }
+            }
+        }
+        if denied.is_empty() {
+            Ok(())
+        } else {
+            Err(RuntimeError::Denied(format!(
+                "the mod isn't allowed what it uses: {}",
+                denied.join("; ")
+            )))
         }
     }
 }
@@ -332,6 +437,36 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// A module that imports a host function whose capability is denied
+    /// is refused when it's loaded, naming the capability.
+    #[test]
+    fn denied_capabilities_refuse_modules() {
+        let wat = r#"(import "oxeon" "random" (func (result i64)))
+                     (import "oxeon" "log" (func (param i32)))
+                     (memory (export "memory") 1 1)
+                     (global (export "oxeon_fuel") (mut i64) (i64.const 0))
+                     (func (export "run"))"#;
+        let mut capabilities = Capabilities::ALL;
+        capabilities.random = false;
+        *capabilities.get_mut("log").unwrap() = false;
+        let rt = Runtime::new(RuntimeConfig {
+            capabilities,
+            ..Default::default()
+        })
+        .unwrap();
+        let wasm = wat::parse_str(format!("(module {wat})")).unwrap();
+        match rt.load(&wasm) {
+            Err(RuntimeError::Denied(m)) => {
+                assert!(m.contains("`random`") && m.contains("`log`"), "{m}");
+            }
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("loaded"),
+        }
+        // Allowed by default.
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        assert!(rt.load(&wasm).is_ok());
     }
 
     /// The browser has no fuel of its own: a module that doesn't count its

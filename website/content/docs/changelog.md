@@ -13,6 +13,8 @@ Merged, not yet released:
 - Hot reloads keep data when a component's or resource's fields change; `#[oxeon(was = "old")]` follows a renamed field, and `add_mod_migration` rewrites values.
 - A system that spawns an entity and stores its id in another component in the same run stores the real id; `Entity::PLACEHOLDER`.
 - `vec![..]` elements coerce to an expected `Box<dyn Trait>`.
+- Capabilities (`RuntimeConfig::capabilities`): logging, random numbers, commands, messages and resources can each be denied; a mod that uses a denied one is refused, naming it.
+- `oxeon run` sandbox options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`) and `oxeon.toml`.
 
 ## 0.0.6 (VS Code extension 0.0.8)
 

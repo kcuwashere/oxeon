@@ -30,6 +30,9 @@ impl Runtime {
     /// it.
     pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
         let info = ModuleInfo::read(wasm).map_err(RuntimeError::Compile)?;
+        self.config
+            .capabilities
+            .check(info.imports.iter().map(String::as_str))?;
         if !info.metered {
             return Err(RuntimeError::Compile(format!(
                 "the module isn't metered (it exports no `{FUEL_GLOBAL}` global), so it could run forever"
@@ -93,6 +96,8 @@ struct ModuleInfo {
     metered: bool,
     has_memory: bool,
     memory_max: Option<u64>,
+    /// The names of the host functions it imports from `oxeon`.
+    imports: Vec<String>,
 }
 
 impl ModuleInfo {
@@ -122,7 +127,11 @@ impl ModuleInfo {
                 }
                 Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {
-                        match import.map_err(|e| e.to_string())?.ty {
+                        let import = import.map_err(|e| e.to_string())?;
+                        if import.module == "oxeon" {
+                            info.imports.push(import.name.to_owned());
+                        }
+                        match import.ty {
                             TypeRef::Func(t) | TypeRef::FuncExact(t) => funcs.push(t),
                             TypeRef::Memory(m) => {
                                 info.has_memory = true;

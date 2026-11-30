@@ -97,6 +97,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Mod resources: `#[derive(Resource)]` structs added in `plugin` with `init_resource::<T>()` (zeroed; needs `Default`) or `insert_resource(value)`, stored as dynamic components on their own entities; `plugin` is compiled and run once before `Startup` (its `add_systems` calls are still read from the source)
 - [x] Messages: `MessageReader<M>` and `MessageWriter<M>` for the game's message types (`expose_message_to_mods`) and for message types mods declare (shared between mods that declare them the same way)
 - [ ] Nested and non-primitive fields
+- [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `oxeon.toml`
 - [ ] Per-mod capabilities and a fuel budget per frame
 
 ## M5: Mod features

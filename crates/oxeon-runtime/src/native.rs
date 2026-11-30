@@ -33,6 +33,12 @@ impl Runtime {
     pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
         let module =
             Module::new(&self.engine, wasm).map_err(|e| RuntimeError::Compile(e.to_string()))?;
+        self.config.capabilities.check(
+            module
+                .imports()
+                .filter(|i| i.module() == "oxeon")
+                .map(|i| i.name()),
+        )?;
         Ok(LoadedModule { module })
     }
 
