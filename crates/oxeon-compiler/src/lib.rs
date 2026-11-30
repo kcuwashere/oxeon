@@ -9,6 +9,8 @@
 //! slice of the language so far.
 
 pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
+
+pub mod sources;
 use oxeon_syntax::ast;
 pub use oxeon_syntax::{Token, TokenKind};
 
@@ -176,6 +178,24 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
 /// reported as errors at the start of the file, and its warnings and notes
 /// are dropped.
 pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_own(source, prelude)
+}
+
+/// Compiles a program of several files or crates (see [`sources`]), with
+/// `prelude` as in [`compile_with_prelude`]. Diagnostics' spans are in
+/// [`sources::Program::text`]: [`sources::SourceMap::locate`] gives the
+/// file each is about.
+pub fn compile_program(
+    program: &sources::Program,
+    prelude: &str,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    if !program.errors.is_empty() {
+        return Err(program.errors.clone());
+    }
+    compile_own(&program.text, prelude)
+}
+
+fn compile_own(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
     let text = format!("{source}\n{}{prelude}", core_prelude());
     let end = source.len() as u32;
     let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {

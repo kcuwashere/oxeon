@@ -1,0 +1,503 @@
+//! Programs made of several files and crates.
+//!
+//! The compiler works on one source text. A program whose root file says
+//! `mod name;` is turned into one by splicing each module's file in place
+//! (`mod name { ..its file.. }`), as `rustc` reads it. A package's
+//! dependencies become modules after the program's own code, marked so that
+//! each is a crate of its own: `crate::` in a dependency means its root, and
+//! every module of a crate sees the crates it depends on by name, as Rust's
+//! extern prelude does.
+//!
+//! A [`SourceMap`] maps positions in that text back to files, so that
+//! diagnostics point into the file they're about.
+//!
+//! ```ignore
+//! let program = load(&[Crate::new("game", "src/main.ox")], &Disk);
+//! match compile_program(&program, "") {
+//!     Ok(compiled) => { /* .. */ }
+//!     Err(errors) => for e in errors {
+//!         let (file, local) = program.map.locate(&e);
+//!         eprintln!("{}", local.render_plain(&file.path.display().to_string(), &file.text));
+//!     }
+//! }
+//! ```
+
+use std::path::{Path, PathBuf};
+
+use oxeon_diagnostics::{Diagnostic, Span};
+use oxeon_syntax::ast::{Item, ItemKind};
+
+/// The name of the module holding a program's dependencies. Its attribute
+/// lists the crates the program depends on.
+pub const CRATES_MODULE: &str = "__oxeon_crates";
+/// The attribute on [`CRATES_MODULE`]: `#[oxeon_extern(alias = "module")]`.
+pub const EXTERN_ATTR: &str = "oxeon_extern";
+/// The attribute on a dependency's root module, listing its own
+/// dependencies the same way: `#[oxeon_crate(alias = "module")]`.
+pub const CRATE_ATTR: &str = "oxeon_crate";
+
+/// Reads source files: from disk, or with an editor's unsaved changes.
+pub trait Files {
+    fn read(&self, path: &Path) -> Option<String>;
+}
+
+/// Files as they are on disk.
+pub struct Disk;
+
+impl Files for Disk {
+    fn read(&self, path: &Path) -> Option<String> {
+        std::fs::read_to_string(path).ok()
+    }
+}
+
+/// A crate to compile: its name, its root file (`src/main.ox`,
+/// `src/lib.ox`, or a lone file), and the crates it depends on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Crate {
+    /// Its name in Rust's form (`my_lib`): what other crates call it.
+    pub name: String,
+    pub root: PathBuf,
+    /// Its dependencies: the name it uses for each, and its index in the
+    /// list given to [`load`].
+    pub deps: Vec<(String, usize)>,
+}
+
+impl Crate {
+    pub fn new(name: impl Into<String>, root: impl Into<PathBuf>) -> Crate {
+        Crate {
+            name: name.into(),
+            root: root.into(),
+            deps: Vec::new(),
+        }
+    }
+}
+
+/// A program's source, ready to compile.
+#[derive(Debug, Clone)]
+pub struct Program {
+    /// Every file, spliced into one text.
+    pub text: String,
+    pub map: SourceMap,
+    /// Problems loading it: a module's file that's missing or unreadable.
+    /// Their spans are in [`Program::text`], like the compiler's.
+    pub errors: Vec<Diagnostic>,
+}
+
+/// A file of a program.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct File {
+    pub path: PathBuf,
+    pub text: String,
+}
+
+/// Where each part of a [`Program`]'s text comes from.
+#[derive(Debug, Clone, Default)]
+pub struct SourceMap {
+    pub files: Vec<File>,
+    /// Pieces of the text copied from files, in order: where each starts in
+    /// the program's text, how long it is, its file, and where it starts
+    /// there. Text between them was added by the loader (`{` and `}`
+    /// around a module, the dependencies' wrappers).
+    segments: Vec<Segment>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Segment {
+    start: u32,
+    len: u32,
+    file: usize,
+    file_start: u32,
+}
+
+impl SourceMap {
+    /// The file and position in it of `offset` in the program's text. An
+    /// offset in text the loader added belongs to the piece before it.
+    pub fn position(&self, offset: u32) -> Option<(usize, u32)> {
+        let i = self.segments.partition_point(|s| s.start <= offset);
+        let s = self.segments.get(i.checked_sub(1)?)?;
+        Some((s.file, s.file_start + (offset - s.start).min(s.len)))
+    }
+
+    /// The span in the program's text of `span` in file `file`, if that
+    /// part of the file is in the program.
+    pub fn program_span(&self, file: usize, span: Span) -> Option<Span> {
+        let s = self.segments.iter().find(|s| {
+            s.file == file && s.file_start <= span.start && span.end <= s.file_start + s.len
+        })?;
+        Some(Span::new(
+            s.start + (span.start - s.file_start),
+            s.start + (span.end - s.file_start),
+        ))
+    }
+
+    /// `diagnostic`, with its spans in the file it's about. Labels and
+    /// fixes that point into other files become notes, or are dropped.
+    /// Diagnostics past the program's text (in a prelude) get the first
+    /// file and an empty span.
+    pub fn locate(&self, diagnostic: &Diagnostic) -> (&File, Diagnostic) {
+        let mut d = diagnostic.clone();
+        let Some((file, start)) = self.position(d.span.start) else {
+            d.span = Span::new(0, 0);
+            d.labels.clear();
+            d.fixes.clear();
+            return (&self.files[0], d);
+        };
+        let local = |span: Span| -> Option<Span> {
+            let (f, s) = self.position(span.start)?;
+            let (g, e) = self.position(span.end.max(span.start))?;
+            (f == file && g == file).then_some(Span::new(s, e.max(s)))
+        };
+        d.span = local(d.span).unwrap_or(Span::new(start, start));
+        let mut notes = Vec::new();
+        d.labels.retain_mut(|label| match local(label.span) {
+            Some(span) => {
+                label.span = span;
+                true
+            }
+            None => {
+                if let Some((f, at)) = self.position(label.span.start) {
+                    let file = &self.files[f];
+                    let (line, col) = line_col(&file.text, at);
+                    notes.push(format!(
+                        "{}:{line}:{col}: {}",
+                        file.path.display(),
+                        label.message
+                    ));
+                }
+                false
+            }
+        });
+        d.notes.extend(notes);
+        d.fixes.retain_mut(|fix| {
+            fix.edits.iter_mut().all(|edit| match local(edit.span) {
+                Some(span) => {
+                    edit.span = span;
+                    true
+                }
+                None => false,
+            })
+        });
+        (&self.files[file], d)
+    }
+
+    fn add_file(&mut self, path: &Path, text: &str) -> usize {
+        self.files.push(File {
+            path: path.to_owned(),
+            text: text.to_owned(),
+        });
+        self.files.len() - 1
+    }
+}
+
+/// 1-based line and column of `offset` in `text`.
+fn line_col(text: &str, offset: u32) -> (usize, usize) {
+    let before = &text[..(offset as usize).min(text.len())];
+    let line = before.matches('\n').count() + 1;
+    let col = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+    (line, col)
+}
+
+/// One file, with the modules it declares with `mod name;`.
+pub fn load_file(path: &Path, files: &dyn Files) -> Program {
+    let name = path
+        .file_stem()
+        .map_or("main".to_owned(), |s| s.to_string_lossy().replace('-', "_"));
+    load(&[Crate::new(name, path)], files)
+}
+
+/// `crates[0]` (the program) and its dependencies, each with the modules it
+/// declares with `mod name;`. A root file that can't be read is an error at
+/// the start of the program.
+pub fn load(crates: &[Crate], files: &dyn Files) -> Program {
+    let mut b = Builder {
+        text: String::new(),
+        map: SourceMap::default(),
+        errors: Vec::new(),
+        files,
+    };
+    let Some((root, deps)) = crates.split_first() else {
+        return b.finish();
+    };
+    b.crate_root(root);
+    // The dependencies, as crates of their own. The module is there even
+    // without any: it tells the compiler that every crate is known.
+    let externs = attr_list(&root.deps, crates);
+    b.text.push_str(&format!(
+        "\n#[{EXTERN_ATTR}({externs})]\nmod {CRATES_MODULE} {{\n"
+    ));
+    for (i, c) in deps.iter().enumerate() {
+        let own = attr_list(&c.deps, crates);
+        b.text.push_str(&format!(
+            "#[{CRATE_ATTR}({own})]\nmod {} {{\n",
+            crate_module(i + 1, &c.name)
+        ));
+        b.crate_root(c);
+        b.text.push_str("\n}\n");
+    }
+    b.text.push_str("}\n");
+    b.finish()
+}
+
+/// The module a dependency's code is in.
+pub fn crate_module(index: usize, name: &str) -> String {
+    format!("__oxeon_crate_{index}_{name}")
+}
+
+fn attr_list(deps: &[(String, usize)], crates: &[Crate]) -> String {
+    deps.iter()
+        .map(|(alias, i)| format!("{alias} = \"{}\"", crate_module(*i, &crates[*i].name)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+struct Builder<'f> {
+    text: String,
+    map: SourceMap,
+    errors: Vec<Diagnostic>,
+    files: &'f dyn Files,
+}
+
+impl Builder<'_> {
+    fn finish(self) -> Program {
+        Program {
+            text: self.text,
+            map: self.map,
+            errors: self.errors,
+        }
+    }
+
+    fn crate_root(&mut self, c: &Crate) {
+        match self.files.read(&c.root) {
+            Some(text) => {
+                let dir = c.root.parent().unwrap_or(Path::new("")).to_owned();
+                self.file(&c.root, &text, &dir, &mut Vec::new());
+            }
+            None => {
+                let at = self.text.len() as u32;
+                self.errors.push(Diagnostic::error(
+                    format!("could not read `{}`", c.root.display()),
+                    Span::new(at, at),
+                ));
+                if self.map.files.is_empty() {
+                    self.map.add_file(&c.root, "");
+                }
+            }
+        }
+    }
+
+    /// Appends `text` (the file at `path`), with each `mod name;` in it
+    /// replaced by the module's file. Child modules' files are looked for
+    /// in `dir`.
+    fn file(&mut self, path: &Path, text: &str, dir: &Path, stack: &mut Vec<PathBuf>) {
+        let file = self.map.add_file(path, text);
+        stack.push(path.to_owned());
+        let parsed = oxeon_syntax::parse(text);
+        let mut outlines = Vec::new();
+        out_of_line(&parsed.file.items, dir, &mut outlines);
+        outlines.sort_by_key(|o| o.semi);
+        let mut copied = 0usize;
+        for o in outlines {
+            self.copy(file, text, copied, o.semi);
+            copied = o.semi + 1;
+            let candidates = [
+                o.dir.join(format!("{}.ox", o.name)),
+                o.dir.join(&o.name).join("mod.ox"),
+            ];
+            let found = candidates
+                .iter()
+                .find_map(|p| self.files.read(p).map(|t| (p.clone(), t)));
+            let at = self.text.len() as u32;
+            // `mod name;`, in the program's text.
+            let item = Span::new(at - (o.semi - o.start) as u32, at + 1);
+            match found {
+                Some((child, _)) if stack.contains(&child) => {
+                    self.copy(file, text, o.semi, o.semi + 1);
+                    self.errors.push(Diagnostic::error(
+                        format!(
+                            "`{}` includes itself through `mod {};`",
+                            child.display(),
+                            o.name
+                        ),
+                        item,
+                    ));
+                }
+                Some((child, child_text)) => {
+                    // `mod.ox` (like `main.ox` and `lib.ox`) keeps its
+                    // children next to it; `name.ox` keeps them in `name/`.
+                    let child_dir = if child.file_name().is_some_and(|n| n == "mod.ox") {
+                        child.parent().unwrap_or(dir).to_owned()
+                    } else {
+                        o.dir.join(&o.name)
+                    };
+                    self.text.push_str(" {\n");
+                    self.file(&child, &child_text, &child_dir, stack);
+                    self.text.push_str("\n}");
+                }
+                None => {
+                    self.copy(file, text, o.semi, o.semi + 1);
+                    let shown = |p: &Path| format!("`{}`", p.display());
+                    let mut d =
+                        Diagnostic::error(format!("file not found for module `{}`", o.name), item);
+                    d.help.push(format!(
+                        "create {} or {}",
+                        shown(&candidates[0]),
+                        shown(&candidates[1])
+                    ));
+                    self.errors.push(d);
+                }
+            }
+        }
+        self.copy(file, text, copied, text.len());
+        stack.pop();
+    }
+
+    /// Copies `text[from..to]` of `file` into the program, mapped.
+    fn copy(&mut self, file: usize, text: &str, from: usize, to: usize) {
+        if to <= from {
+            return;
+        }
+        self.map.segments.push(Segment {
+            start: self.text.len() as u32,
+            len: (to - from) as u32,
+            file,
+            file_start: from as u32,
+        });
+        self.text.push_str(&text[from..to]);
+    }
+}
+
+/// A `mod name;` in a file.
+struct OutOfLine {
+    name: String,
+    /// Where the item starts (its attributes), and its `;`.
+    start: usize,
+    semi: usize,
+    /// Where its file is looked for.
+    dir: PathBuf,
+}
+
+fn out_of_line(items: &[Item], dir: &Path, out: &mut Vec<OutOfLine>) {
+    for item in items {
+        if let ItemKind::Mod(m) = &item.kind {
+            match &m.items {
+                None => out.push(OutOfLine {
+                    name: m.name.name.clone(),
+                    start: item.span.start as usize,
+                    semi: item.span.end as usize - 1,
+                    dir: dir.to_owned(),
+                }),
+                Some(items) => out_of_line(items, &dir.join(&m.name.name), out),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    struct Mem(HashMap<PathBuf, String>);
+
+    impl Files for Mem {
+        fn read(&self, path: &Path) -> Option<String> {
+            self.0.get(path).cloned()
+        }
+    }
+
+    fn mem(files: &[(&str, &str)]) -> Mem {
+        Mem(files
+            .iter()
+            .map(|(p, t)| (PathBuf::from(p), t.to_string()))
+            .collect())
+    }
+
+    #[test]
+    fn modules_are_spliced_in() {
+        let fs = mem(&[
+            ("src/main.ox", "mod a;\nmod b;\nfn main() {}\n"),
+            ("src/a.ox", "mod c;\npub fn a() {}\n"),
+            ("src/a/c.ox", "pub fn c() {}\n"),
+            ("src/b/mod.ox", "mod d;\n"),
+            ("src/b/d.ox", "pub fn d() {}\n"),
+        ]);
+        let p = load_file(Path::new("src/main.ox"), &fs);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(
+            p.text,
+            "mod a {\nmod c {\npub fn c() {}\n\n}\npub fn a() {}\n\n}\nmod b {\nmod d {\npub fn d() {}\n\n}\n\n}\nfn main() {}\n\n#[oxeon_extern()]\nmod __oxeon_crates {\n}\n"
+        );
+        // `pub fn c` maps back to its file.
+        let at = p.text.find("pub fn c").unwrap() as u32;
+        let (file, pos) = p.map.position(at).unwrap();
+        assert_eq!(p.map.files[file].path, Path::new("src/a/c.ox"));
+        assert_eq!(pos, 0);
+        // `fn main` too.
+        let at = p.text.find("fn main").unwrap() as u32;
+        let (file, pos) = p.map.position(at).unwrap();
+        assert_eq!(p.map.files[file].path, Path::new("src/main.ox"));
+        assert_eq!(pos, 14);
+    }
+
+    #[test]
+    fn inline_modules_look_in_their_folder() {
+        let fs = mem(&[
+            ("src/lib.ox", "pub mod outer {\n    pub mod inner;\n}\n"),
+            ("src/outer/inner.ox", "pub fn f() {}\n"),
+        ]);
+        let p = load_file(Path::new("src/lib.ox"), &fs);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert!(p.text.contains("pub mod inner {\npub fn f() {}\n\n}"));
+    }
+
+    #[test]
+    fn a_missing_module_is_an_error_at_its_declaration() {
+        let fs = mem(&[("src/main.ox", "fn main() {}\nmod gone;\n")]);
+        let p = load_file(Path::new("src/main.ox"), &fs);
+        assert_eq!(p.errors.len(), 1);
+        let (file, d) = p.map.locate(&p.errors[0]);
+        assert_eq!(d.message, "file not found for module `gone`");
+        assert_eq!(
+            &file.text[d.span.start as usize..d.span.end as usize],
+            "mod gone;"
+        );
+        assert_eq!(d.help, ["create `src/gone.ox` or `src/gone/mod.ox`"]);
+    }
+
+    #[test]
+    fn dependencies_become_crate_modules() {
+        let fs = mem(&[
+            ("app/src/main.ox", "fn main() {}\n"),
+            ("util/src/lib.ox", "pub fn f() {}\n"),
+        ]);
+        let mut app = Crate::new("app", "app/src/main.ox");
+        app.deps.push(("util".to_owned(), 1));
+        let util = Crate::new("util", "util/src/lib.ox");
+        let p = load(&[app, util], &fs);
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(
+            p.text,
+            "fn main() {}\n\n#[oxeon_extern(util = \"__oxeon_crate_1_util\")]\nmod __oxeon_crates {\n#[oxeon_crate()]\nmod __oxeon_crate_1_util {\npub fn f() {}\n\n}\n}\n"
+        );
+        let at = p.text.find("pub fn f").unwrap() as u32;
+        let (file, _) = p.map.position(at).unwrap();
+        assert_eq!(p.map.files[file].path, Path::new("util/src/lib.ox"));
+    }
+
+    #[test]
+    fn located_diagnostics_point_into_their_file() {
+        let fs = mem(&[
+            ("src/main.ox", "mod a;\nfn main() {}\n"),
+            ("src/a.ox", "pub fn a() -> u32 { true }\n"),
+        ]);
+        let p = load_file(Path::new("src/main.ox"), &fs);
+        let at = p.text.find("true").unwrap() as u32;
+        let d = Diagnostic::error("mismatched types", Span::new(at, at + 4));
+        let (file, local) = p.map.locate(&d);
+        assert_eq!(file.path, Path::new("src/a.ox"));
+        assert_eq!(
+            &file.text[local.span.start as usize..local.span.end as usize],
+            "true"
+        );
+    }
+}

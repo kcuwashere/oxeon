@@ -147,10 +147,13 @@ fn main() -> ExitCode {
             println!("{:#?}", parsed.file);
             report(&name, &source, &parsed.diagnostics)
         }
-        Command::Check { .. } => match oxeon_compiler::compile(&source) {
-            Ok(compiled) => report(&name, &source, &compiled.warnings),
-            Err(errors) => report(&name, &source, &errors),
-        },
+        Command::Check { .. } => {
+            let program = load(file);
+            match oxeon_compiler::compile_program(&program, "") {
+                Ok(compiled) => report_program(&program, &compiled.warnings),
+                Err(errors) => report_program(&program, &errors),
+            }
+        }
         Command::Mir { .. } => match oxeon_compiler::mir(&source) {
             Ok(text) => {
                 print!("{text}");
@@ -158,9 +161,9 @@ fn main() -> ExitCode {
             }
             Err(errors) => report(&name, &source, &errors),
         },
-        Command::Build { file, output } => match oxeon_compiler::compile(&source) {
-            Ok(compiled) => {
-                print_diagnostics(&name, &source, &compiled.warnings);
+        Command::Build { file, output } => match compile_file(&file) {
+            Ok((program, compiled)) => {
+                print_program_diagnostics(&program, &compiled.warnings);
                 let output = output.unwrap_or_else(|| file.with_extension("wasm"));
                 if let Err(err) = std::fs::write(&output, &compiled.wasm) {
                     eprintln!("error: could not write {}: {err}", output.display());
@@ -168,16 +171,16 @@ fn main() -> ExitCode {
                 }
                 ExitCode::SUCCESS
             }
-            Err(errors) => report(&name, &source, &errors),
+            Err((program, errors)) => report_program(&program, &errors),
         },
         Command::Run {
             function,
             args,
             sandbox,
             ..
-        } => match oxeon_compiler::compile(&source) {
-            Ok(compiled) => {
-                print_diagnostics(&name, &source, &compiled.warnings);
+        } => match compile_file(file) {
+            Ok((program, compiled)) => {
+                print_program_diagnostics(&program, &compiled.warnings);
                 let (config, config_file) = match sandbox_config(file, &sandbox) {
                     Ok(c) => c,
                     Err(message) => {
@@ -201,7 +204,7 @@ fn main() -> ExitCode {
                     }
                 }
             }
-            Err(errors) => report(&name, &source, &errors),
+            Err((program, errors)) => report_program(&program, &errors),
         },
         Command::Completions { .. } | Command::Fmt { .. } => unreachable!("handled above"),
     }
@@ -298,8 +301,7 @@ fn run_target() -> Option<(oxeon_compiler::Compiled, Vec<String>)> {
         .filter(|w| !w.starts_with('-'))
         .cloned()
         .collect();
-    let source = std::fs::read_to_string(after.first()?).ok()?;
-    let compiled = oxeon_compiler::compile(&source).ok()?;
+    let (_, compiled) = compile_file(std::path::Path::new(after.first()?)).ok()?;
     Some((compiled, after))
 }
 
@@ -496,9 +498,57 @@ fn print_diagnostics(name: &str, source: &str, diagnostics: &[Diagnostic]) {
     }
 }
 
+/// `file` and the modules it declares with `mod name;`.
+fn load(file: &std::path::Path) -> oxeon_compiler::sources::Program {
+    oxeon_compiler::sources::load_file(file, &oxeon_compiler::sources::Disk)
+}
+
+type CompileResult = Result<
+    (oxeon_compiler::sources::Program, oxeon_compiler::Compiled),
+    (oxeon_compiler::sources::Program, Vec<Diagnostic>),
+>;
+
+/// Loads and compiles `file`.
+fn compile_file(file: &std::path::Path) -> CompileResult {
+    let program = load(file);
+    match oxeon_compiler::compile_program(&program, "") {
+        Ok(compiled) => Ok((program, compiled)),
+        Err(errors) => Err((program, errors)),
+    }
+}
+
+/// Prints diagnostics about a program, each with the file it's about.
+fn print_program_diagnostics(
+    program: &oxeon_compiler::sources::Program,
+    diagnostics: &[Diagnostic],
+) {
+    let options = RenderOptions { color: use_color() };
+    for diagnostic in diagnostics {
+        let (file, local) = program.map.locate(diagnostic);
+        eprintln!(
+            "{}",
+            local.render(&file.path.display().to_string(), &file.text, options)
+        );
+    }
+}
+
+/// Prints diagnostics about a program and turns them into the exit code.
+fn report_program(
+    program: &oxeon_compiler::sources::Program,
+    diagnostics: &[Diagnostic],
+) -> ExitCode {
+    print_program_diagnostics(program, diagnostics);
+    exit_code(diagnostics)
+}
+
 /// Prints diagnostics and turns them into the process exit code.
 fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
     print_diagnostics(name, source, diagnostics);
+    exit_code(diagnostics)
+}
+
+/// Failure if there are errors, after a summary line.
+fn exit_code(diagnostics: &[Diagnostic]) -> ExitCode {
     let errors = diagnostics
         .iter()
         .filter(|d| d.severity == Severity::Error)

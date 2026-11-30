@@ -29,7 +29,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 - [x] Name resolution within a file: modules, `use` (globs, renames, nested), type and value namespaces, local scopes, `Self`, enum variants, impl items, struct fields
 - [x] Errors for duplicate definitions and unknown variants or local paths, with suggestions
-- [ ] `mod name;` loading other files; resolving names from host bindings and `std`
+- [x] `mod name;` loading other files (`name.ox` or `name/mod.ox`, as in Rust), with diagnostics pointing into the file they're about (`oxeon_compiler::sources`)
+- [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
+- [ ] Resolving names from host bindings and `std`
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
 - [x] Type checking: generic structs, enums and functions are instantiated at each use
 - [x] Type checking: closures (signatures from `Fn` bounds, so `|v| v + 1` needs no annotations)
