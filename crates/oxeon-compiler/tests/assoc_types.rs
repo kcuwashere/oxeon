@@ -120,6 +120,20 @@ fn run(function: &str) -> Value {
     }
 }
 
+fn run_source(source: &str, function: &str) -> Value {
+    let compiled = match oxeon_compiler::compile(source) {
+        Ok(c) => c,
+        Err(e) => panic!("{e:#?}"),
+    };
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    match instance.call(function, &[]) {
+        Ok(v) => v[0],
+        Err(e) => panic!("{function}: {e}"),
+    }
+}
+
 #[test]
 fn generic_code_over_associated_types_runs() {
     assert_eq!(run("mapped_last"), Value::I32(40));
@@ -184,4 +198,177 @@ pub fn twelve() -> i32 {
     let module = rt.load(&compiled.wasm).unwrap();
     let mut instance = rt.instantiate(&module).unwrap();
     assert_eq!(instance.call("twelve", &[]).unwrap(), [Value::I32(12)]);
+}
+
+#[test]
+fn custom_iterators_work_in_for_loops() {
+    let src = r#"
+pub struct Counter { n: i32, end: i32 }
+
+impl Iterator for Counter {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+        if self.n < self.end {
+            let n = self.n;
+            self.n += 1;
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn sum() -> i32 {
+    let mut total = 0;
+    let mut counter = Counter { n: 1, end: 5 };
+    for n in counter {
+        total += n;
+    }
+    total
+}
+"#;
+    assert_eq!(run_source(src, "sum"), Value::I32(10));
+}
+
+#[test]
+fn generic_iterator_bounds_work_in_for_loops() {
+    let src = r#"
+pub struct Counter { n: i32, end: i32 }
+
+impl Iterator for Counter {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+        if self.n < self.end {
+            let n = self.n;
+            self.n += 1;
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+fn sum<I: Iterator<Item = i32>>(mut it: I) -> i32 {
+    let mut total = 0;
+    for n in it {
+        total += n;
+    }
+    total
+}
+
+pub fn run_sum() -> i32 {
+    sum(Counter { n: 2, end: 6 })
+}
+"#;
+    assert_eq!(run_source(src, "run_sum"), Value::I32(14));
+}
+
+#[test]
+fn generic_iterator_types_and_mutable_references_work() {
+    let src = r#"
+pub struct Counter<T> { n: i32, end: i32, value: T }
+
+impl<T> Iterator for Counter<T> {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+        if self.n < self.end {
+            let n = self.n;
+            self.n += 1;
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn sum() -> i32 {
+    let mut counter = Counter::<i32> { n: 1, end: 5, value: 99 };
+    let mut total = 0;
+    for n in &mut counter {
+        total += n;
+    }
+    total
+}
+"#;
+    assert_eq!(run_source(src, "sum"), Value::I32(10));
+}
+
+#[test]
+fn iterator_default_count_and_last_run() {
+    let src = r#"
+pub struct Counter { n: i32, end: i32 }
+
+impl Iterator for Counter {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+        if self.n < self.end {
+            let n = self.n;
+            self.n += 1;
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn count() -> usize {
+    Counter { n: 1, end: 4 }.count()
+}
+
+pub fn last() -> i32 {
+    Counter { n: 1, end: 4 }.last().unwrap()
+}
+"#;
+    assert_eq!(run_source(src, "count"), Value::I32(3));
+    assert_eq!(run_source(src, "last"), Value::I32(3));
+}
+
+#[test]
+fn iterator_adapters_chain() {
+    let src = r#"
+pub struct Counter { n: i32, end: i32 }
+
+impl Iterator for Counter {
+    type Item = i32;
+    fn next(&mut self) -> Option<i32> {
+        if self.n < self.end {
+            let n = self.n;
+            self.n += 1;
+            Some(n)
+        } else {
+            None
+        }
+    }
+}
+
+pub fn mapped() -> i32 {
+    Counter { n: 1, end: 5 }.map(|x| x * 10).last().unwrap()
+}
+
+pub fn filtered() -> usize {
+    Counter { n: 1, end: 6 }.filter(|x| x % 2 == 0).count()
+}
+
+pub fn taken() -> usize {
+    Counter { n: 3, end: 10 }.take(2).count()
+}
+
+pub fn enumerated() -> usize {
+    Counter { n: 1, end: 6 }.enumerate().take(2).count()
+}
+
+pub fn into_iterated() -> usize {
+    Counter { n: 1, end: 6 }.into_iter().count()
+}
+
+pub fn collected() -> usize {
+    Counter { n: 1, end: 6 }.filter(|x| x % 2 == 0).collect().len()
+}
+"#;
+    assert_eq!(run_source(src, "mapped"), Value::I32(40));
+    assert_eq!(run_source(src, "filtered"), Value::I32(2));
+    assert_eq!(run_source(src, "taken"), Value::I32(2));
+    assert_eq!(run_source(src, "enumerated"), Value::I32(2));
+    assert_eq!(run_source(src, "into_iterated"), Value::I32(5));
+    assert_eq!(run_source(src, "collected"), Value::I32(2));
 }

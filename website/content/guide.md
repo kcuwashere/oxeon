@@ -94,7 +94,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 
 - Integer types, `f32`, `f64`, `bool` and `char`
 - `let`, `mut`, shadowing, assignment and compound assignment (`+=` and others). Integer arithmetic wraps on overflow, like Rust's release builds
-- `if`/`else` as an expression, `while`, `loop` with break values and labels, and `for` over ranges
+- `if`/`else` as an expression, `while`, `loop` with break values and labels, and `for` over ranges, `Vec`s and any iterator
 - Functions, constants and `const fn`
 - Structs (named, tuple and unit), enums whose variants carry data, and tuples, all passed by value; references
 - `impl` blocks with associated functions and methods
@@ -106,7 +106,8 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Bevy's math types, in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat`, with glam's constants (`Vec3::ZERO`, `Quat::IDENTITY`), methods (`length`, `normalize`, `dot`, `cross`, `lerp`, `Quat::from_rotation_z`, `slerp`, ...) and operators (`a + b`, `v * 2.0`, `rotation * v`). With `Transform` exposed, mods also get its methods: `from_xyz`, `rotate_z`, `forward`, `transform_point` and more
 - Operators on your own types, through Rust's `std::ops` traits: `impl Add for Vec2 { type Output = Vec2; fn add(self, o: Vec2) -> Vec2 { .. } }` makes `a + b` work, and `impl Mul<f32> for Vec2` next to `impl Mul<Vec2> for Vec2` are told apart by the operand types. `+=` and the other compound assignments use `AddAssign` and so on, and `-v` uses `Neg`
 - `Box<T>` and `Box<dyn Trait>`, so a list can own values of different types: `Vec<Box<dyn Shape>>`. Branches of `if` and `match`, and function arguments, become a `Box<dyn Trait>` where one is expected, as in Rust
-- `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range) and `for x in &v` or `&mut v`. Memory comes from an arena that's freed after each system call, and each mod's memory is capped
+- `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range), `for x in &v` or `&mut v`, and `iter()` / `into_iter()`.
+- Iterators, as Rust's: implement `Iterator` (`type Item`, `next`) and get `map`, `filter`, `enumerate`, `zip`, `chain`, `take`, `skip`, `fold`, `sum`, `min`, `max`, `collect` and the rest; ranges (`(1..=5).map(..).sum()`, `(0..n).rev()`) and `Vec`s are iterators, and `for` loops over any of them Memory comes from an arena that's freed after each system call, and each mod's memory is capped
 - A borrow checker like Rust's: moves (including partial moves) and `Copy` types, `mut` and `&mut`, and conflicting borrows with non-lexical lifetimes. Its errors appear in the editor as you type
 - Rust's methods on the primitive types, each compiled to its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max` and `clamp` on integers; `sqrt`, `floor`, `round`, `copysign`, `min`, `max`, `is_nan`, `powi` and `to_bits` on floats
 - The float functions WebAssembly has no instructions for, in software: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `ln`, `log2`, `log10`, `powf`, `cbrt`, `hypot`, the hyperbolic functions and more. `f32` results match Rust's, and `f64` results are within 2 ULP of them
@@ -147,7 +148,6 @@ When the compiler can't compile a function yet, it skips it with a note that say
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
 - Strings and slices: `&str`, `String` and `&[T]`
-- Iterators and iterator chains such as `(1..=5).map(..).collect()`
 - Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`

@@ -84,4 +84,4 @@ Generic functions take closures through `Fn`, `FnMut` and `FnOnce` bounds; each 
 
 ## Not yet
 
-Returning closures (`impl Fn`), function pointers (`fn(i32) -> i32`) as values, and iterator adapters (`.map(..).collect()`) are planned.
+Returning closures (`impl Fn`) and function pointers (`fn(i32) -> i32`) as values are planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).

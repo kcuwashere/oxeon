@@ -1504,6 +1504,37 @@ impl Instances<'_> {
         let in_trait = d
             .parent
             .is_some_and(|p| self.res.def(p).kind == DefKind::Trait);
+        // The impl whose type and trait arguments match the call's: `Self`,
+        // then the trait's parameters (`Sum<&i32>` and `Sum<i32>` for `i32`
+        // are two impls).
+        if in_trait && let (Some(tr), Some(self_ty)) = (d.parent, args.first()) {
+            let n = self.types.trait_generics.get(&tr).copied().unwrap_or(0);
+            let trait_args = args.get(1..1 + n).unwrap_or(&[]);
+            for imp in self.types.trait_impls.iter().filter(|i| i.trait_ == tr) {
+                let mut map = HashMap::new();
+                let matches = oxeon_types::check::match_ty(&imp.self_ty, self_ty, &mut map)
+                    && imp.trait_args.len() == trait_args.len()
+                    && imp
+                        .trait_args
+                        .iter()
+                        .zip(trait_args)
+                        .all(|(p, a)| oxeon_types::check::match_ty(p, a, &mut map));
+                if !matches {
+                    continue;
+                }
+                if let Some((_, m)) = imp.methods.iter().find(|(name, _)| *name == d.name) {
+                    let mut impl_args: Vec<Ty> = imp
+                        .generics
+                        .iter()
+                        .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
+                        .collect();
+                    impl_args.extend(args.iter().skip(1 + n).cloned());
+                    return (*m, impl_args);
+                }
+                // The impl doesn't override it: the trait's default.
+                break;
+            }
+        }
         let (self_def, self_args) = match args.first().filter(|_| in_trait) {
             Some(Ty::Adt(d, a)) => (*d, a.clone()),
             // `impl Trait for u32`: methods on the primitive's definition.
@@ -1535,7 +1566,14 @@ impl Instances<'_> {
                 } else {
                     Vec::new()
                 };
-                impl_args.extend(args[1..].iter().cloned());
+                // Skip `Self` and the trait's own parameters (`A` in
+                // `Sum<A>`): the impl method takes the impl's, then its own.
+                let trait_params = d
+                    .parent
+                    .and_then(|p| self.types.trait_generics.get(&p))
+                    .copied()
+                    .unwrap_or(0);
+                impl_args.extend(args.iter().skip(1 + trait_params).cloned());
                 (m, impl_args)
             }
             None => (def, args.to_vec()),
