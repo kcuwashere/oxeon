@@ -306,3 +306,38 @@ fn comparing_or_cloning_without_the_derive_is_an_error() {
         ]
     );
 }
+
+#[test]
+fn enums_print_with_debug() {
+    let c = compile(
+        r#"
+        #[derive(Debug, Clone, Copy)]
+        struct P { x: i32, y: i32 }
+
+        #[derive(Debug)]
+        enum Shape { Dot, Circle(f32), Rect { w: f32, h: f32 }, At(P, Option<i32>) }
+
+        pub fn f() {
+            let shapes = vec![
+                Shape::Dot,
+                Shape::Circle(1.5),
+                Shape::Rect { w: 2.0, h: 3.0 },
+                Shape::At(P { x: 1, y: 2 }, Some(7)),
+            ];
+            for s in &shapes {
+                println!("{s:?}");
+            }
+            let r: Result<u32, bool> = Err(true);
+            println!("{:?} {:?} {:?} {:?}", Some(3), None::<u8>, r, Ok::<u32, bool>(5));
+            println!("a {:?} b {}", Some(Some(1)), 42);
+            println!("{:#?}", shapes[3]);
+        }
+        "#,
+    );
+    assert_eq!(
+        run(&c, "f").1,
+        "Dot\nCircle(1.5)\nRect { w: 2.0, h: 3.0 }\nAt(P { x: 1, y: 2 }, Some(7))\n\
+         Some(3) None Err(true) Ok(5)\na Some(Some(1)) b 42\n\
+         At(\n    P {\n        x: 1,\n        y: 2,\n    },\n    Some(\n        7,\n    ),\n)\n"
+    );
+}

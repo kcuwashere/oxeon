@@ -22,7 +22,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ## Printing
 
-- **`{:?}` works for structs with `#[derive(Debug)]`, but not for enums, `Option` or `Result`.** Print those with a `match`, as [Option and Result](/book/option-and-result/) does.
+- **`{}` needs a type the host knows how to show**: numbers, `bool`, `char` and the math types. `impl Display` for your own types isn't used yet; `{:?}` with `#[derive(Debug)]` works for structs, enums, `Option`, `Result`, tuples and `Entity`.
 - Text values can't be printed, because there aren't any yet (see above).
 
 ## Patterns and matching

@@ -71,6 +71,9 @@ pub enum Piece {
     Text(String),
     /// The next argument, formatted like this.
     Arg(Spec),
+    /// One of these, by the next argument (an enum's variant, for `{:?}`):
+    /// the arguments that follow are that one's only.
+    Choice(Vec<Vec<Piece>>),
 }
 
 /// What follows the `:` in `{x:>8.2}`.
@@ -581,7 +584,15 @@ impl ArgKind {
 /// show as `?`.
 pub fn render(pieces: &[Piece], args: &[(u32, u64)]) -> String {
     let mut out = String::new();
-    let mut args = args.iter();
+    render_into(pieces, &mut args.iter(), &mut out);
+    out
+}
+
+fn render_into<'a>(
+    pieces: &[Piece],
+    args: &mut impl Iterator<Item = &'a (u32, u64)>,
+    out: &mut String,
+) {
     for piece in pieces {
         match piece {
             Piece::Text(t) => out.push_str(t),
@@ -589,9 +600,17 @@ pub fn render(pieces: &[Piece], args: &[(u32, u64)]) -> String {
                 Some(&(code, bits)) => out.push_str(&format_value(code, bits, spec)),
                 None => out.push('?'),
             },
+            Piece::Choice(choices) => {
+                match args
+                    .next()
+                    .and_then(|&(_, bits)| choices.get(bits as usize))
+                {
+                    Some(chosen) => render_into(chosen, args, out),
+                    None => out.push('?'),
+                }
+            }
         }
     }
-    out
 }
 
 /// One value, formatted and padded according to `spec`.

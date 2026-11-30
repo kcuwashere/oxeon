@@ -451,6 +451,10 @@ pub enum HostFn {
         site: oxeon_syntax::format::Site,
         kinds: Vec<oxeon_syntax::format::ArgKind>,
     },
+    /// One argument for the next `Log`, of this kind, sent ahead of it
+    /// (args: the value): for an enum's `{:?}`, which sends what it holds
+    /// only in the branch for its variant.
+    LogArg(oxeon_syntax::format::ArgKind),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

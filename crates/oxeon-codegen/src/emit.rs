@@ -637,25 +637,14 @@ impl Emitter<'_, '_> {
                         self.operand(&args[0])?;
                         self.emit(I::Call(import));
                     }
+                    HostFn::LogArg(kind) => {
+                        let a = args.first().ok_or("logs an argument without a value")?;
+                        self.log_arg(a, *kind)?;
+                    }
                     HostFn::Log { site, kinds } => {
                         // Each argument as (kind, 64 bits), then the site.
                         for (a, kind) in args.iter().zip(kinds) {
-                            let arg = self.calls.borrow_mut().import("log_arg");
-                            self.emit(I::I32Const(kind.code() as i32));
-                            self.operand(a)?;
-                            use oxeon_syntax::format::ArgKind as K;
-                            match kind {
-                                K::I64 | K::U64 | K::Entity => {}
-                                // Pointer-sized integers are 32 bits here.
-                                K::Isize => self.emit(I::I64ExtendI32S),
-                                K::F32 => {
-                                    self.emit(I::I32ReinterpretF32);
-                                    self.emit(I::I64ExtendI32U);
-                                }
-                                K::F64 => self.emit(I::I64ReinterpretF64),
-                                _ => self.emit(I::I64ExtendI32U),
-                            }
-                            self.emit(I::Call(arg));
+                            self.log_arg(a, *kind)?;
                         }
                         let index = self.calls.borrow_mut().log_site(site);
                         let name = match site.level {
@@ -1308,6 +1297,27 @@ impl Emitter<'_, '_> {
     }
 
     /// Pushes a number-like operand's value.
+    /// Sends one log argument to the host: its kind, and its 64 bits.
+    fn log_arg(&mut self, a: &Operand, kind: oxeon_syntax::format::ArgKind) -> Result<()> {
+        use oxeon_syntax::format::ArgKind as K;
+        let arg = self.calls.borrow_mut().import("log_arg");
+        self.emit(I::I32Const(kind.code() as i32));
+        self.operand(a)?;
+        match kind {
+            K::I64 | K::U64 | K::Entity => {}
+            // Pointer-sized integers are 32 bits here.
+            K::Isize => self.emit(I::I64ExtendI32S),
+            K::F32 => {
+                self.emit(I::I32ReinterpretF32);
+                self.emit(I::I64ExtendI32U);
+            }
+            K::F64 => self.emit(I::I64ReinterpretF64),
+            _ => self.emit(I::I64ExtendI32U),
+        }
+        self.emit(I::Call(arg));
+        Ok(())
+    }
+
     fn operand(&mut self, op: &Operand) -> Result<()> {
         match op {
             Operand::Copy(place) => match self.access(place)? {

@@ -206,6 +206,7 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 crate::HostFn::Despawn => "host::despawn".to_owned(),
                 crate::HostFn::Write(t) => format!("host::write::<{}>", t.display(res)),
                 crate::HostFn::Log { site, .. } => format!("host::{}", site.level.name()),
+                crate::HostFn::LogArg(_) => "host::log_arg".to_owned(),
                 crate::HostFn::InitResource(t) => {
                     format!("host::init_resource::<{}>", t.display(res))
                 }

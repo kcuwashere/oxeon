@@ -30,10 +30,10 @@ pub fn core_prelude() -> &'static str {
 const CORE_TYPES: &str = r#"
 /// An optional value: `Some(value)` or `None`. Copied, as in Rust, when
 /// what it holds is.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub enum Option<T> { None, Some(T) }
 /// The result of something that can fail: `Ok(value)` or `Err(error)`.
-#[derive(Clone, Copy, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
 pub enum Result<T, E> { Ok(T), Err(E) }
 use Option::{None, Some};
 use Result::{Ok, Err};

@@ -82,6 +82,30 @@
 6
 0</code></pre>
 </figure>
+<p>With <code>#[derive(Debug)]</code>, <code>{:?}</code> prints an enum as it&rsquo;s written, with its variant&rsquo;s data. <code>Option</code> and <code>Result</code> print the same way:</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="a">#[derive(Debug)]</span>
+<span class="k">enum</span> <span class="t">Command</span> {
+    <span class="t">Wait</span>,
+    <span class="t">Move</span> { x: <span class="t">i32</span>, y: <span class="t">i32</span> },
+    <span class="t">Say</span>(<span class="t">char</span>),
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> plan = <span class="f">vec!</span>[<span class="t">Command</span>::<span class="t">Move</span> { x: <span class="n">2</span>, y: -<span class="n">1</span> }, <span class="t">Command</span>::<span class="t">Wait</span>, <span class="t">Command</span>::<span class="t">Say</span>(<span class="s">'!'</span>)];
+    <span class="k">for</span> c <span class="k">in</span> &amp;plan {
+        <span class="f">println!</span>(<span class="s">"{c:?}"</span>);
+    }
+    <span class="k">let</span> found: <span class="t">Option</span>&lt;<span class="t">u32</span>&gt; = <span class="t">Some</span>(<span class="n">4</span>);
+    <span class="f">println!</span>(<span class="s">"{:?} {:?}"</span>, found, <span class="t">None</span>::&lt;<span class="t">u32</span>&gt;);
+}</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>Move { x: 2, y: -1 }
+Wait
+Say('!')
+Some(4) None</code></pre>
+</figure>
 <h2 id="match">match</h2>
 <p><code>match</code> compares a value against patterns, top to bottom, and runs the first arm that fits. Patterns can be literals, ranges, <code>|</code> alternatives, <code>_</code> (anything), bindings with <code>@</code>, and guards with <code>if</code>:</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

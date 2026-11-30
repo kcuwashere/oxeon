@@ -35,6 +35,33 @@ fn main() {
 0
 ```
 
+With `#[derive(Debug)]`, `{:?}` prints an enum as it's written, with its variant's data. `Option` and `Result` print the same way:
+
+```oxeon,program
+#[derive(Debug)]
+enum Command {
+    Wait,
+    Move { x: i32, y: i32 },
+    Say(char),
+}
+
+fn main() {
+    let plan = vec![Command::Move { x: 2, y: -1 }, Command::Wait, Command::Say('!')];
+    for c in &plan {
+        println!("{c:?}");
+    }
+    let found: Option<u32> = Some(4);
+    println!("{:?} {:?}", found, None::<u32>);
+}
+```
+
+```text,output
+Move { x: 2, y: -1 }
+Wait
+Say('!')
+Some(4) None
+```
+
 ## match
 
 `match` compares a value against patterns, top to bottom, and runs the first arm that fits. Patterns can be literals, ranges, `|` alternatives, `_` (anything), bindings with `@`, and guards with `if`:
