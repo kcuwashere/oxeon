@@ -48,7 +48,17 @@ enum Command {
         #[arg(short, long, value_hint = clap::ValueHint::FilePath)]
         output: Option<PathBuf>,
     },
-    /// Compile a source file and call one of its functions in the sandbox.
+    /// Compile a source file and call one of its functions in the sandbox
+    ///
+    /// The sandbox's settings come from, in order: the defaults, a
+    /// `[sandbox]` table in an `oxeon.toml` (next to the file or in a folder
+    /// above it, or the one `--config` names), and these options:
+    ///
+    ///     [sandbox]
+    ///     fuel = 5000000
+    ///     max_memory = "16MiB"
+    ///     seed = 42
+    ///     allow = ["log", "random"]   # or: deny = ["random"]
     Run {
         #[arg(add = ox_files())]
         file: PathBuf,
@@ -58,6 +68,8 @@ enum Command {
         /// Arguments, e.g. `10`, `2.5`, `true` or `'x'`.
         #[arg(allow_hyphen_values = true, add = ArgValueCandidates::new(argument_candidates))]
         args: Vec<String>,
+        #[command(flatten)]
+        sandbox: SandboxArgs,
     },
     /// Format source files in place (only whitespace changes)
     ///
@@ -109,7 +121,9 @@ fn main() -> ExitCode {
         | Command::Build { file, .. }
         | Command::Run { file, .. } => file,
         Command::Completions { .. } | Command::Fmt { .. } => unreachable!("handled above"),
-    };
+    }
+    .clone();
+    let file = &file;
     let source = match std::fs::read_to_string(file) {
         Ok(source) => source,
         Err(err) => {
@@ -156,10 +170,25 @@ fn main() -> ExitCode {
             }
             Err(errors) => report(&name, &source, &errors),
         },
-        Command::Run { function, args, .. } => match oxeon_compiler::compile(&source) {
+        Command::Run {
+            function,
+            args,
+            sandbox,
+            ..
+        } => match oxeon_compiler::compile(&source) {
             Ok(compiled) => {
                 print_diagnostics(&name, &source, &compiled.warnings);
-                match run(&compiled, &function, &args) {
+                let (config, config_file) = match sandbox_config(file, &sandbox) {
+                    Ok(c) => c,
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                if sandbox.stats {
+                    print_settings(&config, config_file.as_deref());
+                }
+                match run(&compiled, &function, &args, config, sandbox.stats) {
                     Ok(output) => {
                         if let Some(output) = output {
                             println!("{output}");
@@ -325,8 +354,10 @@ fn run(
     compiled: &oxeon_compiler::Compiled,
     function: &str,
     args: &[String],
+    config: oxeon_runtime::RuntimeConfig,
+    stats: bool,
 ) -> Result<Option<String>, String> {
-    use oxeon_runtime::{Runtime, RuntimeConfig, Value};
+    use oxeon_runtime::{Runtime, Value};
     let Some(info) = compiled.functions.iter().find(|f| f.name == function) else {
         let available: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
         return Err(if available.is_empty() {
@@ -351,10 +382,15 @@ fn run(
         .zip(&info.params)
         .map(|(arg, ty)| parse_value(arg, ty))
         .collect::<Result<Vec<Value>, String>>()?;
-    let runtime = Runtime::new(RuntimeConfig::default()).map_err(|e| e.to_string())?;
+    let budget = config.fuel_per_instance;
+    let runtime = Runtime::new(config).map_err(|e| e.to_string())?;
     let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
     let mut instance = runtime.instantiate(&module).map_err(|e| e.to_string())?;
     let results = instance.call(function, &values);
+    if stats {
+        let used = budget.saturating_sub(instance.remaining_fuel());
+        eprintln!("fuel used: {used} of {budget}");
+    }
     // What it logged, even if it then failed.
     for call in instance.take_host_calls() {
         if let oxeon_runtime::HostCall::Log { site, args } = call
@@ -478,4 +514,172 @@ fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
     } else {
         ExitCode::SUCCESS
     }
+}
+
+/// `oxeon run`'s sandbox options.
+#[derive(clap::Args, Debug, Default)]
+#[command(next_help_heading = "Sandbox")]
+struct SandboxArgs {
+    /// Fuel for the call: roughly, how many instructions it may run [default: 10000000]
+    #[arg(long, value_name = "N")]
+    fuel: Option<u64>,
+    /// The most memory the mod may use, like `16MiB` or `65536` [default: 64MiB]
+    #[arg(long, value_name = "SIZE")]
+    max_memory: Option<String>,
+    /// Seed for random numbers, so a run can be repeated [default: a new one each run]
+    #[arg(long, value_name = "N")]
+    seed: Option<u64>,
+    /// Allow only these capabilities (comma-separated)
+    #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(oxeon_runtime::Capabilities::NAMES))]
+    allow: Option<Vec<String>>,
+    /// Deny these capabilities (comma-separated)
+    #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(oxeon_runtime::Capabilities::NAMES))]
+    deny: Vec<String>,
+    /// Read sandbox settings from this file instead of looking for `oxeon.toml`
+    #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
+    config: Option<PathBuf>,
+    /// Print the fuel the call used, and the settings it ran with
+    #[arg(long)]
+    stats: bool,
+}
+
+/// `[sandbox]` in `oxeon.toml`.
+#[derive(serde::Deserialize, Default, Debug)]
+#[serde(deny_unknown_fields)]
+struct SandboxFile {
+    fuel: Option<u64>,
+    max_memory: Option<toml::Value>,
+    seed: Option<u64>,
+    allow: Option<Vec<String>>,
+    deny: Option<Vec<String>>,
+}
+
+#[derive(serde::Deserialize, Default, Debug)]
+struct ConfigFile {
+    #[serde(default)]
+    sandbox: SandboxFile,
+}
+
+/// The `oxeon.toml` for `file`: next to it, or in a folder above.
+fn find_config(file: &std::path::Path) -> Option<PathBuf> {
+    let start = std::fs::canonicalize(file).ok()?;
+    start
+        .ancestors()
+        .skip(1)
+        .map(|d| d.join("oxeon.toml"))
+        .find(|p| p.is_file())
+}
+
+/// A size: bytes, or with `KiB`, `MiB` or `GiB` (also `K`, `M`, `G`).
+fn parse_size(text: &str) -> Result<usize, String> {
+    let t = text.trim();
+    let split = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
+    let (n, unit) = t.split_at(split);
+    let n: usize = n
+        .parse()
+        .map_err(|_| format!("`{text}` isn't a size (like `16MiB`)"))?;
+    let scale = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1,
+        "k" | "kib" | "kb" => 1 << 10,
+        "m" | "mib" | "mb" => 1 << 20,
+        "g" | "gib" | "gb" => 1 << 30,
+        _ => {
+            return Err(format!(
+                "`{text}` has an unknown unit (use KiB, MiB or GiB)"
+            ));
+        }
+    };
+    n.checked_mul(scale)
+        .ok_or_else(|| format!("`{text}` is too big"))
+}
+
+/// The sandbox `oxeon run` uses for `file`, and where its settings came from.
+fn sandbox_config(
+    file: &std::path::Path,
+    args: &SandboxArgs,
+) -> Result<(oxeon_runtime::RuntimeConfig, Option<PathBuf>), String> {
+    use oxeon_runtime::{Capabilities, RuntimeConfig};
+    let path = args.config.clone().or_else(|| find_config(file));
+    let from_file = match &path {
+        Some(p) => {
+            let text = std::fs::read_to_string(p)
+                .map_err(|e| format!("could not read {}: {e}", p.display()))?;
+            toml::from_str::<ConfigFile>(&text)
+                .map_err(|e| format!("{}: {e}", p.display()))?
+                .sandbox
+        }
+        None => SandboxFile::default(),
+    };
+    let mut config = RuntimeConfig::default();
+    if let Some(fuel) = args.fuel.or(from_file.fuel) {
+        config.fuel_per_instance = fuel;
+    }
+    let memory = match (&args.max_memory, &from_file.max_memory) {
+        (Some(s), _) => Some(parse_size(s)?),
+        (None, Some(toml::Value::String(s))) => Some(parse_size(s)?),
+        (None, Some(toml::Value::Integer(n))) => {
+            Some(usize::try_from(*n).map_err(|_| "max_memory must be positive")?)
+        }
+        (None, Some(other)) => {
+            return Err(format!(
+                "max_memory must be a size like \"16MiB\", not {other}"
+            ));
+        }
+        (None, None) => None,
+    };
+    if let Some(bytes) = memory {
+        config.max_memory_bytes = bytes;
+    }
+    config.random_seed = args.seed.or(from_file.seed);
+    let mut caps = Capabilities::ALL;
+    let set = |caps: &mut Capabilities, names: &[String], value: bool| -> Result<(), String> {
+        for name in names {
+            *caps.get_mut(name).ok_or_else(|| {
+                format!(
+                    "unknown capability `{name}` (known: {})",
+                    Capabilities::NAMES.join(", ")
+                )
+            })? = value;
+        }
+        Ok(())
+    };
+    // The file first, then the options.
+    if let Some(allow) = &from_file.allow {
+        caps = Capabilities::NONE;
+        set(&mut caps, allow, true)?;
+    }
+    set(&mut caps, from_file.deny.as_deref().unwrap_or(&[]), false)?;
+    if let Some(allow) = &args.allow {
+        caps = Capabilities::NONE;
+        set(&mut caps, allow, true)?;
+    }
+    set(&mut caps, &args.deny, false)?;
+    config.capabilities = caps;
+    Ok((config, path))
+}
+
+/// `--stats`: the sandbox's settings, on stderr.
+fn print_settings(config: &oxeon_runtime::RuntimeConfig, file: Option<&std::path::Path>) {
+    let caps = config.capabilities;
+    let allowed: Vec<&str> = oxeon_runtime::Capabilities::NAMES
+        .iter()
+        .copied()
+        .filter(|n| *caps.clone().get_mut(n).expect("a known name"))
+        .collect();
+    if let Some(file) = file {
+        eprintln!("sandbox settings from {}", file.display());
+    }
+    eprintln!(
+        "fuel: {}; memory: up to {} KiB; seed: {}; allowed: {}",
+        config.fuel_per_instance,
+        config.max_memory_bytes >> 10,
+        config
+            .random_seed
+            .map_or("new each run".to_owned(), |s| s.to_string()),
+        if allowed.is_empty() {
+            "nothing".to_owned()
+        } else {
+            allowed.join(", ")
+        }
+    );
 }

@@ -2156,6 +2156,8 @@ dependencies = [
  "oxeon-diagnostics",
  "oxeon-runtime",
  "oxeon-syntax",
+ "serde",
+ "toml",
 ]
 
 [[package]]
