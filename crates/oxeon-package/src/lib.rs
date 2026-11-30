@@ -28,6 +28,8 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub mod schema;
+
 /// The file name of a package's or workspace's settings.
 pub const MANIFEST: &str = "oxeon.toml";
 

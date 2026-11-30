@@ -126,4 +126,6 @@ seed = 42
 allow = ["log", "random"]    # or: deny = ["random"]
 ```
 
+In VS Code (and other editors with the Oxeon language server), `oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
+
 Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own.

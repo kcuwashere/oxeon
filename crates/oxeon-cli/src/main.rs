@@ -711,29 +711,6 @@ fn find_config(file: &std::path::Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-/// A size: bytes, or with `KiB`, `MiB` or `GiB` (also `K`, `M`, `G`).
-fn parse_size(text: &str) -> Result<usize, String> {
-    let t = text.trim();
-    let split = t.find(|c: char| !c.is_ascii_digit()).unwrap_or(t.len());
-    let (n, unit) = t.split_at(split);
-    let n: usize = n
-        .parse()
-        .map_err(|_| format!("`{text}` isn't a size (like `16MiB`)"))?;
-    let scale = match unit.trim().to_ascii_lowercase().as_str() {
-        "" | "b" => 1,
-        "k" | "kib" | "kb" => 1 << 10,
-        "m" | "mib" | "mb" => 1 << 20,
-        "g" | "gib" | "gb" => 1 << 30,
-        _ => {
-            return Err(format!(
-                "`{text}` has an unknown unit (use KiB, MiB or GiB)"
-            ));
-        }
-    };
-    n.checked_mul(scale)
-        .ok_or_else(|| format!("`{text}` is too big"))
-}
-
 /// The sandbox `oxeon run` uses for `file`, and where its settings came from.
 fn sandbox_config(
     file: &std::path::Path,
@@ -776,8 +753,8 @@ fn sandbox_from(
         config.fuel_per_instance = fuel;
     }
     let memory = match (&args.max_memory, &from_file.max_memory) {
-        (Some(s), _) => Some(parse_size(s)?),
-        (None, Some(toml::Value::String(s))) => Some(parse_size(s)?),
+        (Some(s), _) => Some(oxeon_package::schema::parse_size(s)?),
+        (None, Some(toml::Value::String(s))) => Some(oxeon_package::schema::parse_size(s)?),
         (None, Some(toml::Value::Integer(n))) => {
             Some(usize::try_from(*n).map_err(|_| "max_memory must be positive")?)
         }

@@ -17,6 +17,7 @@ mod completion;
 #[cfg(not(target_arch = "wasm32"))]
 mod host;
 mod line_index;
+mod manifest;
 mod navigation;
 mod rename;
 mod selection;
@@ -180,6 +181,8 @@ impl lsp_types::notification::Notification for SetBindings {
 /// drive it directly.
 pub struct LanguageServer {
     documents: HashMap<Uri, Document>,
+    /// Open `oxeon.toml` files, by their text.
+    manifests: HashMap<Uri, String>,
     /// Bindings from [`SetBindings`], used instead of a bindings file.
     bindings: Option<String>,
     /// Messages to send, gathered while handling one.
@@ -310,6 +313,7 @@ impl LanguageServer {
     pub fn new() -> Self {
         LanguageServer {
             documents: HashMap::new(),
+            manifests: HashMap::new(),
             bindings: None,
             outbox: Vec::new(),
         }
@@ -418,12 +422,20 @@ impl LanguageServer {
             }
             HoverRequest::METHOD => self.respond::<HoverRequest>(request, |s, params| {
                 let p = params.text_document_position_params;
+                if let Some(text) = s.manifests.get(&p.text_document.uri) {
+                    return manifest::hover(text, p.position);
+                }
                 let doc = s.documents.get(&p.text_document.uri)?;
                 doc.analysis().hover(p.position)
             }),
             lsp_types::request::Completion::METHOD => self
                 .respond::<lsp_types::request::Completion>(request, |s, params| {
                     let p = params.text_document_position;
+                    if let Some(text) = s.manifests.get(&p.text_document.uri) {
+                        return Some(lsp_types::CompletionResponse::Array(manifest::completions(
+                            text, p.position,
+                        )));
+                    }
                     let doc = s.documents.get(&p.text_document.uri)?;
                     Some(lsp_types::CompletionResponse::Array(
                         completion::completions(&doc.full, p.position),
@@ -592,6 +604,12 @@ impl LanguageServer {
                     return;
                 };
                 let uri = params.text_document.uri;
+                if manifest::is_manifest(uri.path().as_str()) {
+                    self.manifests
+                        .insert(uri.clone(), params.text_document.text);
+                    self.publish_manifest(&uri);
+                    return;
+                }
                 let doc = Document::new(&uri, params.text_document.text, self.bindings.as_deref());
                 self.documents.insert(uri.clone(), doc);
                 self.publish_diagnostics(&uri);
@@ -605,6 +623,15 @@ impl LanguageServer {
                 ) else {
                     return;
                 };
+                let uri = &params.text_document.uri;
+                if let Some(text) = self.manifests.get_mut(uri) {
+                    if let Some(change) = params.content_changes.into_iter().last() {
+                        *text = change.text;
+                    }
+                    let uri = uri.clone();
+                    self.publish_manifest(&uri);
+                    return;
+                }
                 // Full sync: the last change holds the whole document.
                 if let (Some(change), Some(doc)) = (
                     params.content_changes.into_iter().last(),
@@ -625,6 +652,7 @@ impl LanguageServer {
                     return;
                 };
                 self.documents.remove(&params.text_document.uri);
+                self.manifests.remove(&params.text_document.uri);
                 self.send_diagnostics(params.text_document.uri, Vec::new());
             }
             _ => {}
@@ -641,6 +669,18 @@ impl LanguageServer {
             .diagnostics()
             .chain(&codegen)
             .map(|d| to_lsp_diagnostic(d, &analysis.index))
+            .collect();
+        self.send_diagnostics(uri.clone(), diagnostics);
+    }
+
+    fn publish_manifest(&mut self, uri: &Uri) {
+        let Some(text) = self.manifests.get(uri) else {
+            return;
+        };
+        let index = LineIndex::new(text);
+        let diagnostics = manifest::diagnostics(text, file_path(uri).as_deref())
+            .iter()
+            .map(|d| to_lsp_diagnostic(d, &index))
             .collect();
         self.send_diagnostics(uri.clone(), diagnostics);
     }
@@ -708,6 +748,61 @@ mod tests {
             .flat_map(|m| m["params"]["diagnostics"].as_array().unwrap().clone())
             .map(|d| d["message"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    #[test]
+    fn oxeon_toml_gets_diagnostics_completion_and_hover() {
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let uri = "file:///tmp/game/oxeon.toml";
+        let open = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": uri, "languageId": "toml", "version": 1,
+                "text": "[package]\nname = \"game\"\n\n[sandbox]\ndeny = [\"files\"]\n"
+            }}}),
+        );
+        assert_eq!(
+            diagnostics(&open),
+            ["unknown capability `files` (known: log, random, commands, messages, resources)"]
+        );
+        let fixed = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": 2},
+                "contentChanges": [{"text": "[package]\nname = \"game\"\n\n[sandbox]\n"}]
+            }}),
+        );
+        assert_eq!(diagnostics(&fixed), Vec::<String>::new());
+        let completion = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {
+                "textDocument": {"uri": uri}, "position": {"line": 4, "character": 0}
+            }}),
+        );
+        let labels: Vec<&str> = completion[0]["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["label"].as_str().unwrap())
+            .collect();
+        assert_eq!(labels, ["fuel", "max_memory", "seed", "allow", "deny"]);
+        let hover = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": uri}, "position": {"line": 0, "character": 2}
+            }}),
+        );
+        assert!(
+            hover[0]["result"]["contents"]["value"]
+                .as_str()
+                .unwrap()
+                .starts_with("**[package]**"),
+            "{hover:?}"
+        );
     }
 
     /// Driven without a transport, as a browser worker does: `initialize`,

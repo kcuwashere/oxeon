@@ -30,6 +30,9 @@
     "vscode": "^1.91.0"
   },
   "main": "./out/extension.js",
+  "activationEvents": [
+    "workspaceContains:**/oxeon.toml"
+  ],
   "contributes": {
     "languages": [
       {
