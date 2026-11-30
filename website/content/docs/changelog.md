@@ -4,9 +4,7 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-## Unreleased
-
-Merged, not yet released:
+## 0.0.8 (VS Code extension 0.0.9)
 
 - Panics say why and where, in Rust's words: `panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2`, `panicked: called `Option::unwrap()` on a `None` value`, `attempt to divide by zero`. `panic!`, `unreachable!`, `todo!` and `unimplemented!` take a format string. In `oxeon run`, standalone programs, and `ModReport::Disabled`, instead of WebAssembly's trap with a backtrace. A panic's message needs no capability.
 - A `match` must cover every value, as in Rust: one that doesn't is an error (E0004) naming the patterns that aren't covered (`Shape::Circle(_)`, `101..=199`, `(false, false)`), and so is a `let` whose pattern might not match (E0005). Until now, a value no arm matched stopped the program at run time.
@@ -29,7 +27,7 @@ Merged, not yet released:
 - Programs of several files: `mod name;` loads `name.ox` (or `name/mod.ox`) as in Rust, in `oxeon check`, `build` and `run`; errors point into the file they're about. In such a program, a path to an unknown crate is an error (E0433). `rand` is visible from every module, as a crate.
 - More accurate float math: every function now gives exactly the results of Rust's `libm` crate (fdlibm's algorithms), except `exp2` and `cbrt`, within 1 ULP of it. `atanh` near ±1 was up to 169 ULP off (it used Rust's own shorter formula), and `powf` up to 732 ULP for extreme arguments.
 
-## 0.0.7 (VS Code extension 0.0.9)
+## 0.0.7 (VS Code extension 0.0.8; its changes are in 0.0.9)
 
 - Reflection for mods' own types: `oxeon::reflect::ModTypes`, with fields, types, offsets, docs and component ids, and values as `DynamicStruct`.
 - Saving and loading mods' data by field name with serde (`oxeon::save`).

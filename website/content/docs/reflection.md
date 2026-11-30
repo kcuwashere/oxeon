@@ -21,7 +21,7 @@ When a system runs, components and resources are copied into the mod's memory an
 
 ## Editors see the bindings
 
-With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. From the next release, the language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first.
+With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. The language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first.
 
 ## The game's own Oxeon code
 
@@ -39,12 +39,8 @@ The [playground](/play/)'s game uses this for its builders and input methods (`D
 
 `#[derive(Debug)]` on a mod's struct lets the logging macros print it with `{:?}` and `{:#?}`, laid out as Rust's derived `Debug` would. The game's exposed types and the math types can always be printed this way.
 
-## Coming in the next release
+## Mods' own types
 
-Merged, and in the next release after 0.0.6:
-
-- **Reflection for mods' own types**: a `ModTypes` resource describes every type a mod declares (its mod, fields, types, offsets, docs and Bevy `ComponentId`), and reads and writes their values as `DynamicStruct`, for inspectors and editor tools.
-- **Saving mods' data** by field name with serde, for save games and editor projects.
-- **Hot reloads that keep data** when a component's fields change.
-
-See the [changelog](/docs/latest/changelog/).
+- **Reflection:** the `ModTypes` resource (`oxeon::reflect`) describes every type a mod declares (its mod, fields, types, offsets, docs and Bevy `ComponentId`), and reads and writes their values as `DynamicStruct`, for inspectors and editor tools.
+- **Saving mods' data** by field name with serde (`oxeon::save`), for save games and editor projects. See [Hot reload and saving](/book/hot-reload-and-saving/).
+- **Hot reloads keep data** when a component's or resource's fields change: values move by field name, and `#[oxeon(was = "old")]` follows a rename.

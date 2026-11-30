@@ -1,17 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.0.9 (preview)
+
+Formatting like rustfmt, packages analyzed as a whole, `oxeon.toml`, and the game's types from its Rust source.
 
 - Quick fixes that fill in a struct literal's missing fields and a `match`'s missing enum variants (with `todo!()`).
 - **Run** and **Check** above a package's `main` (they run `oxeon run` / `oxeon check` in a terminal; `oxeon.cli.path` says where `oxeon` is), workspace symbol search (Ctrl+T), the call hierarchy, and a quick fix that imports a name defined elsewhere in the program.
 - Packages are analyzed as a whole: errors in all their files, and go to definition, find references, rename and hover across files.
 - `oxeon.toml`: problems as you type (unknown keys, package names, dependency folders, capabilities, sizes, experimental features), completion of tables, keys and values, and docs on hover. The extension starts in a folder with an `oxeon.toml`.
 - Experimental features: using one that isn't enabled, or enabling one that doesn't exist, is an error as you type.
-
-## 0.0.9 (preview)
-
-Formatting like rustfmt, and the game's types from its Rust source.
-
+- `match` must cover every value (E0004), and so must `let` (E0005): errors as you type, naming what's missing.
 - **Format Document** and format on save lay files out as rustfmt does: long lines break (one item per line, with trailing commas), short ones join, long method chains go one call per line, and a call's last argument can spill over onto the following lines (`spawn((`). It's much faster on large files.
 - The game's types come from its Rust source: for a mod inside the game's crate, the language server reads the types the game exposes (and their docs) without the game having run, and updates as the Rust code changes. A bindings file the game wrote is used when it's newer.
 

@@ -13,7 +13,7 @@ Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` 
 
 ```sh
 cargo add bevy@0.20
-cargo add oxeon@0.0.6
+cargo add oxeon@0.0.8
 ```
 
 Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
@@ -63,13 +63,13 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 ## Hot reload
 
-Enable the `hot-reload` feature (`cargo add oxeon@0.0.6 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.8 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
 ## Give editors the game's types
 
-From the next release, the language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up.
+The language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up.
 
-For mods outside the game's crate, and with 0.0.6, set `bindings_file`: the plugin writes the game's bindings next to the mods, where the language server finds them (when both exist, the newer one is used):
+For mods outside the game's crate, set `bindings_file`: the plugin writes the game's bindings next to the mods, where the language server finds them (when both exist, the newer one is used):
 
 ```rust
 App::new().add_plugins(OxeonPlugin {

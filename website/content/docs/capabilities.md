@@ -18,7 +18,7 @@ Everything a mod can reach is listed here. It has no file system, network or oth
 
 ## Runtime configuration
 
-`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.6`):
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.8`):
 
 ```rust
 use oxeon_runtime::RuntimeConfig;
@@ -34,9 +34,9 @@ App::new().add_plugins(OxeonPlugin {
 });
 ```
 
-## Capabilities and the CLI (next release)
+## Capabilities and the CLI
 
-Merged after 0.0.6: `RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
+`RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
 
 ```text
 error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends

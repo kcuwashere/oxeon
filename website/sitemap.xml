@@ -67,4 +67,26 @@
   <url><loc>https://oxeon.dev/docs/latest/errors-and-troubleshooting/</loc><lastmod>2026-11-30</lastmod></url>
   <url><loc>https://oxeon.dev/docs/latest/practical-examples/</loc><lastmod>2026-11-30</lastmod></url>
   <url><loc>https://oxeon.dev/docs/latest/changelog/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/benchmarks/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/capabilities/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/changelog/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/compiler-architecture/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/ecs-components/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/ecs-systems/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/errors-and-troubleshooting/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/functions-and-closures/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/installation/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/introduction/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/ownership-and-borrowing/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/practical-examples/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/queries-and-resources/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/reflection/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/sandbox/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/standard-library/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/structs-and-enums/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/syntax/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/traits-and-generics/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/variables-and-types/</loc><lastmod>2026-11-30</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.7/webassembly/</loc><lastmod>2026-11-30</lastmod></url>
 </urlset>
