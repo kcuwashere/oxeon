@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.0.9 (preview)
 
+Formatting like rustfmt, and the game's types from its Rust source.
+
+- **Format Document** and format on save lay files out as rustfmt does: long lines break (one item per line, with trailing commas), short ones join, long method chains go one call per line, and a call's last argument can spill over onto the following lines (`spawn((`). It's much faster on large files.
 - The game's types come from its Rust source: for a mod inside the game's crate, the language server reads the types the game exposes (and their docs) without the game having run, and updates as the Rust code changes. A bindings file the game wrote is used when it's newer.
 
 ## 0.0.8 (preview)

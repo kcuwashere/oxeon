@@ -59,7 +59,7 @@
     <section class="hero">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.6</span></p>
+          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.7</span></p>
           <h1>Rust-like mods<br>for <span class="grad">Bevy games</span></h1>
           <p class="lede">
             Oxeon is a scripting language with Rust&rsquo;s syntax and ownership model.
@@ -105,16 +105,16 @@
             <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, pattern matching and <code>?</code>. A mod that sticks to the core also compiles as a native Bevy plugin.</p>
           </li>
           <li class="feature">
-            <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">Fuel limits work</span></div>
-            <p>Each mod runs in its own WebAssembly instance with a fuel budget. It can only touch what the game grants it, and a mod that traps is disabled while the game keeps running.</p>
+            <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">Limits and capabilities work</span></div>
+            <p>Each mod runs in its own WebAssembly instance with fuel and memory limits. The game chooses what mods may use (logging, commands, messages, resources, random numbers), and a mod that traps is disabled while the game keeps running.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Bevy-native</h3><span class="pill pill-wip">Mods run in Bevy</span></div>
             <p>Mods use Bevy&rsquo;s own ECS and reflection. Bindings come from the game&rsquo;s type registry, so mods see its real components and resources, fully type-checked.</p>
           </li>
           <li class="feature">
-            <div class="feature-head"><h3>Hot reload</h3><span class="pill pill-wip">Reload works</span></div>
-            <p>Edit a mod while the game runs: it recompiles on save, and a version with errors leaves the last good one running. Carrying mod state across reloads comes next.</p>
+            <div class="feature-head"><h3>Hot reload</h3><span class="pill pill-wip">Reload keeps data</span></div>
+            <p>Edit a mod while the game runs: it recompiles on save, and a version with errors leaves the last good one running. Its components and resources keep their data, even when their fields change.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Fast to compile, fast to run</h3><span class="pill pill-wip">In progress</span></div>
@@ -122,7 +122,7 @@
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Editor support</h3><span class="pill pill-wip">In progress</span></div>
-            <p>A language server and a VS Code extension: go to definition, completion, rename, hover, inlay hints, quick fixes and formatting, plus type and borrow errors as you type, inferred types and completion after <code>.</code> from the type checker.</p>
+            <p>A language server and a VS Code extension: go to definition, completion, rename, hover, inlay hints, quick fixes and rustfmt-style formatting, plus type and borrow errors as you type, inferred types and completion after <code>.</code> from the type checker, and the game&rsquo;s types read from its Rust source.</p>
           </li>
         </ul>
       </div>
@@ -154,9 +154,9 @@
           <div class="editor-card">
             <h3>Editor support</h3>
             <p>
-              The Oxeon extension for VS Code (<span data-version="vscode">v0.0.8</span>, preview) brings highlighting,
+              The Oxeon extension for VS Code (<span data-version="vscode">v0.0.9</span>, preview) brings highlighting,
               type errors as you type, go to definition, completion, rename, hover with types and docs,
-              inlay hints, quick fixes, and formatting on save. Builds for Linux, Windows and macOS include the
+              inlay hints, quick fixes, and rustfmt-style formatting on save. Builds for Linux, Windows and macOS include the
               language server, so there&rsquo;s nothing else to install.
             </p>
             <p class="editor-links">
@@ -207,7 +207,7 @@
           <li class="current"><strong>Semantics</strong><span>Name resolution, type checking with generics, closures and traits, MIR and the borrow checker done; lifetimes in signatures and associated types next</span></li>
           <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, traits and <code>dyn Trait</code>, <code>Option</code>, <code>Result</code>, <code>Vec</code> and <code>Box</code> and operators on your own types compile; strings and SIMD next</span></li>
           <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings, <code>Commands</code>, resources, messages, their own components and resources, logging and the game&rsquo;s <code>Transform</code>; a browser runtime for web builds; more schedules and parallel systems next</span></li>
-          <li><strong>Mod features</strong><span>Hot reload, async, sandboxed macros</span></li>
+          <li class="current"><strong>Mod features</strong><span>Hot reload that keeps mods&rsquo; data, and saving it, done; async and sandboxed macros next</span></li>
         </ol>
         <p class="roadmap-more"><a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">Full roadmap on GitHub &rarr;</a></p>
       </div>

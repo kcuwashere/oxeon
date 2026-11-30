@@ -4,9 +4,7 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-## Unreleased
-
-Merged, not yet released:
+## 0.0.7 (VS Code extension 0.0.9)
 
 - Reflection for mods' own types: `oxeon::reflect::ModTypes`, with fields, types, offsets, docs and component ids, and values as `DynamicStruct`.
 - Saving and loading mods' data by field name with serde (`oxeon::save`).
