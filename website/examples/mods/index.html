@@ -148,7 +148,11 @@
     points: <span class="t">u32</span>,
 }
 
-<span class="k">fn</span> <span class="f">take_hits</span>(<span class="k">mut</span> hits: <span class="t">MessageReader</span>&lt;<span class="t">Hit</span>&gt;, <span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;, <span class="k">mut</span> killed: <span class="t">MessageWriter</span>&lt;<span class="t">Killed</span>&gt;) {
+<span class="k">fn</span> <span class="f">take_hits</span>(
+    <span class="k">mut</span> hits: <span class="t">MessageReader</span>&lt;<span class="t">Hit</span>&gt;,
+    <span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;,
+    <span class="k">mut</span> killed: <span class="t">MessageWriter</span>&lt;<span class="t">Killed</span>&gt;,
+) {
     <span class="k">for</span> hit <span class="k">in</span> hits.<span class="f">read</span>() {
         <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
             <span class="k">let</span> was_alive = hp.<span class="n">0</span> &gt; <span class="n">0.0</span>;
@@ -160,7 +164,11 @@
     }
 }
 
-<span class="k">fn</span> <span class="f">score</span>(<span class="k">mut</span> kills: <span class="t">MessageReader</span>&lt;<span class="t">Killed</span>&gt;, <span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;, <span class="k">mut</span> out: <span class="t">MessageWriter</span>&lt;<span class="t">Scored</span>&gt;) {
+<span class="k">fn</span> <span class="f">score</span>(
+    <span class="k">mut</span> kills: <span class="t">MessageReader</span>&lt;<span class="t">Killed</span>&gt;,
+    <span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;,
+    <span class="k">mut</span> out: <span class="t">MessageWriter</span>&lt;<span class="t">Scored</span>&gt;,
+) {
     <span class="k">for</span> kill <span class="k">in</span> kills.<span class="f">read</span>() {
         score.added += kill.points;
         out.<span class="f">write</span>(<span class="t">Scored</span> { total: score.added });
@@ -184,7 +192,10 @@
 
 <span class="k">fn</span> <span class="f">infect</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, q: <span class="t">Query</span>&lt;<span class="t">Entity</span>, (<span class="t">With</span>&lt;<span class="t">Health</span>&gt;, <span class="t">Without</span>&lt;<span class="t">Poisoned</span>&gt;)&gt;) {
     <span class="k">for</span> entity <span class="k">in</span> &amp;q {
-        commands.<span class="f">entity</span>(entity).<span class="f">insert</span>(<span class="t">Poisoned</span> { per_frame: <span class="n">1.0</span>, frames: <span class="n">3</span> });
+        commands.<span class="f">entity</span>(entity).<span class="f">insert</span>(<span class="t">Poisoned</span> {
+            per_frame: <span class="n">1.0</span>,
+            frames: <span class="n">3</span>,
+        });
     }
 }
 

@@ -122,7 +122,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] VS Code extension (`editors/vscode`): highlighting, LSP client
 - [x] The language server without a transport (`LanguageServer::handle`), for a browser worker (`WebLanguageServer` on wasm32), and an `oxeon/setBindings` notification for the game's bindings without a file
 - [x] The playground (oxeon.dev/play/): a 2D Bevy game built for the web and a mod editor (Monaco, with the language server in a worker), with three template mods; everything runs in the browser
-- [x] A formatter (`oxeon_syntax::fmt`): Rust's layout through whitespace alone, checked to change nothing else; `oxeon fmt [--check]`, `textDocument/formatting` (as small whitespace edits), format on save in VS Code by default and in the playground
+- [x] A formatter (`oxeon_syntax::fmt`): rustfmt's layout (width limits, overflowing last arguments, chains, `where` clauses, trailing commas, `=> x,` arms), checked to change only whitespace, commas and those arm braces, and tested against rustfmt itself; `oxeon fmt [--check]`, `textDocument/formatting` (as small whitespace edits), format on save in VS Code by default and in the playground
 - [x] Shell completion for the CLI (`oxeon completions <shell>`): subcommands, `.ox` files, and a file's functions with their signatures for `oxeon run`
 - [x] VS Code extension: bundled server builds, snippets, syntax tree view, status bar, icons
 - [x] VS Code extension CI: grammar and end-to-end tests, per-platform `.vsix` artifacts

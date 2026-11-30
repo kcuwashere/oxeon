@@ -4,7 +4,11 @@ struct Killed {
     points: u32,
 }
 
-fn take_hits(mut hits: MessageReader<Hit>, mut q: Query<&mut Health>, mut killed: MessageWriter<Killed>) {
+fn take_hits(
+    mut hits: MessageReader<Hit>,
+    mut q: Query<&mut Health>,
+    mut killed: MessageWriter<Killed>,
+) {
     for hit in hits.read() {
         for mut hp in &mut q {
             let was_alive = hp.0 > 0.0;
@@ -16,7 +20,11 @@ fn take_hits(mut hits: MessageReader<Hit>, mut q: Query<&mut Health>, mut killed
     }
 }
 
-fn score(mut kills: MessageReader<Killed>, mut score: ResMut<Score>, mut out: MessageWriter<Scored>) {
+fn score(
+    mut kills: MessageReader<Killed>,
+    mut score: ResMut<Score>,
+    mut out: MessageWriter<Scored>,
+) {
     for kill in kills.read() {
         score.added += kill.points;
         out.write(Scored { total: score.added });

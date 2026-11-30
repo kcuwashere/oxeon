@@ -44,7 +44,11 @@ const RANGE: f32 = 4.5;
 /// The color of the block at `level`: a slow rainbow up the tower.
 fn shade(level: u32) -> Draw3d {
     let h = level as f32 * 0.3;
-    Draw3d::cube(1.0).color(0.55 + 0.4 * h.cos(), 0.55 + 0.4 * (h + 2.1).cos(), 0.55 + 0.4 * (h + 4.2).cos())
+    Draw3d::cube(1.0).color(
+        0.55 + 0.4 * h.cos(),
+        0.55 + 0.4 * (h + 2.1).cos(),
+        0.55 + 0.4 * (h + 4.2).cos(),
+    )
 }
 
 fn block(width: f32, depth: f32, level: u32) -> Draw3d {
@@ -54,7 +58,11 @@ fn block(width: f32, depth: f32, level: u32) -> Draw3d {
 
 fn new_slider(commands: &mut Commands, tower: &Tower) {
     let y = tower.level as f32 * HEIGHT;
-    let (x, z) = if tower.along_x { (-RANGE, tower.z) } else { (tower.x, -RANGE) };
+    let (x, z) = if tower.along_x {
+        (-RANGE, tower.z)
+    } else {
+        (tower.x, -RANGE)
+    };
     let speed = 3.0 + tower.level as f32 * 0.12;
     commands.spawn((
         Transform::from_xyz(x, y, z),
@@ -72,15 +80,28 @@ fn start(commands: &mut Commands, tower: &mut Tower) {
     tower.level = 1;
     tower.along_x = true;
     tower.over = false;
-    commands.spawn((Transform::from_xyz(0.0, 0.0, 0.0), block(SIZE, SIZE, 0), Block));
+    commands.spawn((
+        Transform::from_xyz(0.0, 0.0, 0.0),
+        block(SIZE, SIZE, 0),
+        Block,
+    ));
     new_slider(commands, tower);
 }
 
-fn setup(mut commands: Commands, arena: Res<Arena>, mut tower: ResMut<Tower>, mut background: ResMut<Background>) {
+fn setup(
+    mut commands: Commands,
+    arena: Res<Arena>,
+    mut tower: ResMut<Tower>,
+    mut background: ResMut<Background>,
+) {
     background.r = 0.10;
     background.g = 0.11;
     background.b = 0.18;
-    commands.spawn((Transform::from_xyz(0.0, arena.height * 0.5 - 60.0, 0.0), Number::new(0.0).size(56.0), Counter));
+    commands.spawn((
+        Transform::from_xyz(0.0, arena.height * 0.5 - 60.0, 0.0),
+        Number::new(0.0).size(56.0),
+        Counter,
+    ));
     start(&mut commands, &mut tower);
     println!("Press space or click to drop the block.");
 }
@@ -108,7 +129,11 @@ fn play(
     }
     for (e, mut t, mut slider) in &mut sliders {
         // Back and forth along its axis.
-        let pos = if tower.along_x { t.translation.x } else { t.translation.z };
+        let pos = if tower.along_x {
+            t.translation.x
+        } else {
+            t.translation.z
+        };
         let mut next = pos + slider.speed * dt;
         if next > RANGE || next < -RANGE {
             slider.speed = -slider.speed;
@@ -125,7 +150,11 @@ fn play(
 
         // Dropped: how much of it is over the tower?
         let center = if tower.along_x { tower.x } else { tower.z };
-        let size = if tower.along_x { tower.width } else { tower.depth };
+        let size = if tower.along_x {
+            tower.width
+        } else {
+            tower.depth
+        };
         let mut offset = next - center;
         let y = tower.level as f32 * HEIGHT;
         commands.entity(e).despawn();
@@ -138,10 +167,17 @@ fn play(
         if kept <= 0.0 {
             // Missed the tower completely: it falls, and the game is over.
             let (w, d) = (tower.width, tower.depth);
-            commands.spawn((Transform::from_translation(t.translation), block(w, d, tower.level), Falling { vy: 0.0 }));
+            commands.spawn((
+                Transform::from_translation(t.translation),
+                block(w, d, tower.level),
+                Falling { vy: 0.0 },
+            ));
             tower.over = true;
             sounds.write(Sound::tone(300.0, 0.6).wave(Wave::Sawtooth).slide_to(60.0));
-            info!("Game over at {} blocks. Press space to play again.", tower.level - 1);
+            info!(
+                "Game over at {} blocks. Press space to play again.",
+                tower.level - 1
+            );
             continue;
         }
         // The part over the tower stays; the overhang falls.
@@ -166,7 +202,11 @@ fn play(
             } else {
                 (tower.x, cut_center, tower.width, cut)
             };
-            commands.spawn((Transform::from_xyz(x, y, z), block(w, d, tower.level), Falling { vy: 0.0 }));
+            commands.spawn((
+                Transform::from_xyz(x, y, z),
+                block(w, d, tower.level),
+                Falling { vy: 0.0 },
+            ));
             sounds.write(Sound::tone(440.0, 0.08).wave(Wave::Square).volume(0.15));
         }
         tower.level += 1;
@@ -176,7 +216,12 @@ fn play(
 }
 
 /// Cut-off pieces fall and go.
-fn fall(time: Res<Time>, tower: Res<Tower>, mut commands: Commands, mut pieces: Query<(Entity, &mut Transform, &mut Falling)>) {
+fn fall(
+    time: Res<Time>,
+    tower: Res<Tower>,
+    mut commands: Commands,
+    mut pieces: Query<(Entity, &mut Transform, &mut Falling)>,
+) {
     let dt = time.delta_secs();
     for (e, mut t, mut f) in &mut pieces {
         f.vy -= 9.8 * dt;
@@ -189,7 +234,12 @@ fn fall(time: Res<Time>, tower: Res<Tower>, mut commands: Commands, mut pieces: 
 }
 
 /// The camera rises with the tower; the score shows the blocks placed.
-fn camera(time: Res<Time>, mut tower: ResMut<Tower>, mut view: ResMut<View3d>, mut counters: Query<&mut Number, With<Counter>>) {
+fn camera(
+    time: Res<Time>,
+    mut tower: ResMut<Tower>,
+    mut view: ResMut<View3d>,
+    mut counters: Query<&mut Number, With<Counter>>,
+) {
     let goal = tower.level as f32 * HEIGHT;
     tower.camera_y += (goal - tower.camera_y) * (2.0 * time.delta_secs()).min(1.0);
     let y = tower.camera_y;

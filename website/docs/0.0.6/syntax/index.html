@@ -103,7 +103,7 @@
 <h2 id="macros">Macros</h2>
 <p>The built-in macros are <code>vec![..]</code>, the logging macros (<code>info!</code>, <code>warn!</code>, <code>error!</code>, <code>debug!</code>, <code>trace!</code>, <code>println!</code>, <code>eprintln!</code>) and <code>panic!</code> (with <code>unreachable!</code>, <code>todo!</code> and <code>unimplemented!</code>). Writing your own with <code>macro_rules!</code> is planned: such files parse, but the macros aren&rsquo;t expanded yet.</p>
 <h2 id="formatting">Formatting</h2>
-<p><code>oxeon fmt</code> and the editor (format on save in VS Code) lay files out in Rust&rsquo;s style, changing only whitespace. A file with syntax errors is left alone.</p>
+<p><code>oxeon fmt</code> and the editor (format on save in VS Code, the playground&rsquo;s Format button) lay files out the way rustfmt lays out Rust, with its default settings: what fits in 100 columns stays on one line, within rustfmt&rsquo;s limits for call arguments, struct literals, arrays and method chains, and what doesn&rsquo;t breaks one item per line with a trailing comma. Comments and single blank lines stay. Two things rustfmt does are left out: <code>use</code> items keep their order, and a return isn&rsquo;t given a <code>;</code>. A file with syntax errors is left alone.</p>
 <h2 id="not-yet">Not yet</h2>
 <p>These parse but don&rsquo;t compile to WebAssembly yet: strings (<code>&amp;str</code>, <code>String</code>) as values, slices, iterator chains, <code>async</code>/<code>.await</code>, <code>macro_rules!</code>, and modules in other files (<code>mod name;</code>). See <a href="/docs/latest/variables-and-types/">Variables and types</a> for the types that work.</p>
       </article>

@@ -1,9 +1,22 @@
 // Moves things with the game's own `Transform`, whose fields are structs.
 fn place(mut commands: Commands) {
     commands.spawn(Transform {
-        translation: Vec3 { x: 1.0, y: 2.0, z: 3.0 },
-        rotation: Quat { x: 0.0, y: 0.0, z: 0.0, w: 1.0 },
-        scale: Vec3 { x: 1.0, y: 1.0, z: 1.0 },
+        translation: Vec3 {
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        },
+        rotation: Quat {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 1.0,
+        },
+        scale: Vec3 {
+            x: 1.0,
+            y: 1.0,
+            z: 1.0,
+        },
     });
 }
 

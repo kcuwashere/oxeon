@@ -65,7 +65,7 @@ The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error
 
 ## Formatting
 
-`oxeon fmt` and the editor (format on save in VS Code) lay files out in Rust's style, changing only whitespace. A file with syntax errors is left alone.
+`oxeon fmt` and the editor (format on save in VS Code, the playground's Format button) lay files out the way rustfmt lays out Rust, with its default settings: what fits in 100 columns stays on one line, within rustfmt's limits for call arguments, struct literals, arrays and method chains, and what doesn't breaks one item per line with a trailing comma. Comments and single blank lines stay. Two things rustfmt does are left out: `use` items keep their order, and a return isn't given a `;`. A file with syntax errors is left alone.
 
 ## Not yet
 

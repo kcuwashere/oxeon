@@ -7,7 +7,10 @@ struct Poisoned {
 
 fn infect(mut commands: Commands, q: Query<Entity, (With<Health>, Without<Poisoned>)>) {
     for entity in &q {
-        commands.entity(entity).insert(Poisoned { per_frame: 1.0, frames: 3 });
+        commands.entity(entity).insert(Poisoned {
+            per_frame: 1.0,
+            frames: 3,
+        });
     }
 }
 
