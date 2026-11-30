@@ -12,6 +12,7 @@ use oxeon_compiler::{Diagnostic, Severity};
 use oxeon_diagnostics::RenderOptions;
 
 mod project;
+mod standalone;
 
 #[derive(Parser)]
 #[command(
@@ -78,7 +79,12 @@ enum Command {
         #[arg(add = ox_files())]
         file: PathBuf,
     },
-    /// Compile the package, or a file, to a WebAssembly module
+    /// Build the package's programs as executables, or a file to a WebAssembly module
+    ///
+    /// In a package, each program becomes `target/<name>` (`.exe` on
+    /// Windows): a standalone executable that runs it in the sandbox its
+    /// `[sandbox]` describes, with nothing else installed. Libraries are
+    /// checked.
     Build {
         /// A file to compile instead of the package.
         #[arg(add = ox_files())]
@@ -89,6 +95,9 @@ enum Command {
         /// The package to build, in a workspace.
         #[arg(short, long, value_name = "NAME", conflicts_with = "file")]
         package: Option<String>,
+        /// In a package: write `target/<name>.wasm` (the WebAssembly module) instead of an executable.
+        #[arg(long, conflicts_with = "file")]
+        wasm: bool,
     },
     /// Run the package's program, or call a file's function, in the sandbox
     ///
@@ -154,6 +163,10 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // A program `oxeon build` made: run it.
+    if let Some(payload) = standalone::embedded() {
+        return standalone::run(payload);
+    }
     // When a shell asks for completions (the `COMPLETE` variable is set),
     // answer and exit.
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
@@ -174,8 +187,9 @@ fn main() -> ExitCode {
         Command::Build {
             file: None,
             package,
+            wasm,
             ..
-        } => return project::build(package.as_deref()),
+        } => return project::build(package.as_deref(), *wasm),
         Command::Run {
             file: None,
             package,

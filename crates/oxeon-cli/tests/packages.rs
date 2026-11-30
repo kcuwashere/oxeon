@@ -51,7 +51,7 @@ fn new_makes_a_package_that_runs() {
     let (ok, out, err) = oxeon(&pkg.join("src"), &["run"]);
     assert!(ok, "{err}");
     assert_eq!(out, "Hello, world!\n");
-    let (ok, _, err) = oxeon(&pkg, &["build"]);
+    let (ok, _, err) = oxeon(&pkg, &["build", "--wasm"]);
     assert!(ok, "{err}");
     assert!(pkg.join("target/hello-world.wasm").is_file());
     // A folder that exists isn't overwritten.
@@ -133,7 +133,7 @@ fn workspaces() {
     assert!(ok, "{err}");
     assert_eq!(out, "tool\n");
     // One `target` folder, in the workspace.
-    let (ok, _, err) = oxeon(&d, &["build"]);
+    let (ok, _, err) = oxeon(&d, &["build", "--wasm"]);
     assert!(ok, "{err}");
     assert!(d.join("target/app.wasm").is_file());
     assert!(d.join("target/tool.wasm").is_file());
@@ -150,7 +150,7 @@ fn a_library_with_errors_is_reported_once() {
         &d.join("crates/shapes/src/area.ox"),
         "pub fn square(side: i32) -> i32 {\n    side * sid\n}\n",
     );
-    let (ok, _, err) = oxeon(&d, &["build"]);
+    let (ok, _, err) = oxeon(&d, &["build", "--wasm"]);
     assert!(!ok);
     assert_eq!(err.matches("cannot find value `sid`").count(), 1, "{err}");
     assert!(err.contains("crates/shapes/src/area.ox:2:12"), "{err}");
@@ -216,4 +216,41 @@ fn a_file_still_works_on_its_own() {
     let (ok, out, err) = oxeon(&d, &["run", "prog.ox"]);
     assert!(ok, "{err}");
     assert_eq!(out, "hi\n");
+}
+
+#[test]
+fn build_makes_a_standalone_executable() {
+    let d = workspace("exe");
+    write(
+        &d.join("crates/app/oxeon.toml"),
+        "[package]\nname = \"app\"\n\n[dependencies]\nshapes = { path = \"../shapes\" }\n\n[sandbox]\nseed = 3\n",
+    );
+    write(
+        &d.join("crates/app/src/main.ox"),
+        "use shapes::area;\n\nfn main() {\n    let r: u32 = rand::random_range(0..1000);\n    println!(\"{} {r}\", area::square(4));\n    loop {}\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["build", "-p", "app"]);
+    assert!(ok, "{err}");
+    let exe = d.join(format!("target/app{}", std::env::consts::EXE_SUFFIX));
+    assert!(err.contains("Wrote target"), "{err}");
+    // It runs anywhere, with the package's sandbox: its seed, and the
+    // default fuel, which `loop {}` runs out of.
+    let run = |dir: &Path| {
+        let out = Command::new(&exe)
+            .current_dir(dir)
+            .output()
+            .expect("it runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (code, out, err) = run(&std::env::temp_dir());
+    assert_eq!(code, Some(101), "{err}");
+    assert!(out.starts_with("16 "), "{out}");
+    assert!(err.contains("app: ") && err.contains("fuel"), "{err}");
+    // The same seed, the same numbers.
+    let (_, again, _) = run(&d);
+    assert_eq!(out, again);
 }

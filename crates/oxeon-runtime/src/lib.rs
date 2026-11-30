@@ -45,7 +45,7 @@ pub enum RuntimeError {
     Denied(String),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct RuntimeConfig {
     /// The fuel each call gets: roughly, how many instructions it may run.
     pub fuel_per_instance: u64,

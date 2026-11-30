@@ -139,7 +139,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 ### Tools
 
 - The [playground](https://oxeon.dev/play/): write mods for a small game and play it in your browser. The compiler, the sandbox, the language server and the game all run on the page
-- The `oxeon` command-line tool, which is also the package manager: `new` and `init` make a package (`oxeon.toml`, `src/main.ox` or `src/lib.ox`, path dependencies, workspaces), and without a file the commands below work on the package. `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`, printing what it logs), `fmt` (format files in place; `--check` lists the ones that aren't formatted), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
+- The `oxeon` command-line tool, which is also the package manager: `new` and `init` make a package (`oxeon.toml`, `src/main.ox` or `src/lib.ox`, path dependencies, workspaces), and without a file the commands below work on the package. `check` (report errors), `build` (write a `.wasm` file, or in a package a standalone executable), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`, printing what it logs), `fmt` (format files in place; `--check` lists the ones that aren't formatted), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
 - `oxeon-lsp`, a language server with diagnostics, go to definition, find references, completion, rename, hover with types and docs, signature help, inlay hints, semantic tokens and quick fixes. It formats files in Rust's style (only whitespace changes; lines aren't joined or split, except to put the braces of a block that spans lines on lines of their own). It knows the built-in prelude and Bevy's types, and the game's types from an `oxeon-bindings.ox` file next to the mod or in a folder above it
 - A VS Code extension, on the VS Code Marketplace and Open VSX, which includes the language server. It formats `.ox` files when you save them (`"[oxeon]": { "editor.formatOnSave": false }` turns that off)
 
@@ -452,11 +452,24 @@ In the package, or any folder inside it:
 ```sh
 oxeon run      # compile src/main.ox and call `main` in the sandbox
 oxeon check    # report errors, without writing anything
-oxeon build    # write target/asteroids.wasm
+oxeon build    # write target/asteroids, a standalone executable
 oxeon fmt      # format every .ox file in src/ (--check to only list them)
 ```
 
 Each command also takes a file, for code that isn't a package: `oxeon run tool.ox` calls its `main`, and `oxeon run math.ox fib 10` calls `fib(10)`.
+
+### Standalone programs
+
+`oxeon build` turns each program into an executable, `target/<name>` (`target/<name>.exe` on Windows). It runs the program in the sandbox its `[sandbox]` table describes (the package's, or the workspace's), and needs nothing else installed: copy it to another machine of the same kind and run it.
+
+```sh
+oxeon build
+./target/asteroids
+```
+
+The executable is the `oxeon` program with your compiled program appended, so it's as big as `oxeon` (around 28 MB for a release build). What the program prints with `println!` goes to standard output, and the other logging macros to standard error. If it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101, as a Rust program that panics does. Its output is shown when `main` returns, not while it runs.
+
+`oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
 ### Modules in files
 
@@ -1893,6 +1906,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Standalone programs: in a package, `oxeon build` writes `target/<name>`, an executable that runs the program in its `[sandbox]` with nothing else installed (`--wasm` writes the module instead).
 - Packages: `oxeon new` and `oxeon init` make one (`oxeon.toml`, `src/main.ox` or `src/lib.ox`), and `oxeon check`, `build`, `run` and `fmt` without a file work on it. Path dependencies (`[dependencies] name = { path = ".." }`) and workspaces (`[workspace] members = [..]`). In a package, unknown names are errors (E0425, E0412, E0433). `oxeon run file.ox` calls `main` when no function is given.
 - Programs of several files: `mod name;` loads `name.ox` (or `name/mod.ox`) as in Rust, in `oxeon check`, `build` and `run`; errors point into the file they're about. In such a program, a path to an unknown crate is an error (E0433). `rand` is visible from every module, as a crate.
 - More accurate float math: every function now gives exactly the results of Rust's `libm` crate (fdlibm's algorithms), except `exp2` and `cbrt`, within 1 ULP of it. `atanh` near ±1 was up to 169 ULP off (it used Rust's own shorter formula), and `powf` up to 732 ULP for extreme arguments.

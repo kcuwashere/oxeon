@@ -50,7 +50,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Getting started</p>
       <h1>Packages and workspaces</h1>
       <p class="doc-lede">Programs and libraries of several files: oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#create-a-package">Create a package</a></li><li><a href="#modules-in-files">Modules in files</a></li><li><a href="#a-program-and-its-library">A program and its library</a></li><li><a href="#dependencies">Dependencies</a></li><li><a href="#workspaces">Workspaces</a></li><li><a href="#oxeon-toml">oxeon.toml</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#create-a-package">Create a package</a></li><li><a href="#standalone-programs">Standalone programs</a></li><li><a href="#modules-in-files">Modules in files</a></li><li><a href="#a-program-and-its-library">A program and its library</a></li><li><a href="#dependencies">Dependencies</a></li><li><a href="#workspaces">Workspaces</a></li><li><a href="#oxeon-toml">oxeon.toml</a></li></ul></nav>
       <article class="prose">
 <p>A package is a folder with an <code>oxeon.toml</code> and a <code>src</code> folder, laid out as a Cargo package is. The <code>oxeon</code> command is its package manager.</p>
 <h2 id="create-a-package">Create a package</h2>
@@ -70,10 +70,18 @@ cd asteroids &amp;&amp; oxeon init   # or: make the current folder a package</co
 <figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
 <pre><code>oxeon run      # compile src/main.ox and call `main` in the sandbox
 oxeon check    # report errors, without writing anything
-oxeon build    # write target/asteroids.wasm
+oxeon build    # write target/asteroids, a standalone executable
 oxeon fmt      # format every .ox file in src/ (--check to only list them)</code></pre>
 </figure>
 <p>Each command also takes a file, for code that isn&rsquo;t a package: <code>oxeon run tool.ox</code> calls its <code>main</code>, and <code>oxeon run math.ox fib 10</code> calls <code>fib(10)</code>.</p>
+<h2 id="standalone-programs">Standalone programs</h2>
+<p><code>oxeon build</code> turns each program into an executable, <code>target/&lt;name&gt;</code> (<code>target/&lt;name&gt;.exe</code> on Windows). It runs the program in the sandbox its <code>[sandbox]</code> table describes (the package&rsquo;s, or the workspace&rsquo;s), and needs nothing else installed: copy it to another machine of the same kind and run it.</p>
+<figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
+<pre><code>oxeon build
+./target/asteroids</code></pre>
+</figure>
+<p>The executable is the <code>oxeon</code> program with your compiled program appended, so it&rsquo;s as big as <code>oxeon</code> (around 28 MB for a release build). What the program prints with <code>println!</code> goes to standard output, and the other logging macros to standard error. If it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101, as a Rust program that panics does. Its output is shown when <code>main</code> returns, not while it runs.</p>
+<p><code>oxeon build --wasm</code> writes the WebAssembly module, <code>target/&lt;name&gt;.wasm</code>, instead.</p>
 <h2 id="modules-in-files">Modules in files</h2>
 <p><code>mod name;</code> loads the module from another file, as in Rust: <code>src/name.ox</code>, or <code>src/name/mod.ox</code>. A module&rsquo;s own modules are in a folder named after it.</p>
 <figure class="code-window code-small" aria-label="Code example">
