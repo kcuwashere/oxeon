@@ -1033,7 +1033,7 @@ impl<'a> Tables<'a> {
     /// The types of a struct's fields, in order, with `args` for its
     /// generic parameters. `None` for enums.
     pub(crate) fn struct_fields(&self, def: DefId, args: &[Ty]) -> Option<Vec<Ty>> {
-        if self.res.def(def).kind != DefKind::Struct {
+        if !matches!(self.res.def(def).kind, DefKind::Struct | DefKind::Variant) {
             return None;
         }
         let adt = self.adts.get(&def)?;
@@ -1092,10 +1092,29 @@ impl<'a> Tables<'a> {
                 if !traits_ok {
                     return Err(NotPrintable::Trait(ty.display(self.res), kind));
                 }
+                // An enum: each variant's fields.
+                if self.res.def(*d).kind == DefKind::Enum {
+                    if kind != format::Kind::Debug {
+                        return Err(NotPrintable::Trait(ty.display(self.res), kind));
+                    }
+                    let variants = self
+                        .res
+                        .defs
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, v)| v.kind == DefKind::Variant && v.parent == Some(*d));
+                    for (i, _) in variants {
+                        let fields = self
+                            .struct_fields(DefId(i as u32), args)
+                            .unwrap_or_default();
+                        fields
+                            .iter()
+                            .try_for_each(|t| self.printable(t, format::Kind::Debug))?;
+                    }
+                    return Ok(());
+                }
                 let Some(fields) = self.struct_fields(*d, args) else {
-                    return Err(NotPrintable::Unsupported(
-                        "logging enums isn't supported yet",
-                    ));
+                    return Err(NotPrintable::Trait(ty.display(self.res), kind));
                 };
                 let field_kind = if glam { kind } else { format::Kind::Debug };
                 fields
@@ -3136,9 +3155,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
             DefKind::Function | DefKind::Method => Ty::FnDef(def),
             DefKind::Struct | DefKind::Variant => match self.t.adts.get(&def).map(|a| &a.fields) {
                 Some(Fields::Tuple(_)) => Ty::FnDef(def),
-                Some(_) => self
-                    .instantiate_owner(def, None)
-                    .map_or(Ty::Unknown, |(owner, _)| owner),
+                Some(_) => {
+                    let Some((owner, _)) = self.instantiate_owner(def, None) else {
+                        return Ty::Unknown;
+                    };
+                    // `None::<u8>` (or `Option::<u8>::None`): the type
+                    // arguments written.
+                    let written = path.segments.iter().rev().find_map(|s| match &s.args {
+                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => Some(args),
+                        _ => None,
+                    });
+                    if let (Some(written), Ty::Adt(_, targs)) = (written, &owner) {
+                        let tys: Vec<Ty> = written
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                _ => None,
+                            })
+                            .collect();
+                        for (t, w) in targs.clone().iter().zip(&tys) {
+                            self.unify(t, w);
+                        }
+                    }
+                    owner
+                }
                 None => Ty::Unknown,
             },
             _ => Ty::Unknown,

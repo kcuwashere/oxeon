@@ -1583,7 +1583,7 @@ impl Builder<'_> {
     /// Adds `place` (of type `ty`) to a log message. `indent` is how deep
     /// in a pretty-printed (`{:#?}`) value it is.
     fn log_value(
-        &self,
+        &mut self,
         place: Place,
         ty: &Ty,
         spec: &format::Spec,
@@ -1624,6 +1624,9 @@ impl Builder<'_> {
                     .map(|(i, t)| (i.to_string(), t.clone()));
                 (String::new(), fields.collect::<Vec<_>>(), false)
             }
+            Ty::Adt(d, targs) if self.adts.enums.contains_key(d) => {
+                return self.log_enum(place, *d, targs, spec, indent, out);
+            }
             Ty::Adt(d, targs) => {
                 let fields = self
                     .adts
@@ -1655,6 +1658,83 @@ impl Builder<'_> {
                 ));
             }
         };
+        self.log_fields(place, &name, &fields, named, spec, indent, out)
+    }
+
+    /// An enum, with `{:?}`: its variant's name and fields. What follows
+    /// depends on the variant, so the arguments so far are sent first, then
+    /// the variant's index, then (in a branch for each variant) its fields.
+    fn log_enum(
+        &mut self,
+        place: Place,
+        enum_def: DefId,
+        targs: &[Ty],
+        spec: &format::Spec,
+        indent: usize,
+        out: &mut LogArgs,
+    ) -> Result<()> {
+        self.send_log_args(out);
+        let u32_ty = Ty::Int(IntTy::U32);
+        let d = self.rvalue_temp(u32_ty.clone(), Rvalue::Discriminant(place.clone()));
+        self.host_call(
+            HostFn::LogArg(format::ArgKind::U32),
+            vec![d.clone()],
+            Ty::Unit,
+        );
+        let variants: Vec<DefId> = self.adts.enums[&enum_def].iter().map(|(v, _)| *v).collect();
+        let join = self.new_block();
+        let blocks: Vec<BasicBlock> = variants.iter().map(|_| self.new_block()).collect();
+        self.terminate(Terminator::SwitchInt {
+            discr: d,
+            targets: blocks
+                .iter()
+                .enumerate()
+                .map(|(i, bb)| (i as u128, *bb))
+                .collect(),
+            otherwise: join,
+        });
+        let mut choices = Vec::new();
+        for (v, bb) in variants.into_iter().zip(blocks) {
+            self.current = bb;
+            let fields = self.adts.fields_in(v, targs).unwrap_or_default();
+            let named = fields
+                .first()
+                .is_some_and(|(n, _)| n.parse::<usize>().is_err());
+            let mut variant = place.clone();
+            variant.projection.push(Projection::Downcast(v));
+            let mut branch = LogArgs::default();
+            let name = self.res.def(v).name.clone();
+            self.log_fields(variant, &name, &fields, named, spec, indent, &mut branch)?;
+            self.send_log_args(&mut branch);
+            choices.push(branch.pieces);
+            self.goto(join);
+        }
+        self.current = join;
+        out.pieces.push(format::Piece::Choice(choices));
+        Ok(())
+    }
+
+    /// Sends the arguments collected so far to the host, in order.
+    fn send_log_args(&mut self, out: &mut LogArgs) {
+        let operands = std::mem::take(&mut out.operands);
+        let kinds = std::mem::take(&mut out.kinds);
+        for (op, kind) in operands.into_iter().zip(kinds) {
+            self.host_call(HostFn::LogArg(kind), vec![op], Ty::Unit);
+        }
+    }
+
+    /// A struct, variant or tuple, as `#[derive(Debug)]` writes it.
+    #[allow(clippy::too_many_arguments)]
+    fn log_fields(
+        &mut self,
+        place: Place,
+        name: &str,
+        fields: &[(String, Ty)],
+        named: bool,
+        spec: &format::Spec,
+        indent: usize,
+        out: &mut LogArgs,
+    ) -> Result<()> {
         // `Debug`, as `#[derive(Debug)]` writes it.
         let spec = format::Spec {
             kind: format::Kind::Debug,
@@ -1664,10 +1744,10 @@ impl Builder<'_> {
         let inner = "    ".repeat(indent + 1);
         let (open, close) = if named { (" {", "}") } else { ("(", ")") };
         if fields.is_empty() {
-            out.text(if name.is_empty() { "()" } else { &name });
+            out.text(if name.is_empty() { "()" } else { name });
             return Ok(());
         }
-        out.text(&name);
+        out.text(name);
         out.text(open);
         for (i, (field, t)) in fields.iter().enumerate() {
             match (pretty, i) {

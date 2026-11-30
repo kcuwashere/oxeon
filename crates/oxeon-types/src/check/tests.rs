@@ -444,15 +444,21 @@ fn logged_values_must_be_printable() {
          #[derive(Debug)]\n\
          struct HasHidden { h: Hidden }\n\
          #[derive(Debug)]\n\
-         enum E { A }\n\
-         fn f(s: &Shown, h: Hidden, hh: HasHidden, e: E) {\n\
+         enum E { A, B(u32, Option<bool>) }\n\
+         enum F { A }\n\
+         #[derive(Debug)]\n\
+         enum G { A(Hidden) }\n\
+         fn f(s: &Shown, h: Hidden, hh: HasHidden, e: E, ff: F, g: G) {\n\
              let x = 1;\n\
              info!(\"{x} {x:x} {:?} {:?} {:e}\", s, (1u8, 'c'), 2.5);\n\
              info!(\"{}\", s);\n\
              info!(\"{:?}\", h);\n\
              info!(\"{:?}\", hh);\n\
              info!(\"{:x}\", 1.5);\n\
-             info!(\"{:?}\", e);\n\
+             info!(\"{:?} {:#?}\", e, Some(e));\n\
+             info!(\"{}\", e);\n\
+             info!(\"{:?}\", ff);\n\
+             info!(\"{:?}\", g);\n\
              info!(\"{}\", 1u128);\n\
              info!(\"{}\", \"text\");\n\
          }",
@@ -464,7 +470,9 @@ fn logged_values_must_be_printable() {
             "`Hidden` doesn't implement `Debug`",
             "`Hidden` doesn't implement `Debug`",
             "`f64` doesn't implement `LowerHex`",
-            "logging enums isn't supported yet",
+            "`E` doesn't implement `Display`",
+            "`F` doesn't implement `Debug`",
+            "`Hidden` doesn't implement `Debug`",
             "logging 128-bit integers isn't supported yet",
             "logging text values isn't supported yet; write the text in the format string",
         ]

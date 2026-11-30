@@ -180,29 +180,7 @@ fn encode(p: &Payload) -> Vec<u8> {
     w.u32(p.log_sites.len() as u32);
     for site in &p.log_sites {
         w.u8(level_code(site.level));
-        w.u32(site.pieces.len() as u32);
-        for piece in &site.pieces {
-            match piece {
-                Piece::Text(text) => {
-                    w.u8(0);
-                    w.str(text);
-                }
-                Piece::Arg(spec) => {
-                    w.u8(1);
-                    w.u32(spec.fill as u32);
-                    w.u8(match spec.align {
-                        None => 0,
-                        Some(Align::Left) => 1,
-                        Some(Align::Center) => 2,
-                        Some(Align::Right) => 3,
-                    });
-                    w.u8(spec.plus as u8 | (spec.alternate as u8) << 1 | (spec.zero as u8) << 2);
-                    w.opt(spec.width);
-                    w.opt(spec.precision);
-                    w.u8(kind_code(spec.kind));
-                }
-            }
-        }
+        write_pieces(&mut w, &site.pieces);
     }
     w.0
 }
@@ -228,34 +206,7 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
     let mut log_sites = Vec::new();
     for _ in 0..r.u32()? {
         let level = level_of(r.u8()?)?;
-        let mut pieces = Vec::new();
-        for _ in 0..r.u32()? {
-            pieces.push(match r.u8()? {
-                0 => Piece::Text(r.str()?),
-                1 => {
-                    let fill = char::from_u32(r.u32()?)?;
-                    let align = match r.u8()? {
-                        0 => None,
-                        1 => Some(Align::Left),
-                        2 => Some(Align::Center),
-                        3 => Some(Align::Right),
-                        _ => return None,
-                    };
-                    let flags = r.u8()?;
-                    Piece::Arg(Spec {
-                        fill,
-                        align,
-                        plus: flags & 1 != 0,
-                        alternate: flags & 2 != 0,
-                        zero: flags & 4 != 0,
-                        width: r.opt()?,
-                        precision: r.opt()?,
-                        kind: kind_of(r.u8()?)?,
-                    })
-                }
-                _ => return None,
-            });
-        }
+        let pieces = read_pieces(&mut r, 0)?;
         log_sites.push(Site {
             level,
             pieces,
@@ -268,6 +219,82 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
         config,
         log_sites,
     })
+}
+
+fn write_pieces(w: &mut Writer, pieces: &[Piece]) {
+    w.u32(pieces.len() as u32);
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => {
+                w.u8(0);
+                w.str(text);
+            }
+            Piece::Arg(spec) => {
+                w.u8(1);
+                w.u32(spec.fill as u32);
+                w.u8(match spec.align {
+                    None => 0,
+                    Some(Align::Left) => 1,
+                    Some(Align::Center) => 2,
+                    Some(Align::Right) => 3,
+                });
+                w.u8(spec.plus as u8 | (spec.alternate as u8) << 1 | (spec.zero as u8) << 2);
+                w.opt(spec.width);
+                w.opt(spec.precision);
+                w.u8(kind_code(spec.kind));
+            }
+            Piece::Choice(choices) => {
+                w.u8(2);
+                w.u32(choices.len() as u32);
+                for choice in choices {
+                    write_pieces(w, choice);
+                }
+            }
+        }
+    }
+}
+
+/// Pieces, nested at most `depth` (an enum in an enum in ...) deep.
+fn read_pieces(r: &mut Reader, depth: usize) -> Option<Vec<Piece>> {
+    if depth > 64 {
+        return None;
+    }
+    let mut pieces = Vec::new();
+    for _ in 0..r.u32()? {
+        pieces.push(match r.u8()? {
+            0 => Piece::Text(r.str()?),
+            1 => {
+                let fill = char::from_u32(r.u32()?)?;
+                let align = match r.u8()? {
+                    0 => None,
+                    1 => Some(Align::Left),
+                    2 => Some(Align::Center),
+                    3 => Some(Align::Right),
+                    _ => return None,
+                };
+                let flags = r.u8()?;
+                Piece::Arg(Spec {
+                    fill,
+                    align,
+                    plus: flags & 1 != 0,
+                    alternate: flags & 2 != 0,
+                    zero: flags & 4 != 0,
+                    width: r.opt()?,
+                    precision: r.opt()?,
+                    kind: kind_of(r.u8()?)?,
+                })
+            }
+            2 => {
+                let mut choices = Vec::new();
+                for _ in 0..r.u32()? {
+                    choices.push(read_pieces(r, depth + 1)?);
+                }
+                Piece::Choice(choices)
+            }
+            _ => return None,
+        });
+    }
+    Some(pieces)
 }
 
 const LEVELS: [Level; 8] = [
@@ -399,6 +426,15 @@ mod tests {
                         kind: Kind::LowerHex,
                         ..Spec::default()
                     }),
+                    // An enum's `{:?}`: `None`, or `Some(..)` with its value.
+                    Piece::Choice(vec![
+                        vec![Piece::Text("None".to_owned())],
+                        vec![
+                            Piece::Text("Some(".to_owned()),
+                            Piece::Arg(Spec::default()),
+                            Piece::Text(")".to_owned()),
+                        ],
+                    ]),
                 ],
                 span: None,
             }],

@@ -825,7 +825,7 @@ pub fn far(x: f32, y: f32) -> bool {
 
 Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
 
-`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Clone)]` alone gives it `.clone()`, which copies what it holds too (a `Vec` field gets a copy of its own). `#[derive(PartialEq)]` lets `==` and `!=` compare it field by field, and `#[derive(PartialOrd)]` adds `<`, `<=`, `>` and `>=` (fields in order; an enum's variants in the order they're declared). `#[derive(Debug)]` lets logging macros print it with `{:?}`. Comparing or cloning a type without the derive is an error (E0369, E0599). `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does.
+`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Clone)]` alone gives it `.clone()`, which copies what it holds too (a `Vec` field gets a copy of its own). `#[derive(PartialEq)]` lets `==` and `!=` compare it field by field, and `#[derive(PartialOrd)]` adds `<`, `<=`, `>` and `>=` (fields in order; an enum's variants in the order they're declared). `#[derive(Debug)]` lets logging macros print it with `{:?}` (and `{:#?}`, over several lines), structs and enums alike: `Move { x: 2, y: -1 }`, `Some(4)`. Comparing or cloning a type without the derive is an error (E0369, E0599). `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does.
 
 ### Enums
 
@@ -2039,6 +2039,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `{:?}` and `{:#?}` print enums with `#[derive(Debug)]`, and `Option` and `Result`, as Rust does: `Move { x: 2, y: -1 }`, `Some(4)`, `Err(true)`. `None::<u8>` and `Option::<u8>::None` take the written type.
 - `#[derive(PartialEq)]`, `#[derive(PartialOrd)]` and `#[derive(Clone)]`: `==`, `!=`, `<`, `<=`, `>` and `>=` compare structs and enums field by field (an enum's variants in order), and `.clone()` copies a value and what it holds. `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does, so `contains`, `sort` and `binary_search` work on them. Comparing or cloning a type without the derive is an error, as in Rust (E0369, E0599). `Vec::clone`; `Entity`, `Vec2`, `Vec3`, `Vec4` and `Quat` compare with `==`.
 - `Vec`: `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort`, `sort_unstable`, `sort_by_key`, `binary_search`, `first_mut` and `last_mut`. Bad indices panic with Rust's messages.
 - Closures inside generic functions compile, once for each instance of the function: closures whose parameters or captures have generic types (`|a: &T, b: &T| *a < *b`), and closures that call a generic closure they capture. Before, they were left out with a note.
@@ -3178,6 +3179,33 @@ fn main() {
 3.14
 6
 0
+```
+
+With `#[derive(Debug)]`, `{:?}` prints an enum as it's written, with its variant's data. `Option` and `Result` print the same way:
+
+```rust
+#[derive(Debug)]
+enum Command {
+    Wait,
+    Move { x: i32, y: i32 },
+    Say(char),
+}
+
+fn main() {
+    let plan = vec![Command::Move { x: 2, y: -1 }, Command::Wait, Command::Say('!')];
+    for c in &plan {
+        println!("{c:?}");
+    }
+    let found: Option<u32> = Some(4);
+    println!("{:?} {:?}", found, None::<u32>);
+}
+```
+
+```text
+Move { x: 2, y: -1 }
+Wait
+Say('!')
+Some(4) None
 ```
 
 ### match
@@ -4678,7 +4706,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ### Printing
 
-- **`{:?}` works for structs with `#[derive(Debug)]`, but not for enums, `Option` or `Result`.** Print those with a `match`, as [Option and Result](https://oxeon.dev/book/option-and-result/) does.
+- **`{}` needs a type the host knows how to show**: numbers, `bool`, `char` and the math types. `impl Display` for your own types isn't used yet; `{:?}` with `#[derive(Debug)]` works for structs, enums, `Option`, `Result`, tuples and `Entity`.
 - Text values can't be printed, because there aren't any yet (see above).
 
 ### Patterns and matching
