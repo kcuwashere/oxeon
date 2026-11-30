@@ -7,13 +7,20 @@
   (the crawler policy below)     -> website/robots.txt
   website/content/docs.toml, docs/*.md
                                  -> website/docs/latest/<page>/, website/docs/<version>/<page>/
-                                    (earlier versions' directories are kept, frozen)
+
+website/docs/latest/ follows the sources. A version's own copy is written
+once, by the first build after the version bump (in the release's pull
+request), and then kept as released: later changes only go to latest/. Only
+each copy's list of versions is refreshed, and when a newer version comes
+out, the older copies get a banner pointing at the latest docs.
 
 The example pages embed the .ox files from the repository, so they can't drift
 from the examples. Run it after changing any of those sources:
 
   python3 scripts/build-website.py          # write the generated files
   python3 scripts/build-website.py --check  # fail if they're out of date (CI)
+  python3 scripts/build-website.py --release  # also rewrite the current version's
+                                              # copy (fixes in a release's pull request)
 
 Standard library only. The Markdown support is the small subset that
 guide.md and examples.toml use: headings, paragraphs, lists, tables, fenced
@@ -543,11 +550,15 @@ def build_doc_index(pages: list[dict], base: str, version: str, all_versions: li
     return page(base, "Documentation", description, content, "Docs", canonical=canonical)
 
 
-def build_docs(pages: list[dict], current: str) -> dict[str, str]:
-    """latest/ and the current version's copy (whose canonical is latest/)."""
+def build_docs(pages: list[dict], current: str, snapshot: bool) -> dict[str, str]:
+    """latest/, and with `snapshot` the current version's copy (whose
+    canonical is latest/ until a newer version comes out)."""
     out = {}
     all_versions = doc_versions(current)
-    for base, canon in (("/docs/latest/", "/docs/latest/"), (f"/docs/{current}/", "/docs/latest/")):
+    bases = [("/docs/latest/", "/docs/latest/")]
+    if snapshot:
+        bases.append((f"/docs/{current}/", "/docs/latest/"))
+    for base, canon in bases:
         rel = base.strip("/")
         out[f"{rel}/index.html"] = build_doc_index(pages, base, current, all_versions, canon)
         for i, p in enumerate(pages):
@@ -558,21 +569,24 @@ def build_docs(pages: list[dict], current: str) -> dict[str, str]:
 FROZEN = "<!-- frozen: an earlier release's documentation -->"
 
 
-def freeze_old_docs(current: str) -> dict[str, str]:
-    """Earlier versions' pages, as kept: canonical to themselves, links in
-    the text to their own version, and a banner pointing at the latest
-    release. The site's navigation (the top bar, the sidebar's "latest" link)
-    still leads to the latest docs, and the list of versions is refreshed
-    on every build."""
+def kept_docs(current: str, snapshot: bool) -> dict[str, str]:
+    """Versions' copies as released, with their list of versions refreshed.
+    The current version's is left as it is (unless `snapshot` rewrites it).
+    Earlier ones are frozen once: canonical to themselves, links in the text
+    to their own version, and a banner pointing at the latest release. The
+    site's navigation (the top bar, the sidebar's "latest" link) still leads
+    to the latest docs."""
     out = {}
     all_versions = doc_versions(current)
     for d in (SITE / "docs").glob("*"):
         v = d.name
-        if not d.is_dir() or v in ("latest", current) or not re.fullmatch(r"\d+\.\d+\.\d+", v):
+        if not d.is_dir() or v == "latest" or not re.fullmatch(r"\d+\.\d+\.\d+", v):
+            continue
+        if v == current and snapshot:
             continue
         for f in d.rglob("index.html"):
             text = f.read_text()
-            if FROZEN not in text:
+            if v != current and FROZEN not in text:
                 rel = "/" + str(f.parent.relative_to(SITE)) + "/"
                 latest = rel.replace(f"/docs/{v}/", "/docs/latest/")
                 head, main = text.split('<div class="docs-main">', 1)
@@ -751,10 +765,13 @@ def security_txt_problems() -> list[str]:
 
 def main() -> int:
     check = "--check" in sys.argv[1:]
+    release = "--release" in sys.argv[1:]
     guide, title, description = read_guide()
     examples = tomllib.loads((CONTENT / "examples.toml").read_text())["example"]
     docs = read_docs()
     current = versions()[0]
+    # The current version's copy is written once, after the version bump.
+    snapshot = release or not (SITE / "docs" / current).is_dir()
 
     out = {
         "learn/index.html": build_learn(guide, title, description),
@@ -782,8 +799,8 @@ def main() -> int:
         ),
         "robots.txt": build_robots(),
     }
-    out.update(build_docs(docs, current))
-    out.update(freeze_old_docs(current))
+    out.update(build_docs(docs, current, snapshot))
+    out.update(kept_docs(current, snapshot))
     for i, ex in enumerate(examples):
         prev = examples[i - 1] if i > 0 else None
         nxt = examples[i + 1] if i + 1 < len(examples) else None
