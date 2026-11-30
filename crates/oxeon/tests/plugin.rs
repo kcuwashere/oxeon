@@ -1198,7 +1198,7 @@ fn systems_that_wont_run_are_reported() {
     let mut app = game("tests");
     load_source(
         &mut app,
-        "fn tick(time: Res<Time>) { let s = \"text\"; }\n\
+        "fn tick(time: Res<Time>) { m!(); }\n\
          fn add(a: u32, b: u32) -> u32 { a + b }\n\
          fn heal(mut q: Query<&mut Health>) { for mut h in &mut q { h.0 += 1.0; } }\n\
          pub fn plugin(app: &mut App) { app.add_systems(Update, (tick, add, heal)); }",
@@ -1241,4 +1241,40 @@ fn a_panicking_mod_says_why_and_where() {
         }
         r => panic!("{r:?}"),
     }
+}
+
+/// Text in a mod: `String`s, `format!` (written into the mod's heap by the
+/// host, between the data the plugin passes in), and logging it.
+#[test]
+fn mods_use_text() {
+    let mut app = game("tests");
+    app.world_mut().spawn(Health(2.5));
+    app.world_mut().spawn(Health(7.0));
+    load_source(
+        &mut app,
+        r#"
+        fn report(q: Query<&Health>) {
+            let mut names = Vec::new();
+            for h in &q {
+                names.push(format!("hp {:.1}", h.0));
+            }
+            let joined = names.iter().fold(String::new(), |acc, n| acc + n.as_str() + ";");
+            info!("{joined} {}", joined.len());
+        }
+        pub fn plugin(app: &mut App) { app.add_systems(Update, report); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        matches!(&reports[..], [ModReport::Loaded { .. }]),
+        "{reports:?}"
+    );
+    drain_logs(&mut app);
+    app.update();
+    let logs = drain_logs(&mut app);
+    assert_eq!(logs.len(), 1, "{logs:?}");
+    assert!(
+        logs[0].1 == "hp 2.5;hp 7.0; 14" || logs[0].1 == "hp 7.0;hp 2.5; 14",
+        "{logs:?}"
+    );
 }

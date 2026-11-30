@@ -23,6 +23,7 @@ chapters = [
     "enums-and-match",
     "option-and-result",
     "collections",
+    "strings",
     "generics-and-traits",
     "closures-and-iterators",
 ]

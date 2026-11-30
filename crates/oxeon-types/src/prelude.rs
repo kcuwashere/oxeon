@@ -23,6 +23,8 @@ pub fn core_prelude() -> &'static str {
         }
         text.push_str(&number_iter_impls("f32", "0.0", "1.0", false));
         text.push_str(&number_iter_impls("f64", "0.0", "1.0", false));
+        text.push_str(TEXT_PRELUDE);
+        text.push_str(&text_impls());
         text
     })
 }
@@ -56,6 +58,8 @@ impl<T> Option<T> {
     pub fn unwrap_or(self, default: T) -> T { match self { Some(v) => v, None => default } }
     /// `Ok(value)`, or `Err(err)` if this is `None`.
     pub fn ok_or<E>(self, err: E) -> Result<T, E> { match self { Some(v) => Ok(v), None => Err(err) } }
+    /// `Ok(value)`, or `Err(f())` if this is `None`.
+    pub fn ok_or_else<E, F: FnOnce() -> E>(self, f: F) -> Result<T, E> { match self { Some(v) => Ok(v), None => Err(f()) } }
     /// `Some(f(value))`, or `None`.
     pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> { match self { Some(v) => Some(f(v)), None => None } }
     /// `f(value)` (itself an `Option`), or `None`.
@@ -621,6 +625,80 @@ pub mod rand {
 
 /// `Iterator`, its adapters, and ranges (`iter.ox`).
 const ITERATORS: &str = include_str!("iter.ox");
+
+/// `String`, `str`'s methods and their iterators.
+const TEXT_PRELUDE: &str = include_str!("text.ox");
+
+/// `to_string` for numbers, `bool` and `char`, and `parse` for integers.
+fn text_impls() -> String {
+    let mut t = String::new();
+    for ty in INTEGERS
+        .iter()
+        .map(|(ty, _, _)| *ty)
+        .chain(["f32", "f64", "bool", "char"])
+    {
+        t += &format!(
+            "\nimpl {ty} {{\n\
+             /// The value as text, as `{{}}` shows it.\n\
+             pub fn to_string(&self) -> String {{ format!(\"{{}}\", self) }}\n\
+             }}\n"
+        );
+    }
+    for (ty, _, signed) in INTEGERS {
+        // A negative number is built downwards, so `MIN` fits.
+        let (minus, accumulate) = if *signed {
+            (
+                "neg = first == 45;",
+                format!(
+                    "if neg {{\n\
+                         if v < ({ty}::MIN + d) / 10 {{ return Err(ParseIntError::NegOverflow); }}\n\
+                         v = v * 10 - d;\n\
+                     }} else {{\n\
+                         if v > ({ty}::MAX - d) / 10 {{ return Err(ParseIntError::PosOverflow); }}\n\
+                         v = v * 10 + d;\n\
+                     }}"
+                ),
+            )
+        } else {
+            (
+                "if first == 45 { return Err(ParseIntError::InvalidDigit); }",
+                format!(
+                    "if v > ({ty}::MAX - d) / 10 {{ return Err(ParseIntError::PosOverflow); }}\n\
+                     v = v * 10 + d;"
+                ),
+            )
+        };
+        t += &format!(
+            "\nimpl FromStr for {ty} {{\n\
+             type Err = ParseIntError;\n\
+             fn from_str(s: &str) -> Result<{ty}, ParseIntError> {{\n\
+                 let p = __str_ptr(s);\n\
+                 let n = __str_len(s);\n\
+                 if n == 0 {{ return Err(ParseIntError::Empty); }}\n\
+                 let mut i = 0;\n\
+                 let mut neg = false;\n\
+                 let first = text::byte(p);\n\
+                 if first == 43 || first == 45 {{\n\
+                     {minus}\n\
+                     i = 1;\n\
+                     if n == 1 {{ return Err(ParseIntError::InvalidDigit); }}\n\
+                 }}\n\
+                 let mut v: {ty} = 0;\n\
+                 while i < n {{\n\
+                     let b = text::byte(p + i);\n\
+                     if b < 48 || b > 57 {{ return Err(ParseIntError::InvalidDigit); }}\n\
+                     let d = (b - 48) as {ty};\n\
+                     {accumulate}\n\
+                     i += 1;\n\
+                 }}\n\
+                 let _ = neg;\n\
+                 Ok(v)\n\
+             }}\n\
+             }}\n"
+        );
+    }
+    t
+}
 
 /// `Sum` and `Product` for a number type, and `Step` (ranges) for an
 /// integer.

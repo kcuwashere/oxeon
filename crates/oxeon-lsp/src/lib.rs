@@ -1583,7 +1583,7 @@ mod tests {
             &mut server,
             serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
                 "uri": "file:///m.ox", "languageId": "oxeon", "version": 1,
-                "text": "fn tick(time: Res<Time>) { let s = \"text\"; }\npub fn plugin(app: &mut App) { app.add_systems(Update, tick); }\n"
+                "text": "fn tick(time: Res<Time>) { m!(); }\npub fn plugin(app: &mut App) { app.add_systems(Update, tick); }\n"
             }}}),
         );
         let messages = diagnostics(&open);

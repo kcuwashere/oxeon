@@ -28,7 +28,7 @@ How long compiling a mod takes, with the Bevy prelude, as a game compiles it whe
 | `mods/spin.ox` | 12 | 6.69 ms |
 | `mods/tiers.ox` | 34 | 6.82 ms |
 
-Compiling takes about 7 ms whatever the mod's size: most of it is the prelude (`Option`, `Vec`, the math types and functions, `rand`), which is parsed and resolved again for every mod. Caching the compiled prelude is planned; since the time hardly depends on the mod, most of it would go. 7 ms is fast enough to recompile on every keystroke, which is what the [playground](/play/) does.
+Compiling takes about 7 ms whatever the mod's size: most of it is the prelude (`Option`, `Vec`, the math types and functions, `rand`), which is parsed and resolved again for every mod. Caching the compiled prelude is planned; since the time hardly depends on the mod, most of it would go. 7 ms is fast enough to recompile on every keystroke, which is what the [playground](/play/) does. (Measured with 0.0.6's prelude. Since text support (`String`, `str`'s methods, `parse`) was added, the prelude is larger, and compiling takes about 3.5 ms more.)
 
 ## Running
 

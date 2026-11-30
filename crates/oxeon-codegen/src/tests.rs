@@ -200,7 +200,7 @@ fn constants_and_modules() {
 #[test]
 fn unsupported_functions_are_skipped_with_a_note() {
     let out = build(
-        "fn read(text: &str) -> f32 { 1.0 }\n\
+        "fn read(text: &[u8]) -> f32 { 1.0 }\n\
          fn helper(a: f32) -> f32 { a + 1.0 }\n\
          fn calls_method(a: f32) -> f32 { a.sqrt() }\n\
          fn calls_skipped(a: f32) -> f32 { calls_method(a) }",
@@ -210,7 +210,7 @@ fn unsupported_functions_are_skipped_with_a_note() {
     assert_eq!(
         notes,
         [
-            "`read` isn't compiled to WebAssembly yet: it uses `&str`",
+            "`read` isn't compiled to WebAssembly yet: it uses `&[u8]`",
             "`calls_method` isn't compiled to WebAssembly yet: it calls the method `sqrt`, which isn't defined in this file",
             "`calls_skipped` isn't compiled to WebAssembly yet: it calls `calls_method`, which isn't compiled yet",
         ]

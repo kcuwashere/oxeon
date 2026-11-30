@@ -141,13 +141,13 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - `oxeon-lsp`, a language server with diagnostics, go to definition, find references, completion, rename, hover with types and docs, signature help, inlay hints, semantic tokens and quick fixes. It formats files in Rust's style (only whitespace changes; lines aren't joined or split, except to put the braces of a block that spans lines on lines of their own). It knows the built-in prelude and Bevy's types, and the game's types from an `oxeon-bindings.ox` file next to the mod or in a folder above it
 - A VS Code extension, on the VS Code Marketplace and Open VSX, which includes the language server. It formats `.ox` files when you save them (`"[oxeon]": { "editor.formatOnSave": false }` turns that off)
 
-When the compiler can't compile a function yet, it skips it with a note that says why, such as "isn't compiled to WebAssembly yet: it uses a string". The rest of the mod still compiles.
+When the compiler can't compile a function yet, it skips it with a note that says why, such as "isn't compiled to WebAssembly yet: it uses `&[i32]`". The rest of the mod still compiles.
 
 ## Not yet implemented
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Strings and slices: `&str`, `String` and `&[T]`
+- Slices: `&[T]`, and slicing text by position
 - Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`

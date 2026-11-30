@@ -649,11 +649,15 @@ impl Emitter<'_, '_> {
                         let index = self.calls.borrow_mut().log_site(site);
                         let name = match site.level {
                             oxeon_syntax::format::Level::Panic => "panic",
+                            oxeon_syntax::format::Level::Format => "format",
                             _ => "log",
                         };
                         let log = self.calls.borrow_mut().import(name);
                         self.emit(I::I32Const(index as i32));
                         self.emit(I::Call(log));
+                        if site.level == oxeon_syntax::format::Level::Format {
+                            self.store_result(dest, Scalar::I64 { signed: false })?;
+                        }
                     }
                 }
                 self.branch(x, *target)?;
@@ -1211,6 +1215,18 @@ impl Emitter<'_, '_> {
                 layout,
             } => match rvalue {
                 Rvalue::Use(op) => self.copy_operand_to(op, base, offset),
+                // A string literal: its address in the module's memory, and
+                // its length.
+                Rvalue::StrLit(text) => {
+                    let addr = self.calls.borrow_mut().intern_str(text);
+                    self.emit(I::LocalGet(base));
+                    self.emit(I::I32Const(addr as i32));
+                    self.store(POINTER, offset);
+                    self.emit(I::LocalGet(base));
+                    self.emit(I::I32Const(text.len() as i32));
+                    self.store(POINTER, offset + 4);
+                    Ok(())
+                }
                 Rvalue::Duplicate(place) => {
                     self.copy_operand_to(&Operand::Copy(place.clone()), base, offset)
                 }
@@ -1304,7 +1320,7 @@ impl Emitter<'_, '_> {
         self.emit(I::I32Const(kind.code() as i32));
         self.operand(a)?;
         match kind {
-            K::I64 | K::U64 | K::Entity => {}
+            K::I64 | K::U64 | K::Entity | K::Str | K::TextBytes => {}
             // Pointer-sized integers are 32 bits here.
             K::Isize => self.emit(I::I64ExtendI32S),
             K::F32 => {
@@ -1377,6 +1393,7 @@ impl Emitter<'_, '_> {
         match rvalue {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Duplicate(place) => self.operand(&Operand::Copy(place.clone())),
+            Rvalue::StrLit(_) => Err("uses a string literal as a number".to_owned()),
             Rvalue::Binary(op, a, b) => {
                 let s = self.operand_scalar(a)?.ok_or("does arithmetic on `()`")?;
                 let rhs = self.operand_scalar(b)?;

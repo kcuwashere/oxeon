@@ -2,9 +2,7 @@
 
 use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Store, Trap, Val, ValType};
 
-use crate::{
-    FUEL_GLOBAL, HostCall, MAX_LOG_ARGS, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind,
-};
+use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
 
 /// Wasmtime's own fuel, a backstop for modules without [`FUEL_GLOBAL`]:
 /// this many times the budget, so a metered module's own count runs out
@@ -32,14 +30,17 @@ impl Runtime {
     /// Compiles a WebAssembly binary (or WAT text) to native code.
     pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
         let module =
-            Module::new(&self.engine, wasm).map_err(|e| RuntimeError::Compile(e.to_string()))?;
+            Module::new(&self.engine, wasm).map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
         self.config.capabilities.check(
             module
                 .imports()
                 .filter(|i| i.module() == "oxeon")
                 .map(|i| i.name()),
         )?;
-        Ok(LoadedModule { module })
+        Ok(LoadedModule {
+            module,
+            format_sites: std::sync::Arc::new(crate::format_sites(wasm)),
+        })
     }
 
     /// Creates an isolated instance with its own memory and fuel budget.
@@ -50,6 +51,7 @@ impl Runtime {
                 .trap_on_grow_failure(true)
                 .build(),
             rng: Some(crate::Rng::new(self.config.random_seed)),
+            format_sites: module.format_sites.clone(),
             ..HostState::default()
         };
         let mut store = Store::new(&self.engine, state);
@@ -76,6 +78,8 @@ impl Runtime {
 
 pub struct LoadedModule {
     module: Module,
+    /// The messages its `format!` calls fill in.
+    format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
 }
 
 pub struct ModInstance {
@@ -228,6 +232,7 @@ pub struct HostState {
     log_args: Vec<(u32, u64)>,
     rng: Option<crate::Rng>,
     limits: wasmtime::StoreLimits,
+    format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
 }
 
 /// Copies `len` bytes at `ptr` out of the calling mod's memory.
@@ -321,10 +326,43 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
         "oxeon",
         "log_arg",
         |mut caller: Caller<'_, HostState>, kind: u32, bits: u64| {
-            let args = &mut caller.data_mut().log_args;
-            if args.len() < MAX_LOG_ARGS {
-                args.push((kind, bits));
+            let text = crate::text_at(kind, bits)
+                .and_then(|(ptr, len)| copy_out(&mut caller, ptr, len).ok());
+            crate::push_log_arg(&mut caller.data_mut().log_args, kind, bits, text);
+        },
+    )?;
+    // `format!`: the text goes on the mod's heap; returns its address and
+    // length (`address | length << 32`).
+    linker.func_wrap(
+        "oxeon",
+        "format",
+        |mut caller: Caller<'_, HostState>, site: u32| -> wasmtime::Result<i64> {
+            let args = std::mem::take(&mut caller.data_mut().log_args);
+            let text = caller
+                .data()
+                .format_sites
+                .get(site as usize)
+                .map(|pieces| oxeon_syntax::format::render(pieces, &args))
+                .unwrap_or_default();
+            let bytes = text.as_bytes();
+            let heap = caller
+                .get_export("oxeon_heap")
+                .and_then(|e| e.into_global())
+                .ok_or_else(|| wasmtime::Error::msg("the mod has no heap"))?;
+            let memory = caller
+                .get_export("memory")
+                .and_then(|e| e.into_memory())
+                .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+            let top = heap.get(&mut caller).i32().unwrap_or(0) as u32;
+            let ptr = crate::format_address(top);
+            let end = ptr as u64 + bytes.len() as u64;
+            let size = memory.data_size(&caller) as u64;
+            if end > size {
+                memory.grow(&mut caller, (end - size).div_ceil(65536))?;
             }
+            memory.data_mut(&mut caller)[ptr as usize..end as usize].copy_from_slice(bytes);
+            heap.set(&mut caller, Val::I32(end as i32))?;
+            Ok((ptr as u64 | (bytes.len() as u64) << 32) as i64)
         },
     )?;
     linker.func_wrap(

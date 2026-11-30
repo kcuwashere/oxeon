@@ -563,6 +563,10 @@ impl Builder<'_> {
                 ty = *inner;
             }
         }
+        // `&String` passed as `&str`: its text.
+        if self.types.string_derefs.contains(&e.span) {
+            value = self.as_str(value)?;
+        }
         let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
             return Ok(value);
         };
@@ -585,6 +589,11 @@ impl Builder<'_> {
     fn expr_value(&mut self, e: &ast::Expr) -> Result<Operand> {
         let ty = self.ty(e)?;
         match &e.kind {
+            ExprKind::Lit(lit) if lit.kind == LitKind::Str => {
+                let text = oxeon_syntax::lit::unescape_str(&lit.text)
+                    .ok_or("uses a string literal it can't read")?;
+                Ok(self.rvalue_temp(ty, Rvalue::StrLit(text)))
+            }
             ExprKind::Lit(lit) => self.lit(lit, ty),
             ExprKind::Paren(inner) => self.expr(inner),
             ExprKind::Path(path) => self.path(path, &ty),
@@ -716,6 +725,36 @@ impl Builder<'_> {
                 if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
                     return op;
                 }
+                // A `&str` is its address and length, side by side.
+                match (self.res.def(def).parent, self.res.def(def).name.as_str()) {
+                    (None, "__str_ptr" | "__str_len") => {
+                        let field = if self.res.def(def).name == "__str_ptr" {
+                            "ptr"
+                        } else {
+                            "len"
+                        };
+                        let s = self.expr(&args[0])?;
+                        let t = self.temp(Ty::Ref(false, Box::new(Ty::Str)));
+                        self.assign(Place::local(t), Rvalue::Use(s));
+                        return Ok(Operand::Copy(Self::field_place(
+                            &Place::local(t),
+                            field,
+                            Ty::Int(IntTy::Usize),
+                        )));
+                    }
+                    (None, "__str_from") => {
+                        let ptr = self.expr(&args[0])?;
+                        let len = self.expr(&args[1])?;
+                        return Ok(self.rvalue_temp(
+                            ty,
+                            Rvalue::Aggregate(
+                                AggregateKind::Tuple,
+                                vec![("ptr".to_owned(), ptr), ("len".to_owned(), len)],
+                            ),
+                        ));
+                    }
+                    _ => {}
+                }
                 if let Some(kind) = self.intrinsic(def, e.span) {
                     let mut operands = Vec::new();
                     for a in args {
@@ -736,6 +775,34 @@ impl Builder<'_> {
                     .map(|a| self.expr(a))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.call(def, args, ty, e.span))
+            }
+            // `str`'s method on a `String`: on its text.
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if self.types.string_methods.contains(&e.span) => {
+                let mut place = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty {
+                    place.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                let r = self.rvalue_temp(Ty::Ref(false, Box::new(rty)), Rvalue::Ref(false, place));
+                let text = self.as_str(r)?;
+                let def = self
+                    .types
+                    .member_refs
+                    .iter()
+                    .find(|r| r.span == method.span)
+                    .map(|r| r.def)
+                    .ok_or("calls a `str` method it can't find")?;
+                let mut ops = vec![text];
+                for a in args {
+                    ops.push(self.expr(a)?);
+                }
+                Ok(self.call(def, ops, ty, e.span))
             }
             // A method of an array: `Vec`'s, on a copy of it.
             ExprKind::MethodCall {
@@ -798,7 +865,9 @@ impl Builder<'_> {
                 // (`&**b`), which for a `dyn Trait` is the same fat pointer;
                 // or, for `self`, read it from there.
                 let receiver_op = match (layers.as_slice(), by_ref) {
-                    ([Ty::Ref(..)], _) => self.expr(receiver)?,
+                    // `x.f()` with `&self` on a `&T`: the reference itself.
+                    // (With `self`, the value is read from behind it, below.)
+                    ([Ty::Ref(..)], Some(_)) => self.expr(receiver)?,
                     ([], None) => self.expr(receiver)?,
                     (_, by_ref) => {
                         let mut place = self.place_or_temp(receiver)?;
@@ -1015,6 +1084,31 @@ impl Builder<'_> {
                 self.format_pieces(&f.pieces, &f.args, &mut out)?;
                 self.panic(out, e.span);
                 Ok(Operand::unit())
+            }
+            // `format!`: the host fills in the message and puts the text on
+            // the heap; it becomes a `String`.
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Format => {
+                let mut out = LogArgs::default();
+                self.format_pieces(&f.pieces, &f.args, &mut out)?;
+                let site = format::Site {
+                    level: format::Level::Format,
+                    pieces: out.pieces,
+                    span: None,
+                };
+                let kinds = out.kinds;
+                let bits = self.host_call(
+                    HostFn::Log { site, kinds },
+                    out.operands,
+                    Ty::Int(IntTy::U64),
+                );
+                let Ty::Adt(string_def, _) = &ty else {
+                    return Err("uses `format!` without `String`".to_owned());
+                };
+                let from = self.method_of(*string_def, "from_host_text")?;
+                Ok(self.call_with(from, Vec::new(), vec![bits], ty))
             }
             ExprKind::MacroCall(ast::MacroCall {
                 path,
@@ -1666,6 +1760,39 @@ impl Builder<'_> {
             out.kinds.push(format::ArgKind::Entity);
             return Ok(());
         }
+        // Text: its address and length, which the runtime turns into the
+        // text itself.
+        let text = match ty {
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => Some(place.clone()),
+            Ty::Adt(d, _) if self.res.def(*d).name == "String" => {
+                let string_ty = ty.clone();
+                let r = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(string_ty)),
+                    Rvalue::Ref(false, place.clone()),
+                );
+                let s = self.as_str(r)?;
+                let t = self.temp(Ty::Ref(false, Box::new(Ty::Str)));
+                self.assign(Place::local(t), Rvalue::Use(s));
+                Some(Place::local(t))
+            }
+            _ => None,
+        };
+        if let Some(s) = text {
+            let u64_ty = Ty::Int(IntTy::U64);
+            let field =
+                |name: &str| Operand::Copy(Self::field_place(&s, name, Ty::Int(IntTy::Usize)));
+            let ptr = self.rvalue_temp(u64_ty.clone(), Rvalue::Cast(field("ptr"), u64_ty.clone()));
+            let len = self.rvalue_temp(u64_ty.clone(), Rvalue::Cast(field("len"), u64_ty.clone()));
+            let high = self.rvalue_temp(
+                u64_ty.clone(),
+                Rvalue::Binary(BinaryOp::Shl, len, Self::int_const(u64_ty.clone(), 32)),
+            );
+            let bits = self.rvalue_temp(u64_ty, Rvalue::Binary(BinaryOp::BitOr, ptr, high));
+            out.pieces.push(format::Piece::Arg(*spec));
+            out.operands.push(bits);
+            out.kinds.push(format::ArgKind::Str);
+            return Ok(());
+        }
         let (name, fields, named) = match ty {
             Ty::Ref(_, inner) => {
                 let mut p = place;
@@ -1712,6 +1839,9 @@ impl Builder<'_> {
                 }
                 out.text("]");
                 return Ok(());
+            }
+            Ty::Adt(d, targs) if self.res.def(*d).name == "Vec" && targs.len() == 1 => {
+                return self.log_vec(place, &targs[0], spec, indent, out);
             }
             Ty::Adt(d, targs) if self.adts.enums.contains_key(d) => {
                 return self.log_enum(place, *d, targs, spec, indent, out);
@@ -1800,6 +1930,100 @@ impl Builder<'_> {
         }
         self.current = join;
         out.pieces.push(format::Piece::Choice(choices));
+        Ok(())
+    }
+
+    /// A `Vec`, with `{:?}`: `[1, 2, 3]`. The arguments so far are sent
+    /// first, then the length, then each element's, in a loop.
+    fn log_vec(
+        &mut self,
+        place: Place,
+        elem: &Ty,
+        spec: &format::Spec,
+        indent: usize,
+        out: &mut LogArgs,
+    ) -> Result<()> {
+        self.send_log_args(out);
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let len = Operand::Copy(Self::field_place(&place, "len", usize_ty.clone()));
+        let n = self.temp(usize_ty.clone());
+        self.assign(Place::local(n), Rvalue::Use(len));
+        self.host_call(
+            HostFn::LogArg(format::ArgKind::Usize),
+            vec![Operand::Copy(Place::local(n))],
+            Ty::Unit,
+        );
+        let ptr = Operand::Copy(Self::field_place(&place, "ptr", usize_ty.clone()));
+        let i = self.temp(usize_ty.clone());
+        self.assign(
+            Place::local(i),
+            Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+        );
+        let header = self.new_block();
+        let body = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+        let more = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(
+                BinaryOp::Lt,
+                Operand::Copy(Place::local(i)),
+                Operand::Copy(Place::local(n)),
+            ),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: more,
+            targets: vec![(0, exit)],
+            otherwise: body,
+        });
+        self.current = body;
+        let r_ty = Ty::Ref(false, Box::new(elem.clone()));
+        let element = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![ptr, Operand::Copy(Place::local(i))],
+            r_ty.clone(),
+        );
+        let r = self.temp(r_ty);
+        self.assign(Place::local(r), Rvalue::Use(element));
+        let mut e = Place::local(r);
+        e.projection.push(Projection::Deref);
+        let spec = format::Spec {
+            kind: format::Kind::Debug,
+            ..*spec
+        };
+        let mut item = LogArgs::default();
+        self.log_value(e, elem, &spec, indent + 1, &mut item)?;
+        self.send_log_args(&mut item);
+        self.assign(
+            Place::local(i),
+            Rvalue::Binary(
+                BinaryOp::Add,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty, 1),
+            ),
+        );
+        self.goto(header);
+        self.current = exit;
+        let (before, after, between, end) = if spec.alternate {
+            (
+                format!("\n{}", "    ".repeat(indent + 1)),
+                ",".to_owned(),
+                String::new(),
+                format!("\n{}", "    ".repeat(indent)),
+            )
+        } else {
+            (String::new(), String::new(), ", ".to_owned(), String::new())
+        };
+        out.text("[");
+        out.pieces.push(format::Piece::Each {
+            item: item.pieces,
+            before,
+            after,
+            between,
+            end,
+        });
+        out.text("]");
         Ok(())
     }
 
@@ -1976,7 +2200,10 @@ impl Builder<'_> {
         let operand = |b: &mut Self, e: &ast::Expr| -> Result<(Place, Ty)> {
             let mut place = b.place_or_temp(e)?;
             let mut ty = b.ty(e)?;
-            while let Ty::Ref(_, inner) = ty {
+            // Down to a `&str` (text is compared through it), or a value.
+            while let Ty::Ref(_, inner) = ty.clone()
+                && !matches!(*inner, Ty::Str)
+            {
                 place.projection.push(Projection::Deref);
                 ty = *inner;
             }
@@ -2060,6 +2287,9 @@ impl Builder<'_> {
     /// Whether `a == b` for the values of type `ty` in two places.
     fn eq_places(&mut self, a: Place, b: Place, ty: &Ty) -> Result<Operand> {
         match ty {
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
+                self.str_call("eq_str", a, b, Ty::Bool)
+            }
             t if Self::is_scalar(t) => {
                 if matches!(t, Ty::Unit | Ty::Never) {
                     return Ok(Self::int_const(Ty::Bool, 1));
@@ -2150,6 +2380,9 @@ impl Builder<'_> {
     fn cmp_places(&mut self, a: Place, b: Place, ty: &Ty) -> Result<Operand> {
         let i32_ty = Ty::Int(IntTy::I32);
         match ty {
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
+                self.str_call("cmp_str", a, b, i32_ty)
+            }
             t if Self::is_scalar(t) => {
                 if matches!(t, Ty::Unit | Ty::Never) {
                     return Ok(Self::int_const(i32_ty, 0));
@@ -2364,6 +2597,57 @@ impl Builder<'_> {
                 other.display(self.res)
             )),
         }
+    }
+
+    /// A method of the prelude's struct `owner`, by name.
+    fn method_of(&self, owner: DefId, name: &str) -> Result<DefId> {
+        self.res
+            .defs
+            .iter()
+            .position(|d| d.parent == Some(owner) && d.name == name)
+            .map(|i| DefId(i as u32))
+            .ok_or_else(|| {
+                format!(
+                    "uses `{}::{name}`, which is missing",
+                    self.res.def(owner).name
+                )
+            })
+    }
+
+    /// The `&str` of the `&String` in `value` (`as_str()`).
+    fn as_str(&mut self, value: Operand) -> Result<Operand> {
+        let string_def = self
+            .res
+            .defs
+            .iter()
+            .rposition(|d| d.kind == DefKind::Struct && d.parent.is_none() && d.name == "String")
+            .map(|i| DefId(i as u32))
+            .ok_or("uses `String`, which is missing")?;
+        let as_str = self.method_of(string_def, "as_str")?;
+        Ok(self.call_with(
+            as_str,
+            Vec::new(),
+            vec![value],
+            Ty::Ref(false, Box::new(Ty::Str)),
+        ))
+    }
+
+    /// `a.name(b)` for the `&str`s in two places (`eq_str`, `cmp_str`).
+    fn str_call(&mut self, name: &str, a: Place, b: Place, ret: Ty) -> Result<Operand> {
+        let str_def = self
+            .res
+            .defs
+            .iter()
+            .position(|d| d.kind == DefKind::Primitive && d.name == "str")
+            .map(|i| DefId(i as u32))
+            .ok_or("uses `str`'s methods, which are missing")?;
+        let def = self.method_of(str_def, name)?;
+        Ok(self.call_with(
+            def,
+            Vec::new(),
+            vec![Operand::Copy(a), Operand::Copy(b)],
+            ret,
+        ))
     }
 
     /// An array's length, when it's known.
@@ -3667,6 +3951,37 @@ impl Builder<'_> {
 
     /// Jumps to `fail` unless the value in `place` matches.
     fn test(&mut self, pat: &ast::Pat, place: Place, ty: Ty, fail: BasicBlock) -> Result<()> {
+        // `"text"` against a `&str` (through any references): the same text.
+        if let PatKind::Lit(e) = &pat.kind
+            && let ExprKind::Lit(lit) = &e.kind
+            && lit.kind == LitKind::Str
+        {
+            let (mut place, mut ty) = (place, ty);
+            // Already looked through (by an `|` pattern): back to the `&str`.
+            if matches!(ty, Ty::Str) && place.projection.last() == Some(&Projection::Deref) {
+                place.projection.pop();
+                ty = Ty::Ref(false, Box::new(Ty::Str));
+            }
+            while let Ty::Ref(_, inner) = ty.clone()
+                && matches!(*inner, Ty::Ref(..))
+            {
+                place.projection.push(Projection::Deref);
+                ty = *inner;
+            }
+            let _ = &ty;
+            let text = self.expr(e)?;
+            let t = self.temp(Ty::Ref(false, Box::new(Ty::Str)));
+            self.assign(Place::local(t), Rvalue::Use(text));
+            let same = self.str_call("eq_str", place, Place::local(t), Ty::Bool)?;
+            let next = self.new_block();
+            self.terminate(Terminator::SwitchInt {
+                discr: same,
+                targets: vec![(0, fail)],
+                otherwise: next,
+            });
+            self.current = next;
+            return Ok(());
+        }
         let (place, ty) = Self::auto_deref(pat, place, ty);
         match &pat.kind {
             PatKind::Wild | PatKind::Rest => Ok(()),

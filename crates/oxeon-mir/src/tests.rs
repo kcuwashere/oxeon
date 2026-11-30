@@ -98,7 +98,7 @@ fn fields_through_references_are_projections() {
 fn unsupported_code_gives_a_reason() {
     let results = lower(
         "fn a(x: i32) -> i32 { let v = [x; 70000]; x }\n\
-         fn b() { let s = \"text\"; }\n\
+         fn b() { m!(); }\n\
          fn c(x: i32) -> i32 { x.pow(2) }",
     );
     let reasons: Vec<String> = results.0.into_iter().map(|(_, b)| b.unwrap_err()).collect();
@@ -106,7 +106,7 @@ fn unsupported_code_gives_a_reason() {
         reasons,
         [
             "uses an array of more than 65536 elements",
-            "uses a string",
+            "calls the macro `m!`",
             "calls the method `pow`, which isn't defined in this file"
         ]
     );

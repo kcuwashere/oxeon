@@ -164,4 +164,4 @@ fn main() {
 
 `list` is a `Vec<f64>`, from the value pushed into it. When a number's type can't be worked out, it's an `i32` (or an `f64` with a `.`).
 
-Strings are planned: for now, text appears only in `println!` and the other logging macros. Arrays and lists are in [Collections](/book/collections/).
+Text has a chapter of its own: [Strings](/book/strings/). Arrays and lists are in [Collections](/book/collections/).

@@ -58,7 +58,9 @@ Slices (`&[T]`) are planned. For lists that grow, use `Vec<T>` (see [Standard li
 
 ## Strings
 
-String values (`&str`, `String`) are planned. Text appears today in logging macros' format strings, as in `info!("score: {}", score)`.
+Text is UTF-8, as in Rust. A string literal is a `&str`: borrowed text. `String` owns text and grows (`String::new()`, `String::from("..")`, `push_str`, `push`, `+` and `+=`). A `&String` passes where a `&str` is expected, and a `String` has `str`'s methods. `format!` builds a `String` like `println!` prints; `to_string()` and `parse()` convert numbers, `bool` and `char` to and from text. Strings compare with `==` and `<`, `match` compares a `&str` with string literals, and `{}` and `{:?}` print them. See [Standard library](/docs/latest/standard-library/) for the methods.
+
+Like a `Vec`, a `String` lives in the call's memory, so components and resources can't hold one. Not yet: slicing text by position (`&s[1..3]`), `&mut str`, and Unicode-aware `char` classification (`is_alphabetic` and the like know ASCII).
 
 ## Your own types
 

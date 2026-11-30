@@ -268,6 +268,11 @@ fn compile_own(
                     return Some(d);
                 }
                 if d.severity != Severity::Error {
+                    // For working on the prelude: what it leaves out, and why.
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if std::env::var_os("OXEON_PRELUDE_NOTES").is_some() {
+                        eprintln!("prelude: {}", d.message);
+                    }
                     return None;
                 }
                 d.message = format!("in the host bindings: {}", d.message);
