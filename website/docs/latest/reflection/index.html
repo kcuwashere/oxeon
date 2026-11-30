@@ -61,7 +61,7 @@
 <h2 id="values-through-reflection">Values through reflection</h2>
 <p>When a system runs, components and resources are copied into the mod&rsquo;s memory and back through reflection: each field is read with <code>bevy_reflect</code> and laid out as the mod expects, and only changed values are written back. A mod&rsquo;s own components (declared in the mod) aren&rsquo;t Rust types: they&rsquo;re dynamic Bevy components holding the mod&rsquo;s bytes.</p>
 <h2 id="editors-see-the-bindings">Editors see the bindings</h2>
-<p>With <code>OxeonPlugin { bindings_file: Some(path), .. }</code>, the plugin writes the generated declarations to a file (<code>oxeon-bindings.ox</code>); the language server reads it from the mod&rsquo;s folder or one above, so completion, hover and type errors know the game&rsquo;s types.</p>
+<p>With <code>OxeonPlugin { bindings_file: Some(path), .. }</code>, the plugin writes the generated declarations to a file (<code>oxeon-bindings.ox</code>); the language server reads it from the mod&rsquo;s folder or one above, so completion, hover and type errors know the game&rsquo;s types. From the next release, the language server also reads them straight from the game&rsquo;s Rust source (with the types&rsquo; doc comments) when the mod is inside the game&rsquo;s crate, so the game doesn&rsquo;t have to run first.</p>
 <h2 id="the-game-s-own-oxeon-code">The game&rsquo;s own Oxeon code</h2>
 <p>A game can give mods helper code alongside its types (methods, constants, enums) with <code>add_mod_source</code>. It&rsquo;s compiled with every mod and included in the bindings editors read:</p>
 <figure class="code-window code-small" aria-label="Rust"><div class="code-bar"><span class="code-file">Rust</span></div>

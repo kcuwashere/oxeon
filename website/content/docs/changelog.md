@@ -13,6 +13,7 @@ Merged, not yet released:
 - Hot reloads keep data when a component's or resource's fields change; `#[oxeon(was = "old")]` follows a renamed field, and `add_mod_migration` rewrites values.
 - A system that spawns an entity and stores its id in another component in the same run stores the real id; `Entity::PLACEHOLDER`.
 - `vec![..]` elements coerce to an expected `Box<dyn Trait>`.
+- The language server reads the game's types from its Rust source (`expose_to_mods`, `expose_message_to_mods`, `add_mod_source`, with doc comments), without running the game.
 
 ## 0.0.6 (VS Code extension 0.0.8)
 

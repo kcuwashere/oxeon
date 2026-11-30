@@ -18,5 +18,9 @@ lsp-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+# The game's types from its Rust source (not in browsers: no files there).
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+syn = { version = "2", features = ["full", "visit"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true

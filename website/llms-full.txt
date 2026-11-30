@@ -391,7 +391,9 @@ Enable the `hot-reload` feature (`cargo add oxeon@0.0.6 --features hot-reload`):
 
 ### Give editors the game's types
 
-Set `bindings_file` and the plugin writes the game's bindings next to the mods, where the language server finds them:
+From the next release, the language server reads the game's types from its Rust source: for a mod inside the game's crate (`assets/mods/` in it, say), it finds `expose_to_mods::<T>()`, `expose_message_to_mods::<M>()` and `add_mod_source(..)` and the definitions of those types, with their doc comments, and updates as the Rust code changes. Nothing to set up.
+
+For mods outside the game's crate, and with 0.0.6, set `bindings_file`: the plugin writes the game's bindings next to the mods, where the language server finds them (when both exist, the newer one is used):
 
 ```rust
 App::new().add_plugins(OxeonPlugin {
@@ -1267,7 +1269,7 @@ When a system runs, components and resources are copied into the mod's memory an
 
 ### Editors see the bindings
 
-With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types.
+With `OxeonPlugin { bindings_file: Some(path), .. }`, the plugin writes the generated declarations to a file (`oxeon-bindings.ox`); the language server reads it from the mod's folder or one above, so completion, hover and type errors know the game's types. From the next release, the language server also reads them straight from the game's Rust source (with the types' doc comments) when the mod is inside the game's crate, so the game doesn't have to run first.
 
 ### The game's own Oxeon code
 
@@ -1749,6 +1751,7 @@ Merged, not yet released:
 - Hot reloads keep data when a component's or resource's fields change; `#[oxeon(was = "old")]` follows a renamed field, and `add_mod_migration` rewrites values.
 - A system that spawns an entity and stores its id in another component in the same run stores the real id; `Entity::PLACEHOLDER`.
 - `vec![..]` elements coerce to an expected `Box<dyn Trait>`.
+- The language server reads the game's types from its Rust source (`expose_to_mods`, `expose_message_to_mods`, `add_mod_source`, with doc comments), without running the game.
 
 ### 0.0.6 (VS Code extension 0.0.8)
 

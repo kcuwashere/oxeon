@@ -119,6 +119,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 - [x] Language server (`oxeon-lsp`): parser diagnostics, document outline, folding
 - [x] VS Code extension (`editors/vscode`): highlighting, LSP client
+- [x] The language server reads the game's types from its Rust source (`syn`): exposed types and their fields, docs, and the game's `add_mod_source` code; a newer bindings file wins
 - [x] The language server without a transport (`LanguageServer::handle`), for a browser worker (`WebLanguageServer` on wasm32), and an `oxeon/setBindings` notification for the game's bindings without a file
 - [x] The playground (oxeon.dev/play/): a 2D Bevy game built for the web and a mod editor (Monaco, with the language server in a worker), with three template mods; everything runs in the browser
 - [x] A formatter (`oxeon_syntax::fmt`): Rust's layout through whitespace alone, checked to change nothing else; `oxeon fmt [--check]`, `textDocument/formatting` (as small whitespace edits), format on save in VS Code by default and in the playground
