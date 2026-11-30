@@ -52,7 +52,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 - [x] Code generation from MIR, with structured control flow rebuilt from the graph (Ramsey's "Beyond Relooper")
 - [x] Structs, enums and tuples by value (a shadow stack in linear memory); references
-- [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms except slices; guards
+- [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms; guards
 - [x] Exhaustiveness checking: `match` (E0004) and `let` (E0005), with the missing patterns in the error (enums, structs, tuples, bools, integer and char ranges, slices; guards don't count)
 - [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?` (same error type, no `From` conversion yet)
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
@@ -71,7 +71,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] The prelude's functions are type-checked as the program uses them (`check_with`): its own functions, then what they name, the methods of the prelude types its values have, and each impl of a trait method it calls
 - [ ] Cache the parsed and resolved prelude across compiles
 - [x] Text: `&str` (literals in the module's data segment) and the prelude's `String`; `str`, `String` and `char` methods in Oxeon; `format!` filled in by the host from a custom section of messages; text log arguments copied out of the mod's memory; `Debug` for `Vec`s
-- [x] Arrays (`[T; N]`, laid out like tuples): literals, `[x; N]` with constant lengths, bounds-checked indexing, `for` loops, patterns, `Debug`, comparison, `clone`, and `Vec`'s methods on a copy (`sort`, `reverse` and `swap` copy back); slices (`&[T]`) are next
+- [x] Arrays (`[T; N]`, laid out like tuples): literals, `[x; N]` with constant lengths, bounds-checked indexing, `for` loops, patterns, `Debug`, comparison, `clone`, and `Vec`'s methods
+- [x] Slices (`&[T]`, `&mut [T]`): from `Vec`s and arrays, `&v[a..b]` and `&s[a..b]` with Rust's panics, indexing, `for`, patterns, printing, comparison, `split_at`, `windows`, `chunks`
 - [x] Logging: `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!` with Rust's format strings (captures, positions, names, fill, alignment, width, precision, `+`, `#`, `0`, `?`, `x`, `X`, `b`, `o`, `e`, `E`), checked at compile time; structs (`#[derive(Debug)]`) and tuples are taken apart into their scalars at compile time and the host formats them
 - [x] Random numbers: `rand::random::<T>()`, `rand::random_range(a..b)` / `a..=b` (the range written in the call, until ranges are values), `rand::random_bool(p)`; 64 bits at a time from the host's SplitMix64 (`oxeon.random`), seeded per instance or with `RuntimeConfig::random_seed`
 - [x] Trait associated functions through generic bounds (`T::make(..)`), for ADTs and primitive types
@@ -82,7 +83,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] Logging text arguments, `format!`, widths and precisions from arguments (`{:1$}`, `{:.*}`), enums with `{:?}`
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`
-- [ ] `String`, slices; collections and boxes in components
+- [ ] Collections and boxes in components
 - [x] Panics with Rust's messages and their place (`panicked at src/main.ox:3:20: index out of bounds: ..`), through the `panic` host call before the trap; traps (division by zero, stack overflow) named as Rust names them
 - [ ] `#[track_caller]`: a panic in `unwrap` says where it was called
 - [x] Reflection for mods' types (`oxeon::reflect::ModTypes`): each struct a mod declares, with its mod, path, kind (component, resource, message), derives, docs, fields (types, offsets, docs) and Bevy `ComponentId`; components and resources read as `DynamicStruct`/`DynamicTupleStruct` and written back from any reflected value

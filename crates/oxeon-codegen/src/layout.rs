@@ -104,8 +104,8 @@ impl<'a> LayoutCx<'a> {
             Ty::Box(inner) => return self.class(&Ty::Ref(true, inner.clone())),
             Ty::Unit | Ty::Never => Class::None,
             // `&dyn Trait`: the data pointer and the method table index.
-            // `&str`: the text's address and length.
-            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_) | Ty::Str) => {
+            // `&str` and `&[T]`: the address and the length.
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_) | Ty::Str | Ty::Slice(_)) => {
                 Class::Memory(self.layout(ty)?)
             }
             Ty::Ref(_, inner) => {
@@ -114,9 +114,6 @@ impl<'a> LayoutCx<'a> {
                 match inner.as_ref() {
                     Ty::Unknown | Ty::Infer(_) | Ty::Param(_) => {
                         return Err("uses a type that isn't known yet".to_owned());
-                    }
-                    Ty::Str | Ty::Slice(_) => {
-                        return Err(format!("uses `{}`", ty.display(self.res)));
                     }
                     _ => Class::Scalar(POINTER),
                 }
@@ -155,7 +152,7 @@ impl<'a> LayoutCx<'a> {
 
     fn compute(&self, ty: &Ty) -> Result<TyLayout> {
         match ty {
-            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Str) => {
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Str | Ty::Slice(_)) => {
                 let fields = vec![
                     ("ptr".to_owned(), Ty::Int(oxeon_types::IntTy::Usize)),
                     ("len".to_owned(), Ty::Int(oxeon_types::IntTy::Usize)),

@@ -69,4 +69,4 @@ The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error
 
 ## Not yet
 
-These parse but don't compile to WebAssembly yet: slices, `async`/`.await`, and `macro_rules!`. See [Variables and types](/docs/latest/variables-and-types/) for the types that work.
+These parse but don't compile to WebAssembly yet: `async`/`.await`, and `macro_rules!`. See [Variables and types](/docs/latest/variables-and-types/) for the types that work.

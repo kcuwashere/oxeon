@@ -162,4 +162,5 @@ fn main() {
 
 - `&str` is borrowed text: string literals, and parts of other text. `String` owns text and grows.
 - `format!` builds a `String` the way `println!` prints. `to_string()` and `parse()` convert to and from text.
-- Not yet: slicing text by position (`&s[1..3]`), and `impl Display` for your own types.
+- `&s[1..3]` is part of the text, by byte position; cutting inside a character panics.
+- Not yet: `impl Display` for your own types.

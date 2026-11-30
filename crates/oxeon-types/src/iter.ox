@@ -458,6 +458,33 @@ pub mod iter {
     }
 
     /// `v.iter()`: references to a list's elements.
+    /// Runs of elements in a row: `v.windows(2)`.
+    pub struct Windows<'a, T> { pub ptr: usize, pub len: usize, pub size: usize, pub i: usize }
+    impl<'a, T> Iterator for Windows<'a, T> {
+        type Item = &'a [T];
+        fn next(&mut self) -> Option<&'a [T]> {
+            if self.i + self.size > self.len {
+                return None;
+            }
+            let s = __slice_from(self.ptr + self.i * __size_of::<T>(), self.size);
+            self.i += 1;
+            Some(s)
+        }
+    }
+    /// Pieces of a list: `v.chunks(2)`.
+    pub struct Chunks<'a, T> { pub ptr: usize, pub len: usize, pub size: usize, pub i: usize }
+    impl<'a, T> Iterator for Chunks<'a, T> {
+        type Item = &'a [T];
+        fn next(&mut self) -> Option<&'a [T]> {
+            if self.i >= self.len {
+                return None;
+            }
+            let n = if self.len - self.i < self.size { self.len - self.i } else { self.size };
+            let s = __slice_from(self.ptr + self.i * __size_of::<T>(), n);
+            self.i += n;
+            Some(s)
+        }
+    }
     pub struct Iter<'a, T> { pub v: &'a Vec<T>, pub i: usize }
     impl<'a, T> Iterator for Iter<'a, T> {
         type Item = &'a T;

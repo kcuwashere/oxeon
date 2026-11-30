@@ -54,7 +54,27 @@ let m = &mut n;             // a mutable reference
 
 Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), at most 65,536. `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`.
 
-Slices (`&[T]`) are planned. For lists that grow, use `Vec<T>` (see [Standard library](/docs/latest/standard-library/)).
+A slice, `&[T]` (or `&mut [T]`), borrows a run of elements in a row: all of a `Vec` or an array, or part of one. A function that takes `&[T]` takes a `&Vec<T>` or a `&[T; N]` too:
+
+```oxeon
+fn sum(xs: &[i32]) -> i32 {
+    let mut t = 0;
+    for x in xs {
+        t += x;
+    }
+    t
+}
+
+fn main() {
+    let v = vec![5, 3, 8, 1];
+    let total = sum(&v) + sum(&[1, 2, 3]);
+    let middle = &v[1..3];      // [3, 8]; also &v[2..], &v[..2], &v[..=1]
+    let (left, right) = v.split_at(2);
+    println!("{} {:?} {:?} {:?}", total, middle, left, right);
+}
+```
+
+A range outside the list panics, with Rust's messages. Slices have arrays' methods (`len`, `iter`, `contains`, `first`, `get`, `sort`, `reverse`, `iter_mut`, ...), plus `split_at`, `windows` and `chunks`; `to_vec()` copies one into a `Vec`. Patterns match on their length: `[]`, `[one]`, `[first, .., last]`, `[head, rest @ ..]`. For lists that grow, use `Vec<T>` (see [Standard library](/docs/latest/standard-library/)).
 
 ## Strings
 

@@ -98,7 +98,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Functions, constants and `const fn`
 - Structs (named, tuple and unit), enums whose variants carry data, and tuples, all passed by value; references
 - `impl` blocks with associated functions and methods
-- `match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`. Every pattern form works except slice patterns
+- `match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`. Every pattern form works, slice patterns included
 - Generic functions, structs and enums, compiled once for each set of type arguments they're used with (monomorphization)
 - Traits, implemented with `impl Trait for Type`: methods through bounds (`T: Shape`, `T: A + B`), default methods, and `&dyn Trait` for values of different types behind one reference type, with a check that the trait can be used that way
 - Closures, which capture by reference (`&`, or `&mut` for variables they change) or by value with `move`. They can be called directly or passed to generic functions with `Fn`, `FnMut` and `FnOnce` bounds, and their parameter types are inferred from those bounds, so `|v| v + 1` needs no annotations
@@ -147,7 +147,6 @@ When the compiler can't compile a function yet, it skips it with a note that say
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Slices: `&[T]`, and slicing text by position
 - Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`

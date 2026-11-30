@@ -10,7 +10,7 @@ use std::collections::{HashMap, HashSet};
 
 use oxeon_syntax::ast::{self, BinaryOp, ExprKind, LitKind, PatKind, StmtKind, UnaryOp};
 use oxeon_syntax::format;
-use oxeon_types::{DefId, DefKind, IntTy, Resolution, Ty, TypeckResults};
+use oxeon_types::{DefId, DefKind, IntTy, Resolution, SliceFrom, Ty, TypeckResults};
 
 use oxeon_diagnostics::Span;
 
@@ -567,6 +567,33 @@ impl Builder<'_> {
         if self.types.string_derefs.contains(&e.span) {
             value = self.as_str(value)?;
         }
+        // `&Vec<T>` or `&[T; N]` passed as `&[T]`: its address and length.
+        if let Some(&from) = self.types.slice_coercions.get(&e.span) {
+            let Ty::Ref(m, inner) = self.ty(e)? else {
+                return Err("takes a slice of something that isn't a reference".to_owned());
+            };
+            let r = self.temp(Ty::Ref(m, inner.clone()));
+            self.assign(Place::local(r), Rvalue::Use(value));
+            let usize_ty = Ty::Int(IntTy::Usize);
+            let (ptr, len, elem) = match (from, *inner) {
+                (SliceFrom::Vec, Ty::Adt(_, args)) if args.len() == 1 => {
+                    let mut p = Place::local(r);
+                    p.projection.push(Projection::Deref);
+                    (
+                        Operand::Copy(Self::field_place(&p, "ptr", usize_ty.clone())),
+                        Operand::Copy(Self::field_place(&p, "len", usize_ty)),
+                        args[0].clone(),
+                    )
+                }
+                (SliceFrom::Array(n), Ty::Array(t, _)) => (
+                    Operand::Copy(Place::local(r)),
+                    Self::int_const(usize_ty, n as u128),
+                    *t,
+                ),
+                _ => return Err("takes a slice of something it can't".to_owned()),
+            };
+            value = self.slice_value(ptr, len, elem, m);
+        }
         let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
             return Ok(value);
         };
@@ -742,7 +769,7 @@ impl Builder<'_> {
                             Ty::Int(IntTy::Usize),
                         )));
                     }
-                    (None, "__str_from") => {
+                    (None, "__str_from" | "__slice_from" | "__slice_from_mut") => {
                         let ptr = self.expr(&args[0])?;
                         let len = self.expr(&args[1])?;
                         return Ok(self.rvalue_temp(
@@ -955,6 +982,11 @@ impl Builder<'_> {
                 None if matches!(strip_refs(&self.ty(iter)?), Ty::Array(..)) => {
                     self.for_array(label.as_ref(), pat, iter, body)
                 }
+                None if matches!(strip_refs(&self.ty(iter)?), Ty::Slice(_)) => {
+                    let mutable = matches!(self.ty(iter)?, Ty::Ref(true, _));
+                    let (ptr, len, elem) = self.seq_parts(iter, mutable)?;
+                    self.for_elements(label.as_ref(), pat, ptr, len, elem, Some(mutable), body)
+                }
                 None if self.iterator_of(iter).is_some() => {
                     self.for_iterator(label.as_ref(), pat, iter, body)
                 }
@@ -1023,6 +1055,15 @@ impl Builder<'_> {
             ExprKind::Index { .. } => Ok(Operand::Copy(self.place(e)?)),
             ExprKind::Ref { mutability, expr } => {
                 let m = *mutability == ast::Mutability::Mut;
+                // `&v[a..b]`: a slice.
+                if let ExprKind::Index { expr: base, index } = &expr.kind
+                    && matches!(index.kind, ExprKind::Range { .. })
+                {
+                    let saved = std::mem::replace(&mut self.writing, m);
+                    let r = self.range_slice(base, index, m, ty);
+                    self.writing = saved;
+                    return r;
+                }
                 let saved = std::mem::replace(&mut self.writing, m);
                 let place = self.place_or_temp(expr);
                 self.writing = saved;
@@ -1794,6 +1835,13 @@ impl Builder<'_> {
             return Ok(());
         }
         let (name, fields, named) = match ty {
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Slice(_)) => {
+                let Ty::Slice(elem) = &**inner else {
+                    unreachable!()
+                };
+                let elem = (**elem).clone();
+                return self.log_vec(place, &elem, spec, indent, out);
+            }
             Ty::Ref(_, inner) => {
                 let mut p = place;
                 p.projection.push(Projection::Deref);
@@ -2198,11 +2246,20 @@ impl Builder<'_> {
     /// `a == b`, `a < b` and friends on values that aren't numbers.
     fn compare(&mut self, op: BinaryOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Operand> {
         let operand = |b: &mut Self, e: &ast::Expr| -> Result<(Place, Ty)> {
+            // An array compared with a slice: as a slice.
+            if b.types.slice_coercions.contains_key(&e.span) {
+                let v = b.expr(e)?;
+                let Operand::Copy(place) = v else {
+                    return Err("compares a slice it can't find".to_owned());
+                };
+                let ty = b.locals[place.local.index()].ty.clone();
+                return Ok((place, ty));
+            }
             let mut place = b.place_or_temp(e)?;
             let mut ty = b.ty(e)?;
             // Down to a `&str` (text is compared through it), or a value.
             while let Ty::Ref(_, inner) = ty.clone()
-                && !matches!(*inner, Ty::Str)
+                && !matches!(*inner, Ty::Str | Ty::Slice(_))
             {
                 place.projection.push(Projection::Deref);
                 ty = *inner;
@@ -2210,7 +2267,13 @@ impl Builder<'_> {
             Ok((place, ty))
         };
         let (a, ty) = operand(self, lhs)?;
-        let (b, _) = operand(self, rhs)?;
+        let (b, rty) = operand(self, rhs)?;
+        // The slice's type, if one side was an array made a slice.
+        let ty = if matches!(rty, Ty::Ref(_, ref t) if matches!(**t, Ty::Slice(_))) {
+            rty
+        } else {
+            ty
+        };
         Ok(match op {
             BinaryOp::Eq => self.eq_places(a, b, &ty)?,
             BinaryOp::Ne => {
@@ -2289,6 +2352,12 @@ impl Builder<'_> {
         match ty {
             Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
                 self.str_call("eq_str", a, b, Ty::Bool)
+            }
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Slice(_)) => {
+                let Ty::Slice(elem) = &**inner else {
+                    unreachable!()
+                };
+                self.slice_call("elements_eq", a, b, elem, Ty::Bool)
             }
             t if Self::is_scalar(t) => {
                 if matches!(t, Ty::Unit | Ty::Never) {
@@ -2382,6 +2451,12 @@ impl Builder<'_> {
         match ty {
             Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
                 self.str_call("cmp_str", a, b, i32_ty)
+            }
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Slice(_)) => {
+                let Ty::Slice(elem) = &**inner else {
+                    unreachable!()
+                };
+                self.slice_call("elements_cmp", a, b, elem, i32_ty)
             }
             t if Self::is_scalar(t) => {
                 if matches!(t, Ty::Unit | Ty::Never) {
@@ -2804,7 +2879,27 @@ impl Builder<'_> {
             Ty::Ref(mutable, Box::new(arr_ty)),
             Rvalue::Ref(mutable, place),
         );
+        let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
+        self.for_elements(label, pat, base, len, elem, by_ref, body)
+    }
+
+    /// A loop over the `len` elements at `base`: references to them
+    /// (`by_ref`), or copies.
+    #[allow(clippy::too_many_arguments)]
+    fn for_elements(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        base: Operand,
+        len: Operand,
+        elem: Ty,
+        by_ref: Option<bool>,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let mutable = by_ref == Some(true);
         let usize_ty = Ty::Int(IntTy::Usize);
+        let base = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(base));
+        let len = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(len));
         let i = self.temp(usize_ty.clone());
         self.assign(
             Place::local(i),
@@ -2818,11 +2913,7 @@ impl Builder<'_> {
         self.current = header;
         let more = self.rvalue_temp(
             Ty::Bool,
-            Rvalue::Binary(
-                BinaryOp::Lt,
-                Operand::Copy(Place::local(i)),
-                Self::int_const(usize_ty.clone(), n as u128),
-            ),
+            Rvalue::Binary(BinaryOp::Lt, Operand::Copy(Place::local(i)), len),
         );
         self.terminate(Terminator::SwitchInt {
             discr: more,
@@ -2873,36 +2964,8 @@ impl Builder<'_> {
         Ok(Operand::unit())
     }
 
-    /// The elements of the array in `place` as a new `Vec` (cloned).
-    fn array_to_vec(&mut self, place: Place, elem: &Ty, n: u64) -> Result<Local> {
-        let vec_def = self
-            .res
-            .defs
-            .iter()
-            .position(|d| d.kind == DefKind::Struct && d.name == "Vec")
-            .map(|i| DefId(i as u32))
-            .ok_or("uses a `Vec`, which is missing")?;
-        let vec_ty = Ty::Adt(vec_def, vec![elem.clone()]);
-        let with_capacity = self.vec_method(vec_def, "with_capacity")?;
-        let push = self.vec_method(vec_def, "push")?;
-        let cap = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
-        let new = self.call_with(with_capacity, vec![elem.clone()], vec![cap], vec_ty.clone());
-        let v = self.temp(vec_ty.clone());
-        self.assign(Place::local(v), Rvalue::Use(new));
-        for i in 0..n {
-            let e = Self::field_place(&place, &i.to_string(), elem.clone());
-            let value = self.clone_place(e, elem)?;
-            let r = self.rvalue_temp(
-                Ty::Ref(true, Box::new(vec_ty.clone())),
-                Rvalue::Ref(true, Place::local(v)),
-            );
-            self.call_with(push, vec![elem.clone()], vec![r, value], Ty::Unit);
-        }
-        Ok(v)
-    }
-
-    /// `arr.method(..)`: `Vec`'s method on a copy of the array; `sort`,
-    /// `reverse` and the like then copy the result back.
+    /// `arr.method(..)` or `s.method(..)` on a slice: `Vec`'s method, on a
+    /// `Vec` that shares the elements (never grown, nor dropped).
     fn array_method(
         &mut self,
         receiver: &ast::Expr,
@@ -2911,10 +2974,23 @@ impl Builder<'_> {
         ty: Ty,
         span: oxeon_diagnostics::Span,
     ) -> Result<Operand> {
-        let (place, elem, n, _) = self.array_place(receiver)?;
-        let copy = self.array_to_vec(place.clone(), &elem, n)?;
+        let mutable = matches!(
+            method.name.as_str(),
+            "sort"
+                | "sort_unstable"
+                | "sort_by_key"
+                | "reverse"
+                | "swap"
+                | "iter_mut"
+                | "first_mut"
+                | "last_mut"
+                | "get_mut"
+        );
+        let (ptr, len, elem) = self.seq_parts(receiver, mutable)?;
+        let view = self.vec_view(ptr, len, &elem, mutable)?;
         if method.name == "to_vec" {
-            return Ok(Operand::Copy(Place::local(copy)));
+            let def = self.vec_method(self.vec_def()?, "to_vec")?;
+            return Ok(self.call_with(def, vec![elem], vec![view], ty));
         }
         let def = self
             .types
@@ -2923,42 +2999,382 @@ impl Builder<'_> {
             .find(|r| r.span == method.span)
             .map(|r| r.def)
             .ok_or("calls an array method it can't find")?;
-        let in_place = matches!(
-            method.name.as_str(),
-            "sort" | "sort_unstable" | "sort_by_key" | "reverse" | "swap"
-        );
-        let vec_ty = self.locals[copy.index()].ty.clone();
-        let r = self.rvalue_temp(
-            Ty::Ref(in_place, Box::new(vec_ty)),
-            Rvalue::Ref(in_place, Place::local(copy)),
-        );
-        let mut ops = vec![r];
+        let mut ops = vec![view];
         for a in args {
             ops.push(self.expr(a)?);
         }
-        let result = self.call(def, ops, ty, span);
-        if in_place {
-            // The elements back into the array.
-            let arr_ty = Ty::Array(Box::new(elem.clone()), n);
-            let dst = self.rvalue_temp(Ty::Ref(true, Box::new(arr_ty)), Rvalue::Ref(true, place));
-            let mut ptr = Place::local(copy);
-            ptr.projection.push(Projection::Field {
-                name: "ptr".to_owned(),
-                ty: Ty::Int(IntTy::Usize),
-            });
-            let usize_ty = Ty::Int(IntTy::Usize);
-            let bytes = self.intrinsic_call(
-                Intrinsic::ArrayBytes(elem),
-                vec![Self::int_const(usize_ty.clone(), n as u128)],
-                usize_ty,
-            );
-            self.intrinsic_call(
-                Intrinsic::Copy,
-                vec![dst, Operand::Copy(ptr), bytes],
-                Ty::Unit,
-            );
+        Ok(self.call(def, ops, ty, span))
+    }
+
+    /// The prelude's `Vec`.
+    fn vec_def(&self) -> Result<DefId> {
+        self.res
+            .defs
+            .iter()
+            .position(|d| d.kind == DefKind::Struct && d.name == "Vec")
+            .map(|i| DefId(i as u32))
+            .ok_or_else(|| "uses a `Vec`, which is missing".to_owned())
+    }
+
+    /// A reference to a `Vec` of the `len` elements at `ptr`, which it
+    /// doesn't own: `Vec`'s methods on an array or a slice.
+    fn vec_view(
+        &mut self,
+        ptr: Operand,
+        len: Operand,
+        elem: &Ty,
+        mutable: bool,
+    ) -> Result<Operand> {
+        let vec_def = self.vec_def()?;
+        let vec_ty = Ty::Adt(vec_def, vec![elem.clone()]);
+        let v = self.temp(vec_ty.clone());
+        self.assign(
+            Place::local(v),
+            Rvalue::Aggregate(
+                AggregateKind::Struct(vec_def),
+                vec![
+                    ("ptr".to_owned(), ptr),
+                    ("len".to_owned(), len.clone()),
+                    ("cap".to_owned(), len),
+                ],
+            ),
+        );
+        Ok(self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(vec_ty)),
+            Rvalue::Ref(mutable, Place::local(v)),
+        ))
+    }
+
+    /// A `&[T]` (or `&mut [T]`) of the `len` elements at `ptr`.
+    fn slice_value(&mut self, ptr: Operand, len: Operand, elem: Ty, mutable: bool) -> Operand {
+        self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(Ty::Slice(Box::new(elem)))),
+            Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![("ptr".to_owned(), ptr), ("len".to_owned(), len)],
+            ),
+        )
+    }
+
+    /// The address and length of the elements `e` evaluates to (a `Vec`,
+    /// an array, a slice, a `String` or text) through any references, and
+    /// their type (`u8` for text).
+    fn seq_parts(&mut self, e: &ast::Expr, mutable: bool) -> Result<(Operand, Operand, Ty)> {
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let fields = |p: &Place| {
+            (
+                Operand::Copy(Self::field_place(p, "ptr", usize_ty.clone())),
+                Operand::Copy(Self::field_place(p, "len", usize_ty.clone())),
+            )
+        };
+        let mut ty = self.ty(e)?;
+        // `v[a..b].len()`: the slice first.
+        let mut place = match &e.kind {
+            ExprKind::Index { expr: base, index }
+                if matches!(index.kind, ExprKind::Range { .. }) =>
+            {
+                ty = Ty::Ref(mutable, Box::new(ty));
+                let r = self.range_slice(base, index, mutable, ty.clone())?;
+                let t = self.temp(ty.clone());
+                self.assign(Place::local(t), Rvalue::Use(r));
+                Place::local(t)
+            }
+            _ => self.place_or_temp(e)?,
+        };
+        loop {
+            match ty {
+                // A `&[T]` or `&str` is its own address and length.
+                Ty::Ref(_, inner) if matches!(*inner, Ty::Slice(_) | Ty::Str) => {
+                    let elem = match *inner {
+                        Ty::Slice(t) => *t,
+                        _ => Ty::Int(IntTy::U8),
+                    };
+                    let (ptr, len) = fields(&place);
+                    return Ok((ptr, len, elem));
+                }
+                Ty::Ref(_, inner) | Ty::Box(inner) => {
+                    place.projection.push(Projection::Deref);
+                    ty = *inner;
+                }
+                _ => break,
+            }
         }
-        Ok(result)
+        match ty {
+            Ty::Array(elem, n) => {
+                let n = Self::array_len(n)?;
+                let arr_ty = Ty::Array(elem.clone(), n);
+                let r = self.rvalue_temp(
+                    Ty::Ref(mutable, Box::new(arr_ty)),
+                    Rvalue::Ref(mutable, place),
+                );
+                Ok((r, Self::int_const(usize_ty, n as u128), *elem))
+            }
+            Ty::Adt(d, _) if self.res.def(d).name == "String" => {
+                let bytes = Ty::Adt(self.vec_def()?, vec![Ty::Int(IntTy::U8)]);
+                let (ptr, len) = fields(&Self::field_place(&place, "vec", bytes));
+                Ok((ptr, len, Ty::Int(IntTy::U8)))
+            }
+            Ty::Adt(d, args) if self.res.def(d).name == "Vec" && args.len() == 1 => {
+                let (ptr, len) = fields(&place);
+                Ok((ptr, len, args[0].clone()))
+            }
+            other => Err(format!("takes a slice of `{}`", other.display(self.res))),
+        }
+    }
+
+    /// Goes on when `ok`; otherwise panics with `texts` around `values`
+    /// (`usize`s).
+    fn check_or_panic(
+        &mut self,
+        ok: Operand,
+        texts: &[&str],
+        values: Vec<Operand>,
+        span: oxeon_diagnostics::Span,
+    ) {
+        let good = self.new_block();
+        let bad = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr: ok,
+            targets: vec![(0, bad)],
+            otherwise: good,
+        });
+        self.current = bad;
+        let mut out = LogArgs::default();
+        let mut values = values.into_iter();
+        for t in texts {
+            out.text(t);
+            if let Some(v) = values.next() {
+                out.pieces.push(format::Piece::Arg(format::Spec::default()));
+                out.operands.push(v);
+                out.kinds.push(format::ArgKind::Usize);
+            }
+        }
+        self.panic(out, span);
+        self.current = good;
+    }
+
+    /// `&v[a..b]`, `&s[..n]`: the elements (or text) from `a` up to `b`,
+    /// which must be in range (and, in text, between characters).
+    fn range_slice(
+        &mut self,
+        base: &ast::Expr,
+        range: &ast::Expr,
+        mutable: bool,
+        ty: Ty,
+    ) -> Result<Operand> {
+        let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } = &range.kind
+        else {
+            return Err("slices with something that isn't a range".to_owned());
+        };
+        let span = base.span.to(range.span);
+        let text = matches!(strip_refs(&ty), Ty::Str);
+        let (ptr, len, elem) = self.seq_parts(base, mutable)?;
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let ptr = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(ptr));
+        let len = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(len));
+        let a = match start {
+            Some(s) => self.expr(s)?,
+            None => Self::int_const(usize_ty.clone(), 0),
+        };
+        let a = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(a));
+        let b = match end {
+            Some(e) if *inclusive => {
+                let b = self.expr(e)?;
+                let one = Self::int_const(usize_ty.clone(), 1);
+                self.rvalue_temp(usize_ty.clone(), Rvalue::Binary(BinaryOp::Add, b, one))
+            }
+            Some(e) => self.expr(e)?,
+            None => len.clone(),
+        };
+        let b = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(b));
+        let what = if text { "text" } else { "slice" };
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Le, b.clone(), len.clone()),
+        );
+        let end_msg = format!(" out of range for {what} of length ");
+        self.check_or_panic(
+            ok,
+            &["range end index ", &end_msg],
+            vec![b.clone(), len.clone()],
+            span,
+        );
+        let ok = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Le, a.clone(), b.clone()));
+        let start_msg = format!("{what} index starts at ");
+        self.check_or_panic(
+            ok,
+            &[&start_msg, " but ends at "],
+            vec![a.clone(), b.clone()],
+            span,
+        );
+        if text {
+            for at in [a.clone(), b.clone()] {
+                self.char_boundary_check(ptr.clone(), len.clone(), at, span);
+            }
+        }
+        let first = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![ptr, a.clone()],
+            usize_ty.clone(),
+        );
+        let n = self.rvalue_temp(usize_ty, Rvalue::Binary(BinaryOp::Sub, b, a));
+        Ok(self.rvalue_temp(
+            ty,
+            Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![("ptr".to_owned(), first), ("len".to_owned(), n)],
+            ),
+        ))
+    }
+
+    /// Panics unless byte `at` of the text at `ptr` starts a character (or
+    /// is its end).
+    fn char_boundary_check(
+        &mut self,
+        ptr: Operand,
+        len: Operand,
+        at: Operand,
+        span: oxeon_diagnostics::Span,
+    ) {
+        let u8_ty = Ty::Int(IntTy::U8);
+        let inside = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, at.clone(), len));
+        let look = self.new_block();
+        let done = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr: inside,
+            targets: vec![(0, done)],
+            otherwise: look,
+        });
+        self.current = look;
+        let r = self.intrinsic_call(
+            Intrinsic::ElementRef(u8_ty.clone()),
+            vec![ptr, at.clone()],
+            Ty::Ref(false, Box::new(u8_ty.clone())),
+        );
+        let Operand::Copy(mut p) = r else {
+            unreachable!("intrinsic results are places")
+        };
+        p.projection.push(Projection::Deref);
+        let top = self.rvalue_temp(
+            u8_ty.clone(),
+            Rvalue::Binary(
+                BinaryOp::BitAnd,
+                Operand::Copy(p),
+                Self::int_const(u8_ty.clone(), 0xC0),
+            ),
+        );
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Ne, top, Self::int_const(u8_ty, 0x80)),
+        );
+        self.check_or_panic(
+            ok,
+            &["byte index ", " is not a char boundary"],
+            vec![at],
+            span,
+        );
+        self.goto(done);
+        self.current = done;
+    }
+
+    /// Calls `Vec::name(&a, &b)` on the elements of the slices in `a` and
+    /// `b` (`elements_eq`, `elements_cmp`).
+    fn slice_call(
+        &mut self,
+        name: &str,
+        a: Place,
+        b: Place,
+        elem: &Ty,
+        ret: Ty,
+    ) -> Result<Operand> {
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let mut views = Vec::new();
+        for p in [a, b] {
+            let ptr = Operand::Copy(Self::field_place(&p, "ptr", usize_ty.clone()));
+            let len = Operand::Copy(Self::field_place(&p, "len", usize_ty.clone()));
+            views.push(self.vec_view(ptr, len, elem, false)?);
+        }
+        let def = self.vec_method(self.vec_def()?, name)?;
+        Ok(self.call_with(def, vec![elem.clone()], views, ret))
+    }
+
+    /// The place of the `&[T]` a `[T]` place is behind.
+    fn fat_place(place: &Place) -> Result<Place> {
+        let mut fat = place.clone();
+        match fat.projection.pop() {
+            Some(Projection::Deref) => Ok(fat),
+            _ => Err("matches a slice that isn't behind a reference".to_owned()),
+        }
+    }
+
+    /// The elements a slice pattern names, with their positions in a slice
+    /// of `len` elements, and the place of the `rest @ ..` slice if any.
+    #[allow(clippy::type_complexity)]
+    fn slice_pattern_places<'p>(
+        &mut self,
+        pats: &'p [ast::Pat],
+        fat: &Place,
+        elem: &Ty,
+    ) -> Result<(Vec<(&'p ast::Pat, Place)>, Option<(&'p ast::Pat, Place)>)> {
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let ptr = Operand::Copy(Self::field_place(fat, "ptr", usize_ty.clone()));
+        let len = Operand::Copy(Self::field_place(fat, "len", usize_ty.clone()));
+        let is_rest = |p: &ast::Pat| matches!(p.kind, PatKind::Rest) || Self::is_rest_binding(p);
+        let rest = pats.iter().position(is_rest);
+        let mut out = Vec::new();
+        let mut rest_place = None;
+        for (i, p) in pats.iter().enumerate() {
+            if Some(i) == rest {
+                if Self::is_rest_binding(p) {
+                    let after = (pats.len() - i - 1) as u128;
+                    let n = self.rvalue_temp(
+                        usize_ty.clone(),
+                        Rvalue::Binary(
+                            BinaryOp::Sub,
+                            len.clone(),
+                            Self::int_const(usize_ty.clone(), after + i as u128),
+                        ),
+                    );
+                    let first = self.intrinsic_call(
+                        Intrinsic::ElementRef(elem.clone()),
+                        vec![ptr.clone(), Self::int_const(usize_ty.clone(), i as u128)],
+                        usize_ty.clone(),
+                    );
+                    let s = self.slice_value(first, n, elem.clone(), false);
+                    let Operand::Copy(sp) = s else {
+                        unreachable!("temps are places")
+                    };
+                    rest_place = Some((p, sp));
+                }
+                continue;
+            }
+            let at = match rest {
+                Some(r) if i > r => self.rvalue_temp(
+                    usize_ty.clone(),
+                    Rvalue::Binary(
+                        BinaryOp::Sub,
+                        len.clone(),
+                        Self::int_const(usize_ty.clone(), (pats.len() - i) as u128),
+                    ),
+                ),
+                _ => Self::int_const(usize_ty.clone(), i as u128),
+            };
+            let r = self.intrinsic_call(
+                Intrinsic::ElementRef(elem.clone()),
+                vec![ptr.clone(), at],
+                Ty::Ref(false, Box::new(elem.clone())),
+            );
+            let Operand::Copy(mut place) = r else {
+                unreachable!("intrinsic results are places")
+            };
+            place.projection.push(Projection::Deref);
+            out.push((p, place));
+        }
+        Ok((out, rest_place))
     }
 
     /// `T` for a `Vec<T>` or a reference to one.
@@ -2991,6 +3407,32 @@ impl Builder<'_> {
         let vec_ty = self.ty(vec)?;
         if let Ty::Array(elem, n) = strip_refs(&vec_ty).clone() {
             return self.array_index_place(vec, index, &elem, n);
+        }
+        if matches!(strip_refs(&vec_ty), Ty::Slice(_)) {
+            let mutable = self.writing;
+            let (ptr, len, elem) = self.seq_parts(vec, mutable)?;
+            let len = self.rvalue_temp(Ty::Int(IntTy::Usize), Rvalue::Use(len));
+            let i = self.expr(index)?;
+            let ok = self.rvalue_temp(
+                Ty::Bool,
+                Rvalue::Binary(BinaryOp::Lt, i.clone(), len.clone()),
+            );
+            self.check_or_panic(
+                ok,
+                &["index out of bounds: the len is ", " but the index is "],
+                vec![len, i.clone()],
+                vec.span.to(index.span),
+            );
+            let element = self.intrinsic_call(
+                Intrinsic::ElementRef(elem.clone()),
+                vec![ptr, i],
+                Ty::Ref(mutable, Box::new(elem)),
+            );
+            let Operand::Copy(mut p) = element else {
+                unreachable!("intrinsic results are places")
+            };
+            p.projection.push(Projection::Deref);
+            return Ok(p);
         }
         let elem = self
             .vec_elem(&vec_ty)
@@ -4098,6 +4540,36 @@ impl Builder<'_> {
                 }
                 Ok(())
             }
+            // `[a, .., z]` on a slice: its length, then the elements.
+            PatKind::Slice(ps) if matches!(ty, Ty::Slice(_)) => {
+                let Ty::Slice(elem) = ty.clone() else {
+                    unreachable!()
+                };
+                let fat = Self::fat_place(&place)?;
+                let usize_ty = Ty::Int(IntTy::Usize);
+                let len = Operand::Copy(Self::field_place(&fat, "len", usize_ty.clone()));
+                let rest = ps
+                    .iter()
+                    .any(|p| matches!(p.kind, PatKind::Rest) || Self::is_rest_binding(p));
+                let fixed = ps.len() - usize::from(rest);
+                let op = if rest { BinaryOp::Ge } else { BinaryOp::Eq };
+                let ok = self.rvalue_temp(
+                    Ty::Bool,
+                    Rvalue::Binary(op, len, Self::int_const(usize_ty, fixed as u128)),
+                );
+                let next = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: ok,
+                    targets: vec![(0, fail)],
+                    otherwise: next,
+                });
+                self.current = next;
+                let (elems, _) = self.slice_pattern_places(ps, &fat, &elem)?;
+                for (p, place) in elems {
+                    self.test(p, place, (*elem).clone(), fail)?;
+                }
+                Ok(())
+            }
             PatKind::Slice(_) => Err("uses a slice pattern".to_owned()),
             PatKind::MacroCall(_) => Err("uses a macro in a pattern".to_owned()),
         }
@@ -4224,6 +4696,20 @@ impl Builder<'_> {
                 let fields = Self::tuple_fields(&ty);
                 for (p, name, fty) in Self::sequence(ps, &fields)? {
                     self.bind_pat(p, Self::field_place(&place, &name, fty.clone()), fty)?;
+                }
+                Ok(())
+            }
+            PatKind::Slice(ps) if matches!(ty, Ty::Slice(_)) => {
+                let Ty::Slice(elem) = ty.clone() else {
+                    unreachable!()
+                };
+                let fat = Self::fat_place(&place)?;
+                let (elems, rest) = self.slice_pattern_places(ps, &fat, &elem)?;
+                for (p, place) in elems {
+                    self.bind_pat(p, place, (*elem).clone())?;
+                }
+                if let Some((p, place)) = rest {
+                    self.bind_pat(p, place, Ty::Ref(false, Box::new(Ty::Slice(elem))))?;
                 }
                 Ok(())
             }

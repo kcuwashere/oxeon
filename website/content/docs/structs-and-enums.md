@@ -67,7 +67,7 @@ pub fn total_area() -> f32 {
 
 ## Patterns
 
-`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs and enums. Slice patterns are planned.
+`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs, enums, arrays and slices (`[first, .., last]`).
 
 ```oxeon,fragment
 let n = 42;

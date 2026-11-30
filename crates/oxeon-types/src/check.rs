@@ -422,6 +422,15 @@ pub struct TraitImpl {
     pub methods: Vec<(String, DefId)>,
 }
 
+/// What a slice was made from, where the checker found a coercion to one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SliceFrom {
+    /// `&v` for a `v: Vec<T>` (`as_slice()`).
+    Vec,
+    /// `&a` for an `a: [T; N]`: its address, and `N`.
+    Array(u64),
+}
+
 /// What the checker learned about a file.
 #[derive(Debug, Default)]
 pub struct TypeckResults {
@@ -462,6 +471,8 @@ pub struct TypeckResults {
     /// `str`'s methods called on a `String` (`s.contains("x")`), by the
     /// call's span: on `s.as_str()`.
     pub string_methods: HashSet<Span>,
+    /// `&Vec<T>` and `&[T; N]` passed as `&[T]`, by the expression's span.
+    pub slice_coercions: HashMap<Span, SliceFrom>,
     /// Each function's return type, as the checker lowered it (it knows
     /// `Self::Output` in an impl).
     pub fn_returns: HashMap<DefId, Ty>,
@@ -1407,10 +1418,10 @@ impl<'a> Tables<'a> {
             }
             Ty::Unit => Ok(()),
             Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.printable(t, kind)),
-            Ty::Array(_, _) if kind != format::Kind::Debug => {
+            Ty::Array(_, _) | Ty::Slice(_) if kind != format::Kind::Debug => {
                 Err(NotPrintable::Trait(ty.display(self.res), kind))
             }
-            Ty::Array(t, _) => self.printable(t, format::Kind::Debug),
+            Ty::Array(t, _) | Ty::Slice(t) => self.printable(t, format::Kind::Debug),
             Ty::Adt(..) if is_entity(ty, self.res) => scalar(format::ArgKind::Entity),
             Ty::Adt(d, _) if Some(*d) == prelude_struct(self.res, "String") => {
                 scalar(format::ArgKind::Str)
@@ -2025,6 +2036,7 @@ struct FnCx<'t, 'a> {
     array_methods: Vec<Span>,
     string_derefs: Vec<Span>,
     string_methods: Vec<Span>,
+    slice_coercions: Vec<(Span, SliceFrom)>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
     /// The `Self` type of a trait method called as `T::f(..)`.
@@ -2069,6 +2081,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             array_methods: Vec::new(),
             string_derefs: Vec::new(),
             string_methods: Vec::new(),
+            slice_coercions: Vec::new(),
             expected: None,
             branches: None,
             explicit_type_args: Vec::new(),
@@ -2319,6 +2332,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let _ = m1;
             self.string_derefs.push(span);
             a = Ty::Ref(false, Box::new(Ty::Str));
+        }
+        // `&Vec<T>` or `&[T; N]` where `&[T]` is expected: a slice of it.
+        if let (Ty::Ref(m1, ai), Ty::Ref(m2, ei)) = (&a, &e)
+            && (*m1 || !*m2)
+            && let Ty::Slice(elem) = self.shallow(ei)
+        {
+            let from = match self.shallow(ai) {
+                Ty::Adt(d, args) if Some(d) == self.t.vec_def && args.len() == 1 => {
+                    self.unify(&args[0], &elem);
+                    Some(SliceFrom::Vec)
+                }
+                Ty::Array(t, n) if n != ARRAY_LEN_UNKNOWN => {
+                    self.unify(&t, &elem);
+                    Some(SliceFrom::Array(n))
+                }
+                _ => None,
+            };
+            if let Some(from) = from {
+                self.slice_coercions.push((span, from));
+                return;
+            }
         }
         let ok = match (&a, &e) {
             // `&T` (or `&mut T`) where `&dyn Trait` is expected, for a type
@@ -2702,6 +2736,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.string_derefs.extend(self.string_derefs.iter().copied());
         out.string_methods
             .extend(self.string_methods.iter().copied());
+        out.slice_coercions
+            .extend(self.slice_coercions.iter().copied());
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
     }
@@ -2713,7 +2749,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
             Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::Str => true,
-            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) => self.comparable(t, ordered),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => {
+                self.comparable(t, ordered)
+            }
             Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t, ordered)),
             Ty::Adt(d, args) => {
                 let derived = Some(*d) == self.t.vec_def
@@ -3100,8 +3138,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 {
                     return Ty::Ref(method.name == "iter_mut", Box::new(base));
                 }
-                // Methods on arrays: `Vec`'s, on a copy of the array.
-                if let Ty::Array(elem, _) = &base {
+                // Methods on arrays and slices: `Vec`'s, on a `Vec` that
+                // points at their elements.
+                if let Ty::Array(elem, _) | Ty::Slice(elem) = &base {
                     let elem = (**elem).clone();
                     let vec = self.t.vec_def.map(|v| Ty::Adt(v, vec![elem.clone()]));
                     if method.name == "to_vec" && args.is_empty() {
@@ -3114,17 +3153,53 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         "len"
                             | "is_empty"
                             | "iter"
+                            | "iter_mut"
                             | "contains"
                             | "first"
                             | "last"
+                            | "first_mut"
+                            | "last_mut"
                             | "get"
+                            | "get_mut"
                             | "binary_search"
                             | "sort"
                             | "sort_unstable"
                             | "sort_by_key"
                             | "reverse"
                             | "swap"
+                            | "split_at"
+                            | "windows"
+                            | "chunks"
                     );
+                    // Changing the elements of a `&[T]`.
+                    let changes = matches!(
+                        name,
+                        "iter_mut"
+                            | "first_mut"
+                            | "last_mut"
+                            | "get_mut"
+                            | "sort"
+                            | "sort_unstable"
+                            | "sort_by_key"
+                            | "reverse"
+                            | "swap"
+                    );
+                    if changes
+                        && matches!(base, Ty::Slice(_))
+                        && matches!(self.deep(&recv), Ty::Ref(false, _))
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                format!(
+                                    "cannot borrow the elements of a `&{}` as mutable",
+                                    base.display(self.t.res)
+                                ),
+                                receiver.span,
+                            )
+                            .with_code("E0596")
+                            .with_help(format!("`{name}` changes the elements: take a `&mut [T]`")),
+                        );
+                    }
                     if let (true, Some(vec_ty), Some(v)) = (allowed, vec, self.t.vec_def)
                         && let Some(m) = self.t.method(v, name)
                     {
@@ -3136,7 +3211,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let recv = Ty::Ref(true, Box::new(vec_ty));
                         return self.call(m, args, Some(&recv), e.span);
                     }
-                    if name != "clone" {
+                    // Without the prelude (some tests) there's no `Vec`.
+                    if name != "clone" && self.t.vec_def.is_some() {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 format!(
@@ -3146,7 +3222,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 method.span,
                             )
                             .with_code("E0599")
-                            .with_help("arrays have `len`, `iter`, `contains`, `sort`, `reverse`, `swap` and the like; `to_vec()` gives a `Vec` with all its methods"),
+                            .with_help("arrays and slices have `len`, `iter`, `contains`, `sort`, `reverse`, `swap`, `windows` and the like; `to_vec()` gives a `Vec` with all its methods"),
                         );
                         for a in args {
                             self.expr(a);
@@ -3302,8 +3378,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .any(|&i| self.t.range_def(i) == Some(d)),
                     _ => false,
                 };
+                // A range of positions is of `usize`s.
+                if is_range {
+                    match self.shallow(&idx) {
+                        Ty::Range(t) => {
+                            self.unify(&t, &Ty::Int(IntTy::Usize));
+                        }
+                        Ty::Adt(_, args) => {
+                            if let Some(t) = args.first() {
+                                self.unify(t, &Ty::Int(IntTy::Usize));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 match base {
                     Ty::Array(t, _) | Ty::Slice(t) if is_range => Ty::Slice(t),
+                    // `&v[1..3]`, `&s[..4]`: a slice of a list, or of text.
+                    Ty::Adt(d, targs)
+                        if is_range && Some(d) == self.t.vec_def && !targs.is_empty() =>
+                    {
+                        Ty::Slice(Box::new(targs[0].clone()))
+                    }
+                    Ty::Str if is_range => Ty::Str,
+                    Ty::Adt(d, _) if is_range && Some(d) == self.t.string_def => Ty::Str,
                     // `v[i]` on a `Vec<T>`.
                     Ty::Adt(d, targs) if self.t.res.def(d).name == "Vec" && !targs.is_empty() => {
                         if let Ty::Infer(v) = self.shallow(&idx)
@@ -4302,10 +4400,32 @@ impl<'t, 'a> FnCx<'t, 'a> {
             | BinaryOp::Le
             | BinaryOp::Gt
             | BinaryOp::Ge => {
+                // `s == &[1, 2]`: the array (or `Vec`) as a slice.
+                for (a, b, side) in [(&l, &r, rhs), (&r, &l, lhs)] {
+                    let (a, b) = (self.shallow(a), self.shallow(b));
+                    if let (Ty::Ref(_, ai), Ty::Ref(..)) = (&a, &b)
+                        && let Ty::Slice(elem) = self.shallow(ai)
+                        && matches!(self.shallow(b.strip_refs()), Ty::Array(..) | Ty::Adt(..))
+                        && matches!(b, Ty::Ref(_, ref bi) if !matches!(**bi, Ty::Ref(..)))
+                    {
+                        let want = Ty::Ref(false, Box::new(Ty::Slice(elem)));
+                        self.coerce(&b, &want, side.span);
+                    }
+                }
                 let (l, r) = (
                     self.shallow(&l).strip_refs().clone(),
                     self.shallow(&r).strip_refs().clone(),
                 );
+                let r = if let (Ty::Slice(_), Ty::Array(t, _)) = (&l, &r) {
+                    Ty::Slice(t.clone())
+                } else {
+                    r
+                };
+                let l = if let (Ty::Array(t, _), Ty::Slice(_)) = (&l, &r) {
+                    Ty::Slice(t.clone())
+                } else {
+                    l
+                };
                 if !self.unify(&l, &r) {
                     self.mismatch(&l, &r, rhs.span);
                 }
@@ -4396,7 +4516,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     _ => Ty::Unknown,
                 };
                 for p in ps {
-                    self.pat(p, &elem, by_ref);
+                    // `rest @ ..` on a slice: the elements between, as a slice.
+                    let rest = matches!(&p.kind, PatKind::Ident { sub: Some(s), .. } if matches!(s.kind, PatKind::Rest));
+                    if rest && matches!(expected, Ty::Slice(_)) {
+                        self.pat(p, &Ty::Slice(Box::new(elem.clone())), by_ref);
+                    } else {
+                        self.pat(p, &elem, by_ref);
+                    }
                 }
             }
             PatKind::TupleStruct { path, elems } => {

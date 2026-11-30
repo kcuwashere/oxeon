@@ -147,6 +147,30 @@ impl<T> Vec<T> {
     fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
     /// The elements to change, for `for x in v.iter_mut()`.
     pub fn iter_mut(&mut self) -> &mut Vec<T> { self }
+    /// The elements, as a slice.
+    pub fn as_slice(&self) -> &[T] { __slice_from(self.ptr, self.len) }
+    /// The elements, as a slice to change.
+    pub fn as_mut_slice(&mut self) -> &mut [T] { __slice_from_mut(self.ptr, self.len) }
+    /// A new `Vec` with clones of the elements (as on a slice).
+    pub fn to_vec(&self) -> Vec<T> where T: Clone { self.clone() }
+    /// The elements before `mid`, and the rest.
+    pub fn split_at(&self, mid: usize) -> (&[T], &[T]) {
+        if mid > self.len { panic!("mid > len"); }
+        let size = __size_of::<T>();
+        (__slice_from(self.ptr, mid), __slice_from(self.ptr + mid * size, self.len - mid))
+    }
+    /// Every run of `size` elements in a row, overlapping: `[1, 2, 3]`
+    /// gives `[1, 2]` and `[2, 3]`.
+    pub fn windows(&self, size: usize) -> iter::Windows<T> {
+        if size == 0 { panic!("window size must be non-zero"); }
+        iter::Windows { ptr: self.ptr, len: self.len, size: size, i: 0 }
+    }
+    /// The elements `size` at a time, the last piece maybe shorter:
+    /// `[1, 2, 3]` by 2 gives `[1, 2]` and `[3]`.
+    pub fn chunks(&self, size: usize) -> iter::Chunks<T> {
+        if size == 0 { panic!("chunk size must be non-zero"); }
+        iter::Chunks { ptr: self.ptr, len: self.len, size: size, i: 0 }
+    }
     /// A copy of the list, cloning each element.
     pub fn clone(&self) -> Vec<T> where T: Clone {
         let mut out = Vec::with_capacity(self.len);
@@ -438,6 +462,10 @@ pub fn __mut<'a, T>(addr: usize) -> &'a mut T { panic!() }
 pub fn __copy(dst: usize, src: usize, len: usize) { panic!() }
 /// The box owning the value at `addr`.
 pub fn __box<T>(addr: usize) -> Box<T> { panic!() }
+/// The slice of `len` elements at `ptr`.
+pub fn __slice_from<'a, T>(ptr: usize, len: usize) -> &'a [T] { panic!() }
+/// The slice of `len` elements at `ptr`, to change.
+pub fn __slice_from_mut<'a, T>(ptr: usize, len: usize) -> &'a mut [T] { panic!() }
 // One WebAssembly instruction each, on `u32`/`u64` or `f32`/`f64`.
 pub fn __popcnt<T>(x: T) -> T { panic!() }
 pub fn __clz<T>(x: T) -> T { panic!() }
