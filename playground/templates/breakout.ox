@@ -50,20 +50,31 @@ fn build_wall(commands: &mut Commands, arena: &Arena, round: &mut Round) {
         let hue = row as f32 / ROWS as f32 * 5.0;
         for column in 0..COLUMNS {
             commands.spawn((
-                Transform::from_xyz(left + column as f32 * width, top - row as f32 * (height + 6.0), 0.0),
+                Transform::from_xyz(
+                    left + column as f32 * width,
+                    top - row as f32 * (height + 6.0),
+                    0.0,
+                ),
                 Draw::rect(width - 6.0, height).color(
                     0.6 + 0.4 * hue.cos(),
                     0.6 + 0.4 * (hue + 2.1).cos(),
                     0.6 + 0.4 * (hue + 4.2).cos(),
                 ),
-                Brick { points: (ROWS - row) as f32 },
+                Brick {
+                    points: (ROWS - row) as f32,
+                },
             ));
         }
     }
     round.bricks = ROWS * COLUMNS;
 }
 
-fn setup(mut commands: Commands, arena: Res<Arena>, mut round: ResMut<Round>, mut background: ResMut<Background>) {
+fn setup(
+    mut commands: Commands,
+    arena: Res<Arena>,
+    mut round: ResMut<Round>,
+    mut background: ResMut<Background>,
+) {
     background.r = 0.05;
     background.g = 0.05;
     background.b = 0.12;
@@ -80,7 +91,11 @@ fn setup(mut commands: Commands, arena: Res<Arena>, mut round: ResMut<Round>, mu
         Ball { vx: 0.0, vy: 0.0 },
     ));
     let top = arena.height * 0.5 - 30.0;
-    commands.spawn((Transform::from_xyz(-arena.width * 0.4, top, 0.0), Number::new(0.0).size(28.0), Counter { lives: false }));
+    commands.spawn((
+        Transform::from_xyz(-arena.width * 0.4, top, 0.0),
+        Number::new(0.0).size(28.0),
+        Counter { lives: false },
+    ));
     commands.spawn((
         Transform::from_xyz(arena.width * 0.4, top, 0.0),
         Number::new(3.0).size(28.0).color(1.0, 0.45, 0.45),
@@ -186,7 +201,11 @@ fn play(
                 round.bricks -= 1;
                 ball.vx *= 1.02;
                 ball.vy *= 1.02;
-                sounds.write(Sound::tone(600.0 + brick.points * 80.0, 0.08).wave(Wave::Square).volume(0.2));
+                sounds.write(
+                    Sound::tone(600.0 + brick.points * 80.0, 0.08)
+                        .wave(Wave::Square)
+                        .volume(0.2),
+                );
                 break;
             }
         }
@@ -203,7 +222,10 @@ fn play(
             round.serving = true;
             sounds.write(Sound::tone(300.0, 0.4).wave(Wave::Sawtooth).slide_to(80.0));
             if round.lives <= 0.0 {
-                info!("Game over! Score {}. Press Restart to play again.", round.score);
+                info!(
+                    "Game over! Score {}. Press Restart to play again.",
+                    round.score
+                );
             } else {
                 warn!("Missed! {} lives left", round.lives);
             }
@@ -214,7 +236,11 @@ fn play(
 /// The score and lives at the top.
 fn show(round: Res<Round>, mut counters: Query<(&mut Number, &Counter)>) {
     for (mut n, counter) in &mut counters {
-        n.value = if counter.lives { round.lives } else { round.score };
+        n.value = if counter.lives {
+            round.lives
+        } else {
+            round.score
+        };
     }
 }
 

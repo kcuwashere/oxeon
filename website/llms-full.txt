@@ -487,7 +487,7 @@ The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error
 
 ### Formatting
 
-`oxeon fmt` and the editor (format on save in VS Code) lay files out in Rust's style, changing only whitespace. A file with syntax errors is left alone.
+`oxeon fmt` and the editor (format on save in VS Code, the playground's Format button) lay files out the way rustfmt lays out Rust, with its default settings: what fits in 100 columns stays on one line, within rustfmt's limits for call arguments, struct literals, arrays and method chains, and what doesn't breaks one item per line with a trailing comma. Comments and single blank lines stay. Two things rustfmt does are left out: `use` items keep their order, and a return isn't given a `;`. A file with syntax errors is left alone.
 
 ### Not yet
 
@@ -1775,6 +1775,7 @@ Merged, not yet released:
 - `vec![..]` elements coerce to an expected `Box<dyn Trait>`.
 - Capabilities (`RuntimeConfig::capabilities`): logging, random numbers, commands, messages and resources can each be denied; a mod that uses a denied one is refused, naming it.
 - `oxeon run` sandbox options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`) and `oxeon.toml`.
+- The formatter lays files out as rustfmt does: long lines break (one item per line, with trailing commas), short ones join, and the last argument of a call can overflow (`spawn((`). It's also much faster on large files.
 
 ### 0.0.6 (VS Code extension 0.0.8)
 
@@ -2077,7 +2078,11 @@ struct Killed {
     points: u32,
 }
 
-fn take_hits(mut hits: MessageReader<Hit>, mut q: Query<&mut Health>, mut killed: MessageWriter<Killed>) {
+fn take_hits(
+    mut hits: MessageReader<Hit>,
+    mut q: Query<&mut Health>,
+    mut killed: MessageWriter<Killed>,
+) {
     for hit in hits.read() {
         for mut hp in &mut q {
             let was_alive = hp.0 > 0.0;
@@ -2089,7 +2094,11 @@ fn take_hits(mut hits: MessageReader<Hit>, mut q: Query<&mut Health>, mut killed
     }
 }
 
-fn score(mut kills: MessageReader<Killed>, mut score: ResMut<Score>, mut out: MessageWriter<Scored>) {
+fn score(
+    mut kills: MessageReader<Killed>,
+    mut score: ResMut<Score>,
+    mut out: MessageWriter<Scored>,
+) {
     for kill in kills.read() {
         score.added += kill.points;
         out.write(Scored { total: score.added });
@@ -2113,7 +2122,10 @@ struct Poisoned {
 
 fn infect(mut commands: Commands, q: Query<Entity, (With<Health>, Without<Poisoned>)>) {
     for entity in &q {
-        commands.entity(entity).insert(Poisoned { per_frame: 1.0, frames: 3 });
+        commands.entity(entity).insert(Poisoned {
+            per_frame: 1.0,
+            frames: 3,
+        });
     }
 }
 
@@ -2742,7 +2754,7 @@ mod combat {
     pub use damage::apply;
 }
 
-mod util;  // loads util.ox from the mod's directory
+mod util; // loads util.ox from the mod's directory
 
 use combat::damage::{self, apply as apply_damage};
 use std::collections::{HashMap, HashSet};
@@ -2944,7 +2956,10 @@ fn spawn_orbs(mut commands: Commands) {
     for i in 0..4 {
         commands.spawn((
             Transform::default(),
-            Orbit { radius: 2.0 + i as f32, speed: 1.0 },
+            Orbit {
+                radius: 2.0 + i as f32,
+                speed: 1.0,
+            },
             Regen { per_sec: 5.0 },
         ));
     }

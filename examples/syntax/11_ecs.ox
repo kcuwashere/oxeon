@@ -39,7 +39,10 @@ fn spawn_orbs(mut commands: Commands) {
     for i in 0..4 {
         commands.spawn((
             Transform::default(),
-            Orbit { radius: 2.0 + i as f32, speed: 1.0 },
+            Orbit {
+                radius: 2.0 + i as f32,
+                speed: 1.0,
+            },
             Regen { per_sec: 5.0 },
         ));
     }
