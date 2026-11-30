@@ -153,7 +153,8 @@ fn a_library_with_errors_is_reported_once() {
     let (ok, _, err) = oxeon(&d, &["build", "--wasm"]);
     assert!(!ok);
     assert_eq!(err.matches("cannot find value `sid`").count(), 1, "{err}");
-    assert!(err.contains("crates/shapes/src/area.ox:2:12"), "{err}");
+    let at = ["crates", "shapes", "src", "area.ox:2:12"].join(std::path::MAIN_SEPARATOR_STR);
+    assert!(err.contains(&format!("--> {at}")), "{err}");
     assert!(err.contains("Skipping app (`shapes` has errors)"), "{err}");
     // `tool` doesn't use it.
     assert!(d.join("target/tool.wasm").is_file());
@@ -168,9 +169,10 @@ fn fmt_formats_the_packages_files() {
     );
     let (ok, out, _) = oxeon(&d, &["fmt", "--check"]);
     assert!(!ok);
+    // `crates/shapes/src/area.ox`, with the platform's separators.
     assert_eq!(
-        out.trim(),
-        Path::new("crates/shapes/src/area.ox").display().to_string()
+        Path::new(out.trim()),
+        Path::new("crates/shapes/src/area.ox")
     );
     let (ok, _, err) = oxeon(&d, &["fmt"]);
     assert!(ok, "{err}");

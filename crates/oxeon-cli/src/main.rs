@@ -617,7 +617,7 @@ fn print_program_diagnostics(
         let (file, local) = program.map.locate(diagnostic);
         eprintln!(
             "{}",
-            local.render(&file.path.display().to_string(), &file.text, options)
+            local.render(&project::shown(&file.path), &file.text, options)
         );
     }
 }
@@ -685,7 +685,7 @@ struct SandboxArgs {
 
 /// The `oxeon.toml` for `file`: next to it, or in a folder above.
 fn find_config(file: &std::path::Path) -> Option<PathBuf> {
-    let start = std::fs::canonicalize(file).ok()?;
+    let start = oxeon_package::canonical(file).ok()?;
     start
         .ancestors()
         .skip(1)

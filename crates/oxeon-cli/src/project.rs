@@ -104,7 +104,7 @@ fn selected(project: &Project, package: Option<&str>) -> Result<Vec<usize>, Exit
         };
     }
     let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
+        .and_then(oxeon_package::canonical)
         .unwrap_or_default();
     let here = project
         .own()
@@ -413,9 +413,9 @@ fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// A path relative to the current folder when it's inside it.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
+        .and_then(oxeon_package::canonical)
         .unwrap_or_default();
     path.strip_prefix(&cwd)
         .unwrap_or(path)
