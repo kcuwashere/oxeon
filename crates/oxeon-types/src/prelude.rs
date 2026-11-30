@@ -30,10 +30,10 @@ pub fn core_prelude() -> &'static str {
 const CORE_TYPES: &str = r#"
 /// An optional value: `Some(value)` or `None`. Copied, as in Rust, when
 /// what it holds is.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub enum Option<T> { None, Some(T) }
 /// The result of something that can fail: `Ok(value)` or `Err(error)`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
 pub enum Result<T, E> { Ok(T), Err(E) }
 use Option::{None, Some};
 use Result::{Ok, Err};
@@ -143,6 +143,46 @@ impl<T> Vec<T> {
     fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
     /// The elements to change, for `for x in v.iter_mut()`.
     pub fn iter_mut(&mut self) -> &mut Vec<T> { self }
+    /// A copy of the list, cloning each element.
+    pub fn clone(&self) -> Vec<T> where T: Clone {
+        let mut out = Vec::with_capacity(self.len);
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len {
+            let e: &T = __ref(self.ptr + i * size);
+            out.push(e.clone());
+            i += 1;
+        }
+        out
+    }
+    /// `==` on lists: the same length, and equal elements. (What `a == b`
+    /// calls; use `==`.)
+    pub fn elements_eq(&self, other: &Vec<T>) -> bool where T: PartialEq {
+        if self.len != other.len { return false; }
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len {
+            let a: &T = __ref(self.ptr + i * size);
+            let b: &T = __ref(other.ptr + i * size);
+            if *a != *b { return false; }
+            i += 1;
+        }
+        true
+    }
+    /// Lists in order, as Rust compares them: element by element, then the
+    /// shorter first. -1, 0 or 1. (What `a < b` calls; use `<`.)
+    pub fn elements_cmp(&self, other: &Vec<T>) -> i32 where T: PartialOrd {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len && i < other.len {
+            let a: &T = __ref(self.ptr + i * size);
+            let b: &T = __ref(other.ptr + i * size);
+            if *a < *b { return -1; }
+            if *b < *a { return 1; }
+            i += 1;
+        }
+        if self.len < other.len { -1 } else if self.len > other.len { 1 } else { 0 }
+    }
     /// The last element, to change, if there is one.
     pub fn last_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { self.get_mut(self.len - 1) } }
     /// The first element, to change, if there is one.
@@ -445,7 +485,7 @@ impl Time {
 
 /// An entity (Bevy's `Entity`). Query it like a component, by value:
 /// `Query<(Entity, &Health)>`.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entity { bits: u64 }
 
 impl Entity {
@@ -846,7 +886,7 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
     };
     let upper = |c: &str| c.to_uppercase();
     let mut t = format!(
-        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy, Debug)]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
+        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy, Debug, PartialEq)]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
         each(&|c| format!("pub {c}: f32"), ", ")
     );
     t += &format!(
@@ -1052,7 +1092,7 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
 /// Bevy's (glam's) `Quat`: a rotation.
 const QUAT: &str = r#"
 /// Bevy's `Quat` (glam's): a rotation, as a unit quaternion.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
 
 impl Quat {

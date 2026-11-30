@@ -1222,6 +1222,9 @@ impl Emitter<'_, '_> {
                 layout,
             } => match rvalue {
                 Rvalue::Use(op) => self.copy_operand_to(op, base, offset),
+                Rvalue::Duplicate(place) => {
+                    self.copy_operand_to(&Operand::Copy(place.clone()), base, offset)
+                }
                 Rvalue::Aggregate(kind, fields) => {
                     self.aggregate(*kind, fields, base, offset, &layout)
                 }
@@ -1363,6 +1366,7 @@ impl Emitter<'_, '_> {
     fn rvalue(&mut self, rvalue: &Rvalue, ty: &Ty) -> Result<()> {
         match rvalue {
             Rvalue::Use(op) => self.operand(op),
+            Rvalue::Duplicate(place) => self.operand(&Operand::Copy(place.clone())),
             Rvalue::Binary(op, a, b) => {
                 let s = self.operand_scalar(a)?.ok_or("does arithmetic on `()`")?;
                 let rhs = self.operand_scalar(b)?;

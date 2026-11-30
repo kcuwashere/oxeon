@@ -433,6 +433,10 @@ pub struct TypeckResults {
     /// expression's span: the method they call (`Add::add` of the type's
     /// impl). Its type arguments are in [`TypeckResults::call_type_args`].
     pub operator_methods: HashMap<Span, DefId>,
+    /// `x.clone()` calls that copy the value as `#[derive(Clone)]` would
+    /// (numbers, tuples, and types that derive `Clone`), by the call's
+    /// span. The call's type is the clone's.
+    pub clones: HashSet<Span>,
     /// Each function's return type, as the checker lowered it (it knows
     /// `Self::Output` in an impl).
     pub fn_returns: HashMap<DefId, Ty>,
@@ -1633,6 +1637,13 @@ struct FnCx<'t, 'a> {
     /// Types given to `App::init_resource` (true) and `insert_resource`,
     /// checked to be the mod's resources once known.
     resource_checks: Vec<(Span, Ty, bool)>,
+    /// Comparisons (`==`, `<`, ...), checked to be of types that can be
+    /// compared once known.
+    compare_checks: Vec<(Span, Ty, BinaryOp)>,
+    /// `x.clone()` of types without a `clone` method, checked to be
+    /// cloneable once known.
+    clone_checks: Vec<(Span, Ty)>,
+    clones: Vec<Span>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
     /// The `Self` type of a trait method called as `T::f(..)`.
@@ -1671,6 +1682,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             format_checks: Vec::new(),
             pat_checks: Vec::new(),
             resource_checks: Vec::new(),
+            compare_checks: Vec::new(),
+            clone_checks: Vec::new(),
+            clones: Vec::new(),
             expected: None,
             branches: None,
             explicit_type_args: Vec::new(),
@@ -2205,8 +2219,98 @@ impl<'t, 'a> FnCx<'t, 'a> {
         for check in &self.pat_checks {
             self.check_patterns(check, out);
         }
+        for (span, ty, op) in &self.compare_checks {
+            let ty = self.finalize(ty);
+            let ordered = !matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+            if !self.comparable(&ty, ordered) {
+                let derive = if ordered {
+                    "PartialEq, PartialOrd"
+                } else {
+                    "PartialEq"
+                };
+                let mut d = Diagnostic::error(
+                    format!(
+                        "binary operation `{}` cannot be applied to type `{}`",
+                        op.symbol(),
+                        ty.display(self.t.res)
+                    ),
+                    *span,
+                )
+                .with_code("E0369");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help(format!(
+                        "add `#[derive({derive})]` to the type, to compare its values field by field"
+                    ));
+                }
+                out.diagnostics.push(d);
+            }
+        }
+        for (span, ty) in &self.clone_checks {
+            let ty = self.finalize(ty);
+            if !self.cloneable(&ty) {
+                let mut d = Diagnostic::error(
+                    format!(
+                        "no method named `clone` found for `{}`",
+                        ty.display(self.t.res)
+                    ),
+                    *span,
+                )
+                .with_code("E0599");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help("add `#[derive(Clone)]` to the type");
+                }
+                out.diagnostics.push(d);
+            }
+        }
+        out.clones.extend(self.clones.iter().copied());
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
+    }
+
+    /// Whether `==` (and, if `ordered`, `<` and friends) can compare values
+    /// of `ty`: numbers, `bool`, `char`, and what's made of them whose types
+    /// derive `PartialEq` (`PartialOrd`).
+    fn comparable(&self, ty: &Ty, ordered: bool) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::Ref(_, t) | Ty::Box(t) => self.comparable(t, ordered),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t, ordered)),
+            Ty::Adt(d, args) => {
+                let derived = Some(*d) == self.t.vec_def
+                    || if ordered {
+                        self.t.res.ord_types.contains(d)
+                    } else {
+                        self.t.res.eq_types.contains(d)
+                    };
+                derived && args.iter().all(|t| self.comparable(t, ordered))
+            }
+            Ty::Assoc(..) => match self.t.normalize(ty) {
+                Ty::Assoc(..) => true,
+                t => self.comparable(&t, ordered),
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether `x.clone()` can copy a value of `ty` without a `clone`
+    /// method of its own.
+    fn cloneable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::FnDef(_) => true,
+            Ty::Ref(mutable, _) => !mutable,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.cloneable(t)),
+            Ty::Range(t) => self.cloneable(t),
+            Ty::Adt(d, args) => {
+                self.t.res.clone_types.contains(d) && args.iter().all(|t| self.cloneable(t))
+            }
+            Ty::Assoc(..) => match self.t.normalize(ty) {
+                Ty::Assoc(..) => true,
+                t => self.cloneable(&t),
+            },
+            _ => false,
+        }
     }
 
     /// Whether values of `ty` are copied rather than moved. Unlike the borrow
@@ -2581,6 +2685,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 .collect();
                         }
                         self.call(m, args, Some(&recv), e.span)
+                    }
+                    // `x.clone()`: a copy, as `#[derive(Clone)]` makes (and
+                    // Rust's numbers and tuples have).
+                    None if method.name == "clone" && args.is_empty() => {
+                        self.clone_checks.push((method.span, base.clone()));
+                        self.clones.push(e.span);
+                        base
                     }
                     None => {
                         // `let x = 2.0; x.cos()`: the number's type isn't
@@ -3626,6 +3737,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 if !self.unify(&l, &r) {
                     self.mismatch(&l, &r, rhs.span);
                 }
+                self.compare_checks.push((span, l, op));
                 Ty::Bool
             }
             _ if self.has_operator_impls(&l, &r) => {

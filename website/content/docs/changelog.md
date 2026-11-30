@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `#[derive(PartialEq)]`, `#[derive(PartialOrd)]` and `#[derive(Clone)]`: `==`, `!=`, `<`, `<=`, `>` and `>=` compare structs and enums field by field (an enum's variants in order), and `.clone()` copies a value and what it holds. `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does, so `contains`, `sort` and `binary_search` work on them. Comparing or cloning a type without the derive is an error, as in Rust (E0369, E0599). `Vec::clone`; `Entity`, `Vec2`, `Vec3`, `Vec4` and `Quat` compare with `==`.
 - `Vec`: `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort`, `sort_unstable`, `sort_by_key`, `binary_search`, `first_mut` and `last_mut`. Bad indices panic with Rust's messages.
 - Closures inside generic functions compile, once for each instance of the function: closures whose parameters or captures have generic types (`|a: &T, b: &T| *a < *b`), and closures that call a generic closure they capture. Before, they were left out with a note.
 - `print!` and `eprint!` no longer end the line; `println!` and `eprintln!` do.

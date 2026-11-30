@@ -211,3 +211,98 @@ fn print_has_no_newline() {
     );
     assert_eq!(run(&c, "f").1, "ab1\nc\n");
 }
+
+const DERIVES: &str = r#"
+#[derive(Clone, Copy, PartialEq, PartialOrd)]
+struct P {
+    x: i32,
+    y: i32,
+}
+
+#[derive(Clone, PartialEq, PartialOrd)]
+enum Shape {
+    Dot,
+    Circle(f32),
+    Rect { w: f32, h: f32 },
+}
+
+#[derive(Clone, PartialEq)]
+struct Team {
+    id: u32,
+    scores: Vec<i32>,
+    lead: Option<P>,
+}
+
+pub fn compare() {
+    let a = P { x: 1, y: 2 };
+    let b = P { x: 1, y: 3 };
+    println!("{} {} {} {}", a == b, a != b, a < b, a >= b);
+    let s = vec![Shape::Rect { w: 1.0, h: 2.0 }, Shape::Dot, Shape::Circle(2.0), Shape::Circle(1.0)];
+    println!("{} {}", s[0] == Shape::Rect { w: 1.0, h: 2.0 }, s[2] == s[3]);
+    println!("{} {} {}", Shape::Dot < Shape::Circle(0.0), s[3] < s[2], s[0] > s[2]);
+    println!("{} {}", Some(3) == Some(3), Some(1) < None::<i32>);
+    println!("{}", (1, 'a', true) < (1, 'b', false));
+    let vs = vec![vec![1, 2], vec![1]];
+    println!("{} {}", vs[1] < vs[0], vs.contains(&vec![1]));
+    let mut ps = vec![b, a, P { x: 0, y: 9 }];
+    ps.sort();
+    for p in &ps {
+        print!("({},{}) ", p.x, p.y);
+    }
+    println!();
+}
+
+pub fn clone() {
+    let t = Team { id: 7, scores: vec![1, 2, 3], lead: Some(P { x: 1, y: 2 }) };
+    let mut u = t.clone();
+    u.scores.push(4);
+    println!("{} {} {}", t == u, t.scores.len(), u.scores.len());
+    println!("{}", t == t.clone());
+    let r = &u;
+    let c = r.clone();
+    println!("{} {}", c.id, 5.clone());
+    let shapes = vec![Shape::Circle(1.0), Shape::Dot];
+    let copy = shapes.clone();
+    println!("{}", copy == shapes);
+}
+"#;
+
+#[test]
+fn derived_comparisons() {
+    let c = compile(DERIVES);
+    assert_eq!(
+        run(&c, "compare").1,
+        "false true true false\ntrue false\ntrue true true\ntrue false\ntrue\ntrue true\n(0,9) (1,2) (1,3) \n"
+    );
+}
+
+#[test]
+fn derived_clone_copies_deeply() {
+    let c = compile(DERIVES);
+    assert_eq!(run(&c, "clone").1, "false 3 4\ntrue\n7 5\ntrue\n");
+}
+
+#[test]
+fn comparing_or_cloning_without_the_derive_is_an_error() {
+    let errors = match oxeon_compiler::compile(
+        "struct Q { x: i32 }\n\
+         pub fn f() -> bool { let a = Q { x: 1 }; let b = Q { x: 2 }; let c = a.clone(); a < b }",
+    ) {
+        Ok(_) => panic!("compiled"),
+        Err(e) => e,
+    };
+    let messages: Vec<&str> = errors.iter().map(|e| e.message.as_str()).collect();
+    assert_eq!(
+        messages,
+        [
+            "no method named `clone` found for `Q`",
+            "binary operation `<` cannot be applied to type `Q`",
+        ]
+    );
+    assert_eq!(
+        errors[1].help,
+        [
+            "add `#[derive(PartialEq, PartialOrd)]` to the type, to compare its values field by field"
+        ]
+    );
+}

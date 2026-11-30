@@ -114,6 +114,7 @@ fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
         Rvalue::Ref(false, place) => format!("&{}", place_str(place)),
         Rvalue::QueryLen(q) => format!("query_len(_{})", q.0),
         Rvalue::Discriminant(place) => format!("discriminant({})", place_str(place)),
+        Rvalue::Duplicate(place) => format!("duplicate {}", place_str(place)),
         Rvalue::MakeDyn {
             value,
             ty,

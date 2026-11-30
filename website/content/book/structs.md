@@ -1,6 +1,6 @@
 # Structs
 
-> Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy and Default.
+> Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy, PartialEq, PartialOrd and Default.
 
 ## Defining and using a struct
 
@@ -87,7 +87,9 @@ Functions without `self` are called on the type: `Counter::new()`. Inside an `im
 `#[derive(..)]` gives a struct standard behavior:
 
 - `Debug` lets `{:?}` print it.
-- `Clone` and `Copy` make it copied rather than moved (see [Ownership](/book/ownership/)).
+- `Clone` gives it `.clone()`, a copy of the value and everything it holds.
+- `Copy` makes it copied rather than moved (see [Ownership](/book/ownership/)). A `Copy` type is `Clone` too.
+- `PartialEq` lets `==` and `!=` compare two values, field by field. `PartialOrd` adds `<`, `<=`, `>` and `>=`, which compare the fields in order, the first that differs deciding.
 - `Default` lets a mod's resources start at their defaults (`app.init_resource::<T>()`, in [Resources, commands and messages](/book/resources-commands-messages/)).
 
 ```oxeon,program
@@ -111,3 +113,41 @@ Stats { attack: 5, defense: 2 }
 ```
 
 `{:#?}` prints it over several lines, indented.
+
+Comparing, and cloning a struct that holds a list:
+
+```oxeon,program
+#[derive(Clone, PartialEq, PartialOrd)]
+struct Version {
+    major: u32,
+    minor: u32,
+}
+
+#[derive(Clone, PartialEq)]
+struct Save {
+    level: u32,
+    items: Vec<u32>,
+}
+
+fn main() {
+    let a = Version { major: 1, minor: 4 };
+    let b = Version { major: 1, minor: 10 };
+    println!("{} {} {}", a == b, a < b, a.clone() == a);
+
+    let save = Save { level: 3, items: vec![7, 9] };
+    let mut copy = save.clone();
+    copy.items.push(12);
+    println!("{} {} {}", save == copy, save.items.len(), copy.items.len());
+}
+```
+
+```text,output
+false true true
+false 2 3
+```
+
+Comparing or cloning a type without the derive is an error, as in Rust, with a hint to add it:
+
+```text
+error[E0369]: binary operation `==` cannot be applied to type `Version`
+```

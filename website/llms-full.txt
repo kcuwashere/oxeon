@@ -825,7 +825,7 @@ pub fn far(x: f32, y: f32) -> bool {
 
 Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
 
-`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Debug)]` lets logging macros print it with `{:?}`.
+`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Clone)]` alone gives it `.clone()`, which copies what it holds too (a `Vec` field gets a copy of its own). `#[derive(PartialEq)]` lets `==` and `!=` compare it field by field, and `#[derive(PartialOrd)]` adds `<`, `<=`, `>` and `>=` (fields in order; an enum's variants in the order they're declared). `#[derive(Debug)]` lets logging macros print it with `{:?}`. Comparing or cloning a type without the derive is an error (E0369, E0599). `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does.
 
 ### Enums
 
@@ -1169,7 +1169,7 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ### Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `binary_search`, `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `binary_search`, `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 `Box<T>` and `Box<dyn Trait>`: see [Ownership and borrowing](https://oxeon.dev/docs/latest/ownership-and-borrowing/).
 
@@ -2039,6 +2039,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `#[derive(PartialEq)]`, `#[derive(PartialOrd)]` and `#[derive(Clone)]`: `==`, `!=`, `<`, `<=`, `>` and `>=` compare structs and enums field by field (an enum's variants in order), and `.clone()` copies a value and what it holds. `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does, so `contains`, `sort` and `binary_search` work on them. Comparing or cloning a type without the derive is an error, as in Rust (E0369, E0599). `Vec::clone`; `Entity`, `Vec2`, `Vec3`, `Vec4` and `Quat` compare with `==`.
 - `Vec`: `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort`, `sort_unstable`, `sort_by_key`, `binary_search`, `first_mut` and `last_mut`. Bad indices panic with Rust's messages.
 - Closures inside generic functions compile, once for each instance of the function: closures whose parameters or captures have generic types (`|a: &T, b: &T| *a < *b`), and closures that call a generic closure they capture. Before, they were left out with a note.
 - `print!` and `eprint!` no longer end the line; `println!` and `eprintln!` do.
@@ -2988,7 +2989,7 @@ A reference can't outlive what it points to. Returning a reference to a function
 
 Page: https://oxeon.dev/book/structs/
 
-Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy and Default.
+Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy, PartialEq, PartialOrd and Default.
 
 ### Defining and using a struct
 
@@ -3075,7 +3076,9 @@ Functions without `self` are called on the type: `Counter::new()`. Inside an `im
 `#[derive(..)]` gives a struct standard behavior:
 
 - `Debug` lets `{:?}` print it.
-- `Clone` and `Copy` make it copied rather than moved (see [Ownership](https://oxeon.dev/book/ownership/)).
+- `Clone` gives it `.clone()`, a copy of the value and everything it holds.
+- `Copy` makes it copied rather than moved (see [Ownership](https://oxeon.dev/book/ownership/)). A `Copy` type is `Clone` too.
+- `PartialEq` lets `==` and `!=` compare two values, field by field. `PartialOrd` adds `<`, `<=`, `>` and `>=`, which compare the fields in order, the first that differs deciding.
 - `Default` lets a mod's resources start at their defaults (`app.init_resource::<T>()`, in [Resources, commands and messages](https://oxeon.dev/book/resources-commands-messages/)).
 
 ```rust
@@ -3099,6 +3102,44 @@ Stats { attack: 5, defense: 2 }
 ```
 
 `{:#?}` prints it over several lines, indented.
+
+Comparing, and cloning a struct that holds a list:
+
+```rust
+#[derive(Clone, PartialEq, PartialOrd)]
+struct Version {
+    major: u32,
+    minor: u32,
+}
+
+#[derive(Clone, PartialEq)]
+struct Save {
+    level: u32,
+    items: Vec<u32>,
+}
+
+fn main() {
+    let a = Version { major: 1, minor: 4 };
+    let b = Version { major: 1, minor: 10 };
+    println!("{} {} {}", a == b, a < b, a.clone() == a);
+
+    let save = Save { level: 3, items: vec![7, 9] };
+    let mut copy = save.clone();
+    copy.items.push(12);
+    println!("{} {} {}", save == copy, save.items.len(), copy.items.len());
+}
+```
+
+```text
+false true true
+false 2 3
+```
+
+Comparing or cloning a type without the derive is an error, as in Rust, with a hint to add it:
+
+```text
+error[E0369]: binary operation `==` cannot be applied to type `Version`
+```
 
 ## 10. Enums and match
 
@@ -4649,9 +4690,9 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **No `Drop`.** Values are freed, but no code runs when they are.
+- **`PartialEq`, `PartialOrd` and `Clone` come from `#[derive(..)]`, not from impls you write.** `impl PartialEq for T` isn't used by `==` yet, and there's no `Ordering` or `cmp` (so no `sort_by`).
 - **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
 - **`?` doesn't convert errors with `From`.** The error types must match.
-- **No `Clone` for `Vec`** and no `clone()` on it.
 
 ### Functions and closures
 
@@ -4675,7 +4716,7 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ### Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)). Missing so far: `clone`, `sort_by` (it needs `Ordering`), `drain`, `split_off`, and the slice methods (`windows`, `chunks`, `join`). `contains`, `sort` and their kind compare with `==` and `<`, so they work for numbers, `bool` and `char`; comparing structs and enums is planned.
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and the slice methods (`windows`, `chunks`, `join`).
 
 ## 23. Tools
 
