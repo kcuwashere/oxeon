@@ -2048,6 +2048,12 @@ What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-run
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
+### Unreleased
+
+Merged, not yet released:
+
+- Faster compiles: the prelude's functions are type-checked only when the program uses them (a third of the prelude is the math library). A small program compiles in about 6 ms instead of 10.
+
 ### 0.0.9 (VS Code extension 0.0.9)
 
 - Strings: string literals and `&str`, and `String` (`new`, `from`, `push_str`, `push`, `pop`, `+`, `+=`, ...), as UTF-8. A `&String` passes as a `&str`, and a `String` has `str`'s methods: `chars`, `bytes`, `split`, `split_whitespace`, `lines`, `find`, `contains`, `starts_with`, `ends_with`, `trim`, `to_uppercase`, `repeat`, `replace` and `parse` (integers, floats, `bool`). `char` has `to_digit`, `is_alphabetic` (ASCII for now) and their kind. Text compares with `==` and `<`, `match` compares it with string literals, and `{}`/`{:?}` print it.
