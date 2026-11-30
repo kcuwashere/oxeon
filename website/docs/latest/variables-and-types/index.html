@@ -86,7 +86,8 @@ score += <span class="n">10</span>;
 <span class="k">let</span> m = &amp;<span class="k">mut</span> n;             <span class="c">// a mutable reference</span>
 *m += <span class="n">1</span>;</code></pre>
 </figure>
-<p>Fixed-size arrays (<code>[T; N]</code>) and slices (<code>&amp;[T]</code>) are planned. For lists, use <code>Vec&lt;T&gt;</code> (see <a href="/docs/latest/standard-library/">Standard library</a>).</p>
+<p>Arrays, <code>[T; N]</code>, hold a fixed number of values of one type: <code>[1, 2, 3]</code>, or <code>[0; 16]</code> for 16 zeros. <code>N</code> must be a number or a constant (<code>const SIZE: usize = 4 * 4;</code>), at most 65,536. <code>a[i]</code> reads or changes an element and panics past the end; <code>for x in a</code>, <code>&amp;a</code> and <code>&amp;mut a</code> loop over them; patterns take them apart (<code>let [first, .., last] = a;</code>); <code>{:?}</code> prints them, and <code>==</code> and <code>&lt;</code> compare them element by element. Arrays have <code>Vec</code>&rsquo;s reading methods (<code>len</code>, <code>is_empty</code>, <code>iter</code>, <code>contains</code>, <code>first</code>, <code>last</code>, <code>get</code>, <code>binary_search</code>) and <code>sort</code>, <code>sort_unstable</code>, <code>sort_by_key</code>, <code>reverse</code> and <code>swap</code>; <code>to_vec()</code> copies one into a <code>Vec</code>.</p>
+<p>Slices (<code>&amp;[T]</code>) are planned. For lists that grow, use <code>Vec&lt;T&gt;</code> (see <a href="/docs/latest/standard-library/">Standard library</a>).</p>
 <h2 id="strings">Strings</h2>
 <p>String values (<code>&amp;str</code>, <code>String</code>) are planned. Text appears today in logging macros&rsquo; format strings, as in <code>info!("score: {}", score)</code>.</p>
 <h2 id="your-own-types">Your own types</h2>

@@ -1,6 +1,6 @@
 # Collections
 
-> Vec for lists that grow, and Box for values on the heap.
+> Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.
 
 ## Vec
 
@@ -112,6 +112,39 @@ fn main() {
 ```text,output
 2 alive
 ```
+
+## Arrays
+
+An array, `[T; N]`, holds exactly `N` values. Its length is part of its type, so it never grows, and it needs no memory of its own beyond its values:
+
+```oxeon,program
+const DAYS: usize = 7;
+
+fn main() {
+    let mut rain = [0u32; DAYS];
+    rain[2] = 12;
+    rain[5] = 4;
+    let total: u32 = rain.iter().sum();
+    println!("{rain:?} total {total}");
+
+    let mut scores = [40, 10, 30];
+    scores.sort();
+    let [low, .., high] = scores;
+    println!("{low} {high} {}", scores.len());
+    for s in &mut scores {
+        *s += 1;
+    }
+    println!("{scores:?}");
+}
+```
+
+```text,output
+[0, 0, 12, 0, 0, 4, 0] total 16
+10 40 3
+[11, 31, 41]
+```
+
+`[x; N]` makes `N` copies of `x`, so `x` must be `Copy`, and `N` must be a number or a constant. Arrays have `Vec`'s reading methods (`len`, `iter`, `contains`, `binary_search`, ...) and `sort`, `sort_by_key`, `reverse` and `swap`. `to_vec()` copies an array into a `Vec`, for everything else.
 
 ## Box
 

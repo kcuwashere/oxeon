@@ -631,7 +631,7 @@ The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error
 
 ### Not yet
 
-These parse but don't compile to WebAssembly yet: strings (`&str`, `String`) as values, arrays and slices, `async`/`.await`, and `macro_rules!`. See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
+These parse but don't compile to WebAssembly yet: strings (`&str`, `String`) as values, slices, `async`/`.await`, and `macro_rules!`. See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
 
 ## Variables and types
 
@@ -689,7 +689,9 @@ let m = &mut n;             // a mutable reference
 *m += 1;
 ```
 
-Fixed-size arrays (`[T; N]`) and slices (`&[T]`) are planned. For lists, use `Vec<T>` (see [Standard library](https://oxeon.dev/docs/latest/standard-library/)).
+Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), at most 65,536. `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`.
+
+Slices (`&[T]`) are planned. For lists that grow, use `Vec<T>` (see [Standard library](https://oxeon.dev/docs/latest/standard-library/)).
 
 ### Strings
 
@@ -2039,6 +2041,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Arrays, `[T; N]`: `[a, b, c]` and `[x; N]` (with a number or constant `N`), `a[i]` with a bounds check, `for` over `a`, `&a` and `&mut a`, array patterns (`[first, .., last]`), `{:?}`, `==` and `<`, `clone`, `to_vec`, and `Vec`'s reading methods plus `sort`, `sort_by_key`, `reverse` and `swap`. A length that isn't a constant is an error (E0435).
 - `{:?}` and `{:#?}` print enums with `#[derive(Debug)]`, and `Option` and `Result`, as Rust does: `Move { x: 2, y: -1 }`, `Some(4)`, `Err(true)`. `None::<u8>` and `Option::<u8>::None` take the written type.
 - `#[derive(PartialEq)]`, `#[derive(PartialOrd)]` and `#[derive(Clone)]`: `==`, `!=`, `<`, `<=`, `>` and `>=` compare structs and enums field by field (an enum's variants in order), and `.clone()` copies a value and what it holds. `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does, so `contains`, `sort` and `binary_search` work on them. Comparing or cloning a type without the derive is an error, as in Rust (E0369, E0599). `Vec::clone`; `Entity`, `Vec2`, `Vec3`, `Vec4` and `Quat` compare with `==`.
 - `Vec`: `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort`, `sort_unstable`, `sort_by_key`, `binary_search`, `first_mut` and `last_mut`. Bad indices panic with Rust's messages.
@@ -2581,7 +2584,7 @@ fn main() {
 
 `list` is a `Vec<f64>`, from the value pushed into it. When a number's type can't be worked out, it's an `i32` (or an `f64` with a `.`).
 
-Strings and arrays are planned: for now, text appears only in `println!` and the other logging macros, and lists are `Vec`s (see [Collections](https://oxeon.dev/book/collections/)).
+Strings are planned: for now, text appears only in `println!` and the other logging macros. Arrays and lists are in [Collections](https://oxeon.dev/book/collections/).
 
 ## 6. Functions
 
@@ -3478,7 +3481,7 @@ It works on `Option` too, in a function that returns an `Option`. The error type
 
 Page: https://oxeon.dev/book/collections/
 
-Vec for lists that grow, and Box for values on the heap.
+Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.
 
 ### Vec
 
@@ -3590,6 +3593,39 @@ fn main() {
 ```text
 2 alive
 ```
+
+### Arrays
+
+An array, `[T; N]`, holds exactly `N` values. Its length is part of its type, so it never grows, and it needs no memory of its own beyond its values:
+
+```rust
+const DAYS: usize = 7;
+
+fn main() {
+    let mut rain = [0u32; DAYS];
+    rain[2] = 12;
+    rain[5] = 4;
+    let total: u32 = rain.iter().sum();
+    println!("{rain:?} total {total}");
+
+    let mut scores = [40, 10, 30];
+    scores.sort();
+    let [low, .., high] = scores;
+    println!("{low} {high} {}", scores.len());
+    for s in &mut scores {
+        *s += 1;
+    }
+    println!("{scores:?}");
+}
+```
+
+```text
+[0, 0, 12, 0, 0, 4, 0] total 16
+10 40 3
+[11, 31, 41]
+```
+
+`[x; N]` makes `N` copies of `x`, so `x` must be `Copy`, and `N` must be a number or a constant. Arrays have `Vec`'s reading methods (`len`, `iter`, `contains`, `binary_search`, ...) and `sort`, `sort_by_key`, `reverse` and `swap`. `to_vec()` copies an array into a `Vec`, for everything else.
 
 ### Box
 
@@ -4688,7 +4724,7 @@ What works differently from Rust, and what Rust has that Oxeon doesn't have yet.
 
 Oxeon is meant to be Rust: code that compiles in Oxeon should mean the same thing in Rust. It doesn't have all of Rust yet, though. This page lists the gaps, so that someone who knows Rust can find out what to avoid. Most of them are planned (see the [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md)).
 
-When a function uses something the compiler can't turn into WebAssembly yet, `oxeon check` says so in a note: "`main` isn't compiled to WebAssembly yet: it builds an array". The rest of the program still compiles, but calling that function fails.
+When a function uses something the compiler can't turn into WebAssembly yet, `oxeon check` says so in a note: "`main` isn't compiled to WebAssembly yet: it calls the macro `m!`". The rest of the program still compiles, but calling that function fails.
 
 ### Different on purpose
 
@@ -4700,7 +4736,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Types
 
 - **No strings as values.** String literals appear only as format strings, in `println!("..")` and the other logging macros. `&str` and `String` variables, fields and parameters are planned.
-- **No arrays or slices.** `[1, 2, 3]` and `&[T]` are planned. Use `Vec<T>` and `vec![..]`.
+- **No slices.** `&[T]` is planned. Arrays (`[T; N]`) work, with `Vec`'s reading methods and `sort`, `reverse` and `swap`, but not the rest of the slice methods (`windows`, `chunks`, `split_at`, ...). Their length must be a number or a constant, at most 65,536.
 - **No `HashMap`, `HashSet` or other collections** besides `Vec`.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 

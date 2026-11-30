@@ -240,7 +240,7 @@ impl FnCx<'_, '_> {
             }
             PatKind::Slice(ps) => {
                 let elem = match &ty {
-                    Ty::Array(t) | Ty::Slice(t) => (**t).clone(),
+                    Ty::Array(t, _) | Ty::Slice(t) => (**t).clone(),
                     _ => Ty::Unknown,
                 };
                 let lower = |ps: &[ast::Pat]| -> Option<Vec<P>> {
@@ -453,7 +453,11 @@ impl FnCx<'_, '_> {
             out
         };
         match ty {
-            Ty::Array(_) | Ty::Slice(_) => Some(slices()),
+            // An array has one length: only its own.
+            Ty::Array(_, n) if *n != super::ARRAY_LEN_UNKNOWN => {
+                Some(vec![Ctor::Slice(*n as usize)])
+            }
+            Ty::Array(..) | Ty::Slice(_) => Some(slices()),
             Ty::Bool => Some(vec![Ctor::Bool(false), Ctor::Bool(true)]),
             Ty::Char => Some(ranges(&[(0, 0xD7FF), (0xE000, 0x10FFFF)])),
             Ty::Int(_) => int_bounds(ty).map(|b| ranges(&[b])),
@@ -507,7 +511,7 @@ impl FnCx<'_, '_> {
             (Ctor::Single, _) => from_rows(),
             (Ctor::Slice(n) | Ctor::SliceMin(n), _) => {
                 let elem = match ty {
-                    Ty::Array(t) | Ty::Slice(t) => self.strip(t),
+                    Ty::Array(t, _) | Ty::Slice(t) => self.strip(t),
                     _ => Ty::Unknown,
                 };
                 vec![elem; *n]

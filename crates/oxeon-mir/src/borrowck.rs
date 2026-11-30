@@ -123,7 +123,7 @@ impl Checker<'_> {
             // implicitly; treating it as `Copy` gives the same answers here.
             Ty::Ref(..) => true,
             Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
-            Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => self.is_copy(t),
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => self.is_copy(t),
             Ty::Adt(d, args) => {
                 self.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
             }
@@ -673,7 +673,9 @@ impl Checker<'_> {
         match ty {
             Ty::Ref(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(|t| self.may_hold_reference(t)),
-            Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => self.may_hold_reference(t),
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => {
+                self.may_hold_reference(t)
+            }
             Ty::Closure(id, args) => self.types.closures.get(id).is_none_or(|c| {
                 let map = c
                     .generics
