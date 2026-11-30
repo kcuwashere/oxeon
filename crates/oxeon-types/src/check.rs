@@ -881,6 +881,26 @@ impl<'a> Tables<'a> {
     }
 
     /// A method on a type: from its impls, or from traits it implements.
+    /// The names of the methods on `owner`, its own and its traits'.
+    fn method_names(&self, owner: DefId) -> Vec<&str> {
+        let traits: Vec<DefId> = self
+            .res
+            .impls
+            .iter()
+            .filter(|i| i.self_ty == Some(owner))
+            .filter_map(|i| i.trait_)
+            .collect();
+        self.res
+            .defs
+            .iter()
+            .filter(|d| {
+                matches!(d.kind, DefKind::Method | DefKind::Function)
+                    && d.parent.is_some_and(|p| p == owner || traits.contains(&p))
+            })
+            .map(|d| d.name.as_str())
+            .collect()
+    }
+
     fn method(&self, owner: DefId, name: &str) -> Option<DefId> {
         let find = |parent: DefId| {
             self.res.defs.iter().enumerate().find_map(|(i, d)| {
@@ -2101,6 +2121,31 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.call_with(&params, ret, args, e.span)
                     }
                     _ => {
+                        // `Vec3::neww(..)`: a type without that function.
+                        if let ExprKind::Path(p) = &func.kind
+                            && let [.., ty_seg, name] = p.segments.as_slice()
+                            && self.t.res.use_at(name.ident.span.start).is_none()
+                            && let Some(owner) = self.t.res.use_at(ty_seg.ident.span.start)
+                            && matches!(
+                                self.t.res.def(owner).kind,
+                                DefKind::Struct | DefKind::Enum | DefKind::Primitive
+                            )
+                        {
+                            let ty = &self.t.res.def(owner).name;
+                            let mut d = Diagnostic::error(
+                                format!(
+                                    "no function or associated item named `{}` found for `{ty}`",
+                                    name.ident.name
+                                ),
+                                name.ident.span,
+                            )
+                            .with_code("E0599");
+                            let names = self.t.method_names(owner);
+                            if let Some(similar) = similar(&name.ident.name, names) {
+                                d = d.with_help(format!("there is an associated function with a similar name: `{similar}`"));
+                            }
+                            self.diagnostics.push(d);
+                        }
                         for a in args {
                             self.expr(a);
                         }
@@ -2187,6 +2232,34 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 .with_code("E0689")
                                 .with_help(format!("give the number a type: {example}")),
                             );
+                        }
+                        // A method the type doesn't have (`t.rotate_zz()`),
+                        // as in Rust: otherwise the function would quietly
+                        // not compile.
+                        let owner = match &base {
+                            // `Reflect`'s methods (`field`, `reflect_ref`, ..)
+                            // aren't modeled yet: no error for those types.
+                            Ty::Adt(d, _) if self.t.res.reflect_types.contains(d) => None,
+                            Ty::Adt(d, _) => Some(*d),
+                            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
+                                self.t.primitive(&base)
+                            }
+                            _ => None,
+                        };
+                        if let Some(owner) = owner {
+                            let ty = base.display(self.t.res);
+                            let mut d = Diagnostic::error(
+                                format!("no method named `{}` found for `{ty}`", method.name),
+                                method.span,
+                            )
+                            .with_code("E0599");
+                            if let Some(similar) = similar(&method.name, self.t.method_names(owner))
+                            {
+                                d = d.with_help(format!(
+                                    "there is a method with a similar name: `{similar}`"
+                                ));
+                            }
+                            self.diagnostics.push(d);
                         }
                         for a in args {
                             self.expr(a);
@@ -3234,4 +3307,30 @@ fn operator_trait(method: &str) -> String {
         }
     };
     format!("{base}{assign}")
+}
+
+/// The name in `names` closest to `name` (by edit distance), if it's close.
+fn similar<'n>(name: &str, names: impl IntoIterator<Item = &'n str>) -> Option<&'n str> {
+    fn distance(a: &str, b: &str) -> usize {
+        let b: Vec<char> = b.chars().collect();
+        let mut row: Vec<usize> = (0..=b.len()).collect();
+        for (i, ca) in a.chars().enumerate() {
+            let mut prev = row[0];
+            row[0] = i + 1;
+            for (j, cb) in b.iter().enumerate() {
+                let cur = row[j + 1];
+                row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
+                prev = cur;
+            }
+        }
+        row[b.len()]
+    }
+    let limit = (name.len() / 3).max(1);
+    names
+        .into_iter()
+        .filter(|n| !n.starts_with("__"))
+        .map(|n| (distance(name, n), n))
+        .filter(|(d, _)| *d <= limit)
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, n)| n)
 }

@@ -316,7 +316,8 @@ pub struct UnloadMod {
 pub enum ModReport {
     /// It compiled and runs (again, after a reload).
     /// `notes` are the compiler's notes: functions it couldn't compile yet,
-    /// and why (the rest of the mod runs without them).
+    /// and why (the rest of the mod runs without them), and warnings about
+    /// systems that `plugin` adds but that won't run.
     Loaded {
         name: String,
         systems: Vec<String>,
@@ -506,15 +507,13 @@ fn compile_mods(
                 continue;
             }
         };
+        // Warnings, and notes about what isn't compiled (and so won't run):
+        // both at the warning level, so a mod never does less silently.
         for w in &compiled.warnings {
-            if w.severity == oxeon_diagnostics::Severity::Warning {
-                bevy_log::warn!(
-                    "{}",
-                    w.render(&path, &source.source, RenderOptions::default())
-                );
-            } else {
-                bevy_log::debug!("{}", w.render_plain(&path, &source.source));
-            }
+            bevy_log::warn!(
+                "{}",
+                w.render(&path, &source.source, RenderOptions::default())
+            );
         }
         for s in &compiled.systems {
             if let Some(schedule) = &s.schedule
@@ -539,7 +538,10 @@ fn compile_mods(
                     notes: compiled
                         .warnings
                         .iter()
-                        .filter(|w| w.severity == oxeon_diagnostics::Severity::Note)
+                        .filter(|w| {
+                            w.severity == oxeon_diagnostics::Severity::Note
+                                || w.code == Some("system_wont_run")
+                        })
                         .map(|w| w.render_plain(&path, &source.source))
                         .collect(),
                 });

@@ -630,6 +630,37 @@ pub fn generate(
             params: params.clone(),
         });
     }
+    // A function `plugin` adds to a schedule that can't run as a system: a
+    // warning, not just a note, since the mod otherwise silently does less.
+    if let Some(map) = &schedules {
+        let mut added: Vec<(&String, &String)> = map.iter().collect();
+        added.sort();
+        for (name, schedule) in added {
+            if systems.iter().any(|s| &s.name == name) {
+                continue;
+            }
+            let Some(def) = res
+                .defs
+                .iter()
+                .position(|d| d.kind == DefKind::Function && d.parent.is_none() && &d.name == name)
+                .map(|i| DefId(i as u32))
+            else {
+                continue;
+            };
+            let prefix = format!("`{name}` isn't compiled to WebAssembly yet: it ");
+            let why = match notes.iter().find_map(|n| n.message.strip_prefix(&prefix)) {
+                Some(reason) => format!("it isn't compiled to WebAssembly yet (it {reason})"),
+                None => "its parameters aren't all system parameters (`Res`, `ResMut`, `Query`, `Commands`, `MessageReader`, `MessageWriter`), or it returns a value".to_owned(),
+            };
+            notes.push(
+                Diagnostic::warning(
+                    format!("`{name}` is added to `{schedule}` but won't run: {why}"),
+                    res.def(def).name_span,
+                )
+                .with_code("system_wont_run"),
+            );
+        }
+    }
     notes.sort_by_key(|d| d.span.start);
 
     let functions = compiled

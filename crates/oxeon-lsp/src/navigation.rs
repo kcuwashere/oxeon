@@ -68,6 +68,41 @@ impl<'a> Analysis<'a> {
         span.start < self.doc_len
     }
 
+    /// What code generation says about a file that checks cleanly: functions
+    /// it can't compile yet (notes) and systems that won't run (warnings).
+    /// Without these, a mod would do less than it says with nothing shown.
+    pub fn codegen_diagnostics(&self) -> Vec<oxeon_diagnostics::Diagnostic> {
+        let clean = self.parse.diagnostics.is_empty()
+            && self.borrow.is_empty()
+            && self
+                .resolution
+                .diagnostics
+                .iter()
+                .chain(&self.types.diagnostics)
+                .all(|d| d.severity != oxeon_diagnostics::Severity::Error);
+        if !clean {
+            return Vec::new();
+        }
+        oxeon_codegen::generate(
+            &self.parse.file,
+            &self.resolution,
+            &self.types,
+            self.doc_len as usize,
+        )
+        .notes
+        .into_iter()
+        // A closure's note has no source position (its caller's note
+        // covers it). Types the editor doesn't know are usually the game's,
+        // before its bindings are known: not the mod's problem.
+        .filter(|d| {
+            self.in_doc(d.span)
+                && !d.message.starts_with("a closure ")
+                && !d.message.contains("a type that isn't known yet")
+                && !d.message.contains("a name from outside this file")
+        })
+        .collect()
+    }
+
     /// Diagnostics to show. Name resolution and type errors are only
     /// reported once the file parses, so half-typed code doesn't produce
     /// follow-on noise.
