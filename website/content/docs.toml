@@ -4,11 +4,12 @@
 # Code fences: `oxeon` is a complete mod file and `oxeon,fragment` the body
 # of a function; both are compiled by crates/oxeon/tests/docs.rs against the
 # example game described in docs/installation.md. `oxeon,ignore` is
-# shown but not compiled (planned features). `rust` is the game's code.
+# shown but not compiled (planned features, or code that uses other files).
+# `rust` is the game's code.
 
 [[group]]
 title = "Getting started"
-pages = ["introduction", "installation"]
+pages = ["introduction", "installation", "packages"]
 
 [[group]]
 title = "Language"

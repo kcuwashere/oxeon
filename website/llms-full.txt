@@ -139,7 +139,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 ### Tools
 
 - The [playground](https://oxeon.dev/play/): write mods for a small game and play it in your browser. The compiler, the sandbox, the language server and the game all run on the page
-- The `oxeon` command-line tool: `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`, printing what it logs), `fmt` (format files in place; `--check` lists the ones that aren't formatted), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
+- The `oxeon` command-line tool, which is also the package manager: `new` and `init` make a package (`oxeon.toml`, `src/main.ox` or `src/lib.ox`, path dependencies, workspaces), and without a file the commands below work on the package. `check` (report errors), `build` (write a `.wasm` file), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`, printing what it logs), `fmt` (format files in place; `--check` lists the ones that aren't formatted), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
 - `oxeon-lsp`, a language server with diagnostics, go to definition, find references, completion, rename, hover with types and docs, signature help, inlay hints, semantic tokens and quick fixes. It formats files in Rust's style (only whitespace changes; lines aren't joined or split, except to put the braces of a block that spans lines on lines of their own). It knows the built-in prelude and Bevy's types, and the game's types from an `oxeon-bindings.ox` file next to the mod or in a folder above it
 - A VS Code extension, on the VS Code Marketplace and Open VSX, which includes the language server. It formats `.ox` files when you save them (`"[oxeon]": { "editor.formatOnSave": false }` turns that off)
 
@@ -405,20 +405,142 @@ App::new().add_plugins(OxeonPlugin {
 ### Install the tools
 
 - **VS Code:** install the Oxeon extension (`oxeon.oxeon`) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.
-- **CLI:** `cargo install oxeon-cli` installs `oxeon`:
+- **CLI:** `cargo install oxeon-cli` installs `oxeon`, the compiler and package manager:
 
 ```sh
 oxeon check mods/regen.ox   # report errors
 oxeon fmt mods/*.ox         # format in place
 oxeon build mods/regen.ox   # write regen.wasm
 oxeon run math.ox fib 10    # call a function in the sandbox
+oxeon new asteroids         # a package: oxeon.toml and src/main.ox
 ```
+
+In a package, `oxeon check`, `build`, `run` and `fmt` need no file: see [Packages and workspaces](https://oxeon.dev/docs/latest/packages/).
 
 Shell completion: `source <(oxeon completions bash)` (or `zsh`, `fish`, `powershell`).
 
 ### Try it without installing
 
 The [playground](https://oxeon.dev/play/) runs the compiler, the language server and a small game in your browser.
+
+## Packages and workspaces
+
+Page: https://oxeon.dev/docs/latest/packages/
+
+Programs and libraries of several files: oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.
+
+A package is a folder with an `oxeon.toml` and a `src` folder, laid out as a Cargo package is. The `oxeon` command is its package manager.
+
+### Create a package
+
+```sh
+oxeon new asteroids          # a program: src/main.ox
+oxeon new --lib physics      # a library: src/lib.ox
+cd asteroids && oxeon init   # or: make the current folder a package
+```
+
+```text
+asteroids/
+├── oxeon.toml
+├── .gitignore        # /target
+└── src/
+    └── main.ox
+```
+
+In the package, or any folder inside it:
+
+```sh
+oxeon run      # compile src/main.ox and call `main` in the sandbox
+oxeon check    # report errors, without writing anything
+oxeon build    # write target/asteroids.wasm
+oxeon fmt      # format every .ox file in src/ (--check to only list them)
+```
+
+Each command also takes a file, for code that isn't a package: `oxeon run tool.ox` calls its `main`, and `oxeon run math.ox fib 10` calls `fib(10)`.
+
+### Modules in files
+
+`mod name;` loads the module from another file, as in Rust: `src/name.ox`, or `src/name/mod.ox`. A module's own modules are in a folder named after it.
+
+```text
+src/
+├── main.ox       mod ship; mod world;
+├── ship.ox       mod engine;   →  src/ship/engine.ox
+├── ship/
+│   └── engine.ox
+└── world/
+    └── mod.ox
+```
+
+```rust
+mod ship;
+mod world;
+
+fn main() {
+    let speed = ship::engine::thrust(3);
+    println!("speed {speed}");
+}
+```
+
+Errors point into the file they're about. A module whose file is missing is an error at its `mod name;`, naming the files it looked for.
+
+### A program and its library
+
+A package can have both `src/main.ox` and `src/lib.ox`. The program uses the library by the package's name, with `-` as `_`: in a package named `space-game`, that's `space_game::`.
+
+### Dependencies
+
+A package uses other packages listed under `[dependencies]` by their folder, relative to its `oxeon.toml`:
+
+```toml
+[dependencies]
+physics = { path = "../physics" }
+```
+
+Each dependency is a crate of its own, as in Rust: every module of the package can name it (`physics::step(..)`, `use physics::Body;`), `crate::` inside it means its own root, and only its `pub` items are visible. A package sees its own dependencies, not theirs. A dependency must have a `src/lib.ox`.
+
+In a package, every crate and name must be known: a path to a crate that isn't a dependency is an error (E0433), and so is a name that isn't defined (E0425 for values, E0412 for types), with a suggestion when a similar name exists. (A lone file is checked as a mod is: its game may define names it doesn't, so those aren't errors.)
+
+Dependencies from a registry or a git repository aren't supported yet.
+
+### Workspaces
+
+A workspace is a folder whose `oxeon.toml` lists packages that are built together:
+
+```toml
+[workspace]
+members = ["game", "crates/*"]   # a last `*` is every folder with an oxeon.toml
+exclude = ["crates/experiments"]
+```
+
+In the workspace's folder, `check`, `build` and `fmt` work on every member, and `run` asks which program with `-p NAME` if there are several. In a member's folder, they work on that member. Members share one `target` folder, in the workspace. A workspace's `oxeon.toml` may also have a `[package]` of its own.
+
+Packages are compiled after the ones they depend on, and a package whose dependency has errors is skipped, so each error is shown once.
+
+### oxeon.toml
+
+```toml
+[package]
+name = "asteroids"           # letters, digits, - and _, starting with a letter
+version = "0.1.0"            # optional
+description = "Rocks in space"
+authors = ["Ada"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+physics = { path = "../physics" }
+
+[workspace]
+members = ["crates/*"]
+
+[sandbox]                    # how `oxeon run` runs the program
+fuel = 50_000_000
+max_memory = "16MiB"
+seed = 42
+allow = ["log", "random"]    # or: deny = ["random"]
+```
+
+Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/); a workspace's applies to members that don't have their own.
 
 ## Language syntax
 
@@ -1531,11 +1653,12 @@ oxeon-syntax        lexer (logos), parser, AST, formatter, format strings
 oxeon-types         name resolution, the type checker, the prelude
 oxeon-mir           MIR lowering, the borrow checker
 oxeon-codegen       WebAssembly generation (wasm-encoder)
-oxeon-compiler      the driver: source to module, with metadata for the host
+oxeon-compiler      the driver: source (one file, or a program's files and crates) to module, with metadata for the host
 oxeon-runtime       Wasmtime natively, WebAssembly in browsers; fuel, memory, host calls
 oxeon               the Bevy plugin: bindings, systems, assets, hot reload
 oxeon-lsp           the language server (also built for browsers)
-oxeon-cli           the `oxeon` command
+oxeon-package       oxeon.toml, packages and workspaces
+oxeon-cli           the `oxeon` command: compiler and package manager
 ```
 
 Only `oxeon` depends on Bevy. Keeping Bevy out of the compiler and runtime keeps them fast to build, lets the CLI and the language server work without a game, and confines Bevy's breaking changes to one crate.
@@ -1770,6 +1893,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Packages: `oxeon new` and `oxeon init` make one (`oxeon.toml`, `src/main.ox` or `src/lib.ox`), and `oxeon check`, `build`, `run` and `fmt` without a file work on it. Path dependencies (`[dependencies] name = { path = ".." }`) and workspaces (`[workspace] members = [..]`). In a package, unknown names are errors (E0425, E0412, E0433). `oxeon run file.ox` calls `main` when no function is given.
 - Programs of several files: `mod name;` loads `name.ox` (or `name/mod.ox`) as in Rust, in `oxeon check`, `build` and `run`; errors point into the file they're about. In such a program, a path to an unknown crate is an error (E0433). `rand` is visible from every module, as a crate.
 - More accurate float math: every function now gives exactly the results of Rust's `libm` crate (fdlibm's algorithms), except `exp2` and `cbrt`, within 1 ULP of it. `atanh` near ±1 was up to 169 ULP off (it used Rust's own shorter formula), and `powf` up to 732 ULP for extreme arguments.
 

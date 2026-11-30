@@ -32,7 +32,8 @@ Non-goals for now: being a general-purpose language outside Bevy, self-hosting, 
 | `oxeon-runtime` | Sandbox policy, on Wasmtime natively and the browser's engine on the web | no |
 | `oxeon` | Published crate: `OxeonPlugin`, asset loader, ECS bridge | yes |
 | `oxeon-shim` | The mod API implemented natively in Rust | yes |
-| `oxeon-cli` | `oxeon` binary: lex, parse, check, build | no |
+| `oxeon-package` | `oxeon.toml`: packages, path dependencies, workspaces | no |
+| `oxeon-cli` | `oxeon` binary: compiler and package manager (new, init, check, build, run, fmt) | no |
 | `oxeon-lsp` | Language server (`oxeon-lsp` binary) | no |
 
 The VS Code extension lives in `editors/vscode`. It provides highlighting through a TextMate grammar and starts `oxeon-lsp` for everything else.

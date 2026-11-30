@@ -1,0 +1,702 @@
+//! Oxeon packages and workspaces: the `oxeon.toml` format, and finding the
+//! crates a project is made of.
+//!
+//! A package is a folder with an `oxeon.toml` and a `src` folder:
+//! `src/main.ox` for a program, `src/lib.ox` for a library, or both (the
+//! program can then use the library by the package's name).
+//!
+//! ```toml
+//! [package]
+//! name = "asteroids"
+//! version = "0.1.0"
+//!
+//! [dependencies]
+//! physics = { path = "../physics" }
+//!
+//! [sandbox]
+//! fuel = 50_000_000
+//! ```
+//!
+//! A workspace is a folder whose `oxeon.toml` has a `[workspace]` table
+//! listing its packages (`members = ["game", "crates/*"]`); it may be a
+//! package too. Commands run in a workspace work on all of its packages,
+//! and they share one `target` folder.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+/// The file name of a package's or workspace's settings.
+pub const MANIFEST: &str = "oxeon.toml";
+
+/// The contents of an `oxeon.toml`.
+#[derive(Deserialize, Debug, Default, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Manifest {
+    pub package: Option<Package>,
+    #[serde(default)]
+    pub dependencies: BTreeMap<String, Dependency>,
+    pub workspace: Option<Workspace>,
+    #[serde(default)]
+    pub sandbox: Sandbox,
+}
+
+/// `[package]`.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct Package {
+    /// Letters, digits, `-` and `_`, starting with a letter. Code uses it
+    /// with `-` as `_` (`my-lib` is `my_lib`).
+    pub name: String,
+    pub version: Option<String>,
+    pub description: Option<String>,
+    #[serde(default)]
+    pub authors: Vec<String>,
+    pub license: Option<String>,
+}
+
+/// A dependency: `name = { path = "../name" }`.
+#[derive(Deserialize, Debug, Clone, PartialEq)]
+#[serde(untagged)]
+pub enum Dependency {
+    /// `name = "1.0"`: a version from a registry (not supported yet).
+    Version(String),
+    Detailed(DependencyTable),
+}
+
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct DependencyTable {
+    /// A folder with the dependency's `oxeon.toml`, relative to this one.
+    pub path: Option<String>,
+    /// From a registry (not supported yet).
+    pub version: Option<String>,
+    /// From a git repository (not supported yet).
+    pub git: Option<String>,
+}
+
+/// `[workspace]`.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Workspace {
+    /// The packages' folders, relative to the workspace. A last `*` stands
+    /// for every folder in its parent: `crates/*`.
+    #[serde(default)]
+    pub members: Vec<String>,
+    /// Folders `members` matches that aren't packages of the workspace.
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+/// `[sandbox]`: the limits and capabilities a program runs with.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Sandbox {
+    /// Roughly, how many instructions a call may run.
+    pub fuel: Option<u64>,
+    /// The most memory it may use: bytes, or a size like `"16MiB"`.
+    pub max_memory: Option<toml::Value>,
+    /// Seed for random numbers, so that a run can be repeated.
+    pub seed: Option<u64>,
+    /// Only these capabilities.
+    pub allow: Option<Vec<String>>,
+    /// Not these capabilities.
+    pub deny: Option<Vec<String>>,
+}
+
+impl Manifest {
+    /// Parses and checks an `oxeon.toml`.
+    pub fn parse(text: &str) -> Result<Manifest, String> {
+        let manifest: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
+        if let Some(package) = &manifest.package {
+            check_name(&package.name)?;
+        }
+        Ok(manifest)
+    }
+
+    /// Reads and parses the `oxeon.toml` at `path`.
+    pub fn read(path: &Path) -> Result<Manifest, Error> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| Error::at(path, format!("could not read it: {e}")))?;
+        Manifest::parse(&text).map_err(|message| Error::at(path, message))
+    }
+}
+
+/// Whether `name` can be a package's name.
+pub fn check_name(name: &str) -> Result<(), String> {
+    let mut chars = name.chars();
+    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    if !valid {
+        return Err(format!(
+            "`{name}` isn't a valid package name: use letters, digits, `-` and `_`, starting with a letter"
+        ));
+    }
+    let code_name = name.replace('-', "_");
+    if RESERVED.contains(&code_name.as_str()) {
+        return Err(format!(
+            "`{name}` can't be a package's name: `{code_name}` is a keyword or a built-in crate"
+        ));
+    }
+    Ok(())
+}
+
+/// Names code can't use for a crate.
+const RESERVED: &[&str] = &[
+    "std", "core", "alloc", "rand", "crate", "self", "super", "Self", "as", "async", "await",
+    "break", "const", "continue", "dyn", "else", "enum", "extern", "false", "fn", "for", "if",
+    "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static",
+    "struct", "trait", "true", "type", "unsafe", "use", "where", "while",
+];
+
+/// A problem with a project, and the file it's in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Error {
+    pub path: Option<PathBuf>,
+    pub message: String,
+}
+
+impl Error {
+    fn at(path: &Path, message: impl Into<String>) -> Error {
+        Error {
+            path: Some(path.to_owned()),
+            message: message.into(),
+        }
+    }
+
+    fn new(message: impl Into<String>) -> Error {
+        Error {
+            path: None,
+            message: message.into(),
+        }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.path {
+            Some(path) => write!(f, "{}: {}", path.display(), self.message),
+            None => f.write_str(&self.message),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// A package of a project.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PackageInfo {
+    /// Its `[package] name`.
+    pub name: String,
+    /// The folder with its `oxeon.toml`.
+    pub dir: PathBuf,
+    pub manifest: Manifest,
+    /// `src/lib.ox`, if it has one.
+    pub lib: Option<PathBuf>,
+    /// `src/main.ox`, if it has one.
+    pub bin: Option<PathBuf>,
+    /// Its dependencies: the name its code uses for each, and the
+    /// package's index in [`Project::packages`].
+    pub deps: Vec<(String, usize)>,
+}
+
+impl PackageInfo {
+    /// The name code uses for it: `my-lib` is `my_lib`.
+    pub fn crate_name(&self) -> String {
+        self.name.replace('-', "_")
+    }
+
+    pub fn manifest_path(&self) -> PathBuf {
+        self.dir.join(MANIFEST)
+    }
+}
+
+/// A package or a workspace, with the packages it depends on.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Project {
+    /// The workspace's folder, or the package's if it isn't in one.
+    pub root: PathBuf,
+    /// Its packages (a workspace's members, in order), then the packages
+    /// they depend on that aren't members.
+    pub packages: Vec<PackageInfo>,
+    /// How many of [`Project::packages`] are its own (the rest are
+    /// dependencies).
+    pub members: usize,
+    /// The root's `[sandbox]`... and the rest of its `oxeon.toml`.
+    pub manifest: Manifest,
+}
+
+/// What to compile of a package.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// `src/main.ox`, a program.
+    Bin,
+    /// `src/lib.ox`, a library.
+    Lib,
+}
+
+/// A crate to compile: its name, root file and dependencies, the name
+/// each is used by and its index in the list [`Project::crates`] returns.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CrateSpec {
+    pub name: String,
+    pub root: PathBuf,
+    pub deps: Vec<(String, usize)>,
+}
+
+impl Project {
+    /// The project `start` is in: the nearest `oxeon.toml` in it or a folder
+    /// above with a `[package]` or `[workspace]`, and the workspace that
+    /// package belongs to, if any.
+    pub fn find(start: &Path) -> Result<Project, Error> {
+        let start = std::fs::canonicalize(start)
+            .map_err(|e| Error::at(start, format!("could not open it: {e}")))?;
+        let nearest = start
+            .ancestors()
+            .map(|d| d.join(MANIFEST))
+            .find(|p| p.is_file())
+            .ok_or_else(|| {
+                Error::new(format!(
+                    "could not find `{MANIFEST}` in `{}` or a folder above it (make a package with `oxeon new`)",
+                    start.display()
+                ))
+            })?;
+        let manifest = Manifest::read(&nearest)?;
+        let dir = nearest.parent().expect("a file's folder").to_owned();
+        if manifest.workspace.is_some() {
+            return Project::load(&dir, manifest);
+        }
+        if manifest.package.is_none() {
+            return Err(Error::at(
+                &nearest,
+                "it has no `[package]` or `[workspace]` (to run one file, give its path)",
+            ));
+        }
+        // A workspace above that lists this package.
+        for above in dir.ancestors().skip(1) {
+            let path = above.join(MANIFEST);
+            if !path.is_file() {
+                continue;
+            }
+            let Ok(outer) = Manifest::read(&path) else {
+                continue;
+            };
+            if let Some(ws) = &outer.workspace
+                && members(above, ws)?.iter().any(|m| m == &dir)
+            {
+                return Project::load(above, outer);
+            }
+        }
+        Project::load(&dir, manifest)
+    }
+
+    /// The project whose `oxeon.toml` (already read) is in `root`.
+    pub fn load(root: &Path, manifest: Manifest) -> Result<Project, Error> {
+        let mut dirs = Vec::new();
+        if manifest.package.is_some() {
+            dirs.push(root.to_owned());
+        }
+        if let Some(ws) = &manifest.workspace {
+            for m in members(root, ws)? {
+                if !dirs.contains(&m) {
+                    dirs.push(m);
+                }
+            }
+        }
+        let mut project = Project {
+            root: root.to_owned(),
+            packages: Vec::new(),
+            members: 0,
+            manifest: manifest.clone(),
+        };
+        for d in &dirs {
+            let m = if d == root {
+                manifest.clone()
+            } else {
+                Manifest::read(&d.join(MANIFEST))?
+            };
+            project.add(d, m)?;
+        }
+        project.members = project.packages.len();
+        // Their dependencies, and theirs.
+        let mut i = 0;
+        while i < project.packages.len() {
+            let deps = project.packages[i].manifest.dependencies.clone();
+            let dir = project.packages[i].dir.clone();
+            let manifest_path = project.packages[i].manifest_path();
+            for (alias, dep) in deps {
+                let path = match dep {
+                    Dependency::Detailed(DependencyTable {
+                        path: Some(path), ..
+                    }) => path,
+                    _ => {
+                        return Err(Error::at(
+                            &manifest_path,
+                            format!(
+                                "dependency `{alias}`: only `path` dependencies are supported for now, like `{alias} = {{ path = \"../{alias}\" }}`"
+                            ),
+                        ));
+                    }
+                };
+                let dep_dir = std::fs::canonicalize(dir.join(&path)).map_err(|e| {
+                    Error::at(
+                        &manifest_path,
+                        format!("dependency `{alias}`: `{path}`: {e}"),
+                    )
+                })?;
+                let index = match project.packages.iter().position(|p| p.dir == dep_dir) {
+                    Some(index) => index,
+                    None => {
+                        let m = Manifest::read(&dep_dir.join(MANIFEST))?;
+                        project.add(&dep_dir, m)?
+                    }
+                };
+                let dep = &project.packages[index];
+                if dep.lib.is_none() {
+                    return Err(Error::at(
+                        &manifest_path,
+                        format!(
+                            "dependency `{alias}`: `{}` has no library (`src/lib.ox`)",
+                            dep.name
+                        ),
+                    ));
+                }
+                project.packages[i]
+                    .deps
+                    .push((alias.replace('-', "_"), index));
+            }
+            i += 1;
+        }
+        Ok(project)
+    }
+
+    fn add(&mut self, dir: &Path, manifest: Manifest) -> Result<usize, Error> {
+        let path = dir.join(MANIFEST);
+        let Some(package) = &manifest.package else {
+            return Err(Error::at(&path, "it has no `[package]`"));
+        };
+        let src = dir.join("src");
+        let lib = Some(src.join("lib.ox")).filter(|p| p.is_file());
+        let bin = Some(src.join("main.ox")).filter(|p| p.is_file());
+        if lib.is_none() && bin.is_none() {
+            return Err(Error::at(
+                &path,
+                "the package has no `src/main.ox` (a program) or `src/lib.ox` (a library)",
+            ));
+        }
+        if let Some(other) = self.packages.iter().find(|p| p.name == package.name) {
+            return Err(Error::at(
+                &path,
+                format!(
+                    "two packages are named `{}` (the other is in `{}`)",
+                    package.name,
+                    other.dir.display()
+                ),
+            ));
+        }
+        self.packages.push(PackageInfo {
+            name: package.name.clone(),
+            dir: dir.to_owned(),
+            manifest,
+            lib,
+            bin,
+            deps: Vec::new(),
+        });
+        Ok(self.packages.len() - 1)
+    }
+
+    /// The project's own packages (not the dependencies outside it).
+    pub fn own(&self) -> &[PackageInfo] {
+        &self.packages[..self.members]
+    }
+
+    /// The package named `name`.
+    pub fn package(&self, name: &str) -> Option<usize> {
+        self.packages.iter().position(|p| p.name == name)
+    }
+
+    /// Where builds go: `target/` in the project's root.
+    pub fn target_dir(&self) -> PathBuf {
+        self.root.join("target")
+    }
+
+    /// The crates to compile `target` of package `index`: the root first,
+    /// then every crate it depends on, each once. A program also gets its
+    /// package's library, by the package's name.
+    pub fn crates(&self, index: usize, target: Target) -> Result<Vec<CrateSpec>, Error> {
+        let package = &self.packages[index];
+        let root = match target {
+            Target::Bin => package.bin.clone(),
+            Target::Lib => package.lib.clone(),
+        }
+        .ok_or_else(|| {
+            Error::at(
+                &package.manifest_path(),
+                match target {
+                    Target::Bin => format!(
+                        "`{}` is a library: it has no `src/main.ox` to run",
+                        package.name
+                    ),
+                    Target::Lib => format!("`{}` has no `src/lib.ox`", package.name),
+                },
+            )
+        })?;
+        let mut crates = vec![CrateSpec {
+            name: package.crate_name(),
+            root,
+            deps: Vec::new(),
+        }];
+        // Package index -> crate index, for libraries.
+        let mut done: Vec<Option<usize>> = vec![None; self.packages.len()];
+        let mut deps = Vec::new();
+        if target == Target::Bin && package.lib.is_some() {
+            let lib = self.lib_crate(index, &mut crates, &mut done, &mut vec![index])?;
+            deps.push((package.crate_name(), lib));
+        }
+        for (alias, dep) in &package.deps {
+            let lib = self.lib_crate(*dep, &mut crates, &mut done, &mut vec![index])?;
+            deps.push((alias.clone(), lib));
+        }
+        crates[0].deps = deps;
+        Ok(crates)
+    }
+
+    /// Adds package `index`'s library and its dependencies to `crates`
+    /// (once), and returns its crate index. `path` is the chain of packages
+    /// that led here, for finding cycles.
+    fn lib_crate(
+        &self,
+        index: usize,
+        crates: &mut Vec<CrateSpec>,
+        done: &mut Vec<Option<usize>>,
+        path: &mut Vec<usize>,
+    ) -> Result<usize, Error> {
+        if let Some(c) = done[index] {
+            return Ok(c);
+        }
+        let package = &self.packages[index];
+        if path[1..].contains(&index) || (path.len() > 1 && path[0] == index) {
+            let names: Vec<&str> = path
+                .iter()
+                .chain([&index])
+                .map(|&i| self.packages[i].name.as_str())
+                .collect();
+            return Err(Error::at(
+                &package.manifest_path(),
+                format!("cyclic dependency: {}", names.join(" -> ")),
+            ));
+        }
+        let lib = package
+            .lib
+            .clone()
+            .expect("dependencies are checked to have a library");
+        crates.push(CrateSpec {
+            name: package.crate_name(),
+            root: lib,
+            deps: Vec::new(),
+        });
+        let me = crates.len() - 1;
+        path.push(index);
+        let mut deps = Vec::new();
+        for (alias, dep) in &package.deps {
+            let c = self.lib_crate(*dep, crates, done, path)?;
+            deps.push((alias.clone(), c));
+        }
+        path.pop();
+        crates[me].deps = deps;
+        done[index] = Some(me);
+        Ok(me)
+    }
+}
+
+/// A workspace's member folders, in order.
+fn members(root: &Path, ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
+    let manifest = root.join(MANIFEST);
+    let excluded: Vec<PathBuf> = ws.exclude.iter().map(|e| root.join(e)).collect();
+    let mut out = Vec::new();
+    for member in &ws.members {
+        let found: Vec<PathBuf> = match member.strip_suffix("/*").or(member.strip_suffix("\\*")) {
+            Some(parent) => {
+                let parent = root.join(parent);
+                let mut dirs: Vec<PathBuf> = std::fs::read_dir(&parent)
+                    .map_err(|e| Error::at(&manifest, format!("member `{member}`: {e}")))?
+                    .filter_map(|e| e.ok().map(|e| e.path()))
+                    .filter(|p| p.join(MANIFEST).is_file())
+                    .collect();
+                dirs.sort();
+                dirs
+            }
+            None => vec![root.join(member)],
+        };
+        for dir in found {
+            if excluded.contains(&dir) {
+                continue;
+            }
+            let dir = std::fs::canonicalize(&dir)
+                .map_err(|e| Error::at(&manifest, format!("member `{}`: {e}", dir.display())))?;
+            if !out.contains(&dir) {
+                out.push(dir);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The files `oxeon new` writes for a package named `name`.
+pub fn template(name: &str, lib: bool) -> Vec<(&'static str, String)> {
+    let manifest = format!("[package]\nname = \"{name}\"\nversion = \"0.1.0\"\n\n[dependencies]\n");
+    let code = if lib {
+        (
+            "src/lib.ox",
+            "/// Adds two numbers.\npub fn add(left: u64, right: u64) -> u64 {\n    left + right\n}\n"
+                .to_owned(),
+        )
+    } else {
+        (
+            "src/main.ox",
+            "fn main() {\n    println!(\"Hello, world!\");\n}\n".to_owned(),
+        )
+    };
+    vec![
+        (MANIFEST, manifest),
+        code,
+        (".gitignore", "/target\n".to_owned()),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A fresh folder with `files` in it.
+    fn tree(files: &[(&str, &str)]) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "oxeon-package-test-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        for (path, text) in files {
+            let p = dir.join(path);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        std::fs::canonicalize(&dir).unwrap()
+    }
+
+    #[test]
+    fn a_package_with_a_program_and_a_library() {
+        let dir = tree(&[
+            ("oxeon.toml", "[package]\nname = \"my-game\"\n"),
+            ("src/main.ox", "fn main() {}\n"),
+            ("src/lib.ox", "pub fn f() {}\n"),
+        ]);
+        let p = Project::find(&dir.join("src")).unwrap();
+        assert_eq!(p.root, dir);
+        assert_eq!(p.own().len(), 1);
+        let crates = p.crates(0, Target::Bin).unwrap();
+        assert_eq!(crates.len(), 2);
+        assert_eq!(crates[0].name, "my_game");
+        assert_eq!(crates[0].root, dir.join("src/main.ox"));
+        assert_eq!(crates[0].deps, [("my_game".to_owned(), 1)]);
+        assert_eq!(crates[1].root, dir.join("src/lib.ox"));
+    }
+
+    #[test]
+    fn a_workspace_with_path_dependencies() {
+        let dir = tree(&[
+            ("oxeon.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            (
+                "crates/app/oxeon.toml",
+                "[package]\nname = \"app\"\n\n[dependencies]\nmath = { path = \"../math\" }\nshapes = { path = \"../../shapes\" }\n",
+            ),
+            ("crates/app/src/main.ox", "fn main() {}\n"),
+            ("crates/math/oxeon.toml", "[package]\nname = \"math\"\n"),
+            ("crates/math/src/lib.ox", "pub fn f() {}\n"),
+            (
+                "shapes/oxeon.toml",
+                "[package]\nname = \"shapes\"\n[dependencies]\nmath = { path = \"../crates/math\" }\n",
+            ),
+            ("shapes/src/lib.ox", "pub fn g() {}\n"),
+        ]);
+        // Found from inside a member: the workspace.
+        let p = Project::find(&dir.join("crates/app/src")).unwrap();
+        assert_eq!(p.root, dir);
+        let own: Vec<&str> = p.own().iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(own, ["app", "math"]);
+        assert_eq!(p.packages[2].name, "shapes");
+        let crates = p.crates(p.package("app").unwrap(), Target::Bin).unwrap();
+        let names: Vec<&str> = crates.iter().map(|c| c.name.as_str()).collect();
+        // math once, used by app and shapes.
+        assert_eq!(names, ["app", "math", "shapes"]);
+        assert_eq!(
+            crates[0].deps,
+            [("math".to_owned(), 1), ("shapes".to_owned(), 2)]
+        );
+        assert_eq!(crates[2].deps, [("math".to_owned(), 1)]);
+        assert_eq!(p.target_dir(), dir.join("target"));
+    }
+
+    #[test]
+    fn cycles_are_errors() {
+        let dir = tree(&[
+            (
+                "a/oxeon.toml",
+                "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"../b\" }\n",
+            ),
+            ("a/src/main.ox", "fn main() {}\n"),
+            (
+                "b/oxeon.toml",
+                "[package]\nname = \"b\"\n[dependencies]\nc = { path = \"../c\" }\n",
+            ),
+            ("b/src/lib.ox", ""),
+            (
+                "c/oxeon.toml",
+                "[package]\nname = \"c\"\n[dependencies]\nb = { path = \"../b\" }\n",
+            ),
+            ("c/src/lib.ox", ""),
+        ]);
+        let p = Project::find(&dir.join("a")).unwrap();
+        let e = p.crates(0, Target::Bin).unwrap_err();
+        assert_eq!(e.message, "cyclic dependency: a -> b -> c -> b");
+    }
+
+    #[test]
+    fn problems_name_their_file() {
+        let dir = tree(&[
+            (
+                "oxeon.toml",
+                "[package]\nname = \"x\"\n[dependencies]\ny = \"1.0\"\n",
+            ),
+            ("src/main.ox", ""),
+        ]);
+        let e = Project::find(&dir).unwrap_err();
+        assert_eq!(e.path.as_deref(), Some(dir.join("oxeon.toml").as_path()));
+        assert!(e.message.contains("only `path` dependencies"), "{e}");
+
+        let dir = tree(&[("oxeon.toml", "[package]\nname = \"x\"\nbogus = 1\n")]);
+        let e = Project::find(&dir).unwrap_err();
+        assert!(e.message.contains("unknown field `bogus`"), "{e}");
+
+        let dir = tree(&[("oxeon.toml", "[sandbox]\nfuel = 5\n"), ("a.ox", "")]);
+        let e = Project::find(&dir).unwrap_err();
+        assert!(e.message.contains("no `[package]` or `[workspace]`"), "{e}");
+
+        let dir = tree(&[("oxeon.toml", "[package]\nname = \"x\"\n")]);
+        let e = Project::find(&dir).unwrap_err();
+        assert!(e.message.contains("no `src/main.ox`"), "{e}");
+    }
+
+    #[test]
+    fn names() {
+        assert!(check_name("my-game_2").is_ok());
+        assert!(check_name("2d").is_err());
+        assert!(check_name("my game").is_err());
+        assert!(check_name("std").is_err());
+        assert!(check_name("self").is_err());
+    }
+}

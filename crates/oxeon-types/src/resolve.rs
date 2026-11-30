@@ -421,11 +421,12 @@ struct Resolver<'a> {
     /// module is known: the crate's root, the name, the module's name, and
     /// the module it's in.
     pending_externs: Vec<(ModId, String, String, ModId)>,
-    /// Every crate the program can use is known (it was loaded from files
-    /// with `oxeon_compiler::sources`): a path to any other is an error.
-    /// A mod's game provides names the file can't see, so there they're
-    /// allowed.
-    closed: bool,
+    /// Every crate and name the program can use is known (it's a package,
+    /// loaded with `oxeon_compiler::sources`): an unknown one before this
+    /// offset (the program's own code, not the prelude after it) is an
+    /// error. A mod's game provides names the file can't see, so there
+    /// they're allowed.
+    closed_until: u32,
     /// Primitive types with methods, by name.
     primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
@@ -490,7 +491,7 @@ impl<'a> Resolver<'a> {
             members: HashMap::new(),
             impls: Vec::new(),
             pending_externs: Vec::new(),
-            closed: false,
+            closed_until: 0,
             frames: Vec::new(),
             current_module: 0,
             attached_impls: 0,
@@ -750,7 +751,7 @@ impl<'a> Resolver<'a> {
                         // The module holding the dependencies: its
                         // attribute lists the crate's own.
                         Some(EXTERN_ATTR) => {
-                            self.closed = true;
+                            self.closed_until = item.span.end;
                             self.modules[module].crate_root
                         }
                         // A dependency's root.
@@ -1070,7 +1071,8 @@ impl<'a> Resolver<'a> {
                         // (Unless every crate is known.)
                         Res::NotFound
                             if (!rest.is_empty() || ns == Ns::Type)
-                                && (!self.closed || KNOWN_EXTERNAL.contains(&name)) =>
+                                && (!self.closed_at(first.span)
+                                    || KNOWN_EXTERNAL.contains(&name)) =>
                         {
                             Res::External
                         }
@@ -1185,7 +1187,7 @@ impl<'a> Resolver<'a> {
                 Res::Def(_) | Res::Module(_)
             )
             || self.extern_crate(module, first, Ns::Type).is_some()
-            || (self.closed && !KNOWN_EXTERNAL.contains(&first))
+            || (self.closed_at(segments[0].span) && !KNOWN_EXTERNAL.contains(&first))
     }
 
     fn link_segments(
@@ -2060,6 +2062,8 @@ impl<'a> Resolver<'a> {
                         let res = self.or_primitive(name, !last, res);
                         if !last && matches!(res, Res::NotFound | Res::External) {
                             self.report_unknown_crate(&seg.ident);
+                        } else if last && res == Res::NotFound {
+                            self.report_unknown_name(&seg.ident, ns);
                         }
                         res
                     }
@@ -2089,10 +2093,61 @@ impl<'a> Resolver<'a> {
         current
     }
 
+    /// Whether every name at `span` must be known.
+    fn closed_at(&self, span: Span) -> bool {
+        span.start < self.closed_until
+    }
+
+    /// In a program whose crates are all known, a name that isn't defined.
+    fn report_unknown_name(&mut self, name: &Ident, ns: Ns) {
+        if !self.closed_at(name.span)
+            || is_primitive(&name.name)
+            || ns == Ns::Macro
+            || RUST_PRELUDE.contains(&name.name.as_str())
+        {
+            return;
+        }
+        if self.modules[self.innermost_module()].external_file {
+            return;
+        }
+        // What's in scope, for a suggestion.
+        let pick = |names: &Names| -> Vec<String> {
+            match ns {
+                Ns::Type => names.types.keys().cloned().collect(),
+                _ => names.values.keys().cloned().collect(),
+            }
+        };
+        let mut candidates: Vec<String> = Vec::new();
+        for frame in &self.frames {
+            candidates.extend(pick(&frame.names));
+            if let Some(m) = frame.module {
+                candidates.extend(pick(&self.modules[m].names));
+            }
+        }
+        candidates.extend(pick(&self.modules[self.current_module].names));
+        candidates.extend(RUST_PRELUDE.iter().map(|n| n.to_string()));
+        candidates.retain(|c| !c.starts_with("__oxeon"));
+        let (what, code) = match ns {
+            Ns::Type => ("type", "E0412"),
+            _ => ("value", "E0425"),
+        };
+        let mut d = Diagnostic::error(
+            format!("cannot find {what} `{}` in this scope", name.name),
+            name.span,
+        )
+        .with_code(code);
+        if let Some(similar) = similar_name(&name.name, &candidates) {
+            d = d
+                .with_help(format!("a similar name exists: `{similar}`"))
+                .with_fix(format!("Replace with `{similar}`"), name.span, similar);
+        }
+        self.out.diagnostics.push(d);
+    }
+
     /// In a program whose crates are all known, `name::..` naming none of
     /// them.
     fn report_unknown_crate(&mut self, name: &Ident) {
-        if !self.closed || KNOWN_EXTERNAL.contains(&name.name.as_str()) {
+        if !self.closed_at(name.span) || KNOWN_EXTERNAL.contains(&name.name.as_str()) {
             return;
         }
         let module = self.innermost_module();
@@ -2138,7 +2193,7 @@ impl<'a> Resolver<'a> {
                 format!(
                     "cannot find `{}` in {}",
                     name.name,
-                    if m == 0 {
+                    if self.modules[m].crate_root == m {
                         "the crate root".to_owned()
                     } else {
                         format!("module {module_name}")
@@ -2434,6 +2489,49 @@ const CRATE_ATTR: &str = "oxeon_crate";
 
 /// Crates in the prelude, which every module sees by name.
 const BUILTIN_CRATES: &[&str] = &["rand"];
+/// Names in Rust's prelude, which the type checker knows without a
+/// definition (`FnOnce`, `Copy`) or which the prelude defines.
+const RUST_PRELUDE: &[&str] = &[
+    "Copy",
+    "Send",
+    "Sized",
+    "Sync",
+    "Unpin",
+    "Drop",
+    "Fn",
+    "FnMut",
+    "FnOnce",
+    "drop",
+    "Box",
+    "ToOwned",
+    "Clone",
+    "PartialEq",
+    "PartialOrd",
+    "Eq",
+    "Ord",
+    "AsRef",
+    "AsMut",
+    "Into",
+    "From",
+    "Default",
+    "Iterator",
+    "Extend",
+    "IntoIterator",
+    "DoubleEndedIterator",
+    "ExactSizeIterator",
+    "Option",
+    "Some",
+    "None",
+    "Result",
+    "Ok",
+    "Err",
+    "String",
+    "ToString",
+    "Vec",
+    "TryFrom",
+    "TryInto",
+    "FromIterator",
+];
 /// Crates whose paths the type checker knows by name (`std::ops::Add`).
 const KNOWN_EXTERNAL: &[&str] = &["std", "core", "alloc"];
 

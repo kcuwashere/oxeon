@@ -12,6 +12,7 @@ authors.workspace = true
 oxeon-compiler.workspace = true
 oxeon-diagnostics.workspace = true
 oxeon-runtime.workspace = true
+oxeon-package.workspace = true
 oxeon-syntax.workspace = true
 clap.workspace = true
 clap_complete.workspace = true

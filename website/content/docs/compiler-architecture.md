@@ -8,11 +8,12 @@ oxeon-syntax        lexer (logos), parser, AST, formatter, format strings
 oxeon-types         name resolution, the type checker, the prelude
 oxeon-mir           MIR lowering, the borrow checker
 oxeon-codegen       WebAssembly generation (wasm-encoder)
-oxeon-compiler      the driver: source to module, with metadata for the host
+oxeon-compiler      the driver: source (one file, or a program's files and crates) to module, with metadata for the host
 oxeon-runtime       Wasmtime natively, WebAssembly in browsers; fuel, memory, host calls
 oxeon               the Bevy plugin: bindings, systems, assets, hot reload
 oxeon-lsp           the language server (also built for browsers)
-oxeon-cli           the `oxeon` command
+oxeon-package       oxeon.toml, packages and workspaces
+oxeon-cli           the `oxeon` command: compiler and package manager
 ```
 
 Only `oxeon` depends on Bevy. Keeping Bevy out of the compiler and runtime keeps them fast to build, lets the CLI and the language server work without a game, and confines Bevy's breaking changes to one crate.
