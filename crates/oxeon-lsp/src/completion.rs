@@ -30,8 +30,15 @@ fn is_ident_char(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
-pub fn completions(text: &str, position: Position) -> Vec<CompletionItem> {
-    let offset = LineIndex::new(text).offset(position) as usize;
+/// Completions at `position` in the document at `doc_start..doc_start +
+/// doc_len` of `text` (with the prelude after it).
+pub fn completions(
+    text: &str,
+    doc_start: u32,
+    doc_len: u32,
+    position: Position,
+) -> Vec<CompletionItem> {
+    let offset = LineIndex::window(text, doc_start, doc_len).offset(position) as usize;
     let before = &text[..offset];
     let word_start = before.trim_end_matches(is_ident_char).len();
     let after_dot = before[..word_start].ends_with('.') && !before[..word_start].ends_with("..");

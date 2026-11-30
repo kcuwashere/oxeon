@@ -19,6 +19,7 @@ mod host;
 mod line_index;
 mod manifest;
 mod navigation;
+mod program;
 mod rename;
 mod selection;
 mod semantic_tokens;
@@ -200,6 +201,9 @@ struct Document {
     text: String,
     /// The text followed by the preludes: what's analyzed.
     full: String,
+    /// The program of several files the document is part of, if it is:
+    /// then that's what's analyzed.
+    view: Option<program::View>,
 }
 
 /// The name of the file a game writes its bindings to (see
@@ -212,6 +216,7 @@ impl Document {
         let mut doc = Document {
             text,
             full: String::new(),
+            view: None,
         };
         doc.update(uri, bindings);
         doc
@@ -223,7 +228,25 @@ impl Document {
     }
 
     fn analysis(&self) -> Analysis<'_> {
-        Analysis::with_prelude(&self.full, self.text.len())
+        match &self.view {
+            Some(v) => Analysis::in_program(
+                &v.full,
+                v.start,
+                self.text.len() as u32,
+                v.own_len,
+                v.files.clone(),
+                &v.experimental,
+            ),
+            None => Analysis::with_prelude(&self.full, self.text.len()),
+        }
+    }
+
+    /// What's analyzed, and where the document is in it.
+    fn analyzed(&self) -> (&str, u32) {
+        match &self.view {
+            Some(v) => (&v.full, v.start),
+            None => (&self.full, 0),
+        }
     }
 }
 
@@ -437,8 +460,9 @@ impl LanguageServer {
                         )));
                     }
                     let doc = s.documents.get(&p.text_document.uri)?;
+                    let (text, start) = doc.analyzed();
                     Some(lsp_types::CompletionResponse::Array(
-                        completion::completions(&doc.full, p.position),
+                        completion::completions(text, start, doc.text.len() as u32, p.position),
                     ))
                 }),
             lsp_types::request::SignatureHelpRequest::METHOD => {
@@ -588,9 +612,7 @@ impl LanguageServer {
                 // Every open document is analyzed with the new bindings.
                 let uris: Vec<Uri> = self.documents.keys().cloned().collect();
                 for uri in uris {
-                    if let Some(doc) = self.documents.get_mut(&uri) {
-                        doc.update(&uri, self.bindings.as_deref());
-                    }
+                    self.refresh(&uri);
                     self.publish_diagnostics(&uri);
                 }
             }
@@ -612,7 +634,7 @@ impl LanguageServer {
                 }
                 let doc = Document::new(&uri, params.text_document.text, self.bindings.as_deref());
                 self.documents.insert(uri.clone(), doc);
-                self.publish_diagnostics(&uri);
+                self.changed(&uri);
             }
             DidChangeTextDocument::METHOD => {
                 // A notification that doesn't parse (a malformed URI, say)
@@ -638,9 +660,8 @@ impl LanguageServer {
                     self.documents.get_mut(&params.text_document.uri),
                 ) {
                     doc.text = change.text;
-                    doc.update(&params.text_document.uri, self.bindings.as_deref());
                 }
-                self.publish_diagnostics(&params.text_document.uri);
+                self.changed(&params.text_document.uri);
             }
             DidCloseTextDocument::METHOD => {
                 // A notification that doesn't parse (a malformed URI, say)
@@ -651,11 +672,68 @@ impl LanguageServer {
                 ) else {
                     return;
                 };
-                self.documents.remove(&params.text_document.uri);
+                let closed = self.documents.remove(&params.text_document.uri);
                 self.manifests.remove(&params.text_document.uri);
-                self.send_diagnostics(params.text_document.uri, Vec::new());
+                self.send_diagnostics(params.text_document.uri.clone(), Vec::new());
+                // The rest of its program reads it from disk again.
+                if closed.is_some_and(|d| d.view.is_some()) {
+                    self.refresh_others(&params.text_document.uri);
+                }
             }
             _ => {}
+        }
+    }
+
+    /// Recomputes what's analyzed for `uri`: its program, if it's part of
+    /// one (with the open documents' text), or the document and the
+    /// preludes.
+    fn refresh(&mut self, uri: &Uri) {
+        let open: HashMap<std::path::PathBuf, String> = self
+            .documents
+            .iter()
+            .filter_map(|(u, d)| {
+                let path = file_path(u)?;
+                let path = oxeon_package::canonical(&path).unwrap_or(path);
+                Some((path, d.text.clone()))
+            })
+            .collect();
+        let bindings = self.bindings.clone();
+        let Some(doc) = self.documents.get_mut(uri) else {
+            return;
+        };
+        doc.view = file_path(uri).and_then(|path| {
+            program::view(&path, &doc.text, &open, || {
+                prelude_for(uri, bindings.as_deref())
+            })
+        });
+        if doc.view.is_none() {
+            doc.update(uri, bindings.as_deref());
+        }
+    }
+
+    /// After `uri` changed: it, and the open documents of its program.
+    fn changed(&mut self, uri: &Uri) {
+        self.refresh(uri);
+        self.publish_diagnostics(uri);
+        self.refresh_others(uri);
+    }
+
+    /// Refreshes and republishes the open documents whose program includes
+    /// the file at `uri`.
+    fn refresh_others(&mut self, uri: &Uri) {
+        let Some(path) = file_path(uri) else {
+            return;
+        };
+        let path = oxeon_package::canonical(&path).unwrap_or(path);
+        let others: Vec<Uri> = self
+            .documents
+            .iter()
+            .filter(|(u, d)| *u != uri && d.view.as_ref().is_some_and(|v| v.paths.contains(&path)))
+            .map(|(u, _)| u.clone())
+            .collect();
+        for other in others {
+            self.refresh(&other);
+            self.publish_diagnostics(&other);
         }
     }
 
@@ -663,6 +741,32 @@ impl LanguageServer {
         let Some(doc) = self.documents.get(uri) else {
             return;
         };
+        // Part of a program: every file's problems, to each file.
+        if let Some(view) = &doc.view {
+            let analysis = doc.analysis();
+            let codegen = analysis.codegen_diagnostics();
+            let all: Vec<&oxeon_diagnostics::Diagnostic> = analysis
+                .own_diagnostics()
+                .chain(&codegen)
+                .chain(&view.load_errors)
+                .collect();
+            let mut windows = vec![(uri.clone(), view.start, doc.text.len() as u32)];
+            windows.extend(view.files.iter().map(|f| (f.uri.clone(), f.start, f.len)));
+            let mut out = Vec::new();
+            for (file, start, len) in windows {
+                let index = LineIndex::window(&view.full, start, len);
+                let in_file = all
+                    .iter()
+                    .filter(|d| start <= d.span.start && d.span.start < start + len)
+                    .map(|d| to_lsp_diagnostic(d, &index))
+                    .collect();
+                out.push((file, in_file));
+            }
+            for (file, diagnostics) in out {
+                self.send_diagnostics(file, diagnostics);
+            }
+            return;
+        }
         let analysis = doc.analysis();
         let codegen = analysis.codegen_diagnostics();
         let diagnostics = analysis
@@ -748,6 +852,165 @@ mod tests {
             .flat_map(|m| m["params"]["diagnostics"].as_array().unwrap().clone())
             .map(|d| d["message"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    /// A package of two files on disk: `main.ox` uses `shapes::area`.
+    fn package(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("oxeon-lsp-pkg-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("oxeon.toml"), "[package]\nname = \"shapes\"\n").unwrap();
+        std::fs::write(
+            dir.join("src/main.ox"),
+            "mod shapes;\n\nfn main() {\n    let a = shapes::area(3);\n    println!(\"{a}\");\n}\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("src/shapes.ox"),
+            "/// A square's area.\npub fn area(side: i32) -> i32 {\n    side * side\n}\n\npub fn unused() -> bool {\n    1\n}\n",
+        )
+        .unwrap();
+        oxeon_package::canonical(&dir).unwrap()
+    }
+
+    fn open(server: &mut LanguageServer, uri: &str, text: &str) -> Vec<serde_json::Value> {
+        send(
+            server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": uri, "languageId": "oxeon", "version": 1, "text": text
+            }}}),
+        )
+    }
+
+    /// Diagnostics by file name.
+    fn diagnostics_by_file(out: &[serde_json::Value]) -> Vec<(String, Vec<String>)> {
+        out.iter()
+            .filter(|m| m["method"] == "textDocument/publishDiagnostics")
+            .map(|m| {
+                let uri = m["params"]["uri"].as_str().unwrap();
+                let name = uri.rsplit('/').next().unwrap().to_owned();
+                let messages = m["params"]["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|d| d["message"].as_str().unwrap().to_owned())
+                    .collect();
+                (name, messages)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_package_is_analyzed_across_its_files() {
+        let dir = package("across");
+        let main = program::file_uri(&dir.join("src/main.ox"))
+            .unwrap()
+            .to_string();
+        let shapes = program::file_uri(&dir.join("src/shapes.ox"))
+            .unwrap()
+            .to_string();
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let main_text = std::fs::read_to_string(dir.join("src/main.ox")).unwrap();
+        // Opening main.ox reports the error in shapes.ox (not open).
+        let out = open(&mut server, &main, &main_text);
+        let by_file = diagnostics_by_file(&out);
+        assert_eq!(by_file[0], ("main.ox".to_owned(), Vec::<String>::new()));
+        assert!(
+            by_file
+                .iter()
+                .any(|(f, m)| f == "shapes.ox" && m.iter().any(|m| m.contains("mismatched types"))),
+            "{by_file:?}"
+        );
+        // Go to definition: `area` (line 3) is in shapes.ox.
+        let def = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/definition", "params": {
+                "textDocument": {"uri": main}, "position": {"line": 3, "character": 21}
+            }}),
+        );
+        assert_eq!(def[0]["result"]["uri"], shapes);
+        assert_eq!(
+            def[0]["result"]["range"]["start"],
+            serde_json::json!({"line": 1, "character": 7})
+        );
+        // Hover shows its docs.
+        let hover = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": main}, "position": {"line": 3, "character": 21}
+            }}),
+        );
+        let shown = hover[0]["result"]["contents"]["value"].as_str().unwrap();
+        assert!(
+            shown.contains("pub fn area(side: i32) -> i32") && shown.contains("A square's area."),
+            "{shown}"
+        );
+        // Opening shapes.ox with the fix (unsaved) clears its error.
+        let fixed = std::fs::read_to_string(dir.join("src/shapes.ox"))
+            .unwrap()
+            .replace("    1\n", "    true\n");
+        let out = open(&mut server, &shapes, &fixed);
+        assert!(
+            diagnostics_by_file(&out).iter().all(|(_, m)| m.is_empty()),
+            "{:?}",
+            diagnostics_by_file(&out)
+        );
+        // References to `area` from its definition: there, and in main.ox.
+        let refs = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 4, "method": "textDocument/references", "params": {
+                "textDocument": {"uri": shapes}, "position": {"line": 1, "character": 8},
+                "context": {"includeDeclaration": true}
+            }}),
+        );
+        let mut files: Vec<String> = refs[0]["result"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| {
+                l["uri"]
+                    .as_str()
+                    .unwrap()
+                    .rsplit('/')
+                    .next()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        files.sort();
+        assert_eq!(files, ["main.ox", "shapes.ox"]);
+        // Rename edits both files.
+        let rename = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 5, "method": "textDocument/rename", "params": {
+                "textDocument": {"uri": shapes}, "position": {"line": 1, "character": 8}, "newName": "surface"
+            }}),
+        );
+        let changes = rename[0]["result"]["changes"].as_object().unwrap();
+        assert_eq!(changes.len(), 2, "{changes:?}");
+        assert_eq!(
+            changes[&main][0]["range"]["start"],
+            serde_json::json!({"line": 3, "character": 20})
+        );
+        // A module without a file.
+        let out = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": main, "version": 2},
+                "contentChanges": [{"text": format!("mod gone;\n{main_text}")}]
+            }}),
+        );
+        let by_file = diagnostics_by_file(&out);
+        assert!(
+            by_file.iter().any(|(f, m)| f == "main.ox"
+                && m.iter()
+                    .any(|m| m.starts_with("file not found for module `gone`"))),
+            "{by_file:?}"
+        );
     }
 
     #[test]

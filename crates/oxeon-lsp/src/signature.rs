@@ -125,7 +125,7 @@ impl Analysis<'_> {
     pub fn inlay_hints(&self, range: Range) -> Vec<InlayHint> {
         let (start, end) = (self.index.offset(range.start), self.index.offset(range.end));
         // The prelude, analyzed after the document, gets no hints.
-        let end = end.min(self.doc_len);
+        let end = end.min(self.doc_start + self.doc_len);
         let mut hints = self.type_hints(start, end);
         for (call, _, id, args) in calls(self) {
             if call.end < start || call.start > end {

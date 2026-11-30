@@ -2200,6 +2200,7 @@ dependencies = [
  "lsp-server",
  "lsp-types",
  "oxeon-codegen",
+ "oxeon-compiler",
  "oxeon-diagnostics",
  "oxeon-mir",
  "oxeon-package",

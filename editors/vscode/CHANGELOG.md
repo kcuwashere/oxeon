@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Packages are analyzed as a whole: errors in all their files, and go to definition, find references, rename and hover across files.
 - `oxeon.toml`: problems as you type (unknown keys, package names, dependency folders, capabilities, sizes, experimental features), completion of tables, keys and values, and docs on hover. The extension starts in a folder with an `oxeon.toml`.
 - Experimental features: using one that isn't enabled, or enabling one that doesn't exist, is an error as you type.
 

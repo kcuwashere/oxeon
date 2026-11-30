@@ -65,6 +65,13 @@ fn modules_in_files() {
     ]);
     let program = load_file(Path::new("src/main.ox"), &fs);
     assert_eq!(run(&program, "answer"), 9 + 2);
+    // Laid out for editors, each file in one piece: the same program.
+    let program = oxeon_compiler::sources::load_file_with(
+        Path::new("src/main.ox"),
+        &fs,
+        oxeon_compiler::sources::Layout::Contiguous,
+    );
+    assert_eq!(run(&program, "answer"), 9 + 2);
 }
 
 #[test]

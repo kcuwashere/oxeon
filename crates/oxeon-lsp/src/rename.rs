@@ -43,7 +43,9 @@ impl Analysis<'_> {
         // `Self`, `self` and aliases (`use a as b`) aren't the name itself.
         // Prelude names (`Option`, `Commands`, the game's types) can't be
         // renamed from a mod.
-        if self.text[span.range()] != def.name || def.name == "self" || !self.in_doc(def.name_span)
+        if self.text[span.range()] != def.name
+            || def.name == "self"
+            || def.name_span.start >= self.own_len
         {
             return None;
         }
@@ -53,6 +55,8 @@ impl Analysis<'_> {
         })
     }
 
+    // `WorkspaceEdit::changes` is a map by `Uri`.
+    #[allow(clippy::mutable_key_type)]
     pub fn rename(
         &self,
         uri: &Uri,
@@ -69,7 +73,7 @@ impl Analysis<'_> {
         if def.name == "self" {
             return Err("`self` can't be renamed".to_owned());
         }
-        if !self.in_doc(def.name_span) {
+        if def.name_span.start >= self.own_len {
             return Err(format!(
                 "`{}` is built in or comes from the game, so it can't be renamed",
                 def.name
@@ -91,7 +95,7 @@ impl Analysis<'_> {
                 .any(|d| d.shorthand && d.name_span == span)
         };
 
-        let mut edits = Vec::new();
+        let mut edits: HashMap<Uri, Vec<TextEdit>> = HashMap::new();
         for span in spans {
             // Skip `Self` and aliases: their text isn't the old name.
             if &self.text[span.range()] != old {
@@ -108,13 +112,17 @@ impl Analysis<'_> {
             } else {
                 new_name.to_owned()
             };
-            edits.push(TextEdit {
-                range: self.index.range(span),
+            // In whichever of the program's files it is.
+            let Some(at) = self.location(uri, span) else {
+                continue;
+            };
+            edits.entry(at.uri).or_default().push(TextEdit {
+                range: at.range,
                 new_text: text,
             });
         }
         Ok(Some(WorkspaceEdit {
-            changes: Some(HashMap::from([(uri.clone(), edits)])),
+            changes: Some(edits),
             ..Default::default()
         }))
     }
