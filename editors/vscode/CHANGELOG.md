@@ -4,6 +4,9 @@
 
 Formatting like rustfmt, packages analyzed as a whole, `oxeon.toml`, and the game's types from its Rust source.
 
+- Strings, arrays, `format!`, and the new `Vec`, `str` and `char` methods are known as you type: completion, hover and their errors.
+- `==` and `<` on a type without `#[derive(PartialEq)]` (`PartialOrd`), and `.clone()` without `#[derive(Clone)]`, are errors as you type, as in Rust.
+- `{:?}` is checked for enums, `Option`, `Result`, arrays and `Vec`s, which can now be printed.
 - Quick fixes that fill in a struct literal's missing fields and a `match`'s missing enum variants (with `todo!()`).
 - **Run** and **Check** above a package's `main` (they run `oxeon run` / `oxeon check` in a terminal; `oxeon.cli.path` says where `oxeon` is), workspace symbol search (Ctrl+T), the call hierarchy, and a quick fix that imports a name defined elsewhere in the program.
 - Packages are analyzed as a whole: errors in all their files, and go to definition, find references, rename and hover across files.

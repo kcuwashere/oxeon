@@ -59,7 +59,7 @@
     <section class="hero">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.8</span></p>
+          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.9</span></p>
           <h1>Rust-like mods<br>for <span class="grad">Bevy games</span></h1>
           <p class="lede">
             Oxeon is a scripting language with Rust&rsquo;s syntax and ownership model.
@@ -102,7 +102,7 @@
         <ul class="features">
           <li class="feature">
             <div class="feature-head"><h3>Rust you already know</h3><span class="pill pill-wip">Type- and borrow-checked</span></div>
-            <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, exhaustive pattern matching, closures, iterators and <code>?</code>. A mod that sticks to the core also compiles as a native Bevy plugin. The <a href="/book/">Oxeon book</a> teaches it from the start.</p>
+            <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, exhaustive pattern matching, closures, iterators, strings, arrays and <code>?</code>. A mod that sticks to the core also compiles as a native Bevy plugin. The <a href="/book/">Oxeon book</a> teaches it from the start.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">Limits and capabilities work</span></div>
@@ -205,7 +205,7 @@
           <li class="done"><strong>Parser</strong><span>The full Rust subset, with error recovery</span></li>
           <li class="done"><strong>Editor tooling</strong><span>Language server and VS Code extension, packages and standalone programs with the <code>oxeon</code> command</span></li>
           <li class="current"><strong>Semantics</strong><span>Name resolution, type checking with generics, closures and traits, associated types, exhaustiveness, MIR and the borrow checker done; lifetimes in signatures and supertraits next</span></li>
-          <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, traits and <code>dyn Trait</code>, <code>Option</code>, <code>Result</code>, <code>Vec</code>, <code>Box</code>, iterators and operators on your own types compile; strings and arrays next</span></li>
+          <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, traits and <code>dyn Trait</code>, <code>Option</code>, <code>Result</code>, <code>Vec</code>, <code>Box</code>, iterators, strings and <code>format!</code>, arrays and operators on your own types compile; slices and <code>HashMap</code> next</span></li>
           <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings, <code>Commands</code>, resources, messages, their own components and resources, logging and the game&rsquo;s <code>Transform</code>; a browser runtime for web builds; more schedules and parallel systems next</span></li>
           <li class="current"><strong>Mod features</strong><span>Hot reload that keeps mods&rsquo; data, and saving it, done; async and sandboxed macros next</span></li>
         </ol>

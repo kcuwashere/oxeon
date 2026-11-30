@@ -4,9 +4,7 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-## Unreleased
-
-Merged, not yet released:
+## 0.0.9 (VS Code extension 0.0.9)
 
 - Strings: string literals and `&str`, and `String` (`new`, `from`, `push_str`, `push`, `pop`, `+`, `+=`, ...), as UTF-8. A `&String` passes as a `&str`, and a `String` has `str`'s methods: `chars`, `bytes`, `split`, `split_whitespace`, `lines`, `find`, `contains`, `starts_with`, `ends_with`, `trim`, `to_uppercase`, `repeat`, `replace` and `parse` (integers, floats, `bool`). `char` has `to_digit`, `is_alphabetic` (ASCII for now) and their kind. Text compares with `==` and `<`, `match` compares it with string literals, and `{}`/`{:?}` print it.
 - `format!`, filled in by the host into the mod's memory, and `to_string()` on numbers, `bool` and `char`.
@@ -20,7 +18,7 @@ Merged, not yet released:
 - Closures inside generic functions compile, once for each instance of the function: closures whose parameters or captures have generic types (`|a: &T, b: &T| *a < *b`), and closures that call a generic closure they capture. Before, they were left out with a note.
 - `print!` and `eprint!` no longer end the line; `println!` and `eprintln!` do.
 
-## 0.0.8 (VS Code extension 0.0.9)
+## 0.0.8 (VS Code extension 0.0.8; its changes are in 0.0.9)
 
 - Panics say why and where, in Rust's words: `panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2`, `panicked: called `Option::unwrap()` on a `None` value`, `attempt to divide by zero`. `panic!`, `unreachable!`, `todo!` and `unimplemented!` take a format string. In `oxeon run`, standalone programs, and `ModReport::Disabled`, instead of WebAssembly's trap with a backtrace. A panic's message needs no capability.
 - A `match` must cover every value, as in Rust: one that doesn't is an error (E0004) naming the patterns that aren't covered (`Shape::Circle(_)`, `101..=199`, `(false, false)`), and so is a `let` whose pattern might not match (E0005). Until now, a value no arm matched stopped the program at run time.
