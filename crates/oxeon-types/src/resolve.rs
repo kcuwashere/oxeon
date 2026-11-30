@@ -149,6 +149,9 @@ pub struct Resolution {
     pub default_types: std::collections::HashSet<DefId>,
     /// The structs that derive `Resource`.
     pub resource_types: std::collections::HashSet<DefId>,
+    /// The structs and enums that derive `Reflect`: they have Bevy's
+    /// reflection methods, which Oxeon doesn't model yet.
+    pub reflect_types: std::collections::HashSet<DefId>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -312,6 +315,7 @@ fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
             ("Debug", &mut out.debug_types),
             ("Default", &mut out.default_types),
             ("Resource", &mut out.resource_types),
+            ("Reflect", &mut out.reflect_types),
         ] {
             if derives(derive) {
                 set.insert(def);

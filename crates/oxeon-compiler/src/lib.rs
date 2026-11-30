@@ -388,14 +388,36 @@ mod tests {
     fn option_and_result_come_with_the_language() {
         let compiled = super::compile(
             "fn half(x: i32) -> Option<i32> { if x % 2 == 0 { Some(x / 2) } else { None } }\n\
-             fn quarter(x: i32) -> i32 { match half(x).and_then_half() { _ => 0 } }\n\
+             fn quarter(x: i32) -> i32 { match half(x) { Some(h) => h / 2, None => 0 } }\n\
              fn get(x: i32) -> i32 { let r: Result<i32, bool> = Ok(x); match r { Ok(v) => v, Err(_) => 0 } }",
         );
-        // `and_then_half` doesn't exist, but that's a note, not an error.
         let compiled = compiled.expect("compiles");
         let names: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
-        // `half` returns an enum, so it isn't callable by the host; `get` is.
-        assert_eq!(names, ["get"]);
+        // `half` returns an enum, so it isn't callable by the host; the others are.
+        assert_eq!(names, ["quarter", "get"]);
+        // A method that doesn't exist is an error, as in Rust, not a
+        // function that quietly doesn't compile.
+        let errors = super::compile(
+            "fn half(x: i32) -> Option<i32> { Some(x) }\n\
+             fn quarter(x: i32) -> i32 { match half(x).and_then_half() { _ => 0 } }",
+        )
+        .err()
+        .expect("an error");
+        assert_eq!(
+            errors[0].message,
+            "no method named `and_then_half` found for `Option<i32>`"
+        );
+        let errors = super::compile("pub fn c() -> u32 { 5u32.count_onez() }")
+            .err()
+            .expect("an error");
+        assert_eq!(
+            errors[0].message,
+            "no method named `count_onez` found for `u32`"
+        );
+        assert_eq!(
+            errors[0].help,
+            ["there is a method with a similar name: `count_ones`"]
+        );
         assert!(
             compiled.warnings.iter().all(|w| w.span.start < 400),
             "no diagnostics point into the prelude: {:?}",

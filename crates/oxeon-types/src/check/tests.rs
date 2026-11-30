@@ -484,3 +484,35 @@ fn methods_on_numbers_of_unknown_type_are_errors() {
         ]
     );
 }
+
+/// Calling a method or associated function a type doesn't have is an error
+/// (as in Rust), with a suggestion when a name is close. (No prelude here:
+/// numbers' methods are tested with it, in oxeon-compiler.)
+#[test]
+fn unknown_methods_are_errors() {
+    let f = fixture(
+        "struct P { x: f32 }\n\
+         impl P { fn len(&self) -> f32 { self.x } fn new(x: f32) -> P { P { x } } }\n\
+         fn f() { let q = P::neww(1.0); let p = P::new(1.0); let a = p.lenn(); }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "no function or associated item named `neww` found for `P`",
+            "no method named `lenn` found for `P`",
+        ]
+    );
+    let helps: Vec<&str> =
+        f.tc.diagnostics
+            .iter()
+            .flat_map(|d| d.help.iter().map(String::as_str))
+            .collect();
+    assert!(
+        helps.contains(&"there is an associated function with a similar name: `new`"),
+        "{helps:?}"
+    );
+    assert!(
+        helps.contains(&"there is a method with a similar name: `len`"),
+        "{helps:?}"
+    );
+}

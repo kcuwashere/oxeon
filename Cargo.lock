@@ -2141,6 +2141,8 @@ dependencies = [
  "oxeon-compiler",
  "oxeon-diagnostics",
  "oxeon-runtime",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2193,6 +2195,7 @@ version = "0.0.6"
 dependencies = [
  "lsp-server",
  "lsp-types",
+ "oxeon-codegen",
  "oxeon-diagnostics",
  "oxeon-mir",
  "oxeon-syntax",
