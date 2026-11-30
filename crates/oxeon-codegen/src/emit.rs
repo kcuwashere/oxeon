@@ -827,13 +827,18 @@ impl Emitter<'_, '_> {
                 };
                 self.operand(&args[0])?;
                 let instr = match (a, b) {
-                    (Scalar::F32, Scalar::I32 { .. }) => I::I32ReinterpretF32,
-                    (Scalar::I32 { .. }, Scalar::F32) => I::F32ReinterpretI32,
-                    (Scalar::F64, Scalar::I64 { .. }) => I::I64ReinterpretF64,
-                    (Scalar::I64 { .. }, Scalar::F64) => I::F64ReinterpretI64,
+                    (Scalar::F32, Scalar::I32 { .. }) => Some(I::I32ReinterpretF32),
+                    (Scalar::I32 { .. }, Scalar::F32) => Some(I::F32ReinterpretI32),
+                    (Scalar::F64, Scalar::I64 { .. }) => Some(I::I64ReinterpretF64),
+                    (Scalar::I64 { .. }, Scalar::F64) => Some(I::F64ReinterpretI64),
+                    // A pointer as an address (the prelude's `Option::take`).
+                    (Scalar::I32 { .. }, Scalar::I32 { .. })
+                    | (Scalar::I64 { .. }, Scalar::I64 { .. }) => None,
                     _ => return Err("reinterprets between types of different sizes".to_owned()),
                 };
-                self.emit(instr);
+                if let Some(instr) = instr {
+                    self.emit(instr);
+                }
                 self.store_result(dest, b)
             }
             Intrinsic::ArrayBytes(t) => {

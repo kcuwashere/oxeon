@@ -17,6 +17,12 @@ pub fn core_prelude() -> &'static str {
         text.push_str(LIBM);
         text.push_str(&f32_libm());
         text.push_str(&rand_module());
+        text.push_str(ITERATORS);
+        for (ty, _, _) in INTEGERS {
+            text.push_str(&number_iter_impls(ty, "0", "1", true));
+        }
+        text.push_str(&number_iter_impls("f32", "0.0", "1.0", false));
+        text.push_str(&number_iter_impls("f64", "0.0", "1.0", false));
         text
     })
 }
@@ -30,6 +36,13 @@ use Option::{None, Some};
 use Result::{Ok, Err};
 
 impl<T> Option<T> {
+    /// The value, leaving `None` in its place.
+    pub fn take(&mut self) -> Option<T> {
+        let at: usize = __reinterpret::<&mut Option<T>, usize>(self);
+        let out: Option<T> = __read(at);
+        *self = None;
+        out
+    }
     /// Whether this is `Some`.
     pub fn is_some(&self) -> bool { match self { Some(_) => true, None => false } }
     /// Whether this is `None`.
@@ -119,8 +132,12 @@ impl<T> Vec<T> {
     pub fn last(&self) -> Option<&T> { if self.len == 0 { None } else { self.get(self.len - 1) } }
     /// Removes every element.
     pub fn clear(&mut self) { self.len = 0; }
-    /// The elements, for `for x in v.iter()`.
-    pub fn iter(&self) -> &Vec<T> { self }
+    /// An iterator over references to the elements.
+    pub fn iter(&self) -> iter::Iter<T> { iter::Iter { v: self, i: 0 } }
+    /// An iterator over the elements themselves, using up the list.
+    pub fn into_iter(self) -> iter::IntoIter<T> { iter::IntoIter { v: self, i: 0 } }
+    /// The element at `index`, read out (for `IntoIter`).
+    fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
     /// The elements to change, for `for x in v.iter_mut()`.
     pub fn iter_mut(&mut self) -> &mut Vec<T> { self }
     fn grow(&mut self) {
@@ -393,6 +410,32 @@ pub mod rand {
     }
     t.push_str("}\n");
     t
+}
+
+/// `Iterator`, its adapters, and ranges (`iter.ox`).
+const ITERATORS: &str = include_str!("iter.ox");
+
+/// `Sum` and `Product` for a number type, and `Step` (ranges) for an
+/// integer.
+fn number_iter_impls(ty: &str, zero: &str, one: &str, integer: bool) -> String {
+    let mut out = String::new();
+    for (arg, value) in [(ty.to_owned(), "x"), (format!("&'a {ty}"), "*x")] {
+        let lt = if value == "*x" { "<'a>" } else { "" };
+        out.push_str(&format!(
+            "impl{lt} Sum<{arg}> for {ty} {{ fn sum<I: Iterator<Item = {arg}>>(mut iter: I) -> {ty} {{ let mut s: {ty} = {zero}; while let Some(x) = iter.next() {{ s += {value}; }} s }} }}\n\
+             impl{lt} Product<{arg}> for {ty} {{ fn product<I: Iterator<Item = {arg}>>(mut iter: I) -> {ty} {{ let mut p: {ty} = {one}; while let Some(x) = iter.next() {{ p *= {value}; }} p }} }}\n"
+        ));
+    }
+    if integer {
+        out.push_str(&format!(
+            "impl Step for {ty} {{ \
+             fn step(&mut self) -> {ty} {{ let v = *self; *self = v + 1; v }} \
+             fn step_back(&mut self) -> {ty} {{ *self = *self - 1; *self }} \
+             fn take_back(&mut self) -> {ty} {{ let v = *self; *self = v - 1; v }} \
+             fn before(&self, end: &{ty}) -> bool {{ *self < *end }} }}\n"
+        ));
+    }
+    out
 }
 
 const INTEGERS: &[(&str, u32, bool)] = &[

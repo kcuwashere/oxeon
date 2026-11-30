@@ -359,7 +359,7 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
 
 /// Whether `ty` is an instance of `pattern`, whose generic parameters are
 /// bound in `map`.
-fn match_ty(pattern: &Ty, ty: &Ty, map: &mut HashMap<DefId, Ty>) -> bool {
+pub fn match_ty(pattern: &Ty, ty: &Ty, map: &mut HashMap<DefId, Ty>) -> bool {
     match (pattern, ty) {
         (Ty::Param(p), t) => match map.get(p) {
             Some(bound) => bound == t,
@@ -381,6 +381,22 @@ fn match_ty(pattern: &Ty, ty: &Ty, map: &mut HashMap<DefId, Ty>) -> bool {
         | (Ty::Range(x), Ty::Range(y)) => match_ty(x, y, map),
         (a, b) => a == b,
     }
+}
+
+/// An impl of a trait: which trait, with which arguments, for which type,
+/// and its methods. Code generation picks the impl a call of a trait method
+/// is for by matching these against the call's types.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TraitImpl {
+    pub trait_: DefId,
+    /// The trait's arguments (`i32` in `impl Sum<i32> for i32`), in terms
+    /// of the impl's parameters.
+    pub trait_args: Vec<Ty>,
+    pub self_ty: Ty,
+    /// The impl's type parameters, in order.
+    pub generics: Vec<DefId>,
+    /// Its methods, by name.
+    pub methods: Vec<(String, DefId)>,
 }
 
 /// What the checker learned about a file.
@@ -414,6 +430,11 @@ pub struct TypeckResults {
     pub fn_returns: HashMap<DefId, Ty>,
     /// Impls' associated types, for [`TypeckResults::normalize`].
     pub assoc_values: Vec<AssocValue>,
+    /// How many type parameters each trait has (`Sum<A>`: 1). A trait
+    /// method's type arguments are `Self`, these, then its own.
+    pub trait_generics: HashMap<DefId, usize>,
+    /// Every impl of a trait.
+    pub trait_impls: Vec<TraitImpl>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -439,6 +460,8 @@ pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
     collect.visit_file(file);
     let mut out = TypeckResults {
         assoc_values: tables.assoc_values.clone(),
+        trait_generics: tables.trait_generics.clone(),
+        trait_impls: tables.trait_impls.clone(),
         ..TypeckResults::default()
     };
     let mut bodies = Bodies {
@@ -539,6 +562,13 @@ struct Tables<'a> {
     assoc_bounds: HashMap<(DefId, DefId), ast::Ty>,
     /// Every generic parameter, for lowering those bounds.
     all_generics: HashSet<DefId>,
+    /// See [`TypeckResults::trait_generics`].
+    trait_generics: HashMap<DefId, usize>,
+    /// See [`TypeckResults::trait_impls`].
+    trait_impls: Vec<TraitImpl>,
+    /// A bound's trait arguments: `Self::Item` in `S: Sum<Self::Item>`, by
+    /// the parameter and the trait.
+    bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
 }
 
 impl<'a> Tables<'a> {
@@ -561,6 +591,9 @@ impl<'a> Tables<'a> {
             assoc_types: HashMap::new(),
             assoc_values: Vec::new(),
             assoc_bounds: HashMap::new(),
+            trait_generics: HashMap::new(),
+            trait_impls: Vec::new(),
+            bound_args: HashMap::new(),
             all_generics: res
                 .defs
                 .iter()
@@ -619,10 +652,20 @@ impl<'a> Tables<'a> {
                     if !list.contains(&tr) {
                         list.push(tr);
                     }
-                    // `Iterator<Item = u32>`
+                    // `Iterator<Item = u32>`, and `Sum<A>`'s `A`.
                     if let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
                         path.segments.last().and_then(|s| s.args.as_ref())
                     {
+                        let types: Vec<ast::Ty> = args
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(t.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        if !types.is_empty() {
+                            self.bound_args.insert((def, tr), types);
+                        }
                         for a in args {
                             if let ast::GenericArg::Binding { name, ty } = a
                                 && let Some(decl) = self.trait_assoc(tr, &name.name)
@@ -645,6 +688,20 @@ impl<'a> Tables<'a> {
                 }
             }
         }
+    }
+
+    /// The prelude's `Range` (or `RangeInclusive`).
+    fn range_def(&self, inclusive: bool) -> Option<DefId> {
+        prelude_struct(self.res, if inclusive { "RangeInclusive" } else { "Range" })
+    }
+
+    /// The prelude's `Iterator` trait.
+    fn iterator_trait(&self) -> Option<DefId> {
+        self.res
+            .defs
+            .iter()
+            .rposition(|d| d.kind == DefKind::Trait && d.name == "Iterator")
+            .map(|i| DefId(i as u32))
     }
 
     /// The associated type `name` that trait `tr` declares.
@@ -734,7 +791,12 @@ impl<'a> Tables<'a> {
                     && let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args
                     && let [ast::GenericArg::Type(t)] = args.as_slice()
                 {
-                    return Ty::Range(Box::new(self.lower(t, self_ty, allowed)));
+                    let inclusive = last.ident.name == "RangeInclusive";
+                    let elem = self.lower(t, self_ty, allowed);
+                    return match self.range_def(inclusive) {
+                        Some(d) => Ty::Adt(d, vec![elem]),
+                        None => Ty::Range(Box::new(elem)),
+                    };
                 }
                 if self.path_def(path).is_none()
                     && let Some(bevy) = self.lower_bevy(path, self_ty, allowed)
@@ -1319,6 +1381,38 @@ impl Visitor for Collect<'_, '_> {
                     .as_ref()
                     .and_then(|t| self.tables.path_def(t))
                     .filter(|d| self.tables.res.def(*d).kind == DefKind::Trait);
+                if let (Some(tr), Some(tref)) = (trait_def, &i.trait_ref) {
+                    let allowed: HashSet<DefId> = ctx.generics.iter().copied().collect();
+                    let trait_args = match tref.segments.last().and_then(|s| s.args.as_ref()) {
+                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => {
+                                    Some(self.tables.lower(t, &ctx.self_ty, &allowed))
+                                }
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let methods = i
+                        .items
+                        .iter()
+                        .filter_map(|a| match &a.kind {
+                            ast::AssocItemKind::Fn(f) => {
+                                Some((f.sig.name.name.clone(), self.tables.named(&f.sig.name)?))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    self.tables.trait_impls.push(TraitImpl {
+                        trait_: tr,
+                        trait_args,
+                        self_ty: ctx.self_ty.clone(),
+                        generics: ctx.generics.clone(),
+                        methods,
+                    });
+                }
                 for assoc in &i.items {
                     if let ast::AssocItemKind::Type {
                         name, ty: Some(ty), ..
@@ -1352,7 +1446,11 @@ impl Visitor for Collect<'_, '_> {
                 // `Self` is a generic parameter of the trait's methods: each
                 // call says which type it's for (`describe::<Circle>`).
                 let mut generics: Vec<DefId> = trait_def.into_iter().collect();
-                generics.extend(self.tables.generics(&t.generics));
+                let own = self.tables.generics(&t.generics);
+                if let Some(tr) = trait_def {
+                    self.tables.trait_generics.insert(tr, own.len());
+                }
+                generics.extend(own);
                 self.ctx.push(Ctx { self_ty, generics });
                 visit::walk_item(self, item);
                 self.ctx.pop();
@@ -1519,6 +1617,8 @@ struct FnCx<'t, 'a> {
     explicit_type_args: Vec<Ty>,
     /// The `Self` type of a trait method called as `T::f(..)`.
     explicit_self: Option<Ty>,
+    /// The trait's arguments for a `T::f(..)` call through a bound.
+    explicit_trait_args: Vec<Ty>,
     /// The expected element type of the `vec![..]` being checked, when it's
     /// a pointer to a trait object.
     vec_elements: Option<Ty>,
@@ -1554,6 +1654,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             branches: None,
             explicit_type_args: Vec::new(),
             explicit_self: None,
+            explicit_trait_args: Vec::new(),
             vec_elements: None,
             expected_closure: None,
             diagnostics: Vec::new(),
@@ -2503,7 +2604,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let base = self.expr(expr);
                 let idx = self.expr(index);
                 let base = self.deep(&base).strip_refs().clone();
-                let is_range = matches!(self.shallow(&idx), Ty::Range(_));
+                let is_range = match self.shallow(&idx) {
+                    Ty::Range(_) => true,
+                    Ty::Adt(d, _) => [false, true]
+                        .iter()
+                        .any(|&i| self.t.range_def(i) == Some(d)),
+                    _ => false,
+                };
                 match base {
                     Ty::Array(t) | Ty::Slice(t) if is_range => Ty::Slice(t),
                     // `v[i]` on a `Vec<T>`.
@@ -2527,13 +2634,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     _ => Ty::Unknown,
                 }
             }
-            ExprKind::Range { start, end, .. } => {
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
                 let elem = self.fresh(VarKind::General);
                 for part in [start, end].into_iter().flatten() {
                     let t = self.expr(part);
                     self.coerce(&t, &elem, part.span);
                 }
-                Ty::Range(Box::new(elem))
+                // `a..b` and `a..=b` are the prelude's `Range` and
+                // `RangeInclusive` (iterators); `a..`, `..b` only slice.
+                match self.t.range_def(*inclusive) {
+                    Some(d) if start.is_some() && end.is_some() => Ty::Adt(d, vec![elem]),
+                    _ => Ty::Range(Box::new(elem)),
+                }
             }
             ExprKind::Tuple(es) if es.is_empty() => Ty::Unit,
             ExprKind::Tuple(es) => Ty::Tuple(es.iter().map(|e| self.expr(e)).collect()),
@@ -2692,9 +2808,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     Ty::Ref(m, t) => match *t {
                         Ty::Array(e) | Ty::Slice(e) => Ty::Ref(m, e),
+                        // `for x in &mut counter` where `Counter: Iterator`.
+                        inner if m => self.iterator_item(&inner).unwrap_or(Ty::Unknown),
                         _ => Ty::Unknown,
                     },
-                    _ => Ty::Unknown,
+                    // `for x in counter`: any iterator.
+                    other => self.iterator_item(&other).unwrap_or(Ty::Unknown),
                 };
                 self.pat(pat, &elem, None);
                 self.in_loop(label.as_ref(), false, |cx| {
@@ -2808,16 +2927,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if self.t.res.def(g).kind != DefKind::GenericParam {
             return None;
         }
-        let m = self
+        let (tr, m) = self
             .t
             .trait_bounds
             .get(&g)?
             .iter()
-            .find_map(|tr| self.t.method(*tr, &name.ident.name))?;
+            .find_map(|tr| Some((*tr, self.t.method(*tr, &name.ident.name)?)))?;
         self.member_refs.push(Reference {
             span: name.ident.span,
             def: m,
         });
+        // `S: Sum<Self::Item>`: the trait's arguments for this call.
+        self.explicit_trait_args = self
+            .t
+            .bound_args
+            .get(&(g, tr))
+            .map(|ts| ts.iter().map(|t| self.lower(t)).collect())
+            .unwrap_or_default();
         Some((m, Ty::Param(g)))
     }
 
@@ -2892,12 +3018,32 @@ impl<'t, 'a> FnCx<'t, 'a> {
         args[0].clone()
     }
 
+    /// The items of `ty` if it's an iterator: its `Iterator::Item`, for a
+    /// type implementing the prelude's `Iterator` or a parameter bounded by
+    /// it.
+    fn iterator_item(&self, ty: &Ty) -> Option<Ty> {
+        let tr = self.t.iterator_trait()?;
+        let decl = self.t.trait_assoc(tr, "Item")?;
+        let implements = match ty {
+            Ty::Adt(d, _) => self
+                .t
+                .res
+                .impls
+                .iter()
+                .any(|i| i.self_ty == Some(*d) && i.trait_ == Some(tr)),
+            Ty::Param(g) => self.t.trait_bounds.get(g).is_some_and(|b| b.contains(&tr)),
+            _ => false,
+        };
+        implements.then(|| self.finalize(&Ty::Assoc(Box::new(ty.clone()), decl)))
+    }
+
     /// Checks a call. `receiver` is the receiver's type for method calls.
     fn call(&mut self, def: DefId, args: &[ast::Expr], receiver: Option<&Ty>, span: Span) -> Ty {
         // Explicit type arguments (`f::<T>`), and `Self` for `T::f(..)`,
         // are for this call only.
         let explicit = std::mem::take(&mut self.explicit_type_args);
         let explicit_self = self.explicit_self.take();
+        let explicit_trait_args = std::mem::take(&mut self.explicit_trait_args);
         let raw_params = self.t.signature(def).map(|s| s.0).unwrap_or_default();
         let is_method = receiver.is_some();
         let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
@@ -2913,9 +3059,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
         {
             let v = map[first].clone();
             self.unify(&v, &st);
+            // Then the trait's own parameters.
+            for (g, t) in generics[1..].iter().zip(&explicit_trait_args) {
+                let v = map[g].clone();
+                self.unify(&v, t);
+            }
         }
-        if explicit.len() <= generics.len() {
-            let own = &generics[generics.len() - explicit.len()..];
+        // The function's own parameters, in order (after the impl's).
+        let own_count = self
+            .t
+            .fns
+            .get(&def)
+            .map_or(generics.len(), |i| self.t.generics(&i.sig.generics).len());
+        // `it.collect::<Vec<_>>()`: the prelude's `collect` has no type
+        // parameter of its own (it makes a `Vec`); the turbofish names that.
+        let names_result = own_count == 0
+            && explicit.len() == 1
+            && self.t.res.def(def).name == "collect"
+            && self.t.res.def(def).parent == self.t.iterator_trait();
+        if explicit.len() <= own_count {
+            let own = &generics[generics.len() - own_count..];
             for (g, t) in own.iter().zip(&explicit) {
                 let v = map[g].clone();
                 self.unify(&v, t);
@@ -2936,6 +3099,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         let params: Vec<Ty> = params.iter().map(|p| p.subst(&map)).collect();
         let ret = ret.subst(&map);
+        if names_result {
+            self.unify(&ret, &explicit[0]);
+        }
         // A method call's receiver is the `self` argument; matching it
         // decides the impl's type arguments (`Wrapper<i32>`).
         if let (Some(recv), true) = (receiver, has_self) {
@@ -3017,6 +3183,53 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// Reports type arguments that don't implement a bound's trait. Only
     /// the file's own types are checked (others may have impls elsewhere).
     fn check_trait_bounds(&mut self, generics: &[DefId], map: &HashMap<DefId, Ty>, span: Span) {
+        // `I: Iterator<Item = i32>`: the type's `Item` must be `i32`.
+        let fixed: Vec<((DefId, DefId), ast::Ty)> = self
+            .t
+            .assoc_bounds
+            .iter()
+            .filter(|((g, _), _)| generics.contains(g))
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for ((g, decl), bound) in fixed {
+            let ty = self.deep(&map[&g]);
+            if matches!(ty, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown) {
+                continue;
+            }
+            let actual = self.t.normalize(&Ty::Assoc(Box::new(ty.clone()), decl));
+            if matches!(actual, Ty::Assoc(..)) {
+                continue;
+            }
+            // `Self` in a trait method's bound is the trait's parameter.
+            let self_ty = generics
+                .first()
+                .filter(|d| self.t.res.def(**d).kind == DefKind::Trait)
+                .map_or(Ty::Unknown, |d| Ty::Param(*d));
+            let expected = self
+                .t
+                .lower(&bound, &self_ty, &self.t.all_generics)
+                .subst(map);
+            let expected = self.deep(&expected);
+            if !expected.is_known() {
+                continue;
+            }
+            if !self.unify(&actual, &expected) {
+                let res = self.t.res;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "type mismatch resolving `{}::{} == {}`: it's `{}`",
+                            ty.display(res),
+                            res.def(decl).name,
+                            self.deep(&expected).display(res),
+                            actual.display(res)
+                        ),
+                        span,
+                    )
+                    .with_code("E0271"),
+                );
+            }
+        }
         for g in generics {
             let Some(traits) = self.t.trait_bounds.get(g).cloned() else {
                 continue;

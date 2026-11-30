@@ -1,6 +1,6 @@
 # Standard library
 
-> What every mod can use without declaring it: Option and Result, Vec and Box, number methods and float math, Bevy's math types, random numbers and logging.
+> What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy's math types, random numbers and logging.
 
 Oxeon has no `std`: a mod gets a small built-in prelude, written mostly in Oxeon itself, plus the types the game exposes. Everything here is available in every mod without a `use`.
 
@@ -25,13 +25,53 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ## Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `v[i]` (traps when out of range), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `v[i]` (traps when out of range), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 `Box<T>` and `Box<dyn Trait>`: see [Ownership and borrowing](/docs/latest/ownership-and-borrowing/).
 
+## Iterators and ranges
+
+`Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
+
+- Adapters, which make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on ranges.
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` and `collect` (into a `Vec`: `let v: Vec<i32> = it.collect();` or `it.collect::<Vec<_>>()`).
+
+```oxeon
+struct Countdown {
+    left: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        Some(self.left)
+    }
+}
+
+pub fn totals() -> u32 {
+    let squares: u32 = (1..=4).map(|x| x * x).sum();
+    let evens = (0..10).filter(|x| x % 2 == 0).count() as u32;
+    let mut scores = Vec::new();
+    scores.push(7);
+    scores.push(3);
+    let best = *scores.iter().max().unwrap();
+    let mut launched = 0;
+    for (i, n) in (Countdown { left: 3 }).enumerate() {
+        launched += i as u32 * n;
+    }
+    squares + evens + best + launched
+}
+```
+
+`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Not yet: `cloned`/`copied`, `rev` on other iterators, `IntoIterator` for your own types, and `collect` into anything but a `Vec`.
+
 ## Numbers
 
-Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. `f32` results match Rust's; `f64` results are within 2 ULP.
+Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. They give the same results as Rust's `libm` crate (`exp2` and `cbrt` within 1 ULP of it).
 
 ## Bevy's math types
 

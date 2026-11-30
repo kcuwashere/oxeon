@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Standard library · Oxeon</title>
-  <meta name="description" content="What every mod can use without declaring it: Option and Result, Vec and Box, number methods and float math, Bevy&#x27;s math types, random numbers and logging.">
+  <meta name="description" content="What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy&#x27;s math types, random numbers and logging.">
   <link rel="canonical" href="https://oxeon.dev/docs/latest/standard-library/">
   <meta name="theme-color" content="#16141f">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -14,10 +14,10 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://oxeon.dev/docs/latest/standard-library/">
   <meta property="og:title" content="Standard library · Oxeon">
-  <meta property="og:description" content="What every mod can use without declaring it: Option and Result, Vec and Box, number methods and float math, Bevy&#x27;s math types, random numbers and logging.">
+  <meta property="og:description" content="What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy&#x27;s math types, random numbers and logging.">
   <meta property="og:image" content="https://oxeon.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Standard library", "description": "What every mod can use without declaring it: Option and Result, Vec and Box, number methods and float math, Bevy's math types, random numbers and logging.", "url": "https://oxeon.dev/docs/latest/standard-library/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Standard library", "description": "What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy's math types, random numbers and logging.", "url": "https://oxeon.dev/docs/latest/standard-library/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -49,8 +49,8 @@
       <div class="docs-main">
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Language</p>
       <h1>Standard library</h1>
-      <p class="doc-lede">What every mod can use without declaring it: Option and Result, Vec and Box, number methods and float math, Bevy&rsquo;s math types, random numbers and logging.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#option-and-result">Option and Result</a></li><li><a href="#vec-and-box">Vec and Box</a></li><li><a href="#numbers">Numbers</a></li><li><a href="#bevy-s-math-types">Bevy&rsquo;s math types</a></li><li><a href="#random-numbers">Random numbers</a></li><li><a href="#logging">Logging</a></li><li><a href="#bevy-types">Bevy types</a></li></ul></nav>
+      <p class="doc-lede">What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy&rsquo;s math types, random numbers and logging.</p>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#option-and-result">Option and Result</a></li><li><a href="#vec-and-box">Vec and Box</a></li><li><a href="#iterators-and-ranges">Iterators and ranges</a></li><li><a href="#numbers">Numbers</a></li><li><a href="#bevy-s-math-types">Bevy&rsquo;s math types</a></li><li><a href="#random-numbers">Random numbers</a></li><li><a href="#logging">Logging</a></li><li><a href="#bevy-types">Bevy types</a></li></ul></nav>
       <article class="prose">
 <p>Oxeon has no <code>std</code>: a mod gets a small built-in prelude, written mostly in Oxeon itself, plus the types the game exposes. Everything here is available in every mod without a <code>use</code>.</p>
 <h2 id="option-and-result">Option and Result</h2>
@@ -70,10 +70,44 @@
 }</code></pre>
 </figure>
 <h2 id="vec-and-box">Vec and Box</h2>
-<p><code>Vec&lt;T&gt;</code>: <code>new</code>, <code>with_capacity</code>, <code>push</code>, <code>pop</code>, <code>get</code>, <code>get_mut</code>, <code>first</code>, <code>last</code>, <code>len</code>, <code>is_empty</code>, <code>capacity</code>, <code>clear</code>, <code>v[i]</code> (traps when out of range), <code>for x in &amp;v</code> and <code>&amp;mut v</code>, and <code>vec![a, b]</code> / <code>vec![x; n]</code>. Memory comes from an arena that&rsquo;s freed after each system call, so a <code>Vec</code> lives for one call; keep lasting state in components and resources.</p>
+<p><code>Vec&lt;T&gt;</code>: <code>new</code>, <code>with_capacity</code>, <code>push</code>, <code>pop</code>, <code>get</code>, <code>get_mut</code>, <code>first</code>, <code>last</code>, <code>len</code>, <code>is_empty</code>, <code>capacity</code>, <code>clear</code>, <code>v[i]</code> (traps when out of range), <code>iter()</code> and <code>into_iter()</code> (see below), <code>for x in &amp;v</code> and <code>&amp;mut v</code>, and <code>vec![a, b]</code> / <code>vec![x; n]</code>. Memory comes from an arena that&rsquo;s freed after each system call, so a <code>Vec</code> lives for one call; keep lasting state in components and resources.</p>
 <p><code>Box&lt;T&gt;</code> and <code>Box&lt;dyn Trait&gt;</code>: see <a href="/docs/latest/ownership-and-borrowing/">Ownership and borrowing</a>.</p>
+<h2 id="iterators-and-ranges">Iterators and ranges</h2>
+<p><code>Iterator</code>, as Rust&rsquo;s: a type with <code>type Item</code> and <code>fn next(&amp;mut self) -&gt; Option&lt;Self::Item&gt;</code> gets every other method, and <code>for x in it</code> loops over it. Ranges (<code>a..b</code>, <code>a..=b</code>) and <code>v.iter()</code> (references to a <code>Vec</code>&rsquo;s elements) and <code>v.into_iter()</code> (the elements themselves) are iterators.</p>
+<ul><li>Adapters, which make a new iterator: <code>map</code>, <code>filter</code>, <code>filter_map</code>, <code>enumerate</code>, <code>zip</code>, <code>chain</code>, <code>take</code>, <code>skip</code>, <code>step_by</code>, <code>take_while</code>, <code>skip_while</code>, <code>inspect</code>, <code>peekable</code> (with <code>peek</code>), and <code>rev()</code> on ranges.</li><li>Consumers, which use it up: <code>count</code>, <code>last</code>, <code>nth</code>, <code>fold</code>, <code>for_each</code>, <code>any</code>, <code>all</code>, <code>find</code>, <code>position</code>, <code>min</code>, <code>max</code>, <code>sum</code>, <code>product</code> and <code>collect</code> (into a <code>Vec</code>: <code>let v: Vec&lt;i32&gt; = it.collect();</code> or <code>it.collect::&lt;Vec&lt;_&gt;&gt;()</code>).</li></ul>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">struct</span> <span class="t">Countdown</span> {
+    left: <span class="t">u32</span>,
+}
+
+<span class="k">impl</span> <span class="t">Iterator</span> <span class="k">for</span> <span class="t">Countdown</span> {
+    <span class="k">type</span> <span class="t">Item</span> = <span class="t">u32</span>;
+    <span class="k">fn</span> <span class="f">next</span>(&amp;<span class="k">mut</span> <span class="k">self</span>) -&gt; <span class="t">Option</span>&lt;<span class="t">u32</span>&gt; {
+        <span class="k">if</span> <span class="k">self</span>.left == <span class="n">0</span> {
+            <span class="k">return</span> <span class="t">None</span>;
+        }
+        <span class="k">self</span>.left -= <span class="n">1</span>;
+        <span class="t">Some</span>(<span class="k">self</span>.left)
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">totals</span>() -&gt; <span class="t">u32</span> {
+    <span class="k">let</span> squares: <span class="t">u32</span> = (<span class="n">1</span>..=<span class="n">4</span>).<span class="f">map</span>(|x| x * x).<span class="f">sum</span>();
+    <span class="k">let</span> evens = (<span class="n">0</span>..<span class="n">10</span>).<span class="f">filter</span>(|x| x % <span class="n">2</span> == <span class="n">0</span>).<span class="f">count</span>() <span class="k">as</span> <span class="t">u32</span>;
+    <span class="k">let</span> <span class="k">mut</span> scores = <span class="t">Vec</span>::<span class="f">new</span>();
+    scores.<span class="f">push</span>(<span class="n">7</span>);
+    scores.<span class="f">push</span>(<span class="n">3</span>);
+    <span class="k">let</span> best = *scores.<span class="f">iter</span>().<span class="f">max</span>().<span class="f">unwrap</span>();
+    <span class="k">let</span> <span class="k">mut</span> launched = <span class="n">0</span>;
+    <span class="k">for</span> (i, n) <span class="k">in</span> (<span class="t">Countdown</span> { left: <span class="n">3</span> }).<span class="f">enumerate</span>() {
+        launched += i <span class="k">as</span> <span class="t">u32</span> * n;
+    }
+    squares + evens + best + launched
+}</code></pre>
+</figure>
+<p><code>sum</code> and <code>product</code> need the result&rsquo;s type (<code>let s: i32 = it.sum();</code> or <code>it.sum::&lt;i32&gt;()</code>), as in Rust; they add numbers or references to numbers. <code>for i in a..b</code> compiles to a plain counting loop. Not yet: <code>cloned</code>/<code>copied</code>, <code>rev</code> on other iterators, <code>IntoIterator</code> for your own types, and <code>collect</code> into anything but a <code>Vec</code>.</p>
 <h2 id="numbers">Numbers</h2>
-<p>Rust&rsquo;s methods on integers and floats, compiled to WebAssembly instructions where there&rsquo;s one (<code>count_ones</code>, <code>sqrt</code>, <code>floor</code>, <code>min</code>, <code>max</code>, <code>copysign</code>, <code>to_bits</code>, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>asin</code>, <code>acos</code>, <code>atan</code>, <code>atan2</code>, <code>exp</code>, <code>exp2</code>, <code>exp_m1</code>, <code>ln</code>, <code>log</code>, <code>log2</code>, <code>log10</code>, <code>ln_1p</code>, <code>powf</code>, <code>cbrt</code>, <code>hypot</code> and the hyperbolic functions. <code>f32</code> results match Rust&rsquo;s; <code>f64</code> results are within 2 ULP.</p>
+<p>Rust&rsquo;s methods on integers and floats, compiled to WebAssembly instructions where there&rsquo;s one (<code>count_ones</code>, <code>sqrt</code>, <code>floor</code>, <code>min</code>, <code>max</code>, <code>copysign</code>, <code>to_bits</code>, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>asin</code>, <code>acos</code>, <code>atan</code>, <code>atan2</code>, <code>exp</code>, <code>exp2</code>, <code>exp_m1</code>, <code>ln</code>, <code>log</code>, <code>log2</code>, <code>log10</code>, <code>ln_1p</code>, <code>powf</code>, <code>cbrt</code>, <code>hypot</code> and the hyperbolic functions. They give the same results as Rust&rsquo;s <code>libm</code> crate (<code>exp2</code> and <code>cbrt</code> within 1 ULP of it).</p>
 <h2 id="bevy-s-math-types">Bevy&rsquo;s math types</h2>
 <p><code>Vec2</code>, <code>Vec3</code>, <code>Vec4</code> and <code>Quat</code>, with glam&rsquo;s constants (<code>Vec3::ZERO</code>, <code>Quat::IDENTITY</code>), methods (<code>length</code>, <code>normalize</code>, <code>dot</code>, <code>cross</code>, <code>lerp</code>, <code>distance</code>, <code>Quat::from_rotation_z</code>, <code>slerp</code>, ...) and operators. With <code>Transform</code> exposed, its methods too: <code>from_xyz</code>, <code>with_scale</code>, <code>rotate_z</code>, <code>up</code>, <code>forward</code>, <code>transform_point</code>.</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

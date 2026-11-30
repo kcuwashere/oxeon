@@ -355,6 +355,28 @@ impl Builder<'_> {
         Operand::Copy(Place::local(t))
     }
 
+    /// An operand of a built-in operator: a number, `bool` or `char`, read
+    /// through any references to it (`x % 2` with `x: &i32`, as in Rust).
+    fn scalar_operand(&mut self, e: &ast::Expr) -> Result<Operand> {
+        let mut ty = self.ty(e)?;
+        if !matches!(ty, Ty::Ref(..)) {
+            return self.expr(e);
+        }
+        let mut place = self.place_or_temp(e)?;
+        while let Ty::Ref(_, inner) = ty {
+            if !matches!(
+                *inner,
+                Ty::Ref(..) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char
+            ) {
+                // A pointer compared as itself (not a number behind it).
+                return Ok(Operand::Copy(place));
+            }
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
+        Ok(Operand::Copy(place))
+    }
+
     fn int_const(ty: Ty, v: u128) -> Operand {
         Operand::Const(Constant {
             ty,
@@ -563,8 +585,8 @@ impl Builder<'_> {
             ExprKind::Binary { op, lhs, rhs } => match op {
                 BinaryOp::And | BinaryOp::Or => self.short_circuit(*op, lhs, rhs),
                 _ => {
-                    let a = self.expr(lhs)?;
-                    let b = self.expr(rhs)?;
+                    let a = self.scalar_operand(lhs)?;
+                    let b = self.scalar_operand(rhs)?;
                     Ok(self.rvalue_temp(ty, Rvalue::Binary(*op, a, b)))
                 }
             },
@@ -597,7 +619,7 @@ impl Builder<'_> {
                 Ok(Operand::unit())
             }
             ExprKind::AssignOp { op, lhs, rhs } => {
-                let v = self.expr(rhs)?;
+                let v = self.scalar_operand(rhs)?;
                 let place = self.place_for_write(lhs)?;
                 let place_ty = self.ty(lhs)?;
                 let combined = self.rvalue_temp(
@@ -783,8 +805,23 @@ impl Builder<'_> {
                 body,
             } => match self.query_of(iter) {
                 Some(q) => self.for_query(label.as_ref(), pat, q, body),
+                // `for i in a..b`: a counting loop, not `Range::next` calls.
+                None if matches!(
+                    iter.kind,
+                    ExprKind::Range {
+                        start: Some(_),
+                        end: Some(_),
+                        ..
+                    }
+                ) =>
+                {
+                    self.for_range(label.as_ref(), pat, iter, body)
+                }
                 None if self.vec_elem(&self.ty(iter)?).is_some() => {
                     self.for_vec(label.as_ref(), pat, iter, body)
+                }
+                None if self.iterator_of(iter).is_some() => {
+                    self.for_iterator(label.as_ref(), pat, iter, body)
                 }
                 None => self.for_range(label.as_ref(), pat, iter, body),
             },
@@ -922,6 +959,24 @@ impl Builder<'_> {
             }
             ExprKind::Tuple(_) => Ok(Operand::unit()),
             ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } => Err("builds an array".to_owned()),
+            // `a..b` (and `a..=b`) as a value: the prelude's `Range`.
+            ExprKind::Range {
+                start: Some(start),
+                end: Some(end),
+                inclusive,
+            } => {
+                let Ty::Adt(def, _) = ty.clone() else {
+                    return Err("uses a range outside a `for` loop".to_owned());
+                };
+                let mut fields = vec![
+                    ("start".to_owned(), self.expr(start)?),
+                    ("end".to_owned(), self.expr(end)?),
+                ];
+                if *inclusive {
+                    fields.push(("exhausted".to_owned(), Self::int_const(Ty::Bool, 0)));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Struct(def), fields)))
+            }
             ExprKind::Range { .. } => Err("uses a range outside a `for` loop".to_owned()),
             ExprKind::Let { .. } => Err("uses `let` in a condition".to_owned()),
             ExprKind::Try(inner) => self.try_expr(inner),
@@ -2027,6 +2082,165 @@ impl Builder<'_> {
         };
         let local = *self.vars.get(&self.path_def(p)?)?;
         matches!(self.locals[local.index()].ty, Ty::Query(_)).then_some(local)
+    }
+
+    fn iterator_of(&self, iter: &ast::Expr) -> Option<(DefId, Ty, Ty)> {
+        let iter_ty = self.ty(iter).ok()?;
+        let (owner, args) = match &iter_ty {
+            Ty::Adt(owner, args) => (*owner, args.clone()),
+            Ty::Ref(_, inner) => match &**inner {
+                Ty::Adt(owner, args) => (*owner, args.clone()),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        let trait_def = self.res.defs.iter().enumerate().find_map(|(i, def)| {
+            (def.kind == DefKind::Trait && def.name == "Iterator").then_some(DefId(i as u32))
+        })?;
+        if !self
+            .res
+            .impls
+            .iter()
+            .any(|i| i.self_ty == Some(owner) && i.trait_ == Some(trait_def))
+        {
+            return None;
+        }
+        let next = self
+            .res
+            .defs
+            .iter()
+            .enumerate()
+            .find_map(|(i, def)| {
+                (def.kind == DefKind::Method && def.parent == Some(owner) && def.name == "next")
+                    .then_some(DefId(i as u32))
+            })
+            .or_else(|| {
+                self.res.defs.iter().enumerate().find_map(|(i, def)| {
+                    (def.kind == DefKind::Method
+                        && def.parent == Some(trait_def)
+                        && def.name == "next")
+                        .then_some(DefId(i as u32))
+                })
+            })?;
+        let assoc = self.res.defs.iter().enumerate().find_map(|(i, def)| {
+            (def.kind == DefKind::AssocType && def.parent == Some(trait_def) && def.name == "Item")
+                .then_some(DefId(i as u32))
+        })?;
+        let elem = self
+            .types
+            .normalize(&Ty::Assoc(Box::new(Ty::Adt(owner, args.clone())), assoc));
+        Some((next, iter_ty, elem))
+    }
+
+    fn for_iterator(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        iter: &ast::Expr,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let (next, iter_ty, elem) = self
+            .iterator_of(iter)
+            .ok_or_else(|| "uses a `for` loop over a type that isn't an iterator".to_owned())?;
+        let value = self.expr(iter)?;
+        let iterator = self.temp(iter_ty.clone());
+        self.assign(Place::local(iterator), Rvalue::Use(value));
+
+        let (owner, args) = match &iter_ty {
+            Ty::Adt(owner, args) => (*owner, args.clone()),
+            Ty::Ref(_, inner) => match &**inner {
+                Ty::Adt(owner, args) => (*owner, args.clone()),
+                _ => return Err("uses a `for` loop over a type that isn't an iterator".to_owned()),
+            },
+            _ => return Err("uses a `for` loop over a type that isn't an iterator".to_owned()),
+        };
+        let option = self
+            .res
+            .defs
+            .iter()
+            .enumerate()
+            .find_map(|(i, def)| {
+                (def.kind == DefKind::Enum && def.name == "Option").then_some(DefId(i as u32))
+            })
+            .ok_or_else(|| "uses an iterator without `Option`".to_owned())?;
+        let next_ty = Ty::Adt(option, vec![elem.clone()]);
+        let some = self
+            .res
+            .defs
+            .iter()
+            .enumerate()
+            .find_map(|(i, def)| {
+                (def.kind == DefKind::Variant && def.parent == Some(option) && def.name == "Some")
+                    .then_some(DefId(i as u32))
+            })
+            .ok_or_else(|| "uses an iterator with an unusual `Option`".to_owned())?;
+        let some_index = self.adts.variants.get(&some).map(|(_, i)| *i).unwrap_or(1);
+
+        let header = self.new_block();
+        let body_bb = self.new_block();
+        let latch = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+
+        let receiver = match &iter_ty {
+            Ty::Ref(mutable, _) => {
+                if !mutable {
+                    return Err("calls `next` on an iterator behind a shared reference".to_owned());
+                }
+                iterator
+            }
+            Ty::Adt(_, _) => {
+                let receiver = self.temp(Ty::Ref(true, Box::new(Ty::Adt(owner, args.clone()))));
+                self.assign_as(
+                    Place::local(receiver),
+                    Rvalue::Ref(true, Place::local(iterator)),
+                    StatementKind::TwoPhaseBorrow,
+                );
+                receiver
+            }
+            _ => unreachable!("iterator_of validated the iterator type"),
+        };
+        let result = self.temp(next_ty.clone());
+        let call_target = self.new_block();
+        self.terminate(Terminator::Call {
+            func: next,
+            type_args: args,
+            args: vec![Operand::Copy(Place::local(receiver))],
+            dest: Place::local(result),
+            target: Some(call_target),
+        });
+        self.current = call_target;
+        let discr = self.rvalue_temp(
+            Ty::Int(IntTy::U32),
+            Rvalue::Discriminant(Place::local(result)),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr,
+            targets: vec![(some_index as u128, body_bb)],
+            otherwise: exit,
+        });
+        self.current = body_bb;
+        let mut item = Place::local(result);
+        item.projection.push(Projection::Downcast(some));
+        item.projection.push(Projection::Field {
+            name: "0".to_owned(),
+            ty: elem.clone(),
+        });
+        self.bind_pat(pat, item, elem)?;
+        self.loops.push(LoopScope {
+            label: label.map(|l| l.name.clone()),
+            break_to: exit,
+            continue_to: latch,
+            result: None,
+        });
+        self.block(body)?;
+        self.loops.pop();
+        self.goto(latch);
+        self.current = latch;
+        self.goto(header);
+        self.current = exit;
+        Ok(Operand::unit())
     }
 
     /// `for (a, b) in &mut q`: visits each row; each binding is a reference

@@ -97,7 +97,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 
 - Integer types, `f32`, `f64`, `bool` and `char`
 - `let`, `mut`, shadowing, assignment and compound assignment (`+=` and others). Integer arithmetic wraps on overflow, like Rust's release builds
-- `if`/`else` as an expression, `while`, `loop` with break values and labels, and `for` over ranges
+- `if`/`else` as an expression, `while`, `loop` with break values and labels, and `for` over ranges, `Vec`s and any iterator
 - Functions, constants and `const fn`
 - Structs (named, tuple and unit), enums whose variants carry data, and tuples, all passed by value; references
 - `impl` blocks with associated functions and methods
@@ -109,7 +109,8 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Bevy's math types, in every mod: `Vec2`, `Vec3`, `Vec4` and `Quat`, with glam's constants (`Vec3::ZERO`, `Quat::IDENTITY`), methods (`length`, `normalize`, `dot`, `cross`, `lerp`, `Quat::from_rotation_z`, `slerp`, ...) and operators (`a + b`, `v * 2.0`, `rotation * v`). With `Transform` exposed, mods also get its methods: `from_xyz`, `rotate_z`, `forward`, `transform_point` and more
 - Operators on your own types, through Rust's `std::ops` traits: `impl Add for Vec2 { type Output = Vec2; fn add(self, o: Vec2) -> Vec2 { .. } }` makes `a + b` work, and `impl Mul<f32> for Vec2` next to `impl Mul<Vec2> for Vec2` are told apart by the operand types. `+=` and the other compound assignments use `AddAssign` and so on, and `-v` uses `Neg`
 - `Box<T>` and `Box<dyn Trait>`, so a list can own values of different types: `Vec<Box<dyn Shape>>`. Branches of `if` and `match`, and function arguments, become a `Box<dyn Trait>` where one is expected, as in Rust
-- `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range) and `for x in &v` or `&mut v`. Memory comes from an arena that's freed after each system call, and each mod's memory is capped
+- `Vec<T>`, with `vec![a, b]`, `vec![x; n]`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, indexing (`v[i]`, which traps when out of range), `for x in &v` or `&mut v`, and `iter()` / `into_iter()`.
+- Iterators, as Rust's: implement `Iterator` (`type Item`, `next`) and get `map`, `filter`, `enumerate`, `zip`, `chain`, `take`, `skip`, `fold`, `sum`, `min`, `max`, `collect` and the rest; ranges (`(1..=5).map(..).sum()`, `(0..n).rev()`) and `Vec`s are iterators, and `for` loops over any of them Memory comes from an arena that's freed after each system call, and each mod's memory is capped
 - A borrow checker like Rust's: moves (including partial moves) and `Copy` types, `mut` and `&mut`, and conflicting borrows with non-lexical lifetimes. Its errors appear in the editor as you type
 - Rust's methods on the primitive types, each compiled to its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max` and `clamp` on integers; `sqrt`, `floor`, `round`, `copysign`, `min`, `max`, `is_nan`, `powi` and `to_bits` on floats
 - The float functions WebAssembly has no instructions for, in software: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `ln`, `log2`, `log10`, `powf`, `cbrt`, `hypot`, the hyperbolic functions and more. `f32` results match Rust's, and `f64` results are within 2 ULP of them
@@ -150,7 +151,6 @@ When the compiler can't compile a function yet, it skips it with a note that say
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
 - Strings and slices: `&str`, `String` and `&[T]`
-- Iterators and iterator chains such as `(1..=5).map(..).collect()`
 - Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
@@ -786,7 +786,7 @@ Generic functions take closures through `Fn`, `FnMut` and `FnOnce` bounds; each 
 
 ### Not yet
 
-Returning closures (`impl Fn`), function pointers (`fn(i32) -> i32`) as values, and iterator adapters (`.map(..).collect()`) are planned.
+Returning closures (`impl Fn`) and function pointers (`fn(i32) -> i32`) as values are planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
 
 ## Structs and enums
 
@@ -1143,7 +1143,7 @@ Supertraits, blanket implementations (`impl<T: A> B for T`), `impl Trait`, bound
 
 Page: https://oxeon.dev/docs/latest/standard-library/
 
-What every mod can use without declaring it: Option and Result, Vec and Box, number methods and float math, Bevy's math types, random numbers and logging.
+What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy's math types, random numbers and logging.
 
 Oxeon has no `std`: a mod gets a small built-in prelude, written mostly in Oxeon itself, plus the types the game exposes. Everything here is available in every mod without a `use`.
 
@@ -1168,13 +1168,53 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ### Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `v[i]` (traps when out of range), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `v[i]` (traps when out of range), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 `Box<T>` and `Box<dyn Trait>`: see [Ownership and borrowing](https://oxeon.dev/docs/latest/ownership-and-borrowing/).
 
+### Iterators and ranges
+
+`Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
+
+- Adapters, which make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on ranges.
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` and `collect` (into a `Vec`: `let v: Vec<i32> = it.collect();` or `it.collect::<Vec<_>>()`).
+
+```rust
+struct Countdown {
+    left: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        Some(self.left)
+    }
+}
+
+pub fn totals() -> u32 {
+    let squares: u32 = (1..=4).map(|x| x * x).sum();
+    let evens = (0..10).filter(|x| x % 2 == 0).count() as u32;
+    let mut scores = Vec::new();
+    scores.push(7);
+    scores.push(3);
+    let best = *scores.iter().max().unwrap();
+    let mut launched = 0;
+    for (i, n) in (Countdown { left: 3 }).enumerate() {
+        launched += i as u32 * n;
+    }
+    squares + evens + best + launched
+}
+```
+
+`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Not yet: `cloned`/`copied`, `rev` on other iterators, `IntoIterator` for your own types, and `collect` into anything but a `Vec`.
+
 ### Numbers
 
-Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. `f32` results match Rust's; `f64` results are within 2 ULP.
+Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. They give the same results as Rust's `libm` crate (`exp2` and `cbrt` within 1 ULP of it).
 
 ### Bevy's math types
 
@@ -1999,6 +2039,10 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Iterators: the prelude's `Iterator` (implement `type Item` and `next`) with `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` and `collect`. `for` loops over any iterator. Ranges are values and iterators (`(1..=5).map(..).sum()`, `(0..n).rev()`), and `Vec` has `iter()` and `into_iter()`.
+- Arithmetic and comparisons through references to numbers (`x % 2` with `x: &i32`) use the number, as in Rust; they used the reference.
+- A bound fixing an associated type (`I: Iterator<Item = i32>`) is checked where the function is called (E0271). Calls through a bound of a generic trait (`S::sum(..)` with `S: Sum<A>`) and two impls of one trait for one type (`Sum<i32>` and `Sum<&i32>`) work.
+- `Option::take`.
 - Associated types: `type Item;` in traits, `type Item = T;` in impls, `Self::Item` and `T::Item` in generic code, and bounds fixing them (`T: Source<Item = u32>`), inline or in a `where` clause. A bound may name a generic parameter declared after it.
 - The language server checks `oxeon.toml` as you type (unknown keys, package names, dependency folders, capabilities, sizes, experimental features), completes its tables, keys and values, and shows each key's docs on hover. In VS Code, for any `oxeon.toml`.
 - Experimental features: `#![feature(name)]`, `experimental = [..]` in `[package]`, or `--experimental`. Items a prelude marks `#[unstable(feature = "..")]` (a game's, for its mods) need their feature (E0658); unknown features are errors (E0635). The language server reports both.

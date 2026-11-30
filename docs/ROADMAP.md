@@ -61,6 +61,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Closures capture by reference (`&`, or `&mut` for variables they change), or by value with `move`
 - [x] The language server knows the built-in prelude (`Option`, `Result`, Bevy's types) and the game's types (from the bindings file `OxeonPlugin` writes)
 - [x] Monomorphization
+- [x] `for` loops over types implementing `Iterator<Item = T>`, with `next(&mut self)` and associated item types
+- [x] The prelude's `Iterator` with its adapters (`map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`) and consumers (`count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`/`product` through `Sum<A>`/`Product<A>`, `collect` into a `Vec`); ranges as values and iterators, with `rev`; `Vec::iter` and `into_iter`
+- [ ] `cloned`/`copied`, `rev` beyond ranges, `IntoIterator` for other types, `collect` into other collections
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
 - [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
@@ -70,7 +73,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Trait associated functions through generic bounds (`T::make(..)`), for ADTs and primitive types
 - [x] Methods on numbers of unknown type are an error, as in Rust (E0689), instead of quietly leaving the function uncompiled
 - [x] Deref coercion: `&&T` as `&T` and `&mut &mut T` as `&mut T` (`&arena` for a `Res<Arena>`)
-- [ ] Ranges as values outside `for` loops; `for _ in ..`
+- [x] Ranges as values outside `for` loops (the prelude's `Range` and `RangeInclusive`)
+- [ ] `for _ in ..` (open-ended ranges)
 - [ ] Logging text arguments, `format!`, widths and precisions from arguments (`{:1$}`, `{:.*}`), enums with `{:?}`
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`
