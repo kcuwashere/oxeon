@@ -58,10 +58,11 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 `--stats` prints the settings and the fuel the call used.
 
+`--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used.
+
 ## Planned
 
 - **Per-mod capabilities:** granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.
 - **Separate permission sets** for game mods, editor tools and general-purpose programs, including controlled file and network access.
-- **A fuel budget per frame**, not just per call.
 
 These are on the [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md).

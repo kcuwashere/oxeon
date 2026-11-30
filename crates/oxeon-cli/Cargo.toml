@@ -16,6 +16,7 @@ oxeon-package.workspace = true
 oxeon-syntax.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+ctrlc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
 

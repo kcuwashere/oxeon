@@ -53,6 +53,8 @@ clap = { version = "4", features = ["derive"] }
 # Its dynamic completion is still an unstable feature, which may change in
 # any release: pinned.
 clap_complete = { version = "=4.6.9", features = ["unstable-dynamic"] }
+# Stopping `oxeon run --fps` between frames
+ctrlc = "3.5"
 
 # Language server
 lsp-server = "0.10"

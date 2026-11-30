@@ -319,7 +319,11 @@ pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
 
 /// `oxeon run` in a project: compiles its program and calls `main` in the
 /// sandbox its `[sandbox]` (and the options) describe.
-pub fn run(package: Option<&str>, sandbox: &crate::SandboxArgs) -> ExitCode {
+pub fn run(
+    package: Option<&str>,
+    sandbox: &crate::SandboxArgs,
+    frames: &crate::FrameArgs,
+) -> ExitCode {
     let project = match find() {
         Ok(p) => p,
         Err(code) => return code,
@@ -364,7 +368,7 @@ pub fn run(package: Option<&str>, sandbox: &crate::SandboxArgs) -> ExitCode {
     if sandbox.stats {
         crate::print_settings(&config, Some(&manifest_path));
     }
-    match crate::run(&compiled, "main", &[], config, sandbox.stats) {
+    match crate::run(&compiled, "main", &[], config, sandbox.stats, frames) {
         Ok(_) => ExitCode::SUCCESS,
         Err(message) => {
             eprintln!("error: {message}");

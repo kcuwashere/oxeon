@@ -256,6 +256,10 @@ pub enum HostCall {
     },
 }
 
+/// Receives each message a mod logs as it logs it (its site and args), in
+/// place of [`HostCall::Log`] entries: see `ModInstance::set_log_sink`.
+pub type LogSink = Box<dyn FnMut(u32, &[(u32, u64)]) + Send + Sync>;
+
 impl HostCall {
     /// The panic among `calls`, if the call panicked: its site and args.
     pub fn panic_in(calls: &[HostCall]) -> Option<(u32, &[(u32, u64)])> {
@@ -510,6 +514,39 @@ mod tests {
         assert!(
             instance.call("grow", &[]).is_err(),
             "growing past the limit traps"
+        );
+    }
+
+    #[test]
+    fn a_log_sink_gets_messages_as_they_are_logged() {
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let module = module(
+            &rt,
+            r#"(import "oxeon" "log_arg" (func $arg (param i32 i64)))
+               (import "oxeon" "log" (func $log (param i32)))
+               (import "oxeon" "panic" (func $panic (param i32)))
+               (memory (export "memory") 1 1)
+               (func (export "run")
+                 (call $arg (i32.const 0) (i64.const 5))
+                 (call $log (i32.const 3))
+                 (call $log (i32.const 4))
+                 (call $panic (i32.const 9)))"#,
+        );
+        let mut instance = rt.instantiate(&module).unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let s = seen.clone();
+        instance.set_log_sink(Some(Box::new(move |site, args| {
+            s.lock().unwrap().push((site, args.len()));
+        })));
+        instance.call("run", &[]).unwrap();
+        assert_eq!(*seen.lock().unwrap(), [(3, 1), (4, 0)]);
+        // Panics are still recorded, for the host to report.
+        assert_eq!(
+            instance.take_host_calls(),
+            [HostCall::Panic {
+                site: 9,
+                args: vec![]
+            }]
         );
     }
 

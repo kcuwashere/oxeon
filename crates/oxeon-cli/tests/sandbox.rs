@@ -82,3 +82,43 @@ fn oxeon_toml_sets_the_sandbox() {
     assert!(!ok && err.contains("unknown field `fule`"), "{err}");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+#[test]
+fn frames_call_the_function_again_and_again() {
+    let d = dir("frames");
+    std::fs::write(
+        d.join("dice.ox"),
+        "pub fn frame(n: u32) { let v: Vec<u32> = (0..1000).collect(); println!(\"{} {}\", n, v.len()); }\n\
+         pub fn step(by: u32, n: u32) -> u32 { by * n }\n\
+         pub fn late() { println!(\"before\"); let mut i = 0; loop { i += 1; } }\n",
+    )
+    .unwrap();
+    // The frame number, and each frame's heap starts afresh: 2000 frames
+    // of a 4 KB `Vec` fit in 1 MiB.
+    let (ok, out, err) = run(&d, &["frame", "--frames", "2000", "--max-memory", "1MiB"]);
+    assert!(ok, "{err}");
+    assert!(out.starts_with("0 1000\n1 1000\n") && out.ends_with("1999 1000\n"));
+    // ARGS, then the frame number.
+    let (ok, _, err) = run(
+        &d,
+        &[
+            "step", "--frames", "2", "--fps", "100", "--stats", "--", "3",
+        ],
+    );
+    assert!(
+        ok && err.contains("frames: 2; most fuel in one frame: "),
+        "{err}"
+    );
+    // What a call prints shows even when it then fails.
+    let (ok, out, err) = run(&d, &["late", "--fuel", "10000"]);
+    assert!(
+        !ok && out == "before\n" && err.contains("ran out of fuel"),
+        "{out}{err}"
+    );
+    let (ok, _, err) = run(&d, &["late", "--frames", "3", "--fuel", "10000"]);
+    assert!(
+        !ok && err.contains("frame 0: the mod ran out of fuel"),
+        "{err}"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
