@@ -25,11 +25,24 @@ In the package, or any folder inside it:
 ```sh
 oxeon run      # compile src/main.ox and call `main` in the sandbox
 oxeon check    # report errors, without writing anything
-oxeon build    # write target/asteroids.wasm
+oxeon build    # write target/asteroids, a standalone executable
 oxeon fmt      # format every .ox file in src/ (--check to only list them)
 ```
 
 Each command also takes a file, for code that isn't a package: `oxeon run tool.ox` calls its `main`, and `oxeon run math.ox fib 10` calls `fib(10)`.
+
+## Standalone programs
+
+`oxeon build` turns each program into an executable, `target/<name>` (`target/<name>.exe` on Windows). It runs the program in the sandbox its `[sandbox]` table describes (the package's, or the workspace's), and needs nothing else installed: copy it to another machine of the same kind and run it.
+
+```sh
+oxeon build
+./target/asteroids
+```
+
+The executable is the `oxeon` program with your compiled program appended, so it's as big as `oxeon` (around 28 MB for a release build). What the program prints with `println!` goes to standard output, and the other logging macros to standard error. If it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101, as a Rust program that panics does. Its output is shown when `main` returns, not while it runs.
+
+`oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
 ## Modules in files
 

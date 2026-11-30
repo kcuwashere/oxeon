@@ -104,7 +104,7 @@ fn selected(project: &Project, package: Option<&str>) -> Result<Vec<usize>, Exit
         };
     }
     let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
+        .and_then(oxeon_package::canonical)
         .unwrap_or_default();
     let here = project
         .own()
@@ -254,9 +254,10 @@ pub fn check(package: Option<&str>) -> ExitCode {
     }
 }
 
-/// `oxeon build` in a project: each program becomes
-/// `target/<name>.wasm`; libraries are checked.
-pub fn build(package: Option<&str>) -> ExitCode {
+/// `oxeon build` in a project: each program becomes an executable,
+/// `target/<name>` (or with `wasm`, its module, `target/<name>.wasm`);
+/// libraries are checked.
+pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
     let project = match find() {
         Ok(p) => p,
         Err(code) => return code,
@@ -267,15 +268,43 @@ pub fn build(package: Option<&str>) -> ExitCode {
     };
     let target_dir = project.target_dir();
     let ok = compile_all(&project, selected, "Compiling", |p, compiled| {
-        let out = target_dir.join(format!("{}.wasm", p.name));
-        if let Err(e) =
-            std::fs::create_dir_all(&target_dir).and_then(|()| std::fs::write(&out, &compiled.wasm))
-        {
-            eprintln!("error: could not write `{}`: {e}", out.display());
-            return false;
+        let index = project.package(&p.name).expect("a package of the project");
+        let written = if wasm {
+            let out = target_dir.join(format!("{}.wasm", p.name));
+            std::fs::create_dir_all(&target_dir)
+                .and_then(|()| std::fs::write(&out, &compiled.wasm))
+                .map(|()| out)
+        } else {
+            let (table, manifest_path) = sandbox_table(&project, index);
+            let config = match crate::sandbox_from(table, Some(&manifest_path), &Default::default())
+            {
+                Ok((config, _)) => config,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return false;
+                }
+            };
+            let out = target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX));
+            let payload = crate::standalone::Payload {
+                name: p.name.clone(),
+                wasm: compiled.wasm.clone(),
+                config,
+                log_sites: compiled.log_sites.clone(),
+            };
+            std::fs::create_dir_all(&target_dir)
+                .and_then(|()| crate::standalone::write(&out, &payload))
+                .map(|()| out)
+        };
+        match written {
+            Ok(out) => {
+                eprintln!("{:>12} {}", "Wrote", shown(&out));
+                true
+            }
+            Err(e) => {
+                eprintln!("error: could not write `{}`: {e}", target_dir.display());
+                false
+            }
         }
-        eprintln!("{:>12} {}", "Wrote", shown(&out));
-        true
     });
     if ok {
         ExitCode::SUCCESS
@@ -317,19 +346,10 @@ pub fn run(package: Option<&str>, sandbox: &crate::SandboxArgs) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let p = &project.packages[index];
     let Ok((_, compiled)) = compile(&project, index, Target::Bin) else {
         return ExitCode::FAILURE;
     };
-    // The package's `[sandbox]`, or the workspace's.
-    let (table, manifest_path) = if p.manifest.sandbox != Default::default() {
-        (&p.manifest.sandbox, p.manifest_path())
-    } else {
-        (
-            &project.manifest.sandbox,
-            project.root.join(oxeon_package::MANIFEST),
-        )
-    };
+    let (table, manifest_path) = sandbox_table(&project, index);
     let (config, _) = match crate::sandbox_from(table, Some(&manifest_path), sandbox) {
         Ok(c) => c,
         Err(message) => {
@@ -346,6 +366,20 @@ pub fn run(package: Option<&str>, sandbox: &crate::SandboxArgs) -> ExitCode {
             eprintln!("error: {message}");
             ExitCode::FAILURE
         }
+    }
+}
+
+/// Package `index`'s `[sandbox]`, or the workspace's if it has none, and
+/// the file it's in.
+fn sandbox_table(project: &Project, index: usize) -> (&oxeon_package::Sandbox, PathBuf) {
+    let p = &project.packages[index];
+    if p.manifest.sandbox != Default::default() {
+        (&p.manifest.sandbox, p.manifest_path())
+    } else {
+        (
+            &project.manifest.sandbox,
+            project.root.join(oxeon_package::MANIFEST),
+        )
     }
 }
 
@@ -379,9 +413,9 @@ fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// A path relative to the current folder when it's inside it.
-fn shown(path: &Path) -> String {
+pub(crate) fn shown(path: &Path) -> String {
     let cwd = std::env::current_dir()
-        .and_then(std::fs::canonicalize)
+        .and_then(oxeon_package::canonical)
         .unwrap_or_default();
     path.strip_prefix(&cwd)
         .unwrap_or(path)

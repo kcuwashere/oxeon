@@ -251,8 +251,8 @@ impl Project {
     /// above with a `[package]` or `[workspace]`, and the workspace that
     /// package belongs to, if any.
     pub fn find(start: &Path) -> Result<Project, Error> {
-        let start = std::fs::canonicalize(start)
-            .map_err(|e| Error::at(start, format!("could not open it: {e}")))?;
+        let start =
+            canonical(start).map_err(|e| Error::at(start, format!("could not open it: {e}")))?;
         let nearest = start
             .ancestors()
             .map(|d| d.join(MANIFEST))
@@ -340,7 +340,7 @@ impl Project {
                         ));
                     }
                 };
-                let dep_dir = std::fs::canonicalize(dir.join(&path)).map_err(|e| {
+                let dep_dir = canonical(dir.join(&path)).map_err(|e| {
                     Error::at(
                         &manifest_path,
                         format!("dependency `{alias}`: `{path}`: {e}"),
@@ -511,6 +511,23 @@ impl Project {
     }
 }
 
+/// `path`, absolute and with links resolved, but without Windows' `\\?\`
+/// prefix for an ordinary drive path (it would show in messages, and some
+/// programs don't understand it).
+pub fn canonical(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
+    let path = std::fs::canonicalize(path)?;
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        if let Some(rest) = text.strip_prefix(r"\\?\")
+            && rest.as_bytes().get(1) == Some(&b':')
+        {
+            return Ok(PathBuf::from(rest));
+        }
+    }
+    Ok(path)
+}
+
 /// A workspace's member folders, in order.
 fn members(root: &Path, ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
     let manifest = root.join(MANIFEST);
@@ -534,7 +551,7 @@ fn members(root: &Path, ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
             if excluded.contains(&dir) {
                 continue;
             }
-            let dir = std::fs::canonicalize(&dir)
+            let dir = canonical(&dir)
                 .map_err(|e| Error::at(&manifest, format!("member `{}`: {e}", dir.display())))?;
             if !out.contains(&dir) {
                 out.push(dir);
@@ -585,7 +602,7 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, text).unwrap();
         }
-        std::fs::canonicalize(&dir).unwrap()
+        canonical(&dir).unwrap()
     }
 
     #[test]
