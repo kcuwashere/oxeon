@@ -136,6 +136,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] Programs' output while they run (it's printed when `main` returns), and their command-line arguments
 - [ ] Dependencies from a registry or git
 - [x] The language server analyzes a package (or a mod with `mod name;`) as a whole, each file a window of the program's text (`Layout::Contiguous`): diagnostics for every file, definition, references, implementations, rename and hover across files, with open documents' unsaved text
+- [x] Quick fixes: missing struct fields and missing match arms, filled in with `todo!()`
+- [x] Workspace symbols, the call hierarchy, Run/Check code lenses above a package's `main` (the VS Code extension runs the CLI), and an import quick fix for names defined elsewhere in the program
 - [x] `oxeon.toml` in the language server: diagnostics (structure, names, dependency folders, capabilities, sizes, features), completion of tables, keys and values, hover docs (`oxeon_package::schema`)
 - [x] Experimental features: `#![feature(..)]`, `experimental` in `[package]`, `--experimental`; `#[unstable(feature = "..", reason = "..")]` on prelude items (E0658), unknown features (E0635), in the compiler and the language server
 - [x] Shell completion for the CLI (`oxeon completions <shell>`): subcommands, `.ox` files, and a file's functions with their signatures for `oxeon run`

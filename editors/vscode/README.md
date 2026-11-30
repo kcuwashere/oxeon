@@ -5,19 +5,23 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 ## Features
 
 - **Syntax highlighting** for `.ox` files
-- **Errors as you type**, from the Oxeon parser
-- **Go to definition, find references and highlighting of other uses** for items, fields, variants, modules, imports, generic parameters and local variables
+- **Errors as you type**, from the parser, the type checker and the borrow checker, for every file of a package
+- **Go to definition, find references and highlighting of other uses**, across a package's files, for items, fields, variants, modules, imports, generic parameters and local variables
 - **Hover** showing a name's declaration and doc comments
 - **Completion** of names in scope, members after `::`, fields and methods after `.`, keywords and primitive types
 - **Type checking** as you type, with inferred types in hovers and as inlay hints
-- **Rename**, keeping shorthand fields (`Point { x }`) and imported aliases correct
+- **Rename** across files, keeping shorthand fields (`Point { x }`) and imported aliases correct
 - **Signature help** and **parameter-name inlay hints** at call sites
 - **Semantic highlighting**: parameters, variables, fields, constants and mutable bindings are told apart
 - **Unused-variable warnings**, and **quick fixes** for them and for "did you mean" suggestions
 - **Go to implementation** (from a type or trait to its `impl` blocks) and **expand selection**
 - **Errors as you type** for duplicate definitions and misspelled variants or module paths, with "did you mean" suggestions
-- **Outline and breadcrumbs** for structs, enums, traits, impls and functions
+- **Outline and breadcrumbs** for structs, enums, traits, impls and functions, and **workspace symbol search** (Ctrl+T)
+- **Call hierarchy**: who calls a function, and what it calls
+- **Quick fixes** that import a name defined elsewhere in the program, fill in a struct literal's missing fields, and add a `match`'s missing variants
+- **Run** and **Check** above a package's `main`, which run `oxeon run` and `oxeon check` in a terminal
 - **Code folding** for items and groups of `use` declarations
+- **Packages**: analyzed as a whole, with go to definition, references and rename across files; **Run** and **Check** above `main`; workspace symbol search; the call hierarchy; and a quick fix that adds the `use` for a name defined elsewhere
 - **`oxeon.toml`**: problems as you type, completion of tables, keys, capabilities and features, and docs on hover
 - **Highlighting in Markdown:** code blocks fenced with ` ```oxeon ` (or ` ```ox `) are highlighted as Oxeon in the Markdown editor
 - **Snippets** for Bevy mods: `plugin`, `system`, `component`, `resource`, `message`, plus common Rust constructs
@@ -42,6 +46,7 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 |---|---|
 | `oxeon.server.path` | Path to the `oxeon-lsp` executable. Relative paths resolve against the workspace folder. |
 | `oxeon.server.extraEnv` | Extra environment variables for the server |
+| `oxeon.cli.path` | The `oxeon` command, for **Run** and **Check** (install it with `cargo install oxeon-cli`) |
 | `oxeon.trace.server` | Log LSP messages to the output panel (`off`, `messages`, `verbose`) |
 
 ## Commands
@@ -52,7 +57,7 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 
 ## Status
 
-This extension is a preview, and Oxeon itself is in early development. Names and types are checked within a single file. Types from outside the file (the game's bindings, `std`) are treated as unknown for now, so they never cause errors, but completion after `.` on them has nothing to offer yet.
+This extension is a preview, and Oxeon itself is in early development. A package's files are checked together, and a mod is checked against the game's types: from the game's Rust source when the mod is inside the game's crate, or from a bindings file the game writes.
 
 ## Development
 
