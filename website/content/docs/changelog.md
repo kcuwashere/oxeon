@@ -8,7 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
-- More accurate float math: `atanh` near ±1 was up to 169 ULP off (it used Rust's own shorter formula); `exp_m1`, `ln_1p`, `tanh`, `asinh`, `acosh` and `atanh` are now fdlibm's, as in Rust's `libm` crate, and match it exactly.
+- More accurate float math: every function now gives exactly the results of Rust's `libm` crate (fdlibm's algorithms), except `exp2` and `cbrt`, within 1 ULP of it. `atanh` near ±1 was up to 169 ULP off (it used Rust's own shorter formula), and `powf` up to 732 ULP for extreme arguments.
 
 ## 0.0.7 (VS Code extension 0.0.9)
 
