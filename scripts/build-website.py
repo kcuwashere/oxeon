@@ -559,9 +559,13 @@ FROZEN = "<!-- frozen: an earlier release's documentation -->"
 
 
 def freeze_old_docs(current: str) -> dict[str, str]:
-    """Earlier versions' pages, as kept: canonical to themselves, links to
-    their own version, and a banner pointing at the latest release."""
+    """Earlier versions' pages, as kept: canonical to themselves, links in
+    the text to their own version, and a banner pointing at the latest
+    release. The site's navigation (the top bar, the sidebar's "latest" link)
+    still leads to the latest docs, and the list of versions is refreshed
+    on every build."""
     out = {}
+    all_versions = doc_versions(current)
     for d in (SITE / "docs").glob("*"):
         v = d.name
         if not d.is_dir() or v in ("latest", current) or not re.fullmatch(r"\d+\.\d+\.\d+", v):
@@ -571,12 +575,17 @@ def freeze_old_docs(current: str) -> dict[str, str]:
             if FROZEN not in text:
                 rel = "/" + str(f.parent.relative_to(SITE)) + "/"
                 latest = rel.replace(f"/docs/{v}/", "/docs/latest/")
-                text = text.replace('href="/docs/latest/', f'href="/docs/{v}/')
+                head, main = text.split('<div class="docs-main">', 1)
+                text = head + '<div class="docs-main">' + main.replace('href="/docs/latest/', f'href="/docs/{v}/')
                 text = re.sub(r'<link rel="canonical" href="[^"]*">', f'<link rel="canonical" href="{ORIGIN}{rel}">', text)
                 text = re.sub(r'<meta property="og:url" content="[^"]*">', f'<meta property="og:url" content="{ORIGIN}{rel}">', text)
                 banner = (f'{FROZEN}\n      <p class="docs-old">This is the documentation for Oxeon {v}, an earlier release. '
                           f'<a href="{latest}">See this page for the latest release</a>.</p>')
                 text = text.replace('<div class="docs-main">', f'<div class="docs-main">\n      {banner}', 1)
+            versions = " ".join(
+                f'<a href="/docs/{x}/"{" aria-current=\"true\"" if x == v else ""}>{x}</a>' for x in all_versions
+            )
+            text = re.sub(r'<p class="docs-versions">.*?</p>', f'<p class="docs-versions">{versions}</p>', text, count=1)
             out[str(f.relative_to(SITE))] = text
     return out
 

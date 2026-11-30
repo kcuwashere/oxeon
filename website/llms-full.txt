@@ -1,7 +1,7 @@
 # Oxeon documentation
 
 Source: https://oxeon.dev/ . This file is generated from the pages of oxeon.dev, for AI tools and offline reading.
-Version: Oxeon 0.0.6 (the `oxeon` crates), VS Code extension 0.0.8. Repository: https://github.com/kcuwashere/oxeon
+Version: Oxeon 0.0.7 (the `oxeon` crates), VS Code extension 0.0.9. Repository: https://github.com/kcuwashere/oxeon
 
 Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
 
@@ -206,7 +206,7 @@ The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lex
 
 **Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.
 
-# Documentation (Oxeon 0.0.6)
+# Documentation (Oxeon 0.0.7)
 
 ## Introduction to Oxeon
 
@@ -1766,9 +1766,7 @@ What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-run
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-### Unreleased
-
-Merged, not yet released:
+### 0.0.7 (VS Code extension 0.0.9)
 
 - Reflection for mods' own types: `oxeon::reflect::ModTypes`, with fields, types, offsets, docs and component ids, and values as `DynamicStruct`.
 - Saving and loading mods' data by field name with serde (`oxeon::save`).
