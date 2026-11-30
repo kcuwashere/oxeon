@@ -1,8 +1,10 @@
 # Roadmap
 
-Milestones are ordered by dependency. M4 is the main differentiator, so a minimal version of it should come soon after M3 to test the design early.
+Milestones are ordered by dependency. Each starts with a one-line summary (the `>` line), which the home page of oxeon.dev shows with the milestone's progress and its first open item (so open items are listed in the order they're planned); `scripts/build-website.py` generates that from this file, so check items off here in the pull request that does them. M4 is the main differentiator, so a minimal version of it should come soon after M3 to test the design early.
 
-## M0: Scaffold (done)
+## M0: Scaffold
+
+> Workspace, lexer, sandboxed runtime, Bevy asset loading.
 
 - [x] Cargo workspace with all crates
 - [x] Diagnostics data model with plain rendering
@@ -14,6 +16,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Syntax examples for every feature (`examples/syntax`), checked by a lexing test
 
 ## M1: Parser
+
+> The full Rust subset, with error recovery.
 
 - [x] AST for items, types, patterns, expressions and statements
 - [x] Recursive-descent parser for items; precedence climbing for expressions
@@ -27,17 +31,19 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M2: Semantics
 
+> Name resolution, type checking, exhaustiveness, MIR and the borrow checker.
+
 - [x] Name resolution within a file: modules, `use` (globs, renames, nested), type and value namespaces, local scopes, `Self`, enum variants, impl items, struct fields
 - [x] Errors for duplicate definitions and unknown variants or local paths, with suggestions
 - [x] `mod name;` loading other files (`name.ox` or `name/mod.ox`, as in Rust), with diagnostics pointing into the file they're about (`oxeon_compiler::sources`)
 - [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
+- [ ] Type checking: supertraits, bounds on associated types, `<T as Trait>::Item`, `std`
 - [ ] Resolving names from host bindings and `std`
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
 - [x] Type checking: generic structs, enums and functions are instantiated at each use
 - [x] Type checking: closures (signatures from `Fn` bounds, so `|v| v + 1` needs no annotations)
 - [x] Type checking: traits: methods through bounds (`T: Shape`, `T: A + B`), default methods, `Self` in signatures, and an error when a type doesn't implement a bound's trait
 - [x] Type checking: associated types (`type Item;`, `Self::Item`, `T::Item`, `T: Trait<Item = U>` bounds inline or in `where`), resolved for each type when generic code is instantiated
-- [ ] Type checking: supertraits, bounds on associated types, `<T as Trait>::Item`, `std`
 - [x] Traits and impls, generic functions and types (monomorphized)
 - [x] Associated types
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
@@ -46,6 +52,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] Drop elaboration
 
 ## M3: Codegen
+
+> WebAssembly from MIR: the language, the prelude and the standard types.
 
 - [x] First slice, from the typed AST: integers, floats, `bool`, `char`; `let`, assignment, arithmetic (wrapping), comparisons, short-circuit `&&`/`||`, casts; `if`, `while`, `loop` with break values and labels, `for` over ranges; calls, `return`, constants. Unsupported functions are skipped with a note
 - [x] `oxeon run file.ox function args...` runs compiled functions in the sandbox
@@ -63,6 +71,9 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Monomorphization
 - [x] `for` loops over types implementing `Iterator<Item = T>`, with `next(&mut self)` and associated item types
 - [x] The prelude's `Iterator` with its adapters (`map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`) and consumers (`count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`/`product` through `Sum<A>`/`Product<A>`, `collect` into a `Vec`); ranges as values and iterators, with `rev`; `Vec::iter` and `into_iter`
+- [ ] `impl Display` for your own types, your own `impl PartialEq` and `PartialOrd`, and `Ordering` (`cmp`, `sort_by`)
+- [ ] `From` and `Into`, and `?` converting errors with `From`
+- [ ] `HashMap` and `HashSet`
 - [ ] `cloned`/`copied`, `rev` beyond ranges, `IntoIterator` for other types, `collect` into other collections
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
@@ -80,7 +91,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Deref coercion: `&&T` as `&T` and `&mut &mut T` as `&mut T` (`&arena` for a `Res<Arena>`)
 - [x] Ranges as values outside `for` loops (the prelude's `Range` and `RangeInclusive`)
 - [ ] `for _ in ..` (open-ended ranges)
-- [ ] Logging text arguments, `format!`, widths and precisions from arguments (`{:1$}`, `{:.*}`), enums with `{:?}`
+- [ ] Widths and precisions from arguments in format strings (`{:1$}`, `{:.*}`)
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`
 - [ ] Collections and boxes in components
@@ -95,6 +106,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
 
 ## M4: Bevy bridge
+
+> Mods as Bevy systems: queries, `Commands`, resources, messages, capabilities.
 
 - [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool`, `char`, or structs of those, like `Transform`'s `Vec3` and `Quat`, which are declared too)
 - [x] Batched copy of query data in and out of guest memory, converted through reflection
@@ -112,10 +125,11 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [ ] Nested and non-primitive fields
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
-- [ ] Terminal input (keys, cursor) for `oxeon run`, behind a capability
 - [ ] Per-mod capabilities and a fuel budget per frame
 
 ## M5: Mod features
+
+> Hot reload, saving, mod-defined types, async and sandboxed macros.
 
 - [x] Hot reload (`hot-reload` feature): a mod is recompiled on change; a version with errors leaves the previous one running
 - [x] `OxeonAppExt::add_mod_source`: a game gives mods Oxeon code of its own (methods on its types, constants, enums), compiled with them and shown to editors with the bindings
@@ -133,6 +147,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 
 ## M6: Tooling
 
+> The `oxeon` command, packages, the language server, the VS Code extension, the book and the playground.
+
 - [x] Language server (`oxeon-lsp`): parser diagnostics, document outline, folding
 - [x] VS Code extension (`editors/vscode`): highlighting, LSP client
 - [x] The language server reads the game's types from its Rust source (`syn`): exposed types and their fields, docs, and the game's `add_mod_source` code; a newer bindings file wins
@@ -142,7 +158,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Packages (`oxeon-package`): `oxeon.toml` with `[package]`, path `[dependencies]`, `[workspace]` and `[sandbox]`; `src/main.ox` and `src/lib.ox`; `oxeon new` / `init`, and `check`, `build`, `run`, `fmt` on the package or the workspace; dependencies built first, each error shown once; in a package every name must be known (E0425, E0412, E0433)
 - [x] Standalone programs: `oxeon build` writes an executable (the `oxeon` binary with the compiled program, its log sites and its sandbox appended) that runs it in its `[sandbox]`
 - [x] The Oxeon book (oxeon.dev/book/): the language, programs and modding, from the start; every example is compiled, and every program's output checked, by `cargo test`
-- [ ] Programs' output while they run (it's printed when `main` returns), and their command-line arguments
+- [ ] Programs' command-line arguments, and terminal input (keys, cursor) for `oxeon run`, behind a capability
 - [ ] Dependencies from a registry or git
 - [x] The language server analyzes a package (or a mod with `mod name;`) as a whole, each file a window of the program's text (`Layout::Contiguous`): diagnostics for every file, definition, references, implementations, rename and hover across files, with open documents' unsaved text
 - [x] Quick fixes: missing struct fields and missing match arms, filled in with `todo!()`
@@ -156,10 +172,6 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] LSP: completion (scope, `::` members, keywords), rename, signature help, parameter inlay hints, semantic tokens, unused-variable warnings and quick fixes, go to implementation, expand selection
 - [x] LSP from the type checker: completion after `.`, types in hover, type inlay hints, navigation and rename for fields and methods
 - [ ] LSP, needs more of the type checker: go to type definition, refactoring assists
-- [ ] LSP, needs multi-file support: workspace symbols, cross-file references and rename, call hierarchy
-- [ ] Formatter (`oxeon fmt`) and document formatting
-- [ ] Publish the extension to the VS Code Marketplace and Open VSX
-- [ ] Formatter
+- [x] The extension is published to the VS Code Marketplace and Open VSX by a release workflow
 - [ ] Test runner
-- [ ] Mod packaging: manifest format and dependencies
 - [ ] Deterministic execution profile

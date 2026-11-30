@@ -252,12 +252,7 @@ NAV = [("/docs/latest/", "Docs"), ("/book/", "Book"), ("/learn/", "Learn"), ("/e
 
 def page(path: str, title: str, description: str, body: str, section: str, canonical: str | None = None) -> str:
     url = ORIGIN + (canonical or path)
-    current = ' aria-current="page"'
-    wide = ' class="nav-wide"'
-    nav = "\n".join(
-        f'          <li{wide if href.startswith("/#") else ""}><a href="{href}"{current if label == section else ""}>{label}</a></li>'
-        for href, label in NAV
-    )
+    nav = nav_items(section)
     full_title = f"{title} · Oxeon"
     desc = html.escape(description)
     ld = (
@@ -333,6 +328,74 @@ def page(path: str, title: str, description: str, body: str, section: str, canon
 </body>
 </html>
 """
+
+
+def nav_items(section: str, home: bool = False) -> str:
+    """The main navigation's links, the current section's marked."""
+    current = ' aria-current="page"'
+    wide = ' class="nav-wide"'
+    items = [("#features", "Features")] if home else []
+    items += [("#roadmap" if home and href == "/#roadmap" else href, label) for href, label in NAV]
+    return "\n".join(
+        f'          <li{wide if "#" in href else ""}><a href="{href}"{current if label == section else ""}>{label}</a></li>'
+        for href, label in items
+    )
+
+
+def with_nav(text: str, section: str, home: bool = False) -> str:
+    """A hand-written page (the home page, the playground's) with the main
+    navigation the generated pages have."""
+    new = f'<nav aria-label="Main">\n        <ul>\n{nav_items(section, home)}\n          <li><a class="nav-gh" href="{REPO}">GitHub</a></li>\n        </ul>\n      </nav>'
+    text, n = re.subn(r'<nav aria-label="Main">.*?</nav>', lambda _: new, text, count=1, flags=re.S)
+    if n != 1:
+        raise SystemExit("a page without the main navigation")
+    return text
+
+
+def roadmap_milestones() -> list[dict]:
+    """docs/ROADMAP.md's milestones: name, summary, items done and open."""
+    text = (ROOT / "docs" / "ROADMAP.md").read_text()
+    out = []
+    for block in re.split(r"(?m)^## ", text)[1:]:
+        head, _, rest = block.partition("\n")
+        m = re.fullmatch(r"M(\d+): (.+)", head.strip())
+        if not m:
+            continue
+        summary = re.search(r"(?m)^> (.+)$", rest)
+        if not summary:
+            raise SystemExit(f"docs/ROADMAP.md: `## {head}` needs a one-line `> summary` under it")
+        done = len(re.findall(r"(?m)^- \[x\] ", rest))
+        todo = re.findall(r"(?m)^- \[ \] (.+)$", rest)
+        out.append({"name": m.group(2), "summary": summary.group(1), "done": done, "todo": todo})
+    return out
+
+
+def roadmap_html() -> str:
+    """The home page's roadmap, from docs/ROADMAP.md: each milestone's
+    summary, progress, and first open item (so the open items are listed
+    in the order they're planned)."""
+    items = []
+    for m in roadmap_milestones():
+        total = m["done"] + len(m["todo"])
+        cls = "done" if not m["todo"] else "planned" if not m["done"] else "current"
+        progress = f"all {total} done" if not m["todo"] else f"{m['done']} of {total} done"
+        detail = f"{inline(m['summary'].rstrip('.'))}. {progress.capitalize()}"
+        if m["todo"]:
+            # The first open item, up to its details in parentheses.
+            nxt = re.split(r" \(", m["todo"][0], maxsplit=1)[0]
+            detail += f"; next: {inline(nxt[0].lower() + nxt[1:] if nxt[:2] != nxt[:2].upper() else nxt)}"
+        items.append(f'          <li class="{cls}"><strong>{html.escape(m["name"])}</strong><span>{detail}</span></li>')
+    return '<ol class="roadmap">\n' + "\n".join(items) + "\n        </ol>"
+
+
+def build_home() -> str:
+    """website/index.html, written by hand, with the generated navigation and
+    roadmap."""
+    text = with_nav((SITE / "index.html").read_text(), "", home=True)
+    text, n = re.subn(r'<ol class="roadmap">.*?</ol>', lambda _: roadmap_html(), text, count=1, flags=re.S)
+    if n != 1:
+        raise SystemExit("website/index.html has no roadmap")
+    return text
 
 
 def json_str(s: str) -> str:
@@ -898,6 +961,10 @@ def main() -> int:
             ]
         ),
         "robots.txt": build_robots(),
+        "index.html": build_home(),
+        # The playground page's source; `scripts/build-playground.sh` builds
+        # it into play/index.html (not committed).
+        "../playground/web/index.html": with_nav((ROOT / "playground" / "web" / "index.html").read_text(), "Playground"),
     }
     out.update(build_docs(docs, current, snapshot))
     out.update(build_book(book))
