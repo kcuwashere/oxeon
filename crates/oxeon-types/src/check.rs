@@ -488,6 +488,15 @@ impl TypeckResults {
 
 /// Type-checks every function body in the file.
 pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
+    check_with(file, res, None)
+}
+
+/// [`check`], for compiling a program whose first `own_len` bytes are its
+/// own: its own functions are all checked, and the prelude's (what follows)
+/// only when the program uses them, directly or through other prelude
+/// functions. The prelude is large (the math library alone is a third of
+/// it), and a program uses little of it.
+pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>) -> TypeckResults {
     let mut tables = Tables::new(res);
     // Generic parameter lists first: lowering a type needs them, and an
     // `impl` may come before the type it's for.
@@ -508,10 +517,222 @@ pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
         tables: &tables,
         out: &mut out,
         ctx: Vec::new(),
+        own_len,
+        uses: Uses::default(),
     };
     bodies.visit_file(file);
+    if let Some(own_len) = own_len {
+        let uses = std::mem::take(&mut bodies.uses);
+        check_used_prelude(file, &tables, &mut out, own_len, uses);
+    }
     out.diagnostics.sort_by_key(|d| d.span.start);
     out
+}
+
+/// What checked code uses: definitions it names or calls, and the types of
+/// its values (their owners: structs, enums, traits and primitives).
+#[derive(Default)]
+struct Uses {
+    defs: Vec<DefId>,
+    owners: Vec<DefId>,
+}
+
+/// A prelude function, checked if the program uses it.
+struct Pending<'f> {
+    f: &'f ast::FnItem,
+    ctx: Ctx,
+    /// The type its `impl` is for (a struct, enum or primitive).
+    owner: Option<DefId>,
+}
+
+/// The prelude's functions (from `own_len` on), and their consts, which
+/// are checked anyway.
+fn collect_pending<'f>(
+    items: &'f [ast::Item],
+    tables: &Tables,
+    own_len: u32,
+    out: &mut Vec<Pending<'f>>,
+) {
+    let no_ctx = || Ctx {
+        self_ty: Ty::Unknown,
+        generics: Vec::new(),
+    };
+    for item in items {
+        if item.span.end <= own_len {
+            continue;
+        }
+        match &item.kind {
+            ast::ItemKind::Fn(f) if f.body.is_some() => out.push(Pending {
+                f,
+                ctx: no_ctx(),
+                owner: None,
+            }),
+            ast::ItemKind::Impl(i) => {
+                let self_ty = impl_self(tables, i);
+                let owner = match &self_ty {
+                    Ty::Adt(d, _) => Some(*d),
+                    t => tables.primitive(t),
+                };
+                let ctx = Ctx {
+                    self_ty,
+                    generics: tables.generics(&i.generics),
+                };
+                for a in &i.items {
+                    if let ast::AssocItemKind::Fn(f) = &a.kind
+                        && f.body.is_some()
+                    {
+                        out.push(Pending {
+                            f,
+                            ctx: ctx.clone(),
+                            owner,
+                        });
+                    }
+                }
+            }
+            ast::ItemKind::Trait(t) => {
+                let ctx = Ctx {
+                    self_ty: tables.named(&t.name).map_or(Ty::Unknown, Ty::Param),
+                    generics: tables.generics(&t.generics),
+                };
+                for a in &t.items {
+                    if let ast::AssocItemKind::Fn(f) = &a.kind
+                        && f.body.is_some()
+                    {
+                        out.push(Pending {
+                            f,
+                            ctx: ctx.clone(),
+                            owner: None,
+                        });
+                    }
+                }
+            }
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    collect_pending(items, tables, own_len, out);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Checks the prelude functions the program uses, until nothing new is
+/// used: a function or method it names or calls; every method of a
+/// prelude struct or enum one of its values has (code generation calls
+/// some without them being named: `next` in a `for` loop, `as_str` for a
+/// `&String` passed as `&str`); and every impl's method of a trait method
+/// it calls (`S::sum`, through a bound, is an impl's `sum`). Primitive
+/// types' methods are checked one by one, as they're named, except
+/// `str`'s.
+fn check_used_prelude(
+    file: &ast::SourceFile,
+    tables: &Tables,
+    out: &mut TypeckResults,
+    own_len: u32,
+    uses: Uses,
+) {
+    let mut pending = Vec::new();
+    collect_pending(&file.items, tables, own_len, &mut pending);
+    let res = tables.res;
+    let mut by_def: HashMap<DefId, usize> = HashMap::new();
+    let mut by_owner: HashMap<DefId, Vec<usize>> = HashMap::new();
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    for (i, p) in pending.iter().enumerate() {
+        if let Some(d) = tables.named(&p.f.sig.name) {
+            by_def.insert(d, i);
+        }
+        if let Some(o) = p.owner {
+            by_owner.entry(o).or_default().push(i);
+        }
+        by_name
+            .entry(p.f.sig.name.name.as_str())
+            .or_default()
+            .push(i);
+    }
+    let str_owner = tables.primitive(&Ty::Str);
+    // The resolver's references, by where they start: what each body names.
+    let mut refs: Vec<(u32, DefId)> = res
+        .references
+        .iter()
+        .map(|r| (r.span.start, r.def))
+        .collect();
+    refs.sort_unstable_by_key(|r| r.0);
+    let mut done = vec![false; pending.len()];
+    let mut seen_defs: HashSet<DefId> = HashSet::new();
+    let mut seen_owners: HashSet<DefId> = HashSet::new();
+    let mut defs = uses.defs;
+    let mut owners = uses.owners;
+    let mut queue: Vec<usize> = Vec::new();
+    loop {
+        for d in defs.drain(..) {
+            if !seen_defs.insert(d) {
+                continue;
+            }
+            if let Some(&i) = by_def.get(&d) {
+                queue.push(i);
+            }
+            let def = res.def(d);
+            // `rand::random_range(..)` becomes a call of `rand::sample_between`.
+            if def.name == "random_range" {
+                queue.extend(by_name.get("sample_between").into_iter().flatten().copied());
+            }
+            match def.kind {
+                DefKind::Struct | DefKind::Enum => owners.push(d),
+                DefKind::Variant => owners.extend(def.parent),
+                // A trait's method: each impl's.
+                DefKind::Method
+                    if def
+                        .parent
+                        .is_some_and(|p| res.def(p).kind == DefKind::Trait) =>
+                {
+                    queue.extend(
+                        by_name
+                            .get(def.name.as_str())
+                            .into_iter()
+                            .flatten()
+                            .copied()
+                            .filter(|&i| {
+                                pending[i].owner.is_some()
+                                    || tables.named(&pending[i].f.sig.name) == Some(d)
+                            }),
+                    );
+                }
+                _ => {}
+            }
+        }
+        for o in owners.drain(..) {
+            if !seen_owners.insert(o) {
+                continue;
+            }
+            let primitive = res.def(o).kind == DefKind::Primitive;
+            if !primitive || Some(o) == str_owner {
+                queue.extend(by_owner.get(&o).into_iter().flatten().copied());
+            }
+        }
+        let Some(i) = queue.pop() else { break };
+        if std::mem::replace(&mut done[i], true) {
+            continue;
+        }
+        let p = &pending[i];
+        let Some(body) = &p.f.body else { continue };
+        let mut allowed: HashSet<DefId> = p.ctx.generics.iter().copied().collect();
+        allowed.extend(tables.generics(&p.f.sig.generics));
+        let mut cx = FnCx::new(tables, p.ctx.self_ty.clone(), allowed);
+        cx.check_fn(p.f, body);
+        let used = cx.uses();
+        defs.extend(used.defs);
+        owners.extend(used.owners);
+        cx.finish(out);
+        // What its body names.
+        let span = body.span;
+        let from = refs.partition_point(|r| r.0 < span.start);
+        defs.extend(
+            refs[from..]
+                .iter()
+                .take_while(|r| r.0 < span.end)
+                .map(|r| r.1),
+        );
+    }
 }
 
 fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
@@ -616,6 +837,17 @@ struct Tables<'a> {
     /// A bound's trait arguments: `Self::Item` in `S: Sum<Self::Item>`, by
     /// the parameter and the trait.
     bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
+    /// The methods of each type, trait or primitive, by its definition (so
+    /// looking one up doesn't go through every definition).
+    methods_of: HashMap<DefId, Vec<DefId>>,
+    /// Each type's traits, from its impls.
+    traits_of: HashMap<DefId, Vec<DefId>>,
+    /// The primitive types with methods (`impl u32`), by name.
+    primitives: HashMap<String, DefId>,
+    /// `self` parameters, by where their name starts.
+    self_params: std::collections::BTreeMap<u32, DefId>,
+    /// Variables bound by shorthand field patterns, by where they start.
+    shorthands: HashMap<u32, DefId>,
 }
 
 impl<'a> Tables<'a> {
@@ -626,9 +858,44 @@ impl<'a> Tables<'a> {
             .enumerate()
             .map(|(i, d)| (d.name_span.start, DefId(i as u32)))
             .collect();
+        let mut methods_of: HashMap<DefId, Vec<DefId>> = HashMap::new();
+        let mut primitives = HashMap::new();
+        let mut self_params = std::collections::BTreeMap::new();
+        let mut shorthands = HashMap::new();
+        for (i, d) in res.defs.iter().enumerate() {
+            let def = DefId(i as u32);
+            match d.kind {
+                DefKind::Method | DefKind::Function => {
+                    if let Some(p) = d.parent {
+                        methods_of.entry(p).or_default().push(def);
+                    }
+                }
+                DefKind::Primitive => {
+                    primitives.insert(d.name.clone(), def);
+                }
+                DefKind::Param if d.name == "self" => {
+                    self_params.insert(d.name_span.start, def);
+                }
+                _ => {}
+            }
+            if d.shorthand {
+                shorthands.insert(d.name_span.start, def);
+            }
+        }
+        let mut traits_of: HashMap<DefId, Vec<DefId>> = HashMap::new();
+        for imp in &res.impls {
+            if let (Some(ty), Some(tr)) = (imp.self_ty, imp.trait_) {
+                traits_of.entry(ty).or_default().push(tr);
+            }
+        }
         Self {
             res,
             def_named,
+            methods_of,
+            traits_of,
+            primitives,
+            self_params,
+            shorthands,
             fns: HashMap::new(),
             adts: HashMap::new(),
             adt_generics: HashMap::new(),
@@ -1243,48 +1510,32 @@ impl<'a> Tables<'a> {
             Ty::Str => "str",
             _ => return None,
         };
-        self.res
-            .defs
-            .iter()
-            .position(|d| d.kind == DefKind::Primitive && d.name == name)
-            .map(|i| DefId(i as u32))
+        self.primitives.get(name).copied()
     }
 
     /// A method on a type: from its impls, or from traits it implements.
     /// The names of the methods on `owner`, its own and its traits'.
     fn method_names(&self, owner: DefId) -> Vec<&str> {
-        let traits: Vec<DefId> = self
-            .res
-            .impls
-            .iter()
-            .filter(|i| i.self_ty == Some(owner))
-            .filter_map(|i| i.trait_)
-            .collect();
-        self.res
-            .defs
-            .iter()
-            .filter(|d| {
-                matches!(d.kind, DefKind::Method | DefKind::Function)
-                    && d.parent.is_some_and(|p| p == owner || traits.contains(&p))
-            })
-            .map(|d| d.name.as_str())
+        std::iter::once(owner)
+            .chain(self.traits_of.get(&owner).into_iter().flatten().copied())
+            .flat_map(|p| self.methods_of.get(&p).into_iter().flatten())
+            .map(|d| self.res.def(*d).name.as_str())
             .collect()
     }
 
     fn method(&self, owner: DefId, name: &str) -> Option<DefId> {
         let find = |parent: DefId| {
-            self.res.defs.iter().enumerate().find_map(|(i, d)| {
-                (d.kind == DefKind::Method && d.parent == Some(parent) && d.name == name)
-                    .then_some(DefId(i as u32))
+            self.methods_of.get(&parent)?.iter().copied().find(|d| {
+                let def = self.res.def(*d);
+                def.kind == DefKind::Method && def.name == name
             })
         };
         find(owner).or_else(|| {
-            self.res
-                .impls
-                .iter()
-                .filter(|i| i.self_ty == Some(owner))
-                .filter_map(|i| i.trait_)
-                .find_map(find)
+            self.traits_of
+                .get(&owner)
+                .into_iter()
+                .flatten()
+                .find_map(|tr| find(*tr))
         })
     }
 }
@@ -1608,6 +1859,11 @@ struct Bodies<'t, 'a> {
     tables: &'t Tables<'a>,
     out: &'t mut TypeckResults,
     ctx: Vec<Ctx>,
+    /// With [`check_with`]: the prelude starts here, and is checked
+    /// separately, as it's used.
+    own_len: Option<u32>,
+    /// What the program's own code uses.
+    uses: Uses,
 }
 
 impl Visitor for Bodies<'_, '_> {
@@ -1645,6 +1901,11 @@ impl Visitor for Bodies<'_, '_> {
     }
 
     fn visit_fn(&mut self, f: &ast::FnItem) {
+        // The prelude's functions are checked as they're used (its consts,
+        // which code generation reads, always are).
+        if self.own_len.is_some_and(|n| f.sig.name.span.start >= n) {
+            return;
+        }
         if let Some(body) = &f.body {
             let ctx = self.ctx.last().cloned().unwrap_or(Ctx {
                 self_ty: Ty::Unknown,
@@ -1654,6 +1915,20 @@ impl Visitor for Bodies<'_, '_> {
             allowed.extend(self.tables.generics(&f.sig.generics));
             let mut cx = FnCx::new(self.tables, ctx.self_ty.clone(), allowed);
             cx.check_fn(f, body);
+            if self.own_len.is_some() {
+                let used = cx.uses();
+                self.uses.defs.extend(used.defs);
+                self.uses.owners.extend(used.owners);
+                // What the body names, from the resolver.
+                self.uses.defs.extend(
+                    self.tables
+                        .res
+                        .references
+                        .iter()
+                        .filter(|r| body.span.start <= r.span.start && r.span.start < body.span.end)
+                        .map(|r| r.def),
+                );
+            }
             cx.finish(self.out);
         }
         // Items nested in the body (functions in blocks) are checked on
@@ -2240,9 +2515,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .operator_owners(&self_ty)
             .into_iter()
             .find_map(|owner| {
-                self.t.res.defs.iter().enumerate().find_map(|(i, d)| {
-                    let def = DefId(i as u32);
-                    if d.kind != DefKind::Method || d.parent != Some(owner) || d.name != name {
+                let methods = self.t.methods_of.get(&owner)?;
+                methods.iter().find_map(|&def| {
+                    let d = self.t.res.def(def);
+                    if d.kind != DefKind::Method || d.name != name {
                         return None;
                     }
                     let (params, ..) = self.t.signature(def)?;
@@ -2285,6 +2561,38 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.member_refs.push(Reference { span, def });
         self.operator_methods.push((span, def));
         ret.subst(&map)
+    }
+
+    /// What this body uses: the definitions its member and operator calls
+    /// went to, and the owners of its values' types.
+    fn uses(&self) -> Uses {
+        let mut u = Uses::default();
+        u.defs.extend(self.member_refs.iter().map(|r| r.def));
+        u.defs.extend(self.operator_methods.iter().map(|(_, d)| *d));
+        let mut walk_types: Vec<Ty> = self
+            .expr_types
+            .iter()
+            .map(|(_, t)| self.finalize(t))
+            .collect();
+        walk_types.extend(self.locals.values().map(|t| self.finalize(t)));
+        while let Some(t) = walk_types.pop() {
+            match t {
+                Ty::Adt(d, args) => {
+                    u.owners.push(d);
+                    walk_types.extend(args);
+                }
+                Ty::Str => u.owners.extend(self.t.primitive(&Ty::Str)),
+                Ty::Tuple(ts) => walk_types.extend(ts),
+                Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                    walk_types.push(*t)
+                }
+                Ty::Closure(_, args) => walk_types.extend(args),
+                Ty::Assoc(t, _) => walk_types.push(*t),
+                Ty::FnDef(d) => u.defs.push(d),
+                _ => {}
+            }
+        }
+        u
     }
 
     fn finish(self, out: &mut TypeckResults) {
@@ -2492,14 +2800,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 ast::SelfKind::Explicit(_, ty) => self.lower(ty),
             };
-            let self_def = self.t.res.defs.iter().position(|d| {
-                d.kind == DefKind::Param
-                    && d.name == "self"
-                    && sp.span.start <= d.name_span.start
-                    && d.name_span.end <= sp.span.end
-            });
-            if let Some(i) = self_def {
-                self.locals.insert(DefId(i as u32), ty);
+            let self_def = self
+                .t
+                .self_params
+                .range(sp.span.start..=sp.span.end)
+                .map(|(_, d)| *d)
+                .find(|d| self.t.res.def(*d).name_span.end <= sp.span.end);
+            if let Some(def) = self_def {
+                self.locals.insert(def, ty);
             }
         }
         for p in &f.sig.params {
@@ -4121,10 +4429,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             // Shorthand `Point { x }` binds `x`.
                             if let Some(def) = self
                                 .t
-                                .res
-                                .defs
-                                .iter()
-                                .position(|d| d.shorthand && d.name_span == f.name.span)
+                                .shorthands
+                                .get(&f.name.span.start)
+                                .filter(|d| self.t.res.def(**d).name_span == f.name.span)
+                                .map(|d| d.0 as usize)
                             {
                                 let ty = match by_ref {
                                     Some(m) => Ty::Ref(m, Box::new(ty)),

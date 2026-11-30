@@ -434,7 +434,7 @@ fn compile_text(
             .collect());
     }
     let resolution = oxeon_types::resolve(&parsed.file, source);
-    let types = oxeon_types::check(&parsed.file, &resolution);
+    let types = oxeon_types::check_with(&parsed.file, &resolution, Some(own_len as u32));
     let mut diagnostics = resolution.diagnostics.clone();
     primitive_impls(&parsed.file.items, own_len, &mut diagnostics);
     diagnostics.extend(types.diagnostics.iter().cloned());
