@@ -80,6 +80,54 @@ pub fn zeroed() -> f32 {
 }
 ```
 
+## Associated types
+
+A trait can declare a type that each implementation chooses, like `Item` in an iterator. Generic code refers to it as `T::Item` (or `Self::Item` in the trait), and a bound can fix it: `T: Source<Item = u32>`.
+
+```oxeon
+trait Source {
+    type Item;
+    fn take(&mut self) -> Option<Self::Item>;
+
+    fn drain_count(mut self) -> u32 {
+        let mut n = 0;
+        while let Some(_) = self.take() {
+            n += 1;
+        }
+        n
+    }
+}
+
+struct Countdown {
+    left: u32,
+}
+
+impl Source for Countdown {
+    type Item = u32;
+    fn take(&mut self) -> Option<u32> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        Some(self.left)
+    }
+}
+
+fn total<S: Source<Item = u32>>(mut s: S) -> u32 {
+    let mut sum = 0;
+    while let Some(x) = s.take() {
+        sum += x;
+    }
+    sum
+}
+
+pub fn sources() -> u32 {
+    total(Countdown { left: 4 }) + Countdown { left: 3 }.drain_count()
+}
+```
+
+Inside generic code, `S::Item` is a type of its own: without a bound fixing it, using it as a `u32` is an error, as in Rust. Bounds can also go in a `where` clause, and a bound may name a parameter declared after it (`impl<F: Fn(i32) -> B, B>`).
+
 ## Operators
 
 Operators on your own types come from the `std::ops` traits: `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms. The impl is chosen by both operand types, so `Mul<f32>` and `Mul<Vec2>` can live side by side.
@@ -116,4 +164,4 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 
 ## Not yet
 
-Associated types beyond operators' `Output`, supertraits, blanket implementations (`impl<T: A> B for T`), `impl Trait` and `where` clauses with complex bounds are planned.
+Supertraits, blanket implementations (`impl<T: A> B for T`), `impl Trait`, bounds on associated types (`where T::Item: Copy`) and `<T as Trait>::Item` are planned.

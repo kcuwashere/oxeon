@@ -16,7 +16,8 @@ pub mod prelude;
 pub mod resolve;
 
 pub use check::{
-    FloatTy, IntTy, Ty, TypeckResults, arg_kind, check, is_entity, is_glam, prelude_struct,
+    AssocValue, FloatTy, IntTy, Ty, TypeckResults, arg_kind, check, is_entity, is_glam,
+    prelude_struct,
 };
 pub use resolve::{
     Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,

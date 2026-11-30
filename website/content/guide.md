@@ -148,10 +148,10 @@ These parts of the design are planned. Code that uses them parses and gets edito
 
 - Strings and slices: `&str`, `String` and `&[T]`
 - Iterators and iterator chains such as `(1..=5).map(..).collect()`
-- Traits: associated types, supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
+- Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
-- Modules in other files (`mod name;`) and the rest of `std`, such as `HashMap`
+- The rest of `std`, such as `HashMap`
 - Exhaustiveness checking for `match`. For now, a value that no arm matches traps at run time
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
 - Sandbox: per-mod capabilities and a fuel budget per frame

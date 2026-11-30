@@ -36,9 +36,10 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Type checking: generic structs, enums and functions are instantiated at each use
 - [x] Type checking: closures (signatures from `Fn` bounds, so `|v| v + 1` needs no annotations)
 - [x] Type checking: traits: methods through bounds (`T: Shape`, `T: A + B`), default methods, `Self` in signatures, and an error when a type doesn't implement a bound's trait
-- [ ] Type checking: associated types, supertraits, `std`
+- [x] Type checking: associated types (`type Item;`, `Self::Item`, `T::Item`, `T: Trait<Item = U>` bounds inline or in `where`), resolved for each type when generic code is instantiated
+- [ ] Type checking: supertraits, bounds on associated types, `<T as Trait>::Item`, `std`
 - [x] Traits and impls, generic functions and types (monomorphized)
-- [ ] Associated types
+- [x] Associated types
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
 - [ ] Lifetimes in signatures (references returned or stored across functions are checked conservatively)

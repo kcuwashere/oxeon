@@ -112,6 +112,11 @@ pub enum Ty {
     /// `dyn Trait`, behind a reference: `&dyn Shape` is a pointer to some
     /// type implementing the trait, plus that type's method table.
     Dyn(DefId),
+    /// An associated type of a type: `I::Item` or `Self::Item`, with the
+    /// trait's declaration of it. It stands for itself inside generic code,
+    /// and becomes the impl's type once the type is known
+    /// ([`TypeckResults::normalize`]).
+    Assoc(Box<Ty>, DefId),
     /// An inference variable (only during checking).
     Infer(u32),
     /// Defined outside the file, or not inferable yet. Compatible with
@@ -127,6 +132,7 @@ impl Ty {
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().all(Ty::is_known),
             Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => t.is_known(),
+            Ty::Assoc(t, _) => t.is_known(),
             _ => true,
         }
     }
@@ -178,6 +184,7 @@ impl Ty {
             }
             Ty::Closure(_) => "{closure}".to_owned(),
             Ty::Dyn(t) => format!("dyn {}", res.def(*t).name),
+            Ty::Assoc(t, d) => format!("{}::{}", t.display(res), res.def(*d).name),
             Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
         }
     }
@@ -197,6 +204,7 @@ impl Ty {
             Ty::Slice(t) => Ty::Slice(Box::new(t.subst(map))),
             Ty::Range(t) => Ty::Range(Box::new(t.subst(map))),
             Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, t.subst(map))).collect()),
+            Ty::Assoc(t, d) => Ty::Assoc(Box::new(t.subst(map)), *d),
             t => t.clone(),
         }
     }
@@ -311,6 +319,70 @@ pub enum CaptureMode {
     Value,
 }
 
+/// An impl's associated type: in `impl Iterator for Counter { type Item =
+/// i32; }`, the trait's `Item`, `Counter`, and `i32`. Generic impls have
+/// their parameters in `self_ty` and `value`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AssocValue {
+    /// The trait's declaration (`type Item;`).
+    pub decl: DefId,
+    pub self_ty: Ty,
+    pub value: Ty,
+}
+
+/// `ty` with the associated types of known types replaced by their impls'
+/// (`Counter::Item` is `i32`).
+pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
+    let n = |t: &Ty| normalize_with(values, t);
+    match ty {
+        Ty::Assoc(t, decl) => {
+            let t = n(t);
+            for v in values.iter().filter(|v| v.decl == *decl) {
+                let mut map = HashMap::new();
+                if match_ty(&v.self_ty, &t, &mut map) {
+                    return n(&v.value.subst(&map));
+                }
+            }
+            Ty::Assoc(Box::new(t), *decl)
+        }
+        Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(n).collect()),
+        Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(n).collect()),
+        Ty::Ref(m, t) => Ty::Ref(*m, Box::new(n(t))),
+        Ty::Box(t) => Ty::Box(Box::new(n(t))),
+        Ty::Array(t) => Ty::Array(Box::new(n(t))),
+        Ty::Slice(t) => Ty::Slice(Box::new(n(t))),
+        Ty::Range(t) => Ty::Range(Box::new(n(t))),
+        Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, n(t))).collect()),
+        t => t.clone(),
+    }
+}
+
+/// Whether `ty` is an instance of `pattern`, whose generic parameters are
+/// bound in `map`.
+fn match_ty(pattern: &Ty, ty: &Ty, map: &mut HashMap<DefId, Ty>) -> bool {
+    match (pattern, ty) {
+        (Ty::Param(p), t) => match map.get(p) {
+            Some(bound) => bound == t,
+            None => {
+                map.insert(*p, t.clone());
+                true
+            }
+        },
+        (Ty::Adt(a, xs), Ty::Adt(b, ys)) => {
+            a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| match_ty(x, y, map))
+        }
+        (Ty::Tuple(xs), Ty::Tuple(ys)) => {
+            xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| match_ty(x, y, map))
+        }
+        (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && match_ty(x, y, map),
+        (Ty::Box(x), Ty::Box(y))
+        | (Ty::Array(x), Ty::Array(y))
+        | (Ty::Slice(x), Ty::Slice(y))
+        | (Ty::Range(x), Ty::Range(y)) => match_ty(x, y, map),
+        (a, b) => a == b,
+    }
+}
+
 /// What the checker learned about a file.
 #[derive(Debug, Default)]
 pub struct TypeckResults {
@@ -340,7 +412,18 @@ pub struct TypeckResults {
     /// Each function's return type, as the checker lowered it (it knows
     /// `Self::Output` in an impl).
     pub fn_returns: HashMap<DefId, Ty>,
+    /// Impls' associated types, for [`TypeckResults::normalize`].
+    pub assoc_values: Vec<AssocValue>,
     pub diagnostics: Vec<Diagnostic>,
+}
+
+impl TypeckResults {
+    /// `ty` with associated types of known types resolved: after generic
+    /// code's parameters are replaced, `I::Item` with `I = Counter` is
+    /// `Counter`'s `type Item`.
+    pub fn normalize(&self, ty: &Ty) -> Ty {
+        normalize_with(&self.assoc_values, ty)
+    }
 }
 
 /// Type-checks every function body in the file.
@@ -354,7 +437,10 @@ pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
         ctx: Vec::new(),
     };
     collect.visit_file(file);
-    let mut out = TypeckResults::default();
+    let mut out = TypeckResults {
+        assoc_values: tables.assoc_values.clone(),
+        ..TypeckResults::default()
+    };
     let mut bodies = Bodies {
         tables: &tables,
         out: &mut out,
@@ -446,6 +532,13 @@ struct Tables<'a> {
     /// Associated types an impl defines (`type Output = Vec3;`), with the
     /// impl's `Self` and generic parameters.
     assoc_types: HashMap<DefId, (ast::Ty, Ty, HashSet<DefId>)>,
+    /// The same, by the trait's declaration, for normalizing.
+    assoc_values: Vec<AssocValue>,
+    /// Associated types a bound fixes: `I: Iterator<Item = u32>` makes
+    /// `I::Item` `u32`. By the parameter and the trait's declaration.
+    assoc_bounds: HashMap<(DefId, DefId), ast::Ty>,
+    /// Every generic parameter, for lowering those bounds.
+    all_generics: HashSet<DefId>,
 }
 
 impl<'a> Tables<'a> {
@@ -466,6 +559,15 @@ impl<'a> Tables<'a> {
             trait_bounds: HashMap::new(),
             consts: HashMap::new(),
             assoc_types: HashMap::new(),
+            assoc_values: Vec::new(),
+            assoc_bounds: HashMap::new(),
+            all_generics: res
+                .defs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.kind == DefKind::GenericParam)
+                .map(|(i, _)| DefId(i as u32))
+                .collect(),
             vec_def: prelude_struct(res, "Vec"),
             box_def: prelude_struct(res, "Box"),
         }
@@ -484,15 +586,28 @@ impl<'a> Tables<'a> {
         self.res.use_at(last.ident.span.start)
     }
 
-    /// Records the `Fn(..) -> ..` bounds of generic parameters.
+    /// Records the bounds of generic parameters (inline, and in `where`):
+    /// traits, `Fn(..) -> ..`, and associated types they fix.
     fn record_fn_bounds(&mut self, generics: &ast::Generics) {
+        let mut pairs: Vec<(DefId, &[ast::GenericBound])> = Vec::new();
         for p in &generics.params {
-            let ast::GenericParam::Type { name, bounds, .. } = p else {
-                continue;
-            };
-            let Some(def) = self.named(name) else {
-                continue;
-            };
+            if let ast::GenericParam::Type { name, bounds, .. } = p
+                && let Some(def) = self.named(name)
+            {
+                pairs.push((def, bounds));
+            }
+        }
+        for w in &generics.where_clause {
+            if let ast::WherePredicate::Bound { ty, bounds, .. } = w
+                && let TyKind::Path(path) = &ty.kind
+                && let [seg] = path.segments.as_slice()
+                && let Some(def) = self.res.use_at(seg.ident.span.start)
+                && self.res.def(def).kind == DefKind::GenericParam
+            {
+                pairs.push((def, bounds));
+            }
+        }
+        for (def, bounds) in pairs {
             for b in bounds {
                 let ast::GenericBound::Trait { path, .. } = b else {
                     continue;
@@ -500,7 +615,22 @@ impl<'a> Tables<'a> {
                 if let Some(tr) = self.path_def(path)
                     && self.res.def(tr).kind == DefKind::Trait
                 {
-                    self.trait_bounds.entry(def).or_default().push(tr);
+                    let list = self.trait_bounds.entry(def).or_default();
+                    if !list.contains(&tr) {
+                        list.push(tr);
+                    }
+                    // `Iterator<Item = u32>`
+                    if let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+                        path.segments.last().and_then(|s| s.args.as_ref())
+                    {
+                        for a in args {
+                            if let ast::GenericArg::Binding { name, ty } = a
+                                && let Some(decl) = self.trait_assoc(tr, &name.name)
+                            {
+                                self.assoc_bounds.insert((def, decl), ty.clone());
+                            }
+                        }
+                    }
                 }
                 let Some(last) = path.segments.last() else {
                     continue;
@@ -514,6 +644,45 @@ impl<'a> Tables<'a> {
                         .insert(def, (inputs.clone(), output.as_deref().cloned()));
                 }
             }
+        }
+    }
+
+    /// The associated type `name` that trait `tr` declares.
+    fn trait_assoc(&self, tr: DefId, name: &str) -> Option<DefId> {
+        self.res
+            .defs
+            .iter()
+            .position(|d| d.kind == DefKind::AssocType && d.parent == Some(tr) && d.name == name)
+            .map(|i| DefId(i as u32))
+    }
+
+    /// `ty` with associated types resolved: by an impl, for a known type,
+    /// or by a bound (`I: Iterator<Item = u32>`), for a parameter.
+    fn normalize(&self, ty: &Ty) -> Ty {
+        let ty = normalize_with(&self.assoc_values, ty);
+        self.normalize_bounds(&ty)
+    }
+
+    fn normalize_bounds(&self, ty: &Ty) -> Ty {
+        let n = |t: &Ty| self.normalize_bounds(t);
+        match ty {
+            Ty::Assoc(t, decl) => {
+                if let Ty::Param(p) = **t
+                    && let Some(bound) = self.assoc_bounds.get(&(p, *decl))
+                {
+                    let lowered = self.lower(bound, &Ty::Unknown, &self.all_generics);
+                    return self.normalize(&lowered);
+                }
+                Ty::Assoc(Box::new(n(t)), *decl)
+            }
+            Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(n).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(n).collect()),
+            Ty::Ref(m, t) => Ty::Ref(*m, Box::new(n(t))),
+            Ty::Box(t) => Ty::Box(Box::new(n(t))),
+            Ty::Array(t) => Ty::Array(Box::new(n(t))),
+            Ty::Slice(t) => Ty::Slice(Box::new(n(t))),
+            Ty::Range(t) => Ty::Range(Box::new(n(t))),
+            t => t.clone(),
         }
     }
 
@@ -572,6 +741,20 @@ impl<'a> Tables<'a> {
                 {
                     return bevy;
                 }
+                // `I::Item` for a parameter bounded by a trait declaring `Item`.
+                if let [first, second] = path.segments.as_slice()
+                    && let Some(p) = self.res.use_at(first.ident.span.start)
+                    && self.res.def(p).kind == DefKind::GenericParam
+                    && allowed.contains(&p)
+                    && let Some(decl) = self
+                        .trait_bounds
+                        .get(&p)
+                        .into_iter()
+                        .flatten()
+                        .find_map(|tr| self.trait_assoc(*tr, &second.ident.name))
+                {
+                    return self.normalize(&Ty::Assoc(Box::new(Ty::Param(p)), decl));
+                }
                 match self.path_def(path) {
                     Some(d) => match self.res.def(d).kind {
                         DefKind::Struct | DefKind::Enum => {
@@ -603,6 +786,16 @@ impl<'a> Tables<'a> {
                         // `Self::Output` in an impl that says `type Output = Vec3;`.
                         DefKind::AssocType => match self.assoc_types.get(&d) {
                             Some((ty, self_ty, allowed)) => self.lower(ty, self_ty, allowed),
+                            // `Self::Item` in a trait (or for a type the
+                            // impl's `Self` stands for).
+                            None if self
+                                .res
+                                .def(d)
+                                .parent
+                                .is_some_and(|p| self.res.def(p).kind == DefKind::Trait) =>
+                            {
+                                self.normalize(&Ty::Assoc(Box::new(self_ty.clone()), d))
+                            }
                             None => Ty::Unknown,
                         },
                         _ => Ty::Unknown,
@@ -1121,13 +1314,28 @@ impl Visitor for Collect<'_, '_> {
                     self_ty: impl_self(self.tables, i),
                     generics: self.tables.generics(&i.generics),
                 };
+                let trait_def = i
+                    .trait_ref
+                    .as_ref()
+                    .and_then(|t| self.tables.path_def(t))
+                    .filter(|d| self.tables.res.def(*d).kind == DefKind::Trait);
                 for assoc in &i.items {
                     if let ast::AssocItemKind::Type {
                         name, ty: Some(ty), ..
                     } = &assoc.kind
                         && let Some(def) = self.tables.named(name)
                     {
-                        let allowed = ctx.generics.iter().copied().collect();
+                        let allowed: HashSet<DefId> = ctx.generics.iter().copied().collect();
+                        if let Some(decl) =
+                            trait_def.and_then(|tr| self.tables.trait_assoc(tr, &name.name))
+                        {
+                            let value = self.tables.lower(ty, &ctx.self_ty, &allowed);
+                            self.tables.assoc_values.push(AssocValue {
+                                decl,
+                                self_ty: ctx.self_ty.clone(),
+                                value,
+                            });
+                        }
                         self.tables
                             .assoc_types
                             .insert(def, (ty.clone(), ctx.self_ty.clone(), allowed));
@@ -1404,7 +1612,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     fn deep(&self, ty: &Ty) -> Ty {
-        match self.shallow(ty) {
+        let ty = match self.shallow(ty) {
+            Ty::Assoc(t, d) => return self.t.normalize(&Ty::Assoc(Box::new(self.deep(&t)), d)),
+            t => t,
+        };
+        match ty {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| self.deep(t)).collect()),
             Ty::Adt(d, ts) => Ty::Adt(d, ts.iter().map(|t| self.deep(t)).collect()),
             Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.deep(&t))),
@@ -1435,12 +1647,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Query(items) => {
                 Ty::Query(items.iter().map(|(m, t)| (*m, self.finalize(t))).collect())
             }
+            Ty::Assoc(t, d) => self.t.normalize(&Ty::Assoc(Box::new(self.finalize(&t)), d)),
             t => t,
         }
     }
 
     fn unify(&mut self, a: &Ty, b: &Ty) -> bool {
-        let (a, b) = (self.shallow(a), self.shallow(b));
+        let (mut a, mut b) = (self.shallow(a), self.shallow(b));
+        // `I::Item` once `I` is known.
+        if let Ty::Assoc(..) = a {
+            a = self.deep(&a);
+        }
+        if let Ty::Assoc(..) = b {
+            b = self.deep(&b);
+        }
         match (&a, &b) {
             (Ty::Unknown, _) | (_, Ty::Unknown) | (Ty::Never, _) | (_, Ty::Never) => true,
             (Ty::Infer(x), Ty::Infer(y)) => {
@@ -1486,6 +1706,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             (Ty::FnDef(x), Ty::FnDef(y)) | (Ty::Param(x), Ty::Param(y)) => x == y,
             (Ty::Closure(x), Ty::Closure(y)) => x == y,
             (Ty::Dyn(x), Ty::Dyn(y)) => x == y,
+            (Ty::Assoc(x, d1), Ty::Assoc(y, d2)) => d1 == d2 && self.unify(x, y),
             (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && self.unify(x, y),
             (Ty::Box(x), Ty::Box(y)) => self.unify(x, y),
             (Ty::Tuple(xs), Ty::Tuple(ys)) => {
@@ -1865,6 +2086,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Param(_) | Ty::Box(_) => false,
             Ty::Closure(_) => false,
+            // Known once the type is: `vec![x; n]` of an `I::Item`.
+            Ty::Assoc(..) => match self.t.normalize(ty) {
+                Ty::Assoc(..) => false,
+                t => self.is_copy(&t),
+            },
         }
     }
 

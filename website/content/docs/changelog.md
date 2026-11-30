@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Associated types: `type Item;` in traits, `type Item = T;` in impls, `Self::Item` and `T::Item` in generic code, and bounds fixing them (`T: Source<Item = u32>`), inline or in a `where` clause. A bound may name a generic parameter declared after it.
 - The language server checks `oxeon.toml` as you type (unknown keys, package names, dependency folders, capabilities, sizes, experimental features), completes its tables, keys and values, and shows each key's docs on hover. In VS Code, for any `oxeon.toml`.
 - Experimental features: `#![feature(name)]`, `experimental = [..]` in `[package]`, or `--experimental`. Items a prelude marks `#[unstable(feature = "..")]` (a game's, for its mods) need their feature (E0658); unknown features are errors (E0635). The language server reports both.
 - In a package, the prelude is visible from every module and dependency.

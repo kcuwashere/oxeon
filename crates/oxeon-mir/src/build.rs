@@ -49,7 +49,7 @@ pub fn build(
 pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Result<Body> {
     let closure = cx.closures.get(&id).ok_or("has a closure it can't find")?;
     let info = cx.types.closures.get(&id).ok_or("has an untyped closure")?;
-    let ret = info.ret.subst(subst);
+    let ret = cx.types.normalize(&info.ret.subst(subst));
     let mut b = Builder::new(cx, ret.clone(), subst);
     let env = b.new_local(Ty::Closure(id), Some("env".to_owned()));
     // A `move` closure may change its own copies.
@@ -59,7 +59,7 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
         let mut place = Place::local(env);
         place.projection.push(Projection::Field {
             name: i.to_string(),
-            ty: capture.stored_ty().subst(subst),
+            ty: cx.types.normalize(&capture.stored_ty().subst(subst)),
         });
         // A capture by reference is used through it.
         if capture.mode != oxeon_types::check::CaptureMode::Value {
@@ -368,7 +368,7 @@ impl Builder<'_> {
         self.types
             .expr_types
             .get(&e.span)
-            .map(|t| t.subst(&self.subst))
+            .map(|t| self.types.normalize(&t.subst(&self.subst)))
             .ok_or_else(|| "has an expression without a type".to_owned())
     }
 
@@ -376,7 +376,7 @@ impl Builder<'_> {
         self.types
             .binding_types
             .get(&def)
-            .map(|t| t.subst(&self.subst))
+            .map(|t| self.types.normalize(&t.subst(&self.subst)))
             .ok_or_else(|| "has an untyped variable".to_owned())
     }
 
@@ -515,7 +515,7 @@ impl Builder<'_> {
         let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
             return Ok(value);
         };
-        let ty = ty.subst(&self.subst);
+        let ty = self.types.normalize(&ty.subst(&self.subst));
         // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
         let dyn_ty = match self.ty(e)? {
             Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def))),
@@ -879,7 +879,9 @@ impl Builder<'_> {
                         CaptureMode::Value => Operand::Copy(place),
                         mode => {
                             let m = mode == CaptureMode::Mut;
-                            let ty = capture.stored_ty().subst(&self.subst);
+                            let ty = self
+                                .types
+                                .normalize(&capture.stored_ty().subst(&self.subst));
                             self.rvalue_temp(ty, Rvalue::Ref(m, place))
                         }
                     };
@@ -939,7 +941,11 @@ impl Builder<'_> {
             .types
             .call_type_args
             .get(&span)
-            .map(|args| args.iter().map(|t| t.subst(&self.subst)).collect())
+            .map(|args| {
+                args.iter()
+                    .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                    .collect()
+            })
             .unwrap_or_default();
         self.call_with(func, type_args, args, ty)
     }
@@ -1185,7 +1191,7 @@ impl Builder<'_> {
                     .call_type_args
                     .get(&span)
                     .and_then(|a| a.last())
-                    .map(|t| t.subst(&self.subst))
+                    .map(|t| self.types.normalize(&t.subst(&self.subst)))
                     .ok_or("adds a resource of an unknown type")?;
                 self.host_call(HostFn::InitResource(resource), Vec::new(), Ty::Unit);
                 Ok(app)
@@ -1322,7 +1328,7 @@ impl Builder<'_> {
                 .call_type_args
                 .get(&span)
                 .and_then(|a| a.first())
-                .map(|t| t.subst(&self.subst))
+                .map(|t| self.types.normalize(&t.subst(&self.subst)))
                 .unwrap_or(Ty::Unknown)
         };
         Some(match d.name.as_str() {
@@ -1340,7 +1346,10 @@ impl Builder<'_> {
                 let [from, to] = args.as_slice() else {
                     return None;
                 };
-                Intrinsic::Reinterpret(from.subst(&self.subst), to.subst(&self.subst))
+                Intrinsic::Reinterpret(
+                    self.types.normalize(&from.subst(&self.subst)),
+                    self.types.normalize(&to.subst(&self.subst)),
+                )
             }
             name => {
                 let op = match name {

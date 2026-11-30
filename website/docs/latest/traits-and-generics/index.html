@@ -50,7 +50,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Language</p>
       <h1>Traits and generics</h1>
       <p class="doc-lede">Traits with default methods, generic functions and types with bounds, associated functions through bounds, trait objects, and operators through std::ops.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#traits">Traits</a></li><li><a href="#associated-functions-through-bounds">Associated functions through bounds</a></li><li><a href="#operators">Operators</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#traits">Traits</a></li><li><a href="#associated-functions-through-bounds">Associated functions through bounds</a></li><li><a href="#associated-types">Associated types</a></li><li><a href="#operators">Operators</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
       <article class="prose">
 <h2 id="traits">Traits</h2>
 <p>A trait declares methods a type can implement; methods can have default bodies.</p>
@@ -123,6 +123,50 @@
     <span class="f">reset</span>::&lt;<span class="t">f32</span>&gt;()
 }</code></pre>
 </figure>
+<h2 id="associated-types">Associated types</h2>
+<p>A trait can declare a type that each implementation chooses, like <code>Item</code> in an iterator. Generic code refers to it as <code>T::Item</code> (or <code>Self::Item</code> in the trait), and a bound can fix it: <code>T: Source&lt;Item = u32&gt;</code>.</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">trait</span> <span class="t">Source</span> {
+    <span class="k">type</span> <span class="t">Item</span>;
+    <span class="k">fn</span> <span class="f">take</span>(&amp;<span class="k">mut</span> <span class="k">self</span>) -&gt; <span class="t">Option</span>&lt;<span class="k">Self</span>::<span class="t">Item</span>&gt;;
+
+    <span class="k">fn</span> <span class="f">drain_count</span>(<span class="k">mut</span> <span class="k">self</span>) -&gt; <span class="t">u32</span> {
+        <span class="k">let</span> <span class="k">mut</span> n = <span class="n">0</span>;
+        <span class="k">while</span> <span class="k">let</span> <span class="t">Some</span>(_) = <span class="k">self</span>.<span class="f">take</span>() {
+            n += <span class="n">1</span>;
+        }
+        n
+    }
+}
+
+<span class="k">struct</span> <span class="t">Countdown</span> {
+    left: <span class="t">u32</span>,
+}
+
+<span class="k">impl</span> <span class="t">Source</span> <span class="k">for</span> <span class="t">Countdown</span> {
+    <span class="k">type</span> <span class="t">Item</span> = <span class="t">u32</span>;
+    <span class="k">fn</span> <span class="f">take</span>(&amp;<span class="k">mut</span> <span class="k">self</span>) -&gt; <span class="t">Option</span>&lt;<span class="t">u32</span>&gt; {
+        <span class="k">if</span> <span class="k">self</span>.left == <span class="n">0</span> {
+            <span class="k">return</span> <span class="t">None</span>;
+        }
+        <span class="k">self</span>.left -= <span class="n">1</span>;
+        <span class="t">Some</span>(<span class="k">self</span>.left)
+    }
+}
+
+<span class="k">fn</span> total&lt;<span class="t">S</span>: <span class="t">Source</span>&lt;<span class="t">Item</span> = <span class="t">u32</span>&gt;&gt;(<span class="k">mut</span> s: <span class="t">S</span>) -&gt; <span class="t">u32</span> {
+    <span class="k">let</span> <span class="k">mut</span> sum = <span class="n">0</span>;
+    <span class="k">while</span> <span class="k">let</span> <span class="t">Some</span>(x) = s.<span class="f">take</span>() {
+        sum += x;
+    }
+    sum
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">sources</span>() -&gt; <span class="t">u32</span> {
+    <span class="f">total</span>(<span class="t">Countdown</span> { left: <span class="n">4</span> }) + <span class="t">Countdown</span> { left: <span class="n">3</span> }.<span class="f">drain_count</span>()
+}</code></pre>
+</figure>
+<p>Inside generic code, <code>S::Item</code> is a type of its own: without a bound fixing it, using it as a <code>u32</code> is an error, as in Rust. Bounds can also go in a <code>where</code> clause, and a bound may name a parameter declared after it (<code>impl&lt;F: Fn(i32) -&gt; B, B&gt;</code>).</p>
 <h2 id="operators">Operators</h2>
 <p>Operators on your own types come from the <code>std::ops</code> traits: <code>Add</code>, <code>Sub</code>, <code>Mul</code>, <code>Div</code>, <code>Rem</code>, <code>Neg</code>, <code>Not</code>, the bit operators and the <code>*Assign</code> forms. The impl is chosen by both operand types, so <code>Mul&lt;f32&gt;</code> and <code>Mul&lt;Vec2&gt;</code> can live side by side.</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
@@ -154,7 +198,7 @@
 </figure>
 <p>Bevy&rsquo;s math types (<code>Vec2</code>, <code>Vec3</code>, <code>Vec4</code>, <code>Quat</code>) come with their operators in every mod.</p>
 <h2 id="not-yet">Not yet</h2>
-<p>Associated types beyond operators&rsquo; <code>Output</code>, supertraits, blanket implementations (<code>impl&lt;T: A&gt; B for T</code>), <code>impl Trait</code> and <code>where</code> clauses with complex bounds are planned.</p>
+<p>Supertraits, blanket implementations (<code>impl&lt;T: A&gt; B for T</code>), <code>impl Trait</code>, bounds on associated types (<code>where T::Item: Copy</code>) and <code>&lt;T as Trait&gt;::Item</code> are planned.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/ownership-and-borrowing/">&larr; Ownership and borrowing</a><a href="/docs/latest/standard-library/">Standard library &rarr;</a></nav>
       </div>
