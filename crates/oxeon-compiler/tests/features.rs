@@ -141,17 +141,12 @@ fn features_in_crate_roots() {
     let Err(errors) = compile_program_with(&program, PRELUDE, &Options::default()) else {
         panic!("compiled");
     };
-    let shown: Vec<String> = errors
-        .iter()
-        .map(|e| {
-            let (file, d) = program.map.locate(e);
-            format!("{}: {}", file.path.display(), d.message)
-        })
-        .collect();
+    // Paths compared as paths: the loader joins with Windows' `\` there.
+    assert_eq!(errors.len(), 1);
+    let (file, d) = program.map.locate(&errors[0]);
+    assert_eq!(file.path, Path::new("app/src/inner.ox"));
     assert_eq!(
-        shown,
-        [
-            "app/src/inner.ox: `#![feature(..)]` belongs at the top of the crate's root file (`src/main.ox` or `src/lib.ox`), not in a module"
-        ]
+        d.message,
+        "`#![feature(..)]` belongs at the top of the crate's root file (`src/main.ox` or `src/lib.ox`), not in a module"
     );
 }
