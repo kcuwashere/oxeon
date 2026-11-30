@@ -126,7 +126,7 @@ seed = 42
 allow = ["log", "random"]    # or: deny = ["random"]
 ```
 
-In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way.
+In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
 In VS Code (and other editors with the Oxeon language server), `oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 

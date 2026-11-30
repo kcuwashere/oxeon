@@ -84,6 +84,16 @@
         "command": "oxeon.showOutput",
         "title": "Show Language Server Output",
         "category": "Oxeon"
+      },
+      {
+        "command": "oxeon.run",
+        "title": "Run Package",
+        "category": "Oxeon"
+      },
+      {
+        "command": "oxeon.check",
+        "title": "Check Package",
+        "category": "Oxeon"
       }
     ],
     "configuration": {
@@ -104,6 +114,11 @@
             "type": "string"
           },
           "markdownDescription": "Extra environment variables for the language server, for example `{ \"RUST_BACKTRACE\": \"1\" }`."
+        },
+        "oxeon.cli.path": {
+          "type": "string",
+          "default": "oxeon",
+          "markdownDescription": "The `oxeon` command, for **Run** and **Check** above a package's `main` (install it with `cargo install oxeon-cli`)."
         },
         "oxeon.trace.server": {
           "type": "string",

@@ -25,6 +25,7 @@ mod selection;
 mod semantic_tokens;
 mod signature;
 mod symbols;
+mod workspace;
 
 use std::collections::HashMap;
 use std::error::Error;
@@ -97,6 +98,11 @@ pub fn capabilities() -> ServerCapabilities {
         document_highlight_provider: Some(OneOf::Left(true)),
         hover_provider: Some(lsp_types::HoverProviderCapability::Simple(true)),
         document_formatting_provider: Some(OneOf::Left(true)),
+        workspace_symbol_provider: Some(OneOf::Left(true)),
+        call_hierarchy_provider: Some(CallHierarchyServerCapability::Simple(true)),
+        code_lens_provider: Some(CodeLensOptions {
+            resolve_provider: Some(false),
+        }),
         ..Default::default()
     }
 }
@@ -197,6 +203,7 @@ impl Default for LanguageServer {
 }
 
 /// An open document, and the preludes it's analyzed with.
+#[derive(Clone)]
 struct Document {
     text: String,
     /// The text followed by the preludes: what's analyzed.
@@ -501,12 +508,73 @@ impl LanguageServer {
             lsp_types::request::CodeActionRequest::METHOD => {
                 self.respond::<lsp_types::request::CodeActionRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    Some(
-                        doc.analysis()
-                            .code_actions(&params.text_document.uri, params.range),
-                    )
+                    let analysis = doc.analysis();
+                    let mut actions =
+                        analysis.code_actions(&params.text_document.uri, params.range);
+                    actions.extend(import_actions(
+                        &analysis,
+                        &doc.text,
+                        &params.text_document.uri,
+                        params.range,
+                    ));
+                    Some(actions)
                 })
             }
+            lsp_types::request::WorkspaceSymbolRequest::METHOD => {
+                self.respond::<lsp_types::request::WorkspaceSymbolRequest>(request, |s, params| {
+                    let mut seen = std::collections::HashSet::new();
+                    let mut out = Vec::new();
+                    for (uri, doc) in &s.documents {
+                        for symbol in doc.analysis().symbols(uri, &params.query) {
+                            let key = (symbol.location.uri.to_string(), symbol.location.range);
+                            if seen.insert(format!("{key:?}")) {
+                                out.push(symbol);
+                            }
+                        }
+                    }
+                    out.truncate(500);
+                    Some(lsp_types::WorkspaceSymbolResponse::Flat(out))
+                })
+            }
+            lsp_types::request::CallHierarchyPrepare::METHOD => {
+                self.respond::<lsp_types::request::CallHierarchyPrepare>(request, |s, params| {
+                    let p = params.text_document_position_params;
+                    let doc = s.documents.get(&p.text_document.uri)?;
+                    doc.analysis()
+                        .prepare_call_hierarchy(&p.text_document.uri, p.position)
+                })
+            }
+            lsp_types::request::CallHierarchyIncomingCalls::METHOD => {
+                self.respond::<lsp_types::request::CallHierarchyIncomingCalls>(
+                    request,
+                    |s, params| {
+                        let item = params.item;
+                        let doc = s.document_for(&item.uri)?;
+                        Some(
+                            doc.analysis()
+                                .incoming_calls(&item.uri, item.selection_range.start),
+                        )
+                    },
+                )
+            }
+            lsp_types::request::CallHierarchyOutgoingCalls::METHOD => {
+                self.respond::<lsp_types::request::CallHierarchyOutgoingCalls>(
+                    request,
+                    |s, params| {
+                        let item = params.item;
+                        let doc = s.document_for(&item.uri)?;
+                        Some(
+                            doc.analysis()
+                                .outgoing_calls(&item.uri, item.selection_range.start),
+                        )
+                    },
+                )
+            }
+            lsp_types::request::CodeLensRequest::METHOD => self
+                .respond::<lsp_types::request::CodeLensRequest>(request, |s, params| {
+                    let doc = s.documents.get(&params.text_document.uri)?;
+                    Some(run_lenses(doc, &params.text_document.uri))
+                }),
             lsp_types::request::GotoImplementation::METHOD => {
                 self.respond::<lsp_types::request::GotoImplementation>(request, |s, params| {
                     let p = params.text_document_position_params;
@@ -688,6 +756,23 @@ impl LanguageServer {
     /// one (with the open documents' text), or the document and the
     /// preludes.
     fn refresh(&mut self, uri: &Uri) {
+        let Some(text) = self.documents.get(uri).map(|d| d.text.clone()) else {
+            return;
+        };
+        let view = self.view_for(uri, &text);
+        let bindings = self.bindings.clone();
+        let Some(doc) = self.documents.get_mut(uri) else {
+            return;
+        };
+        doc.view = view;
+        if doc.view.is_none() {
+            doc.update(uri, bindings.as_deref());
+        }
+    }
+
+    /// The program the document at `uri` (with `text`) is part of, read
+    /// with the open documents' text.
+    fn view_for(&self, uri: &Uri, text: &str) -> Option<program::View> {
         let open: HashMap<std::path::PathBuf, String> = self
             .documents
             .iter()
@@ -697,18 +782,22 @@ impl LanguageServer {
                 Some((path, d.text.clone()))
             })
             .collect();
-        let bindings = self.bindings.clone();
-        let Some(doc) = self.documents.get_mut(uri) else {
-            return;
-        };
-        doc.view = file_path(uri).and_then(|path| {
-            program::view(&path, &doc.text, &open, || {
-                prelude_for(uri, bindings.as_deref())
-            })
-        });
-        if doc.view.is_none() {
-            doc.update(uri, bindings.as_deref());
+        let path = file_path(uri)?;
+        program::view(&path, text, &open, || {
+            prelude_for(uri, self.bindings.as_deref())
+        })
+    }
+
+    /// The open document at `uri`, or the file read from disk (for results
+    /// in files that aren't open).
+    fn document_for(&self, uri: &Uri) -> Option<std::borrow::Cow<'_, Document>> {
+        if let Some(doc) = self.documents.get(uri) {
+            return Some(std::borrow::Cow::Borrowed(doc));
         }
+        let text = std::fs::read_to_string(file_path(uri)?).ok()?;
+        let mut doc = Document::new(uri, text, self.bindings.as_deref());
+        doc.view = self.view_for(uri, &doc.text);
+        Some(std::borrow::Cow::Owned(doc))
     }
 
     /// After `uri` changed: it, and the open documents of its program.
@@ -798,6 +887,105 @@ impl LanguageServer {
         let notification = Notification::new(PublishDiagnostics::METHOD.to_owned(), params);
         self.outbox.push(Message::Notification(notification));
     }
+}
+
+/// "Import `crate::path::Name`" for a name the document uses that isn't in
+/// scope but is defined elsewhere in its program.
+fn import_actions(
+    analysis: &Analysis,
+    text: &str,
+    uri: &Uri,
+    range: lsp_types::Range,
+) -> Vec<lsp_types::CodeActionOrCommand> {
+    let (start, end) = (
+        analysis.index.offset(range.start),
+        analysis.index.offset(range.end),
+    );
+    // After the last `use` at the top of the file, or at its start.
+    let mut insert_line = 0;
+    for (i, line) in text.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("use ") || t.starts_with("pub use ") {
+            insert_line = i as u32 + 1;
+        } else if t.starts_with("fn ")
+            || t.starts_with("pub ")
+            || t.starts_with("struct ")
+            || t.starts_with("impl")
+        {
+            break;
+        }
+    }
+    let mut actions = Vec::new();
+    for d in analysis.diagnostics() {
+        if !matches!(d.code, Some("E0425" | "E0412" | "E0433"))
+            || d.span.end < start
+            || d.span.start > end
+        {
+            continue;
+        }
+        let name = &analysis.text[d.span.range()];
+        for path in analysis.import_paths(name) {
+            let at = lsp_types::Position::new(insert_line, 0);
+            let edit = lsp_types::TextEdit {
+                range: lsp_types::Range::new(at, at),
+                new_text: format!("use {path};\n"),
+            };
+            actions.push(lsp_types::CodeActionOrCommand::CodeAction(
+                lsp_types::CodeAction {
+                    title: format!("Import `{path}`"),
+                    kind: Some(lsp_types::CodeActionKind::QUICKFIX),
+                    diagnostics: Some(vec![to_lsp_diagnostic(d, &analysis.index)]),
+                    edit: Some(lsp_types::WorkspaceEdit {
+                        changes: Some(HashMap::from([(uri.clone(), vec![edit])])),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            ));
+        }
+    }
+    actions
+}
+
+/// "Run" and "Check" above `main` in a package's `src/main.ox`, for the
+/// editor to run `oxeon run` / `oxeon check` in the package's folder.
+fn run_lenses(doc: &Document, uri: &Uri) -> Vec<lsp_types::CodeLens> {
+    let Some(path) = file_path(uri) else {
+        return Vec::new();
+    };
+    let is_main = doc.view.is_some()
+        && path.file_name().is_some_and(|n| n == "main.ox")
+        && path
+            .parent()
+            .and_then(|p| p.file_name())
+            .is_some_and(|n| n == "src");
+    let Some(package) = path.parent().and_then(|p| p.parent()) else {
+        return Vec::new();
+    };
+    if !is_main || !package.join(oxeon_package::MANIFEST).is_file() {
+        return Vec::new();
+    }
+    let parsed = oxeon_syntax::parse(&doc.text);
+    let Some(main) = parsed.file.items.iter().find_map(|i| match &i.kind {
+        oxeon_syntax::ast::ItemKind::Fn(f) if f.sig.name.name == "main" => Some(f.sig.name.span),
+        _ => None,
+    }) else {
+        return Vec::new();
+    };
+    let range = LineIndex::new(&doc.text).range(main);
+    let folder = serde_json::Value::String(package.display().to_string());
+    [("▶ Run", "oxeon.run"), ("Check", "oxeon.check")]
+        .into_iter()
+        .map(|(title, command)| lsp_types::CodeLens {
+            range,
+            command: Some(lsp_types::Command {
+                title: title.to_owned(),
+                command: command.to_owned(),
+                arguments: Some(vec![folder.clone()]),
+            }),
+            data: None,
+        })
+        .collect()
 }
 
 pub(crate) fn to_lsp_diagnostic(
@@ -1010,6 +1198,150 @@ mod tests {
                 && m.iter()
                     .any(|m| m.starts_with("file not found for module `gone`"))),
             "{by_file:?}"
+        );
+    }
+
+    #[test]
+    fn symbols_calls_lenses_and_imports_across_files() {
+        let dir = package("workspace");
+        let main = program::file_uri(&dir.join("src/main.ox"))
+            .unwrap()
+            .to_string();
+        let shapes = program::file_uri(&dir.join("src/shapes.ox"))
+            .unwrap()
+            .to_string();
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let main_text = std::fs::read_to_string(dir.join("src/main.ox")).unwrap();
+        open(&mut server, &main, &main_text);
+        let request =
+            |server: &mut LanguageServer, id: u32, method: &str, params: serde_json::Value| {
+                send(
+                server,
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+            )
+            .into_iter()
+            .find(|m| m["id"] == id)
+            .unwrap()["result"]
+                .clone()
+            };
+        // Symbols: `area` is in shapes.ox, which isn't open.
+        let found = request(
+            &mut server,
+            2,
+            "workspace/symbol",
+            serde_json::json!({"query": "are"}),
+        );
+        let found: Vec<(String, String)> = found
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| {
+                (
+                    s["name"].as_str().unwrap().to_owned(),
+                    s["location"]["uri"]
+                        .as_str()
+                        .unwrap()
+                        .rsplit('/')
+                        .next()
+                        .unwrap()
+                        .to_owned(),
+                )
+            })
+            .collect();
+        assert_eq!(found, [("area".to_owned(), "shapes.ox".to_owned())]);
+        // Call hierarchy: `area`, called from `main`.
+        let items = request(
+            &mut server,
+            3,
+            "textDocument/prepareCallHierarchy",
+            serde_json::json!({"textDocument": {"uri": main}, "position": {"line": 3, "character": 21}}),
+        );
+        let item = items[0].clone();
+        assert_eq!(item["name"], "area");
+        assert_eq!(item["uri"], shapes);
+        let incoming = request(
+            &mut server,
+            4,
+            "callHierarchy/incomingCalls",
+            serde_json::json!({"item": item}),
+        );
+        assert_eq!(incoming[0]["from"]["name"], "main");
+        assert_eq!(incoming[0]["from"]["uri"], main);
+        assert_eq!(
+            incoming[0]["fromRanges"][0]["start"],
+            serde_json::json!({"line": 3, "character": 20})
+        );
+        let main_item = incoming[0]["from"].clone();
+        let outgoing = request(
+            &mut server,
+            5,
+            "callHierarchy/outgoingCalls",
+            serde_json::json!({"item": main_item}),
+        );
+        let callees: Vec<&str> = outgoing
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["to"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(callees, ["area"]);
+        // Run and Check above `main`.
+        let lenses = request(
+            &mut server,
+            6,
+            "textDocument/codeLens",
+            serde_json::json!({"textDocument": {"uri": main}}),
+        );
+        let commands: Vec<&str> = lenses
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["command"]["command"].as_str().unwrap())
+            .collect();
+        assert_eq!(commands, ["oxeon.run", "oxeon.check"]);
+        assert_eq!(lenses[0]["range"]["start"]["line"], 2);
+        // `area(3)` without its module: an import fixes it.
+        let unqualified = main_text.replace("shapes::area(3)", "area(3)");
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": main, "version": 2},
+                "contentChanges": [{"text": unqualified}]
+            }}),
+        );
+        let actions = request(
+            &mut server,
+            7,
+            "textDocument/codeAction",
+            serde_json::json!({
+                "textDocument": {"uri": main},
+                "range": {"start": {"line": 3, "character": 12}, "end": {"line": 3, "character": 12}},
+                "context": {"diagnostics": []}
+            }),
+        );
+        let titles: Vec<&str> = actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|a| a["title"].as_str().unwrap())
+            .collect();
+        assert!(
+            titles.contains(&"Import `crate::shapes::area`"),
+            "{titles:?}"
+        );
+        let import = actions
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["title"] == "Import `crate::shapes::area`")
+            .unwrap();
+        assert_eq!(
+            import["edit"]["changes"][&main][0]["newText"],
+            "use crate::shapes::area;\n"
         );
     }
 

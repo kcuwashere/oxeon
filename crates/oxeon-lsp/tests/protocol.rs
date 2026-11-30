@@ -232,7 +232,7 @@ fn folding_ranges() {
 #[test]
 fn unknown_requests_get_an_error_not_a_crash() {
     let mut client = Client::start();
-    let response = client.raw_request("textDocument/codeLens", json!({}));
+    let response = client.raw_request("textDocument/linkedEditingRange", json!({}));
     assert_eq!(response.response_result.unwrap_err().code, -32601); // MethodNotFound
 }
 

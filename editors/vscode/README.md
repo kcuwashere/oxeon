@@ -18,6 +18,7 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 - **Errors as you type** for duplicate definitions and misspelled variants or module paths, with "did you mean" suggestions
 - **Outline and breadcrumbs** for structs, enums, traits, impls and functions
 - **Code folding** for items and groups of `use` declarations
+- **Packages**: analyzed as a whole, with go to definition, references and rename across files; **Run** and **Check** above `main`; workspace symbol search; the call hierarchy; and a quick fix that adds the `use` for a name defined elsewhere
 - **`oxeon.toml`**: problems as you type, completion of tables, keys, capabilities and features, and docs on hover
 - **Highlighting in Markdown:** code blocks fenced with ` ```oxeon ` (or ` ```ox `) are highlighted as Oxeon in the Markdown editor
 - **Snippets** for Bevy mods: `plugin`, `system`, `component`, `resource`, `message`, plus common Rust constructs

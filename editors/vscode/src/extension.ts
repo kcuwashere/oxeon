@@ -35,6 +35,10 @@ export async function activate(context: vscode.ExtensionContext): Promise<OxeonA
     }),
     vscode.commands.registerCommand("oxeon.showOutput", () => output?.show()),
     vscode.commands.registerCommand("oxeon.showSyntaxTree", showSyntaxTree),
+    // The language server's "Run" and "Check" lenses above a package's
+    // `main`: the CLI, in a terminal in the package's folder.
+    vscode.commands.registerCommand("oxeon.run", (folder?: string) => runCli("run", folder)),
+    vscode.commands.registerCommand("oxeon.check", (folder?: string) => runCli("check", folder)),
     vscode.window.onDidChangeActiveTextEditor(() => status?.updateVisibility()),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (event.affectsConfiguration("oxeon.server")) {
@@ -111,4 +115,18 @@ async function stopClient(): Promise<void> {
     client = undefined;
     await stopping.stop();
   }
+}
+
+/** Runs `oxeon <command>` in a terminal, in `folder` (a package's). */
+function runCli(command: string, folder?: string): void {
+  const cli = vscode.workspace.getConfiguration("oxeon").get<string>("cli.path") || "oxeon";
+  const cwd = folder ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  const terminal = vscode.window.createTerminal({ name: `oxeon ${command}`, cwd });
+  terminal.show();
+  terminal.sendText(`${quoted(cli)} ${command}`);
+}
+
+/** `path` quoted for a shell when it has spaces. */
+function quoted(path: string): string {
+  return /\s/.test(path) ? `"${path}"` : path;
 }
