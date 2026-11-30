@@ -1619,6 +1619,9 @@ struct FnCx<'t, 'a> {
     /// Arguments of logging macros and how they're formatted, checked to
     /// be printable once their types are known.
     format_checks: Vec<(Span, Ty, format::Kind)>,
+    /// `match`es and `let`s, checked to cover every value once types are
+    /// known.
+    pat_checks: Vec<exhaustive::PatCheck>,
     /// Types given to `App::init_resource` (true) and `insert_resource`,
     /// checked to be the mod's resources once known.
     resource_checks: Vec<(Span, Ty, bool)>,
@@ -1658,6 +1661,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             deref_coercions: Vec::new(),
             copy_checks: Vec::new(),
             format_checks: Vec::new(),
+            pat_checks: Vec::new(),
             resource_checks: Vec::new(),
             expected: None,
             branches: None,
@@ -1981,8 +1985,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
-    /// `vec![a, b]` and `vec![x; n]` are a `Vec`, and logging macros are
-    /// `()`; other macros aren't typed.
+    /// `vec![a, b]` and `vec![x; n]` are a `Vec`, logging macros are `()`
+    /// and `panic!` and friends `!`; other macros aren't typed.
     fn macro_call(&mut self, m: &ast::MacroCall) -> Ty {
         if let Some(ast::MacroArgs::Format(f)) = &m.args {
             let (pieces, args) = (&f.pieces, &f.args);
@@ -1994,7 +1998,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.format_checks.push((e.span, ty.clone(), spec.kind));
                 }
             }
-            return Ty::Unit;
+            // `panic!` and friends don't return.
+            return if f.level == format::Level::Panic {
+                Ty::Never
+            } else {
+                Ty::Unit
+            };
         }
         let (Some(args), Some(vec)) = (&m.args, self.t.vec_def) else {
             return Ty::Unknown;
@@ -2184,6 +2193,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 out.diagnostics.push(problem.diagnostic(*span));
             }
         }
+        for check in &self.pat_checks {
+            self.check_patterns(check, out);
+        }
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
     }
@@ -2289,6 +2301,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.block(e);
                     }
                     self.pat(&l.pat, &declared, None);
+                    if l.else_block.is_none() {
+                        self.pat_checks.push(exhaustive::PatCheck {
+                            span: l.pat.span,
+                            ty: declared.clone(),
+                            arms: vec![(l.pat.clone(), false)],
+                            is_let: true,
+                        });
+                    }
                 }
                 StmtKind::Expr { expr, semi } => {
                     if last && !semi {
@@ -2759,6 +2779,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let result = branches
                     .clone()
                     .unwrap_or_else(|| self.fresh(VarKind::General));
+                self.pat_checks.push(exhaustive::PatCheck {
+                    span: scrutinee.span,
+                    ty: s.clone(),
+                    arms: arms
+                        .iter()
+                        .map(|a| (a.pat.clone(), a.guard.is_some()))
+                        .collect(),
+                    is_let: false,
+                });
                 for arm in arms {
                     self.pat(&arm.pat, &s, None);
                     if let Some(g) = &arm.guard {
@@ -3747,6 +3776,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 }
+
+mod exhaustive;
 
 #[cfg(test)]
 mod tests;

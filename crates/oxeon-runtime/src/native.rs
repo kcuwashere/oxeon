@@ -118,7 +118,12 @@ impl ModInstance {
             return Err(if out_of_fuel {
                 RuntimeError::OutOfFuel
             } else {
-                RuntimeError::Trap(e.to_string())
+                // The trap itself, without Wasmtime's backtrace.
+                let raw = match e.downcast_ref::<Trap>() {
+                    Some(trap) => trap.to_string(),
+                    None => e.root_cause().to_string(),
+                };
+                RuntimeError::Trap(crate::trap_message(&raw))
             });
         }
         Ok(results.iter().filter_map(from_val).collect())
@@ -329,6 +334,15 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             let state = caller.data_mut();
             let args = std::mem::take(&mut state.log_args);
             state.calls.push(HostCall::Log { site, args });
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "panic",
+        |mut caller: Caller<'_, HostState>, site: u32| {
+            let state = caller.data_mut();
+            let args = std::mem::take(&mut state.log_args);
+            state.calls.push(HostCall::Panic { site, args });
         },
     )?;
     linker.func_wrap(

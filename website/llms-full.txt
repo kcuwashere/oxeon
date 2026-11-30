@@ -155,7 +155,6 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
 - The rest of `std`, such as `HashMap`
-- Exhaustiveness checking for `match`. For now, a value that no arm matches traps at run time
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
 - Sandbox: per-mod capabilities and a fuel budget per frame
 - Mod state carried across hot reloads, through reflection
@@ -830,7 +829,7 @@ Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
 
 ### Enums
 
-Variants can be plain, tuple-like or struct-like. `match` must cover the cases you care about; a value no arm matches traps (exhaustiveness checking is planned).
+Variants can be plain, tuple-like or struct-like. A `match` must cover every value, as in Rust: one that leaves a case out is an error (E0004) naming what's missing, and so is a `let` whose pattern might not match (E0005). Arms with guards don't count, and floats, strings and `usize` need a `_` arm.
 
 ```rust
 enum Shape {
@@ -1643,7 +1642,7 @@ A mod's only imports are the host functions listed in [WebAssembly compilation](
 
 ### When a mod fails
 
-A trap (a `panic!`, an out-of-range index, division by zero), running out of fuel or a host request that doesn't make sense disables that mod. The call that failed writes nothing back, its commands are dropped, and the game keeps running. `ModReport::Disabled` says which system failed and why; logs from before the failure are still shown.
+A trap (a `panic!`, an out-of-range index, division by zero), running out of fuel or a host request that doesn't make sense disables that mod. The call that failed writes nothing back, its commands are dropped, and the game keeps running. `ModReport::Disabled` says which system failed and why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`); logs from before the failure are still shown.
 
 ### Determinism
 
@@ -1862,7 +1861,10 @@ The function uses something that type-checks but that code generation doesn't su
 | Message | Cause |
 |---|---|
 | `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
-| `module trapped: ...` | A `panic!`, an index out of range, a division by zero, or an `unwrap()` on `None` |
+| `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
+| `panicked: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`) |
+| `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
+| `stack overflow: the calls go too deep` | Recursion that doesn't stop |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
 A failure disables the mod (`ModReport::Disabled` says which system and why); edit and reload it to run it again.
@@ -2041,6 +2043,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Panics say why and where, in Rust's words: `panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2`, `panicked: called `Option::unwrap()` on a `None` value`, `attempt to divide by zero`. `panic!`, `unreachable!`, `todo!` and `unimplemented!` take a format string. In `oxeon run`, standalone programs, and `ModReport::Disabled`, instead of WebAssembly's trap with a backtrace. A panic's message needs no capability.
+- A `match` must cover every value, as in Rust: one that doesn't is an error (E0004) naming the patterns that aren't covered (`Shape::Circle(_)`, `101..=199`, `(false, false)`), and so is a `let` whose pattern might not match (E0005). Until now, a value no arm matched stopped the program at run time.
 - [The Oxeon book](https://oxeon.dev/book/): the language, packages, the sandbox and modding Bevy games, chapter by chapter. Every example in it is compiled and run by the tests.
 - `Option` and `Result` are `Copy` when what they hold is, and a generic `T: Copy` is copied instead of moved, as in Rust.
 - `&Box<T>` coerces to `&T` (deref coercion through a box), `for _ in 0..n` compiles, and closures take patterns as parameters (`.map(|(a, b)| a * b)`), also on a `zip`'s items.
@@ -3187,7 +3191,28 @@ fn main() {
 0 2 3
 ```
 
-In VS Code, a `match` on an enum that leaves out variants has a quick fix, **Add missing match arms**.
+A `match` must handle every possible value. One that leaves a case out doesn't compile, and the error names what's missing:
+
+```rust
+enum Shape {
+    Circle(f32),
+    Rect { w: f32, h: f32 },
+    Point,
+}
+
+fn corners(s: Shape) -> u32 {
+    match s {
+        Shape::Rect { .. } => 4,
+        Shape::Point => 0,
+    }
+}
+```
+
+```text
+error: non-exhaustive patterns: `Shape::Circle(_)` not covered
+```
+
+Add the missing arm, or end with `_ => ..` to handle everything else at once. Arms with a guard don't count toward this, because the guard might be false. In VS Code, the quick fix **Add missing match arms** adds an arm for each variant that's missing.
 
 ### if let, while let and let else
 
@@ -3250,7 +3275,7 @@ fn main() {
 3 5 -1
 ```
 
-Oxeon doesn't check yet that a `match` covers every case: a value no arm matches stops the program. Rust's check is planned.
+A plain `let` must match every value too: `let Some(h) = half(n);` is an error, because `half` might return `None`. That's what `let .. else` is for.
 
 ## 11. Option and Result
 
@@ -3418,7 +3443,22 @@ fn main() {
 true
 ```
 
-`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and stops the program if there's no element `i`; `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`.
+`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`.
+
+Reading an element that isn't there panics: the program stops, saying why and where, as a Rust program does:
+
+```rust
+fn main() {
+    let scores = vec![30, 12];
+    println!("{}", scores[1]);
+    println!("{}", scores[2]);
+}
+```
+
+```text
+12
+error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the index is 2
+```
 
 `for x in &v` visits references to the elements, and `for x in &mut v` mutable references. `v.iter()` and `v.into_iter()` are iterators over them (see [Closures and iterators](https://oxeon.dev/book/closures-and-iterators/)).
 
@@ -4028,7 +4068,11 @@ error: the mod ran out of fuel (it ran too long)
 
 ### When a program fails
 
-A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there.
+A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust's words:
+
+```text
+error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2
+```
 
 - With `oxeon run`, the error is printed and the command exits with status 1.
 - A standalone executable from `oxeon build` prints the error and exits with status 101, as a Rust program that panics does.
@@ -4564,8 +4608,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ### Patterns and matching
 
-- **`match` isn't checked for exhaustiveness.** A `match` that misses a case compiles, and stops the program if that case comes up. The editor's quick fix adds the missing variants.
-- Everything else in patterns works: tuples, structs, enums, `ref`, `@` bindings, ranges, `|`, guards, `if let`, `while let` and `let else`.
+Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `|`, guards, `if let`, `while let` and `let else`. A `match` must cover every value (E0004), and so must a `let` (E0005).
 
 ### Structs and traits
 
@@ -5210,7 +5253,7 @@ fn update_syntax() {
 
 Page: https://oxeon.dev/examples/pattern-matching/
 
-Status: Partly works today. `match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Not yet: slice patterns, `String`, `&str` and `format!`. `match` exhaustiveness isn't checked yet: a value that no arm matches traps at run time.
+Status: Partly works today. `match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Every `match` is checked to cover all values, as in Rust. Not yet: slice patterns, `String`, `&str` and `format!`.
 
 Patterns work as in Rust. `describe` matches on enum variants and their fields: a literal field (`dx: 0`) only matches that value, `..` ignores the remaining fields, and an `if` guard adds a condition to an arm.
 

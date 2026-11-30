@@ -480,33 +480,38 @@ fn compile_mods(
                 .get_path(id)
                 .map_or_else(|| "mod".to_owned(), |p| p.to_string()),
         };
-        let compiled = match oxeon_compiler::compile_with_prelude(&source.source, &bindings.prelude)
-        {
-            Ok(compiled) => compiled,
-            Err(errors) => {
-                for e in &errors {
-                    bevy_log::error!(
-                        "{}",
-                        e.render(&path, &source.source, RenderOptions::default())
-                    );
-                }
-                let kept_previous = mods.0.contains_key(&id);
-                if kept_previous {
-                    bevy_log::warn!(
-                        "{path}: keeping the previous version until the errors are fixed"
-                    );
-                }
-                reports.write(ModReport::CompileFailed {
-                    name: path.clone(),
-                    errors: errors
-                        .iter()
-                        .map(|e| e.render_plain(&path, &source.source))
-                        .collect(),
-                    kept_previous,
-                });
-                continue;
-            }
+        let options = oxeon_compiler::Options {
+            file: Some(path.clone()),
+            ..Default::default()
         };
+        let compiled =
+            match oxeon_compiler::compile_with_options(&source.source, &bindings.prelude, &options)
+            {
+                Ok(compiled) => compiled,
+                Err(errors) => {
+                    for e in &errors {
+                        bevy_log::error!(
+                            "{}",
+                            e.render(&path, &source.source, RenderOptions::default())
+                        );
+                    }
+                    let kept_previous = mods.0.contains_key(&id);
+                    if kept_previous {
+                        bevy_log::warn!(
+                            "{path}: keeping the previous version until the errors are fixed"
+                        );
+                    }
+                    reports.write(ModReport::CompileFailed {
+                        name: path.clone(),
+                        errors: errors
+                            .iter()
+                            .map(|e| e.render_plain(&path, &source.source))
+                            .collect(),
+                        kept_previous,
+                    });
+                    continue;
+                }
+            };
         // Warnings, and notes about what isn't compiled (and so won't run):
         // both at the warning level, so a mod never does less silently.
         for w in &compiled.warnings {

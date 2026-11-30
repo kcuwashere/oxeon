@@ -178,7 +178,7 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
 /// reported as errors at the start of the file, and its warnings and notes
 /// are dropped.
 pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
-    compile_own(source, prelude, &Options::default())
+    compile_with_options(source, prelude, &Options::default())
 }
 
 /// How to compile.
@@ -187,6 +187,14 @@ pub struct Options {
     /// Experimental features to enable, besides those the code enables
     /// with `#![feature(..)]` (see [`oxeon_types::features`]).
     pub experimental: Vec<String>,
+    /// The file's name, for where panics are (`panicked at
+    /// mods/regen.ox:3:5: ..`). Without it, a panic says only the line and
+    /// column. Programs of several files know their files' names.
+    pub file: Option<String>,
+    /// In a program of several files, the folder their paths are shown
+    /// relative to in panics' locations: a package's or workspace's, as
+    /// Cargo shows them (`src/main.ox`).
+    pub root: Option<std::path::PathBuf>,
 }
 
 /// [`compile_with_prelude`], with options.
@@ -195,7 +203,16 @@ pub fn compile_with_options(
     prelude: &str,
     options: &Options,
 ) -> Result<Compiled, Vec<Diagnostic>> {
-    compile_own(source, prelude, options)
+    // Panics say where they are by line and column: the host knows the
+    // file.
+    let locate = |offset: u32| {
+        let (line, col) = oxeon_diagnostics::line_col(source, offset);
+        match &options.file {
+            Some(file) => format!("{file}:{line}:{col}"),
+            None => format!("{line}:{col}"),
+        }
+    };
+    compile_own(source, prelude, options, &locate)
 }
 
 pub use oxeon_types::features::{FEATURES, Feature};
@@ -220,13 +237,26 @@ pub fn compile_program_with(
     if !program.errors.is_empty() {
         return Err(program.errors.clone());
     }
-    compile_own(&program.text, prelude, options)
+    let locate = |offset: u32| match program.map.position(offset) {
+        Some((file, at)) => {
+            let file = &program.map.files[file];
+            let (line, col) = oxeon_diagnostics::line_col(&file.text, at);
+            let path = match &options.root {
+                Some(root) => file.path.strip_prefix(root).unwrap_or(&file.path),
+                None => &file.path,
+            };
+            format!("{}:{line}:{col}", path.display())
+        }
+        None => "an unknown place".to_owned(),
+    };
+    compile_own(&program.text, prelude, options, &locate)
 }
 
 fn compile_own(
     source: &str,
     prelude: &str,
     options: &Options,
+    locate: &dyn Fn(u32) -> String,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let text = format!("{source}\n{}{prelude}", core_prelude());
     let end = source.len() as u32;
@@ -250,9 +280,26 @@ fn compile_own(
     match compile_text(&text, source.len(), options) {
         Ok(mut compiled) => {
             compiled.warnings = remap(compiled.warnings);
+            locate_panics(&mut compiled.log_sites, end, locate);
             Ok(compiled)
         }
         Err(errors) => Err(remap(errors)),
+    }
+}
+
+/// Writes where each panic is into its message: `panicked at
+/// src/main.ox:3:5: boom`. Panics in the prelude (`unwrap` on `None`) have
+/// no place of their own: `panicked: called ..`.
+fn locate_panics(sites: &mut [format::Site], end: u32, locate: &dyn Fn(u32) -> String) {
+    for site in sites.iter_mut().filter(|s| s.level == format::Level::Panic) {
+        let prefix = match site.span.take() {
+            Some(span) if span.start < end => format!("panicked at {}: ", locate(span.start)),
+            _ => "panicked: ".to_owned(),
+        };
+        match site.pieces.first_mut() {
+            Some(format::Piece::Text(t)) => t.insert_str(0, &prefix),
+            _ => site.pieces.insert(0, format::Piece::Text(prefix)),
+        }
     }
 }
 

@@ -404,12 +404,13 @@ pub(crate) fn run_system(
     if let Err(e) = instance.call(&system.name, &args) {
         // What it logged before failing explains the failure, so it's
         // still shown; its other commands are dropped.
-        for call in instance.take_host_calls() {
+        let calls = instance.take_host_calls();
+        for call in &calls {
             if let HostCall::Log { site, args } = call {
-                log(world, m, site, &args);
+                log(world, m, *site, args);
             }
         }
-        return Err(e.to_string());
+        return Err(failure(m, &e, &calls));
     }
 
     for wb in write_backs {
@@ -456,6 +457,7 @@ pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), Str
     // `app` is never read: `App`'s methods are host calls.
     let result = instance.call("plugin", &[Value::I32(0)]);
     let calls = instance.take_host_calls();
+    let result = result.map_err(|e| failure(m, &e, &calls));
     for call in calls {
         let resource = |ty: u32| -> Result<(String, Layout), String> {
             let name = m
@@ -482,7 +484,18 @@ pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), Str
             _ => {}
         }
     }
-    result.map(|_| ()).map_err(|e| e.to_string())
+    result.map(|_| ())
+}
+
+/// Why a call failed: its panic's message (`panicked at mods/x.ox:3:5:
+/// ..`), if it panicked, or the trap.
+fn failure(m: &LoadedMod, error: &oxeon_runtime::RuntimeError, calls: &[HostCall]) -> String {
+    HostCall::panic_in(calls)
+        .and_then(|(site, args)| Some(((m.log_sites).get(site as usize)?, args)))
+        .map_or_else(
+            || error.to_string(),
+            |(site, args)| oxeon_compiler::format::render(&site.pieces, args),
+        )
 }
 
 /// Applies a system's commands in order, after it returned. Entities it
@@ -590,6 +603,8 @@ fn apply_commands(
             }
             // Only `plugin` adds resources: systems have no `App`.
             HostCall::InitResource { .. } | HostCall::InsertResource { .. } => {}
+            // Only a failed call panics, and its commands aren't applied.
+            HostCall::Panic { .. } => {}
             HostCall::Log { site, mut args } => {
                 // Entities spawned by this system, by their real ids.
                 let entity = oxeon_compiler::format::ArgKind::Entity.code();
@@ -649,7 +664,7 @@ fn log(world: &mut World, m: &LoadedMod, site: u32, args: &[(u32, u64)]) {
         Level::Debug => bevy_log::debug!("[{name}] {text}"),
         Level::Info | Level::Print => bevy_log::info!("[{name}] {text}"),
         Level::Warn => bevy_log::warn!("[{name}] {text}"),
-        Level::Error | Level::EPrint => bevy_log::error!("[{name}] {text}"),
+        Level::Error | Level::EPrint | Level::Panic => bevy_log::error!("[{name}] {text}"),
     }
     world.write_message(ModLog {
         name: name.clone(),

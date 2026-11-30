@@ -35,7 +35,9 @@ pub enum RuntimeError {
     Instantiate(String),
     #[error("module does not export `{0}` with the expected signature")]
     MissingExport(String),
-    #[error("module trapped: {0}")]
+    /// The call stopped: a panic, dividing by zero, ... (see
+    /// [`HostCall::Panic`] for a panic's message).
+    #[error("{0}")]
     Trap(String),
     #[error("the mod ran out of fuel (it ran too long)")]
     OutOfFuel,
@@ -131,7 +133,7 @@ impl Capabilities {
     /// allowed, and what in Oxeon uses it.
     fn of_import(&self, name: &str) -> Option<(&'static str, bool, &'static str)> {
         Some(match name {
-            "log" | "log_arg" => (
+            "log" => (
                 "log",
                 self.log,
                 "`info!`, `println!` and the other logging macros",
@@ -246,6 +248,44 @@ pub enum HostCall {
         site: u32,
         args: Vec<(u32, u64)>,
     },
+    /// The program panicked with the message at index `site`, filled in
+    /// with `args`; the call then traps. It needs no capability.
+    Panic {
+        site: u32,
+        args: Vec<(u32, u64)>,
+    },
+}
+
+impl HostCall {
+    /// The panic among `calls`, if the call panicked: its site and args.
+    pub fn panic_in(calls: &[HostCall]) -> Option<(u32, &[(u32, u64)])> {
+        calls.iter().find_map(|c| match c {
+            HostCall::Panic { site, args } => Some((*site, args.as_slice())),
+            _ => None,
+        })
+    }
+}
+
+/// What a trap means, as Rust says it, from the engine's description of it
+/// (Wasmtime's, or a browser's).
+pub(crate) fn trap_message(raw: &str) -> String {
+    let raw_lower = raw.to_lowercase();
+    let has = |s: &str| raw_lower.contains(s);
+    if has("unreachable") {
+        "the program panicked".to_owned()
+    } else if has("remainder by zero") {
+        "attempt to calculate the remainder with a divisor of zero".to_owned()
+    } else if has("divide by zero") || has("division by zero") {
+        "attempt to divide by zero".to_owned()
+    } else if has("integer overflow") || has("unrepresentable") {
+        "attempt to divide with overflow".to_owned()
+    } else if has("call stack") || has("stack size") || has("stack overflow") {
+        "stack overflow: the calls go too deep".to_owned()
+    } else if has("out of bounds memory") || has("memory access out of bounds") {
+        "out-of-bounds memory access".to_owned()
+    } else {
+        raw.lines().next().unwrap_or(raw).to_owned()
+    }
 }
 
 /// The most arguments one log message can have; more are dropped.

@@ -24,7 +24,7 @@ A mod's only imports are the host functions listed in [WebAssembly compilation](
 
 ## When a mod fails
 
-A trap (a `panic!`, an out-of-range index, division by zero), running out of fuel or a host request that doesn't make sense disables that mod. The call that failed writes nothing back, its commands are dropped, and the game keeps running. `ModReport::Disabled` says which system failed and why; logs from before the failure are still shown.
+A trap (a `panic!`, an out-of-range index, division by zero), running out of fuel or a host request that doesn't make sense disables that mod. The call that failed writes nothing back, its commands are dropped, and the game keeps running. `ModReport::Disabled` says which system failed and why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`); logs from before the failure are still shown.
 
 ## Determinism
 

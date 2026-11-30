@@ -516,3 +516,97 @@ fn unknown_methods_are_errors() {
         "{helps:?}"
     );
 }
+
+/// The errors of a function body checked for exhaustiveness, with `E`,
+/// `Opt` and `Shape` declared.
+fn match_errors(body: &str) -> Vec<String> {
+    let src = format!(
+        "enum E {{ A, B(i32), C {{ x: i32 }} }}\n\
+         enum Opt<T> {{ Some(T), None }}\n\
+         enum Shape {{ Circle {{ r: f32 }}, Square {{ side: f32, filled: bool }} }}\n\
+         enum Never {{}}\n\
+         const K: i32 = 3;\n\
+         fn f(e: E, o: Opt<bool>, s: &Shape, b: bool, n: u8, i: i32, c: char, f: f32, \
+              u: usize, v: &[i32], nothing: Never) {{\n{body}\n}}"
+    );
+    fixture(&src)
+        .errors()
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn exhaustive_matches_are_accepted() {
+    for body in [
+        "match e { E::A => {} E::B(_) => {} E::C { .. } => {} }",
+        "match e { E::A | E::B(_) => {} E::C { x } => {} }",
+        "match o { Opt::Some(true) => {} Opt::Some(false) => {} Opt::None => {} }",
+        "match s { Shape::Circle { .. } => {} Shape::Square { filled: true, .. } => {} Shape::Square { .. } => {} }",
+        "match (b, b) { (true, _) => {} (false, true) => {} (false, false) => {} }",
+        "match n { 0..=100 => {} 101.. => {} }",
+        "match i { i32::MIN..=-1 => {} 0 => {} 1..=i32::MAX => {} }",
+        "match c { 'a'..='z' => {} _ => {} }",
+        "match f { x => {} }",
+        "match i { K => {} _ => {} }",
+        "match v { [] => {} [x] => {} [first, .., last] => {} }",
+        "match nothing {}",
+        "match o { Opt::Some(x) if x => {} Opt::Some(_) => {} Opt::None => {} }",
+        "let (x, y) = (1, 2);",
+        "let Opt::Some(x) = o else { return; };",
+    ] {
+        assert_eq!(match_errors(body), Vec::<String>::new(), "{body}");
+    }
+}
+
+#[test]
+fn missing_cases_are_errors() {
+    for (body, error) in [
+        (
+            "match e { E::A => {} }",
+            "non-exhaustive patterns: `E::B(_)` and `E::C { .. }` not covered",
+        ),
+        (
+            "match o { Opt::Some(true) => {} Opt::None => {} }",
+            "non-exhaustive patterns: `Opt::Some(false)` not covered",
+        ),
+        (
+            "match s { Shape::Circle { .. } => {} Shape::Square { filled: true, .. } => {} }",
+            "non-exhaustive patterns: `Shape::Square { filled: false, .. }` not covered",
+        ),
+        (
+            "match (b, b) { (true, _) => {} (false, true) => {} }",
+            "non-exhaustive patterns: `(false, false)` not covered",
+        ),
+        (
+            "match n { 0..=100 => {} 200..=255 => {} }",
+            "non-exhaustive patterns: `101..=199` not covered",
+        ),
+        (
+            "match i { 0 => {} }",
+            "non-exhaustive patterns: `i32::MIN..=-1` and `1..=i32::MAX` not covered",
+        ),
+        (
+            "match f { 1.0 => {} }",
+            "non-exhaustive patterns: `_` not covered",
+        ),
+        (
+            "match u { 0 => {} 1.. => {} }",
+            "non-exhaustive patterns: `_` not covered",
+        ),
+        (
+            "match v { [] => {} [x, y] => {} }",
+            "non-exhaustive patterns: `[_]` and `[_, _, _, ..]` not covered",
+        ),
+        (
+            "match o { Opt::Some(x) if x => {} Opt::None => {} }",
+            "non-exhaustive patterns: `Opt::Some(_)` not covered",
+        ),
+        (
+            "let Opt::Some(x) = o;",
+            "refutable pattern in local binding: `Opt::None` not covered",
+        ),
+    ] {
+        assert_eq!(match_errors(body), vec![error.to_owned()], "{body}");
+    }
+}

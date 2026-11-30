@@ -43,7 +43,10 @@ fn options(extra: &[String]) -> oxeon_compiler::Options {
             experimental.push(f.clone());
         }
     }
-    oxeon_compiler::Options { experimental }
+    oxeon_compiler::Options {
+        experimental,
+        ..Default::default()
+    }
 }
 
 #[derive(Subcommand)]
@@ -502,18 +505,33 @@ fn run(
         eprintln!("fuel used: {used} of {budget}");
     }
     // What it logged, even if it then failed.
-    for call in instance.take_host_calls() {
+    let calls = instance.take_host_calls();
+    for call in &calls {
         if let oxeon_runtime::HostCall::Log { site, args } = call
-            && let Some(site) = compiled.log_sites.get(site as usize)
+            && let Some(site) = compiled.log_sites.get(*site as usize)
         {
-            print_log(site, &args);
+            print_log(site, args);
         }
     }
-    let results = results.map_err(|e| e.to_string())?;
+    let results = results.map_err(|e| failure(&e, &calls, &compiled.log_sites))?;
     Ok(match (results.first(), &info.result) {
         (Some(value), Some(ty)) => Some(format_value(*value, ty)),
         _ => None,
     })
+}
+
+/// Why a call failed: its panic's message, if it panicked, or the trap.
+fn failure(
+    error: &oxeon_runtime::RuntimeError,
+    calls: &[oxeon_runtime::HostCall],
+    sites: &[oxeon_compiler::format::Site],
+) -> String {
+    oxeon_runtime::HostCall::panic_in(calls)
+        .and_then(|(site, args)| Some(((sites).get(site as usize)?, args)))
+        .map_or_else(
+            || error.to_string(),
+            |(site, args)| oxeon_compiler::format::render(&site.pieces, args),
+        )
 }
 
 /// A message the function logged: `println!` to stdout, everything else to

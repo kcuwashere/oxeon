@@ -950,17 +950,28 @@ impl Builder<'_> {
                 }
                 Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Closure(id), fields)))
             }
-            // Panicking stops the mod: the call traps.
-            ExprKind::MacroCall(m)
-                if m.path.segments.last().is_some_and(|s| {
-                    matches!(
-                        s.ident.name.as_str(),
-                        "panic" | "unreachable" | "todo" | "unimplemented"
-                    )
-                }) =>
-            {
-                self.terminate(Terminator::Unreachable);
-                self.unreachable_continuation();
+            // Panicking stops the program: the host gets the message, then
+            // the call traps.
+            ExprKind::MacroCall(ast::MacroCall {
+                path,
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Panic => {
+                let name = path.segments.last().map_or("", |s| s.ident.name.as_str());
+                let prefix = match name {
+                    "unreachable" => "internal error: entered unreachable code",
+                    "todo" => "not yet implemented",
+                    "unimplemented" => "not implemented",
+                    _ if f.pieces.is_empty() => "explicit panic",
+                    _ => "",
+                };
+                let mut out = LogArgs::default();
+                out.text(prefix);
+                if !prefix.is_empty() && !f.pieces.is_empty() {
+                    out.text(": ");
+                }
+                self.format_pieces(&f.pieces, &f.args, &mut out)?;
+                self.panic(out, e.span);
                 Ok(Operand::unit())
             }
             ExprKind::MacroCall(ast::MacroCall {
@@ -1478,11 +1489,43 @@ impl Builder<'_> {
         pieces: &[ast::FormatPiece],
         args: &[ast::Expr],
     ) -> Result<Operand> {
+        let mut out = LogArgs::default();
+        self.format_pieces(pieces, args, &mut out)?;
+        let site = format::Site {
+            level,
+            pieces: out.pieces,
+            span: None,
+        };
+        let kinds = out.kinds;
+        self.host_call(HostFn::Log { site, kinds }, out.operands, Ty::Unit);
+        Ok(Operand::unit())
+    }
+
+    /// Stops the program with the message in `out`: the host is told,
+    /// then the call traps. What follows is unreachable.
+    fn panic(&mut self, out: LogArgs, span: oxeon_diagnostics::Span) {
+        let site = format::Site {
+            level: format::Level::Panic,
+            pieces: out.pieces,
+            span: Some(span),
+        };
+        let kinds = out.kinds;
+        self.host_call(HostFn::Log { site, kinds }, out.operands, Ty::Unit);
+        self.terminate(Terminator::Unreachable);
+        self.unreachable_continuation();
+    }
+
+    /// A format string's pieces and arguments, added to `out`.
+    fn format_pieces(
+        &mut self,
+        pieces: &[ast::FormatPiece],
+        args: &[ast::Expr],
+        out: &mut LogArgs,
+    ) -> Result<()> {
         let mut places = Vec::new();
         for e in args {
             places.push((self.place_or_temp(e)?, self.ty(e)?));
         }
-        let mut out = LogArgs::default();
         for piece in pieces {
             match piece {
                 ast::FormatPiece::Text(t) => out.text(t),
@@ -1490,17 +1533,11 @@ impl Builder<'_> {
                     let (place, ty) = places
                         .get(*index)
                         .ok_or("logs an argument it wasn't given")?;
-                    self.log_value(place.clone(), ty, spec, 0, &mut out)?;
+                    self.log_value(place.clone(), ty, spec, 0, out)?;
                 }
             }
         }
-        let site = format::Site {
-            level,
-            pieces: out.pieces,
-        };
-        let kinds = out.kinds;
-        self.host_call(HostFn::Log { site, kinds }, out.operands, Ty::Unit);
-        Ok(Operand::unit())
+        Ok(())
     }
 
     /// Adds `place` (of type `ty`) to a log message. `indent` is how deep
@@ -1754,7 +1791,10 @@ impl Builder<'_> {
         self.assign(Place::local(r), Rvalue::Ref(mutable, place));
         let i = self.expr(index)?;
         let len = Self::vec_field(r, "len");
-        let ok = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, i.clone(), len));
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, i.clone(), len.clone()),
+        );
         let in_range = self.new_block();
         let out_of_range = self.new_block();
         self.terminate(Terminator::SwitchInt {
@@ -1763,7 +1803,17 @@ impl Builder<'_> {
             otherwise: in_range,
         });
         self.current = out_of_range;
-        self.terminate(Terminator::Unreachable);
+        let mut out = LogArgs::default();
+        let usize_arg = |out: &mut LogArgs, value: Operand| {
+            out.pieces.push(format::Piece::Arg(format::Spec::default()));
+            out.operands.push(value);
+            out.kinds.push(format::ArgKind::Usize);
+        };
+        out.text("index out of bounds: the len is ");
+        usize_arg(&mut out, len);
+        out.text(" but the index is ");
+        usize_arg(&mut out, i.clone());
+        self.panic(out, vec.span.to(index.span));
         self.current = in_range;
         let element = self.intrinsic_call(
             Intrinsic::ElementRef(elem.clone()),
@@ -2512,8 +2562,7 @@ impl Builder<'_> {
             self.goto(join);
             self.current = next;
         }
-        // No arm matched. The type checker doesn't check exhaustiveness yet,
-        // so this traps instead of being a compile error.
+        // No arm matched: the type checker makes sure that can't happen.
         self.terminate(Terminator::Unreachable);
         self.current = join;
         Ok(result.map_or_else(Operand::unit, |r| Operand::Copy(Place::local(r))))
@@ -3010,47 +3059,7 @@ fn int_limit(path: &ast::Path) -> Option<Constant> {
     })
 }
 
-/// Parses an integer literal: underscores, `0x`/`0o`/`0b` prefixes and a
-/// type suffix are allowed.
-pub fn parse_int(text: &str) -> Option<u128> {
-    let text = text.replace('_', "");
-    let (digits, radix) = match text.get(..2) {
-        Some("0x") => (&text[2..], 16),
-        Some("0o") => (&text[2..], 8),
-        Some("0b") => (&text[2..], 2),
-        _ => (&text[..], 10),
-    };
-    let end = digits
-        .find(|c: char| !c.is_digit(radix))
-        .unwrap_or(digits.len());
-    u128::from_str_radix(&digits[..end], radix).ok()
-}
-
-/// The value of a character literal like `'a'`, `'\n'` or `'\u{1F600}'`.
-pub fn unescape_char(text: &str) -> Option<char> {
-    let inner = text.strip_prefix('\'')?.strip_suffix('\'')?;
-    let mut chars = inner.chars();
-    match chars.next()? {
-        '\\' => match chars.next()? {
-            'n' => Some('\n'),
-            't' => Some('\t'),
-            'r' => Some('\r'),
-            '0' => Some('\0'),
-            '\\' => Some('\\'),
-            '\'' => Some('\''),
-            '"' => Some('"'),
-            'x' => u32::from_str_radix(chars.as_str(), 16)
-                .ok()
-                .and_then(char::from_u32),
-            'u' => {
-                let hex = chars.as_str().strip_prefix('{')?.strip_suffix('}')?;
-                u32::from_str_radix(hex, 16).ok().and_then(char::from_u32)
-            }
-            _ => None,
-        },
-        c => Some(c),
-    }
-}
+pub use oxeon_syntax::lit::{parse_int, unescape_char};
 
 /// A log message being built: its pieces, and the scalars that fill them.
 #[derive(Default)]

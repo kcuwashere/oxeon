@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Panics say why and where, in Rust's words: `panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2`, `panicked: called `Option::unwrap()` on a `None` value`, `attempt to divide by zero`. `panic!`, `unreachable!`, `todo!` and `unimplemented!` take a format string. In `oxeon run`, standalone programs, and `ModReport::Disabled`, instead of WebAssembly's trap with a backtrace. A panic's message needs no capability.
+- A `match` must cover every value, as in Rust: one that doesn't is an error (E0004) naming the patterns that aren't covered (`Shape::Circle(_)`, `101..=199`, `(false, false)`), and so is a `let` whose pattern might not match (E0005). Until now, a value no arm matched stopped the program at run time.
 - [The Oxeon book](/book/): the language, packages, the sandbox and modding Bevy games, chapter by chapter. Every example in it is compiled and run by the tests.
 - `Option` and `Result` are `Copy` when what they hold is, and a generic `T: Copy` is copied instead of moved, as in Rust.
 - `&Box<T>` coerces to `&T` (deref coercion through a box), `for _ in 0..n` compiles, and closures take patterns as parameters (`.map(|(a, b)| a * b)`), also on a `zip`'s items.

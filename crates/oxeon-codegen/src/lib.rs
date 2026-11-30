@@ -436,7 +436,7 @@ pub fn generate(
             // kind, value bits
             "log_arg" => (vec![ValType::I32, ValType::I64], vec![]),
             // site index
-            "log" => (vec![ValType::I32], vec![]),
+            "log" | "panic" => (vec![ValType::I32], vec![]),
             _ => unreachable!("emit only imports these"),
         };
         let t = type_of(params, results, &mut type_section);

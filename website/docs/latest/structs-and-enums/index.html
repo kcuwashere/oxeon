@@ -82,7 +82,7 @@
 <p>Struct update syntax (<code>Point { x: 1.0, ..p }</code>) is planned.</p>
 <p><code>#[derive(Clone, Copy)]</code> makes a struct copy instead of move; <code>#[derive(Debug)]</code> lets logging macros print it with <code>{:?}</code>.</p>
 <h2 id="enums">Enums</h2>
-<p>Variants can be plain, tuple-like or struct-like. <code>match</code> must cover the cases you care about; a value no arm matches traps (exhaustiveness checking is planned).</p>
+<p>Variants can be plain, tuple-like or struct-like. A <code>match</code> must cover every value, as in Rust: one that leaves a case out is an error (E0004) naming what&rsquo;s missing, and so is a <code>let</code> whose pattern might not match (E0005). Arms with guards don&rsquo;t count, and floats, strings and <code>usize</code> need a <code>_</code> arm.</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">enum</span> <span class="t">Shape</span> {
     <span class="t">Circle</span>(<span class="t">f32</span>),

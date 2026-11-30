@@ -638,8 +638,8 @@ impl Emitter<'_, '_> {
                     }
                     HostFn::Log { site, kinds } => {
                         // Each argument as (kind, 64 bits), then the site.
-                        let arg = self.calls.borrow_mut().import("log_arg");
                         for (a, kind) in args.iter().zip(kinds) {
+                            let arg = self.calls.borrow_mut().import("log_arg");
                             self.emit(I::I32Const(kind.code() as i32));
                             self.operand(a)?;
                             use oxeon_syntax::format::ArgKind as K;
@@ -657,7 +657,11 @@ impl Emitter<'_, '_> {
                             self.emit(I::Call(arg));
                         }
                         let index = self.calls.borrow_mut().log_site(site);
-                        let log = self.calls.borrow_mut().import("log");
+                        let name = match site.level {
+                            oxeon_syntax::format::Level::Panic => "panic",
+                            _ => "log",
+                        };
+                        let log = self.calls.borrow_mut().import(name);
                         self.emit(I::I32Const(index as i32));
                         self.emit(I::Call(log));
                     }

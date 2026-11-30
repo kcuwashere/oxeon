@@ -412,10 +412,11 @@ fn commands_entities_and_filters() {
             },
         ]
     );
-    // The module imports exactly the host functions it calls.
+    // The module imports exactly the host functions it calls (`panic` for
+    // the stubs' `panic!()`).
     let module = wasmtime::Module::new(&Engine::default(), &out.wasm).unwrap();
     let imports: Vec<String> = module.imports().map(|i| i.name().to_owned()).collect();
-    assert_eq!(imports, ["spawn", "insert", "despawn"]);
+    assert_eq!(imports, ["panic", "spawn", "insert", "despawn"]);
     // A module without commands imports nothing, so it runs without a host.
     let mut run = Run::new("fn plain(x: i32) -> i32 { x * 2 }");
     assert_eq!(run.call::<i32, i32>("plain", 4), 8);

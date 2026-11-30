@@ -83,7 +83,19 @@
 30
 true</code></pre>
 </figure>
-<p><code>vec![a, b, c]</code> makes a list of those values, and <code>vec![x; n]</code> one of <code>n</code> copies of <code>x</code>. <code>v[i]</code> reads an element, and stops the program if there&rsquo;s no element <code>i</code>; <code>v.get(i)</code> returns an <code>Option</code> instead. Also: <code>first</code>, <code>last</code>, <code>is_empty</code>, <code>clear</code>, <code>with_capacity</code>, <code>capacity</code>, <code>get_mut</code>.</p>
+<p><code>vec![a, b, c]</code> makes a list of those values, and <code>vec![x; n]</code> one of <code>n</code> copies of <code>x</code>. <code>v[i]</code> reads an element, and <code>v.get(i)</code> returns an <code>Option</code> instead. Also: <code>first</code>, <code>last</code>, <code>is_empty</code>, <code>clear</code>, <code>with_capacity</code>, <code>capacity</code>, <code>get_mut</code>.</p>
+<p>Reading an element that isn&rsquo;t there panics: the program stops, saying why and where, as a Rust program does:</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> scores = <span class="f">vec!</span>[<span class="n">30</span>, <span class="n">12</span>];
+    <span class="f">println!</span>(<span class="s">"{}"</span>, scores[<span class="n">1</span>]);
+    <span class="f">println!</span>(<span class="s">"{}"</span>, scores[<span class="n">2</span>]);
+}</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>12
+error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the index is 2</code></pre>
+</figure>
 <p><code>for x in &amp;v</code> visits references to the elements, and <code>for x in &amp;mut v</code> mutable references. <code>v.iter()</code> and <code>v.into_iter()</code> are iterators over them (see <a href="/book/closures-and-iterators/">Closures and iterators</a>).</p>
 <p>A <code>Vec</code> of structs works the same way:</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

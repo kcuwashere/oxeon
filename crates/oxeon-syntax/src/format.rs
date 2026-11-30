@@ -20,6 +20,9 @@ pub enum Level {
     Print,
     /// `eprintln!` and `eprint!`.
     EPrint,
+    /// `panic!`, `unreachable!`, `todo!` and `unimplemented!`: the message
+    /// the program stops with.
+    Panic,
 }
 
 impl Level {
@@ -33,6 +36,7 @@ impl Level {
             "error" => Level::Error,
             "println" | "print" => Level::Print,
             "eprintln" | "eprint" => Level::EPrint,
+            "panic" | "unreachable" | "todo" | "unimplemented" => Level::Panic,
             _ => return None,
         })
     }
@@ -46,6 +50,7 @@ impl Level {
             Level::Error => "error",
             Level::Print => "print",
             Level::EPrint => "eprint",
+            Level::Panic => "panic",
         }
     }
 }
@@ -55,6 +60,9 @@ impl Level {
 pub struct Site {
     pub level: Level,
     pub pieces: Vec<Piece>,
+    /// Where a panic is, in the compiled text, until the compiler writes it
+    /// into the message (`panicked at src/main.ox:3:5: ..`).
+    pub span: Option<Span>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

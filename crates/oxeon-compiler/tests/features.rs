@@ -24,6 +24,7 @@ impl Ship {
 fn errors(source: &str, experimental: &[&str]) -> Vec<String> {
     let options = Options {
         experimental: experimental.iter().map(|s| s.to_string()).collect(),
+        ..Options::default()
     };
     match compile_with_options(source, PRELUDE, &options) {
         Ok(_) => Vec::new(),

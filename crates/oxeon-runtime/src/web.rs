@@ -237,7 +237,7 @@ impl ModInstance {
                 return Err(if self.fuel_left().is_some_and(|f| f < 0) {
                     RuntimeError::OutOfFuel
                 } else {
-                    RuntimeError::Trap(message(&e))
+                    RuntimeError::Trap(crate::trap_message(&message(&e)))
                 });
             }
         };
@@ -483,6 +483,16 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             let mut state = s.borrow_mut();
             let args = std::mem::take(&mut state.log_args);
             state.calls.push(HostCall::Log { site, args });
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "panic",
+        Closure::<dyn FnMut(u32)>::new(move |site| {
+            let mut state = s.borrow_mut();
+            let args = std::mem::take(&mut state.log_args);
+            state.calls.push(HostCall::Panic { site, args });
         })
         .into_js_value(),
     );

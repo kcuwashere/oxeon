@@ -129,7 +129,25 @@
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>0 2 3</code></pre>
 </figure>
-<p>In VS Code, a <code>match</code> on an enum that leaves out variants has a quick fix, <strong>Add missing match arms</strong>.</p>
+<p>A <code>match</code> must handle every possible value. One that leaves a case out doesn&rsquo;t compile, and the error names what&rsquo;s missing:</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">enum</span> <span class="t">Shape</span> {
+    <span class="t">Circle</span>(<span class="t">f32</span>),
+    <span class="t">Rect</span> { w: <span class="t">f32</span>, h: <span class="t">f32</span> },
+    <span class="t">Point</span>,
+}
+
+<span class="k">fn</span> <span class="f">corners</span>(s: <span class="t">Shape</span>) -&gt; <span class="t">u32</span> {
+    <span class="k">match</span> s {
+        <span class="t">Shape</span>::<span class="t">Rect</span> { .. } =&gt; <span class="n">4</span>,
+        <span class="t">Shape</span>::<span class="t">Point</span> =&gt; <span class="n">0</span>,
+    }
+}</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
+<pre><code>error: non-exhaustive patterns: `Shape::Circle(_)` not covered</code></pre>
+</figure>
+<p>Add the missing arm, or end with <code>_ =&gt; ..</code> to handle everything else at once. Arms with a guard don&rsquo;t count toward this, because the guard might be false. In VS Code, the quick fix <strong>Add missing match arms</strong> adds an arm for each variant that&rsquo;s missing.</p>
 <h2 id="if-let-while-let-and-let-else">if let, while let and let else</h2>
 <p>When only one pattern matters, <code>if let</code> is shorter than <code>match</code>:</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
@@ -184,7 +202,7 @@ click at 5,5</code></pre>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3 5 -1</code></pre>
 </figure>
-<p>Oxeon doesn&rsquo;t check yet that a <code>match</code> covers every case: a value no arm matches stops the program. Rust&rsquo;s check is planned.</p>
+<p>A plain <code>let</code> must match every value too: <code>let Some(h) = half(n);</code> is an error, because <code>half</code> might return <code>None</code>. That&rsquo;s what <code>let .. else</code> is for.</p>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/structs/">&larr; 9. Structs</a><a href="/book/option-and-result/">11. Option and Result &rarr;</a></nav>
       </div>
