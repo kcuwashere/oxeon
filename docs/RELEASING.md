@@ -23,6 +23,8 @@ In `website/index.html`:
 - [ ] Feature cards: status pills and descriptions reflect what's released
 - [ ] Roadmap: completed and current milestones match `docs/ROADMAP.md`
 
+Then run `python3 scripts/build-website.py`. After the version bump, its first run writes the docs' copy for the new version (`website/docs/<version>/`), and the previous version's copy gets a banner pointing at the latest docs. A version's copy is kept as released from then on: later changes only go to `website/docs/latest/`. To change the copy within the release's pull request (after the first run), use `--release`.
+
 Check locally with `python3 scripts/check-website-versions.py`, then deploy once the release is out:
 
 ```sh
