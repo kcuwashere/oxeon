@@ -27,8 +27,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ## Patterns and matching
 
-- **`match` isn't checked for exhaustiveness.** A `match` that misses a case compiles, and stops the program if that case comes up. The editor's quick fix adds the missing variants.
-- Everything else in patterns works: tuples, structs, enums, `ref`, `@` bindings, ranges, `|`, guards, `if let`, `while let` and `let else`.
+Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `|`, guards, `if let`, `while let` and `let else`. A `match` must cover every value (E0004), and so must a `let` (E0005).
 
 ## Structs and traits
 

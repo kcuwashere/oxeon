@@ -120,10 +120,11 @@ fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> String {
     let mut instance = rt.instantiate(&module).unwrap();
     let result = instance.call("main", &[]);
     let mut out = String::new();
-    for call in instance.take_host_calls() {
+    let calls = instance.take_host_calls();
+    for call in &calls {
         if let HostCall::Log { site, args } = call {
-            let site = &compiled.log_sites[site as usize];
-            let text = render(&site.pieces, &args);
+            let site = &compiled.log_sites[*site as usize];
+            let text = render(&site.pieces, args);
             match site.level {
                 Level::Print | Level::EPrint => out.push_str(&format!("{text}\n")),
                 level => out.push_str(&format!("{}: {text}\n", level.name())),
@@ -131,7 +132,12 @@ fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> String {
         }
     }
     if let Err(e) = result {
-        out.push_str(&format!("error: {e}\n"));
+        // A panic's message, as `oxeon run` shows it.
+        let message = match HostCall::panic_in(&calls) {
+            Some((site, args)) => render(&compiled.log_sites[site as usize].pieces, args),
+            None => e.to_string(),
+        };
+        out.push_str(&format!("error: {message}\n"));
     }
     out
 }

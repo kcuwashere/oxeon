@@ -1213,3 +1213,32 @@ fn systems_that_wont_run_are_reported() {
         r => panic!("{r:?}"),
     }
 }
+
+#[test]
+fn a_panicking_mod_says_why_and_where() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "fn pick(q: Query<&Health>) {\n\
+         \x20   let ids: Vec<u32> = Vec::new();\n\
+         \x20   info!(\"{}\", ids[3]);\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, pick); }",
+    );
+    let reports = next_reports(&mut app);
+    match &reports[..] {
+        [
+            ModReport::Loaded { name, .. },
+            ModReport::Disabled { system, error, .. },
+        ] => {
+            assert_eq!(system, "pick");
+            assert_eq!(
+                error,
+                &format!(
+                    "panicked at {name}:3:17: index out of bounds: the len is 0 but the index is 3"
+                )
+            );
+        }
+        r => panic!("{r:?}"),
+    }
+}

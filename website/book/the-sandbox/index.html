@@ -74,7 +74,10 @@ error: the mod ran out of fuel (it ran too long)</code></pre>
 </figure>
 <p><code>--stats</code> prints the sandbox&rsquo;s settings and how much fuel the run used, which helps when choosing a limit.</p>
 <h2 id="when-a-program-fails">When a program fails</h2>
-<p>A program fails when it panics (<code>panic!</code>, <code>unwrap()</code> on <code>None</code>, an index past the end of a <code>Vec</code>, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there.</p>
+<p>A program fails when it panics (<code>panic!</code>, <code>unwrap()</code> on <code>None</code>, an index past the end of a <code>Vec</code>, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust&rsquo;s words:</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2</code></pre>
+</figure>
 <ul><li>With <code>oxeon run</code>, the error is printed and the command exits with status 1.</li><li>A standalone executable from <code>oxeon build</code> prints the error and exits with status 101, as a Rust program that panics does.</li><li>A mod is disabled, and the game keeps running. The system call that failed changes nothing in the game, and the game gets a report saying why.</li></ul>
 <h2 id="random-numbers-and-determinism">Random numbers and determinism</h2>
 <p>Without randomness from outside, an Oxeon program does the same thing every time it runs, on every platform. Even float math gives the same bits everywhere. <code>rand::random</code> is the one exception. Its numbers come from the host, from a <strong>seed</strong>: a new one each run unless you give one. With a seed, the "random" numbers repeat, which helps with tests and replays.</p>

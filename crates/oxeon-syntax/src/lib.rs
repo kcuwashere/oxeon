@@ -6,6 +6,7 @@ pub mod ast;
 pub mod fmt;
 pub mod format;
 pub mod lexer;
+pub mod lit;
 mod parser;
 pub mod visit;
 

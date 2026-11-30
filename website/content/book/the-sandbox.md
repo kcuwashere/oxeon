@@ -42,7 +42,11 @@ error: the mod ran out of fuel (it ran too long)
 
 ## When a program fails
 
-A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there.
+A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust's words:
+
+```text
+error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2
+```
 
 - With `oxeon run`, the error is printed and the command exits with status 1.
 - A standalone executable from `oxeon build` prints the error and exits with status 101, as a Rust program that panics does.

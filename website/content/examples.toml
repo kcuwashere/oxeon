@@ -110,7 +110,7 @@ title = "Pattern matching"
 file = "examples/syntax/03_pattern_matching.ox"
 summary = "match, guards, @ bindings, ranges, slice patterns, if let and let-else in Oxeon."
 status = "partial"
-works = "`match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Not yet: slice patterns, `String`, `&str` and `format!`. `match` exhaustiveness isn't checked yet: a value that no arm matches traps at run time."
+works = "`match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Every `match` is checked to cover all values, as in Rust. Not yet: slice patterns, `String`, `&str` and `format!`."
 body = '''
 Patterns work as in Rust. `describe` matches on enum variants and their fields: a literal field (`dx: 0`) only matches that value, `..` ignores the remaining fields, and an `if` guard adds a condition to an arm.
 

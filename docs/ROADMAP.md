@@ -53,7 +53,7 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Code generation from MIR, with structured control flow rebuilt from the graph (Ramsey's "Beyond Relooper")
 - [x] Structs, enums and tuples by value (a shadow stack in linear memory); references
 - [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms except slices; guards
-- [ ] Exhaustiveness checking (a non-exhaustive `match` traps for now)
+- [x] Exhaustiveness checking: `match` (E0004) and `let` (E0005), with the missing patterns in the error (enums, structs, tuples, bools, integer and char ranges, slices; guards don't count)
 - [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?` (same error type, no `From` conversion yet)
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
 - [x] Methods on `Option` and `Result` (`is_some`, `unwrap_or`, `ok_or`, `ok`, ...), written in Oxeon in the prelude; `panic!` traps
@@ -79,7 +79,8 @@ Milestones are ordered by dependency. M4 is the main differentiator, so a minima
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`
 - [ ] `String`, slices; collections and boxes in components
-- [ ] Panics as traps
+- [x] Panics with Rust's messages and their place (`panicked at src/main.ox:3:20: index out of bounds: ..`), through the `panic` host call before the trap; traps (division by zero, stack overflow) named as Rust names them
+- [ ] `#[track_caller]`: a panic in `unwrap` says where it was called
 - [x] Reflection for mods' types (`oxeon::reflect::ModTypes`): each struct a mod declares, with its mod, path, kind (component, resource, message), derives, docs, fields (types, offsets, docs) and Bevy `ComponentId`; components and resources read as `DynamicStruct`/`DynamicTupleStruct` and written back from any reflected value
 - [x] Saving mods' data (`oxeon::save`): components and resources as serde values by field name (`SavedMods`, JSON or anything serde writes); loading matches fields by name, converts numbers that fit, maps `Entity` fields to the new world's entities, and reports what didn't line up
 - [ ] Reflection metadata in a custom section, for modules compiled ahead of time

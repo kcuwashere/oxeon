@@ -89,7 +89,28 @@ fn main() {
 0 2 3
 ```
 
-In VS Code, a `match` on an enum that leaves out variants has a quick fix, **Add missing match arms**.
+A `match` must handle every possible value. One that leaves a case out doesn't compile, and the error names what's missing:
+
+```oxeon,fail
+enum Shape {
+    Circle(f32),
+    Rect { w: f32, h: f32 },
+    Point,
+}
+
+fn corners(s: Shape) -> u32 {
+    match s {
+        Shape::Rect { .. } => 4,
+        Shape::Point => 0,
+    }
+}
+```
+
+```text,error
+error: non-exhaustive patterns: `Shape::Circle(_)` not covered
+```
+
+Add the missing arm, or end with `_ => ..` to handle everything else at once. Arms with a guard don't count toward this, because the guard might be false. In VS Code, the quick fix **Add missing match arms** adds an arm for each variant that's missing.
 
 ## if let, while let and let else
 
@@ -152,4 +173,4 @@ fn main() {
 3 5 -1
 ```
 
-Oxeon doesn't check yet that a `match` covers every case: a value no arm matches stops the program. Rust's check is planned.
+A plain `let` must match every value too: `let Some(h) = half(n);` is an error, because `half` might return `None`. That's what `let .. else` is for.

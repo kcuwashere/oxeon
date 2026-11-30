@@ -36,7 +36,7 @@ Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
 
 ## Enums
 
-Variants can be plain, tuple-like or struct-like. `match` must cover the cases you care about; a value no arm matches traps (exhaustiveness checking is planned).
+Variants can be plain, tuple-like or struct-like. A `match` must cover every value, as in Rust: one that leaves a case out is an error (E0004) naming what's missing, and so is a `let` whose pattern might not match (E0005). Arms with guards don't count, and floats, strings and `usize` need a `_` arm.
 
 ```oxeon
 enum Shape {

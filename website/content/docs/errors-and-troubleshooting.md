@@ -33,7 +33,10 @@ The function uses something that type-checks but that code generation doesn't su
 | Message | Cause |
 |---|---|
 | `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
-| `module trapped: ...` | A `panic!`, an index out of range, a division by zero, or an `unwrap()` on `None` |
+| `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
+| `panicked: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`) |
+| `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
+| `stack overflow: the calls go too deep` | Recursion that doesn't stop |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
 A failure disables the mod (`ModReport::Disabled` says which system and why); edit and reload it to run it again.

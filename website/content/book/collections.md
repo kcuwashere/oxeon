@@ -36,7 +36,22 @@ fn main() {
 true
 ```
 
-`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and stops the program if there's no element `i`; `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`.
+`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`.
+
+Reading an element that isn't there panics: the program stops, saying why and where, as a Rust program does:
+
+```oxeon,program
+fn main() {
+    let scores = vec![30, 12];
+    println!("{}", scores[1]);
+    println!("{}", scores[2]);
+}
+```
+
+```text,output
+12
+error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the index is 2
+```
 
 `for x in &v` visits references to the elements, and `for x in &mut v` mutable references. `v.iter()` and `v.into_iter()` are iterators over them (see [Closures and iterators](/book/closures-and-iterators/)).
 

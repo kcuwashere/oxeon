@@ -131,16 +131,17 @@ pub fn run(payload: Result<Payload, String>) -> ExitCode {
         })
         .map_err(|e| e.to_string())
         .and_then(|mut instance| {
-            let result = instance.call("main", &[]).map_err(|e| e.to_string());
+            let result = instance.call("main", &[]);
             // What it logged, even if it then failed.
-            for call in instance.take_host_calls() {
+            let calls = instance.take_host_calls();
+            for call in &calls {
                 if let HostCall::Log { site, args } = call
-                    && let Some(site) = payload.log_sites.get(site as usize)
+                    && let Some(site) = payload.log_sites.get(*site as usize)
                 {
-                    crate::print_log(site, &args);
+                    crate::print_log(site, args);
                 }
             }
-            result
+            result.map_err(|e| crate::failure(&e, &calls, &payload.log_sites))
         });
     match result {
         Ok(_) => ExitCode::SUCCESS,
@@ -255,7 +256,11 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
                 _ => return None,
             });
         }
-        log_sites.push(Site { level, pieces });
+        log_sites.push(Site {
+            level,
+            pieces,
+            span: None,
+        });
     }
     r.0.is_empty().then_some(Payload {
         name,
@@ -265,7 +270,7 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
     })
 }
 
-const LEVELS: [Level; 7] = [
+const LEVELS: [Level; 8] = [
     Level::Trace,
     Level::Debug,
     Level::Info,
@@ -273,6 +278,7 @@ const LEVELS: [Level; 7] = [
     Level::Error,
     Level::Print,
     Level::EPrint,
+    Level::Panic,
 ];
 const KINDS: [Kind; 8] = [
     Kind::Display,
@@ -394,6 +400,7 @@ mod tests {
                         ..Spec::default()
                     }),
                 ],
+                span: None,
             }],
         };
         let encoded = encode(&payload);
