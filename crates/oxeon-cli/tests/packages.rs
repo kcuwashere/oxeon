@@ -278,5 +278,6 @@ fn experimental_features_are_checked() {
     write(&d.join("src/main.ox"), "#![feature(warp)]\nfn main() {}\n");
     let (ok, _, err) = oxeon(&d, &["check"]);
     assert!(!ok);
-    assert!(err.contains("src/main.ox:1:12"), "{err}");
+    let at = ["src", "main.ox:1:12"].join(std::path::MAIN_SEPARATOR_STR);
+    assert!(err.contains(&at), "{err}");
 }
