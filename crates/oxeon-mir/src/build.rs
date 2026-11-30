@@ -737,6 +737,15 @@ impl Builder<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.call(def, args, ty, e.span))
             }
+            // A method of an array: `Vec`'s, on a copy of it.
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if self.types.array_methods.contains(&e.span) => {
+                self.array_method(receiver, method, args, ty, e.span)
+            }
             // `x.clone()` of a type without a `clone` method: a copy, as
             // `#[derive(Clone)]` makes.
             ExprKind::MethodCall { receiver, .. } if self.types.clones.contains(&e.span) => {
@@ -873,6 +882,9 @@ impl Builder<'_> {
                 }
                 None if self.vec_elem(&self.ty(iter)?).is_some() => {
                     self.for_vec(label.as_ref(), pat, iter, body)
+                }
+                None if matches!(strip_refs(&self.ty(iter)?), Ty::Array(..)) => {
+                    self.for_array(label.as_ref(), pat, iter, body)
                 }
                 None if self.iterator_of(iter).is_some() => {
                     self.for_iterator(label.as_ref(), pat, iter, body)
@@ -1029,7 +1041,54 @@ impl Builder<'_> {
                 Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Tuple, fields)))
             }
             ExprKind::Tuple(_) => Ok(Operand::unit()),
-            ExprKind::Array(_) | ExprKind::ArrayRepeat { .. } => Err("builds an array".to_owned()),
+            // `[a, b, c]`: laid out like a tuple.
+            ExprKind::Array(es) => {
+                let mut fields = Vec::new();
+                for (i, e) in es.iter().enumerate() {
+                    fields.push((i.to_string(), self.expr(e)?));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Tuple, fields)))
+            }
+            // `[x; n]`: `n` copies of `x`.
+            ExprKind::ArrayRepeat { value, .. } => {
+                let Ty::Array(elem, n) = ty.clone() else {
+                    return Err("builds an array of an unknown type".to_owned());
+                };
+                let n = Self::array_len(n)?;
+                let v = self.expr(value)?;
+                let x = self.temp((*elem).clone());
+                self.assign(Place::local(x), Rvalue::Use(v));
+                if n <= 16 {
+                    let fields = (0..n)
+                        .map(|i| (i.to_string(), Operand::Copy(Place::local(x))))
+                        .collect();
+                    return Ok(
+                        self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Tuple, fields))
+                    );
+                }
+                // A loop storing `x` in each element.
+                let arr = self.temp(ty.clone());
+                let usize_ty = Ty::Int(IntTy::Usize);
+                let base = self.rvalue_temp(
+                    Ty::Ref(true, Box::new(ty)),
+                    Rvalue::Ref(true, Place::local(arr)),
+                );
+                self.count_loop(n, |b, i| {
+                    let r = b.intrinsic_call(
+                        Intrinsic::ElementRef((*elem).clone()),
+                        vec![base.clone(), i],
+                        Ty::Ref(true, elem.clone()),
+                    );
+                    let r_local = b.temp(Ty::Ref(true, elem.clone()));
+                    b.assign(Place::local(r_local), Rvalue::Use(r));
+                    let mut target = Place::local(r_local);
+                    target.projection.push(Projection::Deref);
+                    b.assign(target, Rvalue::Use(Operand::Copy(Place::local(x))));
+                    Ok(())
+                })?;
+                let _ = usize_ty;
+                Ok(Operand::Copy(Place::local(arr)))
+            }
             // `a..b` (and `a..=b`) as a value: the prelude's `Range`.
             ExprKind::Range {
                 start: Some(start),
@@ -1624,6 +1683,36 @@ impl Builder<'_> {
                     .map(|(i, t)| (i.to_string(), t.clone()));
                 (String::new(), fields.collect::<Vec<_>>(), false)
             }
+            // `[1, 2, 3]`, as Rust's `Debug` writes arrays.
+            Ty::Array(elem, n) => {
+                let n = Self::array_len(*n)?;
+                if n > 256 {
+                    return Err("logs an array of more than 256 elements".to_owned());
+                }
+                let spec = format::Spec {
+                    kind: format::Kind::Debug,
+                    ..*spec
+                };
+                let inner = "    ".repeat(indent + 1);
+                out.text("[");
+                for i in 0..n {
+                    if spec.alternate {
+                        out.text(&format!("\n{inner}"));
+                    } else if i > 0 {
+                        out.text(", ");
+                    }
+                    let p = Self::field_place(&place, &i.to_string(), (**elem).clone());
+                    self.log_value(p, elem, &spec, indent + 1, out)?;
+                    if spec.alternate {
+                        out.text(",");
+                    }
+                }
+                if spec.alternate && n > 0 {
+                    out.text(&format!("\n{}", "    ".repeat(indent)));
+                }
+                out.text("]");
+                return Ok(());
+            }
             Ty::Adt(d, targs) if self.adts.enums.contains_key(d) => {
                 return self.log_enum(place, *d, targs, spec, indent, out);
             }
@@ -1912,11 +2001,7 @@ impl Builder<'_> {
     /// The fields of a struct or tuple of type `ty`, as places in `place`.
     fn fields_of(&self, place: &Place, ty: &Ty) -> Result<Vec<(Place, Ty)>> {
         let fields: Vec<(String, Ty)> = match ty {
-            Ty::Tuple(ts) => ts
-                .iter()
-                .enumerate()
-                .map(|(i, t)| (i.to_string(), t.clone()))
-                .collect(),
+            Ty::Tuple(_) | Ty::Array(..) => Self::tuple_fields(ty),
             Ty::Adt(d, args) => self
                 .adts
                 .fields_in(*d, args)
@@ -2037,7 +2122,7 @@ impl Builder<'_> {
                 self.current = join;
                 Ok(Operand::Copy(Place::local(r)))
             }
-            Ty::Adt(..) | Ty::Tuple(_) => {
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) => {
                 let mut all = Self::int_const(Ty::Bool, 1);
                 for (fa, t) in self.fields_of(&a, ty)? {
                     let fb = Place {
@@ -2126,7 +2211,7 @@ impl Builder<'_> {
                 self.current = join;
                 Ok(Operand::Copy(Place::local(r)))
             }
-            Ty::Adt(..) | Ty::Tuple(_) => {
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) => {
                 let pairs: Vec<(Place, Place, Ty)> = self
                     .fields_of(&a, ty)?
                     .into_iter()
@@ -2199,7 +2284,7 @@ impl Builder<'_> {
             t if Self::is_scalar(t) => true,
             Ty::Ref(false, _) | Ty::Closure(..) => true,
             Ty::Tuple(ts) => ts.iter().all(|t| self.owns_nothing(t, depth + 1)),
-            Ty::Range(t) => self.owns_nothing(t, depth + 1),
+            Ty::Range(t) | Ty::Array(t, _) => self.owns_nothing(t, depth + 1),
             Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => false,
             Ty::Adt(d, args) => match self.variants_of(ty) {
                 Some(variants) => variants
@@ -2256,8 +2341,8 @@ impl Builder<'_> {
                 self.current = join;
                 Ok(Operand::Copy(Place::local(r)))
             }
-            Ty::Adt(..) | Ty::Tuple(_)
-                if matches!(ty, Ty::Tuple(_))
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..)
+                if matches!(ty, Ty::Tuple(_) | Ty::Array(..))
                     || matches!(ty, Ty::Adt(d, _) if self.adts.structs.contains_key(d)) =>
             {
                 let kind = match ty {
@@ -2279,6 +2364,317 @@ impl Builder<'_> {
                 other.display(self.res)
             )),
         }
+    }
+
+    /// An array's length, when it's known.
+    fn array_len(n: u64) -> Result<u64> {
+        if n == oxeon_types::check::ARRAY_LEN_UNKNOWN {
+            return Err("uses an array whose length isn't known".to_owned());
+        }
+        if n > 1 << 16 {
+            return Err("uses an array of more than 65536 elements".to_owned());
+        }
+        Ok(n)
+    }
+
+    /// `x @ ..` in a slice pattern.
+    fn is_rest_binding(p: &ast::Pat) -> bool {
+        matches!(&p.kind, PatKind::Ident { sub: Some(s), .. } if matches!(s.kind, PatKind::Rest))
+    }
+
+    /// Runs `body` with `i` from 0 to `n - 1` (a `usize` operand).
+    fn count_loop(
+        &mut self,
+        n: u64,
+        mut body: impl FnMut(&mut Self, Operand) -> Result<()>,
+    ) -> Result<()> {
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let i = self.temp(usize_ty.clone());
+        self.assign(
+            Place::local(i),
+            Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+        );
+        let header = self.new_block();
+        let body_bb = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+        let more = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(
+                BinaryOp::Lt,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty.clone(), n as u128),
+            ),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: more,
+            targets: vec![(0, exit)],
+            otherwise: body_bb,
+        });
+        self.current = body_bb;
+        body(self, Operand::Copy(Place::local(i)))?;
+        self.assign(
+            Place::local(i),
+            Rvalue::Binary(
+                BinaryOp::Add,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty, 1),
+            ),
+        );
+        self.goto(header);
+        self.current = exit;
+        Ok(())
+    }
+
+    /// The array `arr` evaluates to, as a place, behind any references, and
+    /// whether it was behind a reference.
+    fn array_place(&mut self, arr: &ast::Expr) -> Result<(Place, Ty, u64, bool)> {
+        let mut place = self.place_or_temp(arr)?;
+        let mut ty = self.ty(arr)?;
+        let mut through_ref = false;
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+            through_ref = true;
+        }
+        let Ty::Array(elem, n) = ty else {
+            return Err("uses something that isn't an array as one".to_owned());
+        };
+        Ok((place, *elem, Self::array_len(n)?, through_ref))
+    }
+
+    /// `a[i]` on an array: checks `i` (out of range panics), then the
+    /// element, behind a reference.
+    fn array_index_place(
+        &mut self,
+        arr: &ast::Expr,
+        index: &ast::Expr,
+        elem: &Ty,
+        n: u64,
+    ) -> Result<Place> {
+        let n = Self::array_len(n)?;
+        let mutable = self.writing;
+        let (place, _, _, _) = self.array_place(arr)?;
+        let arr_ty = Ty::Array(Box::new(elem.clone()), n);
+        let base = self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(arr_ty)),
+            Rvalue::Ref(mutable, place),
+        );
+        let i = self.expr(index)?;
+        let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, i.clone(), len.clone()),
+        );
+        let in_range = self.new_block();
+        let out_of_range = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr: ok,
+            targets: vec![(0, out_of_range)],
+            otherwise: in_range,
+        });
+        self.current = out_of_range;
+        let mut out = LogArgs::default();
+        out.text("index out of bounds: the len is ");
+        out.pieces.push(format::Piece::Arg(format::Spec::default()));
+        out.operands.push(len);
+        out.kinds.push(format::ArgKind::Usize);
+        out.text(" but the index is ");
+        out.pieces.push(format::Piece::Arg(format::Spec::default()));
+        out.operands.push(i.clone());
+        out.kinds.push(format::ArgKind::Usize);
+        self.panic(out, arr.span.to(index.span));
+        self.current = in_range;
+        let r_ty = Ty::Ref(mutable, Box::new(elem.clone()));
+        let element = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![base, i],
+            r_ty.clone(),
+        );
+        let r = self.temp(r_ty);
+        self.assign(Place::local(r), Rvalue::Use(element));
+        let mut p = Place::local(r);
+        p.projection.push(Projection::Deref);
+        Ok(p)
+    }
+
+    /// `for x in arr`, `&arr` or `&mut arr`: the elements, or references to
+    /// them.
+    fn for_array(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        iter: &ast::Expr,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let iter_ty = self.ty(iter)?;
+        let by_ref = match &iter_ty {
+            Ty::Ref(m, _) => Some(*m),
+            _ => None,
+        };
+        let (place, elem, n, _) = self.array_place(iter)?;
+        let mutable = by_ref == Some(true);
+        let arr_ty = Ty::Array(Box::new(elem.clone()), n);
+        let base = self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(arr_ty)),
+            Rvalue::Ref(mutable, place),
+        );
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let i = self.temp(usize_ty.clone());
+        self.assign(
+            Place::local(i),
+            Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+        );
+        let header = self.new_block();
+        let body_bb = self.new_block();
+        let latch = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+        let more = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(
+                BinaryOp::Lt,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty.clone(), n as u128),
+            ),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: more,
+            targets: vec![(0, exit)],
+            otherwise: body_bb,
+        });
+        self.current = body_bb;
+        let r_ty = Ty::Ref(mutable, Box::new(elem.clone()));
+        let element = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![base, Operand::Copy(Place::local(i))],
+            r_ty.clone(),
+        );
+        let r = self.temp(r_ty.clone());
+        self.assign(Place::local(r), Rvalue::Use(element));
+        match by_ref {
+            // References to the elements.
+            Some(_) => self.bind_pat(pat, Place::local(r), r_ty)?,
+            // The elements themselves (copied out; the array is used up).
+            None => {
+                let mut p = Place::local(r);
+                p.projection.push(Projection::Deref);
+                let v = self.temp(elem.clone());
+                self.assign(Place::local(v), Rvalue::Duplicate(p));
+                self.bind_pat(pat, Place::local(v), elem)?;
+            }
+        }
+        self.loops.push(LoopScope {
+            label: label.map(|l| l.name.clone()),
+            break_to: exit,
+            continue_to: latch,
+            result: None,
+        });
+        self.block(body)?;
+        self.loops.pop();
+        self.goto(latch);
+        self.current = latch;
+        self.assign(
+            Place::local(i),
+            Rvalue::Binary(
+                BinaryOp::Add,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty, 1),
+            ),
+        );
+        self.goto(header);
+        self.current = exit;
+        Ok(Operand::unit())
+    }
+
+    /// The elements of the array in `place` as a new `Vec` (cloned).
+    fn array_to_vec(&mut self, place: Place, elem: &Ty, n: u64) -> Result<Local> {
+        let vec_def = self
+            .res
+            .defs
+            .iter()
+            .position(|d| d.kind == DefKind::Struct && d.name == "Vec")
+            .map(|i| DefId(i as u32))
+            .ok_or("uses a `Vec`, which is missing")?;
+        let vec_ty = Ty::Adt(vec_def, vec![elem.clone()]);
+        let with_capacity = self.vec_method(vec_def, "with_capacity")?;
+        let push = self.vec_method(vec_def, "push")?;
+        let cap = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
+        let new = self.call_with(with_capacity, vec![elem.clone()], vec![cap], vec_ty.clone());
+        let v = self.temp(vec_ty.clone());
+        self.assign(Place::local(v), Rvalue::Use(new));
+        for i in 0..n {
+            let e = Self::field_place(&place, &i.to_string(), elem.clone());
+            let value = self.clone_place(e, elem)?;
+            let r = self.rvalue_temp(
+                Ty::Ref(true, Box::new(vec_ty.clone())),
+                Rvalue::Ref(true, Place::local(v)),
+            );
+            self.call_with(push, vec![elem.clone()], vec![r, value], Ty::Unit);
+        }
+        Ok(v)
+    }
+
+    /// `arr.method(..)`: `Vec`'s method on a copy of the array; `sort`,
+    /// `reverse` and the like then copy the result back.
+    fn array_method(
+        &mut self,
+        receiver: &ast::Expr,
+        method: &ast::Ident,
+        args: &[ast::Expr],
+        ty: Ty,
+        span: oxeon_diagnostics::Span,
+    ) -> Result<Operand> {
+        let (place, elem, n, _) = self.array_place(receiver)?;
+        let copy = self.array_to_vec(place.clone(), &elem, n)?;
+        if method.name == "to_vec" {
+            return Ok(Operand::Copy(Place::local(copy)));
+        }
+        let def = self
+            .types
+            .member_refs
+            .iter()
+            .find(|r| r.span == method.span)
+            .map(|r| r.def)
+            .ok_or("calls an array method it can't find")?;
+        let in_place = matches!(
+            method.name.as_str(),
+            "sort" | "sort_unstable" | "sort_by_key" | "reverse" | "swap"
+        );
+        let vec_ty = self.locals[copy.index()].ty.clone();
+        let r = self.rvalue_temp(
+            Ty::Ref(in_place, Box::new(vec_ty)),
+            Rvalue::Ref(in_place, Place::local(copy)),
+        );
+        let mut ops = vec![r];
+        for a in args {
+            ops.push(self.expr(a)?);
+        }
+        let result = self.call(def, ops, ty, span);
+        if in_place {
+            // The elements back into the array.
+            let arr_ty = Ty::Array(Box::new(elem.clone()), n);
+            let dst = self.rvalue_temp(Ty::Ref(true, Box::new(arr_ty)), Rvalue::Ref(true, place));
+            let mut ptr = Place::local(copy);
+            ptr.projection.push(Projection::Field {
+                name: "ptr".to_owned(),
+                ty: Ty::Int(IntTy::Usize),
+            });
+            let usize_ty = Ty::Int(IntTy::Usize);
+            let bytes = self.intrinsic_call(
+                Intrinsic::ArrayBytes(elem),
+                vec![Self::int_const(usize_ty.clone(), n as u128)],
+                usize_ty,
+            );
+            self.intrinsic_call(
+                Intrinsic::Copy,
+                vec![dst, Operand::Copy(ptr), bytes],
+                Ty::Unit,
+            );
+        }
+        Ok(result)
     }
 
     /// `T` for a `Vec<T>` or a reference to one.
@@ -2309,6 +2705,9 @@ impl Builder<'_> {
     /// element behind a reference.
     fn index_place(&mut self, vec: &ast::Expr, index: &ast::Expr) -> Result<Place> {
         let vec_ty = self.ty(vec)?;
+        if let Ty::Array(elem, n) = strip_refs(&vec_ty).clone() {
+            return self.array_index_place(vec, index, &elem, n);
+        }
         let elem = self
             .vec_elem(&vec_ty)
             .ok_or("indexes something that isn't a `Vec`")?;
@@ -3259,6 +3658,9 @@ impl Builder<'_> {
                 .enumerate()
                 .map(|(i, t)| (i.to_string(), t.clone()))
                 .collect(),
+            Ty::Array(t, n) if *n <= 1 << 16 => {
+                (0..*n).map(|i| (i.to_string(), (**t).clone())).collect()
+            }
             _ => Vec::new(),
         }
     }
@@ -3368,6 +3770,17 @@ impl Builder<'_> {
                     self.current = next;
                 }
                 self.current = matched;
+                Ok(())
+            }
+            // `[a, b, ..]` on an array: by position, as a tuple.
+            PatKind::Slice(ps) if matches!(ty, Ty::Array(..)) => {
+                if ps.iter().any(Self::is_rest_binding) {
+                    return Err("binds the middle of an array (`rest @ ..`)".to_owned());
+                }
+                let fields = Self::tuple_fields(&ty);
+                for (p, name, fty) in Self::sequence(ps, &fields)? {
+                    self.test(p, Self::field_place(&place, &name, fty.clone()), fty, fail)?;
+                }
                 Ok(())
             }
             PatKind::Slice(_) => Err("uses a slice pattern".to_owned()),
@@ -3483,6 +3896,16 @@ impl Builder<'_> {
                 Ok(())
             }
             PatKind::Tuple(ps) => {
+                let fields = Self::tuple_fields(&ty);
+                for (p, name, fty) in Self::sequence(ps, &fields)? {
+                    self.bind_pat(p, Self::field_place(&place, &name, fty.clone()), fty)?;
+                }
+                Ok(())
+            }
+            PatKind::Slice(ps) if matches!(ty, Ty::Array(..)) => {
+                if ps.iter().any(Self::is_rest_binding) {
+                    return Err("binds the middle of an array (`rest @ ..`)".to_owned());
+                }
                 let fields = Self::tuple_fields(&ty);
                 for (p, name, fty) in Self::sequence(ps, &fields)? {
                     self.bind_pat(p, Self::field_place(&place, &name, fty.clone()), fty)?;

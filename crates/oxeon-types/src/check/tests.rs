@@ -65,7 +65,7 @@ fn literals_and_inference() {
     assert_eq!(f.ty("e"), "f32");
     assert_eq!(f.ty("s"), "&str");
     assert_eq!(f.ty("t"), "(bool, char)");
-    assert_eq!(f.ty("arr"), "[u8; _]");
+    assert_eq!(f.ty("arr"), "[u8; 4]");
     assert_eq!(f.ty("first"), "u8");
     assert!(f.errors().is_empty(), "{:?}", f.errors());
 }

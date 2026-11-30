@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Arrays, `[T; N]`: `[a, b, c]` and `[x; N]` (with a number or constant `N`), `a[i]` with a bounds check, `for` over `a`, `&a` and `&mut a`, array patterns (`[first, .., last]`), `{:?}`, `==` and `<`, `clone`, `to_vec`, and `Vec`'s reading methods plus `sort`, `sort_by_key`, `reverse` and `swap`. A length that isn't a constant is an error (E0435).
 - `{:?}` and `{:#?}` print enums with `#[derive(Debug)]`, and `Option` and `Result`, as Rust does: `Move { x: 2, y: -1 }`, `Some(4)`, `Err(true)`. `None::<u8>` and `Option::<u8>::None` take the written type.
 - `#[derive(PartialEq)]`, `#[derive(PartialOrd)]` and `#[derive(Clone)]`: `==`, `!=`, `<`, `<=`, `>` and `>=` compare structs and enums field by field (an enum's variants in order), and `.clone()` copies a value and what it holds. `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does, so `contains`, `sort` and `binary_search` work on them. Comparing or cloning a type without the derive is an error, as in Rust (E0369, E0599). `Vec::clone`; `Entity`, `Vec2`, `Vec3`, `Vec4` and `Quat` compare with `==`.
 - `Vec`: `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort`, `sort_unstable`, `sort_by_key`, `binary_search`, `first_mut` and `last_mut`. Bad indices panic with Rust's messages.

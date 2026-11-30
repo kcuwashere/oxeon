@@ -120,7 +120,9 @@ impl<'a> LayoutCx<'a> {
                     _ => Class::Scalar(POINTER),
                 }
             }
-            Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) => Class::Memory(self.layout(ty)?),
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) | Ty::Array(..) => {
+                Class::Memory(self.layout(ty)?)
+            }
             _ => match scalar(ty, self.res, &HashMap::new())? {
                 Some(s) => Class::Scalar(s),
                 None => Class::None,
@@ -180,6 +182,25 @@ impl<'a> LayoutCx<'a> {
                     .map(|(i, c)| (i.to_string(), c.stored_ty().subst(&map)))
                     .collect();
                 let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                Ok(TyLayout {
+                    size: align_to(size, align),
+                    align,
+                    shape: Shape::Struct(fields),
+                })
+            }
+            // `[T; N]`: like a tuple of `N` `T`s, each at a multiple of
+            // `T`'s size (which is a multiple of its alignment).
+            Ty::Array(t, n) => {
+                if *n == oxeon_types::check::ARRAY_LEN_UNKNOWN {
+                    return Err("uses an array whose length isn't known".to_owned());
+                }
+                if *n > 1 << 16 {
+                    return Err("uses an array of more than 65536 elements".to_owned());
+                }
+                let fields: Vec<(String, Ty)> =
+                    (0..*n).map(|i| (i.to_string(), (**t).clone())).collect();
+                let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                let align = align.max(self.layout(t)?.align);
                 Ok(TyLayout {
                     size: align_to(size, align),
                     align,

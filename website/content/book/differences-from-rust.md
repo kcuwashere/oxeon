@@ -4,7 +4,7 @@
 
 Oxeon is meant to be Rust: code that compiles in Oxeon should mean the same thing in Rust. It doesn't have all of Rust yet, though. This page lists the gaps, so that someone who knows Rust can find out what to avoid. Most of them are planned (see the [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md)).
 
-When a function uses something the compiler can't turn into WebAssembly yet, `oxeon check` says so in a note: "`main` isn't compiled to WebAssembly yet: it builds an array". The rest of the program still compiles, but calling that function fails.
+When a function uses something the compiler can't turn into WebAssembly yet, `oxeon check` says so in a note: "`main` isn't compiled to WebAssembly yet: it calls the macro `m!`". The rest of the program still compiles, but calling that function fails.
 
 ## Different on purpose
 
@@ -16,7 +16,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ## Types
 
 - **No strings as values.** String literals appear only as format strings, in `println!("..")` and the other logging macros. `&str` and `String` variables, fields and parameters are planned.
-- **No arrays or slices.** `[1, 2, 3]` and `&[T]` are planned. Use `Vec<T>` and `vec![..]`.
+- **No slices.** `&[T]` is planned. Arrays (`[T; N]`) work, with `Vec`'s reading methods and `sort`, `reverse` and `swap`, but not the rest of the slice methods (`windows`, `chunks`, `split_at`, ...). Their length must be a number or a constant, at most 65,536.
 - **No `HashMap`, `HashSet` or other collections** besides `Vec`.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 

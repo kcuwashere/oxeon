@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Collections · The Oxeon book · Oxeon</title>
-  <meta name="description" content="Vec for lists that grow, and Box for values on the heap.">
+  <meta name="description" content="Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.">
   <link rel="canonical" href="https://oxeon.dev/book/collections/">
   <meta name="theme-color" content="#16141f">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -14,10 +14,10 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://oxeon.dev/book/collections/">
   <meta property="og:title" content="Collections · The Oxeon book · Oxeon">
-  <meta property="og:description" content="Vec for lists that grow, and Box for values on the heap.">
+  <meta property="og:description" content="Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.">
   <meta property="og:image" content="https://oxeon.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Collections · The Oxeon book", "description": "Vec for lists that grow, and Box for values on the heap.", "url": "https://oxeon.dev/book/collections/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Collections · The Oxeon book", "description": "Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.", "url": "https://oxeon.dev/book/collections/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -50,8 +50,8 @@
       <div class="docs-main">
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / The language</p>
       <h1>12. Collections</h1>
-      <p class="doc-lede">Vec for lists that grow, and Box for values on the heap.</p>
-      
+      <p class="doc-lede">Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.</p>
+      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#vec">Vec</a></li><li><a href="#arrays">Arrays</a></li><li><a href="#box">Box</a></li></ul></nav>
       <article class="prose">
 <h2 id="vec">Vec</h2>
 <p><code>Vec&lt;T&gt;</code> is a list of values of one type that can grow:</p>
@@ -148,6 +148,34 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>2 alive</code></pre>
 </figure>
+<h2 id="arrays">Arrays</h2>
+<p>An array, <code>[T; N]</code>, holds exactly <code>N</code> values. Its length is part of its type, so it never grows, and it needs no memory of its own beyond its values:</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">const</span> <span class="t">DAYS</span>: <span class="t">usize</span> = <span class="n">7</span>;
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> <span class="k">mut</span> rain = [<span class="n">0u32</span>; <span class="t">DAYS</span>];
+    rain[<span class="n">2</span>] = <span class="n">12</span>;
+    rain[<span class="n">5</span>] = <span class="n">4</span>;
+    <span class="k">let</span> total: <span class="t">u32</span> = rain.<span class="f">iter</span>().<span class="f">sum</span>();
+    <span class="f">println!</span>(<span class="s">"{rain:?} total {total}"</span>);
+
+    <span class="k">let</span> <span class="k">mut</span> scores = [<span class="n">40</span>, <span class="n">10</span>, <span class="n">30</span>];
+    scores.<span class="f">sort</span>();
+    <span class="k">let</span> [low, .., high] = scores;
+    <span class="f">println!</span>(<span class="s">"{low} {high} {}"</span>, scores.<span class="f">len</span>());
+    <span class="k">for</span> s <span class="k">in</span> &amp;<span class="k">mut</span> scores {
+        *s += <span class="n">1</span>;
+    }
+    <span class="f">println!</span>(<span class="s">"{scores:?}"</span>);
+}</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>[0, 0, 12, 0, 0, 4, 0] total 16
+10 40 3
+[11, 31, 41]</code></pre>
+</figure>
+<p><code>[x; N]</code> makes <code>N</code> copies of <code>x</code>, so <code>x</code> must be <code>Copy</code>, and <code>N</code> must be a number or a constant. Arrays have <code>Vec</code>&rsquo;s reading methods (<code>len</code>, <code>iter</code>, <code>contains</code>, <code>binary_search</code>, ...) and <code>sort</code>, <code>sort_by_key</code>, <code>reverse</code> and <code>swap</code>. <code>to_vec()</code> copies an array into a <code>Vec</code>, for everything else.</p>
 <h2 id="box">Box</h2>
 <p><code>Box&lt;T&gt;</code> puts a value on the heap, and owns it. It&rsquo;s what makes recursive types possible, and lists of different types behind a trait (see <a href="/book/generics-and-traits/">Generics and traits</a>):</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

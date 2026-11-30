@@ -52,7 +52,9 @@ let m = &mut n;             // a mutable reference
 *m += 1;
 ```
 
-Fixed-size arrays (`[T; N]`) and slices (`&[T]`) are planned. For lists, use `Vec<T>` (see [Standard library](/docs/latest/standard-library/)).
+Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), at most 65,536. `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`.
+
+Slices (`&[T]`) are planned. For lists that grow, use `Vec<T>` (see [Standard library](/docs/latest/standard-library/)).
 
 ## Strings
 

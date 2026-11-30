@@ -91,7 +91,10 @@ pub enum Ty {
     Adt(DefId, Vec<Ty>),
     Tuple(Vec<Ty>),
     Ref(bool, Box<Ty>),
-    Array(Box<Ty>),
+    /// `[T; N]`: `N` values of type `T` in a row, laid out like a tuple.
+    /// The length is [`ARRAY_LEN_UNKNOWN`] when it isn't a number the
+    /// compiler can work out (code using it isn't compiled).
+    Array(Box<Ty>, u64),
     Slice(Box<Ty>),
     /// `a..b` and friends, with their element type.
     Range(Box<Ty>),
@@ -128,6 +131,15 @@ pub enum Ty {
     Unknown,
 }
 
+/// Whether two array lengths can be the same type's (an unknown length
+/// matches any).
+fn lengths_match(a: u64, b: u64) -> bool {
+    a == b || a == ARRAY_LEN_UNKNOWN || b == ARRAY_LEN_UNKNOWN
+}
+
+/// The length of an array whose length isn't known (see [`Ty::Array`]).
+pub const ARRAY_LEN_UNKNOWN: u64 = u64::MAX;
+
 impl Ty {
     /// Whether the type contains no [`Ty::Unknown`] or unsolved variables.
     pub fn is_known(&self) -> bool {
@@ -135,7 +147,9 @@ impl Ty {
             Ty::Unknown | Ty::Infer(_) => false,
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().all(Ty::is_known),
             Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
-            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => t.is_known(),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                t.is_known()
+            }
             Ty::Assoc(t, _) => t.is_known(),
             _ => true,
         }
@@ -172,7 +186,8 @@ impl Ty {
             Ty::Ref(true, t) => format!("&mut {}", t.display(res)),
             Ty::Ref(false, t) => format!("&{}", t.display(res)),
             Ty::Box(t) => format!("Box<{}>", t.display(res)),
-            Ty::Array(t) => format!("[{}; _]", t.display(res)),
+            Ty::Array(t, n) if *n == ARRAY_LEN_UNKNOWN => format!("[{}; _]", t.display(res)),
+            Ty::Array(t, n) => format!("[{}; {n}]", t.display(res)),
             Ty::Slice(t) => format!("[{}]", t.display(res)),
             Ty::Range(t) => format!("Range<{}>", t.display(res)),
             Ty::Query(items) => {
@@ -204,7 +219,7 @@ impl Ty {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| t.subst(map)).collect()),
             Ty::Ref(m, t) => Ty::Ref(*m, Box::new(t.subst(map))),
             Ty::Box(t) => Ty::Box(Box::new(t.subst(map))),
-            Ty::Array(t) => Ty::Array(Box::new(t.subst(map))),
+            Ty::Array(t, n) => Ty::Array(Box::new(t.subst(map)), *n),
             Ty::Slice(t) => Ty::Slice(Box::new(t.subst(map))),
             Ty::Range(t) => Ty::Range(Box::new(t.subst(map))),
             Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, t.subst(map))).collect()),
@@ -357,7 +372,7 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
         Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(n).collect()),
         Ty::Ref(m, t) => Ty::Ref(*m, Box::new(n(t))),
         Ty::Box(t) => Ty::Box(Box::new(n(t))),
-        Ty::Array(t) => Ty::Array(Box::new(n(t))),
+        Ty::Array(t, len) => Ty::Array(Box::new(n(t)), *len),
         Ty::Slice(t) => Ty::Slice(Box::new(n(t))),
         Ty::Range(t) => Ty::Range(Box::new(n(t))),
         Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, n(t))).collect()),
@@ -383,10 +398,10 @@ pub fn match_ty(pattern: &Ty, ty: &Ty, map: &mut HashMap<DefId, Ty>) -> bool {
             xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| match_ty(x, y, map))
         }
         (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && match_ty(x, y, map),
-        (Ty::Box(x), Ty::Box(y))
-        | (Ty::Array(x), Ty::Array(y))
-        | (Ty::Slice(x), Ty::Slice(y))
-        | (Ty::Range(x), Ty::Range(y)) => match_ty(x, y, map),
+        (Ty::Array(x, a), Ty::Array(y, b)) => lengths_match(*a, *b) && match_ty(x, y, map),
+        (Ty::Box(x), Ty::Box(y)) | (Ty::Slice(x), Ty::Slice(y)) | (Ty::Range(x), Ty::Range(y)) => {
+            match_ty(x, y, map)
+        }
         (a, b) => a == b,
     }
 }
@@ -437,6 +452,11 @@ pub struct TypeckResults {
     /// (numbers, tuples, and types that derive `Clone`), by the call's
     /// span. The call's type is the clone's.
     pub clones: HashSet<Span>,
+    /// Method calls on arrays (`a.len()`, `a.sort()`), by the call's span:
+    /// `Vec`'s method, called on a copy of the array as a `Vec` (and, for
+    /// `sort`, `reverse` and `swap`, copied back). `a.to_vec()` is in it too,
+    /// with no method.
+    pub array_methods: HashSet<Span>,
     /// Each function's return type, as the checker lowered it (it knows
     /// `Self::Output` in an impl).
     pub fn_returns: HashMap<DefId, Ty>,
@@ -562,6 +582,9 @@ struct Tables<'a> {
     /// The traits (defined in the file) each generic parameter is bounded by.
     trait_bounds: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
+    /// The constants that are whole numbers the compiler can work out
+    /// (`const SIZE: usize = 4 * 4;`), for array lengths.
+    const_values: HashMap<DefId, u64>,
     /// The prelude's `Vec`, which `vec![..]` builds. The prelude comes after
     /// the file, so it's the last top-level `Vec`.
     vec_def: Option<DefId>,
@@ -605,6 +628,7 @@ impl<'a> Tables<'a> {
             fn_bounds: HashMap::new(),
             trait_bounds: HashMap::new(),
             consts: HashMap::new(),
+            const_values: HashMap::new(),
             assoc_types: HashMap::new(),
             assoc_values: Vec::new(),
             assoc_bounds: HashMap::new(),
@@ -629,6 +653,32 @@ impl<'a> Tables<'a> {
             .get(&ident.span.start)
             .copied()
             .filter(|d| self.res.def(*d).name == ident.name)
+    }
+
+    /// The value of a whole-number constant expression: literals,
+    /// constants, `+ - * / %` and casts. For array lengths.
+    fn const_int(&self, e: &ast::Expr) -> Option<u64> {
+        match &e.kind {
+            ExprKind::Lit(l) if l.kind == ast::LitKind::Int => {
+                oxeon_syntax::lit::parse_int(&l.text).and_then(|v| u64::try_from(v).ok())
+            }
+            ExprKind::Paren(inner) | ExprKind::Cast { expr: inner, .. } => self.const_int(inner),
+            ExprKind::Path(p) => self
+                .path_def(p)
+                .and_then(|d| self.const_values.get(&d).copied()),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let (a, b) = (self.const_int(lhs)?, self.const_int(rhs)?);
+                match op {
+                    BinaryOp::Add => a.checked_add(b),
+                    BinaryOp::Sub => a.checked_sub(b),
+                    BinaryOp::Mul => a.checked_mul(b),
+                    BinaryOp::Div => a.checked_div(b),
+                    BinaryOp::Rem => a.checked_rem(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// What a path refers to, from the name resolver.
@@ -757,7 +807,7 @@ impl<'a> Tables<'a> {
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(n).collect()),
             Ty::Ref(m, t) => Ty::Ref(*m, Box::new(n(t))),
             Ty::Box(t) => Ty::Box(Box::new(n(t))),
-            Ty::Array(t) => Ty::Array(Box::new(n(t))),
+            Ty::Array(t, len) => Ty::Array(Box::new(n(t)), *len),
             Ty::Slice(t) => Ty::Slice(Box::new(n(t))),
             Ty::Range(t) => Ty::Range(Box::new(n(t))),
             t => t.clone(),
@@ -897,7 +947,10 @@ impl<'a> Tables<'a> {
             TyKind::Tuple(ts) => {
                 Ty::Tuple(ts.iter().map(|t| self.lower(t, self_ty, allowed)).collect())
             }
-            TyKind::Array { elem, .. } => Ty::Array(Box::new(self.lower(elem, self_ty, allowed))),
+            TyKind::Array { elem, len } => Ty::Array(
+                Box::new(self.lower(elem, self_ty, allowed)),
+                self.const_int(len).unwrap_or(ARRAY_LEN_UNKNOWN),
+            ),
             TyKind::Slice(t) => Ty::Slice(Box::new(self.lower(t, self_ty, allowed))),
             TyKind::Never => Ty::Never,
             // `dyn Trait` for a trait in the file.
@@ -1081,6 +1134,10 @@ impl<'a> Tables<'a> {
             }
             Ty::Unit => Ok(()),
             Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.printable(t, kind)),
+            Ty::Array(_, _) if kind != format::Kind::Debug => {
+                Err(NotPrintable::Trait(ty.display(self.res), kind))
+            }
+            Ty::Array(t, _) => self.printable(t, format::Kind::Debug),
             Ty::Adt(..) if is_entity(ty, self.res) => scalar(format::ArgKind::Entity),
             Ty::Adt(d, args) => {
                 let glam = is_glam(self.res, *d);
@@ -1401,6 +1458,9 @@ impl Visitor for Collect<'_, '_> {
                     self.tables
                         .consts
                         .insert(def, (c.ty.clone(), self.self_ty()));
+                    if let Some(v) = c.value.as_ref().and_then(|e| self.tables.const_int(e)) {
+                        self.tables.const_values.insert(def, v);
+                    }
                 }
             }
             ast::ItemKind::Static(s) => {
@@ -1663,6 +1723,7 @@ struct FnCx<'t, 'a> {
     /// cloneable once known.
     clone_checks: Vec<(Span, Ty)>,
     clones: Vec<Span>,
+    array_methods: Vec<Span>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
     explicit_type_args: Vec<Ty>,
     /// The `Self` type of a trait method called as `T::f(..)`.
@@ -1704,6 +1765,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             compare_checks: Vec::new(),
             clone_checks: Vec::new(),
             clones: Vec::new(),
+            array_methods: Vec::new(),
             expected: None,
             branches: None,
             explicit_type_args: Vec::new(),
@@ -1776,7 +1838,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(d, ts) => Ty::Adt(d, ts.iter().map(|t| self.deep(t)).collect()),
             Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.deep(&t))),
             Ty::Box(t) => Ty::Box(Box::new(self.deep(&t))),
-            Ty::Array(t) => Ty::Array(Box::new(self.deep(&t))),
+            Ty::Array(t, n) => Ty::Array(Box::new(self.deep(&t)), n),
             Ty::Slice(t) => Ty::Slice(Box::new(self.deep(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.deep(&t))),
             Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, self.deep(t))).collect()),
@@ -1796,7 +1858,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(d, ts) => Ty::Adt(d, ts.iter().map(|t| self.finalize(t)).collect()),
             Ty::Ref(m, t) => Ty::Ref(m, Box::new(self.finalize(&t))),
             Ty::Box(t) => Ty::Box(Box::new(self.finalize(&t))),
-            Ty::Array(t) => Ty::Array(Box::new(self.finalize(&t))),
+            Ty::Array(t, n) => Ty::Array(Box::new(self.finalize(&t)), n),
             Ty::Slice(t) => Ty::Slice(Box::new(self.finalize(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.finalize(&t))),
             Ty::Query(items) => {
@@ -1872,9 +1934,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .zip(ys.clone().iter())
                         .all(|(x, y)| self.unify(x, y))
             }
-            (Ty::Array(x), Ty::Array(y))
-            | (Ty::Slice(x), Ty::Slice(y))
-            | (Ty::Range(x), Ty::Range(y)) => self.unify(x, y),
+            (Ty::Array(x, a), Ty::Array(y, b)) => lengths_match(*a, *b) && self.unify(x, y),
+            (Ty::Slice(x), Ty::Slice(y)) | (Ty::Range(x), Ty::Range(y)) => self.unify(x, y),
             (Ty::Query(xs), Ty::Query(ys)) => {
                 xs.len() == ys.len()
                     && xs
@@ -1968,7 +2029,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             (Ty::Ref(true, ai), Ty::Ref(false, ei)) => self.unify(ai, ei),
             // `&[T; N]` where `&[T]` is expected.
             (Ty::Ref(_, ai), Ty::Ref(_, ei)) => match (self.shallow(ai), self.shallow(ei)) {
-                (Ty::Array(x), Ty::Slice(y)) => self.unify(&x, &y),
+                (Ty::Array(x, _), Ty::Slice(y)) => self.unify(&x, &y),
                 _ => self.unify(&e, &a),
             },
             _ => self.unify(&e, &a),
@@ -2006,7 +2067,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         f(ty);
         match ty {
             Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().for_each(|t| self.walk_ty(t, f)),
-            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t) | Ty::Slice(t) | Ty::Range(t) => {
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
                 self.walk_ty(t, f)
             }
             _ => {}
@@ -2282,6 +2343,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         out.clones.extend(self.clones.iter().copied());
+        out.array_methods.extend(self.array_methods.iter().copied());
         out.member_refs.extend(self.member_refs);
         out.diagnostics.extend(self.diagnostics);
     }
@@ -2293,7 +2355,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
             Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
-            Ty::Ref(_, t) | Ty::Box(t) => self.comparable(t, ordered),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) => self.comparable(t, ordered),
             Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t, ordered)),
             Ty::Adt(d, args) => {
                 let derived = Some(*d) == self.t.vec_def
@@ -2320,7 +2382,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::FnDef(_) => true,
             Ty::Ref(mutable, _) => !mutable,
             Ty::Tuple(ts) => ts.iter().all(|t| self.cloneable(t)),
-            Ty::Range(t) => self.cloneable(t),
+            Ty::Range(t) | Ty::Array(t, _) => self.cloneable(t),
             Ty::Adt(d, args) => {
                 self.t.res.clone_types.contains(d) && args.iter().all(|t| self.cloneable(t))
             }
@@ -2340,7 +2402,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::FnDef(_) | Ty::Unknown | Ty::Infer(_) => true,
             Ty::Ref(mutable, _) => !mutable,
             Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
-            Ty::Array(t) | Ty::Range(t) => self.is_copy(t),
+            Ty::Array(t, _) | Ty::Range(t) => self.is_copy(t),
             Ty::Adt(d, args) => {
                 self.t.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
             }
@@ -2359,7 +2421,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.diagnostics.push(
             Diagnostic::error(
                 format!(
-                    "`vec![value; n]` copies the value, but `{}` isn't `Copy`",
+                    "`[value; n]` and `vec![value; n]` copy the value, but `{}` isn't `Copy`",
                     ty.display(self.t.res)
                 ),
                 span,
@@ -2664,6 +2726,60 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 {
                     return Ty::Ref(method.name == "iter_mut", Box::new(base));
                 }
+                // Methods on arrays: `Vec`'s, on a copy of the array.
+                if let Ty::Array(elem, _) = &base {
+                    let elem = (**elem).clone();
+                    let vec = self.t.vec_def.map(|v| Ty::Adt(v, vec![elem.clone()]));
+                    if method.name == "to_vec" && args.is_empty() {
+                        self.array_methods.push(e.span);
+                        return vec.unwrap_or(Ty::Unknown);
+                    }
+                    let name = method.name.as_str();
+                    let allowed = matches!(
+                        name,
+                        "len"
+                            | "is_empty"
+                            | "iter"
+                            | "contains"
+                            | "first"
+                            | "last"
+                            | "get"
+                            | "binary_search"
+                            | "sort"
+                            | "sort_unstable"
+                            | "sort_by_key"
+                            | "reverse"
+                            | "swap"
+                    );
+                    if let (true, Some(vec_ty), Some(v)) = (allowed, vec, self.t.vec_def)
+                        && let Some(m) = self.t.method(v, name)
+                    {
+                        self.array_methods.push(e.span);
+                        self.member_refs.push(Reference {
+                            span: method.span,
+                            def: m,
+                        });
+                        let recv = Ty::Ref(true, Box::new(vec_ty));
+                        return self.call(m, args, Some(&recv), e.span);
+                    }
+                    if name != "clone" {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                format!(
+                                    "no method named `{name}` found for `{}`",
+                                    base.display(self.t.res)
+                                ),
+                                method.span,
+                            )
+                            .with_code("E0599")
+                            .with_help("arrays have `len`, `iter`, `contains`, `sort`, `reverse`, `swap` and the like; `to_vec()` gives a `Vec` with all its methods"),
+                        );
+                        for a in args {
+                            self.expr(a);
+                        }
+                        return Ty::Unknown;
+                    }
+                }
                 let found = match base {
                     Ty::Adt(d, _) => self.t.method(d, &method.name),
                     Ty::Dyn(tr) => self.t.method(tr, &method.name),
@@ -2787,7 +2903,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     _ => false,
                 };
                 match base {
-                    Ty::Array(t) | Ty::Slice(t) if is_range => Ty::Slice(t),
+                    Ty::Array(t, _) | Ty::Slice(t) if is_range => Ty::Slice(t),
                     // `v[i]` on a `Vec<T>`.
                     Ty::Adt(d, targs) if self.t.res.def(d).name == "Vec" && !targs.is_empty() => {
                         if let Ty::Infer(v) = self.shallow(&idx)
@@ -2797,7 +2913,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         }
                         targs[0].clone()
                     }
-                    Ty::Array(t) | Ty::Slice(t) => {
+                    Ty::Array(t, _) | Ty::Slice(t) => {
                         // Integer literals used as indexes are `usize`.
                         if let Ty::Infer(v) = self.shallow(&idx)
                             && self.vars[v as usize].0 == VarKind::Int
@@ -2834,7 +2950,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let t = self.expr(e);
                     self.coerce(&t, &elem, e.span);
                 }
-                Ty::Array(Box::new(elem))
+                Ty::Array(Box::new(elem), es.len() as u64)
             }
             ExprKind::ArrayRepeat { value, count } => {
                 let t = self.expr(value);
@@ -2842,7 +2958,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 if let Ty::Infer(_) = self.shallow(&c) {
                     self.unify(&c, &Ty::Int(IntTy::Usize));
                 }
-                Ty::Array(Box::new(t))
+                // `[x; n]` copies `x`.
+                self.copy_checks.push((value.span, t.clone()));
+                let n = match self.t.const_int(count) {
+                    Some(n) => n,
+                    None => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "an array's length must be a number or a constant",
+                                count.span,
+                            )
+                            .with_code("E0435")
+                            .with_help("for a length known only when the program runs, use `vec![value; n]`"),
+                        );
+                        ARRAY_LEN_UNKNOWN
+                    }
+                };
+                Ty::Array(Box::new(t), n)
             }
             ExprKind::Struct { path, fields, base } => {
                 self.struct_lit(path, fields, base.as_deref(), e.span)
@@ -2982,7 +3114,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             Ty::Tuple(refs)
                         }
                     }
-                    Ty::Range(t) | Ty::Array(t) => *t,
+                    Ty::Range(t) | Ty::Array(t, _) => *t,
                     // `for x in &v` / `&mut v` on a `Vec<T>`: references to
                     // its elements.
                     Ty::Ref(m, t) if matches!(&*t, Ty::Adt(d, a) if self.t.res.def(*d).name == "Vec" && !a.is_empty()) =>
@@ -2991,7 +3123,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         Ty::Ref(m, Box::new(a[0].clone()))
                     }
                     Ty::Ref(m, t) => match *t {
-                        Ty::Array(e) | Ty::Slice(e) => Ty::Ref(m, e),
+                        Ty::Array(e, _) | Ty::Slice(e) => Ty::Ref(m, e),
                         // `for x in &mut counter` where `Counter: Iterator`.
                         inner if m => self.iterator_item(&inner).unwrap_or(Ty::Unknown),
                         _ => Ty::Unknown,
@@ -3860,7 +3992,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             PatKind::Slice(ps) => {
                 let elem = match &expected {
-                    Ty::Array(t) | Ty::Slice(t) => (**t).clone(),
+                    Ty::Array(t, _) | Ty::Slice(t) => (**t).clone(),
                     _ => Ty::Unknown,
                 };
                 for p in ps {
