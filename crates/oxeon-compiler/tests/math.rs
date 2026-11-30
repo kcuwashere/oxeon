@@ -41,13 +41,15 @@ fn ulps32(a: f32, b: f32) -> u64 {
     );
     (x - y).unsigned_abs()
 }
-/// Each function, on a few thousand inputs (and the special values), within
-/// 2 ULP of the `libm` crate's `f64` result, and exactly its `f64` result
-/// rounded for `f32`. The reference is `libm`, the pure-Rust port of the
-/// same algorithms, not `f64::sin` and the rest: those call the platform's
-/// C library, whose results differ between platforms by a few ULP. `powf` in
-/// `f64` is within a relative 1e-12: it's `exp(y * ln(x))`, which loses
-/// about `|y ln x|` ULP.
+/// Each function, on a few thousand inputs (and the special values), gives
+/// exactly the `libm` crate's `f64` result, and its `f64` result rounded for
+/// `f32`. The reference is `libm`, the pure-Rust port of the same
+/// algorithms, not `f64::sin` and the rest: those call the platform's C
+/// library, whose results differ between platforms by a few ULP.
+///
+/// `exp2` and `cbrt` may be 1 ULP off: `libm`'s use a 256-entry table and
+/// fused multiply-add, which Oxeon doesn't compile yet (arrays) or
+/// WebAssembly doesn't have (`fma`).
 #[test]
 fn math_functions_match_libm() {
     let unary = [
@@ -157,7 +159,7 @@ fn math_functions_match_libm() {
             }
         }
         eprintln!("{name}: f64 {worst} ULP (at {at:?}), f32 {worst32} ULP (at {at32:?})");
-        if worst > 2 {
+        if worst > allowed(name) {
             failures.push(format!(
                 "{name}: {worst} ULP off libm's f64 result at {at:?}"
             ));
@@ -174,7 +176,7 @@ fn math_functions_match_libm() {
         ("hypot", libm::hypot),
     ];
     for (name, f) in &std_b {
-        let (mut worst, mut at, mut worst32, mut worst_relative) = (0u64, (0.0, 0.0), 0u64, 0.0f64);
+        let (mut worst, mut at, mut worst32) = (0u64, (0.0, 0.0), 0u64);
         for (i, &x) in inputs.iter().enumerate() {
             let y = inputs[(i * 7 + 3) % inputs.len()];
             let (x, y) = if *name == "powf" {
@@ -196,11 +198,6 @@ fn math_functions_match_libm() {
                 worst = u;
                 at = (x, y);
             }
-            if want.is_finite() && want != 0.0 {
-                worst_relative = worst_relative.max(((got - want) / want).abs());
-            } else if u != 0 {
-                worst_relative = f64::INFINITY;
-            }
             inst.refuel().unwrap();
             let got32 = match inst
                 .call(
@@ -217,14 +214,8 @@ fn math_functions_match_libm() {
                 worst32 = u32_;
             }
         }
-        eprintln!(
-            "{name}: f64 {worst} ULP (at {at:?}), relative {worst_relative:e}, f32 {worst32} ULP"
-        );
-        if *name == "powf" {
-            if worst_relative > 1e-12 {
-                failures.push(format!("powf: relative error {worst_relative} at {at:?}"));
-            }
-        } else if worst > 2 {
+        eprintln!("{name}: f64 {worst} ULP (at {at:?}), f32 {worst32} ULP");
+        if worst > allowed(name) {
             failures.push(format!(
                 "{name}: {worst} ULP off libm's f64 result at {at:?}"
             ));
@@ -234,4 +225,13 @@ fn math_functions_match_libm() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// How many ULP a function's `f64` result may be off `libm`'s.
+fn allowed(name: &str) -> u64 {
+    if matches!(name, "exp2" | "cbrt") {
+        1
+    } else {
+        0
+    }
 }

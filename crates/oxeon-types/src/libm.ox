@@ -4,10 +4,10 @@
 // "Developed at SunPro, a Sun Microsystems, Inc. business. Permission to
 // use, copy, modify, and distribute this software is freely granted,
 // provided that this notice is preserved."), as adapted by musl libc and
-// Rust's `libm` crate. `sinh`, `cosh`, `exp2`, `log2`, `log10`, `cbrt`,
-// `hypot` and `powf` use shorter formulas built on those, within 2 ULP of
-// `libm` (`powf` within a relative 1e-12); the rest match it exactly or
-// within 2 ULP (tests/math.rs in oxeon-compiler).
+// Rust's `libm` crate, and give exactly its results (tests/math.rs in
+// oxeon-compiler), except `exp2` and `cbrt`, within 1 ULP of it: `libm`'s
+// use a 256-entry table and fused multiply-add, which Oxeon doesn't compile
+// yet (arrays) or WebAssembly doesn't have (`fma`).
 //
 // One known difference from Rust: trigonometric arguments beyond about
 // 1.6 million radians are reduced less precisely than Rust does.
@@ -64,19 +64,20 @@ impl f64 {
     /// The tangent (in radians).
     pub fn tan(self) -> f64 {
         let ix = f64::high_word(self) & 0x7fffffff;
-        if ix < 0x3e400000 {
-            return self;
+        if ix <= 0x3fe921fb {
+            // |x| <= pi/4
+            if ix < 0x3e400000 {
+                // |x| < 2^-27
+                return self;
+            }
+            return f64::kernel_tan(self, 0.0, false);
         }
         if ix >= 0x7ff00000 {
+            // Infinite or NaN
             return self - self;
         }
-        if ix <= 0x3fe921fb {
-            return f64::kernel_sin(self, 0.0, false) / f64::kernel_cos(self, 0.0);
-        }
         let (n, y0, y1) = f64::rem_pio2(self);
-        let s = f64::kernel_sin(y0, y1, true);
-        let c = f64::kernel_cos(y0, y1);
-        if n & 1 == 0 { s / c } else { -c / s }
+        f64::kernel_tan(y0, y1, n & 1 == 1)
     }
 
     /// The arcsine, in radians in `[-pi/2, pi/2]`; NaN outside `[-1, 1]`.
@@ -464,12 +465,33 @@ impl f64 {
 
     /// The logarithm in base 2.
     pub fn log2(self) -> f64 {
-        self.ln() * 1.44269504088896340736e+00
+        let (k, f) = match f64::log_reduce(self) {
+            Ok(parts) => parts,
+            Err(special) => return special,
+        };
+        let (hi, lo) = f64::log_1pf(f);
+        let val_hi = hi * 1.44269504072144627571e+00;
+        let val_lo = (lo + hi) * 1.67517131648865118353e-10 + lo * 1.44269504072144627571e+00;
+        let y = k as f64;
+        let w = y + val_hi;
+        (val_lo + ((y - w) + val_hi)) + w
     }
 
     /// The logarithm in base 10.
     pub fn log10(self) -> f64 {
-        self.ln() * 4.34294481903251827651e-01
+        let (k, f) = match f64::log_reduce(self) {
+            Ok(parts) => parts,
+            Err(special) => return special,
+        };
+        let (hi, lo) = f64::log_1pf(f);
+        let val_hi = hi * 4.34294481878168880939e-01;
+        let dk = k as f64;
+        let y = dk * 3.01029995663611771306e-01;
+        let val_lo = dk * 3.69423907715893078616e-13
+            + (lo + hi) * 2.50829467116452752298e-11
+            + lo * 4.34294481878168880939e-01;
+        let w = y + val_hi;
+        (val_lo + ((y - w) + val_hi)) + w
     }
 
     /// The logarithm in base `base`.
@@ -540,41 +562,256 @@ impl f64 {
 
     /// `self` to the power `n`.
     pub fn powf(self, n: f64) -> f64 {
-        let x = self;
-        let y = n;
-        if y == 0.0 || x == 1.0 {
+        let (x, y) = (self, n);
+        let huge = 1.0e300;
+        let tiny = 1.0e-300;
+        let ivln2 = 1.44269504088896338700e+00;
+        let ivln2_h = 1.44269502162933349609e+00;
+        let ivln2_l = 1.92596299112661746887e-08;
+        let hx = (x.to_bits() >> 32) as i32;
+        let lx = x.to_bits() as u32;
+        let hy = (y.to_bits() >> 32) as i32;
+        let ly = y.to_bits() as u32;
+        let mut ix = hx & 0x7fffffff;
+        let iy = hy & 0x7fffffff;
+        // y == 0: x^0 = 1, even for NaN
+        if (iy as u32) | ly == 0 {
             return 1.0;
         }
-        if x != x || y != y {
+        // 1^y = 1, even for NaN
+        if hx == 0x3ff00000 && lx == 0 {
+            return 1.0;
+        }
+        // NaN if either argument is NaN
+        if ix > 0x7ff00000
+            || (ix == 0x7ff00000 && lx != 0)
+            || iy > 0x7ff00000
+            || (iy == 0x7ff00000 && ly != 0)
+        {
             return x + y;
         }
-        let y_is_int = y == y.trunc();
-        let y_is_odd = y_is_int && (y * 0.5).trunc() * 2.0 != y && y.abs() < 9007199254740992.0;
-        if x == 0.0 {
-            if y < 0.0 {
-                return if y_is_odd { 1.0 / x } else { 1.0 / 0.0 };
+        // For x < 0: 0 if y isn't an integer, 1 if it's odd, 2 if even.
+        let mut yisint = 0;
+        if hx < 0 {
+            if iy >= 0x43400000 {
+                yisint = 2;
+            } else if iy >= 0x3ff00000 {
+                let k = (iy >> 20) - 0x3ff;
+                if k > 20 {
+                    let j = (ly >> ((52 - k) as u32)) as i32;
+                    if j << ((52 - k) as u32) == ly as i32 {
+                        yisint = 2 - (j & 1);
+                    }
+                } else if ly == 0 {
+                    let j = iy >> ((20 - k) as u32);
+                    if j << ((20 - k) as u32) == iy {
+                        yisint = 2 - (j & 1);
+                    }
+                }
             }
-            return if y_is_odd { x } else { 0.0 };
         }
-        if y.is_infinite() {
-            let ax = x.abs();
-            if ax == 1.0 {
-                return 1.0;
+        if ly == 0 {
+            if iy == 0x7ff00000 {
+                // y is +-inf
+                return if (ix - 0x3ff00000) | (lx as i32) == 0 {
+                    // (-1)^+-inf is 1
+                    1.0
+                } else if ix >= 0x3ff00000 {
+                    if hy >= 0 { y } else { 0.0 }
+                } else if hy >= 0 {
+                    0.0
+                } else {
+                    -y
+                };
             }
-            return if (ax > 1.0) == (y > 0.0) { 1.0 / 0.0 } else { 0.0 };
+            if iy == 0x3ff00000 {
+                // y is +-1
+                return if hy >= 0 { x } else { 1.0 / x };
+            }
+            if hy == 0x40000000 {
+                return x * x;
+            }
+            if hy == 0x3fe00000 && hx >= 0 {
+                // y is 0.5 and x >= +0
+                return x.sqrt();
+            }
         }
-        if x.is_infinite() {
-            let magnitude = if y > 0.0 { 1.0 / 0.0 } else { 0.0 };
-            return if x < 0.0 && y_is_odd { -magnitude } else { magnitude };
+        let mut ax = x.abs();
+        if lx == 0 && (ix == 0x7ff00000 || ix == 0 || ix == 0x3ff00000) {
+            // x is +-0, +-inf or +-1
+            let mut z = if hy < 0 { 1.0 / ax } else { ax };
+            if hx < 0 {
+                if (ix - 0x3ff00000) | yisint == 0 {
+                    // (-1)^non-integer is NaN
+                    z = (z - z) / (z - z);
+                } else if yisint == 1 {
+                    z = -z;
+                }
+            }
+            return z;
         }
-        if x < 0.0 {
-            if !y_is_int {
+        let mut s = 1.0;
+        if hx < 0 {
+            if yisint == 0 {
+                // (x < 0)^non-integer is NaN
                 return (x - x) / (x - x);
             }
-            let r = (y * (-x).ln()).exp();
-            return if y_is_odd { -r } else { r };
+            if yisint == 1 {
+                s = -1.0;
+            }
         }
-        (y * x.ln()).exp()
+        let mut t1 = 0.0;
+        let mut t2 = 0.0;
+        if iy > 0x41e00000 {
+            // |y| > 2^31
+            if iy > 0x43f00000 {
+                // |y| > 2^64: overflows or underflows
+                if ix <= 0x3fefffff {
+                    return if hy < 0 { huge * huge } else { tiny * tiny };
+                }
+                if ix >= 0x3ff00000 {
+                    return if hy > 0 { huge * huge } else { tiny * tiny };
+                }
+            }
+            if ix < 0x3fefffff {
+                return if hy < 0 { s * huge * huge } else { s * tiny * tiny };
+            }
+            if ix > 0x3ff00000 {
+                return if hy > 0 { s * huge * huge } else { s * tiny * tiny };
+            }
+            // |1 - x| <= 2^-20: ln(x) is x - x^2/2 + x^3/3 - x^4/4
+            let t = ax - 1.0;
+            let w = (t * t) * (0.5 - t * (0.3333333333333333333333 - t * 0.25));
+            let u = ivln2_h * t;
+            let v = t * ivln2_l - w * ivln2;
+            t1 = f64::clear_low_word(u + v);
+            t2 = v - (t1 - u);
+        } else {
+            let mut n = 0;
+            if ix < 0x00100000 {
+                // Subnormal x: scale up.
+                ax *= 9007199254740992.0;
+                n -= 53;
+                ix = f64::high_word(ax) as i32;
+            }
+            n += (ix >> 20) - 0x3ff;
+            let j = ix & 0x000fffff;
+            // Normalize ix into [1, sqrt(3/2)] or [sqrt(3/2), sqrt(3)).
+            ix = j | 0x3ff00000;
+            let k = if j <= 0x3988e {
+                // |x| < sqrt(3/2)
+                0
+            } else if j < 0xbb67a {
+                // |x| < sqrt(3)
+                1
+            } else {
+                n += 1;
+                ix -= 0x00100000;
+                0
+            };
+            ax = f64::with_high_word(ax, ix as u32);
+            let bp = if k == 1 { 1.5 } else { 1.0 };
+            let dp_h = if k == 1 { 5.84962487220764160156e-01 } else { 0.0 };
+            let dp_l = if k == 1 { 1.35003920212974897128e-08 } else { 0.0 };
+            // ss = s_h + s_l = (x - 1) / (x + 1) or (x - 1.5) / (x + 1.5)
+            let u = ax - bp;
+            let v = 1.0 / (ax + bp);
+            let ss = u * v;
+            let s_h = f64::clear_low_word(ss);
+            // t_h = ax + bp, high part
+            let t_h = f64::with_high_word(
+                0.0,
+                (((ix as u32) >> 1) | 0x20000000) + 0x00080000 + ((k as u32) << 18),
+            );
+            let t_l = ax - (t_h - bp);
+            let s_l = v * ((u - s_h * t_h) - s_h * t_l);
+            // ln(ax)
+            let s2 = ss * ss;
+            let mut r = s2
+                * s2
+                * (5.99999999999994648725e-01
+                    + s2 * (4.28571428578550184252e-01
+                        + s2 * (3.33333329818377432918e-01
+                            + s2 * (2.72728123808534006489e-01
+                                + s2 * (2.30660745775561754067e-01
+                                    + s2 * 2.06975017800338417784e-01)))));
+            r += s_l * (s_h + ss);
+            let s2 = s_h * s_h;
+            let t_h = f64::clear_low_word(3.0 + s2 + r);
+            let t_l = r - ((t_h - 3.0) - s2);
+            // u + v = ss * (1 + ...)
+            let u = s_h * t_h;
+            let v = s_l * t_h + t_l * ss;
+            // 2 / (3 ln 2) * (ss + ...)
+            let p_h = f64::clear_low_word(u + v);
+            let p_l = v - (p_h - u);
+            let z_h = 9.61796700954437255859e-01 * p_h;
+            let z_l = -7.02846165095275826516e-09 * p_h + p_l * 9.61796693925975554329e-01 + dp_l;
+            // log2(ax) = (ss + ..) * 2 / (3 ln 2) = n + dp_h + z_h + z_l
+            let t = n as f64;
+            t1 = f64::clear_low_word(((z_h + z_l) + dp_h) + t);
+            t2 = z_l - (((t1 - t) - dp_h) - z_h);
+        }
+        // Split y into y1 + y2 and compute (y1 + y2) * (t1 + t2).
+        let y1 = f64::clear_low_word(y);
+        let p_l = (y - y1) * t1 + y * t2;
+        let mut p_h = y1 * t1;
+        let z = p_l + p_h;
+        let j = (z.to_bits() >> 32) as i32;
+        let i = z.to_bits() as i32;
+        if j >= 0x40900000 {
+            // z >= 1024
+            if (j - 0x40900000) | i != 0 {
+                return s * huge * huge;
+            }
+            if p_l + 8.0085662595372944372e-017 > z - p_h {
+                return s * huge * huge;
+            }
+        } else if (j & 0x7fffffff) >= 0x4090cc00 {
+            // z <= -1075
+            if ((j as u32) - 0xc090cc00) | (i as u32) != 0 {
+                return s * tiny * tiny;
+            }
+            if p_l <= z - p_h {
+                return s * tiny * tiny;
+            }
+        }
+        // 2^(p_h + p_l)
+        let i = j & 0x7fffffff;
+        let mut k = (i >> 20) - 0x3ff;
+        let mut n = 0;
+        if i > 0x3fe00000 {
+            // |z| > 0.5: n = [z + 0.5]
+            n = j + (0x00100000 >> ((k + 1) as u32));
+            k = ((n & 0x7fffffff) >> 20) - 0x3ff;
+            let t = f64::with_high_word(0.0, (n & !(0x000fffff >> (k as u32))) as u32);
+            n = ((n & 0x000fffff) | 0x00100000) >> ((20 - k) as u32);
+            if j < 0 {
+                n = -n;
+            }
+            p_h -= t;
+        }
+        let t = f64::clear_low_word(p_l + p_h);
+        let u = t * 6.93147182464599609375e-01;
+        let v = (p_l - (t - p_h)) * 6.93147180559945286227e-01 + t * -1.90465429995776804525e-09;
+        let mut z = u + v;
+        let w = v - (z - u);
+        let t = z * z;
+        let t1 = z
+            - t * (1.66666666666666019037e-01
+                + t * (-2.77777777770155933842e-03
+                    + t * (6.61375632143793436117e-05
+                        + t * (-1.65339022054652515390e-06 + t * 4.13813679705723846039e-08))));
+        let r = (z * t1) / (t1 - 2.0) - (w + z * w);
+        z = 1.0 - (r - z);
+        let j = f64::high_word(z) as i32 + (n << 20);
+        if j >> 20 <= 0 {
+            // Subnormal result
+            z = f64::scalbn(z, n);
+        } else {
+            z = f64::with_high_word(z, j as u32);
+        }
+        s * z
     }
 
     /// The cube root.
@@ -610,46 +847,83 @@ impl f64 {
     /// The length of the hypotenuse: `sqrt(self^2 + other^2)`, without
     /// overflowing in between.
     pub fn hypot(self, other: f64) -> f64 {
-        let a = self.abs();
-        let b = other.abs();
-        if a.is_infinite() || b.is_infinite() {
-            return 1.0 / 0.0;
+        // Arrange |x| >= |y|.
+        let mut ux = self.to_bits() & 0x7fffffffffffffff;
+        let mut uy = other.to_bits() & 0x7fffffffffffffff;
+        if ux < uy {
+            let t = ux;
+            ux = uy;
+            uy = t;
         }
-        if a != a || b != b {
-            return a + b;
+        let ex = (ux >> 52) as i64;
+        let ey = (uy >> 52) as i64;
+        let mut x = f64::from_bits(ux);
+        let mut y = f64::from_bits(uy);
+        // hypot(inf, nan) is inf.
+        if ey == 0x7ff {
+            return y;
         }
-        let big = a.max(b);
-        let small = a.min(b);
-        if big == 0.0 {
-            return 0.0;
+        if ex == 0x7ff || uy == 0 {
+            return x;
         }
-        let r = small / big;
-        big * (1.0 + r * r).sqrt()
+        if ex - ey > 64 {
+            return x + y;
+        }
+        // Scale so that the squares neither overflow nor underflow.
+        let mut z = 1.0;
+        if ex > 0x3ff + 510 {
+            z = f64::from_bits(0x6bb0000000000000);
+            x *= f64::from_bits(0x1430000000000000);
+            y *= f64::from_bits(0x1430000000000000);
+        } else if ey < 0x3ff - 450 {
+            z = f64::from_bits(0x1430000000000000);
+            x *= f64::from_bits(0x6bb0000000000000);
+            y *= f64::from_bits(0x6bb0000000000000);
+        }
+        let (hx, lx) = f64::exact_square(x);
+        let (hy, ly) = f64::exact_square(y);
+        z * (ly + lx + hy + hx).sqrt()
     }
 
     /// The hyperbolic sine.
     pub fn sinh(self) -> f64 {
+        let h = if self.is_sign_negative() { -0.5 } else { 0.5 };
         let a = self.abs();
-        let r = if a < 710.0 {
+        let w = f64::high_word(a);
+        if w < 0x40862e42 {
+            // |x| < ln(f64::MAX)
             let t = a.exp_m1();
-            if a < 1.0 { 0.5 * (t + t / (t + 1.0)) } else { 0.5 * (t + 1.0 - 1.0 / (t + 1.0)) }
-        } else {
-            let half = (0.5 * a).exp();
-            0.5 * half * half
-        };
-        if self < 0.0 { -r } else { r }
+            if w < 0x3ff00000 {
+                if w < 0x3ff00000 - (26 << 20) {
+                    return self;
+                }
+                return h * (2.0 * t - t * t / (t + 1.0));
+            }
+            return h * (t + t / (t + 1.0));
+        }
+        // |x| > ln(f64::MAX), or NaN
+        2.0 * h * f64::half_exp_large(a)
     }
 
     /// The hyperbolic cosine.
     pub fn cosh(self) -> f64 {
-        let a = self.abs();
-        if a < 710.0 {
-            let e = a.exp();
-            0.5 * (e + 1.0 / e)
-        } else {
-            let half = (0.5 * a).exp();
-            0.5 * half * half
+        let x = self.abs();
+        let w = f64::high_word(x);
+        if w < 0x3fe62e42 {
+            // |x| < ln(2)
+            if w < 0x3ff00000 - (26 << 20) {
+                return 1.0;
+            }
+            let t = x.exp_m1();
+            return 1.0 + t * t / (2.0 * (1.0 + t));
         }
+        if w < 0x40862e42 {
+            // |x| < ln(f64::MAX)
+            let t = x.exp();
+            return 0.5 * (t + 1.0 / t);
+        }
+        // |x| > ln(f64::MAX), or NaN
+        f64::half_exp_large(x)
     }
 
     /// The hyperbolic tangent.
@@ -749,6 +1023,130 @@ impl f64 {
 
     fn clear_low_word(x: f64) -> f64 {
         f64::from_bits(x.to_bits() & 0xffffffff00000000)
+    }
+
+    /// `x` with its high word replaced by `hi`.
+    fn with_high_word(x: f64, hi: u32) -> f64 {
+        f64::from_bits(((hi as u64) << 32) | (x.to_bits() & 0xffffffff))
+    }
+
+    /// `exp(x) / 2` for x >= ln(f64::MAX), where `exp(x)` overflows.
+    fn half_exp_large(x: f64) -> f64 {
+        // 2043 ln 2: k is odd, and `scale * scale` alone would overflow.
+        let scale = f64::from_bits(((0x3ff + 2043 / 2) as u64) << 52);
+        (x - f64::from_bits(0x40962066151add8b)).exp() * scale * scale
+    }
+
+    /// `x * x` as a sum of two numbers, exactly.
+    fn exact_square(x: f64) -> (f64, f64) {
+        let xc = x * 134217729.0;
+        let xh = x - xc + xc;
+        let xl = x - xh;
+        let hi = x * x;
+        (hi, xh * xh - hi + 2.0 * xh * xl + xl * xl)
+    }
+
+    /// `x = 2^k (1 + f)` with `1 + f` in [sqrt(2)/2, sqrt(2)], or the
+    /// result for 0, negative numbers, infinity, NaN and 1.
+    fn log_reduce(x: f64) -> Result<(i32, f64), f64> {
+        let mut x = x;
+        let mut bits = x.to_bits();
+        let mut hx = (bits >> 32) as u32;
+        let mut k: i32 = 0;
+        if hx < 0x00100000 || hx >> 31 > 0 {
+            if bits << 1 == 0 {
+                // ln(+-0) = -inf
+                return Err(-1.0 / (x * x));
+            }
+            if hx >> 31 > 0 {
+                // ln(negative) = NaN
+                return Err((x - x) / 0.0);
+            }
+            // Subnormal: scale up.
+            k -= 54;
+            x *= 18014398509481984.0;
+            bits = x.to_bits();
+            hx = (bits >> 32) as u32;
+        } else if hx >= 0x7ff00000 {
+            return Err(x);
+        } else if hx == 0x3ff00000 && bits << 32 == 0 {
+            return Err(0.0);
+        }
+        hx += 0x3ff00000 - 0x3fe6a09e;
+        k += (hx >> 20) as i32 - 0x3ff;
+        hx = (hx & 0x000fffff) + 0x3fe6a09e;
+        Ok((k, f64::from_bits(((hx as u64) << 32) | (bits & 0xffffffff)) - 1.0))
+    }
+
+    /// `ln(1 + f)` as `hi + lo`, with `hi` exact in its high word (for
+    /// `log2` and `log10`).
+    fn log_1pf(f: f64) -> (f64, f64) {
+        let hfsq = 0.5 * f * f;
+        let s = f / (2.0 + f);
+        let z = s * s;
+        let w = z * z;
+        let t1 = w
+            * (3.999999999940941908e-01
+                + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
+        let t2 = z
+            * (6.666666666666735130e-01
+                + w
+                    * (2.857142874366239149e-01
+                        + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
+        let r = t2 + t1;
+        let hi = f64::clear_low_word(f - hfsq);
+        (hi, f - hi - hfsq + s * (hfsq + r))
+    }
+
+    /// The tangent on [-pi/4, pi/4] of `x + y` (`y` is the tail of an
+    /// argument reduction), or `-1 / tan` if `odd`.
+    fn kernel_tan(x: f64, y: f64, odd: bool) -> f64 {
+        let pio4 = 7.85398163397448278999e-01;
+        let pio4_lo = 3.06161699786838301793e-17;
+        let hx = f64::high_word(x);
+        let big = (hx & 0x7fffffff) >= 0x3fe59428;
+        let negative = hx >> 31 != 0;
+        let mut x = x;
+        let mut y = y;
+        if big {
+            // |x| >= 0.6744
+            if negative {
+                x = -x;
+                y = -y;
+            }
+            x = (pio4 - x) + (pio4_lo - y);
+            y = 0.0;
+        }
+        let z = x * x;
+        let w = z * z;
+        let r = 1.33333333333201242699e-01
+            + w * (2.18694882948595424599e-02
+                + w * (3.59207910759131235356e-03
+                    + w * (5.88041240820264096874e-04
+                        + w * (7.81794442939557092300e-05 + w * -1.85586374855275456654e-05))));
+        let v = z
+            * (5.39682539762260521377e-02
+                + w * (8.86323982359930005737e-03
+                    + w * (1.45620945432529025516e-03
+                        + w * (2.46463134818469906812e-04
+                            + w * (7.14072491382608190305e-05 + w * 2.59073051863633712884e-05)))));
+        let s = z * x;
+        let r = y + z * (s * (r + v) + y) + s * 3.33333333333334091986e-01;
+        let w = x + r;
+        if big {
+            let s = if odd { -1.0 } else { 1.0 };
+            let v = s - 2.0 * (x + (r - w * w / (w + s)));
+            return if negative { -v } else { v };
+        }
+        if !odd {
+            return w;
+        }
+        // -1 / (x + r), computed accurately.
+        let w0 = f64::clear_low_word(w);
+        let v = r - (w0 - x);
+        let a = -1.0 / w;
+        let a0 = f64::clear_low_word(a);
+        a0 + a * (1.0 + a0 * w0 + a0 * v)
     }
 
     /// `x * 2^n`.
