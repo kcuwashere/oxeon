@@ -27,6 +27,23 @@ mod standalone;
 struct Cli {
     #[command(subcommand)]
     command: Command,
+    /// Enable experimental features (comma-separated), as `#![feature(..)]` does
+    #[arg(long, global = true, value_delimiter = ',', value_name = "FEATURES")]
+    experimental: Vec<String>,
+}
+
+/// `--experimental`, for every compile.
+static EXPERIMENTAL: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+
+/// Compile options: the features `--experimental` and `extra` enable.
+fn options(extra: &[String]) -> oxeon_compiler::Options {
+    let mut experimental = EXPERIMENTAL.get().cloned().unwrap_or_default();
+    for f in extra {
+        if !experimental.contains(f) {
+            experimental.push(f.clone());
+        }
+    }
+    oxeon_compiler::Options { experimental }
 }
 
 #[derive(Subcommand)]
@@ -171,6 +188,7 @@ fn main() -> ExitCode {
     // answer and exit.
     clap_complete::CompleteEnv::with_factory(Cli::command).complete();
     let cli = Cli::parse();
+    let _ = EXPERIMENTAL.set(cli.experimental.clone());
     if let Command::Completions { shell } = &cli.command {
         return completions(shell);
     }
@@ -238,7 +256,7 @@ fn main() -> ExitCode {
         }
         Command::Check { .. } => {
             let program = load(file);
-            match oxeon_compiler::compile_program(&program, "") {
+            match oxeon_compiler::compile_program_with(&program, "", &options(&[])) {
                 Ok(compiled) => report_program(&program, &compiled.warnings),
                 Err(errors) => report_program(&program, &errors),
             }
@@ -601,7 +619,7 @@ type CompileResult = Result<
 /// Loads and compiles `file`.
 fn compile_file(file: &std::path::Path) -> CompileResult {
     let program = load(file);
-    match oxeon_compiler::compile_program(&program, "") {
+    match oxeon_compiler::compile_program_with(&program, "", &options(&[])) {
         Ok(compiled) => Ok((program, compiled)),
         Err(errors) => Err((program, errors)),
     }

@@ -572,15 +572,20 @@ impl Parser<'_> {
         self.expect(T::Mod)?;
         let name = self.ident()?;
         if self.eat(T::Semi) {
-            return Some(ModItem { name, items: None });
+            return Some(ModItem {
+                name,
+                items: None,
+                inner_attrs: Vec::new(),
+            });
         }
         self.expect(T::OpenBrace)?;
-        self.inner_attrs()?;
+        let inner_attrs = self.inner_attrs()?;
         let items = self.items(true);
         self.expect(T::CloseBrace)?;
         Some(ModItem {
             name,
             items: Some(items),
+            inner_attrs,
         })
     }
 }

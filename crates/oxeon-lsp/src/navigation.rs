@@ -26,6 +26,8 @@ pub struct Analysis<'a> {
     pub types: TypeckResults,
     /// Borrow checker errors, once the file otherwise checks cleanly.
     pub borrow: Vec<oxeon_diagnostics::Diagnostic>,
+    /// Unknown experimental features, and uses of ones it doesn't enable.
+    pub features: Vec<oxeon_diagnostics::Diagnostic>,
     pub index: LineIndex<'a>,
 }
 
@@ -49,6 +51,14 @@ impl<'a> Analysis<'a> {
         } else {
             Vec::new()
         };
+        let features = oxeon_types::features::check(
+            &parse.file,
+            text,
+            &resolution,
+            &types,
+            doc_len as u32,
+            &[],
+        );
         resolution
             .references
             .extend(types.member_refs.iter().copied());
@@ -59,6 +69,7 @@ impl<'a> Analysis<'a> {
             resolution,
             types,
             borrow,
+            features,
             index: LineIndex::new(text),
         }
     }
@@ -118,11 +129,13 @@ impl<'a> Analysis<'a> {
         } else {
             &[]
         };
+        let features = if clean { &self.features[..] } else { &[] };
         self.parse
             .diagnostics
             .iter()
             .chain(resolution)
             .chain(types)
+            .chain(features)
             .chain(self.borrow.iter())
             .filter(|d| self.in_doc(d.span))
     }

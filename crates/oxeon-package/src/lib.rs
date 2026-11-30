@@ -55,6 +55,10 @@ pub struct Package {
     #[serde(default)]
     pub authors: Vec<String>,
     pub license: Option<String>,
+    /// Experimental features its code uses, as `#![feature(..)]` would
+    /// enable them.
+    #[serde(default)]
+    pub experimental: Vec<String>,
 }
 
 /// A dependency: `name = { path = "../name" }`.
@@ -415,6 +419,29 @@ impl Project {
     /// The package named `name`.
     pub fn package(&self, name: &str) -> Option<usize> {
         self.packages.iter().position(|p| p.name == name)
+    }
+
+    /// The experimental features package `index` and the packages it
+    /// depends on enable in `[package]`.
+    pub fn experimental(&self, index: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut stack = vec![index];
+        let mut seen = vec![false; self.packages.len()];
+        while let Some(i) = stack.pop() {
+            if std::mem::replace(&mut seen[i], true) {
+                continue;
+            }
+            let p = &self.packages[i];
+            if let Some(package) = &p.manifest.package {
+                for f in &package.experimental {
+                    if !out.contains(f) {
+                        out.push(f.clone());
+                    }
+                }
+            }
+            stack.extend(p.deps.iter().map(|d| d.1));
+        }
+        out
     }
 
     /// Where builds go: `target/` in the project's root.

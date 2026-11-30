@@ -1948,8 +1948,23 @@ impl<'a> Resolver<'a> {
         match self.lookup_in_module(self.current_module, name, ns, &mut HashSet::new()) {
             Res::NotFound => self
                 .extern_crate(self.current_module, name, ns)
-                .map_or(Res::NotFound, Res::Module),
+                .map(Res::Module)
+                .unwrap_or_else(|| self.lookup_prelude(name, ns)),
             found => found,
+        }
+    }
+
+    /// An item of the prelude (after the program, at the root), which
+    /// every module of a package sees, as in Rust.
+    fn lookup_prelude(&self, name: &str, ns: Ns) -> Res {
+        if self.closed_until == 0 {
+            return Res::NotFound;
+        }
+        match self.modules[0].names.get(ns, name) {
+            Some(def) if self.out.defs[def.0 as usize].name_span.start >= self.closed_until => {
+                self.as_module(Res::Def(def))
+            }
+            _ => Res::NotFound,
         }
     }
 

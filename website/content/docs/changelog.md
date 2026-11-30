@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Experimental features: `#![feature(name)]`, `experimental = [..]` in `[package]`, or `--experimental`. Items a prelude marks `#[unstable(feature = "..")]` (a game's, for its mods) need their feature (E0658); unknown features are errors (E0635). The language server reports both.
+- In a package, the prelude is visible from every module and dependency.
 - Standalone programs: in a package, `oxeon build` writes `target/<name>`, an executable that runs the program in its `[sandbox]` with nothing else installed (`--wasm` writes the module instead).
 - Packages: `oxeon new` and `oxeon init` make one (`oxeon.toml`, `src/main.ox` or `src/lib.ox`), and `oxeon check`, `build`, `run` and `fmt` without a file work on it. Path dependencies (`[dependencies] name = { path = ".." }`) and workspaces (`[workspace] members = [..]`). In a package, unknown names are errors (E0425, E0412, E0433). `oxeon run file.ox` calls `main` when no function is given.
 - Programs of several files: `mod name;` loads `name.ox` (or `name/mod.ox`) as in Rust, in `oxeon check`, `build` and `run`; errors point into the file they're about. In such a program, a path to an unknown crate is an error (E0433). `rand` is visible from every module, as a crate.
