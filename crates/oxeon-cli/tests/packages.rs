@@ -256,3 +256,28 @@ fn build_makes_a_standalone_executable() {
     let (_, again, _) = run(&d);
     assert_eq!(out, again);
 }
+
+#[test]
+fn experimental_features_are_checked() {
+    let d = fresh("features");
+    write(
+        &d.join("oxeon.toml"),
+        "[package]\nname = \"x\"\nexperimental = [\"hyperdrive\"]\n",
+    );
+    write(&d.join("src/main.ox"), "fn main() {}\n");
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("unknown feature `hyperdrive` (enabled in oxeon.toml or with --experimental)"),
+        "{err}"
+    );
+    write(&d.join("oxeon.toml"), "[package]\nname = \"x\"\n");
+    let (ok, _, err) = oxeon(&d, &["check", "--experimental", "warp"]);
+    assert!(!ok);
+    assert!(err.contains("unknown feature `warp`"), "{err}");
+    write(&d.join("src/main.ox"), "#![feature(warp)]\nfn main() {}\n");
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    let at = ["src", "main.ox:1:12"].join(std::path::MAIN_SEPARATOR_STR);
+    assert!(err.contains(&at), "{err}");
+}

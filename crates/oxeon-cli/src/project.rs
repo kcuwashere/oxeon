@@ -227,7 +227,8 @@ fn compile(
     target: Target,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
     let program = load(project, index, target)?;
-    match oxeon_compiler::compile_program(&program, "") {
+    let options = crate::options(&project.experimental(index));
+    match oxeon_compiler::compile_program_with(&program, "", &options) {
         Ok(compiled) => {
             crate::print_program_diagnostics(&program, &compiled.warnings);
             Ok((program, compiled))

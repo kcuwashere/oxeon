@@ -11,6 +11,7 @@
 //! external, opaque-layout declarations.
 
 pub mod check;
+pub mod features;
 pub mod prelude;
 pub mod resolve;
 

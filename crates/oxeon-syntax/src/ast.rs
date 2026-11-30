@@ -466,6 +466,9 @@ pub struct ModItem {
     pub name: Ident,
     /// `None` for `mod name;`, which loads `name.ox`.
     pub items: Option<Vec<Item>>,
+    /// `#![..]` at the start of its body (a crate's root, spliced in from
+    /// its file, keeps its `#![feature(..)]` here).
+    pub inner_attrs: Vec<Attribute>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

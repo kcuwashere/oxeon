@@ -21,6 +21,7 @@ pages = [
     "ownership-and-borrowing",
     "traits-and-generics",
     "standard-library",
+    "experimental-features",
 ]
 
 [[group]]

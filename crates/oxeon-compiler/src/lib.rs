@@ -178,8 +178,27 @@ pub fn compile(source: &str) -> Result<Compiled, Vec<Diagnostic>> {
 /// reported as errors at the start of the file, and its warnings and notes
 /// are dropped.
 pub fn compile_with_prelude(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
-    compile_own(source, prelude)
+    compile_own(source, prelude, &Options::default())
 }
+
+/// How to compile.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Options {
+    /// Experimental features to enable, besides those the code enables
+    /// with `#![feature(..)]` (see [`oxeon_types::features`]).
+    pub experimental: Vec<String>,
+}
+
+/// [`compile_with_prelude`], with options.
+pub fn compile_with_options(
+    source: &str,
+    prelude: &str,
+    options: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_own(source, prelude, options)
+}
+
+pub use oxeon_types::features::{FEATURES, Feature};
 
 /// Compiles a program of several files or crates (see [`sources`]), with
 /// `prelude` as in [`compile_with_prelude`]. Diagnostics' spans are in
@@ -189,13 +208,26 @@ pub fn compile_program(
     program: &sources::Program,
     prelude: &str,
 ) -> Result<Compiled, Vec<Diagnostic>> {
+    compile_program_with(program, prelude, &Options::default())
+}
+
+/// [`compile_program`], with options.
+pub fn compile_program_with(
+    program: &sources::Program,
+    prelude: &str,
+    options: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
     if !program.errors.is_empty() {
         return Err(program.errors.clone());
     }
-    compile_own(&program.text, prelude)
+    compile_own(&program.text, prelude, options)
 }
 
-fn compile_own(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>> {
+fn compile_own(
+    source: &str,
+    prelude: &str,
+    options: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
     let text = format!("{source}\n{}{prelude}", core_prelude());
     let end = source.len() as u32;
     let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {
@@ -215,7 +247,7 @@ fn compile_own(source: &str, prelude: &str) -> Result<Compiled, Vec<Diagnostic>>
             })
             .collect()
     };
-    match compile_text(&text, source.len()) {
+    match compile_text(&text, source.len(), options) {
         Ok(mut compiled) => {
             compiled.warnings = remap(compiled.warnings);
             Ok(compiled)
@@ -334,7 +366,11 @@ fn collect_fns<'a>(items: &'a [ast::Item], prefix: &str, out: &mut Vec<(String, 
 }
 
 /// Compiles `source`, whose first `own_len` bytes are the mod's own code.
-fn compile_text(source: &str, own_len: usize) -> Result<Compiled, Vec<Diagnostic>> {
+fn compile_text(
+    source: &str,
+    own_len: usize,
+    options: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
     let parsed = oxeon_syntax::parse(source);
     let diagnostics = parsed.diagnostics;
     // Resolve names only once the file parses; errors in a half-parsed file
@@ -350,6 +386,14 @@ fn compile_text(source: &str, own_len: usize) -> Result<Compiled, Vec<Diagnostic
     let mut diagnostics = resolution.diagnostics.clone();
     primitive_impls(&parsed.file.items, own_len, &mut diagnostics);
     diagnostics.extend(types.diagnostics.iter().cloned());
+    diagnostics.extend(oxeon_types::features::check(
+        &parsed.file,
+        source,
+        &resolution,
+        &types,
+        own_len as u32,
+        &options.experimental,
+    ));
     let (errors, mut warnings): (Vec<_>, Vec<_>) = diagnostics
         .into_iter()
         .partition(|d| d.severity == Severity::Error);

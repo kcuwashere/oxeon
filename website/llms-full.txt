@@ -1161,6 +1161,49 @@ info!("score {score:>5}, at {pos:?}, {:.1}% done", 12.345);
 
 `Entity` (with `Entity::PLACEHOLDER`), `Commands` and `EntityCommands`, `Time`, `App`, query filters (`With`, `Without`, `Changed`, `Added`), and `MessageReader`/`MessageWriter`: see the [Bevy](https://oxeon.dev/docs/latest/ecs-components/) pages.
 
+## Experimental features
+
+Page: https://oxeon.dev/docs/latest/experimental-features/
+
+Opting into parts of Oxeon, or of a game's API, that work but may still change: #![feature], experimental in oxeon.toml, and --experimental.
+
+Some parts of Oxeon, and of the API a game gives its mods, are experimental: they work, but their design may still change. Code has to opt into each one by name, so that it doesn't come to depend on them by accident.
+
+### Enabling a feature
+
+Any of these enables a feature:
+
+- `#![feature(name)]` at the top of a crate's root file: `src/main.ox` or `src/lib.ox` in a package, or a mod's file. Several are separated by commas: `#![feature(a, b)]`.
+- `experimental = ["name"]` in `[package]` in `oxeon.toml`. It applies to the package's program and library, and a dependency's list applies to the programs that use it.
+- `--experimental name` on the command line (`oxeon check`, `build` and `run`), for one command.
+
+```rust
+#![feature(warp)]
+
+fn jump(ship: &Ship) {
+    ship.engage();
+}
+```
+
+Using an experimental item without enabling its feature is an error (E0658) that names the feature and the three ways to enable it. Enabling a feature that doesn't exist is an error too (E0635), with the list of the ones that do. `#![feature(..)]` in a module other than a crate's root is an error: it applies to a whole crate.
+
+### The features
+
+The core language has no experimental features at the moment. New parts of the language, like iterators, will start out as experimental features and be listed here.
+
+### Marking a game's API as experimental
+
+A game can mark items of the Oxeon code it gives its mods (with `add_mod_source`) as experimental, so mods have to opt in:
+
+```rust
+#[unstable(feature = "warp", reason = "its range may change")]
+pub fn warp(distance: f32) -> f32 {
+    distance * 10.0
+}
+```
+
+Mods then enable `warp` with `#![feature(warp)]`. The `reason` is shown in the error. `#[unstable]` is only for these declarations (and Oxeon's own prelude): a mod or a package can't mark its own items.
+
 ## ECS components
 
 Page: https://oxeon.dev/docs/latest/ecs-components/
@@ -1906,6 +1949,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Experimental features: `#![feature(name)]`, `experimental = [..]` in `[package]`, or `--experimental`. Items a prelude marks `#[unstable(feature = "..")]` (a game's, for its mods) need their feature (E0658); unknown features are errors (E0635). The language server reports both.
+- In a package, the prelude is visible from every module and dependency.
 - Standalone programs: in a package, `oxeon build` writes `target/<name>`, an executable that runs the program in its `[sandbox]` with nothing else installed (`--wasm` writes the module instead).
 - Packages: `oxeon new` and `oxeon init` make one (`oxeon.toml`, `src/main.ox` or `src/lib.ox`), and `oxeon check`, `build`, `run` and `fmt` without a file work on it. Path dependencies (`[dependencies] name = { path = ".." }`) and workspaces (`[workspace] members = [..]`). In a package, unknown names are errors (E0425, E0412, E0433). `oxeon run file.ox` calls `main` when no function is given.
 - Programs of several files: `mod name;` loads `name.ox` (or `name/mod.ox`) as in Rust, in `oxeon check`, `build` and `run`; errors point into the file they're about. In such a program, a path to an unknown crate is an error (E0433). `rand` is visible from every module, as a crate.
