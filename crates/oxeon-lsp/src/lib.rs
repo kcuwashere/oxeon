@@ -517,6 +517,28 @@ impl LanguageServer {
                         &params.text_document.uri,
                         params.range,
                     ));
+                    // Assists.
+                    let offset = analysis.index.offset(params.range.start);
+                    if let Some((at, text)) = analysis.missing_arms(offset) {
+                        let at = analysis.index.position(at);
+                        actions.push(lsp_types::CodeActionOrCommand::CodeAction(
+                            lsp_types::CodeAction {
+                                title: "Add missing match arms".to_owned(),
+                                kind: Some(lsp_types::CodeActionKind::REFACTOR_REWRITE),
+                                edit: Some(lsp_types::WorkspaceEdit {
+                                    changes: Some(HashMap::from([(
+                                        params.text_document.uri.clone(),
+                                        vec![lsp_types::TextEdit {
+                                            range: lsp_types::Range::new(at, at),
+                                            new_text: text,
+                                        }],
+                                    )])),
+                                    ..Default::default()
+                                }),
+                                ..Default::default()
+                            },
+                        ));
+                    }
                     Some(actions)
                 })
             }
@@ -1342,6 +1364,59 @@ mod tests {
         assert_eq!(
             import["edit"]["changes"][&main][0]["newText"],
             "use crate::shapes::area;\n"
+        );
+    }
+
+    #[test]
+    fn missing_fields_and_match_arms_get_filled_in() {
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let uri = "inmemory://test/fill.ox";
+        let text = "struct P {\n    x: i32,\n    y: i32,\n}\n\nenum Dir {\n    Up,\n    Down(i32),\n    Side { far: bool },\n}\n\nfn f(d: Dir) -> i32 {\n    let p = P { x: 1 };\n    match d {\n        Dir::Up => p.x,\n    }\n}\n";
+        open(&mut server, uri, text);
+        let actions = |server: &mut LanguageServer, id: u32, line: u32, character: u32| {
+            let out = send(
+                server,
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/codeAction", "params": {
+                    "textDocument": {"uri": uri},
+                    "range": {"start": {"line": line, "character": character}, "end": {"line": line, "character": character}},
+                    "context": {"diagnostics": []}
+                }}),
+            );
+            out.into_iter().find(|m| m["id"] == id).unwrap()["result"].clone()
+        };
+        let edit = |action: &serde_json::Value| action["edit"]["changes"][uri][0].clone();
+        // `P { x: 1 }` gets `, y: todo!()` after its last field.
+        let fields = actions(&mut server, 2, 12, 14);
+        let fill = fields
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["title"] == "Add the missing fields")
+            .expect("a fix");
+        assert_eq!(edit(fill)["newText"], ", y: todo!()");
+        assert_eq!(
+            edit(fill)["range"]["start"],
+            serde_json::json!({"line": 12, "character": 20})
+        );
+        // The match gets the two other variants, before its `}`.
+        let arms = actions(&mut server, 3, 13, 6);
+        let add = arms
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["title"] == "Add missing match arms")
+            .expect("an assist");
+        assert_eq!(
+            edit(add)["newText"],
+            "        Dir::Down(..) => todo!(),\n        Dir::Side { .. } => todo!(),\n"
+        );
+        assert_eq!(
+            edit(add)["range"]["start"],
+            serde_json::json!({"line": 15, "character": 0})
         );
     }
 

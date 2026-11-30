@@ -3500,12 +3500,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         [init @ .., last] => format!("fields {} and {last}", init.join(", ")),
                         [] => unreachable!(),
                     };
+                    // `name: todo!()` for each, after the last field written.
+                    let filled: Vec<String> = declared
+                        .iter()
+                        .filter(|(n, _)| !given.contains(n))
+                        .map(|(n, _)| format!("{n}: todo!()"))
+                        .collect();
+                    let (at, text) = match fields.last() {
+                        Some(f) => (f.span.end, format!(", {}", filled.join(", "))),
+                        None => (
+                            span.end.saturating_sub(1),
+                            format!(" {} ", filled.join(", ")),
+                        ),
+                    };
                     self.diagnostics.push(
                         Diagnostic::error(
                             format!("missing {list} in initializer of `{type_name}`"),
                             span,
                         )
-                        .with_code("missing_fields"),
+                        .with_code("missing_fields")
+                        .with_fix(
+                            "Add the missing fields",
+                            Span::new(at, at),
+                            text,
+                        ),
                     );
                 }
             }

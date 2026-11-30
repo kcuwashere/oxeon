@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Quick fixes that fill in a struct literal's missing fields and a `match`'s missing enum variants (with `todo!()`).
 - **Run** and **Check** above a package's `main` (they run `oxeon run` / `oxeon check` in a terminal; `oxeon.cli.path` says where `oxeon` is), workspace symbol search (Ctrl+T), the call hierarchy, and a quick fix that imports a name defined elsewhere in the program.
 - Packages are analyzed as a whole: errors in all their files, and go to definition, find references, rename and hover across files.
 - `oxeon.toml`: problems as you type (unknown keys, package names, dependency folders, capabilities, sizes, experimental features), completion of tables, keys and values, and docs on hover. The extension starts in a folder with an `oxeon.toml`.

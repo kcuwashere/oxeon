@@ -2041,6 +2041,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Quick fixes: "Add the missing fields" (`y: todo!()` for each) on a struct literal missing some, and "Add missing match arms" (`Enum::Variant => todo!(),`) on a `match` over an enum without a catch-all arm.
 - The language server: **Run** and **Check** code lenses above a package's `main`, workspace symbol search, the call hierarchy (incoming and outgoing calls, across files), and a quick fix importing a name defined elsewhere in the program (`use crate::shapes::area;`).
 - The language server analyzes a package (or a mod with `mod name;`) as a whole: errors in all its files as you type, and go to definition, references, implementations, rename and hover across files and dependencies, with unsaved changes.
 - Iterators: the prelude's `Iterator` (implement `type Item` and `next`) with `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` and `collect`. `for` loops over any iterator. Ranges are values and iterators (`(1..=5).map(..).sum()`, `(0..n).rev()`), and `Vec` has `iter()` and `into_iter()`.

@@ -308,3 +308,149 @@ impl Analysis<'_> {
         out
     }
 }
+
+/// The innermost `match` whose span contains `offset`: its span, the
+/// scrutinee's span and its arms.
+fn match_at(file: &ast::SourceFile, offset: u32) -> Option<(Span, Span, Vec<ast::MatchArm>)> {
+    use oxeon_syntax::visit::{self, Visitor};
+    struct Find {
+        offset: u32,
+        found: Option<(Span, Span, Vec<ast::MatchArm>)>,
+    }
+    impl Visitor for Find {
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if let ast::ExprKind::Match { scrutinee, arms } = &e.kind
+                && e.span.start <= self.offset
+                && self.offset <= e.span.end
+            {
+                self.found = Some((e.span, scrutinee.span, arms.clone()));
+            }
+            visit::walk_expr(self, e);
+        }
+    }
+    let mut find = Find {
+        offset,
+        found: None,
+    };
+    find.visit_file(file);
+    find.found
+}
+
+impl Analysis<'_> {
+    /// "Add missing match arms": for a `match` on an enum at `offset` with
+    /// no catch-all arm, `Enum::Variant => todo!(),` for each variant no arm
+    /// names, before the `match`'s closing brace. The insertion point and
+    /// text.
+    pub fn missing_arms(&self, offset: u32) -> Option<(u32, String)> {
+        let (span, scrutinee, arms) = match_at(&self.parse.file, offset)?;
+        let mut ty = self.types.expr_types.get(&scrutinee)?;
+        while let oxeon_types::Ty::Ref(_, inner) = ty {
+            ty = inner;
+        }
+        let oxeon_types::Ty::Adt(enum_def, _) = ty else {
+            return None;
+        };
+        if self.resolution.def(*enum_def).kind != DefKind::Enum {
+            return None;
+        }
+        // The variants arms name; a catch-all arm covers everything.
+        let mut named = Vec::new();
+        fn covers(p: &ast::Pat, a: &Analysis, named: &mut Vec<DefId>) -> bool {
+            match &p.kind {
+                ast::PatKind::Wild => true,
+                ast::PatKind::Ident {
+                    name, sub: None, ..
+                } => {
+                    match a.resolution.use_at(name.span.start) {
+                        Some(d) if a.resolution.def(d).kind == DefKind::Variant => {
+                            named.push(d);
+                            false
+                        }
+                        // A binding: everything.
+                        _ => a
+                            .resolution
+                            .def_at(name.span.start)
+                            .is_some_and(|d| matches!(a.resolution.def(d).kind, DefKind::Local)),
+                    }
+                }
+                ast::PatKind::Path(path)
+                | ast::PatKind::TupleStruct { path, .. }
+                | ast::PatKind::Struct { path, .. } => {
+                    if let Some(last) = path.segments.last()
+                        && let Some(d) = a.resolution.use_at(last.ident.span.start)
+                    {
+                        named.push(d);
+                    }
+                    false
+                }
+                ast::PatKind::Or(alts) => alts.iter().any(|alt| covers(alt, a, named)),
+                ast::PatKind::Ref { pat, .. } => covers(pat, a, named),
+                _ => false,
+            }
+        }
+        for arm in &arms {
+            if arm.guard.is_none() && covers(&arm.pat, self, &mut named) {
+                return None;
+            }
+        }
+        // The enum's variants, in order, with their shapes.
+        let enum_name = &self.resolution.def(*enum_def).name;
+        let mut variants = Vec::new();
+        fn find_enum(items: &[Item], a: &Analysis, def: DefId, out: &mut Vec<(DefId, String)>) {
+            for item in items {
+                match &item.kind {
+                    ItemKind::Enum(e) if a.resolution.def_at(e.name.span.start) == Some(def) => {
+                        for v in &e.variants {
+                            let Some(vd) = a.resolution.def_at(v.name.span.start) else {
+                                continue;
+                            };
+                            let shape = match v.fields {
+                                ast::VariantData::Named(_) => " { .. }",
+                                ast::VariantData::Tuple(_) => "(..)",
+                                ast::VariantData::Unit => "",
+                            };
+                            out.push((vd, format!("{}{shape}", v.name.name)));
+                        }
+                    }
+                    ItemKind::Mod(m) => {
+                        if let Some(items) = &m.items {
+                            find_enum(items, a, def, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        find_enum(&self.parse.file.items, self, *enum_def, &mut variants);
+        let missing: Vec<&String> = variants
+            .iter()
+            .filter(|(d, _)| !named.contains(d))
+            .map(|(_, v)| v)
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        // On their own lines, indented like the arms (or a level in).
+        let close = span.end.checked_sub(1)?;
+        let line_start = self.text[..close as usize].rfind('\n').map_or(0, |i| i + 1);
+        let close_indent: String = self.text[line_start..close as usize]
+            .chars()
+            .take_while(|c| *c == ' ')
+            .collect();
+        let indent = arms
+            .first()
+            .map(|arm| {
+                let start = self.text[..arm.span.start as usize]
+                    .rfind('\n')
+                    .map_or(0, |i| i + 1);
+                self.text[start..arm.span.start as usize].to_owned()
+            })
+            .filter(|s| s.chars().all(|c| c == ' '))
+            .unwrap_or_else(|| format!("{close_indent}    "));
+        let mut text = String::new();
+        for v in missing {
+            text.push_str(&format!("{indent}{enum_name}::{v} => todo!(),\n"));
+        }
+        Some((line_start as u32, text))
+    }
+}
