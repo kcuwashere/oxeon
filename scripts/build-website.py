@@ -183,6 +183,8 @@ def markdown(text: str, code_labels: dict | None = None) -> tuple[str, list[tupl
                 label = "Oxeon (planned, not compiled yet)" if flag == "ignore" else "Oxeon"
             elif lang in ("sh", "shell", "console"):
                 label = "Terminal"
+            elif lang == "text" and flag in ("output", "error"):
+                label = "Output" if flag == "output" else "Error"
             out.append(code_window(code, lang, label))
             i = j + 1
             continue
@@ -245,7 +247,7 @@ def include_code(path: str, anchor: str | None) -> str:
 
 # ---- Page template ----
 
-NAV = [("/docs/latest/", "Docs"), ("/learn/", "Learn"), ("/examples/", "Examples"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
+NAV = [("/docs/latest/", "Docs"), ("/book/", "Book"), ("/learn/", "Learn"), ("/examples/", "Examples"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
 
 
 def page(path: str, title: str, description: str, body: str, section: str, canonical: str | None = None) -> str:
@@ -468,6 +470,93 @@ def read_docs() -> list[dict]:
     return pages
 
 
+# ---- The book ----
+
+def read_book() -> list[dict]:
+    """The chapters in book.toml order: slug, part, number, title, description, body."""
+    index = tomllib.loads((CONTENT / "book.toml").read_text())
+    chapters = []
+    for part in index["part"]:
+        for slug in part["chapters"]:
+            text = (CONTENT / "book" / f"{slug}.md").read_text()
+            title = re.match(r"# (.*)", text).group(1)
+            description = re.search(r"^> (.*)$", text, re.M).group(1)
+            body = re.sub(r"^> .*\n", "", text.split("\n", 1)[1], count=1, flags=re.M).strip()
+            chapters.append({"slug": slug, "part": part["title"], "number": len(chapters) + 1,
+                             "title": title, "description": description, "body": body})
+    return chapters
+
+
+def book_sidebar(chapters: list[dict], current: str | None) -> str:
+    parts, out = [], []
+    for c in chapters:
+        if c["part"] not in parts:
+            parts.append(c["part"])
+    for part in parts:
+        items = "".join(
+            f'<li><a href="/book/{c["slug"]}/"{" aria-current=\"page\"" if c["slug"] == current else ""}>'
+            f'{c["number"]}. {html.escape(c["title"])}</a></li>'
+            for c in chapters if c["part"] == part
+        )
+        out.append(f'<p class="docs-group">{html.escape(part)}</p><ul>{items}</ul>')
+    return (f'<nav class="docs-nav" aria-label="The Oxeon book">'
+            f'<p class="docs-version"><a href="/book/">The Oxeon book</a></p>{"".join(out)}</nav>')
+
+
+def build_book(chapters: list[dict]) -> dict[str, str]:
+    out = {}
+    for i, c in enumerate(chapters):
+        body, toc = markdown(c["body"])
+        prev = chapters[i - 1] if i > 0 else None
+        nxt = chapters[i + 1] if i + 1 < len(chapters) else None
+        pager = []
+        if prev:
+            pager.append(f'<a href="/book/{prev["slug"]}/">&larr; {prev["number"]}. {html.escape(prev["title"])}</a>')
+        if nxt:
+            pager.append(f'<a href="/book/{nxt["slug"]}/">{nxt["number"]}. {html.escape(nxt["title"])} &rarr;</a>')
+        toc_html = "".join(f'<li><a href="#{a}">{t}</a></li>' for a, t in toc)
+        toc_block = f'<nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul>{toc_html}</ul></nav>' if len(toc) > 2 else ""
+        content = f"""      <div class="docs-layout">
+      {book_sidebar(chapters, c["slug"])}
+      <div class="docs-main">
+      <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / {html.escape(c["part"])}</p>
+      <h1>{c["number"]}. {html.escape(c["title"])}</h1>
+      <p class="doc-lede">{inline(c["description"])}</p>
+      {toc_block}
+      <article class="prose">
+{body}
+      </article>
+      <nav class="pager-links" aria-label="More chapters">{"".join(pager)}</nav>
+      </div>
+      </div>"""
+        out[f"book/{c['slug']}/index.html"] = page(f"/book/{c['slug']}/", f"{c['title']} · The Oxeon book", c["description"], content, "Book")
+    parts = []
+    for c in chapters:
+        if c["part"] not in [p for p, _ in parts]:
+            parts.append((c["part"], []))
+        parts[-1][1].append(c)
+    sections = "".join(
+        f'<h2 id="{slugify(part)}">{html.escape(part)}</h2><ol class="book-contents" start="{cs[0]["number"]}">'
+        + "".join(f'<li><a href="/book/{c["slug"]}/">{html.escape(c["title"])}</a>: {inline(c["description"])}</li>' for c in cs)
+        + "</ol>"
+        for part, cs in parts
+    )
+    description = "The Oxeon book: learn the language from your first program to modding Bevy games, with examples the test suite runs."
+    content = f"""      <div class="docs-layout">
+      {book_sidebar(chapters, None)}
+      <div class="docs-main">
+      <p class="crumbs"><a href="/">Oxeon</a> / Book</p>
+      <h1>The Oxeon book</h1>
+      <p class="doc-lede">Learn Oxeon from your first program to mods for Bevy games. Read it in order, or jump to a chapter. Every program in it is compiled and run by the test suite, and its output is checked against what the book shows.</p>
+      <article class="prose">
+{sections}
+      </article>
+      </div>
+      </div>"""
+    out["book/index.html"] = page("/book/", "The Oxeon book", description, content, "Book")
+    return out
+
+
 def doc_versions(current: str) -> list[str]:
     """The versions with documentation: the current one and frozen earlier ones, newest first."""
     found = {p.name for p in (SITE / "docs").glob("*") if p.is_dir() and re.fullmatch(r"\d+\.\d+\.\d+", p.name)}
@@ -630,6 +719,7 @@ def build_llms_txt(examples: list[dict], description: str, docs: list[dict] | No
         "## Docs",
         "",
         f"- [Documentation]({ORIGIN}/docs/latest/): the language, its Bevy ECS integration, the sandbox and the compiler, page by page (versioned: /docs/<version>/)",
+        f"- [The Oxeon book]({ORIGIN}/book/): learning Oxeon from a first program to mods for Bevy games, chapter by chapter",
         *[f"  - [{d['title']}]({ORIGIN}/docs/latest/{d['slug']}/): {d['description']}" for d in (docs or [])],
         f"- [Language guide]({ORIGIN}/learn/): what Oxeon is, a first mod, how mods run, what works today, what's planned, and how it differs from Rust",
         f"- [Full documentation as plain text]({ORIGIN}/llms-full.txt): the guide and every example with its source code, in one file",
@@ -656,7 +746,7 @@ def build_llms_txt(examples: list[dict], description: str, docs: list[dict] | No
     return "\n".join(lines)
 
 
-def build_llms_full(guide: str, examples: list[dict], docs: list[dict] | None = None) -> str:
+def build_llms_full(guide: str, examples: list[dict], docs: list[dict] | None = None, book: list[dict] | None = None) -> str:
     parts = [
         "# Oxeon documentation",
         "",
@@ -678,6 +768,13 @@ def build_llms_full(guide: str, examples: list[dict], docs: list[dict] | None = 
         body = re.sub(r"^## ", "### ", body, flags=re.M)
         body = re.sub(r"^```oxeon(?:,(?:fragment|ignore))?$", "```rust", body, flags=re.M)
         parts += [f"## {d['title']}", "", f"Page: {ORIGIN}/docs/latest/{d['slug']}/", "", d["description"], "", strip_md_links(body), ""]
+    if book:
+        parts += ["# The Oxeon book", ""]
+    for c in book or []:
+        body = re.sub(r"^## ", "### ", c["body"], flags=re.M)
+        body = re.sub(r"^```oxeon(?:,\w+)?$", "```rust", body, flags=re.M)
+        body = re.sub(r"^```text,\w+$", "```text", body, flags=re.M)
+        parts += [f"## {c['number']}. {c['title']}", "", f"Page: {ORIGIN}/book/{c['slug']}/", "", c["description"], "", strip_md_links(body), ""]
     parts += [
         "# Examples",
         "",
@@ -769,6 +866,7 @@ def main() -> int:
     guide, title, description = read_guide()
     examples = tomllib.loads((CONTENT / "examples.toml").read_text())["example"]
     docs = read_docs()
+    book = read_book()
     current = versions()[0]
     # The current version's copy is written once, after the version bump.
     snapshot = release or not (SITE / "docs" / current).is_dir()
@@ -777,7 +875,7 @@ def main() -> int:
         "learn/index.html": build_learn(guide, title, description),
         "examples/index.html": build_example_index(examples),
         "llms.txt": build_llms_txt(examples, description, docs),
-        "llms-full.txt": build_llms_full(guide, examples, docs),
+        "llms-full.txt": build_llms_full(guide, examples, docs, book),
         "sitemap.xml": build_sitemap(
             [
                 ("/", last_changed("website/index.html")),
@@ -789,6 +887,8 @@ def main() -> int:
                 (f"/examples/{e['slug']}/", last_changed("website/content/examples.toml", *example_files(e)))
                 for e in examples
             ]
+            + [("/book/", last_changed("website/content/book.toml", "website/content/book"))]
+            + [(f"/book/{c['slug']}/", last_changed(f"website/content/book/{c['slug']}.md")) for c in book]
             + [("/docs/latest/", last_changed("website/content/docs.toml", "website/content/docs"))]
             + [(f"/docs/latest/{d['slug']}/", last_changed(f"website/content/docs/{d['slug']}.md")) for d in docs]
             + [
@@ -800,6 +900,7 @@ def main() -> int:
         "robots.txt": build_robots(),
     }
     out.update(build_docs(docs, current, snapshot))
+    out.update(build_book(book))
     out.update(kept_docs(current, snapshot))
     for i, ex in enumerate(examples):
         prev = examples[i - 1] if i > 0 else None

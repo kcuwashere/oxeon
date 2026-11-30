@@ -48,12 +48,17 @@ fn game_prelude() -> String {
 
 /// (page, line, kind, code) for each code block.
 fn blocks() -> Vec<(String, usize, String, String)> {
-    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../website/content/docs");
+    // The docs, and the book's mod examples.
+    let dirs = [
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../website/content/docs"),
+        concat!(env!("CARGO_MANIFEST_DIR"), "/../../website/content/book"),
+    ];
     let mut out = Vec::new();
-    let mut pages: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .flatten()
-        .map(|e| e.path())
+    let mut pages: Vec<_> = dirs
+        .iter()
+        .filter_map(|d| std::fs::read_dir(d).ok())
+        .flat_map(|d| d.flatten().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|e| e == "md"))
         .collect();
     pages.sort();
     for path in pages {

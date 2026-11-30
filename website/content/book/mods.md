@@ -1,0 +1,65 @@
+# Mods
+
+> What a mod is, how a game loads one, and a first mod that changes a game's units.
+
+Everything so far has been about programs that run on their own. Oxeon was made for something else as well: **mods** for games built with [Bevy](https://bevyengine.org/). A mod is an Oxeon file that a game loads while it runs. It adds behavior to the game: new rules, new enemies, a different score.
+
+If you know Bevy, a mod will look familiar. It's written the way a Bevy plugin is, with systems, queries, resources and commands, and it uses the game's own components by name.
+
+## The two sides
+
+There are two kinds of code here, written by different people.
+
+- **The game** is a Bevy app written in Rust. Its developers add the `oxeon` plugin and choose what mods may see.
+- **The mods** are `.ox` files. Their authors need only an editor: no Rust and no build step. The game compiles each mod itself, in the sandbox from [The sandbox](/book/the-sandbox/).
+
+This part of the book is mostly about the second side. The game's side is short. Here are the types used in this book's examples: two components, a resource and a message, as the docs' example game declares them.
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=types
+```
+
+The game adds Oxeon, and **exposes** each type it wants mods to use:
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=plugin
+```
+
+A mod can't see anything the game doesn't expose. `Transform` and `Time` are always there.
+
+## A first mod
+
+A mod is a file with a `plugin` function. The function has the same shape as a Bevy plugin function: it gets the `App` and registers the mod's systems.
+
+```oxeon
+fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
+    for (mut hp, regen) in &mut q {
+        hp.current = (hp.current + regen.per_sec * time.delta_secs()).min(hp.max);
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, regen);
+}
+```
+
+Each frame, `regen` gets every entity that has both a `Health` and a `Regen` component, and heals it a little, up to its maximum. `Health` and `Regen` aren't declared in the mod. They're the game's, and the compiler knows their fields from the game, so `hp.curent` would be an error, as it would in Rust.
+
+## Loading a mod
+
+A mod is a Bevy asset. The game loads one by spawning an `OxeonMod` with a handle to it:
+
+```rust file=crates/oxeon/examples/docs_game.rs anchor=load
+```
+
+The plugin compiles the mod and calls its `plugin` function. From then on, the mod's systems run with the game's. If the mod doesn't compile, the errors are logged with the source line, as rustc prints them, and the game goes on without it.
+
+## Writing mods in an editor
+
+The language server shows a mod's errors as you type, and it needs the game's types for that. For a mod inside the game's Rust crate (in `assets/mods/`, for example), it reads them from the game's source, with nothing to set up. For mods elsewhere, the game writes its bindings to a file the editor finds (see [Installation and setup](/docs/latest/installation/#give-editors-the-games-types)).
+
+The [playground](/play/) works the same way: it's a small Bevy game running in the browser, with the compiler and language server beside it. It's the quickest way to try the examples in this part of the book.
+
+## Summary
+
+- A game exposes components, resources and messages to mods. A mod uses them by name.
+- A mod is an `.ox` file with `pub fn plugin(app: &mut App)`, which registers its systems.
+- The game loads mods as assets and compiles them itself. A mod that doesn't compile is left out.

@@ -430,6 +430,8 @@ pub struct TypeckResults {
     pub fn_returns: HashMap<DefId, Ty>,
     /// Impls' associated types, for [`TypeckResults::normalize`].
     pub assoc_values: Vec<AssocValue>,
+    /// Generic parameters bounded by `Copy`: their values are copied.
+    pub copy_params: HashSet<DefId>,
     /// How many type parameters each trait has (`Sum<A>`: 1). A trait
     /// method's type arguments are `Self`, these, then its own.
     pub trait_generics: HashMap<DefId, usize>,
@@ -462,6 +464,7 @@ pub fn check(file: &ast::SourceFile, res: &Resolution) -> TypeckResults {
         assoc_values: tables.assoc_values.clone(),
         trait_generics: tables.trait_generics.clone(),
         trait_impls: tables.trait_impls.clone(),
+        copy_params: tables.copy_params.clone(),
         ..TypeckResults::default()
     };
     let mut bodies = Bodies {
@@ -566,6 +569,8 @@ struct Tables<'a> {
     trait_generics: HashMap<DefId, usize>,
     /// See [`TypeckResults::trait_impls`].
     trait_impls: Vec<TraitImpl>,
+    /// See [`TypeckResults::copy_params`].
+    copy_params: HashSet<DefId>,
     /// A bound's trait arguments: `Self::Item` in `S: Sum<Self::Item>`, by
     /// the parameter and the trait.
     bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
@@ -593,6 +598,7 @@ impl<'a> Tables<'a> {
             assoc_bounds: HashMap::new(),
             trait_generics: HashMap::new(),
             trait_impls: Vec::new(),
+            copy_params: HashSet::new(),
             bound_args: HashMap::new(),
             all_generics: res
                 .defs
@@ -678,6 +684,9 @@ impl<'a> Tables<'a> {
                 let Some(last) = path.segments.last() else {
                     continue;
                 };
+                if last.ident.name == "Copy" {
+                    self.copy_params.insert(def);
+                }
                 if let (
                     "Fn" | "FnMut" | "FnOnce",
                     Some(ast::GenericArgs::Parenthesized { inputs, output, .. }),
@@ -1876,8 +1885,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
             )
         {
             let mut derefs = 0;
+            // `&Box<T>` where `&T` is expected, too: a box is laid out like
+            // a reference, so it's the same deref.
             while let Ty::Ref(m1, ai) = &a
-                && let Ty::Ref(m3, inner) = self.shallow(ai)
+                && let Some((m3, inner)) = match self.shallow(ai) {
+                    Ty::Ref(m3, inner) => Some((m3, inner)),
+                    Ty::Box(inner) => Some((*m1, inner)),
+                    _ => None,
+                }
                 && (!*m2 || (*m1 && m3))
             {
                 a = Ty::Ref(m3, inner);
@@ -2185,7 +2200,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(d, args) => {
                 self.t.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
             }
-            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Param(_) | Ty::Box(_) => false,
+            Ty::Param(p) => self.t.copy_params.contains(p),
+            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Box(_) => false,
             Ty::Closure(_) => false,
             // Known once the type is: `vec![x; n]` of an `I::Item`.
             Ty::Assoc(..) => match self.t.normalize(ty) {
@@ -3034,7 +3050,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Param(g) => self.t.trait_bounds.get(g).is_some_and(|b| b.contains(&tr)),
             _ => false,
         };
-        implements.then(|| self.finalize(&Ty::Assoc(Box::new(ty.clone()), decl)))
+        // `deep`, not `finalize`: `for i in 0..n` keeps `i`'s integer type
+        // open, for later uses (`v[i]`: `usize`) to decide, as in Rust.
+        implements.then(|| self.deep(&Ty::Assoc(Box::new(ty.clone()), decl)))
     }
 
     /// Checks a call. `receiver` is the receiver's type for method calls.
@@ -3297,6 +3315,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 (Some(t), _) => self.lower(t),
                 (None, Some((ps, _))) if i < ps.len() => ps[i].clone(),
                 _ => self.fresh(VarKind::General),
+            };
+            // `|(a, b)|` on a `Zip`'s items: resolve `Item` before
+            // matching its parts.
+            let ty = match self.shallow(&ty) {
+                Ty::Assoc(..) => self.deep(&ty),
+                _ => ty,
             };
             self.pat(&p.pat, &ty, None);
             params.push(ty);

@@ -67,14 +67,28 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
         }
         b.captured.insert(capture.def, place);
     }
-    for p in &closure.params {
-        let PatKind::Ident {
-            name, sub: None, ..
-        } = &p.pat.kind
-        else {
-            return Err("takes a closure parameter pattern".to_owned());
-        };
-        b.bind(name)?;
+    // `|x|` binds `x`; `|(a, b)|` takes the argument, then its parts.
+    let mut patterns = Vec::new();
+    for (i, p) in closure.params.iter().enumerate() {
+        match &p.pat.kind {
+            PatKind::Ident {
+                name, sub: None, ..
+            } => {
+                b.bind(name)?;
+            }
+            _ => {
+                let ty = info
+                    .params
+                    .get(i)
+                    .map(|t| cx.types.normalize(&t.subst(subst)))
+                    .ok_or("takes a closure parameter of unknown type")?;
+                let arg = b.new_local(ty.clone(), None);
+                patterns.push((arg, ty, &p.pat));
+            }
+        }
+    }
+    for (arg, ty, pat) in patterns {
+        b.bind_pat(pat, Place::local(arg), ty)?;
     }
     let value = b.expr(&closure.body)?;
     Ok(b.finish(value, &ret, 1 + closure.params.len()))
@@ -530,6 +544,16 @@ impl Builder<'_> {
                 self.assign(Place::local(t), Rvalue::Use(value));
                 let mut place = Place::local(t);
                 place.projection.push(Projection::Deref);
+                // `&Box<T>` as `&T`: borrow what the box holds (`&**t`),
+                // rather than copying the box out from behind the reference.
+                if let Ty::Box(held) = *inner {
+                    place.projection.push(Projection::Deref);
+                    let r = self.temp(Ty::Ref(mutable, held.clone()));
+                    self.assign(Place::local(r), Rvalue::Ref(mutable, place));
+                    value = Operand::Copy(Place::local(r));
+                    ty = Ty::Ref(mutable, held);
+                    continue;
+                }
                 value = Operand::Copy(place);
                 ty = *inner;
             }
@@ -2362,15 +2386,21 @@ impl Builder<'_> {
         else {
             return Err("uses a `for` loop over something other than a range".to_owned());
         };
-        let PatKind::Ident {
-            name, sub: None, ..
-        } = &pat.kind
-        else {
-            return Err("uses a pattern in a `for` loop".to_owned());
+        // `for i in ..`, or `for _ in ..` (a counter no one reads).
+        let name = match &pat.kind {
+            PatKind::Ident {
+                name, sub: None, ..
+            } => Some(name),
+            PatKind::Wild => None,
+            _ => return Err("uses a pattern in a `for` loop".to_owned()),
         };
+        let counter_ty = self.ty(start)?;
         let start = self.expr(start)?;
         let end = self.expr(end)?;
-        let i = self.bind(name)?;
+        let i = match name {
+            Some(name) => self.bind(name)?,
+            None => self.temp(counter_ty),
+        };
         let ty = self.locals[i.index()].ty.clone();
         if !matches!(ty, Ty::Int(_)) {
             return Err("loops over something other than integers".to_owned());

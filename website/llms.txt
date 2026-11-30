@@ -9,6 +9,7 @@ These docs describe Oxeon 0.0.7 (the `oxeon` crates) and the VS Code extension 0
 ## Docs
 
 - [Documentation](https://oxeon.dev/docs/latest/): the language, its Bevy ECS integration, the sandbox and the compiler, page by page (versioned: /docs/<version>/)
+- [The Oxeon book](https://oxeon.dev/book/): learning Oxeon from a first program to mods for Bevy games, chapter by chapter
   - [Introduction to Oxeon](https://oxeon.dev/docs/latest/introduction/): What Oxeon is, what it's for, and what a mod looks like: a Rust-like language for modding Bevy games, compiled to sandboxed WebAssembly.
   - [Installation and setup](https://oxeon.dev/docs/latest/installation/): Add Oxeon to a Bevy game, expose components to mods, load a mod, and install the CLI and the VS Code extension.
   - [Packages and workspaces](https://oxeon.dev/docs/latest/packages/): Programs and libraries of several files: oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.

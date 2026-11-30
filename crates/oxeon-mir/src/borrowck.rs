@@ -133,7 +133,8 @@ impl Checker<'_> {
                 .get(id)
                 .is_none_or(|c| c.captures.iter().all(|cap| self.is_copy(&cap.stored_ty()))),
             // A box owns its value: moved, like Rust's.
-            Ty::Dyn(_) | Ty::Param(_) | Ty::Box(_) => false,
+            Ty::Param(p) => self.types.copy_params.contains(p),
+            Ty::Dyn(_) | Ty::Box(_) => false,
             // `I::Item` in generic code: moved, unless it's known.
             Ty::Assoc(..) => match self.types.normalize(ty) {
                 Ty::Assoc(..) => false,

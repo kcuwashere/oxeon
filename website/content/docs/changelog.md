@@ -8,6 +8,9 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- [The Oxeon book](/book/): the language, packages, the sandbox and modding Bevy games, chapter by chapter. Every example in it is compiled and run by the tests.
+- `Option` and `Result` are `Copy` when what they hold is, and a generic `T: Copy` is copied instead of moved, as in Rust.
+- `&Box<T>` coerces to `&T` (deref coercion through a box), `for _ in 0..n` compiles, and closures take patterns as parameters (`.map(|(a, b)| a * b)`), also on a `zip`'s items.
 - Quick fixes: "Add the missing fields" (`y: todo!()` for each) on a struct literal missing some, and "Add missing match arms" (`Enum::Variant => todo!(),`) on a `match` over an enum without a catch-all arm.
 - The language server: **Run** and **Check** code lenses above a package's `main`, workspace symbol search, the call hierarchy (incoming and outgoing calls, across files), and a quick fix importing a name defined elsewhere in the program (`use crate::shapes::area;`).
 - The language server analyzes a package (or a mod with `mod name;`) as a whole: errors in all its files as you type, and go to definition, references, implementations, rename and hover across files and dependencies, with unsaved changes.

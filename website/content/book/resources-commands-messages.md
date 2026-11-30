@@ -1,0 +1,143 @@
+# Resources, commands and messages
+
+> A mod's own components and resources, spawning and despawning with Commands, and messages between the game and mods.
+
+## A mod's own components
+
+A mod isn't limited to the game's components. A struct with `#[derive(Component)]` is a component of the mod's own. The mod can add it to any entity, the game's or its own:
+
+```oxeon
+#[derive(Component)]
+struct Poisoned {
+    per_sec: f32,
+}
+
+fn poison(time: Res<Time>, mut q: Query<(&mut Health, &Poisoned)>) {
+    for (mut hp, p) in &mut q {
+        hp.current -= p.per_sec * time.delta_secs();
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, poison);
+}
+```
+
+Only the mod that declares a component sees it. Its fields can be numbers, `bool`, `char`, `Entity`, and structs of those.
+
+## Commands
+
+A system can't add an entity or a component while it runs, because it's in the middle of looking at them. It queues the change with `Commands`, and the change is applied when the system returns:
+
+| Call | Does |
+|---|---|
+| `commands.spawn(component)` or `spawn((a, b))` | Spawns an entity with those components |
+| `.id()` | Gives the new entity's id |
+| `commands.entity(e).insert(component)` | Adds a component, or replaces it |
+| `commands.entity(e).despawn()` | Removes the entity |
+
+```oxeon
+#[derive(Component)]
+struct Poisoned {
+    per_sec: f32,
+}
+
+fn spread(mut commands: Commands, q: Query<(Entity, &Health), Without<Poisoned>>) {
+    for (e, hp) in &q {
+        if hp.current < 20.0 {
+            commands.entity(e).insert(Poisoned { per_sec: 1.0 });
+        }
+    }
+}
+
+fn spawn_enemies(mut commands: Commands) {
+    for _ in 0..3 {
+        commands.spawn((Health { current: 30.0, max: 30.0 }, Poisoned { per_sec: 0.5 }));
+    }
+}
+
+fn remove_dead(mut commands: Commands, q: Query<(Entity, &Health)>) {
+    for (e, hp) in &q {
+        if hp.current <= 0.0 {
+            commands.entity(e).despawn();
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Startup, spawn_enemies);
+    app.add_systems(Update, (spread, remove_dead));
+}
+```
+
+## Resources
+
+A **resource** is a single value shared by systems, rather than one per entity: a score, settings, a timer. `Res<T>` reads one and `ResMut<T>` changes it. `Score` is the game's resource. A mod declares its own with `#[derive(Resource)]` and adds it in `plugin`:
+
+```oxeon
+#[derive(Resource, Default)]
+struct Kills {
+    count: u32,
+}
+
+#[derive(Resource)]
+struct Bounty {
+    points: u32,
+}
+
+fn reward(
+    mut commands: Commands,
+    q: Query<(Entity, &Health)>,
+    mut kills: ResMut<Kills>,
+    bounty: Res<Bounty>,
+    mut score: ResMut<Score>,
+) {
+    for (e, hp) in &q {
+        if hp.current <= 0.0 {
+            commands.entity(e).despawn();
+            kills.count += 1;
+            score.points += bounty.points;
+        }
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.init_resource::<Kills>()
+        .insert_resource(Bounty { points: 10 })
+        .add_systems(Update, reward);
+}
+```
+
+`init_resource` starts a resource at its default (all zeros, which is why `Kills` derives `Default`). `insert_resource` gives it a starting value.
+
+## Messages
+
+A **message** is something that happened, sent by one system and read by others in the same frame or the next. `MessageWriter<M>` sends and `MessageReader<M>` reads. `Hit` is the game's message, so the game's own Rust systems see what a mod sends, and the other way round:
+
+```oxeon
+fn thorns(q: Query<&Health, With<Regen>>, mut hits: MessageWriter<Hit>) {
+    for hp in &q {
+        if hp.current > hp.max * 0.9 {
+            hits.write(Hit { damage: 2.0 });
+        }
+    }
+}
+
+fn score_hits(mut hits: MessageReader<Hit>, mut score: ResMut<Score>) {
+    for hit in hits.read() {
+        score.points += hit.damage as u32;
+    }
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, (thorns, score_hits).chain());
+}
+```
+
+A mod can declare its own message types with `#[derive(Message)]`. Mods that declare the same message the same way share it, so they can talk to each other.
+
+## Summary
+
+- `#[derive(Component)]` and `#[derive(Resource)]` declare a mod's own data. Only that mod sees it.
+- `Commands` queues spawning, inserting and despawning, applied after the system returns.
+- `Res` and `ResMut` read and change resources. `MessageWriter` and `MessageReader` send and read messages.

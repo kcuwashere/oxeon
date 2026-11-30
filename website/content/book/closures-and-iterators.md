@@ -1,0 +1,112 @@
+# Closures and iterators
+
+> Anonymous functions that capture their surroundings, and Rust's iterators: adapters, consumers, ranges and for loops.
+
+## Closures
+
+A closure is a function without a name, written `|params| body`. It can use the variables around it:
+
+```oxeon,program
+fn apply<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {
+    f(x)
+}
+
+fn main() {
+    let bonus = 10;
+    let add_bonus = |x| x + bonus;
+    println!("{} {}", add_bonus(5), apply(|x| x * x, 7));
+
+    let mut count = 0;
+    let mut tick = || count += 1;
+    tick();
+    tick();
+    println!("{count}");
+}
+```
+
+```text,output
+15 49
+2
+```
+
+A closure borrows what it uses (or borrows it mutably, if it changes it, like `tick`). `move |x| ..` takes it instead. A function takes a closure through a generic bounded by `Fn`, `FnMut` (it may change what it captured) or `FnOnce` (it may be called once).
+
+## Iterators
+
+An iterator gives values one at a time, from `next()`. Anything implementing `Iterator` gets the rest of the methods:
+
+```oxeon,program
+struct Countdown {
+    n: u32,
+}
+
+impl Iterator for Countdown {
+    type Item = u32;
+    fn next(&mut self) -> Option<u32> {
+        if self.n == 0 {
+            return None;
+        }
+        self.n -= 1;
+        Some(self.n + 1)
+    }
+}
+
+fn main() {
+    for x in (Countdown { n: 3 }) {
+        println!("{x}");
+    }
+    let evens: u32 = Countdown { n: 10 }.filter(|x| x % 2 == 0).sum();
+    println!("{evens}");
+}
+```
+
+```text,output
+3
+2
+1
+30
+```
+
+Ranges are iterators, and so are `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves):
+
+```oxeon,program
+fn main() {
+    let squares: Vec<u32> = (1..=5).map(|x| x * x).collect();
+    println!("{}", squares[4]);
+    let total: u32 = squares.iter().sum();
+    let biggest = squares.iter().max().unwrap();
+    println!("{total} {biggest}");
+    for (i, x) in squares.iter().enumerate().skip(3) {
+        println!("{i}: {x}");
+    }
+    let firsts: Vec<i32> = (0..10).step_by(4).collect();
+    println!("{}", firsts.len());
+}
+```
+
+```text,output
+25
+55 25
+3: 16
+4: 25
+3
+```
+
+Adapters make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` and, on ranges, `rev`. Nothing happens until something consumes them: `for`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` or `collect`.
+
+```oxeon,program
+fn main() {
+    let words = vec![3, 1, 4, 1, 5, 9, 2, 6];
+    let first_big = words.iter().position(|x| *x > 4).unwrap();
+    let all_small = words.iter().all(|x| *x < 10);
+    let product = (1..=5).fold(1, |acc, x| acc * x);
+    let pairs = (1..4).zip(10..20).map(|(a, b)| a * b).sum::<i32>();
+    println!("{first_big} {all_small} {product} {pairs}");
+}
+```
+
+```text,output
+4 true 120 68
+```
+
+`sum`, `product` and `collect` need to know the type they make: write it on the variable (`let total: u32 = ..`) or with `::<>` (`.sum::<i32>()`, `.collect::<Vec<_>>()`). `collect` makes a `Vec`.
