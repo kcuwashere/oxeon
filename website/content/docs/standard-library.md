@@ -25,7 +25,7 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ## Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `v[i]` (traps when out of range), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `binary_search`, `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 `Box<T>` and `Box<dyn Trait>`: see [Ownership and borrowing](/docs/latest/ownership-and-borrowing/).
 

@@ -657,7 +657,11 @@ fn log(world: &mut World, m: &LoadedMod, site: u32, args: &[(u32, u64)]) {
     let Some(site) = m.log_sites.get(site as usize) else {
         return;
     };
-    let text = render(&site.pieces, args);
+    // A log line each: `println!`'s newline is the line's end.
+    let mut text = render(&site.pieces, args);
+    if text.ends_with('\n') {
+        text.pop();
+    }
     let name = &m.path;
     match site.level {
         Level::Trace => bevy_log::trace!("[{name}] {text}"),

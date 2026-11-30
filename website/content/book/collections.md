@@ -36,7 +36,7 @@ fn main() {
 true
 ```
 
-`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`.
+`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`, and the methods that change a list, below.
 
 Reading an element that isn't there panics: the program stops, saying why and where, as a Rust program does:
 
@@ -54,6 +54,38 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
 ```
 
 `for x in &v` visits references to the elements, and `for x in &mut v` mutable references. `v.iter()` and `v.into_iter()` are iterators over them (see [Closures and iterators](/book/closures-and-iterators/)).
+
+Lists can be changed in the middle too, sorted and searched, as in Rust:
+
+```oxeon,program
+fn main() {
+    let mut v = vec![40, 10, 30];
+    v.insert(1, 20);
+    v.push(10);
+    let first = v.remove(0);
+    v.sort();
+    v.dedup();
+    for x in &v {
+        print!("{x} ");
+    }
+    println!("(removed {first})");
+    v.retain(|x| *x != 20);
+    v.extend(50..53);
+    println!("{} {} {}", v.len(), v.contains(&30), v.contains(&40));
+    match v.binary_search(&51) {
+        Ok(i) => println!("51 is at {i}"),
+        Err(i) => println!("51 would go at {i}"),
+    }
+}
+```
+
+```text,output
+10 20 30 (removed 40)
+5 true false
+51 is at 3
+```
+
+`sort` keeps equal elements in order, and `sort_by_key(|x| ..)` sorts by whatever the closure returns.
 
 A `Vec` of structs works the same way:
 

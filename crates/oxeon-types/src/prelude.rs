@@ -143,6 +143,170 @@ impl<T> Vec<T> {
     fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
     /// The elements to change, for `for x in v.iter_mut()`.
     pub fn iter_mut(&mut self) -> &mut Vec<T> { self }
+    /// The last element, to change, if there is one.
+    pub fn last_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { self.get_mut(self.len - 1) } }
+    /// The first element, to change, if there is one.
+    pub fn first_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
+    /// Inserts `value` at `index`, moving the elements after it along.
+    pub fn insert(&mut self, index: usize, value: T) {
+        if index > self.len { panic!("insertion index (is {}) should be <= len (is {})", index, self.len); }
+        if self.len == self.cap { self.grow(); }
+        let size = __size_of::<T>();
+        let at = self.ptr + index * size;
+        __copy(at + size, at, (self.len - index) * size);
+        __write(at, value);
+        self.len += 1;
+    }
+    /// Removes the element at `index` and returns it, moving the elements
+    /// after it back.
+    pub fn remove(&mut self, index: usize) -> T {
+        if index >= self.len { panic!("removal index (is {}) should be < len (is {})", index, self.len); }
+        let size = __size_of::<T>();
+        let at = self.ptr + index * size;
+        let value = __read(at);
+        __copy(at, at + size, (self.len - index - 1) * size);
+        self.len -= 1;
+        value
+    }
+    /// Removes the element at `index` and returns it, putting the last
+    /// element in its place (faster than `remove`; the order changes).
+    pub fn swap_remove(&mut self, index: usize) -> T {
+        if index >= self.len { panic!("swap_remove index (is {}) should be < len (is {})", index, self.len); }
+        let size = __size_of::<T>();
+        let at = self.ptr + index * size;
+        let value = __read(at);
+        self.len -= 1;
+        __copy(at, self.ptr + self.len * size, size);
+        value
+    }
+    /// Swaps the elements at `a` and `b`.
+    pub fn swap(&mut self, a: usize, b: usize) {
+        if a >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, a); }
+        if b >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, b); }
+        if a != b {
+            let size = __size_of::<T>();
+            let pa = self.ptr + a * size;
+            let pb = self.ptr + b * size;
+            let first: T = __read(pa);
+            __copy(pa, pb, size);
+            __write(pb, first);
+        }
+    }
+    /// Keeps the first `len` elements, dropping the rest.
+    pub fn truncate(&mut self, len: usize) { if len < self.len { self.len = len; } }
+    /// Reverses the order of the elements.
+    pub fn reverse(&mut self) {
+        let n = self.len;
+        let mut i = 0;
+        while i < n / 2 { self.swap(i, n - 1 - i); i += 1; }
+    }
+    /// Keeps only the elements for which `f` returns `true`, in order.
+    pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
+        let size = __size_of::<T>();
+        let mut kept = 0;
+        let mut i = 0;
+        while i < self.len {
+            if f(__ref(self.ptr + i * size)) {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// Adds every value of an iterator at the end.
+    pub fn extend<I: Iterator<Item = T>>(&mut self, iter: I) { for x in iter { self.push(x); } }
+    /// Moves every element of `other` to the end of this list, leaving
+    /// `other` empty.
+    pub fn append(&mut self, other: &mut Vec<T>) {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < other.len { self.push(__read(other.ptr + i * size)); i += 1; }
+        other.len = 0;
+    }
+    /// Whether an element equals `x`.
+    pub fn contains(&self, x: &T) -> bool where T: PartialEq {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len {
+            let e: &T = __ref(self.ptr + i * size);
+            if *e == *x { return true; }
+            i += 1;
+        }
+        false
+    }
+    /// Removes consecutive equal elements, keeping the first of each run.
+    pub fn dedup(&mut self) where T: PartialEq {
+        if self.len < 2 { return; }
+        let size = __size_of::<T>();
+        let mut kept = 1;
+        let mut i = 1;
+        while i < self.len {
+            let last: &T = __ref(self.ptr + (kept - 1) * size);
+            let e: &T = __ref(self.ptr + i * size);
+            if *e != *last {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// Sorts the elements, smallest first, keeping equal ones in order
+    /// (a merge sort, as Rust's `sort` is).
+    pub fn sort(&mut self) where T: Ord { self.merge_sort(|a: &T, b: &T| *a < *b); }
+    /// Sorts the elements (as `sort`; there's no faster unstable sort yet).
+    pub fn sort_unstable(&mut self) where T: Ord { self.merge_sort(|a: &T, b: &T| *a < *b); }
+    /// Sorts the elements by the key `f` gives each, smallest first.
+    pub fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) {
+        self.merge_sort(|a: &T, b: &T| f(a) < f(b));
+    }
+    /// Where `x` is in this sorted list: `Ok(index)` if it's there, or
+    /// `Err(index)` where it would go.
+    pub fn binary_search(&self, x: &T) -> Result<usize, usize> where T: Ord {
+        let size = __size_of::<T>();
+        let mut lo = 0;
+        let mut hi = self.len;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let e: &T = __ref(self.ptr + mid * size);
+            if *e == *x { return Ok(mid); }
+            if *e < *x { lo = mid + 1; } else { hi = mid; }
+        }
+        Err(lo)
+    }
+    /// A stable bottom-up merge sort: `less(a, b)` says `a` goes first.
+    fn merge_sort<F: FnMut(&T, &T) -> bool>(&mut self, mut less: F) {
+        let n = self.len;
+        if n < 2 { return; }
+        let size = __size_of::<T>();
+        let buf = __alloc(__array_bytes::<T>(n), __align_of::<T>());
+        let mut src = self.ptr;
+        let mut dst = buf;
+        let mut width = 1;
+        while width < n {
+            let mut lo = 0;
+            while lo < n {
+                let mid = if lo + width < n { lo + width } else { n };
+                let hi = if lo + 2 * width < n { lo + 2 * width } else { n };
+                let mut i = lo;
+                let mut j = mid;
+                let mut k = lo;
+                while k < hi {
+                    let right = j < hi && (i >= mid || less(__ref(src + j * size), __ref(src + i * size)));
+                    if right { __copy(dst + k * size, src + j * size, size); j += 1; }
+                    else { __copy(dst + k * size, src + i * size, size); i += 1; }
+                    k += 1;
+                }
+                lo = hi;
+            }
+            let t = src;
+            src = dst;
+            dst = t;
+            width *= 2;
+        }
+        if src != self.ptr { __copy(self.ptr, src, n * size); }
+    }
     fn grow(&mut self) {
         let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
         let ptr = __alloc(__array_bytes::<T>(cap), __align_of::<T>());

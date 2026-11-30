@@ -16,9 +16,10 @@ pub enum Level {
     Info,
     Warn,
     Error,
-    /// `println!` and `print!`.
+    /// `println!` and `print!`, to standard output. The message ends with
+    /// `\n` for `println!`.
     Print,
-    /// `eprintln!` and `eprint!`.
+    /// `eprintln!` and `eprint!`, to standard error.
     EPrint,
     /// `panic!`, `unreachable!`, `todo!` and `unimplemented!`: the message
     /// the program stops with.

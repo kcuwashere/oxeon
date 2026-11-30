@@ -102,9 +102,13 @@ pub enum Ty {
     Query(Vec<(bool, Ty)>),
     /// A generic parameter, or `Self` inside a trait.
     Param(DefId),
-    /// The type of one closure expression, by the start of its span. Its
-    /// signature and captures are in [`TypeckResults::closures`].
-    Closure(u32),
+    /// The type of one closure expression, by the start of its span, with
+    /// the generic arguments of the function it's in (one for each of
+    /// [`ClosureInfo::generics`]; none outside generic code). Its signature
+    /// and captures are in [`TypeckResults::closures`], in terms of those
+    /// generics: each instance of a generic function has its own closure
+    /// type.
+    Closure(u32, Vec<Ty>),
     /// The prelude's `Box<T>`: a pointer that owns its value. It's laid out
     /// like a reference (`Box<dyn Trait>` like `&dyn Trait`), but moved, not
     /// copied.
@@ -182,7 +186,7 @@ impl Ty {
                     format!("Query<({})>", items.join(", "))
                 }
             }
-            Ty::Closure(_) => "{closure}".to_owned(),
+            Ty::Closure(..) => "{closure}".to_owned(),
             Ty::Dyn(t) => format!("dyn {}", res.def(*t).name),
             Ty::Assoc(t, d) => format!("{}::{}", t.display(res), res.def(*d).name),
             Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
@@ -205,6 +209,7 @@ impl Ty {
             Ty::Range(t) => Ty::Range(Box::new(t.subst(map))),
             Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, t.subst(map))).collect()),
             Ty::Assoc(t, d) => Ty::Assoc(Box::new(t.subst(map)), *d),
+            Ty::Closure(id, args) => Ty::Closure(*id, args.iter().map(|t| t.subst(map)).collect()),
             t => t.clone(),
         }
     }
@@ -286,6 +291,9 @@ pub fn is_entity(ty: &Ty, res: &Resolution) -> bool {
 /// with their types, in order of first use.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClosureInfo {
+    /// The generic parameters of the function the closure is in, in a fixed
+    /// order (by id): what [`Ty::Closure`]'s arguments stand for.
+    pub generics: Vec<DefId>,
     pub params: Vec<Ty>,
     pub ret: Ty,
     pub captures: Vec<Capture>,
@@ -1818,7 +1826,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .all(|(a, b)| self.unify(a, b))
             }
             (Ty::FnDef(x), Ty::FnDef(y)) | (Ty::Param(x), Ty::Param(y)) => x == y,
-            (Ty::Closure(x), Ty::Closure(y)) => x == y,
+            (Ty::Closure(x, _), Ty::Closure(y, _)) => x == y,
             (Ty::Dyn(x), Ty::Dyn(y)) => x == y,
             (Ty::Assoc(x, d1), Ty::Assoc(y, d2)) => d1 == d2 && self.unify(x, y),
             (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && self.unify(x, y),
@@ -2147,6 +2155,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         for (id, info) in &self.closures {
             let info = ClosureInfo {
+                generics: info.generics.clone(),
                 params: info.params.iter().map(|t| self.finalize(t)).collect(),
                 ret: self.finalize(&info.ret),
                 captures: info
@@ -2214,7 +2223,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             Ty::Param(p) => self.t.copy_params.contains(p),
             Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Box(_) => false,
-            Ty::Closure(_) => false,
+            Ty::Closure(..) => false,
             // Known once the type is: `vec![x; n]` of an `I::Item`.
             Ty::Assoc(..) => match self.t.normalize(ty) {
                 Ty::Assoc(..) => false,
@@ -2470,7 +2479,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.explicit_type_args = explicit;
                         self.call(def, args, None, e.span)
                     }
-                    Ty::Closure(id) => {
+                    Ty::Closure(id, _) => {
                         let (params, ret) = match self.closures.get(&id) {
                             Some(info) => (info.params.clone(), info.ret.clone()),
                             None => (Vec::new(), Ty::Unknown),
@@ -3214,7 +3223,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             // The closure's signature decides the bound's types (`U` in
             // `map<U, F: FnOnce(T) -> U>`).
-            if let (Some((bparams, bret)), Ty::Closure(id)) = (bound, self.deep(&t))
+            if let (Some((bparams, bret)), Ty::Closure(id, _)) = (bound, self.deep(&t))
                 && let Some(info) = self.closures.get(&id).cloned()
             {
                 for (a, b) in info.params.iter().zip(&bparams) {
@@ -3363,6 +3372,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.closures.insert(
             id,
             ClosureInfo {
+                generics: self.closure_generics(),
                 params: params.clone(),
                 ret: ret.clone(),
                 captures: Vec::new(),
@@ -3401,7 +3411,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if let Some(info) = self.closures.get_mut(&id) {
             info.captures = captures;
         }
-        Ty::Closure(id)
+        Ty::Closure(
+            id,
+            self.closure_generics().into_iter().map(Ty::Param).collect(),
+        )
+    }
+
+    /// The generic parameters a closure here can use, in a fixed order.
+    fn closure_generics(&self) -> Vec<DefId> {
+        let mut generics: Vec<DefId> = self.allowed.iter().copied().collect();
+        generics.sort();
+        generics
     }
 
     fn field(&mut self, base: &Ty, name: &ast::Ident) -> Ty {

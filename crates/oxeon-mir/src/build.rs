@@ -51,7 +51,12 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
     let info = cx.types.closures.get(&id).ok_or("has an untyped closure")?;
     let ret = cx.types.normalize(&info.ret.subst(subst));
     let mut b = Builder::new(cx, ret.clone(), subst);
-    let env = b.new_local(Ty::Closure(id), Some("env".to_owned()));
+    let generics = info
+        .generics
+        .iter()
+        .map(|g| subst.get(g).cloned().unwrap_or(Ty::Param(*g)))
+        .collect();
+    let env = b.new_local(Ty::Closure(id, generics), Some("env".to_owned()));
     // A `move` closure may change its own copies.
     b.locals[env.index()].mutable = true;
     b.env = Some(env);
@@ -657,8 +662,8 @@ impl Builder<'_> {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
             }
-            ExprKind::Call { func, args } if matches!(self.ty(func)?, Ty::Closure(_)) => {
-                let Ty::Closure(id) = self.ty(func)? else {
+            ExprKind::Call { func, args } if matches!(self.ty(func)?, Ty::Closure(..)) => {
+                let Ty::Closure(id, generics) = self.ty(func)? else {
                     unreachable!("matched above")
                 };
                 let closure = self.place_or_temp(func)?;
@@ -670,6 +675,7 @@ impl Builder<'_> {
                 let target = self.new_block();
                 self.terminate(Terminator::CallClosure {
                     closure: id,
+                    generics,
                     args: operands,
                     dest: Place::local(dest),
                     target,
@@ -975,9 +981,15 @@ impl Builder<'_> {
                 Ok(Operand::unit())
             }
             ExprKind::MacroCall(ast::MacroCall {
+                path,
                 args: Some(ast::MacroArgs::Format(f)),
                 ..
-            }) => self.log_macro(f.level, &f.pieces, &f.args),
+            }) => {
+                // `println!` ends its line; `print!` doesn't.
+                let name = path.segments.last().map_or("", |s| s.ident.name.as_str());
+                let line = matches!(name, "println" | "eprintln");
+                self.log_macro(f.level, &f.pieces, &f.args, line)
+            }
             ExprKind::MacroCall(ast::MacroCall {
                 args: Some(args), ..
             }) => self.vec_macro(e, args),
@@ -1488,9 +1500,13 @@ impl Builder<'_> {
         level: format::Level,
         pieces: &[ast::FormatPiece],
         args: &[ast::Expr],
+        newline: bool,
     ) -> Result<Operand> {
         let mut out = LogArgs::default();
         self.format_pieces(pieces, args, &mut out)?;
+        if newline {
+            out.text("\n");
+        }
         let site = format::Site {
             level,
             pieces: out.pieces,

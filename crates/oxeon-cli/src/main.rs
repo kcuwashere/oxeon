@@ -534,14 +534,19 @@ fn failure(
         )
 }
 
-/// A message the function logged: `println!` to stdout, everything else to
-/// stderr, with its level.
+/// A message the function logged: `print!` and `println!` to stdout as
+/// they are (`println!`'s ends with its newline), everything else to stderr,
+/// with its level.
 fn print_log(site: &oxeon_compiler::format::Site, args: &[(u32, u64)]) {
     use oxeon_compiler::format::{Level, render};
+    use std::io::Write;
     let text = render(&site.pieces, args);
     match site.level {
-        Level::Print => println!("{text}"),
-        Level::EPrint => eprintln!("{text}"),
+        Level::Print => {
+            print!("{text}");
+            let _ = std::io::stdout().flush();
+        }
+        Level::EPrint => eprint!("{text}"),
         level => eprintln!("{}: {text}", level.name()),
     }
 }

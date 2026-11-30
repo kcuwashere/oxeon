@@ -1,0 +1,213 @@
+//! `Vec`'s methods for changing lists (insert, remove, sort, ...), closures
+//! inside generic functions, and `print!` without a newline.
+
+use oxeon_compiler::format::{Level, render};
+use oxeon_runtime::{HostCall, Runtime, RuntimeConfig, Value};
+
+fn compile(src: &str) -> oxeon_compiler::Compiled {
+    let compiled = match oxeon_compiler::compile(src) {
+        Ok(c) => c,
+        Err(e) => panic!("{e:#?}"),
+    };
+    let notes: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(notes.is_empty(), "{notes:#?}");
+    compiled
+}
+
+/// Calls `function`: its result, and what it printed (or why it failed).
+fn run(compiled: &oxeon_compiler::Compiled, function: &str) -> (Option<Value>, String) {
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call(function, &[]);
+    let calls = instance.take_host_calls();
+    let mut out = String::new();
+    for call in &calls {
+        if let HostCall::Log { site, args } = call {
+            let site = &compiled.log_sites[*site as usize];
+            assert!(matches!(site.level, Level::Print), "{site:?}");
+            out.push_str(&render(&site.pieces, args));
+        }
+    }
+    match result {
+        Ok(v) => (v.first().copied(), out),
+        Err(e) => {
+            let message = match HostCall::panic_in(&calls) {
+                Some((site, args)) => render(&compiled.log_sites[site as usize].pieces, args),
+                None => e.to_string(),
+            };
+            (None, format!("{out}error: {message}"))
+        }
+    }
+}
+
+const VEC: &str = r#"
+fn show(v: &Vec<i32>) {
+    for x in v {
+        print!("{x} ");
+    }
+    println!("|");
+}
+
+pub fn changes() {
+    let mut v = vec![5, 3, 8, 1];
+    v.insert(0, 7);
+    v.insert(5, 2);
+    show(&v);
+    let removed = v.remove(1);
+    println!("{removed}");
+    v.swap(0, 4);
+    show(&v);
+    let last = v.swap_remove(0);
+    println!("{last}");
+    show(&v);
+    v.reverse();
+    show(&v);
+    v.truncate(2);
+    show(&v);
+    v.extend(10..13);
+    let mut more = vec![100];
+    v.append(&mut more);
+    show(&v);
+    println!("{}", more.len());
+    *v.first_mut().unwrap() += 1;
+    *v.last_mut().unwrap() += 1;
+    show(&v);
+}
+
+pub fn sorting() {
+    let mut v = vec![5, 3, 8, 1, 9, 2, 8, 3];
+    v.sort();
+    show(&v);
+    v.dedup();
+    show(&v);
+    println!("{} {}", v.contains(&9), v.contains(&4));
+    match v.binary_search(&8) {
+        Ok(i) => println!("found {i}"),
+        Err(i) => println!("not found {i}"),
+    }
+    match v.binary_search(&4) {
+        Ok(i) => println!("found {i}"),
+        Err(i) => println!("not found {i}"),
+    }
+    v.retain(|x| x % 2 == 1);
+    show(&v);
+    // Stable: equal keys keep their order.
+    let mut pairs = vec![(3, 1), (1, 2), (3, 0), (2, 5)];
+    pairs.sort_by_key(|p| p.0);
+    for p in &pairs {
+        print!("{}{} ", p.0, p.1);
+    }
+    println!();
+    let mut big = Vec::new();
+    let mut x: u32 = 7;
+    for _ in 0..200 {
+        x = (x * 1103515245 + 12345) % 1000;
+        big.push(x);
+    }
+    big.sort_unstable();
+    let mut sorted = true;
+    for i in 1..big.len() {
+        if big[i - 1] > big[i] {
+            sorted = false;
+        }
+    }
+    println!("{sorted} {}", big.len());
+}
+
+pub fn bad_remove() {
+    let mut v = vec![1, 2, 3];
+    v.remove(5);
+}
+
+pub fn bad_insert() {
+    let mut v = vec![1];
+    v.insert(3, 0);
+}
+"#;
+
+#[test]
+fn vec_changes() {
+    let c = compile(VEC);
+    assert_eq!(
+        run(&c, "changes").1,
+        "7 5 3 8 1 2 |\n5\n2 3 8 1 7 |\n2\n7 3 8 1 |\n1 8 3 7 |\n1 8 |\n1 8 10 11 12 100 |\n0\n2 8 10 11 12 101 |\n"
+    );
+}
+
+#[test]
+fn vec_sorting_and_searching() {
+    let c = compile(VEC);
+    assert_eq!(
+        run(&c, "sorting").1,
+        "1 2 3 3 5 8 8 9 |\n1 2 3 5 8 9 |\ntrue false\nfound 4\nnot found 3\n1 3 5 9 |\n12 25 31 30 \ntrue 200\n"
+    );
+}
+
+#[test]
+fn bad_indices_panic_as_in_rust() {
+    let c = compile(VEC);
+    assert_eq!(
+        run(&c, "bad_remove").1,
+        "error: panicked: removal index (is 5) should be < len (is 3)"
+    );
+    assert_eq!(
+        run(&c, "bad_insert").1,
+        "error: panicked: insertion index (is 3) should be <= len (is 1)"
+    );
+}
+
+#[test]
+fn closures_in_generic_functions() {
+    let c = compile(
+        r#"
+        fn apply<F: FnMut(&i32, &i32) -> bool>(mut less: F) -> bool {
+            less(&1, &2)
+        }
+        // A closure that captures a generic closure, called from another
+        // generic function.
+        fn by_key<K: Ord, F: FnMut(&i32) -> K>(mut f: F) -> bool {
+            apply(|a: &i32, b: &i32| f(a) < f(b))
+        }
+        // A closure whose parameters are of a generic type.
+        fn largest<T: Copy + PartialOrd>(v: &Vec<T>) -> T {
+            let mut best = v[0];
+            v.iter().for_each(|x| {
+                if *x > best {
+                    best = *x;
+                }
+            });
+            best
+        }
+        pub fn keyed() -> bool {
+            by_key(|x| *x * 2) && !by_key(|x| -*x)
+        }
+        pub fn biggest() -> f32 {
+            let a = largest(&vec![3, 9, 4]);
+            let b = largest(&vec![1.5, 0.5]);
+            a as f32 + b
+        }
+        "#,
+    );
+    assert_eq!(run(&c, "keyed").0, Some(Value::I32(1)));
+    assert_eq!(run(&c, "biggest").0, Some(Value::F32(10.5)));
+}
+
+#[test]
+fn print_has_no_newline() {
+    let c = compile(
+        r#"
+        pub fn f() {
+            print!("a");
+            print!("b{}", 1);
+            println!();
+            println!("c");
+        }
+        "#,
+    );
+    assert_eq!(run(&c, "f").1, "ab1\nc\n");
+}

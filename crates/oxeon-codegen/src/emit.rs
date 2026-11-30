@@ -560,11 +560,12 @@ impl Emitter<'_, '_> {
             }
             Terminator::CallClosure {
                 closure,
+                generics,
                 args,
                 dest,
                 target,
             } => {
-                let index = self.calls.borrow_mut().closure(*closure)?;
+                let index = self.calls.borrow_mut().closure(*closure, generics)?;
                 self.call(index, args, dest)?;
                 self.branch(x, *target)?;
             }

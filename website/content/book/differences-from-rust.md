@@ -60,4 +60,4 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ## Vec
 
-`Vec` has `new`, `with_capacity`, `push`, `pop`, `len`, `is_empty`, `capacity`, `clear`, `first`, `last`, `get`, `get_mut`, `iter`, `iter_mut`, `into_iter` and indexing. Others, such as `insert`, `remove`, `contains`, `extend` and `sort`, are planned.
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `clone`, `sort_by` (it needs `Ordering`), `drain`, `split_off`, and the slice methods (`windows`, `chunks`, `join`). `contains`, `sort` and their kind compare with `==` and `<`, so they work for numbers, `bool` and `char`; comparing structs and enums is planned.
