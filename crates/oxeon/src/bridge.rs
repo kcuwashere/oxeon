@@ -73,6 +73,20 @@ struct WriteBack {
     before: Vec<u8>,
 }
 
+/// Checks that a value the mod passed (a component, resource or message)
+/// is as big as its type: the mod gives the length itself.
+fn check_size(name: &str, layout: &Layout, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() == layout.size as usize {
+        Ok(())
+    } else {
+        Err(format!(
+            "the mod passed {} bytes for `{name}`, which has {}",
+            bytes.len(),
+            layout.size
+        ))
+    }
+}
+
 fn align(buf: &mut Vec<u8>, to: usize) -> usize {
     let at = buf.len().div_ceil(to) * to;
     buf.resize(at, 0);
@@ -461,6 +475,7 @@ pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), Str
             }
             HostCall::InsertResource { ty, bytes } if result.is_ok() => {
                 let (name, layout) = resource(ty)?;
+                check_size(&name, &layout, &bytes)?;
                 set_mod_resource(world, &m.path, &name, &layout, Some(&bytes))?;
             }
             HostCall::Log { site, args } => log(world, m, site, &args),
@@ -510,6 +525,7 @@ fn apply_commands(
                     .layouts
                     .get(name)
                     .ok_or_else(|| format!("no layout for `{name}`"))?;
+                check_size(name, layout, &bytes)?;
                 resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
                 let component =
                     ComponentRef::resolve(world, registry, bindings, &m.path, &m.layouts, name)?;
@@ -544,6 +560,7 @@ fn apply_commands(
                     .layouts
                     .get(name)
                     .ok_or_else(|| format!("no layout for `{name}`"))?;
+                check_size(name, layout, &bytes)?;
                 resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
                 match bindings.messages.get(name) {
                     Some(&type_id) => {
@@ -863,4 +880,96 @@ fn read_fields(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A loaded mod with a component `Pos { x: f32, y: f32 }`.
+    fn loaded() -> LoadedMod {
+        let compiled = oxeon_compiler::compile_with_prelude(
+            "#[derive(Component)]
+struct Pos {
+    x: f32,
+    y: f32,
+}
+
+fn spawn(mut commands: Commands) {
+    commands.spawn(Pos { x: 1.0, y: 2.0 });
+}
+",
+            oxeon_compiler::bevy_prelude(),
+        )
+        .expect("compiles");
+        let runtime = oxeon_runtime::Runtime::new(Default::default()).expect("a runtime");
+        let instance = runtime
+            .load(&compiled.wasm)
+            .and_then(|module| runtime.instantiate(&module))
+            .expect("instantiates");
+        LoadedMod {
+            path: "test.ox".to_owned(),
+            instance,
+            systems: compiled.systems,
+            layouts: compiled
+                .layouts
+                .iter()
+                .map(|l| (l.name.clone(), l.clone()))
+                .collect(),
+            command_components: compiled.command_components,
+            log_sites: compiled.log_sites,
+            has_plugin: false,
+            last_run: HashMap::new(),
+            cursors: HashMap::new(),
+            messages_seen: HashMap::new(),
+            started: false,
+            failed: false,
+        }
+    }
+
+    fn insert(bytes: Vec<u8>) -> (World, Entity, Result<(), String>) {
+        let m = loaded();
+        let mut world = World::new();
+        let entity = world.spawn_empty().id();
+        let component = m
+            .command_components
+            .iter()
+            .position(|c| c == "Pos")
+            .expect("`Pos` is used in a command") as u32;
+        let result = apply_commands(
+            &mut world,
+            &TypeRegistry::default(),
+            &OxeonBindings::default(),
+            &m,
+            vec![HostCall::Insert {
+                entity: entity.to_bits(),
+                component,
+                bytes,
+            }],
+        );
+        (world, entity, result)
+    }
+
+    #[test]
+    fn a_value_of_the_right_size_is_inserted() {
+        let bytes = [1.0f32.to_le_bytes(), 2.0f32.to_le_bytes()].concat();
+        let (world, entity, result) = insert(bytes.clone());
+        assert_eq!(result, Ok(()));
+        let id = world
+            .resource::<crate::components::ModComponents>()
+            .id_of("test.ox::Pos");
+        assert_eq!(read_bytes(&world, entity, id, 8), Some(bytes));
+    }
+
+    #[test]
+    fn a_value_of_the_wrong_size_is_an_error() {
+        for len in [0, 3, 9, 1 << 16] {
+            let (world, entity, result) = insert(vec![7; len]);
+            assert_eq!(
+                result,
+                Err(format!("the mod passed {len} bytes for `Pos`, which has 8"))
+            );
+            assert_eq!(world.entity(entity).archetype().component_count(), 0);
+        }
+    }
 }

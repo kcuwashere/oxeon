@@ -26,6 +26,18 @@ use crate::bindings::OxeonBindings;
 #[derive(Resource, Default)]
 pub(crate) struct ModComponents(Vec<(String, Layout, ComponentId)>);
 
+#[cfg(test)]
+impl ModComponents {
+    /// The component registered as `name` (with any layout).
+    pub fn id_of(&self, name: &str) -> ComponentId {
+        self.0
+            .iter()
+            .find(|(n, ..)| n == name)
+            .map(|(.., id)| *id)
+            .expect("registered")
+    }
+}
+
 /// A component a mod refers to by name.
 #[derive(Clone)]
 pub(crate) enum ComponentRef {
@@ -128,56 +140,109 @@ pub(crate) fn mod_component(
     Ok(id)
 }
 
-/// A mod component's bytes on `entity`.
+/// The memory layout a mod component was registered with (its size
+/// rounded up to its alignment).
+fn registered_layout(world: &World, id: ComponentId) -> MemoryLayout {
+    world
+        .components()
+        .get_info(id)
+        .expect("a mod component is registered before it's used")
+        .layout()
+}
+
+/// A mod component's first `size` bytes on `entity`.
+///
+/// # Panics
+///
+/// If `size` is larger than the component.
 pub(crate) fn read_bytes(
     world: &World,
     entity: Entity,
     id: ComponentId,
     size: usize,
 ) -> Option<Vec<u8>> {
+    let registered = registered_layout(world, id).size();
+    assert!(
+        size <= registered,
+        "reading {size} bytes of a {registered}-byte component"
+    );
     let ptr = world.get_by_id(entity, id)?;
-    // SAFETY: the component was registered with a layout of `size` bytes.
+    // SAFETY: the component's storage holds `registered >= size` bytes, all
+    // initialized: they're only ever written from initialized buffers
+    // (zeroed ones, or copies of the mod's memory) by `insert_bytes` and
+    // `write_bytes`, and Bevy copies them as they are.
     Some(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), size) }.to_vec())
 }
 
-/// Overwrites a mod component on `entity` (marking it changed).
+/// Overwrites the start of a mod component on `entity` with `bytes`
+/// (marking it changed). `false` if the entity doesn't have it.
+///
+/// # Panics
+///
+/// If `bytes` is longer than the component.
 pub(crate) fn write_bytes(
     world: &mut World,
     entity: Entity,
     id: ComponentId,
     bytes: &[u8],
 ) -> bool {
+    let registered = registered_layout(world, id).size();
+    assert!(
+        bytes.len() <= registered,
+        "writing {} bytes into a {registered}-byte component",
+        bytes.len()
+    );
     let Some(value) = world.get_mut_by_id(entity, id) else {
         return false;
     };
-    // SAFETY: `bytes` was read with this component's size, and the
-    // component is plain bytes.
+    // SAFETY: the component's storage holds `registered >= bytes.len()`
+    // bytes, and it has no Rust type, so any bytes are a valid value.
     unsafe {
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), value.into_inner().as_ptr(), bytes.len());
     }
     true
 }
 
-/// Adds (or replaces) a mod component on `entity` from its bytes.
+/// Adds (or replaces) a mod component on `entity`: `bytes`, then zeros up
+/// to the component's size.
+///
+/// # Panics
+///
+/// If `bytes` is longer than the component.
 pub(crate) fn insert_bytes(world: &mut World, entity: Entity, id: ComponentId, bytes: &[u8]) {
-    // An 8-byte aligned copy: the component's alignment is at most 8.
-    let mut storage = vec![0u64; bytes.len().div_ceil(8).max(1)];
-    // SAFETY: `storage` holds at least `bytes.len()` bytes.
-    unsafe {
-        std::ptr::copy_nonoverlapping(
-            bytes.as_ptr(),
-            storage.as_mut_ptr().cast::<u8>(),
-            bytes.len(),
-        );
+    let layout = registered_layout(world, id);
+    assert!(
+        bytes.len() <= layout.size(),
+        "inserting {} bytes as a {}-byte component",
+        bytes.len(),
+        layout.size()
+    );
+    if layout.size() == 0 {
+        // Nothing to copy: an aligned, non-null pointer will do.
+        let ptr = NonNull::new(std::ptr::without_provenance_mut::<u8>(layout.align()))
+            .expect("an alignment isn't zero");
+        // SAFETY: a zero-sized value needs no memory, only an aligned pointer.
+        unsafe {
+            world
+                .entity_mut(entity)
+                .insert_by_id(id, OwningPtr::new(ptr));
+        }
+        return;
     }
-    let ptr = NonNull::new(storage.as_mut_ptr().cast::<u8>()).expect("a Vec's pointer isn't null");
-    // SAFETY: the pointer is aligned and holds a valid value of the
-    // component's layout (plain bytes). Ownership moves into the world;
-    // `storage` is only freed, never dropped as a value.
+    // SAFETY: `layout` has a non-zero size.
+    let ptr = NonNull::new(unsafe { std::alloc::alloc_zeroed(layout) })
+        .unwrap_or_else(|| std::alloc::handle_alloc_error(layout));
+    // SAFETY: the allocation holds `layout.size() >= bytes.len()` bytes, is
+    // aligned for the component, and is fully initialized (zeroed, then
+    // `bytes`). The component has no Rust type and no drop function, so any
+    // bytes are a valid value; Bevy copies it out, and the allocation is
+    // freed after.
     unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.as_ptr(), bytes.len());
         world
             .entity_mut(entity)
             .insert_by_id(id, OwningPtr::new(ptr));
+        std::alloc::dealloc(ptr.as_ptr(), layout);
     }
 }
 
@@ -279,5 +344,89 @@ pub(crate) fn remove_mod_resources(world: &mut World, mod_path: &str) {
         if world.get_entity(entity).is_ok() {
             world.despawn(entity);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use oxeon_compiler::FieldLayout;
+
+    fn component(world: &mut World, size: u32, align: u32) -> ComponentId {
+        let layout = Layout {
+            name: "T".to_owned(),
+            size,
+            align,
+            fields: vec![FieldLayout {
+                name: "0".to_owned(),
+                ty: "u8".to_owned(),
+                offset: 0,
+            }],
+        };
+        mod_component(world, &format!("test::T{size}x{align}"), &layout).expect("registers")
+    }
+
+    #[test]
+    fn bytes_round_trip() {
+        let mut world = World::new();
+        let id = component(&mut world, 12, 4);
+        let e = world.spawn_empty().id();
+        let bytes: Vec<u8> = (1..=12).collect();
+        insert_bytes(&mut world, e, id, &bytes);
+        assert_eq!(read_bytes(&world, e, id, 12), Some(bytes));
+        assert!(write_bytes(&mut world, e, id, &[9; 12]));
+        assert_eq!(read_bytes(&world, e, id, 12), Some(vec![9; 12]));
+    }
+
+    #[test]
+    fn a_short_insert_is_zero_filled() {
+        let mut world = World::new();
+        let id = component(&mut world, 8, 8);
+        let e = world.spawn_empty().id();
+        insert_bytes(&mut world, e, id, &[1, 2, 3]);
+        assert_eq!(
+            read_bytes(&world, e, id, 8),
+            Some(vec![1, 2, 3, 0, 0, 0, 0, 0])
+        );
+        let ptr = world.get_by_id(e, id).expect("inserted").as_ptr();
+        assert_eq!(ptr.align_offset(8), 0, "stored aligned");
+    }
+
+    #[test]
+    fn a_zero_sized_component() {
+        let mut world = World::new();
+        let id = component(&mut world, 0, 1);
+        let e = world.spawn_empty().id();
+        insert_bytes(&mut world, e, id, &[]);
+        assert_eq!(read_bytes(&world, e, id, 0), Some(vec![]));
+    }
+
+    #[test]
+    #[should_panic(expected = "inserting 9 bytes as a 8-byte component")]
+    fn inserting_too_much_panics() {
+        let mut world = World::new();
+        let id = component(&mut world, 8, 4);
+        let e = world.spawn_empty().id();
+        insert_bytes(&mut world, e, id, &[0; 9]);
+    }
+
+    #[test]
+    #[should_panic(expected = "writing 9 bytes into a 8-byte component")]
+    fn writing_too_much_panics() {
+        let mut world = World::new();
+        let id = component(&mut world, 8, 4);
+        let e = world.spawn_empty().id();
+        insert_bytes(&mut world, e, id, &[0; 8]);
+        write_bytes(&mut world, e, id, &[0; 9]);
+    }
+
+    #[test]
+    #[should_panic(expected = "reading 9 bytes of a 8-byte component")]
+    fn reading_too_much_panics() {
+        let mut world = World::new();
+        let id = component(&mut world, 8, 4);
+        let e = world.spawn_empty().id();
+        insert_bytes(&mut world, e, id, &[0; 8]);
+        read_bytes(&world, e, id, 9);
     }
 }
