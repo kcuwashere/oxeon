@@ -1,8 +1,9 @@
 //! The math functions WebAssembly has no instructions for (`sin`, `exp`,
-//! `ln`, ...), written in Oxeon, against Rust's own.
+//! `ln`, ...), written in Oxeon, against the `libm` crate: the same
+//! algorithms in Rust, so the results are the same on every platform.
 
 use oxeon_runtime::{Runtime, RuntimeConfig, Value};
-/// A Rust math function to compare with.
+/// A `libm` function to compare with.
 type Unary = fn(f64) -> f64;
 type Binary = fn(f64, f64) -> f64;
 
@@ -41,11 +42,14 @@ fn ulps32(a: f32, b: f32) -> u64 {
     (x - y).unsigned_abs()
 }
 /// Each function, on a few thousand inputs (and the special values), within
-/// 2 ULP of Rust's `f64` result, and exactly Rust's `f32` result. `powf` in
+/// 2 ULP of the `libm` crate's `f64` result, and exactly its `f64` result
+/// rounded for `f32`. The reference is `libm`, the pure-Rust port of the
+/// same algorithms, not `f64::sin` and the rest: those call the platform's
+/// C library, whose results differ between platforms by a few ULP. `powf` in
 /// `f64` is within a relative 1e-12: it's `exp(y * ln(x))`, which loses
 /// about `|y ln x|` ULP.
 #[test]
-fn math_functions_match_rust() {
+fn math_functions_match_libm() {
     let unary = [
         "sin", "cos", "tan", "asin", "acos", "atan", "exp", "exp2", "exp_m1", "ln", "log2",
         "log10", "ln_1p", "cbrt", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh",
@@ -92,27 +96,29 @@ fn math_functions_match_rust() {
         std::f64::consts::FRAC_PI_2,
     ]);
     let std_d: Vec<(&str, Unary)> = vec![
-        ("sin", f64::sin),
-        ("cos", f64::cos),
-        ("tan", f64::tan),
-        ("asin", f64::asin),
-        ("acos", f64::acos),
-        ("atan", f64::atan),
-        ("exp", f64::exp),
-        ("exp2", f64::exp2),
-        ("exp_m1", f64::exp_m1),
-        ("ln", f64::ln),
-        ("log2", f64::log2),
-        ("log10", f64::log10),
-        ("ln_1p", f64::ln_1p),
-        ("cbrt", f64::cbrt),
-        ("sinh", f64::sinh),
-        ("cosh", f64::cosh),
-        ("tanh", f64::tanh),
-        ("asinh", f64::asinh),
-        ("acosh", f64::acosh),
-        ("atanh", f64::atanh),
+        ("sin", libm::sin),
+        ("cos", libm::cos),
+        ("tan", libm::tan),
+        ("asin", libm::asin),
+        ("acos", libm::acos),
+        ("atan", libm::atan),
+        ("exp", libm::exp),
+        ("exp2", libm::exp2),
+        ("exp_m1", libm::expm1),
+        ("ln", libm::log),
+        ("log2", libm::log2),
+        ("log10", libm::log10),
+        ("ln_1p", libm::log1p),
+        ("cbrt", libm::cbrt),
+        ("sinh", libm::sinh),
+        ("cosh", libm::cosh),
+        ("tanh", libm::tanh),
+        ("asinh", libm::asinh),
+        ("acosh", libm::acosh),
+        ("atanh", libm::atanh),
     ];
+    // Every function is checked, and all that are off are reported together.
+    let mut failures = Vec::new();
     for (name, f) in &std_d {
         let (mut worst, mut at, mut worst32, mut at32) = (0u64, 0.0, 0u64, 0.0);
         for &x in &inputs {
@@ -150,16 +156,22 @@ fn math_functions_match_rust() {
                 at32 = x;
             }
         }
-        assert!(
-            worst <= 2,
-            "{name}: {worst} ULP off Rust's f64 result at {at:?}"
-        );
-        assert_eq!(worst32, 0, "{name}: off Rust's f32 result at {at32:?}");
+        eprintln!("{name}: f64 {worst} ULP (at {at:?}), f32 {worst32} ULP (at {at32:?})");
+        if worst > 2 {
+            failures.push(format!(
+                "{name}: {worst} ULP off libm's f64 result at {at:?}"
+            ));
+        }
+        if worst32 != 0 {
+            failures.push(format!(
+                "{name}: {worst32} ULP off libm's f32 result at {at32:?}"
+            ));
+        }
     }
     let std_b: Vec<(&str, Binary)> = vec![
-        ("atan2", f64::atan2),
-        ("powf", f64::powf),
-        ("hypot", f64::hypot),
+        ("atan2", libm::atan2),
+        ("powf", libm::pow),
+        ("hypot", libm::hypot),
     ];
     for (name, f) in &std_b {
         let (mut worst, mut at, mut worst32, mut worst_relative) = (0u64, (0.0, 0.0), 0u64, 0.0f64);
@@ -205,17 +217,21 @@ fn math_functions_match_rust() {
                 worst32 = u32_;
             }
         }
+        eprintln!(
+            "{name}: f64 {worst} ULP (at {at:?}), relative {worst_relative:e}, f32 {worst32} ULP"
+        );
         if *name == "powf" {
-            assert!(
-                worst_relative <= 1e-12,
-                "powf: relative error {worst_relative} at {at:?}"
-            );
-        } else {
-            assert!(
-                worst <= 2,
-                "{name}: {worst} ULP off Rust's f64 result at {at:?}"
-            );
+            if worst_relative > 1e-12 {
+                failures.push(format!("powf: relative error {worst_relative} at {at:?}"));
+            }
+        } else if worst > 2 {
+            failures.push(format!(
+                "{name}: {worst} ULP off libm's f64 result at {at:?}"
+            ));
         }
-        assert_eq!(worst32, 0, "{name}: off Rust's f32 result");
+        if worst32 != 0 {
+            failures.push(format!("{name}: {worst32} ULP off libm's f32 result"));
+        }
     }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

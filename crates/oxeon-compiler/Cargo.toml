@@ -16,6 +16,7 @@ oxeon-mir.workspace = true
 oxeon-codegen.workspace = true
 
 [dev-dependencies]
+libm.workspace = true
 oxeon-runtime.workspace = true
 wasmparser.workspace = true
 

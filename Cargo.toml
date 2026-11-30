@@ -26,6 +26,8 @@ thiserror = "2"
 wasm-encoder = "0.263"
 wasmparser = "0.263"
 wat = "1.263"
+# The reference the compiler's software math is tested against
+libm = "0.2"
 
 # Runtime
 wasmtime = "51"
