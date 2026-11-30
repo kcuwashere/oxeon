@@ -470,7 +470,16 @@ mod tests {
             &file.text[d.span.start as usize..d.span.end as usize],
             "mod gone;"
         );
-        assert_eq!(d.help, ["create `src/gone.ox` or `src/gone/mod.ox`"]);
+        // With the platform's separators.
+        let src = Path::new("src");
+        assert_eq!(
+            d.help,
+            [format!(
+                "create `{}` or `{}`",
+                src.join("gone.ox").display(),
+                src.join("gone").join("mod.ox").display()
+            )]
+        );
     }
 
     #[test]
