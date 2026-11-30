@@ -4,7 +4,10 @@
 // "Developed at SunPro, a Sun Microsystems, Inc. business. Permission to
 // use, copy, modify, and distribute this software is freely granted,
 // provided that this notice is preserved."), as adapted by musl libc and
-// Rust's `libm` crate.
+// Rust's `libm` crate. `sinh`, `cosh`, `exp2`, `log2`, `log10`, `cbrt`,
+// `hypot` and `powf` use shorter formulas built on those, within 2 ULP of
+// `libm` (`powf` within a relative 1e-12); the rest match it exactly or
+// within 2 ULP (tests/math.rs in oxeon-compiler).
 //
 // One known difference from Rust: trigonometric arguments beyond about
 // 1.6 million radians are reduced less precisely than Rust does.
@@ -327,19 +330,96 @@ impl f64 {
 
     /// `e^self - 1`, accurate for `self` near zero.
     pub fn exp_m1(self) -> f64 {
-        if self.abs() < 1e-5 {
-            return self + self * self * 0.5 + self * self * self / 6.0;
+        let ln2_hi = 6.93147180369123816490e-01;
+        let ln2_lo = 1.90821492927058770002e-10;
+        let mut x = self;
+        let hx = f64::high_word(x) & 0x7fffffff;
+        let negative = x.is_sign_negative();
+        if hx >= 0x4043687a {
+            // |x| >= 56 ln 2, or not finite
+            if x != x {
+                return x;
+            }
+            if negative {
+                return -1.0;
+            }
+            if x > 7.09782712893383973096e+02 {
+                return x * 8.98846567431157953865e+307;
+            }
         }
-        let u = self.exp();
-        // Away from zero, `e^x - 1` loses nothing.
-        if self.abs() >= 0.5 {
-            return u - 1.0;
+        let mut c = 0.0;
+        let mut k: i32 = 0;
+        if hx > 0x3fd62e42 {
+            // |x| > ln(2) / 2: reduce the argument
+            let (hi, lo) = if hx < 0x3ff0a2b2 {
+                // and |x| < 1.5 ln 2
+                if negative {
+                    k = -1;
+                    (x + ln2_hi, -ln2_lo)
+                } else {
+                    k = 1;
+                    (x - ln2_hi, ln2_lo)
+                }
+            } else {
+                k = (1.44269504088896338700e+00 * x + if negative { -0.5 } else { 0.5 }) as i32;
+                let t = k as f64;
+                // t * ln2_hi is exact here.
+                (x - t * ln2_hi, t * ln2_lo)
+            };
+            x = hi - lo;
+            c = (hi - x) - lo;
+        } else if hx < 0x3c900000 {
+            // |x| < 2^-54
+            return x;
         }
-        if u == 1.0 {
-            return self;
+        // x is now in the primary range.
+        let hfx = 0.5 * x;
+        let hxs = x * hfx;
+        let r1 = 1.0
+            + hxs
+                * (-3.33333333333331316428e-02
+                    + hxs
+                        * (1.58730158725481460165e-03
+                            + hxs
+                                * (-7.93650757867487942473e-05
+                                    + hxs
+                                        * (4.00821782732936239552e-06
+                                            + hxs * -2.01099218183624371326e-07))));
+        let t = 3.0 - r1 * hfx;
+        let mut e = hxs * ((r1 - t) / (6.0 - x * t));
+        if k == 0 {
+            // c is 0.
+            return x - (x * e - hxs);
         }
-        // Kahan's correction for the rounding of `e^x`.
-        (u - 1.0) * self / u.ln()
+        e = x * (e - c) - c;
+        e -= hxs;
+        // exp(x) ~ 2^k (x_reduced - e + 1)
+        if k == -1 {
+            return 0.5 * (x - e) - 0.5;
+        }
+        if k == 1 {
+            if x < -0.25 {
+                return -2.0 * (e - (x + 0.5));
+            }
+            return 1.0 + 2.0 * (x - e);
+        }
+        if k < 0 || k > 56 {
+            // exp(x) - 1 is close enough to exp(x).
+            let y = x - e + 1.0;
+            let y = if k == 1024 {
+                y * 2.0 * 8.98846567431157953865e+307
+            } else {
+                y * f64::from_bits(((0x3ff + k) as u64) << 52)
+            };
+            return y - 1.0;
+        }
+        let twopk = f64::from_bits(((0x3ff + k) as u64) << 52);
+        let uf = f64::from_bits(((0x3ff - k) as u64) << 52);
+        if k < 20 {
+            (x - e + (1.0 - uf)) * twopk
+        } else {
+            (x - (e + uf) + 1.0) * twopk
+        }
     }
 
     /// The natural logarithm. NaN for negative numbers, `-inf` for zero.
@@ -399,14 +479,63 @@ impl f64 {
 
     /// `ln(1 + self)`, accurate for `self` near zero.
     pub fn ln_1p(self) -> f64 {
-        let u = 1.0 + self;
-        if u == 1.0 {
-            return self;
+        let ln2_hi = 6.93147180369123816490e-01;
+        let ln2_lo = 1.90821492927058770002e-10;
+        let x = self;
+        let hx = f64::high_word(x);
+        let mut k: i32 = 1;
+        let mut c = 0.0;
+        let mut f = 0.0;
+        if hx < 0x3fda827a || hx >> 31 > 0 {
+            // 1 + x < sqrt(2)
+            if hx >= 0xbff00000 {
+                // x <= -1
+                if x == -1.0 {
+                    return x / 0.0;
+                }
+                return (x - x) / 0.0;
+            }
+            if hx << 1 < 0x3ca00000 << 1 {
+                // |x| < 2^-53
+                return x;
+            }
+            if hx <= 0xbfd2bec4 {
+                // sqrt(2)/2 <= 1 + x < sqrt(2)
+                k = 0;
+                f = x;
+            }
+        } else if hx >= 0x7ff00000 {
+            return x;
         }
-        if u.is_infinite() {
-            return u;
+        if k > 0 {
+            let u = 1.0 + x;
+            let bits = u.to_bits();
+            let hu = ((bits >> 32) as u32) + (0x3ff00000 - 0x3fe6a09e);
+            k = (hu >> 20) as i32 - 0x3ff;
+            // A correction term ~ ln(1 + x) - ln(u), avoiding underflow in c / u.
+            if k < 54 {
+                c = if k >= 2 { 1.0 - (u - x) } else { x - (u - 1.0) };
+                c /= u;
+            }
+            // Reduce u into [sqrt(2)/2, sqrt(2)].
+            let hu = (hu & 0x000fffff) + 0x3fe6a09e;
+            f = f64::from_bits(((hu as u64) << 32) | (bits & 0xffffffff)) - 1.0;
         }
-        u.ln() * self / (u - 1.0)
+        let hfsq = 0.5 * f * f;
+        let s = f / (2.0 + f);
+        let z = s * s;
+        let w = z * z;
+        let t1 = w
+            * (3.999999999940941908e-01
+                + w * (2.222219843214978396e-01 + w * 1.531383769920937332e-01));
+        let t2 = z
+            * (6.666666666666735130e-01
+                + w
+                    * (2.857142874366239149e-01
+                        + w * (1.818357216161805012e-01 + w * 1.479819860511658591e-01)));
+        let r = t2 + t1;
+        let dk = k as f64;
+        s * (hfsq + r) + (dk * ln2_lo + c) - hfsq + f + dk * ln2_hi
     }
 
     /// `self` to the power `n`.
@@ -525,17 +654,29 @@ impl f64 {
 
     /// The hyperbolic tangent.
     pub fn tanh(self) -> f64 {
-        if self != self {
-            return self;
-        }
-        let a = self.abs();
-        let r = if a > 22.0 {
-            1.0
-        } else {
-            let t = (2.0 * a).exp_m1();
+        let x = self.abs();
+        let w = f64::high_word(x);
+        let t = if w > 0x3fe193ea {
+            // |x| > ln(3)/2 ~= 0.5493, or NaN
+            if w > 0x40340000 {
+                // |x| > 20, or NaN
+                1.0 - 0.0 / x
+            } else {
+                1.0 - 2.0 / ((2.0 * x).exp_m1() + 2.0)
+            }
+        } else if w > 0x3fd058ae {
+            // |x| > ln(5/3)/2 ~= 0.2554
+            let t = (2.0 * x).exp_m1();
             t / (t + 2.0)
+        } else if w >= 0x00100000 {
+            // |x| >= 0x1p-1022
+            let t = (-2.0 * x).exp_m1();
+            -t / (t + 2.0)
+        } else {
+            // |x| is subnormal
+            x
         };
-        if self.is_sign_negative() { -r } else { r }
+        if self.is_sign_negative() { -t } else { t }
     }
 
     // `asinh` and `atanh` use the same formulas as Rust's standard library
@@ -543,26 +684,57 @@ impl f64 {
 
     /// The inverse hyperbolic sine.
     pub fn asinh(self) -> f64 {
-        let ax = self.abs();
-        let ix = 1.0 / ax;
-        (ax + (ax / (f64::hypot(1.0, ix) + ix))).ln_1p().copysign(self)
+        let e = (self.to_bits() >> 52) & 0x7ff;
+        let x = self.abs();
+        let r = if e >= 0x3ff + 26 {
+            // |x| >= 0x1p26, infinite or NaN
+            x.ln() + 6.93147180559945309417e-01
+        } else if e >= 0x3ff + 1 {
+            // |x| >= 2
+            (2.0 * x + 1.0 / ((x * x + 1.0).sqrt() + x)).ln()
+        } else if e >= 0x3ff - 26 {
+            // |x| >= 0x1p-26
+            (x + x * x / ((x * x + 1.0).sqrt() + 1.0)).ln_1p()
+        } else {
+            x
+        };
+        if self.is_sign_negative() { -r } else { r }
     }
 
     /// The inverse hyperbolic cosine; NaN below 1.
     pub fn acosh(self) -> f64 {
-        if self < 1.0 {
-            return (self - self) / (self - self);
+        // x < 1 gives NaN through `ln_1p`, `ln` and `sqrt`.
+        let e = (self.to_bits() >> 52) & 0x7ff;
+        let x = self;
+        if e < 0x3ff + 1 {
+            // |x| < 2
+            return (x - 1.0 + ((x - 1.0) * (x - 1.0) + 2.0 * (x - 1.0)).sqrt()).ln_1p();
         }
-        if self > 1e300 {
-            return self.ln() + 6.93147180559945309417e-01;
+        if e < 0x3ff + 26 {
+            // |x| < 0x1p26
+            return (2.0 * x - 1.0 / (x + (x * x - 1.0).sqrt())).ln();
         }
-        let t = self - 1.0;
-        (t + (2.0 * t + t * t).sqrt()).ln_1p()
+        // |x| >= 0x1p26, or NaN
+        x.ln() + 6.93147180559945309417e-01
     }
 
     /// The inverse hyperbolic tangent; NaN outside `[-1, 1]`.
     pub fn atanh(self) -> f64 {
-        0.5 * ((2.0 * self) / (1.0 - self)).ln_1p()
+        let e = (self.to_bits() >> 52) & 0x7ff;
+        let y = self.abs();
+        let r = if e < 0x3ff - 1 {
+            if e < 0x3ff - 32 {
+                // |x| < 0x1p-32
+                y
+            } else {
+                // |x| < 0.5
+                0.5 * (2.0 * y + 2.0 * y * y / (1.0 - y)).ln_1p()
+            }
+        } else {
+            // Avoids overflow.
+            0.5 * (2.0 * (y / (1.0 - y))).ln_1p()
+        };
+        if self.is_sign_negative() { -r } else { r }
     }
 
     // ---- Helpers ---------------------------------------------------------
