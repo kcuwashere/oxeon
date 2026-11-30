@@ -1,0 +1,390 @@
+//! Commands on packages and workspaces (an `oxeon.toml` with `[package]`
+//! or `[workspace]`): `oxeon new`, `init`, and `check`, `build`, `run` and
+//! `fmt` without a file.
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use oxeon_compiler::sources::{self, Disk, Program};
+use oxeon_package::{PackageInfo, Project, Target};
+
+/// `oxeon new PATH`: a package in a new folder.
+pub fn new(path: &Path, lib: bool, name: Option<&str>) -> ExitCode {
+    if path.exists() && path.read_dir().is_ok_and(|mut d| d.next().is_some()) {
+        eprintln!(
+            "error: `{}` already exists (to make a package there, use `oxeon init`)",
+            path.display()
+        );
+        return ExitCode::FAILURE;
+    }
+    create(path, lib, name, "Created")
+}
+
+/// `oxeon init [PATH]`: a package in an existing folder.
+pub fn init(path: &Path, lib: bool, name: Option<&str>) -> ExitCode {
+    if path.join(oxeon_package::MANIFEST).exists() {
+        eprintln!(
+            "error: `{}` already has an `{}`",
+            path.display(),
+            oxeon_package::MANIFEST
+        );
+        return ExitCode::FAILURE;
+    }
+    create(path, lib, name, "Created")
+}
+
+fn create(path: &Path, lib: bool, name: Option<&str>, verb: &str) -> ExitCode {
+    let name = match name {
+        Some(name) => name.to_owned(),
+        None => {
+            let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_owned());
+            match absolute.file_name() {
+                Some(n) => n.to_string_lossy().into_owned(),
+                None => {
+                    eprintln!(
+                        "error: can't name a package after `{}`: use `--name`",
+                        path.display()
+                    );
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    };
+    if let Err(message) = oxeon_package::check_name(&name) {
+        eprintln!("error: {message}\n  (choose another with `--name`)");
+        return ExitCode::FAILURE;
+    }
+    for (file, text) in oxeon_package::template(&name, lib) {
+        let dest = path.join(file);
+        // `init` keeps what's there.
+        if dest.exists() {
+            continue;
+        }
+        if let Some(parent) = dest.parent()
+            && let Err(e) = std::fs::create_dir_all(parent)
+        {
+            eprintln!("error: could not create `{}`: {e}", parent.display());
+            return ExitCode::FAILURE;
+        }
+        if let Err(e) = std::fs::write(&dest, text) {
+            eprintln!("error: could not write `{}`: {e}", dest.display());
+            return ExitCode::FAILURE;
+        }
+    }
+    eprintln!(
+        "    {verb} {} `{name}` package",
+        if lib { "library" } else { "program" }
+    );
+    ExitCode::SUCCESS
+}
+
+/// The project the current folder is in.
+fn find() -> Result<Project, ExitCode> {
+    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    Project::find(&cwd).map_err(|e| {
+        eprintln!("error: {e}");
+        ExitCode::FAILURE
+    })
+}
+
+/// The packages a command works on: the one named with `-p`, the one the
+/// current folder is in, or all of the project's own.
+fn selected(project: &Project, package: Option<&str>) -> Result<Vec<usize>, ExitCode> {
+    if let Some(name) = package {
+        return match project.package(name) {
+            Some(i) => Ok(vec![i]),
+            None => {
+                let names: Vec<&str> = project.own().iter().map(|p| p.name.as_str()).collect();
+                eprintln!(
+                    "error: no package `{name}` in this project (it has: {})",
+                    names.join(", ")
+                );
+                Err(ExitCode::FAILURE)
+            }
+        };
+    }
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .unwrap_or_default();
+    let here = project
+        .own()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| cwd.starts_with(&p.dir) && p.dir != project.root)
+        .max_by_key(|(_, p)| p.dir.components().count());
+    Ok(match here {
+        Some((i, _)) => vec![i],
+        None => (0..project.members).collect(),
+    })
+}
+
+/// `selected`, with each package after the ones it depends on.
+fn in_build_order(project: &Project, selected: Vec<usize>) -> Vec<usize> {
+    fn visit(project: &Project, i: usize, seen: &mut Vec<bool>, out: &mut Vec<usize>) {
+        if std::mem::replace(&mut seen[i], true) {
+            return;
+        }
+        for &(_, dep) in &project.packages[i].deps {
+            visit(project, dep, seen, out);
+        }
+        out.push(i);
+    }
+    let mut seen = vec![false; project.packages.len()];
+    let mut all = Vec::new();
+    for &i in &selected {
+        visit(project, i, &mut seen, &mut all);
+    }
+    all.retain(|i| selected.contains(i));
+    all
+}
+
+/// The first of package `i`'s dependencies (direct or not) in `failed`.
+fn failed_dependency<'p>(project: &'p Project, i: usize, failed: &[usize]) -> Option<&'p str> {
+    let mut stack: Vec<usize> = project.packages[i].deps.iter().map(|d| d.1).collect();
+    let mut seen = Vec::new();
+    while let Some(d) = stack.pop() {
+        if failed.contains(&d) {
+            return Some(&project.packages[d].name);
+        }
+        if !seen.contains(&d) {
+            seen.push(d);
+            stack.extend(project.packages[d].deps.iter().map(|d| d.1));
+        }
+    }
+    None
+}
+
+/// Compiles each selected package's targets, dependencies first; a
+/// package whose dependency has errors is skipped. Calls `done` with each
+/// program that compiled. Whether everything compiled.
+fn compile_all(
+    project: &Project,
+    selected: Vec<usize>,
+    verb: &str,
+    mut done: impl FnMut(&PackageInfo, &oxeon_compiler::Compiled) -> bool,
+) -> bool {
+    let mut failed = Vec::new();
+    for i in in_build_order(project, selected) {
+        let p = &project.packages[i];
+        if let Some(dep) = failed_dependency(project, i, &failed) {
+            eprintln!("    Skipping {} (`{dep}` has errors)", p.name);
+            failed.push(i);
+            continue;
+        }
+        eprintln!("{verb:>12} {}", p.name);
+        let mut ok = true;
+        for target in targets(p) {
+            match compile(project, i, target) {
+                Ok((_, compiled)) if target == Target::Bin => ok &= done(p, &compiled),
+                Ok(_) => {}
+                Err(_) => {
+                    ok = false;
+                    // A library with errors: the program would repeat them.
+                    break;
+                }
+            }
+        }
+        if !ok {
+            failed.push(i);
+        }
+    }
+    failed.is_empty()
+}
+
+/// A package's targets: its program, its library, or both.
+fn targets(p: &PackageInfo) -> Vec<Target> {
+    let mut out = Vec::new();
+    if p.lib.is_some() {
+        out.push(Target::Lib);
+    }
+    if p.bin.is_some() {
+        out.push(Target::Bin);
+    }
+    out
+}
+
+/// Loads `target` of package `index` with its dependencies.
+fn load(project: &Project, index: usize, target: Target) -> Result<Program, ExitCode> {
+    let specs = project.crates(index, target).map_err(|e| {
+        eprintln!("error: {e}");
+        ExitCode::FAILURE
+    })?;
+    let crates: Vec<sources::Crate> = specs
+        .into_iter()
+        .map(|s| sources::Crate {
+            name: s.name,
+            root: s.root,
+            deps: s.deps,
+        })
+        .collect();
+    Ok(sources::load(&crates, &Disk))
+}
+
+/// Loads and compiles a target, printing its diagnostics.
+fn compile(
+    project: &Project,
+    index: usize,
+    target: Target,
+) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
+    let program = load(project, index, target)?;
+    match oxeon_compiler::compile_program(&program, "") {
+        Ok(compiled) => {
+            crate::print_program_diagnostics(&program, &compiled.warnings);
+            Ok((program, compiled))
+        }
+        Err(errors) => Err(crate::report_program(&program, &errors)),
+    }
+}
+
+/// `oxeon check` in a project.
+pub fn check(package: Option<&str>) -> ExitCode {
+    let project = match find() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let selected = match selected(&project, package) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let ok = compile_all(&project, selected, "Checking", |_, _| true);
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `oxeon build` in a project: each program becomes
+/// `target/<name>.wasm`; libraries are checked.
+pub fn build(package: Option<&str>) -> ExitCode {
+    let project = match find() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let selected = match selected(&project, package) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let target_dir = project.target_dir();
+    let ok = compile_all(&project, selected, "Compiling", |p, compiled| {
+        let out = target_dir.join(format!("{}.wasm", p.name));
+        if let Err(e) =
+            std::fs::create_dir_all(&target_dir).and_then(|()| std::fs::write(&out, &compiled.wasm))
+        {
+            eprintln!("error: could not write `{}`: {e}", out.display());
+            return false;
+        }
+        eprintln!("{:>12} {}", "Wrote", shown(&out));
+        true
+    });
+    if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+/// `oxeon run` in a project: compiles its program and calls `main` in the
+/// sandbox its `[sandbox]` (and the options) describe.
+pub fn run(package: Option<&str>, sandbox: &crate::SandboxArgs) -> ExitCode {
+    let project = match find() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let selected = match selected(&project, package) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let programs: Vec<usize> = selected
+        .into_iter()
+        .filter(|&i| project.packages[i].bin.is_some())
+        .collect();
+    let index = match programs[..] {
+        [i] => i,
+        [] => {
+            eprintln!("error: there's no program to run (a `src/main.ox`)");
+            return ExitCode::FAILURE;
+        }
+        _ => {
+            let names: Vec<&str> = programs
+                .iter()
+                .map(|&i| project.packages[i].name.as_str())
+                .collect();
+            eprintln!(
+                "error: which program? Choose one with `-p`: {}",
+                names.join(", ")
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let p = &project.packages[index];
+    let Ok((_, compiled)) = compile(&project, index, Target::Bin) else {
+        return ExitCode::FAILURE;
+    };
+    // The package's `[sandbox]`, or the workspace's.
+    let (table, manifest_path) = if p.manifest.sandbox != Default::default() {
+        (&p.manifest.sandbox, p.manifest_path())
+    } else {
+        (
+            &project.manifest.sandbox,
+            project.root.join(oxeon_package::MANIFEST),
+        )
+    };
+    let (config, _) = match crate::sandbox_from(table, Some(&manifest_path), sandbox) {
+        Ok(c) => c,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if sandbox.stats {
+        crate::print_settings(&config, Some(&manifest_path));
+    }
+    match crate::run(&compiled, "main", &[], config, sandbox.stats) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// `oxeon fmt` in a project: every `.ox` file in its packages' `src`.
+pub fn fmt(check: bool) -> ExitCode {
+    let project = match find() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let mut files = Vec::new();
+    for p in project.own() {
+        ox_files(&p.dir.join("src"), &mut files);
+    }
+    files.sort();
+    let files: Vec<PathBuf> = files.iter().map(|f| PathBuf::from(shown(f))).collect();
+    crate::fmt(&files, check)
+}
+
+fn ox_files(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            ox_files(&path, out);
+        } else if path.extension().is_some_and(|e| e == "ox") {
+            out.push(path);
+        }
+    }
+}
+
+/// A path relative to the current folder when it's inside it.
+fn shown(path: &Path) -> String {
+    let cwd = std::env::current_dir()
+        .and_then(std::fs::canonicalize)
+        .unwrap_or_default();
+    path.strip_prefix(&cwd)
+        .unwrap_or(path)
+        .display()
+        .to_string()
+}

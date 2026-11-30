@@ -1,0 +1,116 @@
+# Packages and workspaces
+
+> Programs and libraries of several files: oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.
+
+A package is a folder with an `oxeon.toml` and a `src` folder, laid out as a Cargo package is. The `oxeon` command is its package manager.
+
+## Create a package
+
+```sh
+oxeon new asteroids          # a program: src/main.ox
+oxeon new --lib physics      # a library: src/lib.ox
+cd asteroids && oxeon init   # or: make the current folder a package
+```
+
+```text
+asteroids/
+├── oxeon.toml
+├── .gitignore        # /target
+└── src/
+    └── main.ox
+```
+
+In the package, or any folder inside it:
+
+```sh
+oxeon run      # compile src/main.ox and call `main` in the sandbox
+oxeon check    # report errors, without writing anything
+oxeon build    # write target/asteroids.wasm
+oxeon fmt      # format every .ox file in src/ (--check to only list them)
+```
+
+Each command also takes a file, for code that isn't a package: `oxeon run tool.ox` calls its `main`, and `oxeon run math.ox fib 10` calls `fib(10)`.
+
+## Modules in files
+
+`mod name;` loads the module from another file, as in Rust: `src/name.ox`, or `src/name/mod.ox`. A module's own modules are in a folder named after it.
+
+```text
+src/
+├── main.ox       mod ship; mod world;
+├── ship.ox       mod engine;   →  src/ship/engine.ox
+├── ship/
+│   └── engine.ox
+└── world/
+    └── mod.ox
+```
+
+```oxeon,ignore
+mod ship;
+mod world;
+
+fn main() {
+    let speed = ship::engine::thrust(3);
+    println!("speed {speed}");
+}
+```
+
+Errors point into the file they're about. A module whose file is missing is an error at its `mod name;`, naming the files it looked for.
+
+## A program and its library
+
+A package can have both `src/main.ox` and `src/lib.ox`. The program uses the library by the package's name, with `-` as `_`: in a package named `space-game`, that's `space_game::`.
+
+## Dependencies
+
+A package uses other packages listed under `[dependencies]` by their folder, relative to its `oxeon.toml`:
+
+```toml
+[dependencies]
+physics = { path = "../physics" }
+```
+
+Each dependency is a crate of its own, as in Rust: every module of the package can name it (`physics::step(..)`, `use physics::Body;`), `crate::` inside it means its own root, and only its `pub` items are visible. A package sees its own dependencies, not theirs. A dependency must have a `src/lib.ox`.
+
+In a package, every crate and name must be known: a path to a crate that isn't a dependency is an error (E0433), and so is a name that isn't defined (E0425 for values, E0412 for types), with a suggestion when a similar name exists. (A lone file is checked as a mod is: its game may define names it doesn't, so those aren't errors.)
+
+Dependencies from a registry or a git repository aren't supported yet.
+
+## Workspaces
+
+A workspace is a folder whose `oxeon.toml` lists packages that are built together:
+
+```toml
+[workspace]
+members = ["game", "crates/*"]   # a last `*` is every folder with an oxeon.toml
+exclude = ["crates/experiments"]
+```
+
+In the workspace's folder, `check`, `build` and `fmt` work on every member, and `run` asks which program with `-p NAME` if there are several. In a member's folder, they work on that member. Members share one `target` folder, in the workspace. A workspace's `oxeon.toml` may also have a `[package]` of its own.
+
+Packages are compiled after the ones they depend on, and a package whose dependency has errors is skipped, so each error is shown once.
+
+## oxeon.toml
+
+```toml
+[package]
+name = "asteroids"           # letters, digits, - and _, starting with a letter
+version = "0.1.0"            # optional
+description = "Rocks in space"
+authors = ["Ada"]
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+physics = { path = "../physics" }
+
+[workspace]
+members = ["crates/*"]
+
+[sandbox]                    # how `oxeon run` runs the program
+fuel = 50_000_000
+max_memory = "16MiB"
+seed = 42
+allow = ["log", "random"]    # or: deny = ["random"]
+```
+
+Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own.

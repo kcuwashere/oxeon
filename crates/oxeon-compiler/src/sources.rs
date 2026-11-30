@@ -197,24 +197,24 @@ fn line_col(text: &str, offset: u32) -> (usize, usize) {
     (line, col)
 }
 
-/// One file, with the modules it declares with `mod name;`.
+/// One file, with the modules it declares with `mod name;`. Unlike a
+/// package's (see [`load`]), its names aren't all known: a mod uses its
+/// game's, so a name it doesn't define isn't an error.
 pub fn load_file(path: &Path, files: &dyn Files) -> Program {
+    let mut b = Builder::new(files);
     let name = path
         .file_stem()
         .map_or("main".to_owned(), |s| s.to_string_lossy().replace('-', "_"));
-    load(&[Crate::new(name, path)], files)
+    b.crate_root(&Crate::new(name, path));
+    b.finish()
 }
 
-/// `crates[0]` (the program) and its dependencies, each with the modules it
-/// declares with `mod name;`. A root file that can't be read is an error at
-/// the start of the program.
+/// `crates[0]` (a package's program or library) and its dependencies, each
+/// with the modules it declares with `mod name;`. Every crate it can use is
+/// in the list, so a name none of them defines is an error. A root file
+/// that can't be read is an error at the start of the program.
 pub fn load(crates: &[Crate], files: &dyn Files) -> Program {
-    let mut b = Builder {
-        text: String::new(),
-        map: SourceMap::default(),
-        errors: Vec::new(),
-        files,
-    };
+    let mut b = Builder::new(files);
     let Some((root, deps)) = crates.split_first() else {
         return b.finish();
     };
@@ -257,7 +257,16 @@ struct Builder<'f> {
     files: &'f dyn Files,
 }
 
-impl Builder<'_> {
+impl<'f> Builder<'f> {
+    fn new(files: &'f dyn Files) -> Builder<'f> {
+        Builder {
+            text: String::new(),
+            map: SourceMap::default(),
+            errors: Vec::new(),
+            files,
+        }
+    }
+
     fn finish(self) -> Program {
         Program {
             text: self.text,
@@ -425,7 +434,7 @@ mod tests {
         assert!(p.errors.is_empty(), "{:?}", p.errors);
         assert_eq!(
             p.text,
-            "mod a {\nmod c {\npub fn c() {}\n\n}\npub fn a() {}\n\n}\nmod b {\nmod d {\npub fn d() {}\n\n}\n\n}\nfn main() {}\n\n#[oxeon_extern()]\nmod __oxeon_crates {\n}\n"
+            "mod a {\nmod c {\npub fn c() {}\n\n}\npub fn a() {}\n\n}\nmod b {\nmod d {\npub fn d() {}\n\n}\n\n}\nfn main() {}\n"
         );
         // `pub fn c` maps back to its file.
         let at = p.text.find("pub fn c").unwrap() as u32;
@@ -461,7 +470,16 @@ mod tests {
             &file.text[d.span.start as usize..d.span.end as usize],
             "mod gone;"
         );
-        assert_eq!(d.help, ["create `src/gone.ox` or `src/gone/mod.ox`"]);
+        // With the platform's separators.
+        let src = Path::new("src");
+        assert_eq!(
+            d.help,
+            [format!(
+                "create `{}` or `{}`",
+                src.join("gone.ox").display(),
+                src.join("gone").join("mod.ox").display()
+            )]
+        );
     }
 
     #[test]

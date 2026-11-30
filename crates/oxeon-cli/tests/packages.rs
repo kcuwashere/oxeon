@@ -1,0 +1,219 @@
+//! Packages and workspaces: `oxeon new`, `init`, and `check`, `build`,
+//! `run` and `fmt` without a file.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+/// A fresh, empty folder.
+fn fresh(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("oxeon-packages-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// Runs `oxeon ARGS` in `dir`: success, stdout, stderr.
+fn oxeon(dir: &Path, args: &[&str]) -> (bool, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .current_dir(dir)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .output()
+        .expect("oxeon runs");
+    (
+        out.status.success(),
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        String::from_utf8_lossy(&out.stderr).into_owned(),
+    )
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+#[test]
+fn new_makes_a_package_that_runs() {
+    let d = fresh("new");
+    let (ok, _, err) = oxeon(&d, &["new", "hello-world"]);
+    assert!(ok, "{err}");
+    let pkg = d.join("hello-world");
+    assert_eq!(
+        std::fs::read_to_string(pkg.join("oxeon.toml")).unwrap(),
+        "[package]\nname = \"hello-world\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
+    );
+    assert!(pkg.join("src/main.ox").is_file());
+    assert_eq!(
+        std::fs::read_to_string(pkg.join(".gitignore")).unwrap(),
+        "/target\n"
+    );
+    // From the package, or a folder inside it.
+    let (ok, out, err) = oxeon(&pkg.join("src"), &["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "Hello, world!\n");
+    let (ok, _, err) = oxeon(&pkg, &["build"]);
+    assert!(ok, "{err}");
+    assert!(pkg.join("target/hello-world.wasm").is_file());
+    // A folder that exists isn't overwritten.
+    let (ok, _, err) = oxeon(&d, &["new", "hello-world"]);
+    assert!(!ok);
+    assert!(err.contains("already exists"), "{err}");
+    // Names are checked.
+    let (ok, _, err) = oxeon(&d, &["new", "2d"]);
+    assert!(!ok);
+    assert!(err.contains("isn't a valid package name"), "{err}");
+}
+
+#[test]
+fn init_keeps_existing_code() {
+    let d = fresh("init");
+    write(
+        &d.join("src/main.ox"),
+        "fn main() {\n    println!(\"mine\");\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["init", "--name", "mine"]);
+    assert!(ok, "{err}");
+    let (ok, out, err) = oxeon(&d, &["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "mine\n");
+    let (ok, _, err) = oxeon(&d, &["init"]);
+    assert!(!ok);
+    assert!(err.contains("already has an `oxeon.toml`"), "{err}");
+}
+
+/// A workspace: `app` (a program using `shapes`), `shapes` (a library with
+/// a module), and `tool` (another program).
+fn workspace(name: &str) -> PathBuf {
+    let d = fresh(name);
+    write(
+        &d.join("oxeon.toml"),
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[sandbox]\nfuel = 100000\n",
+    );
+    write(
+        &d.join("crates/app/oxeon.toml"),
+        "[package]\nname = \"app\"\n\n[dependencies]\nshapes = { path = \"../shapes\" }\n",
+    );
+    write(
+        &d.join("crates/app/src/main.ox"),
+        "use shapes::area;\n\nfn main() {\n    println!(\"{}\", area::square(4));\n}\n",
+    );
+    write(
+        &d.join("crates/shapes/oxeon.toml"),
+        "[package]\nname = \"shapes\"\n",
+    );
+    write(&d.join("crates/shapes/src/lib.ox"), "pub mod area;\n");
+    write(
+        &d.join("crates/shapes/src/area.ox"),
+        "pub fn square(side: i32) -> i32 {\n    side * side\n}\n",
+    );
+    write(
+        &d.join("crates/tool/oxeon.toml"),
+        "[package]\nname = \"tool\"\n",
+    );
+    write(
+        &d.join("crates/tool/src/main.ox"),
+        "fn main() {\n    println!(\"tool\");\n}\n",
+    );
+    d
+}
+
+#[test]
+fn workspaces() {
+    let d = workspace("ws");
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(ok, "{err}");
+    // Two programs: `run` needs `-p`, or a member's folder.
+    let (ok, _, err) = oxeon(&d, &["run"]);
+    assert!(!ok);
+    assert!(err.contains("Choose one with `-p`: app, tool"), "{err}");
+    let (ok, out, err) = oxeon(&d, &["run", "-p", "app"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "16\n");
+    let (ok, out, err) = oxeon(&d.join("crates/tool"), &["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "tool\n");
+    // One `target` folder, in the workspace.
+    let (ok, _, err) = oxeon(&d, &["build"]);
+    assert!(ok, "{err}");
+    assert!(d.join("target/app.wasm").is_file());
+    assert!(d.join("target/tool.wasm").is_file());
+    // The workspace's `[sandbox]` applies to its members.
+    let (ok, _, err) = oxeon(&d, &["run", "-p", "app", "--stats"]);
+    assert!(ok, "{err}");
+    assert!(err.contains("fuel: 100000;"), "{err}");
+}
+
+#[test]
+fn a_library_with_errors_is_reported_once() {
+    let d = workspace("errors");
+    write(
+        &d.join("crates/shapes/src/area.ox"),
+        "pub fn square(side: i32) -> i32 {\n    side * sid\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["build"]);
+    assert!(!ok);
+    assert_eq!(err.matches("cannot find value `sid`").count(), 1, "{err}");
+    assert!(err.contains("crates/shapes/src/area.ox:2:12"), "{err}");
+    assert!(err.contains("Skipping app (`shapes` has errors)"), "{err}");
+    // `tool` doesn't use it.
+    assert!(d.join("target/tool.wasm").is_file());
+}
+
+#[test]
+fn fmt_formats_the_packages_files() {
+    let d = workspace("fmt");
+    write(
+        &d.join("crates/shapes/src/area.ox"),
+        "pub fn square(side:i32)->i32{side*side}\n",
+    );
+    let (ok, out, _) = oxeon(&d, &["fmt", "--check"]);
+    assert!(!ok);
+    assert_eq!(
+        out.trim(),
+        Path::new("crates/shapes/src/area.ox").display().to_string()
+    );
+    let (ok, _, err) = oxeon(&d, &["fmt"]);
+    assert!(ok, "{err}");
+    assert_eq!(
+        std::fs::read_to_string(d.join("crates/shapes/src/area.ox")).unwrap(),
+        "pub fn square(side: i32) -> i32 {\n    side * side\n}\n"
+    );
+}
+
+#[test]
+fn problems_with_the_manifest() {
+    let d = fresh("manifest");
+    write(
+        &d.join("oxeon.toml"),
+        "[package]\nname = \"x\"\n[dependencies]\nfoo = \"1.0\"\n",
+    );
+    write(&d.join("src/main.ox"), "fn main() {}\n");
+    let (ok, _, err) = oxeon(&d, &["build"]);
+    assert!(!ok);
+    assert!(
+        err.contains("oxeon.toml: dependency `foo`: only `path` dependencies"),
+        "{err}"
+    );
+
+    let d = fresh("none");
+    let (ok, _, err) = oxeon(&d, &["build"]);
+    assert!(!ok);
+    assert!(err.contains("could not find `oxeon.toml`"), "{err}");
+}
+
+#[test]
+fn a_file_still_works_on_its_own() {
+    let d = fresh("file");
+    write(
+        &d.join("prog.ox"),
+        "mod util;\n\nfn main() {\n    util::hi();\n}\n",
+    );
+    write(
+        &d.join("util.ox"),
+        "pub fn hi() {\n    println!(\"hi\");\n}\n",
+    );
+    // `main` by default.
+    let (ok, out, err) = oxeon(&d, &["run", "prog.ox"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "hi\n");
+}

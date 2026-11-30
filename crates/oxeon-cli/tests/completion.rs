@@ -46,7 +46,7 @@ fn completes_subcommands_with_hints() {
     let all = complete(dir.path(), &[""]);
     assert!(
         all.iter()
-            .any(|l| l.starts_with("run\tCompile a source file and call")),
+            .any(|l| l.starts_with("run\tRun the package's program")),
         "{all:?}"
     );
     assert!(
@@ -55,7 +55,7 @@ fn completes_subcommands_with_hints() {
     );
     assert_eq!(
         complete(dir.path(), &["ch"]),
-        ["check\tCheck a source file for errors without producing output"]
+        ["check\tCheck the package, or a file, for errors without producing output"]
     );
 }
 

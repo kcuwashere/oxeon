@@ -1,0 +1,13 @@
+[package]
+name = "oxeon-package"
+description = "Oxeon packages and workspaces: the oxeon.toml format, and finding a project's crates."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+toml.workspace = true

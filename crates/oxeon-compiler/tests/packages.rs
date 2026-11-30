@@ -142,7 +142,7 @@ fn unknown_crates_in_use_are_errors_but_std_and_rand_are_known() {
             "pub fn roll() -> i32 {\n    rand::random_range(1..2)\n}\n",
         ),
     ]);
-    let program = load_file(Path::new("src/main.ox"), &fs);
+    let program = load(&[Crate::new("main", "src/main.ox")], &fs);
     let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
         panic!("compiled");
     };
@@ -194,4 +194,33 @@ fn rand_and_std_work_from_submodules() {
     ]);
     let program = load_file(Path::new("src/main.ox"), &fs);
     assert_eq!(run(&program, "answer"), 6);
+}
+
+#[test]
+fn in_a_package_unknown_names_are_errors() {
+    let fs = mem(&[(
+        "src/main.ox",
+        "pub fn answer(side: i32) -> i32 {\n    let s: Strin = side * sid;\n    s\n}\n\nfn apply<F: FnOnce() -> i32>(f: F) -> i32 {\n    f()\n}\n",
+    )]);
+    let program = load(&[Crate::new("main", "src/main.ox")], &fs);
+    let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
+        panic!("compiled");
+    };
+    let shown: Vec<String> = errors
+        .iter()
+        .map(|e| {
+            let (_, d) = program.map.locate(e);
+            format!("{} ({})", d.message, d.help.join("; "))
+        })
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            "cannot find type `Strin` in this scope (a similar name exists: `String`)",
+            "cannot find value `sid` in this scope (a similar name exists: `side`)",
+        ]
+    );
+    // A lone file may use names its game defines.
+    let program = load_file(Path::new("src/main.ox"), &fs);
+    assert!(oxeon_compiler::compile_program(&program, "").is_ok());
 }

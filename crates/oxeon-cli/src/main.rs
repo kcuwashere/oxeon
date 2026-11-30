@@ -11,8 +11,18 @@ use clap_complete::engine::{
 use oxeon_compiler::{Diagnostic, Severity};
 use oxeon_diagnostics::RenderOptions;
 
+mod project;
+
 #[derive(Parser)]
-#[command(name = "oxeon", version, about = "The Oxeon compiler")]
+#[command(
+    name = "oxeon",
+    version,
+    about = "The Oxeon compiler and package manager",
+    long_about = "The Oxeon compiler and package manager.\n\n\
+        In a package (a folder with an `oxeon.toml`, made by `oxeon new`), `check`, `build`, \
+        `run` and `fmt` work on the package, or on every package of a workspace. Given a \
+        file, they work on that file and the modules it declares."
+)]
 struct Cli {
     #[command(subcommand)]
     command: Command,
@@ -20,6 +30,30 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Create a package in a new folder
+    New {
+        /// The folder to create; its name is the package's.
+        #[arg(value_hint = clap::ValueHint::DirPath)]
+        path: PathBuf,
+        /// A library (`src/lib.ox`) instead of a program (`src/main.ox`).
+        #[arg(long)]
+        lib: bool,
+        /// The package's name, if not the folder's.
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Create a package in an existing folder
+    Init {
+        /// The folder [default: the current one].
+        #[arg(value_hint = clap::ValueHint::DirPath, default_value = ".")]
+        path: PathBuf,
+        /// A library (`src/lib.ox`) instead of a program (`src/main.ox`).
+        #[arg(long)]
+        lib: bool,
+        /// The package's name, if not the folder's.
+        #[arg(long)]
+        name: Option<String>,
+    },
     /// Print the tokens of a source file (debugging aid).
     Lex {
         #[arg(add = ox_files())]
@@ -30,29 +64,41 @@ enum Command {
         #[arg(add = ox_files())]
         file: PathBuf,
     },
-    /// Check a source file for errors without producing output.
+    /// Check the package, or a file, for errors without producing output
     Check {
+        /// A file to check instead of the package.
         #[arg(add = ox_files())]
-        file: PathBuf,
+        file: Option<PathBuf>,
+        /// The package to check, in a workspace.
+        #[arg(short, long, value_name = "NAME")]
+        package: Option<String>,
     },
     /// Print the MIR of each function (debugging aid).
     Mir {
         #[arg(add = ox_files())]
         file: PathBuf,
     },
-    /// Compile a source file to a WebAssembly module.
+    /// Compile the package, or a file, to a WebAssembly module
     Build {
+        /// A file to compile instead of the package.
         #[arg(add = ox_files())]
-        file: PathBuf,
-        /// Output path; defaults to the input path with a `.wasm` extension.
-        #[arg(short, long, value_hint = clap::ValueHint::FilePath)]
+        file: Option<PathBuf>,
+        /// For a file: where to write the module [default: the file's path with `.wasm`].
+        #[arg(short, long, value_hint = clap::ValueHint::FilePath, requires = "file")]
         output: Option<PathBuf>,
+        /// The package to build, in a workspace.
+        #[arg(short, long, value_name = "NAME", conflicts_with = "file")]
+        package: Option<String>,
     },
-    /// Compile a source file and call one of its functions in the sandbox
+    /// Run the package's program, or call a file's function, in the sandbox
+    ///
+    /// Without a file, compiles the package's `src/main.ox` and calls `main`.
+    /// With a file, calls FUNCTION (default `main`) with ARGS.
     ///
     /// The sandbox's settings come from, in order: the defaults, a
-    /// `[sandbox]` table in an `oxeon.toml` (next to the file or in a folder
-    /// above it, or the one `--config` names), and these options:
+    /// `[sandbox]` table in an `oxeon.toml` (the package's, or for a file,
+    /// one next to it or in a folder above, or the one `--config` names),
+    /// and these options:
     ///
     ///     [sandbox]
     ///     fuel = 5000000
@@ -60,23 +106,28 @@ enum Command {
     ///     seed = 42
     ///     allow = ["log", "random"]   # or: deny = ["random"]
     Run {
+        /// A file to run instead of the package.
         #[arg(add = ox_files())]
-        file: PathBuf,
-        /// The function to call, e.g. `fib` or `math::double`.
+        file: Option<PathBuf>,
+        /// The function to call, e.g. `fib` or `math::double` [default: main].
         #[arg(add = ArgValueCandidates::new(function_candidates))]
-        function: String,
+        function: Option<String>,
         /// Arguments, e.g. `10`, `2.5`, `true` or `'x'`.
         #[arg(allow_hyphen_values = true, add = ArgValueCandidates::new(argument_candidates))]
         args: Vec<String>,
+        /// The package to run, in a workspace.
+        #[arg(short, long, value_name = "NAME", conflicts_with = "file")]
+        package: Option<String>,
         #[command(flatten)]
         sandbox: SandboxArgs,
     },
-    /// Format source files in place (only whitespace changes)
+    /// Format the package's files, or the given ones, in place (only whitespace changes)
     ///
     /// With `--check`, nothing is written: the files that aren't formatted
     /// are listed, and the exit status is 1 if there are any.
     Fmt {
-        #[arg(required = true, add = ox_files())]
+        /// Files to format instead of the package's.
+        #[arg(add = ox_files())]
         files: Vec<PathBuf>,
         /// Report unformatted files instead of formatting them.
         #[arg(long)]
@@ -110,17 +161,41 @@ fn main() -> ExitCode {
     if let Command::Completions { shell } = &cli.command {
         return completions(shell);
     }
-    if let Command::Fmt { files, check } = &cli.command {
-        return fmt(files, *check);
+    // Commands on the package the current folder is in.
+    match &cli.command {
+        Command::Fmt { files, check } if files.is_empty() => return project::fmt(*check),
+        Command::Fmt { files, check } => return fmt(files, *check),
+        Command::New { path, lib, name } => return project::new(path, *lib, name.as_deref()),
+        Command::Init { path, lib, name } => return project::init(path, *lib, name.as_deref()),
+        Command::Check {
+            file: None,
+            package,
+        } => return project::check(package.as_deref()),
+        Command::Build {
+            file: None,
+            package,
+            ..
+        } => return project::build(package.as_deref()),
+        Command::Run {
+            file: None,
+            package,
+            sandbox,
+            ..
+        } => return project::run(package.as_deref(), sandbox),
+        _ => {}
     }
     let file = match &cli.command {
-        Command::Lex { file }
-        | Command::Parse { file }
-        | Command::Check { file }
-        | Command::Mir { file }
-        | Command::Build { file, .. }
-        | Command::Run { file, .. } => file,
-        Command::Completions { .. } | Command::Fmt { .. } => unreachable!("handled above"),
+        Command::Lex { file } | Command::Parse { file } | Command::Mir { file } => file,
+        Command::Check {
+            file: Some(file), ..
+        }
+        | Command::Build {
+            file: Some(file), ..
+        }
+        | Command::Run {
+            file: Some(file), ..
+        } => file,
+        _ => unreachable!("handled above"),
     }
     .clone();
     let file = &file;
@@ -161,7 +236,7 @@ fn main() -> ExitCode {
             }
             Err(errors) => report(&name, &source, &errors),
         },
-        Command::Build { file, output } => match compile_file(&file) {
+        Command::Build { output, .. } => match compile_file(file) {
             Ok((program, compiled)) => {
                 print_program_diagnostics(&program, &compiled.warnings);
                 let output = output.unwrap_or_else(|| file.with_extension("wasm"));
@@ -191,7 +266,8 @@ fn main() -> ExitCode {
                 if sandbox.stats {
                     print_settings(&config, config_file.as_deref());
                 }
-                match run(&compiled, &function, &args, config, sandbox.stats) {
+                let function = function.as_deref().unwrap_or("main");
+                match run(&compiled, function, &args, config, sandbox.stats) {
                     Ok(output) => {
                         if let Some(output) = output {
                             println!("{output}");
@@ -206,7 +282,7 @@ fn main() -> ExitCode {
             }
             Err((program, errors)) => report_program(&program, &errors),
         },
-        Command::Completions { .. } | Command::Fmt { .. } => unreachable!("handled above"),
+        _ => unreachable!("handled above"),
     }
 }
 
@@ -593,23 +669,6 @@ struct SandboxArgs {
     stats: bool,
 }
 
-/// `[sandbox]` in `oxeon.toml`.
-#[derive(serde::Deserialize, Default, Debug)]
-#[serde(deny_unknown_fields)]
-struct SandboxFile {
-    fuel: Option<u64>,
-    max_memory: Option<toml::Value>,
-    seed: Option<u64>,
-    allow: Option<Vec<String>>,
-    deny: Option<Vec<String>>,
-}
-
-#[derive(serde::Deserialize, Default, Debug)]
-struct ConfigFile {
-    #[serde(default)]
-    sandbox: SandboxFile,
-}
-
 /// The `oxeon.toml` for `file`: next to it, or in a folder above.
 fn find_config(file: &std::path::Path) -> Option<PathBuf> {
     let start = std::fs::canonicalize(file).ok()?;
@@ -648,17 +707,37 @@ fn sandbox_config(
     file: &std::path::Path,
     args: &SandboxArgs,
 ) -> Result<(oxeon_runtime::RuntimeConfig, Option<PathBuf>), String> {
-    use oxeon_runtime::{Capabilities, RuntimeConfig};
     let path = args.config.clone().or_else(|| find_config(file));
     let from_file = match &path {
         Some(p) => {
             let text = std::fs::read_to_string(p)
                 .map_err(|e| format!("could not read {}: {e}", p.display()))?;
-            toml::from_str::<ConfigFile>(&text)
+            oxeon_package::Manifest::parse(&text)
                 .map_err(|e| format!("{}: {e}", p.display()))?
                 .sandbox
         }
-        None => SandboxFile::default(),
+        None => oxeon_package::Sandbox::default(),
+    };
+    sandbox_from(&from_file, path.as_deref(), args)
+}
+
+/// The sandbox from a `[sandbox]` table (in the file at `path`), then the
+/// options; `--config` replaces the table.
+fn sandbox_from(
+    table: &oxeon_package::Sandbox,
+    path: Option<&std::path::Path>,
+    args: &SandboxArgs,
+) -> Result<(oxeon_runtime::RuntimeConfig, Option<PathBuf>), String> {
+    use oxeon_runtime::{Capabilities, RuntimeConfig};
+    let (from_file, path) = match &args.config {
+        Some(p) if Some(p.as_path()) != path => {
+            let text = std::fs::read_to_string(p)
+                .map_err(|e| format!("could not read {}: {e}", p.display()))?;
+            let m = oxeon_package::Manifest::parse(&text)
+                .map_err(|e| format!("{}: {e}", p.display()))?;
+            (m.sandbox, Some(p.clone()))
+        }
+        _ => (table.clone(), path.map(|p| p.to_owned())),
     };
     let mut config = RuntimeConfig::default();
     if let Some(fuel) = args.fuel.or(from_file.fuel) {

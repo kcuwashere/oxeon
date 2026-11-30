@@ -2154,6 +2154,7 @@ dependencies = [
  "clap_complete",
  "oxeon-compiler",
  "oxeon-diagnostics",
+ "oxeon-package",
  "oxeon-runtime",
  "oxeon-syntax",
  "serde",
@@ -2216,6 +2217,14 @@ dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
  "oxeon-types",
+]
+
+[[package]]
+name = "oxeon-package"
+version = "0.0.7"
+dependencies = [
+ "serde",
+ "toml",
 ]
 
 [[package]]

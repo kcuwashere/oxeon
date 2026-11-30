@@ -81,14 +81,17 @@ App::new().add_plugins(OxeonPlugin {
 ## Install the tools
 
 - **VS Code:** install the Oxeon extension (`oxeon.oxeon`) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.
-- **CLI:** `cargo install oxeon-cli` installs `oxeon`:
+- **CLI:** `cargo install oxeon-cli` installs `oxeon`, the compiler and package manager:
 
 ```sh
 oxeon check mods/regen.ox   # report errors
 oxeon fmt mods/*.ox         # format in place
 oxeon build mods/regen.ox   # write regen.wasm
 oxeon run math.ox fib 10    # call a function in the sandbox
+oxeon new asteroids         # a package: oxeon.toml and src/main.ox
 ```
+
+In a package, `oxeon check`, `build`, `run` and `fmt` need no file: see [Packages and workspaces](/docs/latest/packages/).
 
 Shell completion: `source <(oxeon completions bash)` (or `zsh`, `fish`, `powershell`).
 
