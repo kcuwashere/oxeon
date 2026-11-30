@@ -219,7 +219,9 @@ impl Checker<'_> {
                             self.operand_access(op, span, &mut acc);
                         }
                     }
-                    Rvalue::Discriminant(place) => Self::read(place, span, &mut acc),
+                    Rvalue::Discriminant(place) | Rvalue::Duplicate(place) => {
+                        Self::read(place, span, &mut acc)
+                    }
                     Rvalue::MakeDyn { value, .. } => Self::read_operand(value, span, &mut acc),
                 }
                 acc.push(Access {
@@ -623,6 +625,9 @@ impl Checker<'_> {
                 let from: Vec<Local> = match rvalue {
                     Rvalue::Use(op) | Rvalue::Cast(op, _) => roots(&mut std::iter::once(op)),
                     Rvalue::MakeDyn { value, .. } => roots(&mut std::iter::once(value)),
+                    Rvalue::Duplicate(place) => {
+                        roots(&mut std::iter::once(&Operand::Copy(place.clone())))
+                    }
                     Rvalue::Aggregate(_, fields) => roots(&mut fields.iter().map(|(_, op)| op)),
                     // A reborrow (`&*r`, `&r.x` for a reference `r`) holds
                     // `r`'s loans.

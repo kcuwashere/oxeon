@@ -14,7 +14,7 @@ use oxeon_types::{DefId, DefKind, IntTy, Resolution, Ty, TypeckResults};
 
 use oxeon_diagnostics::Span;
 
-use crate::adt::{AdtTable, lower_ty};
+use crate::adt::{AdtTable, FieldList, lower_ty};
 use crate::{
     AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, HostFn, Intrinsic,
     Local, LocalDecl, Op, Operand, Place, Projection, Rvalue, Statement, StatementInfo,
@@ -613,6 +613,18 @@ impl Builder<'_> {
             }
             ExprKind::Binary { op, lhs, rhs } => match op {
                 BinaryOp::And | BinaryOp::Or => self.short_circuit(*op, lhs, rhs),
+                // `==` and `<` on structs, enums, tuples and lists: field
+                // by field, as `#[derive(PartialEq, PartialOrd)]` does.
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                    if !Self::is_scalar(strip_refs(&self.ty(lhs)?)) =>
+                {
+                    self.compare(*op, lhs, rhs)
+                }
                 _ => {
                     let a = self.scalar_operand(lhs)?;
                     let b = self.scalar_operand(rhs)?;
@@ -724,6 +736,18 @@ impl Builder<'_> {
                     .map(|a| self.expr(a))
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.call(def, args, ty, e.span))
+            }
+            // `x.clone()` of a type without a `clone` method: a copy, as
+            // `#[derive(Clone)]` makes.
+            ExprKind::MethodCall { receiver, .. } if self.types.clones.contains(&e.span) => {
+                let mut place = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while rty != ty {
+                    let Ty::Ref(_, inner) = rty else { break };
+                    place.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                self.clone_place(place, &ty)
             }
             ExprKind::MethodCall {
                 receiver,
@@ -1761,6 +1785,420 @@ impl Builder<'_> {
             }
         }
         Ok(Operand::Copy(Place::local(v)))
+    }
+
+    /// A type whose `==` and `<` are WebAssembly's.
+    fn is_scalar(ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Int(_)
+                | Ty::Float(_)
+                | Ty::Bool
+                | Ty::Char
+                | Ty::Unit
+                | Ty::Never
+                | Ty::FnDef(_)
+                | Ty::Unknown
+        )
+    }
+
+    /// `a == b`, `a < b` and friends on values that aren't numbers.
+    fn compare(&mut self, op: BinaryOp, lhs: &ast::Expr, rhs: &ast::Expr) -> Result<Operand> {
+        let operand = |b: &mut Self, e: &ast::Expr| -> Result<(Place, Ty)> {
+            let mut place = b.place_or_temp(e)?;
+            let mut ty = b.ty(e)?;
+            while let Ty::Ref(_, inner) = ty {
+                place.projection.push(Projection::Deref);
+                ty = *inner;
+            }
+            Ok((place, ty))
+        };
+        let (a, ty) = operand(self, lhs)?;
+        let (b, _) = operand(self, rhs)?;
+        Ok(match op {
+            BinaryOp::Eq => self.eq_places(a, b, &ty)?,
+            BinaryOp::Ne => {
+                let eq = self.eq_places(a, b, &ty)?;
+                self.rvalue_temp(Ty::Bool, Rvalue::Unary(UnaryOp::Not, eq))
+            }
+            _ => {
+                let c = self.cmp_places(a, b, &ty)?;
+                let zero = Self::int_const(Ty::Int(IntTy::I32), 0);
+                self.rvalue_temp(Ty::Bool, Rvalue::Binary(op, c, zero))
+            }
+        })
+    }
+
+    /// The fields of a struct or tuple of type `ty`, as places in `place`.
+    fn fields_of(&self, place: &Place, ty: &Ty) -> Result<Vec<(Place, Ty)>> {
+        let fields: Vec<(String, Ty)> = match ty {
+            Ty::Tuple(ts) => ts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i.to_string(), t.clone()))
+                .collect(),
+            Ty::Adt(d, args) => self
+                .adts
+                .fields_in(*d, args)
+                .ok_or("compares or clones a value it can't take apart")?,
+            _ => return Err("compares or clones a value it can't take apart".to_owned()),
+        };
+        Ok(fields
+            .into_iter()
+            .map(|(name, t)| (Self::field_place(place, &name, t.clone()), t))
+            .collect())
+    }
+
+    /// An enum's variants with their fields, for values of type `ty`.
+    fn variants_of(&self, ty: &Ty) -> Option<Vec<(DefId, FieldList)>> {
+        let Ty::Adt(d, args) = ty else { return None };
+        let variants = self.adts.enums.get(d)?;
+        Some(
+            variants
+                .iter()
+                .map(|(v, _)| (*v, self.adts.fields_in(*v, args).unwrap_or_default()))
+                .collect(),
+        )
+    }
+
+    /// A prelude method of `Vec` (`elements_eq`, `elements_cmp`, `clone`).
+    fn vec_method(&self, vec_def: DefId, name: &str) -> Result<DefId> {
+        self.res
+            .defs
+            .iter()
+            .position(|d| d.parent == Some(vec_def) && d.name == name)
+            .map(|i| DefId(i as u32))
+            .ok_or_else(|| format!("uses `Vec::{name}`, which is missing"))
+    }
+
+    /// Calls `Vec::name(&a, &b)` (or `(&a)` with no `b`) on lists of type `ty`.
+    fn vec_call(
+        &mut self,
+        name: &str,
+        a: Place,
+        b: Option<Place>,
+        ty: &Ty,
+        ret: Ty,
+    ) -> Result<Operand> {
+        let Ty::Adt(vec_def, args) = ty else {
+            return Err("uses a list it can't take apart".to_owned());
+        };
+        let def = self.vec_method(*vec_def, name)?;
+        let r = Ty::Ref(false, Box::new(ty.clone()));
+        let mut ops = vec![self.rvalue_temp(r.clone(), Rvalue::Ref(false, a))];
+        if let Some(b) = b {
+            ops.push(self.rvalue_temp(r, Rvalue::Ref(false, b)));
+        }
+        Ok(self.call_with(def, args.clone(), ops, ret))
+    }
+
+    /// Whether `a == b` for the values of type `ty` in two places.
+    fn eq_places(&mut self, a: Place, b: Place, ty: &Ty) -> Result<Operand> {
+        match ty {
+            t if Self::is_scalar(t) => {
+                if matches!(t, Ty::Unit | Ty::Never) {
+                    return Ok(Self::int_const(Ty::Bool, 1));
+                }
+                Ok(self.rvalue_temp(
+                    Ty::Bool,
+                    Rvalue::Binary(BinaryOp::Eq, Operand::Copy(a), Operand::Copy(b)),
+                ))
+            }
+            Ty::Ref(_, inner) | Ty::Box(inner) => {
+                let (mut a, mut b) = (a, b);
+                a.projection.push(Projection::Deref);
+                b.projection.push(Projection::Deref);
+                self.eq_places(a, b, inner)
+            }
+            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+                self.vec_call("elements_eq", a, Some(b), ty, Ty::Bool)
+            }
+            Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
+                let variants = self.variants_of(ty).ok_or("compares an unknown enum")?;
+                let u32_ty = Ty::Int(IntTy::U32);
+                let da = self.rvalue_temp(u32_ty.clone(), Rvalue::Discriminant(a.clone()));
+                let db = self.rvalue_temp(u32_ty, Rvalue::Discriminant(b.clone()));
+                let r = self.temp(Ty::Bool);
+                self.assign(Place::local(r), Rvalue::Use(Self::int_const(Ty::Bool, 0)));
+                let same = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Eq, da.clone(), db));
+                let join = self.new_block();
+                let each = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: same,
+                    targets: vec![(0, join)],
+                    otherwise: each,
+                });
+                self.current = each;
+                let blocks: Vec<BasicBlock> = variants.iter().map(|_| self.new_block()).collect();
+                self.terminate(Terminator::SwitchInt {
+                    discr: da,
+                    targets: blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, bb)| (i as u128, *bb))
+                        .collect(),
+                    otherwise: join,
+                });
+                for ((v, fields), bb) in variants.into_iter().zip(blocks) {
+                    self.current = bb;
+                    let mut all = Self::int_const(Ty::Bool, 1);
+                    for (name, t) in fields {
+                        let (mut fa, mut fb) = (a.clone(), b.clone());
+                        fa.projection.push(Projection::Downcast(v));
+                        fb.projection.push(Projection::Downcast(v));
+                        let fa = Self::field_place(&fa, &name, t.clone());
+                        let fb = Self::field_place(&fb, &name, t.clone());
+                        let e = self.eq_places(fa, fb, &t)?;
+                        all = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::BitAnd, all, e));
+                    }
+                    self.assign(Place::local(r), Rvalue::Use(all));
+                    self.goto(join);
+                }
+                self.current = join;
+                Ok(Operand::Copy(Place::local(r)))
+            }
+            Ty::Adt(..) | Ty::Tuple(_) => {
+                let mut all = Self::int_const(Ty::Bool, 1);
+                for (fa, t) in self.fields_of(&a, ty)? {
+                    let fb = Place {
+                        local: b.local,
+                        projection: {
+                            let mut p = b.projection.clone();
+                            p.extend(fa.projection[a.projection.len()..].iter().cloned());
+                            p
+                        },
+                    };
+                    let e = self.eq_places(fa, fb, &t)?;
+                    all = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::BitAnd, all, e));
+                }
+                Ok(all)
+            }
+            other => Err(format!(
+                "compares values of type `{}`",
+                other.display(self.res)
+            )),
+        }
+    }
+
+    /// -1, 0 or 1 as the value in `a` is before, equal to or after the one
+    /// in `b`: field by field, and an enum's variants in order.
+    fn cmp_places(&mut self, a: Place, b: Place, ty: &Ty) -> Result<Operand> {
+        let i32_ty = Ty::Int(IntTy::I32);
+        match ty {
+            t if Self::is_scalar(t) => {
+                if matches!(t, Ty::Unit | Ty::Never) {
+                    return Ok(Self::int_const(i32_ty, 0));
+                }
+                Ok(self.cmp_scalars(Operand::Copy(a), Operand::Copy(b)))
+            }
+            Ty::Ref(_, inner) | Ty::Box(inner) => {
+                let (mut a, mut b) = (a, b);
+                a.projection.push(Projection::Deref);
+                b.projection.push(Projection::Deref);
+                self.cmp_places(a, b, inner)
+            }
+            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+                self.vec_call("elements_cmp", a, Some(b), ty, i32_ty)
+            }
+            Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
+                let variants = self.variants_of(ty).ok_or("compares an unknown enum")?;
+                let u32_ty = Ty::Int(IntTy::U32);
+                let da = self.rvalue_temp(u32_ty.clone(), Rvalue::Discriminant(a.clone()));
+                let db = self.rvalue_temp(u32_ty, Rvalue::Discriminant(b.clone()));
+                let r = self.temp(i32_ty.clone());
+                let c = self.cmp_scalars(da.clone(), db);
+                self.assign(Place::local(r), Rvalue::Use(c.clone()));
+                let join = self.new_block();
+                let each = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: c,
+                    targets: vec![(0, each)],
+                    otherwise: join,
+                });
+                self.current = each;
+                let blocks: Vec<BasicBlock> = variants.iter().map(|_| self.new_block()).collect();
+                self.terminate(Terminator::SwitchInt {
+                    discr: da,
+                    targets: blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, bb)| (i as u128, *bb))
+                        .collect(),
+                    otherwise: join,
+                });
+                for ((v, fields), bb) in variants.into_iter().zip(blocks) {
+                    self.current = bb;
+                    let pairs: Vec<(Place, Place, Ty)> = fields
+                        .into_iter()
+                        .map(|(name, t)| {
+                            let (mut fa, mut fb) = (a.clone(), b.clone());
+                            fa.projection.push(Projection::Downcast(v));
+                            fb.projection.push(Projection::Downcast(v));
+                            (
+                                Self::field_place(&fa, &name, t.clone()),
+                                Self::field_place(&fb, &name, t.clone()),
+                                t,
+                            )
+                        })
+                        .collect();
+                    self.cmp_in_order(pairs, r, join)?;
+                }
+                self.current = join;
+                Ok(Operand::Copy(Place::local(r)))
+            }
+            Ty::Adt(..) | Ty::Tuple(_) => {
+                let pairs: Vec<(Place, Place, Ty)> = self
+                    .fields_of(&a, ty)?
+                    .into_iter()
+                    .map(|(fa, t)| {
+                        let mut pb = b.projection.clone();
+                        pb.extend(fa.projection[a.projection.len()..].iter().cloned());
+                        let fb = Place {
+                            local: b.local,
+                            projection: pb,
+                        };
+                        (fa, fb, t)
+                    })
+                    .collect();
+                let r = self.temp(i32_ty.clone());
+                self.assign(Place::local(r), Rvalue::Use(Self::int_const(i32_ty, 0)));
+                let join = self.new_block();
+                self.cmp_in_order(pairs, r, join)?;
+                self.current = join;
+                Ok(Operand::Copy(Place::local(r)))
+            }
+            other => Err(format!(
+                "compares values of type `{}`",
+                other.display(self.res)
+            )),
+        }
+    }
+
+    /// Compares pairs in order into `r`, stopping at the first that differ,
+    /// then goes to `join`.
+    fn cmp_in_order(
+        &mut self,
+        pairs: Vec<(Place, Place, Ty)>,
+        r: Local,
+        join: BasicBlock,
+    ) -> Result<()> {
+        let i32_ty = Ty::Int(IntTy::I32);
+        self.assign(Place::local(r), Rvalue::Use(Self::int_const(i32_ty, 0)));
+        for (fa, fb, t) in pairs {
+            let c = self.cmp_places(fa, fb, &t)?;
+            self.assign(Place::local(r), Rvalue::Use(c.clone()));
+            let next = self.new_block();
+            self.terminate(Terminator::SwitchInt {
+                discr: c,
+                targets: vec![(0, next)],
+                otherwise: join,
+            });
+            self.current = next;
+        }
+        self.goto(join);
+        Ok(())
+    }
+
+    /// -1, 0 or 1 for two numbers (0 when either is NaN).
+    fn cmp_scalars(&mut self, a: Operand, b: Operand) -> Operand {
+        let i32_ty = Ty::Int(IntTy::I32);
+        let lt = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, a.clone(), b.clone()));
+        let gt = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Gt, a, b));
+        let lt = self.rvalue_temp(i32_ty.clone(), Rvalue::Cast(lt, i32_ty.clone()));
+        let gt = self.rvalue_temp(i32_ty.clone(), Rvalue::Cast(gt, i32_ty.clone()));
+        self.rvalue_temp(i32_ty, Rvalue::Binary(BinaryOp::Sub, gt, lt))
+    }
+
+    /// Whether a value of `ty` owns nothing on the heap, so a copy of its
+    /// bytes is a clone.
+    fn owns_nothing(&self, ty: &Ty, depth: usize) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match ty {
+            t if Self::is_scalar(t) => true,
+            Ty::Ref(false, _) | Ty::Closure(..) => true,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.owns_nothing(t, depth + 1)),
+            Ty::Range(t) => self.owns_nothing(t, depth + 1),
+            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => false,
+            Ty::Adt(d, args) => match self.variants_of(ty) {
+                Some(variants) => variants
+                    .iter()
+                    .all(|(_, fs)| fs.iter().all(|(_, t)| self.owns_nothing(t, depth + 1))),
+                None => self
+                    .adts
+                    .fields_in(*d, args)
+                    .is_some_and(|fs| fs.iter().all(|(_, t)| self.owns_nothing(t, depth + 1))),
+            },
+            _ => false,
+        }
+    }
+
+    /// A clone of the value of type `ty` in `place`.
+    fn clone_place(&mut self, place: Place, ty: &Ty) -> Result<Operand> {
+        if self.owns_nothing(ty, 0) {
+            return Ok(self.rvalue_temp(ty.clone(), Rvalue::Duplicate(place)));
+        }
+        match ty {
+            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+                self.vec_call("clone", place, None, ty, ty.clone())
+            }
+            Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
+                let variants = self.variants_of(ty).ok_or("clones an unknown enum")?;
+                let r = self.temp(ty.clone());
+                let d0 = self.rvalue_temp(Ty::Int(IntTy::U32), Rvalue::Discriminant(place.clone()));
+                let join = self.new_block();
+                let blocks: Vec<BasicBlock> = variants.iter().map(|_| self.new_block()).collect();
+                self.terminate(Terminator::SwitchInt {
+                    discr: d0,
+                    targets: blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, bb)| (i as u128, *bb))
+                        .collect(),
+                    otherwise: join,
+                });
+                for (index, ((v, fields), bb)) in variants.into_iter().zip(blocks).enumerate() {
+                    self.current = bb;
+                    let mut ops = Vec::new();
+                    for (name, t) in fields {
+                        let mut f = place.clone();
+                        f.projection.push(Projection::Downcast(v));
+                        let f = Self::field_place(&f, &name, t.clone());
+                        ops.push((name, self.clone_place(f, &t)?));
+                    }
+                    self.assign(
+                        Place::local(r),
+                        Rvalue::Aggregate(AggregateKind::Variant(v, index), ops),
+                    );
+                    self.goto(join);
+                }
+                self.current = join;
+                Ok(Operand::Copy(Place::local(r)))
+            }
+            Ty::Adt(..) | Ty::Tuple(_)
+                if matches!(ty, Ty::Tuple(_))
+                    || matches!(ty, Ty::Adt(d, _) if self.adts.structs.contains_key(d)) =>
+            {
+                let kind = match ty {
+                    Ty::Adt(d, _) => AggregateKind::Struct(*d),
+                    _ => AggregateKind::Tuple,
+                };
+                let mut ops = Vec::new();
+                for (f, t) in self.fields_of(&place, ty)? {
+                    let name = match f.projection.last() {
+                        Some(Projection::Field { name, .. }) => name.clone(),
+                        _ => unreachable!("fields_of gives fields"),
+                    };
+                    ops.push((name, self.clone_place(f, &t)?));
+                }
+                Ok(self.rvalue_temp(ty.clone(), Rvalue::Aggregate(kind, ops)))
+            }
+            other => Err(format!(
+                "clones a value of type `{}`",
+                other.display(self.res)
+            )),
+        }
     }
 
     /// `T` for a `Vec<T>` or a reference to one.
@@ -3094,5 +3532,13 @@ impl LogArgs {
             Some(format::Piece::Text(last)) => last.push_str(t),
             _ => self.pieces.push(format::Piece::Text(t.to_owned())),
         }
+    }
+}
+
+/// The type behind any references.
+fn strip_refs(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Ref(_, inner) => strip_refs(inner),
+        t => t,
     }
 }

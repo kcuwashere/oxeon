@@ -147,6 +147,15 @@ pub struct Resolution {
     pub debug_types: std::collections::HashSet<DefId>,
     /// The structs that derive `Default`.
     pub default_types: std::collections::HashSet<DefId>,
+    /// The structs and enums that derive `PartialEq` (or `Eq`): `==` and
+    /// `!=` compare them field by field.
+    pub eq_types: std::collections::HashSet<DefId>,
+    /// The structs and enums that derive `PartialOrd` (or `Ord`): `<` and
+    /// friends compare them field by field, and variants in order.
+    pub ord_types: std::collections::HashSet<DefId>,
+    /// The structs and enums that derive `Clone` (or `Copy`): `.clone()`
+    /// copies them, and clones what they hold.
+    pub clone_types: std::collections::HashSet<DefId>,
     /// The structs that derive `Resource`.
     pub resource_types: std::collections::HashSet<DefId>,
     /// The structs and enums that derive `Reflect`: they have Bevy's
@@ -319,6 +328,17 @@ fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
             ("Reflect", &mut out.reflect_types),
         ] {
             if derives(derive) {
+                set.insert(def);
+            }
+        }
+        // Each also counts for what it implies (`Copy` is `Clone`, `Eq` is
+        // `PartialEq`).
+        for (names, set) in [
+            (&["Clone", "Copy"][..], &mut out.clone_types),
+            (&["PartialEq", "Eq"][..], &mut out.eq_types),
+            (&["PartialOrd", "Ord"][..], &mut out.ord_types),
+        ] {
+            if names.iter().any(|n| derives(n)) {
                 set.insert(def);
             }
         }

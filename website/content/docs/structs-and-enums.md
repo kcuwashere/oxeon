@@ -32,7 +32,7 @@ pub fn far(x: f32, y: f32) -> bool {
 
 Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
 
-`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Debug)]` lets logging macros print it with `{:?}`.
+`#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Clone)]` alone gives it `.clone()`, which copies what it holds too (a `Vec` field gets a copy of its own). `#[derive(PartialEq)]` lets `==` and `!=` compare it field by field, and `#[derive(PartialOrd)]` adds `<`, `<=`, `>` and `>=` (fields in order; an enum's variants in the order they're declared). `#[derive(Debug)]` lets logging macros print it with `{:?}`. Comparing or cloning a type without the derive is an error (E0369, E0599). `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does.
 
 ## Enums
 

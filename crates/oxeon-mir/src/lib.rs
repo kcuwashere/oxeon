@@ -362,6 +362,9 @@ pub enum Rvalue {
     Aggregate(AggregateKind, Vec<(String, Operand)>),
     /// The variant index of the enum in `place`.
     Discriminant(Place),
+    /// A copy of the value in `place` that leaves it where it is: `clone`
+    /// of a value that owns nothing (unlike `Use`, never a move).
+    Duplicate(Place),
     /// A `&dyn Trait` for the reference `value`, to a `ty` (which
     /// implements `trait_def`).
     MakeDyn {

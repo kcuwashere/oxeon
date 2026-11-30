@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Structs · The Oxeon book · Oxeon</title>
-  <meta name="description" content="Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy and Default.">
+  <meta name="description" content="Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy, PartialEq, PartialOrd and Default.">
   <link rel="canonical" href="https://oxeon.dev/book/structs/">
   <meta name="theme-color" content="#16141f">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -14,10 +14,10 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://oxeon.dev/book/structs/">
   <meta property="og:title" content="Structs · The Oxeon book · Oxeon">
-  <meta property="og:description" content="Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy and Default.">
+  <meta property="og:description" content="Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy, PartialEq, PartialOrd and Default.">
   <meta property="og:image" content="https://oxeon.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Structs · The Oxeon book", "description": "Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy and Default.", "url": "https://oxeon.dev/book/structs/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Structs · The Oxeon book", "description": "Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy, PartialEq, PartialOrd and Default.", "url": "https://oxeon.dev/book/structs/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -50,7 +50,7 @@
       <div class="docs-main">
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / The language</p>
       <h1>9. Structs</h1>
-      <p class="doc-lede">Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy and Default.</p>
+      <p class="doc-lede">Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy, PartialEq, PartialOrd and Default.</p>
       <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#defining-and-using-a-struct">Defining and using a struct</a></li><li><a href="#methods">Methods</a></li><li><a href="#derives">Derives</a></li></ul></nav>
       <article class="prose">
 <h2 id="defining-and-using-a-struct">Defining and using a struct</h2>
@@ -123,7 +123,7 @@
 <p>Functions without <code>self</code> are called on the type: <code>Counter::new()</code>. Inside an <code>impl</code>, <code>Self</code> is the type itself.</p>
 <h2 id="derives">Derives</h2>
 <p><code>#[derive(..)]</code> gives a struct standard behavior:</p>
-<ul><li><code>Debug</code> lets <code>{:?}</code> print it.</li><li><code>Clone</code> and <code>Copy</code> make it copied rather than moved (see <a href="/book/ownership/">Ownership</a>).</li><li><code>Default</code> lets a mod&rsquo;s resources start at their defaults (<code>app.init_resource::&lt;T&gt;()</code>, in <a href="/book/resources-commands-messages/">Resources, commands and messages</a>).</li></ul>
+<ul><li><code>Debug</code> lets <code>{:?}</code> print it.</li><li><code>Clone</code> gives it <code>.clone()</code>, a copy of the value and everything it holds.</li><li><code>Copy</code> makes it copied rather than moved (see <a href="/book/ownership/">Ownership</a>). A <code>Copy</code> type is <code>Clone</code> too.</li><li><code>PartialEq</code> lets <code>==</code> and <code>!=</code> compare two values, field by field. <code>PartialOrd</code> adds <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code>, which compare the fields in order, the first that differs deciding.</li><li><code>Default</code> lets a mod&rsquo;s resources start at their defaults (<code>app.init_resource::&lt;T&gt;()</code>, in <a href="/book/resources-commands-messages/">Resources, commands and messages</a>).</li></ul>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="a">#[derive(Debug, Clone, Copy)]</span>
 <span class="k">struct</span> <span class="t">Stats</span> {
@@ -143,6 +143,39 @@
 (5, 2)</code></pre>
 </figure>
 <p><code>{:#?}</code> prints it over several lines, indented.</p>
+<p>Comparing, and cloning a struct that holds a list:</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="a">#[derive(Clone, PartialEq, PartialOrd)]</span>
+<span class="k">struct</span> <span class="t">Version</span> {
+    major: <span class="t">u32</span>,
+    minor: <span class="t">u32</span>,
+}
+
+<span class="a">#[derive(Clone, PartialEq)]</span>
+<span class="k">struct</span> <span class="t">Save</span> {
+    level: <span class="t">u32</span>,
+    items: <span class="t">Vec</span>&lt;<span class="t">u32</span>&gt;,
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> a = <span class="t">Version</span> { major: <span class="n">1</span>, minor: <span class="n">4</span> };
+    <span class="k">let</span> b = <span class="t">Version</span> { major: <span class="n">1</span>, minor: <span class="n">10</span> };
+    <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, a == b, a &lt; b, a.<span class="f">clone</span>() == a);
+
+    <span class="k">let</span> save = <span class="t">Save</span> { level: <span class="n">3</span>, items: <span class="f">vec!</span>[<span class="n">7</span>, <span class="n">9</span>] };
+    <span class="k">let</span> <span class="k">mut</span> copy = save.<span class="f">clone</span>();
+    copy.items.<span class="f">push</span>(<span class="n">12</span>);
+    <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, save == copy, save.items.<span class="f">len</span>(), copy.items.<span class="f">len</span>());
+}</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>false true true
+false 2 3</code></pre>
+</figure>
+<p>Comparing or cloning a type without the derive is an error, as in Rust, with a hint to add it:</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>error[E0369]: binary operation `==` cannot be applied to type `Version`</code></pre>
+</figure>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/ownership/">&larr; 8. Ownership and borrowing</a><a href="/book/enums-and-match/">10. Enums and match &rarr;</a></nav>
       </div>

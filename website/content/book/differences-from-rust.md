@@ -34,9 +34,9 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **No `Drop`.** Values are freed, but no code runs when they are.
+- **`PartialEq`, `PartialOrd` and `Clone` come from `#[derive(..)]`, not from impls you write.** `impl PartialEq for T` isn't used by `==` yet, and there's no `Ordering` or `cmp` (so no `sort_by`).
 - **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
 - **`?` doesn't convert errors with `From`.** The error types must match.
-- **No `Clone` for `Vec`** and no `clone()` on it.
 
 ## Functions and closures
 
@@ -60,4 +60,4 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ## Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `clone`, `sort_by` (it needs `Ordering`), `drain`, `split_off`, and the slice methods (`windows`, `chunks`, `join`). `contains`, `sort` and their kind compare with `==` and `<`, so they work for numbers, `bool` and `char`; comparing structs and enums is planned.
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and the slice methods (`windows`, `chunks`, `join`).
