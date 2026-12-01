@@ -268,7 +268,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `check.rs` and `build.rs` split into modules by construct; MIR passes behind a pass list
 - [x] The standard library's source as `.ox` files in `library/core`, `alloc`, `std` and `bevy`, its generated code checked in; `prelude.rs` only puts it together
 - [x] The library a crate of its own: its names and a program's are apart, and a program's items shadow the library's, as Rust's prelude
-- [ ] The library resolved and checked once per process, then cached on disk
+- [x] The library's names resolved once per process, and programs resolved on top of them
+- [ ] The library type-checked once per process, and programs checked on top of it
+- [ ] The library's resolved and checked results cached on disk, so `oxeon` starts warm
 - [ ] `core`, `alloc`, `std` and `bevy` as crates of their own (`Oxeon.toml` each), with Bevy's types and the game's bindings in `bevy`
 - [ ] `oxeon-host`: one table of host imports, their signatures and capabilities, for code generation, both runtimes and `oxeon inspect`
 - [ ] Targets (`Mod`, `Program`), and `oxeon-ecs` holding mods' ECS rules

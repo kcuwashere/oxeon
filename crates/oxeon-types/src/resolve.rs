@@ -15,6 +15,8 @@
 use crate::fast::{HashMap, HashSet};
 
 use oxeon_diagnostics::{Diagnostic, Span};
+use std::borrow::Borrow;
+
 use oxeon_syntax::ast::*;
 
 /// Index of a definition in [`Resolution::defs`].
@@ -332,7 +334,7 @@ impl IntrinsicFn {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Resolution {
     pub defs: Vec<Def>,
     pub references: Vec<Reference>,
@@ -496,6 +498,105 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     (r.out, r.completion)
 }
 
+/// The library resolved on its own, once: programs are resolved on top of
+/// a copy of it ([`resolve_on`]) instead of resolving it again each time.
+/// Its definitions come first, so they're the same for every program.
+#[derive(Clone)]
+pub struct LibraryResolution {
+    out: Resolution,
+    modules: Vec<Module>,
+    module_of_def: HashMap<DefId, ModId>,
+    library: Option<ModId>,
+    primitives: HashMap<String, DefId>,
+    members: HashMap<DefId, Names>,
+    ignore_unused: HashSet<DefId>,
+    macro_words: HashSet<String>,
+    std_modules: HashSet<ModId>,
+}
+
+/// Resolves the library: `items` are its `#[oxeon_library]` module (and
+/// nothing else), at the place in `source` they'll have in every program
+/// resolved on top of it.
+pub fn resolve_library(items: &[Item], source: &str) -> LibraryResolution {
+    let mut r = Resolver::new(source);
+    let root = r.new_module(None, None, false);
+    r.collect_items(items, root);
+    r.link_externs();
+    r.attach_impls();
+    r.check_imports();
+    r.walk_items(items, root);
+    r.report_unused();
+    collect_derives(items, source, &mut r.out);
+    r.out.index();
+    collect_lang_items(items, &mut r.out);
+    collect_intrinsics(items, &mut r.out);
+    LibraryResolution {
+        out: r.out,
+        modules: r.modules,
+        module_of_def: r.module_of_def,
+        library: r.library,
+        primitives: r.primitives,
+        members: r.members,
+        ignore_unused: r.ignore_unused,
+        macro_words: r.macro_words,
+        std_modules: r.std_modules,
+    }
+}
+
+/// Resolves a program's `items` on top of `library`: the same as
+/// [`resolve`], except that the library's definitions come first. The
+/// library's own module among `items` (if there) is skipped: it's already
+/// resolved.
+pub fn resolve_on(library: &LibraryResolution, items: &[Item], source: &str) -> Resolution {
+    let is_library = |item: &Item| {
+        item.attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == LIBRARY_ATTR)
+        })
+    };
+    // The program's items, and the game's bindings after the library.
+    let (before, after) = match items.iter().position(is_library) {
+        Some(i) => (&items[..i], &items[i + 1..]),
+        None => (items, &[][..]),
+    };
+    let mut r = Resolver::new(source);
+    let lib = library.clone();
+    r.first_module = lib.modules.len();
+    r.first_def = lib.out.defs.len();
+    r.out = lib.out;
+    r.modules = lib.modules;
+    r.module_of_def = lib.module_of_def;
+    r.library = lib.library;
+    r.primitives = lib.primitives;
+    r.members = lib.members;
+    r.ignore_unused = lib.ignore_unused;
+    r.macro_words = lib.macro_words;
+    r.std_modules = lib.std_modules;
+    let root = 0;
+    for part in [before, after] {
+        r.collect_items(part, root);
+    }
+    r.link_externs();
+    r.attach_impls();
+    r.check_imports();
+    for part in [before, after] {
+        r.walk_items(part, root);
+    }
+    r.report_unused();
+    for part in [before, after] {
+        collect_derives(part, source, &mut r.out);
+    }
+    r.out.index();
+    for part in [before, after] {
+        collect_lang_items(part, &mut r.out);
+        collect_intrinsics(part, &mut r.out);
+    }
+    r.out.diagnostics.sort_by_key(|d| d.span.start);
+    r.out
+}
+
 /// The `#[lang = ".."]` among an item's attributes.
 fn lang_attr(attrs: &[Attribute]) -> Option<(String, Span)> {
     attrs.iter().find_map(|a| {
@@ -611,7 +712,9 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
         }
     }
     walk(items, &mut found);
-    let mut seen = std::collections::HashSet::new();
+    // The library's, when a program is resolved on top of it.
+    let mut seen: std::collections::HashSet<IntrinsicFn> =
+        out.intrinsics.values().copied().collect();
     // The library comes after the program: its declarations are taken first.
     for (f, attr) in found.into_iter().rev() {
         let name = &f.sig.name;
@@ -744,7 +847,7 @@ enum Ns {
     Macro,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Names {
     types: HashMap<String, DefId>,
     values: HashMap<String, DefId>,
@@ -762,25 +865,28 @@ impl Names {
     }
 }
 
-struct Import<'a> {
+#[derive(Clone)]
+struct Import {
     /// The name the import binds: last segment, or the `as` rename.
     name: String,
     global: bool,
-    segments: Vec<&'a Ident>,
+    segments: Vec<Ident>,
     span: Span,
 }
 
-struct GlobImport<'a> {
+#[derive(Clone)]
+struct GlobImport {
     global: bool,
-    segments: Vec<&'a Ident>,
+    segments: Vec<Ident>,
 }
 
-struct Module<'a> {
+#[derive(Clone)]
+struct Module {
     def: Option<DefId>,
     parent: Option<ModId>,
     names: Names,
-    imports: Vec<Import<'a>>,
-    globs: Vec<GlobImport<'a>>,
+    imports: Vec<Import>,
+    globs: Vec<GlobImport>,
     /// Declared as `mod name;`: its contents live in another file.
     external_file: bool,
     /// The root of the crate it's in: what `crate::` means here. The file's
@@ -821,7 +927,7 @@ struct Frame {
 struct Resolver<'a> {
     source: &'a str,
     out: Resolution,
-    modules: Vec<Module<'a>>,
+    modules: Vec<Module>,
     module_of_def: HashMap<DefId, ModId>,
     /// Crates' dependencies from their attributes, linked once every
     /// module is known: the crate's root, the name, the module's name, and
@@ -836,6 +942,11 @@ struct Resolver<'a> {
     /// The standard library's root (`#[oxeon_library] mod`): a crate of its
     /// own, whose root items every module sees, as Rust's prelude.
     library: Option<ModId>,
+    /// The first module and definition that aren't the library's, when a
+    /// program is resolved on top of it ([`resolve_on`]): the passes over
+    /// every module or definition skip the library's.
+    first_module: usize,
+    first_def: usize,
     /// Primitive types with methods, by name.
     primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
@@ -905,6 +1016,8 @@ impl<'a> Resolver<'a> {
             pending_externs: Vec::new(),
             closed_until: 0,
             library: None,
+            first_module: 0,
+            first_def: 0,
             frames: Vec::new(),
             current_module: 0,
             attached_impls: 0,
@@ -1321,15 +1434,16 @@ impl<'a> Resolver<'a> {
                 self.modules[module].imports.push(Import {
                     name,
                     global,
-                    segments,
+                    segments: segments.into_iter().cloned().collect(),
                     span: tree.span,
                 });
             }
             UseTreeKind::Glob { prefix: p } => {
                 let (segments, global) = extend(p);
-                self.modules[module]
-                    .globs
-                    .push(GlobImport { global, segments });
+                self.modules[module].globs.push(GlobImport {
+                    global,
+                    segments: segments.into_iter().cloned().collect(),
+                });
             }
             UseTreeKind::Nested { prefix: p, trees } => {
                 let (segments, global) = extend(p);
@@ -1476,17 +1590,18 @@ impl<'a> Resolver<'a> {
     }
 
     /// Resolves an item path (as in `use`) relative to `module`.
-    fn resolve_segments(
+    fn resolve_segments<S: Borrow<Ident>>(
         &self,
         module: ModId,
         global: bool,
-        segments: &[&Ident],
+        segments: &[S],
         ns: Ns,
         visiting: &mut HashSet<(ModId, String)>,
     ) -> Res {
         let Some((first, rest)) = segments.split_first() else {
             return Res::NotFound;
         };
+        let first: &Ident = first.borrow();
         let mut current = if global {
             Res::External // `::name` is always another crate
         } else {
@@ -1532,7 +1647,7 @@ impl<'a> Resolver<'a> {
         };
         for (i, seg) in rest.iter().enumerate() {
             let ns_here = if i + 1 == rest.len() { ns } else { Ns::Type };
-            current = self.step(current, &seg.name, ns_here, visiting);
+            current = self.step(current, &seg.borrow().name, ns_here, visiting);
         }
         current
     }
@@ -1587,7 +1702,7 @@ impl<'a> Resolver<'a> {
     fn check_imports(&mut self) {
         let mut problems = Vec::new();
         let mut refs = Vec::new();
-        for module in 0..self.modules.len() {
+        for module in (0..self.modules.len()).filter(|&m| m == 0 || m >= self.first_module) {
             for import in &self.modules[module].imports {
                 let found = [Ns::Type, Ns::Value, Ns::Macro]
                     .into_iter()
@@ -1636,11 +1751,16 @@ impl<'a> Resolver<'a> {
     }
 
     /// Whether a path can only refer to items in this file.
-    fn points_into_file(&self, module: ModId, global: bool, segments: &[&Ident]) -> bool {
+    fn points_into_file<S: Borrow<Ident>>(
+        &self,
+        module: ModId,
+        global: bool,
+        segments: &[S],
+    ) -> bool {
         if global || segments.is_empty() {
             return false;
         }
-        let first = segments[0].name.as_str();
+        let first = segments[0].borrow().name.as_str();
         matches!(first, "crate" | "self" | "super")
             || matches!(
                 self.lookup_in_module(module, first, Ns::Type, &mut HashSet::default()),
@@ -1653,18 +1773,21 @@ impl<'a> Resolver<'a> {
                     self.lookup_prelude(first, Ns::Type),
                     Res::Def(_) | Res::Module(_)
                 ))
-            || (self.closed_at(segments[0].span) && !KNOWN_EXTERNAL.contains(&first))
+            || (self.closed_at(segments[0].borrow().span) && !KNOWN_EXTERNAL.contains(&first))
     }
 
-    fn link_segments(
+    fn link_segments<S: Borrow<Ident>>(
         &self,
         module: ModId,
         global: bool,
-        segments: &[&Ident],
+        segments: &[S],
         refs: &mut Vec<(Span, DefId)>,
     ) {
         for i in 0..segments.len() {
-            if matches!(segments[i].name.as_str(), "crate" | "self" | "super") {
+            if matches!(
+                segments[i].borrow().name.as_str(),
+                "crate" | "self" | "super"
+            ) {
                 continue;
             }
             for ns in [Ns::Type, Ns::Value, Ns::Macro] {
@@ -1675,7 +1798,7 @@ impl<'a> Resolver<'a> {
                     ns,
                     &mut HashSet::default(),
                 )) {
-                    refs.push((segments[i].span, def));
+                    refs.push((segments[i].borrow().span, def));
                     break;
                 }
             }
@@ -2869,7 +2992,7 @@ impl<'a> Resolver<'a> {
     fn report_unused(&mut self) {
         let used: HashSet<DefId> = self.out.references.iter().map(|r| r.def).collect();
         let mut warnings = Vec::new();
-        for (i, d) in self.out.defs.iter().enumerate() {
+        for (i, d) in self.out.defs.iter().enumerate().skip(self.first_def) {
             let id = DefId(i as u32);
             if !matches!(d.kind, DefKind::Local | DefKind::Param)
                 || used.contains(&id)

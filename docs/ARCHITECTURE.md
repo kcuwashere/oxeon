@@ -88,7 +88,7 @@ crates/
   - They're now `library/**/*.gen.ox`, made by `crates/oxeon-types/src/prelude/generate.rs`, checked in, and checked for being current by a test (`scripts/gen-library.sh` rewrites them).
   - Generics take over where Oxeon can express them (macros, once there are `macro_rules!`).
 - **Compiled once.**
-  - The library is parsed, resolved and type-checked once per process and kept (the prelude cache today keeps only the parse).
+  - The library is parsed, resolved and type-checked once per process and kept. (Parsing and resolving are done: `resolve_library` resolves it on its own, and `resolve_on` resolves a program on top of a copy, giving the same results as resolving both together, which a test checks. Type checking is next.)
   - A program compiles against the library's results, not its source: about 3 ms of a mod's 6.6 ms today is resolving the prelude again.
   - Later, the results are stored on disk with the compiler's version, so `oxeon` starts warm.
 

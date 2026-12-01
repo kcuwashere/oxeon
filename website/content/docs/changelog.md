@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Faster compiles: the standard library's names are resolved once per process instead of with every program, so a small program compiles about 40% faster (4.9 ms instead of 8 ms in one measurement).
 - A program's own items may have the names of the standard library's (`String`, `drop`, `Range`, ...): they shadow the library's, as Rust's prelude names are shadowed, where they used to be an error. The library is now a crate of its own.
 - The compiler finds what it needs in the standard library by `#[lang = ".."]` attributes on the library's items, and its built-in functions by `#[intrinsic]` declarations, not by their names. A program can't take one over: marking its own item with a lang item the library has is an error.
 - A function outside a trait without a body (`fn f();`) is an error, as in Rust; it used to be accepted.

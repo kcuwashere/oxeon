@@ -521,7 +521,12 @@ fn compile_parts(
         text.extend(std::iter::repeat_n(' ', base - source.len() - 1));
         text.push_str(core_prelude());
         text.push_str(prelude);
-        compile_file(&file, &text, source.len(), options)
+        let library = library_at(
+            base,
+            file.items.get(own_items..=own_items).unwrap_or(&[]),
+            &text,
+        );
+        compile_file(&file, &text, source.len(), options, library.as_deref())
     } else {
         Err(diagnostics
             .into_iter()
@@ -534,13 +539,60 @@ fn compile_parts(
     result
 }
 
+/// The library resolved at `base` (its module is `item`, in `text`): from
+/// the cache when it's there, since resolving it is most of what's left of
+/// a small program's compile once parsing is cached.
+fn library_at(
+    base: usize,
+    item: &[ast::Item],
+    text: &str,
+) -> Option<std::sync::Arc<oxeon_types::LibraryResolution>> {
+    let is_library = item.first().is_some_and(|i| {
+        i.attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == "oxeon_library")
+        })
+    });
+    if !is_library {
+        return None;
+    }
+    {
+        let mut cache = LIBRARIES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = cache.iter().position(|(b, _)| *b == base) {
+            let entry = cache.remove(i);
+            let library = entry.1.clone();
+            cache.push(entry);
+            return Some(library);
+        }
+    }
+    let library = std::sync::Arc::new(oxeon_types::resolve_library(item, text));
+    let mut cache = LIBRARIES.lock().unwrap_or_else(|e| e.into_inner());
+    if !cache.iter().any(|(b, _)| *b == base) {
+        if cache.len() >= PRELUDE_PARSES {
+            cache.remove(0);
+        }
+        cache.push((base, library.clone()));
+    }
+    Some(library)
+}
+
+/// The library resolved at each `base`, most recently used last.
+type LibraryCache = Vec<(usize, std::sync::Arc<oxeon_types::LibraryResolution>)>;
+static LIBRARIES: std::sync::Mutex<LibraryCache> = std::sync::Mutex::new(Vec::new());
+
 fn compile_file(
     file: &ast::SourceFile,
     source: &str,
     own_len: usize,
     options: &Options,
+    library: Option<&oxeon_types::LibraryResolution>,
 ) -> Result<Compiled, Vec<Diagnostic>> {
-    let resolution = oxeon_types::resolve(file, source);
+    let resolution = match library {
+        Some(library) => oxeon_types::resolve_on(library, &file.items, source),
+        None => oxeon_types::resolve(file, source),
+    };
     let types = oxeon_types::check_with(file, &resolution, Some(own_len as u32));
     let mut diagnostics = resolution.diagnostics.clone();
     primitive_impls(&file.items, own_len, &mut diagnostics);
