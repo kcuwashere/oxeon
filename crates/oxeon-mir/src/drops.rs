@@ -14,8 +14,9 @@
 //! - assigning a whole local, or a field the user writes to, drops the old
 //!   value first, as in Rust.
 //!
-//! A value moved out of in part (`let a = s.field;`) counts as moved: the
-//! rest of it isn't dropped.
+//! A struct or tuple moved out of in part (`let a = s.field;`) gets a flag
+//! for each of its fields that needs dropping instead: what's left of it is
+//! dropped field by field, in order, as in Rust.
 
 use oxeon_types::check::{Ty, TypeckResults};
 use oxeon_types::fast::{HashMap, HashSet};
@@ -213,16 +214,104 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         dcx.needs_drop(&body.place_ty(place), false)
             .then_some(place.local)
     };
+    // Locals moved out of in part: a flag for each field that needs
+    // dropping, by the field's name.
+    let mut parts: HashMap<Local, Vec<(String, Local)>> = HashMap::default();
+    let mut partial: HashSet<Local> = HashSet::default();
+    for block in &body.blocks {
+        let ops = block
+            .statements
+            .iter()
+            .flat_map(|Statement::Assign(_, rv)| rvalue_operands(rv))
+            .chain(terminator_operands(&block.terminator));
+        for op in ops {
+            if let Some(local) = moved(body, op)
+                && let Operand::Copy(place) = op
+                && matches!(place.projection.first(), Some(Projection::Field { .. }))
+            {
+                partial.insert(local);
+            }
+        }
+    }
+    let mut partial: Vec<Local> = partial.into_iter().collect();
+    partial.sort();
+    for local in partial {
+        let fields: Vec<(String, Ty)> = match body.local_ty(local) {
+            Ty::Adt(d, args) if !has_drop_impl(cx.res, cx.types, *d) => {
+                cx.adts.fields_in(*d, args).unwrap_or_default()
+            }
+            Ty::Tuple(ts) => ts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| (i.to_string(), t.clone()))
+                .collect(),
+            _ => continue,
+        };
+        let mut list = Vec::new();
+        for (name, ty) in fields {
+            if dcx.needs_drop(&ty, false) {
+                body.locals.push(LocalDecl {
+                    ty: Ty::Bool,
+                    name: None,
+                    mutable: true,
+                    span: None,
+                });
+                list.push((name, Local(body.locals.len() as u32 - 1)));
+            }
+        }
+        parts.insert(local, list);
+    }
+    // The flags a move of `op` clears: a field's, or a whole local's (and
+    // its fields').
+    let clears = |op: &Operand, local: Local| -> Vec<Local> {
+        let field = match op {
+            Operand::Copy(p) => match p.projection.first() {
+                Some(Projection::Field { name, .. }) => Some(name.clone()),
+                _ => None,
+            },
+            Operand::Const(_) => None,
+        };
+        match (parts.get(&local), field) {
+            (Some(list), Some(name)) => list
+                .iter()
+                .filter(|(n, _)| *n == name)
+                .map(|(_, f)| *f)
+                .collect(),
+            (Some(list), None) => std::iter::once(flags[&local])
+                .chain(list.iter().map(|(_, f)| *f))
+                .collect(),
+            (None, _) => vec![flags[&local]],
+        }
+    };
+    // The flags assigning the whole local sets.
+    let sets = |local: Local| -> Vec<Local> {
+        std::iter::once(flags[&local])
+            .chain(parts.get(&local).into_iter().flatten().map(|(_, f)| *f))
+            .collect()
+    };
+    // A field's flag, for a place in a split local (`s.f`).
+    let field_flag = |place: &Place| -> Option<Local> {
+        let Some(Projection::Field { name, .. }) = place.projection.first() else {
+            return None;
+        };
+        parts
+            .get(&place.local)?
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, f)| *f)
+    };
     let span0 = body.blocks[0].terminator_span;
     // Flags start clear, but parameters', which hold their arguments.
     let mut start: Vec<Statement> = Vec::new();
     let mut start_info = Vec::new();
     let mut ordered: Vec<(&Local, &Local)> = flags.iter().collect();
     ordered.sort_by_key(|(l, _)| l.0);
-    for (local, flag) in ordered {
+    for (local, _) in ordered {
         let is_param = local.0 >= 1 && local.0 as usize <= body.arg_count;
-        start.push(set_flag(*flag, is_param));
-        start_info.push(info(span0));
+        for flag in sets(*local) {
+            start.push(set_flag(flag, is_param));
+            start_info.push(info(span0));
+        }
     }
     // A drop of `place` when `flag` (its local's) is set, then on to
     // `then`: the blocks it takes, added to the body. Dropping the whole
@@ -305,11 +394,14 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             let Statement::Assign(place, rv) = &stmt;
             for op in rvalue_operands(rv) {
                 if let Some(local) = moved(body, op) {
-                    out.push(set_flag(flags[&local], false));
-                    out_info.push(info(sinfo.span));
+                    for flag in clears(op, local) {
+                        out.push(set_flag(flag, false));
+                        out_info.push(info(sinfo.span));
+                    }
                 }
             }
-            let flagged = flags.get(&place.local).copied();
+            // (A split local's field has its own flag.)
+            let flagged = field_flag(place).or_else(|| flags.get(&place.local).copied());
             // `x = y` and `s.f = y`, written by the user: the old value is
             // dropped first.
             if let Some(flag) = flagged
@@ -325,9 +417,12 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             let whole = place.projection.is_empty();
             out.push(stmt.clone());
             out_info.push(sinfo);
-            if let Some(flag) = flagged
-                && whole
-            {
+            if flagged.is_some() && whole {
+                for flag in sets(place.local) {
+                    out.push(set_flag(flag, true));
+                    out_info.push(info(sinfo.span));
+                }
+            } else if let Some(flag) = field_flag(place) {
                 out.push(set_flag(flag, true));
                 out_info.push(info(sinfo.span));
             }
@@ -360,19 +455,26 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         }
         for op in terminator_operands(&terminator) {
             if let Some(local) = moved(body, op) {
-                out.push(set_flag(flags[&local], false));
-                out_info.push(info(terminator_span));
+                for flag in clears(op, local) {
+                    out.push(set_flag(flag, false));
+                    out_info.push(info(terminator_span));
+                }
             }
         }
         // A call that writes a whole flagged local: set its flag where it
         // goes next.
         if let Some((dest, target)) = terminator_dest(&mut terminator)
             && dest.projection.is_empty()
-            && let Some(&flag) = flags.get(&dest.local)
+            && flags.contains_key(&dest.local)
         {
+            let statements: Vec<Statement> = sets(dest.local)
+                .into_iter()
+                .map(|f| set_flag(f, true))
+                .collect();
+            let infos = statements.iter().map(|_| info(terminator_span)).collect();
             body.blocks.push(BlockData {
-                statements: vec![set_flag(flag, true)],
-                info: vec![info(terminator_span)],
+                statements,
+                info: infos,
                 terminator: Terminator::Goto(*target),
                 terminator_span,
             });
@@ -380,9 +482,40 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         }
         if let Terminator::Drop { place, target } = &terminator {
             let (place, target) = (place.clone(), *target);
-            terminator = match flags.get(&place.local) {
-                Some(&flag) => add_drop(body, place, flag, target, terminator_span),
-                None => Terminator::Goto(target),
+            terminator = match (parts.get(&place.local), flags.get(&place.local)) {
+                // What's left of a value moved out of in part: each field
+                // still there, in order.
+                (Some(list), _) if place.projection.is_empty() => {
+                    let mut then = target;
+                    for (name, flag) in list.iter().rev() {
+                        let ty = match body.local_ty(place.local) {
+                            Ty::Tuple(ts) => {
+                                name.parse::<usize>().ok().and_then(|i| ts.get(i).cloned())
+                            }
+                            Ty::Adt(d, args) => cx.adts.fields_in(*d, args).and_then(|f| {
+                                f.into_iter().find(|(n, _)| n == name).map(|(_, t)| t)
+                            }),
+                            _ => None,
+                        }
+                        .unwrap_or(Ty::Unknown);
+                        let mut field = place.clone();
+                        field.projection.push(Projection::Field {
+                            name: name.clone(),
+                            ty,
+                        });
+                        let t = add_drop(body, field, *flag, then, terminator_span);
+                        body.blocks.push(BlockData {
+                            statements: Vec::new(),
+                            info: Vec::new(),
+                            terminator: t,
+                            terminator_span,
+                        });
+                        then = BasicBlock(body.blocks.len() as u32 - 1);
+                    }
+                    Terminator::Goto(then)
+                }
+                (_, Some(&flag)) => add_drop(body, place, flag, target, terminator_span),
+                (_, None) => Terminator::Goto(target),
             };
         }
         body.blocks[i] = BlockData {

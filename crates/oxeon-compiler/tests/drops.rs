@@ -205,3 +205,66 @@ fn main() {
 "#);
     assert_eq!(out, "3\n");
 }
+
+/// What's left of a value moved out of in part is dropped, field by field
+/// in order, with what was put back in its place.
+#[test]
+fn the_rest_of_a_partly_moved_value_is_dropped() {
+    let src = "struct N(&'static str);\n\
+               impl Drop for N { fn drop(&mut self) { println!(\"drop {}\", self.0); } }\n\
+               struct Pair { a: N, b: N, c: N }\n\
+               fn main() {\n\
+                   let t = (N(\"t0\"), N(\"t1\"));\n\
+                   let first = t.0;\n\
+                   let mut p = Pair { a: N(\"a\"), b: N(\"b\"), c: N(\"c\") };\n\
+                   let x = p.b;\n\
+                   p.b = N(\"b2\");\n\
+                   let y = p.a;\n\
+                   println!(\"moved {} {} {}\", first.0, x.0, y.0);\n\
+               }\n";
+    assert_eq!(
+        run(src),
+        "moved t0 b a\ndrop a\ndrop b\ndrop b2\ndrop c\ndrop t0\ndrop t1\n"
+    );
+}
+
+/// Rust's errors for `Drop`.
+#[test]
+fn drop_errors() {
+    let errs = |src: &str| -> Vec<String> {
+        oxeon_compiler::compile(src)
+            .err()
+            .expect("an error")
+            .into_iter()
+            .map(|d| d.message)
+            .collect()
+    };
+    assert_eq!(
+        errs(
+            "struct N;\nimpl Drop for N { fn drop(&mut self) {} }\nfn main() { let mut n = N; n.drop(); }\n"
+        ),
+        ["explicit use of destructor method"]
+    );
+    assert_eq!(
+        errs(
+            "#[derive(Clone, Copy)]\nstruct C;\nimpl Drop for C { fn drop(&mut self) {} }\nfn main() {}\n"
+        ),
+        ["`C` can't be both `Copy` and `Drop`"]
+    );
+    assert_eq!(
+        errs("struct G<T>(T);\nimpl Drop for G<i32> { fn drop(&mut self) {} }\nfn main() {}\n"),
+        ["a `Drop` impl can't be for only some of a generic type's instances"]
+    );
+    assert_eq!(
+        errs(
+            "trait Named {}\nstruct G<T>(T);\nimpl<T: Named> Drop for G<T> { fn drop(&mut self) {} }\nfn main() {}\n"
+        ),
+        ["a `Drop` impl can't add the bound `Named`, which `G` doesn't have"]
+    );
+    assert_eq!(
+        errs(
+            "struct N(String);\nimpl Drop for N { fn drop(&mut self) {} }\nfn main() { let n = N(String::from(\"a\")); let s = n.0; println!(\"{}\", s); }\n"
+        ),
+        ["cannot move out of `n.0`: `N` implements the `Drop` trait"]
+    );
+}

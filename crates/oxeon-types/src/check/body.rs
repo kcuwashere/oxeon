@@ -8,6 +8,7 @@ impl Visitor for Bodies<'_, '_> {
             ast::ItemKind::Impl(i) => {
                 let self_ty = impl_self(self.tables, i);
                 self.check_supertraits(i, &self_ty);
+                self.check_drop_impl(i, &self_ty);
                 self.ctx.push(Ctx {
                     self_ty,
                     generics: self.tables.generics(&i.generics),
@@ -79,6 +80,87 @@ impl Visitor for Bodies<'_, '_> {
 }
 
 impl Bodies<'_, '_> {
+    /// An `impl Drop`: not for a `Copy` type (E0184), for every instance of
+    /// a generic type (E0366), and with no bounds the type doesn't have
+    /// (E0367).
+    fn check_drop_impl(&mut self, i: &ast::ImplItem, self_ty: &Ty) {
+        let res = self.tables.res;
+        let (Some(tr), Ty::Adt(d, args)) = (
+            i.trait_ref.as_ref().and_then(|t| self.tables.path_def(t)),
+            self_ty,
+        ) else {
+            return;
+        };
+        if res.lang(LangItem::Drop) != Some(tr) {
+            return;
+        }
+        let name = res.def(*d).name.clone();
+        if res.copy_types.contains(d) {
+            self.out.diagnostics.push(
+                Diagnostic::error(
+                    format!("`{name}` can't be both `Copy` and `Drop`"),
+                    i.self_ty.span,
+                )
+                .with_code("E0184")
+                .with_note("copying a value with a destructor would run it twice")
+                .with_help(format!("remove `Copy` from `{name}`'s `#[derive(..)]`")),
+            );
+        }
+        // Each argument one of the impl's own parameters, each once.
+        let mut seen = Vec::new();
+        let generic = args.iter().all(|a| match a {
+            Ty::Param(g) if !seen.contains(g) => {
+                seen.push(*g);
+                true
+            }
+            _ => false,
+        });
+        if !generic {
+            self.out.diagnostics.push(
+                Diagnostic::error(
+                    "a `Drop` impl can't be for only some of a generic type's instances",
+                    i.self_ty.span,
+                )
+                .with_code("E0366")
+                .with_help(format!(
+                    "implement `Drop` for every `{name}`: `impl<T> Drop for {name}<T>`"
+                )),
+            );
+            return;
+        }
+        let impl_params = param_bounds(self.tables, &i.generics);
+        let own: Vec<DefId> = self.tables.generics(&i.generics);
+        let type_bounds = self
+            .tables
+            .adt_param_bounds
+            .get(d)
+            .cloned()
+            .unwrap_or_default();
+        for (pos, a) in args.iter().enumerate() {
+            let Ty::Param(g) = a else { continue };
+            let Some(k) = own.iter().position(|o| o == g) else {
+                continue;
+            };
+            let has = type_bounds.get(pos).cloned().unwrap_or_default();
+            if let Some(extra) = impl_params
+                .get(k)
+                .into_iter()
+                .flatten()
+                .find(|b| !has.contains(b))
+            {
+                let bound = res.def(*extra).name.clone();
+                self.out.diagnostics.push(
+                    Diagnostic::error(
+                        format!("a `Drop` impl can't add the bound `{bound}`, which `{name}` doesn't have"),
+                        i.self_ty.span,
+                    )
+                    .with_code("E0367")
+                    .with_help(format!("put the bound on `{name}` itself, or remove it from the impl")),
+                );
+            }
+        }
+    }
+
     /// `impl Greeter for P` needs `P: Named` when `trait Greeter: Named`
     /// (E0277).
     fn check_supertraits(&mut self, i: &ast::ImplItem, self_ty: &Ty) {

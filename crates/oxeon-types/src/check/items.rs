@@ -55,6 +55,7 @@ impl<'a> Tables<'a> {
             trait_bounds: HashMap::default(),
             supertraits: HashMap::default(),
             adt_lifetimes: HashSet::default(),
+            adt_param_bounds: HashMap::default(),
             result_borrows: HashMap::default(),
             stores_into: HashMap::default(),
             proj_bounds: HashMap::default(),
@@ -993,6 +994,32 @@ impl Visitor for Collect<'_, '_> {
     }
 }
 
+/// The traits each type parameter in `generics` is bounded by, inline or
+/// in `where`, in order.
+pub(super) fn param_bounds(tables: &Tables, generics: &ast::Generics) -> Vec<Vec<DefId>> {
+    generics
+        .params
+        .iter()
+        .filter_map(|p| match p {
+            ast::GenericParam::Type { name, bounds, .. } => Some((name, bounds)),
+            _ => None,
+        })
+        .map(|(name, bounds)| {
+            let mut traits = tables.bound_traits(bounds);
+            for w in &generics.where_clause {
+                if let ast::WherePredicate::Bound { ty, bounds, .. } = w
+                    && let TyKind::Path(path) = &ty.kind
+                    && let [seg] = path.segments.as_slice()
+                    && seg.ident.name == name.name
+                {
+                    traits.extend(tables.bound_traits(bounds));
+                }
+            }
+            traits
+        })
+        .collect()
+}
+
 pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
     for item in items {
         let (name, generics) = match &item.kind {
@@ -1016,6 +1043,8 @@ pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
             {
                 tables.adt_lifetimes.insert(def);
             }
+            let bounds = param_bounds(tables, generics);
+            tables.adt_param_bounds.insert(def, bounds);
         }
     }
 }
