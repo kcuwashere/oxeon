@@ -5,7 +5,8 @@
 # of a function; both are compiled by crates/oxeon/tests/docs.rs against the
 # example game described in docs/installation.md. `oxeon,ignore` is
 # shown but not compiled (planned features, or code that uses other files).
-# `rust` is the game's code.
+# `rust` is the game's code. `contributing` is the repository's
+# CONTRIBUTING.md, which GitHub shows too.
 
 [[group]]
 title = "Getting started"
@@ -38,4 +39,4 @@ pages = ["compiler-architecture"]
 
 [[group]]
 title = "Help"
-pages = ["errors-and-troubleshooting", "practical-examples", "changelog"]
+pages = ["errors-and-troubleshooting", "practical-examples", "changelog", "contributing"]

@@ -33,6 +33,7 @@ These docs describe Oxeon 0.0.9 (the `oxeon` crates) and the VS Code extension 0
   - [Error messages and troubleshooting](https://oxeon.dev/docs/latest/errors-and-troubleshooting/): What Oxeon's errors and notes mean, and how to fix the common ones: type errors, borrow errors, functions that aren't compiled yet, mods that stop, and problems in the game's bindings.
   - [Practical examples](https://oxeon.dev/docs/latest/practical-examples/): Complete Oxeon mods for the example game: regeneration with a cap, a timed spawner with its own resource, damage over time with messages, and where to find more.
   - [Release notes and changelog](https://oxeon.dev/docs/latest/changelog/): What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-runtime, ...) and the VS Code extension.
+  - [Contributing to Oxeon](https://oxeon.dev/docs/latest/contributing/): How to set up the repository, where things live, how a language feature goes through the compiler, the checks a pull request has to pass, and how to keep the docs, examples and roadmap in step.
 - [Language guide](https://oxeon.dev/learn/): what Oxeon is, a first mod, how mods run, what works today, what's planned, and how it differs from Rust
 - [Full documentation as plain text](https://oxeon.dev/llms-full.txt): the guide and every example with its source code, in one file
 

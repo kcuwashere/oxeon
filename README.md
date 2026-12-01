@@ -67,6 +67,10 @@ cargo run -p oxeon --example regen        # a headless game running a mod
 cargo run -p oxeon-cli -- parse examples/mods/regen.ox
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md): setting up, where things live, how a feature goes through the compiler, and the checks a pull request has to pass. Report security issues as [SECURITY.md](SECURITY.md) says.
+
 ## License
 
 Licensed under either of
