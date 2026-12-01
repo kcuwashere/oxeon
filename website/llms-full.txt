@@ -1159,6 +1159,12 @@ pub fn ops() -> f32 {
 
 Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in every mod.
 
+### Formatting and comparing
+
+- `impl fmt::Display for T` (with `use std::fmt;`) makes `{}`, `format!` and `t.to_string()` use your `fmt`, which writes with `write!(f, ..)`, `writeln!` or `f.write_str(..)` and returns `fmt::Result`. `impl fmt::Debug` does the same for `{:?}`. `T: fmt::Display` bounds work in generic code.
+- `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call, and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field.
+- `a.cmp(&b)` and `a.partial_cmp(&b)` work for numbers (floats have only `partial_cmp`), `bool`, `char`, text, tuples, `Vec`s, slices and types that derive or implement the traits. `std::cmp::Ordering` has `reverse`, `then`, `then_with` and `is_lt`-style tests; `std::cmp::max` and `min` pick one of two values.
+
 ### Not yet
 
 Supertraits, blanket implementations (`impl<T: A> B for T`), `impl Trait`, bounds on associated types (`where T::Item: Copy`) and `<T as Trait>::Item` are planned.
@@ -1192,7 +1198,7 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ### Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `binary_search`, `as_slice`, `to_vec`, `split_at`, `windows` and `chunks` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search`, `as_slice`, `to_vec`, `split_at`, `windows` and `chunks` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 ### Text
 
@@ -1210,7 +1216,7 @@ pub fn safe_quarter(n: i32) -> i32 {
 `Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
 - Adapters, which make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on ranges.
-- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` and `collect` (into a `Vec`: `let v: Vec<i32> = it.collect();` or `it.collect::<Vec<_>>()`).
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into a `Vec`: `let v: Vec<i32> = it.collect();` or `it.collect::<Vec<_>>()`).
 
 ```rust
 struct Countdown {
@@ -2072,6 +2078,12 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `impl fmt::Display` and `impl fmt::Debug` for your own types: `{}`, `{:?}`, `format!` and `to_string()` use your `fmt`, which writes with `write!`, `writeln!` or `f.write_str`. `T: fmt::Display` bounds work in generic code.
+- `impl PartialEq`, `PartialOrd` and `Ord` by hand: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` your `partial_cmp` (also inside `sort`, `contains` and generic code).
+- `std::cmp::Ordering`, with `reverse`, `then`, `then_with` and `is_lt` and friends; `cmp` and `partial_cmp` on numbers, text, tuples, `Vec`s and comparable types; `std::cmp::max` and `min`; `sort_by`, `sort_unstable_by` and `sort_unstable_by_key`; `Iterator::max_by`, `min_by`, `max_by_key` and `min_by_key`.
+- `std::fmt` and `std::cmp` paths resolve (`use std::fmt;`, `fmt::Formatter`); other `std` paths stay another crate's names.
+- Type aliases (`type Grid = Vec<Vec<u8>>;`, `type Res<T> = Result<T, String>;`).
+- Fixed: in a single file (and in mods), `Option`, `Some`, `Ok`, `Vec` and the rest of Rust's prelude weren't known inside `mod` blocks.
 - The book's programs run in the page: Run compiles and runs one in the browser, in the same sandbox as `oxeon run`, and the code can be edited first.
 - Every mod on the [examples](https://oxeon.dev/examples/) page comes with the Bevy game it runs in, in a Rust tab next to the mod: a Cargo example (`cargo run -p oxeon --example commands`) that the tests run.
 - Fixed: in a mod with `use bevy::prelude::*;`, `sin`, `cos` and other float methods weren't compiled (the glob import of a crate the compiler doesn't know hid `f64` from the prelude's own code).
@@ -3873,7 +3885,7 @@ fn main() {
 - `&str` is borrowed text: string literals, and parts of other text. `String` owns text and grows.
 - `format!` builds a `String` the way `println!` prints. `to_string()` and `parse()` convert to and from text.
 - `&s[1..3]` is part of the text, by byte position; cutting inside a character panics.
-- Not yet: `impl Display` for your own types.
+- Your own types print with `{}` and have `to_string()` once they implement `fmt::Display` (see [Generics and traits](https://oxeon.dev/book/generics-and-traits/#printing-your-own-types)).
 
 ## 14. Generics and traits
 
@@ -4097,6 +4109,104 @@ V2 { x: 6.0, y: 12.0 }
 ```
 
 Mods also get Bevy's math types (`Vec2`, `Vec3`, `Quat`, ...) with their operators.
+
+### Printing your own types
+
+`{}` prints a type that implements `std::fmt::Display`. Its `fmt` writes the text to a `Formatter`, with `write!` (or `f.write_str`), and `to_string()` and `format!` use it too. `{:?}` prints with `#[derive(Debug)]`, or with an `impl fmt::Debug` of your own:
+
+```rust
+use std::fmt;
+
+enum Suit {
+    Hearts,
+    Spades,
+}
+
+struct Card {
+    rank: u8,
+    suit: Suit,
+}
+
+impl fmt::Display for Suit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Suit::Hearts => write!(f, "hearts"),
+            Suit::Spades => write!(f, "spades"),
+        }
+    }
+}
+
+impl fmt::Display for Card {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{} of {}", self.rank, self.suit)
+    }
+}
+
+fn main() {
+    let card = Card { rank: 7, suit: Suit::Hearts };
+    println!("{card}");
+    let label = card.to_string();
+    println!("{} letters", label.len());
+}
+```
+
+```text
+7 of hearts
+11 letters
+```
+
+### Comparing your own way
+
+`#[derive(PartialEq, PartialOrd)]` compares field by field. To compare some other way, implement the traits yourself: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` call your `partial_cmp`. `cmp` and `partial_cmp` give a `std::cmp::Ordering` (`Less`, `Equal` or `Greater`) for numbers, text and every comparable type, and `sort_by` sorts by one:
+
+```rust
+use std::cmp::Ordering;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Player {
+    name: String,
+    score: u32,
+}
+
+// The highest score first, then by name.
+impl PartialOrd for Player {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Player {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .cmp(&self.score)
+            .then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+fn main() {
+    let mut players = vec![
+        Player { name: String::from("bo"), score: 3 },
+        Player { name: String::from("al"), score: 3 },
+        Player { name: String::from("cy"), score: 9 },
+    ];
+    players.sort();
+    for p in &players {
+        println!("{} {}", p.name, p.score);
+    }
+
+    let mut words = vec!["pear", "fig", "apple"];
+    words.sort_by(|a, b| a.len().cmp(&b.len()));
+    println!("{:?} {:?}", words, 2.cmp(&5));
+}
+```
+
+```text
+cy 9
+al 3
+bo 3
+["fig", "pear", "apple"] Less
+```
 
 ## 15. Closures and iterators
 
@@ -4969,13 +5079,13 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `sort_by`, `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
 - **No `HashMap`, `HashSet` or other collections** besides `Vec`.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
 ### Printing
 
-- **`{}` needs a type the host knows how to show**: numbers, `bool`, `char`, text and the math types. `impl Display` for your own types isn't used yet; `{:?}` works with `#[derive(Debug)]` on structs and enums, and for `Option`, `Result`, tuples, arrays, `Vec`s, text and `Entity`.
+- **`{}` and `{:?}` work as in Rust**, with `impl fmt::Display` and `impl fmt::Debug` (or `#[derive(Debug)]`) for your own types. A `Formatter` has `write_str` and `write!`, but not yet width and precision (`f.width()`, `f.pad(..)`), so `{:>10}` doesn't pad your own types' text.
 
 ### Patterns and matching
 
@@ -4986,7 +5096,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **No `Drop`.** Values are freed, but no code runs when they are.
-- **`PartialEq`, `PartialOrd` and `Clone` come from `#[derive(..)]`, not from impls you write.** `impl PartialEq for T` isn't used by `==` yet, and there's no `Ordering` or `cmp` (so no `sort_by`).
+- **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
 - **`?` doesn't convert errors with `From`.** The error types must match.
 
@@ -5012,7 +5122,7 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ### Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and `join`.
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)). Missing so far: `drain`, `split_off`, and `join`.
 
 ## 24. Tools
 

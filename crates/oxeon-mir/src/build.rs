@@ -840,6 +840,49 @@ impl Builder<'_> {
             } if self.types.array_methods.contains(&e.span) => {
                 self.array_method(receiver, method, args, ty, e.span)
             }
+            // `p.to_string()` with `impl fmt::Display for P`.
+            ExprKind::MethodCall { receiver, .. }
+                if self.types.display_strings.contains(&e.span) =>
+            {
+                let mut place = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty {
+                    place.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                self.fmt_text(&place, &rty, false)?
+                    .ok_or_else(|| "calls `to_string` on a type without `Display`".to_owned())
+            }
+            // `a.cmp(&b)`, `a.partial_cmp(&b)`: as `<` compares.
+            ExprKind::MethodCall { receiver, args, .. }
+                if self.types.builtin_cmps.contains_key(&e.span) =>
+            {
+                let partial = self.types.builtin_cmps[&e.span];
+                let mut a = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty.clone()
+                    && !matches!(*inner, Ty::Str | Ty::Slice(_))
+                {
+                    a.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                // `&b` (or `&&b`, ..): down to the same type as `a`.
+                let other = self.expr(&args[0])?;
+                let mut other_ty = self.ty(&args[0])?;
+                let mut b = Place::local(self.temp_of(other_ty.clone(), other));
+                while other_ty != rty {
+                    let Ty::Ref(_, inner) = other_ty else { break };
+                    b.projection.push(Projection::Deref);
+                    other_ty = *inner;
+                }
+                let c = self.cmp_places(a, b, &rty)?;
+                let helper = self.cmp_helper(if partial {
+                    "partial_ordering_from_sign"
+                } else {
+                    "ordering_from_sign"
+                })?;
+                Ok(self.call_with(helper, Vec::new(), vec![c], ty))
+            }
             // `x.clone()` of a type without a `clone` method: a copy, as
             // `#[derive(Clone)]` makes.
             ExprKind::MethodCall { receiver, .. } if self.types.clones.contains(&e.span) => {
@@ -1125,6 +1168,36 @@ impl Builder<'_> {
                 self.format_pieces(&f.pieces, &f.args, &mut out)?;
                 self.panic(out, e.span);
                 Ok(Operand::unit())
+            }
+            // `write!(f, ..)`: the text, as `format!` makes it, written to
+            // the `Formatter` (the macro's last argument).
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Write => {
+                let (dest, args) = f
+                    .args
+                    .split_last()
+                    .ok_or("uses `write!` without a destination")?;
+                let text = self.format_string(&f.pieces, args)?;
+                let string_ty = self.locals[match &text {
+                    Operand::Copy(p) => p.local.index(),
+                    _ => return Err("uses `write!` without `String`".to_owned()),
+                }]
+                .ty
+                .clone();
+                let Operand::Copy(text_place) = text else {
+                    unreachable!("checked above")
+                };
+                let r = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(string_ty)),
+                    Rvalue::Ref(false, text_place),
+                );
+                let s = self.as_str(r)?;
+                let dest = self.expr(dest)?;
+                let formatter = self.std_item("fmt", "Formatter", DefKind::Struct)?;
+                let write_str = self.method_of(formatter, "write_str")?;
+                Ok(self.call_with(write_str, Vec::new(), vec![dest, s], ty))
             }
             // `format!`: the host fills in the message and puts the text on
             // the heap; it becomes a `String`.
@@ -1784,6 +1857,16 @@ impl Builder<'_> {
         indent: usize,
         out: &mut LogArgs,
     ) -> Result<()> {
+        // `impl fmt::Display` (or `fmt::Debug`): the text its `fmt` writes.
+        if let Ty::Adt(..) = ty
+            && let Some(text) = self.fmt_text(&place, ty, spec.kind == format::Kind::Debug)?
+        {
+            let Operand::Copy(text) = text else {
+                unreachable!("temps are places")
+            };
+            let string_ty = self.locals[text.local.index()].ty.clone();
+            return self.log_value(text, &string_ty, &format::Spec::default(), indent, out);
+        }
         if let Some(kind) = oxeon_types::arg_kind(ty) {
             out.pieces.push(format::Piece::Arg(*spec));
             out.operands.push(Operand::Copy(place));
@@ -2280,6 +2363,26 @@ impl Builder<'_> {
                 let eq = self.eq_places(a, b, &ty)?;
                 self.rvalue_temp(Ty::Bool, Rvalue::Unary(UnaryOp::Not, eq))
             }
+            // `impl PartialOrd` by hand: values that don't compare (`None`)
+            // are neither `<`, `>` nor equal.
+            _ if self.own_method(&ty, "partial_cmp").is_some() => {
+                let m = self.own_method(&ty, "partial_cmp").expect("checked");
+                let (_, option) = self.ordering_tys()?;
+                let o = self.own_compare(m, a, b, &ty, option);
+                let code = match op {
+                    BinaryOp::Lt => 0,
+                    BinaryOp::Le => 1,
+                    BinaryOp::Gt => 2,
+                    _ => 3,
+                };
+                let holds = self.cmp_helper("partial_ordering_holds")?;
+                self.call_with(
+                    holds,
+                    Vec::new(),
+                    vec![o, Self::int_const(Ty::Int(IntTy::U32), code)],
+                    Ty::Bool,
+                )
+            }
             _ => {
                 let c = self.cmp_places(a, b, &ty)?;
                 let zero = Self::int_const(Ty::Int(IntTy::I32), 0);
@@ -2349,6 +2452,10 @@ impl Builder<'_> {
 
     /// Whether `a == b` for the values of type `ty` in two places.
     fn eq_places(&mut self, a: Place, b: Place, ty: &Ty) -> Result<Operand> {
+        // `impl PartialEq` by hand.
+        if let Some(eq) = self.own_method(ty, "eq") {
+            return Ok(self.own_compare(eq, a, b, ty, Ty::Bool));
+        }
         match ty {
             Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
                 self.str_call("eq_str", a, b, Ty::Bool)
@@ -2448,6 +2555,19 @@ impl Builder<'_> {
     /// in `b`: field by field, and an enum's variants in order.
     fn cmp_places(&mut self, a: Place, b: Place, ty: &Ty) -> Result<Operand> {
         let i32_ty = Ty::Int(IntTy::I32);
+        // `impl PartialOrd` (or `Ord`) by hand: its ordering, as -1, 0 or 1.
+        for (name, partial) in [("partial_cmp", true), ("cmp", false)] {
+            if let Some(m) = self.own_method(ty, name) {
+                let (ordering, option) = self.ordering_tys()?;
+                let o = self.own_compare(m, a, b, ty, if partial { option } else { ordering });
+                let sign = self.cmp_helper(if partial {
+                    "sign_of_partial_ordering"
+                } else {
+                    "sign_of_ordering"
+                })?;
+                return Ok(self.call_with(sign, Vec::new(), vec![o], i32_ty));
+            }
+        }
         match ty {
             Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
                 self.str_call("cmp_str", a, b, i32_ty)
@@ -2687,6 +2807,170 @@ impl Builder<'_> {
                     self.res.def(owner).name
                 )
             })
+    }
+
+    /// The prelude's `std::{module}::{name}`.
+    fn std_item(&self, module: &str, name: &str, kind: DefKind) -> Result<DefId> {
+        oxeon_types::std_item(self.res, module, name, kind)
+            .ok_or_else(|| format!("uses `std::{module}::{name}`, which is missing"))
+    }
+
+    /// A function of the prelude's `std::cmp` that turns comparisons into
+    /// `Ordering`s and back.
+    fn cmp_helper(&self, name: &str) -> Result<DefId> {
+        self.res
+            .defs
+            .iter()
+            .rposition(|d| {
+                d.kind == DefKind::Function
+                    && d.name == name
+                    && d.parent.is_some_and(|p| self.res.def(p).name == "cmp")
+            })
+            .map(|i| DefId(i as u32))
+            .ok_or_else(|| format!("uses `std::cmp::{name}`, which is missing"))
+    }
+
+    /// The text `format!(..)` with these pieces and arguments makes, as a
+    /// `String` (in a temporary).
+    fn format_string(
+        &mut self,
+        pieces: &[ast::FormatPiece],
+        args: &[ast::Expr],
+    ) -> Result<Operand> {
+        let mut out = LogArgs::default();
+        self.format_pieces(pieces, args, &mut out)?;
+        let site = format::Site {
+            level: format::Level::Format,
+            pieces: out.pieces,
+            span: None,
+        };
+        let kinds = out.kinds;
+        let bits = self.host_call(
+            HostFn::Log { site, kinds },
+            out.operands,
+            Ty::Int(IntTy::U64),
+        );
+        self.string_from_host(bits)
+    }
+
+    /// The `String` of text the host put on the heap (`ptr | len << 32`).
+    fn string_from_host(&mut self, bits: Operand) -> Result<Operand> {
+        let string_def = oxeon_types::prelude_struct(self.res, "String")
+            .ok_or("uses `String`, which is missing")?;
+        let ty = Ty::Adt(string_def, Vec::new());
+        let from = self.method_of(string_def, "from_host_text")?;
+        let s = self.call_with(from, Vec::new(), vec![bits], ty.clone());
+        Ok(self.rvalue_temp(ty, Rvalue::Use(s)))
+    }
+
+    /// The type arguments a method of the impl `imp` takes for values of
+    /// `ty` (the impl's parameters, matched against `ty`'s arguments).
+    fn impl_type_args(imp: &oxeon_types::TraitImpl, ty: &Ty) -> Vec<Ty> {
+        let (Ty::Adt(_, pattern), Ty::Adt(_, actual)) = (&imp.self_ty, ty) else {
+            return Vec::new();
+        };
+        imp.generics
+            .iter()
+            .map(|g| {
+                pattern
+                    .iter()
+                    .position(|p| *p == Ty::Param(*g))
+                    .and_then(|i| actual.get(i).cloned())
+                    .unwrap_or(Ty::Unknown)
+            })
+            .collect()
+    }
+
+    /// The text the type's `impl fmt::Display` (or `fmt::Debug`) writes for
+    /// the value in `place`, as a `String`; `None` without such an impl.
+    fn fmt_text(&mut self, place: &Place, ty: &Ty, debug: bool) -> Result<Option<Operand>> {
+        let trait_ = oxeon_types::std_item(
+            self.res,
+            "fmt",
+            if debug { "Debug" } else { "Display" },
+            DefKind::Trait,
+        );
+        let Some(fmt) = oxeon_types::fmt_method(&self.types.trait_impls, trait_, ty) else {
+            return Ok(None);
+        };
+        let imp = self
+            .types
+            .trait_impls
+            .iter()
+            .find(|i| i.methods.iter().any(|(_, m)| *m == fmt))
+            .expect("the impl of its method");
+        let type_args = Self::impl_type_args(imp, ty);
+        let formatter = self.std_item("fmt", "Formatter", DefKind::Struct)?;
+        let f_ty = Ty::Adt(formatter, Vec::new());
+        let new = self.method_of(formatter, "new")?;
+        let f = self.call_with(new, Vec::new(), Vec::new(), f_ty.clone());
+        let f = self.temp_of(f_ty.clone(), f);
+        let f_ref = self.rvalue_temp(
+            Ty::Ref(true, Box::new(f_ty.clone())),
+            Rvalue::Ref(true, Place::local(f)),
+        );
+        let v_ref = self.rvalue_temp(
+            Ty::Ref(false, Box::new(ty.clone())),
+            Rvalue::Ref(false, place.clone()),
+        );
+        let result_ty = self
+            .types
+            .fn_returns
+            .get(&fmt)
+            .cloned()
+            .unwrap_or(Ty::Unknown);
+        self.call_with(fmt, type_args, vec![v_ref, f_ref], result_ty);
+        let into_text = self.method_of(formatter, "into_text")?;
+        let string_def = oxeon_types::prelude_struct(self.res, "String")
+            .ok_or("uses `String`, which is missing")?;
+        let string_ty = Ty::Adt(string_def, Vec::new());
+        let text = self.call_with(
+            into_text,
+            Vec::new(),
+            vec![Operand::Copy(Place::local(f))],
+            string_ty.clone(),
+        );
+        Ok(Some(self.rvalue_temp(string_ty, Rvalue::Use(text))))
+    }
+
+    /// `value` in a new temporary of type `ty`.
+    fn temp_of(&mut self, ty: Ty, value: Operand) -> Local {
+        let t = self.temp(ty);
+        self.assign(Place::local(t), Rvalue::Use(value));
+        t
+    }
+
+    /// The type's own method `name` (from an `impl PartialEq` or `impl
+    /// PartialOrd` written by hand), if it has one.
+    fn own_method(&self, ty: &Ty, name: &str) -> Option<DefId> {
+        let Ty::Adt(d, _) = ty else { return None };
+        self.method_of(*d, name).ok()
+    }
+
+    /// Calls the type's own comparison method `m` (`eq`, `partial_cmp`,
+    /// `cmp`) on the values in `a` and `b`.
+    fn own_compare(&mut self, m: DefId, a: Place, b: Place, ty: &Ty, ret: Ty) -> Operand {
+        let r = Ty::Ref(false, Box::new(ty.clone()));
+        let ra = self.rvalue_temp(r.clone(), Rvalue::Ref(false, a));
+        let rb = self.rvalue_temp(r, Rvalue::Ref(false, b));
+        let type_args = match ty {
+            Ty::Adt(_, args) => args.clone(),
+            _ => Vec::new(),
+        };
+        self.call_with(m, type_args, vec![ra, rb], ret)
+    }
+
+    /// The prelude's `Ordering`, and `Option<Ordering>`.
+    fn ordering_tys(&self) -> Result<(Ty, Ty)> {
+        let ordering = Ty::Adt(self.std_item("cmp", "Ordering", DefKind::Enum)?, Vec::new());
+        let option = self
+            .res
+            .defs
+            .iter()
+            .rposition(|d| d.kind == DefKind::Enum && d.parent.is_none() && d.name == "Option")
+            .map(|i| DefId(i as u32))
+            .ok_or("uses `Option`, which is missing")?;
+        Ok((ordering.clone(), Ty::Adt(option, vec![ordering])))
     }
 
     /// The `&str` of the `&String` in `value` (`as_str()`).

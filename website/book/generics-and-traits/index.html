@@ -52,7 +52,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / The language</p>
       <h1>14. Generics and traits</h1>
       <p class="doc-lede">Generic functions and types, traits with default methods, bounds, associated types, trait objects and operators.</p>
-      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#generics">Generics</a></li><li><a href="#traits">Traits</a></li><li><a href="#trait-objects">Trait objects</a></li><li><a href="#associated-types">Associated types</a></li><li><a href="#operators">Operators</a></li></ul></nav>
+      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#generics">Generics</a></li><li><a href="#traits">Traits</a></li><li><a href="#trait-objects">Trait objects</a></li><li><a href="#associated-types">Associated types</a></li><li><a href="#operators">Operators</a></li><li><a href="#printing-your-own-types">Printing your own types</a></li><li><a href="#comparing-your-own-way">Comparing your own way</a></li></ul></nav>
       <article class="prose">
 <h2 id="generics">Generics</h2>
 <p>A generic function works for any type its caller picks. <code>T</code> is a type parameter:</p>
@@ -246,6 +246,96 @@
 <pre><code>V2 { x: 6.0, y: 12.0 }</code></pre>
 </figure>
 <p>Mods also get Bevy&rsquo;s math types (<code>Vec2</code>, <code>Vec3</code>, <code>Quat</code>, ...) with their operators.</p>
+<h2 id="printing-your-own-types">Printing your own types</h2>
+<p><code>{}</code> prints a type that implements <code>std::fmt::Display</code>. Its <code>fmt</code> writes the text to a <code>Formatter</code>, with <code>write!</code> (or <code>f.write_str</code>), and <code>to_string()</code> and <code>format!</code> use it too. <code>{:?}</code> prints with <code>#[derive(Debug)]</code>, or with an <code>impl fmt::Debug</code> of your own:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">use</span> std::fmt;
+
+<span class="k">enum</span> <span class="t">Suit</span> {
+    <span class="t">Hearts</span>,
+    <span class="t">Spades</span>,
+}
+
+<span class="k">struct</span> <span class="t">Card</span> {
+    rank: <span class="t">u8</span>,
+    suit: <span class="t">Suit</span>,
+}
+
+<span class="k">impl</span> fmt::<span class="t">Display</span> <span class="k">for</span> <span class="t">Suit</span> {
+    <span class="k">fn</span> <span class="f">fmt</span>(&amp;<span class="k">self</span>, f: &amp;<span class="k">mut</span> fmt::<span class="t">Formatter</span>) -&gt; fmt::<span class="t">Result</span> {
+        <span class="k">match</span> <span class="k">self</span> {
+            <span class="t">Suit</span>::<span class="t">Hearts</span> =&gt; <span class="f">write!</span>(f, <span class="s">"hearts"</span>),
+            <span class="t">Suit</span>::<span class="t">Spades</span> =&gt; <span class="f">write!</span>(f, <span class="s">"spades"</span>),
+        }
+    }
+}
+
+<span class="k">impl</span> fmt::<span class="t">Display</span> <span class="k">for</span> <span class="t">Card</span> {
+    <span class="k">fn</span> <span class="f">fmt</span>(&amp;<span class="k">self</span>, f: &amp;<span class="k">mut</span> fmt::<span class="t">Formatter</span>) -&gt; fmt::<span class="t">Result</span> {
+        <span class="f">write!</span>(f, <span class="s">"{} of {}"</span>, <span class="k">self</span>.rank, <span class="k">self</span>.suit)
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> card = <span class="t">Card</span> { rank: <span class="n">7</span>, suit: <span class="t">Suit</span>::<span class="t">Hearts</span> };
+    <span class="f">println!</span>(<span class="s">"{card}"</span>);
+    <span class="k">let</span> label = card.<span class="f">to_string</span>();
+    <span class="f">println!</span>(<span class="s">"{} letters"</span>, label.<span class="f">len</span>());
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>7 of hearts
+11 letters</code></pre>
+</figure>
+<h2 id="comparing-your-own-way">Comparing your own way</h2>
+<p><code>#[derive(PartialEq, PartialOrd)]</code> compares field by field. To compare some other way, implement the traits yourself: <code>==</code> and <code>!=</code> call your <code>eq</code>, and <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> call your <code>partial_cmp</code>. <code>cmp</code> and <code>partial_cmp</code> give a <code>std::cmp::Ordering</code> (<code>Less</code>, <code>Equal</code> or <code>Greater</code>) for numbers, text and every comparable type, and <code>sort_by</code> sorts by one:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">use</span> std::cmp::<span class="t">Ordering</span>;
+
+<span class="a">#[derive(Debug, PartialEq, Eq)]</span>
+<span class="k">struct</span> <span class="t">Player</span> {
+    name: <span class="t">String</span>,
+    score: <span class="t">u32</span>,
+}
+
+<span class="c">// The highest score first, then by name.</span>
+<span class="k">impl</span> <span class="t">PartialOrd</span> <span class="k">for</span> <span class="t">Player</span> {
+    <span class="k">fn</span> <span class="f">partial_cmp</span>(&amp;<span class="k">self</span>, other: &amp;<span class="k">Self</span>) -&gt; <span class="t">Option</span>&lt;<span class="t">Ordering</span>&gt; {
+        <span class="t">Some</span>(<span class="k">self</span>.<span class="f">cmp</span>(other))
+    }
+}
+
+<span class="k">impl</span> <span class="t">Ord</span> <span class="k">for</span> <span class="t">Player</span> {
+    <span class="k">fn</span> <span class="f">cmp</span>(&amp;<span class="k">self</span>, other: &amp;<span class="k">Self</span>) -&gt; <span class="t">Ordering</span> {
+        other
+            .score
+            .<span class="f">cmp</span>(&amp;<span class="k">self</span>.score)
+            .<span class="f">then_with</span>(|| <span class="k">self</span>.name.<span class="f">cmp</span>(&amp;other.name))
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> <span class="k">mut</span> players = <span class="f">vec!</span>[
+        <span class="t">Player</span> { name: <span class="t">String</span>::<span class="f">from</span>(<span class="s">"bo"</span>), score: <span class="n">3</span> },
+        <span class="t">Player</span> { name: <span class="t">String</span>::<span class="f">from</span>(<span class="s">"al"</span>), score: <span class="n">3</span> },
+        <span class="t">Player</span> { name: <span class="t">String</span>::<span class="f">from</span>(<span class="s">"cy"</span>), score: <span class="n">9</span> },
+    ];
+    players.<span class="f">sort</span>();
+    <span class="k">for</span> p <span class="k">in</span> &amp;players {
+        <span class="f">println!</span>(<span class="s">"{} {}"</span>, p.name, p.score);
+    }
+
+    <span class="k">let</span> <span class="k">mut</span> words = <span class="f">vec!</span>[<span class="s">"pear"</span>, <span class="s">"fig"</span>, <span class="s">"apple"</span>];
+    words.<span class="f">sort_by</span>(|a, b| a.<span class="f">len</span>().<span class="f">cmp</span>(&amp;b.<span class="f">len</span>()));
+    <span class="f">println!</span>(<span class="s">"{:?} {:?}"</span>, words, <span class="n">2</span>.<span class="f">cmp</span>(&amp;<span class="n">5</span>));
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>cy 9
+al 3
+bo 3
+["fig", "pear", "apple"] Less</code></pre>
+</figure>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/strings/">&larr; 13. Strings</a><a href="/book/closures-and-iterators/">15. Closures and iterators &rarr;</a></nav>
       </div>

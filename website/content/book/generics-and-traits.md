@@ -218,3 +218,101 @@ V2 { x: 6.0, y: 12.0 }
 ```
 
 Mods also get Bevy's math types (`Vec2`, `Vec3`, `Quat`, ...) with their operators.
+
+## Printing your own types
+
+`{}` prints a type that implements `std::fmt::Display`. Its `fmt` writes the text to a `Formatter`, with `write!` (or `f.write_str`), and `to_string()` and `format!` use it too. `{:?}` prints with `#[derive(Debug)]`, or with an `impl fmt::Debug` of your own:
+
+```oxeon,program
+use std::fmt;
+
+enum Suit {
+    Hearts,
+    Spades,
+}
+
+struct Card {
+    rank: u8,
+    suit: Suit,
+}
+
+impl fmt::Display for Suit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Suit::Hearts => write!(f, "hearts"),
+            Suit::Spades => write!(f, "spades"),
+        }
+    }
+}
+
+impl fmt::Display for Card {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "{} of {}", self.rank, self.suit)
+    }
+}
+
+fn main() {
+    let card = Card { rank: 7, suit: Suit::Hearts };
+    println!("{card}");
+    let label = card.to_string();
+    println!("{} letters", label.len());
+}
+```
+
+```text,output
+7 of hearts
+11 letters
+```
+
+## Comparing your own way
+
+`#[derive(PartialEq, PartialOrd)]` compares field by field. To compare some other way, implement the traits yourself: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` call your `partial_cmp`. `cmp` and `partial_cmp` give a `std::cmp::Ordering` (`Less`, `Equal` or `Greater`) for numbers, text and every comparable type, and `sort_by` sorts by one:
+
+```oxeon,program
+use std::cmp::Ordering;
+
+#[derive(Debug, PartialEq, Eq)]
+struct Player {
+    name: String,
+    score: u32,
+}
+
+// The highest score first, then by name.
+impl PartialOrd for Player {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Player {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .score
+            .cmp(&self.score)
+            .then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+fn main() {
+    let mut players = vec![
+        Player { name: String::from("bo"), score: 3 },
+        Player { name: String::from("al"), score: 3 },
+        Player { name: String::from("cy"), score: 9 },
+    ];
+    players.sort();
+    for p in &players {
+        println!("{} {}", p.name, p.score);
+    }
+
+    let mut words = vec!["pear", "fig", "apple"];
+    words.sort_by(|a, b| a.len().cmp(&b.len()));
+    println!("{:?} {:?}", words, 2.cmp(&5));
+}
+```
+
+```text,output
+cy 9
+al 3
+bo 3
+["fig", "pear", "apple"] Less
+```

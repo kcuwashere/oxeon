@@ -464,6 +464,9 @@ struct Resolver<'a> {
     /// Identifier-like words inside macro invocations, which aren't parsed
     /// yet: a variable named there counts as used.
     macro_words: HashSet<String>,
+    /// The prelude's `std` module and those in it: Rust's paths for what the
+    /// prelude has. A name they don't have is another crate's (`std::collections::HashMap`).
+    std_modules: HashSet<ModId>,
     /// Completion request: the offset of the path segment being typed.
     probe: Option<u32>,
     completion: Option<Completion>,
@@ -518,6 +521,7 @@ impl<'a> Resolver<'a> {
             binding_kind: DefKind::Local,
             ignore_unused: HashSet::new(),
             macro_words: HashSet::new(),
+            std_modules: HashSet::new(),
             probe: None,
             completion: None,
         }
@@ -767,7 +771,12 @@ impl<'a> Resolver<'a> {
                 let decl = self.header(item.span, &item.attrs, m.name.span.end, false);
                 let def = self.new_def(DefKind::Module, &m.name, decl, doc, parent);
                 self.declare_in_module(module, Ns::Type, def);
+                let in_std = (m.name.name == "std" && self.modules[module].parent.is_none())
+                    || self.std_modules.contains(&module);
                 let child = self.new_module(Some(def), Some(module), m.items.is_none());
+                if in_std {
+                    self.std_modules.insert(child);
+                }
                 for attr in &item.attrs {
                     let name = attr.path.segments.last().map(|s| s.ident.name.as_str());
                     let crate_root = match name {
@@ -1123,7 +1132,12 @@ impl<'a> Resolver<'a> {
             Res::Module(m) => match name {
                 "super" => self.modules[m].parent.map_or(Res::NotFound, Res::Module),
                 "self" => Res::Module(m),
-                _ => self.as_module(self.lookup_in_module(m, name, ns, visiting)),
+                _ => match self.lookup_in_module(m, name, ns, visiting) {
+                    // `std::collections::HashMap`: what the prelude's `std`
+                    // doesn't have is another crate's.
+                    Res::NotFound if self.std_modules.contains(&m) => Res::External,
+                    res => self.as_module(res),
+                },
             },
             Res::Def(owner) => match self.members.get(&owner).and_then(|n| n.get(ns, name)) {
                 Some(def) => Res::Def(def),
@@ -1989,14 +2003,27 @@ impl<'a> Resolver<'a> {
     /// An item of the prelude (after the program, at the root), which
     /// every module of a package sees, as in Rust.
     fn lookup_prelude(&self, name: &str, ns: Ns) -> Res {
-        if self.closed_until == 0 {
-            return Res::NotFound;
-        }
-        match self.modules[0].names.get(ns, name) {
-            Some(def) if self.out.defs[def.0 as usize].name_span.start >= self.closed_until => {
-                self.as_module(Res::Def(def))
+        let rust_prelude = name == "std" || RUST_PRELUDE.contains(&name);
+        let found = match self.modules[0].names.get(ns, name) {
+            Some(def) => Res::Def(def),
+            // `Some` and `Ok` are imported at the root.
+            None if rust_prelude => self.lookup_in_module(0, name, ns, &mut HashSet::new()),
+            None => Res::NotFound,
+        };
+        let from_prelude = match found {
+            Res::Def(def) if self.closed_until > 0 => {
+                self.out.defs[def.0 as usize].name_span.start >= self.closed_until
             }
-            _ => Res::NotFound,
+            // In a single file, where the prelude starts isn't known: Rust's
+            // prelude (`Option`, `Some`, `Vec`, ..) and `std` are seen from
+            // every module, as in Rust.
+            Res::Def(_) => rust_prelude,
+            _ => false,
+        };
+        if from_prelude {
+            self.as_module(found)
+        } else {
+            Res::NotFound
         }
     }
 

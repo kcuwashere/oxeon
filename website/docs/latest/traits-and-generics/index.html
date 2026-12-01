@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Language</p>
       <h1>Traits and generics</h1>
       <p class="doc-lede">Traits with default methods, generic functions and types with bounds, associated functions through bounds, trait objects, and operators through std::ops.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#traits">Traits</a></li><li><a href="#associated-functions-through-bounds">Associated functions through bounds</a></li><li><a href="#associated-types">Associated types</a></li><li><a href="#operators">Operators</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#traits">Traits</a></li><li><a href="#associated-functions-through-bounds">Associated functions through bounds</a></li><li><a href="#associated-types">Associated types</a></li><li><a href="#operators">Operators</a></li><li><a href="#formatting-and-comparing">Formatting and comparing</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
       <article class="prose">
 <h2 id="traits">Traits</h2>
 <p>A trait declares methods a type can implement; methods can have default bodies.</p>
@@ -198,6 +198,8 @@
 }</code></pre>
 </figure>
 <p>Bevy&rsquo;s math types (<code>Vec2</code>, <code>Vec3</code>, <code>Vec4</code>, <code>Quat</code>) come with their operators in every mod.</p>
+<h2 id="formatting-and-comparing">Formatting and comparing</h2>
+<ul><li><code>impl fmt::Display for T</code> (with <code>use std::fmt;</code>) makes <code>{}</code>, <code>format!</code> and <code>t.to_string()</code> use your <code>fmt</code>, which writes with <code>write!(f, ..)</code>, <code>writeln!</code> or <code>f.write_str(..)</code> and returns <code>fmt::Result</code>. <code>impl fmt::Debug</code> does the same for <code>{:?}</code>. <code>T: fmt::Display</code> bounds work in generic code.</li><li><code>impl PartialEq for T</code> (<code>fn eq(&amp;self, other: &amp;T) -&gt; bool</code>) is what <code>==</code> and <code>!=</code> call, and <code>impl PartialOrd for T</code> (<code>fn partial_cmp(&amp;self, other: &amp;T) -&gt; Option&lt;Ordering&gt;</code>) is what <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> call; returning <code>None</code> makes them all false. <code>impl Ord</code> gives <code>cmp</code>. Without impls, <code>#[derive(..)]</code> compares field by field.</li><li><code>a.cmp(&amp;b)</code> and <code>a.partial_cmp(&amp;b)</code> work for numbers (floats have only <code>partial_cmp</code>), <code>bool</code>, <code>char</code>, text, tuples, <code>Vec</code>s, slices and types that derive or implement the traits. <code>std::cmp::Ordering</code> has <code>reverse</code>, <code>then</code>, <code>then_with</code> and <code>is_lt</code>-style tests; <code>std::cmp::max</code> and <code>min</code> pick one of two values.</li></ul>
 <h2 id="not-yet">Not yet</h2>
 <p>Supertraits, blanket implementations (<code>impl&lt;T: A&gt; B for T</code>), <code>impl Trait</code>, bounds on associated types (<code>where T::Item: Copy</code>) and <code>&lt;T as Trait&gt;::Item</code> are planned.</p>
       </article>

@@ -177,6 +177,76 @@ pub trait Iterator {
         }
         best
     }
+    /// The largest value as `compare` orders them (the last, if several are).
+    fn max_by<F: FnMut(&Self::Item, &Self::Item) -> std::cmp::Ordering>(mut self, mut compare: F) -> Option<Self::Item> {
+        let mut best = self.next();
+        while let Some(x) = self.next() {
+            let larger = match &best {
+                Some(b) => compare(&x, b) != std::cmp::Ordering::Less,
+                None => true,
+            };
+            if larger {
+                best = Some(x);
+            }
+        }
+        best
+    }
+    /// The smallest value as `compare` orders them (the first, if several
+    /// are).
+    fn min_by<F: FnMut(&Self::Item, &Self::Item) -> std::cmp::Ordering>(mut self, mut compare: F) -> Option<Self::Item> {
+        let mut best = self.next();
+        while let Some(x) = self.next() {
+            let smaller = match &best {
+                Some(b) => compare(&x, b) == std::cmp::Ordering::Less,
+                None => true,
+            };
+            if smaller {
+                best = Some(x);
+            }
+        }
+        best
+    }
+    /// The value with the largest key `f` gives (the last, if several are).
+    fn max_by_key<B: Ord, F: FnMut(&Self::Item) -> B>(mut self, mut f: F) -> Option<Self::Item> {
+        let mut best = self.next();
+        let mut best_key = match &best {
+            Some(b) => Some(f(b)),
+            None => None,
+        };
+        while let Some(x) = self.next() {
+            let k = f(&x);
+            let larger = match &best_key {
+                Some(bk) => k >= *bk,
+                None => true,
+            };
+            if larger {
+                best = Some(x);
+                best_key = Some(k);
+            }
+        }
+        best
+    }
+    /// The value with the smallest key `f` gives (the first, if several
+    /// are).
+    fn min_by_key<B: Ord, F: FnMut(&Self::Item) -> B>(mut self, mut f: F) -> Option<Self::Item> {
+        let mut best = self.next();
+        let mut best_key = match &best {
+            Some(b) => Some(f(b)),
+            None => None,
+        };
+        while let Some(x) = self.next() {
+            let k = f(&x);
+            let smaller = match &best_key {
+                Some(bk) => k < *bk,
+                None => true,
+            };
+            if smaller {
+                best = Some(x);
+                best_key = Some(k);
+            }
+        }
+        best
+    }
     /// The values added up: `let total: i32 = it.sum();` or `it.sum::<i32>()`.
     fn sum<S: Sum<Self::Item>>(self) -> S {
         S::sum(self)

@@ -71,8 +71,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Monomorphization
 - [x] `for` loops over types implementing `Iterator<Item = T>`, with `next(&mut self)` and associated item types
 - [x] The prelude's `Iterator` with its adapters (`map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`) and consumers (`count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`/`product` through `Sum<A>`/`Product<A>`, `collect` into a `Vec`); ranges as values and iterators, with `rev`; `Vec::iter` and `into_iter`
-- [ ] `impl Display` for your own types, your own `impl PartialEq` and `PartialOrd`, and `Ordering` (`cmp`, `sort_by`)
+- [x] `impl fmt::Display` and `fmt::Debug` (`write!`, `writeln!`, `to_string`), `impl PartialEq`/`PartialOrd`/`Ord` by hand for `==` and `<`, `std::cmp::Ordering` with `cmp`, `partial_cmp`, `sort_by` and `max_by`; `std::fmt` and `std::cmp` paths; type aliases
 - [ ] `From` and `Into`, and `?` converting errors with `From`
+- [ ] Float constants (`f64::MAX`, `MIN`, `EPSILON`, `INFINITY`, `NAN`) and a `Formatter`'s width and precision (`f.width()`, `f.pad(..)`)
 - [ ] `HashMap` and `HashSet`
 - [ ] `cloned`/`copied`, `rev` beyond ranges, `IntoIterator` for other types, `collect` into other collections
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked

@@ -163,4 +163,4 @@ fn main() {
 - `&str` is borrowed text: string literals, and parts of other text. `String` owns text and grows.
 - `format!` builds a `String` the way `println!` prints. `to_string()` and `parse()` convert to and from text.
 - `&s[1..3]` is part of the text, by byte position; cutting inside a character panics.
-- Not yet: `impl Display` for your own types.
+- Your own types print with `{}` and have `to_string()` once they implement `fmt::Display` (see [Generics and traits](/book/generics-and-traits/#printing-your-own-types)).
