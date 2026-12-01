@@ -81,8 +81,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
 - [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
 - [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
-- [x] The prelude's functions are type-checked as the program uses them (`check_with`): its own functions, then what they name, the methods of the prelude types its values have, and each impl of a trait method it calls
-- [ ] Cache the parsed and resolved prelude across compiles
+- [x] The prelude's functions are type-checked as the program uses them (`check_with`): its own functions, then what they name, the methods code generation calls on the types its values have, and the impls of the trait methods it calls for those types
+- [ ] Cache the parsed and resolved prelude across compiles (parsing it takes about 3.5 ms and resolving 3 ms of a small program's 9: the prelude would need to come first in the program text, or its AST's positions to be shifted)
 - [x] Text: `&str` (literals in the module's data segment) and the prelude's `String`; `str`, `String` and `char` methods in Oxeon; `format!` filled in by the host from a custom section of messages; text log arguments copied out of the mod's memory; `Debug` for `Vec`s
 - [x] Arrays (`[T; N]`, laid out like tuples): literals, `[x; N]` with constant lengths, bounds-checked indexing, `for` loops, patterns, `Debug`, comparison, `clone`, and `Vec`'s methods
 - [x] Slices (`&[T]`, `&mut [T]`): from `Vec`s and arrays, `&v[a..b]` and `&s[a..b]` with Rust's panics, indexing, `for`, patterns, printing, comparison, `split_at`, `windows`, `chunks`

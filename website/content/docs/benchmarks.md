@@ -14,21 +14,22 @@ How long compiling a mod takes, with the Bevy prelude, as a game compiles it whe
 
 | Source | Lines | Time |
 |---|---|---|
-| `docs/poison.ox` | 46 | 6.87 ms |
-| `docs/regen.ox` | 16 | 6.61 ms |
-| `docs/spawner.ox` | 26 | 6.81 ms |
-| `mods/broken.ox` | 5 | 6.70 ms |
-| `mods/changes.ox` | 28 | 6.82 ms |
-| `mods/commands.ox` | 27 | 6.76 ms |
-| `mods/lists.ox` | 40 | 6.91 ms |
-| `mods/messages.ox` | 28 | 6.80 ms |
-| `mods/option.ox` | 16 | 6.76 ms |
-| `mods/poison.ox` | 25 | 6.87 ms |
-| `mods/regen.ox` | 10 | 6.73 ms |
-| `mods/spin.ox` | 12 | 6.69 ms |
-| `mods/tiers.ox` | 34 | 6.82 ms |
+| `docs/poison.ox` | 46 | 9.51 ms |
+| `docs/regen.ox` | 16 | 9.30 ms |
+| `docs/spawner.ox` | 26 | 9.41 ms |
+| `mods/broken.ox` | 5 | 9.04 ms |
+| `mods/changes.ox` | 28 | 9.35 ms |
+| `mods/commands.ox` | 27 | 9.52 ms |
+| `mods/messages.ox` | 36 | 9.47 ms |
+| `mods/option.ox` | 16 | 9.86 ms |
+| `mods/poison.ox` | 28 | 9.30 ms |
+| `mods/regen.ox` | 17 | 9.15 ms |
+| `mods/spin.ox` | 12 | 9.17 ms |
+| `mods/tiers.ox` | 34 | 9.23 ms |
+| `mods/lists.ox` | 40 | 9.59 ms |
+| `mods/regen.ox` | 10 | 9.30 ms |
 
-Compiling takes about 7 ms whatever the mod's size: most of it is the prelude (`Option`, `Vec`, the math types and functions, `rand`), which is parsed and resolved again for every mod. Caching the parsed and resolved prelude is planned; since the time hardly depends on the mod, most of it would go. 7 ms is fast enough to recompile on every keystroke, which is what the [playground](/play/) does. (Measured with 0.0.6's prelude. The prelude has grown since, with text and the math library written in Oxeon, but its functions are now only type-checked when a mod uses them, which more than makes up for it: a small program compiles in about 6 ms, of which parsing the prelude and resolving names take 4.)
+Compiling takes about 9 ms whatever the mod's size: most of it is the prelude, which is parsed and resolved again for every mod. Of a small program's 10 ms, parsing the prelude takes about 3.5 ms, resolving names 3 ms, and type checking under 2 ms (the prelude's functions are only type-checked when the program uses them). The prelude has grown a lot (text, the math library, `std::fmt`, `std::cmp`, `From`, `HashMap` and `HashSet`, all written in Oxeon), so caching the parsed and resolved prelude across compiles is the next step; since the time hardly depends on the mod, most of it would go. Even now, compiling is fast enough to recompile on every keystroke, which is what the [playground](/play/) does.
 
 ## Running
 
