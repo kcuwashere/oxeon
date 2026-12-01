@@ -667,7 +667,8 @@ impl Emitter<'_, '_> {
                         }
                         let index = self.calls.borrow_mut().log_site(site);
                         let name = match site.level {
-                            oxeon_syntax::format::Level::Panic => "panic",
+                            oxeon_syntax::format::Level::Panic
+                            | oxeon_syntax::format::Level::Failure => "panic",
                             oxeon_syntax::format::Level::Format => "format",
                             _ => "log",
                         };

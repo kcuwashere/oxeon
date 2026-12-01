@@ -40,7 +40,9 @@ app.insert_resource(ModFailurePolicy::Custom(Arc::new(|f: &ModFailure| match f.k
 })));
 ```
 
-Each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `OutOfFuel`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), how many times in a row and in all it has failed, and what was done. A failed `plugin` means nothing of the mod can run: skipped, it runs again next frame; otherwise the mod stops. The `EnableMod` message runs a disabled mod, or one of its systems, again; `RestartMod` also runs its `plugin` and `Startup` systems again. Reloading a mod starts its failure counts over.
+A system can also fail on purpose: one that returns `Result<(), E>` and gives `Err` (see [ECS systems](/docs/latest/ecs-systems/#systems-that-fail)) is reported the same way, with the kind `Error` and the error's `Display` text, but unlike a trap, what it did before stays, as in Bevy.
+
+Each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), how many times in a row and in all it has failed, and what was done. A failed `plugin` means nothing of the mod can run: skipped, it runs again next frame; otherwise the mod stops. The `EnableMod` message runs a disabled mod, or one of its systems, again; `RestartMod` also runs its `plugin` and `Startup` systems again. Reloading a mod starts its failure counts over.
 
 ## Determinism
 

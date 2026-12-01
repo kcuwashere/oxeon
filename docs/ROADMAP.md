@@ -124,7 +124,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A trapped mod, or one out of fuel, is disabled without affecting the game
 - [x] The game decides what a failure does (`ModFailurePolicy`: skip the call, disable the system or the mod; by default a system is disabled after 3 failures in a row), with the kind of failure (panic, out of fuel, out of memory, trap) in `ModReport::Failed`, and `EnableMod` / `RestartMod`
 - [x] Demo: `cargo run -p oxeon --example regen`
-- [ ] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game as the mod's own error, and the game's policy decides
+- [x] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game with its `Display` text (`ModFailureKind::Error`), what the system did stays, and the game's policy decides
+- [ ] `bevy::ecs::error::Result` (`-> Result` holding any error), once there's `Box<dyn Error>`
 - [ ] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
 - [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns
 - [x] `Entity` in queries; `With` and `Without` filters

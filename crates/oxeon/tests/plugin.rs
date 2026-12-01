@@ -1427,3 +1427,87 @@ fn running_out_of_memory_is_reported() {
         r => panic!("{r:?}"),
     }
 }
+
+/// A system can return `Result<(), E>`: an `Err` is reported with its
+/// `Display` text, and what the system did before it stays, as in Bevy.
+#[test]
+fn systems_return_errors() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(0.0)).id();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::Skip));
+    load_source(
+        &mut app,
+        r#"
+        use std::fmt;
+
+        struct TooLow { hp: f32 }
+        impl fmt::Display for TooLow {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "health {} is too low", self.hp)
+            }
+        }
+
+        fn check(hp: f32) -> Result<f32, TooLow> {
+            if hp < 2.0 { Err(TooLow { hp }) } else { Ok(hp) }
+        }
+
+        fn heal(mut q: Query<&mut Health>) -> Result<(), TooLow> {
+            for mut h in &mut q {
+                h.0 += 1.0;
+                check(h.0)?;
+            }
+            Ok(())
+        }
+
+        fn count(n: u32) -> Result<(), String> {
+            if n > 0 { Err(format!("{n} left")) } else { Ok(()) }
+        }
+
+        fn tick() -> Result<(), String> {
+            count(1)
+        }
+
+        fn calls_tick(q: Query<&Health>) {
+            if let Err(e) = tick() {
+                info!("tick said: {e}");
+            }
+        }
+
+        pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, tick, calls_tick)); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    let failed: Vec<(String, ModFailureKind, String)> = reports
+        .iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some((f.system.clone(), f.kind, f.error.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        failed,
+        [
+            (
+                "heal".to_owned(),
+                ModFailureKind::Error,
+                "health 1 is too low".to_owned()
+            ),
+            (
+                "tick".to_owned(),
+                ModFailureKind::Error,
+                "1 left".to_owned()
+            ),
+        ],
+        "{reports:?}"
+    );
+    // The write before the `Err` stayed; the next frame is fine.
+    assert_eq!(health(&app, e), 1.0);
+    let logs = drain_logs(&mut app);
+    assert!(
+        logs.iter().any(|(_, t)| t == "tick said: 1 left"),
+        "{logs:?}"
+    );
+    let seen = failures(&mut app, 1);
+    assert_eq!(seen, [("tick".to_owned(), 2, FailureAction::Skip)]);
+    assert_eq!(health(&app, e), 2.0);
+}

@@ -342,8 +342,24 @@ pub fn generate(
         });
         for c in candidates.iter().filter(|c| own(c)) {
             let key = (Callee::Fn(c.def), Vec::new());
-            if !skipped.contains_key(&key) {
+            // A system with parameters returning a `Result` is only ever a
+            // system: nothing else can pass it a `Query`.
+            let only_a_system = c.fallible_system.as_ref().is_some_and(|p| !p.is_empty());
+            if !skipped.contains_key(&key) && !only_a_system {
                 calls.borrow_mut().add(key);
+            }
+            // A system returning a `Result` (one without parameters only
+            // when `plugin` adds it).
+            if let Some(params) = &c.fallible_system
+                && (!params.is_empty()
+                    || schedules
+                        .as_ref()
+                        .is_some_and(|map| map.contains_key(&c.export_name)))
+            {
+                let key = (Callee::System(c.def), Vec::new());
+                if !skipped.contains_key(&key) {
+                    calls.borrow_mut().add(key);
+                }
             }
         }
         let mut bodies = Vec::new();
@@ -361,6 +377,17 @@ pub fn generate(
                         c.export_name = format!("{} as fn", c.export_name);
                         c
                     })
+                }
+                Callee::System(def) => {
+                    let mut c = candidates
+                        .iter()
+                        .find(|c| c.def == def)
+                        .expect("systems are candidates")
+                        .clone();
+                    c.system = c.fallible_system.take();
+                    c.ret = RetRepr::None;
+                    c.reports_err = true;
+                    Ok(c)
                 }
                 Callee::Fn(def) => match generic_fns.get(&def) {
                     Some(g) => {
@@ -607,6 +634,16 @@ pub fn generate(
     for ((callee, args), reason) in &skipped {
         let def = match callee {
             Callee::Fn(def) => def,
+            Callee::System(def) => {
+                notes.push(Diagnostic::note(
+                    format!(
+                        "`{}` isn't compiled to WebAssembly yet: it {reason}",
+                        res.def(*def).name
+                    ),
+                    res.def(*def).name_span,
+                ));
+                continue;
+            }
             // A closure that can't be compiled: its caller's note says so too.
             Callee::Closure(id) | Callee::ClosurePointer(id) => {
                 notes.push(Diagnostic::note(
@@ -697,7 +734,7 @@ pub fn generate(
             let prefix = format!("`{name}` isn't compiled to WebAssembly yet: it ");
             let why = match notes.iter().find_map(|n| n.message.strip_prefix(&prefix)) {
                 Some(reason) => format!("it isn't compiled to WebAssembly yet (it {reason})"),
-                None => "its parameters aren't all system parameters (`Res`, `ResMut`, `Query`, `Commands`, `MessageReader`, `MessageWriter`), or it returns a value".to_owned(),
+                None => "its parameters aren't all system parameters (`Res`, `ResMut`, `Query`, `Commands`, `MessageReader`, `MessageWriter`), or it returns something other than `()` or `Result<(), E>`".to_owned(),
             };
             notes.push(
                 Diagnostic::warning(
@@ -894,6 +931,13 @@ struct Candidate<'a> {
     ret_ty: Ty,
     /// `Some` for Bevy systems.
     system: Option<Vec<SystemParam>>,
+    /// A system that returns `Result<(), E>`: its parameters. The system
+    /// the host calls is compiled again from it ([`Callee::System`]); this
+    /// one, for Oxeon's own calls, isn't exported.
+    fallible_system: Option<Vec<SystemParam>>,
+    /// The system compiled from a [`fallible_system`](Self::fallible_system):
+    /// it returns nothing, and reports an `Err` to the host.
+    reports_err: bool,
 }
 
 impl Candidate<'_> {
@@ -916,6 +960,10 @@ impl Candidate<'_> {
         // passed (`Commands` is a pointer).
         if self.system.is_some() {
             return true;
+        }
+        // Its system is exported under its name.
+        if self.fallible_system.is_some() {
+            return false;
         }
         self.type_args.is_empty()
             && self.ret != RetRepr::Memory
@@ -1161,7 +1209,9 @@ fn candidate<'a>(
         param_tys.push(ty.clone());
     }
     let mut system = Vec::new();
-    let mut is_system = f.sig.self_param.is_none() && !f.sig.params.is_empty();
+    // Whether every parameter is a system parameter (with none, `plugin`
+    // decides).
+    let mut system_params = f.sig.self_param.is_none();
     for p in &f.sig.params {
         let PatKind::Ident {
             name, sub: None, ..
@@ -1242,7 +1292,7 @@ fn candidate<'a>(
                         ty: args.first().map_or_else(String::new, |t| t.display(res)),
                     })
                 }
-                _ => is_system = false,
+                _ => system_params = false,
             }
             params.push((pdef, repr));
         }
@@ -1254,9 +1304,12 @@ fn candidate<'a>(
         Class::Scalar(s) => RetRepr::Value(s),
         Class::Memory(_) => RetRepr::Memory,
     };
-    if is_system && ret != RetRepr::None {
-        is_system = false;
-    }
+    let is_system = system_params && !f.sig.params.is_empty() && ret == RetRepr::None;
+    // `-> Result<(), E>`: compiled again as a system ([`Callee::System`]).
+    let returns_result = matches!(&ret_ty, Ty::Adt(d, args)
+        if res.def(*d).name == "Result" && args.first() == Some(&Ty::Unit));
+    let fallible_system =
+        (system_params && returns_result && subst.is_empty()).then(|| system.clone());
     Ok(Candidate {
         def,
         // Set by the caller for instances of generic functions.
@@ -1270,6 +1323,8 @@ fn candidate<'a>(
         ret,
         ret_ty,
         system: (is_system && subst.is_empty()).then_some(system),
+        fallible_system,
+        reports_err: false,
     })
 }
 
@@ -1393,6 +1448,9 @@ enum Callee {
     /// A closure that captures nothing, called through a `fn` pointer:
     /// its body without the (empty) environment parameter.
     ClosurePointer(u32),
+    /// A function returning `Result<(), E>`, compiled as the system the
+    /// host calls: it returns nothing, and reports an `Err`.
+    System(DefId),
 }
 
 /// The functions in the module, in function-index order. Generic functions
@@ -1732,7 +1790,11 @@ fn compile_fn(
         .zip(&c.param_tys)
         .map(|((def, _), ty)| (*def, ty.clone()))
         .collect();
-    let mir = oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?;
+    let mir = if c.reports_err {
+        oxeon_mir::build_fallible_system(cx, body, &params, c.ret_ty.clone(), &c.subst)?
+    } else {
+        oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?
+    };
     emit::function(&mir, &reprs, c.ret, lcx, calls)
 }
 
@@ -1784,6 +1846,8 @@ fn closure_candidate<'a>(
         ret,
         ret_ty,
         system: None,
+        fallible_system: None,
+        reports_err: false,
     })
 }
 

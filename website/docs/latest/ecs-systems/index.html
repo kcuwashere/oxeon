@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Bevy</p>
       <h1>ECS systems</h1>
       <p class="doc-lede">Writing systems as ordinary functions, registering them in the plugin function, schedules, ordering, and what a system can take as parameters.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#the-plugin-function">The plugin function</a></li><li><a href="#system-parameters">System parameters</a></li><li><a href="#how-systems-run">How systems run</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#the-plugin-function">The plugin function</a></li><li><a href="#system-parameters">System parameters</a></li><li><a href="#systems-that-fail">Systems that fail</a></li><li><a href="#how-systems-run">How systems run</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
       <article class="prose">
 <h2 id="the-plugin-function">The plugin function</h2>
 <p>Every mod has <code>pub fn plugin(app: &amp;mut App)</code>, the same shape as a Bevy plugin function. It registers the mod&rsquo;s systems, and adds its resources:</p>
@@ -85,8 +85,39 @@
 <h2 id="system-parameters">System parameters</h2>
 <div class="table-wrap"><table><thead><tr><th>Parameter</th><th>Gives</th></tr></thead><tbody><tr><td><code>Query&lt;&amp;T&gt;</code>, <code>Query&lt;&amp;mut T&gt;</code>, <code>Query&lt;(Entity, &amp;A, &amp;mut B), F&gt;</code></td><td>Matching entities&rsquo; components (see <a href="/docs/latest/queries-and-resources/">Queries and resources</a>)</td></tr><tr><td><code>Res&lt;T&gt;</code>, <code>ResMut&lt;T&gt;</code></td><td>A resource: the game&rsquo;s (exposed) or the mod&rsquo;s own</td></tr><tr><td><code>Res&lt;Time&gt;</code></td><td><code>delta_secs()</code> and <code>elapsed_secs()</code></td></tr><tr><td><code>Commands</code></td><td>Spawn, insert and despawn</td></tr><tr><td><code>MessageReader&lt;M&gt;</code>, <code>MessageWriter&lt;M&gt;</code></td><td>Messages: the game&rsquo;s exposed ones, or the mod&rsquo;s own</td></tr></tbody></table></div>
 <p>A system can also take no parameters at all.</p>
+<h2 id="systems-that-fail">Systems that fail</h2>
+<p>A system can return <code>Result&lt;(), E&gt;</code>, as in Bevy, and use <code>?</code>. An <code>Err</code> isn&rsquo;t a crash: what the system did before it (components it changed, commands, messages) stays, and the game gets the error&rsquo;s <code>Display</code> text in a <code>ModReport::Failed</code> (kind <code>ModFailureKind::Error</code>). What happens next is the game&rsquo;s <a href="/docs/latest/sandbox/#when-a-mod-fails">failure policy</a>, as for a panic: by default the system runs again next frame, and is disabled after 3 failures in a row.</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">use</span> std::fmt;
+
+<span class="k">struct</span> <span class="t">TooLow</span> {
+    hp: <span class="t">f32</span>,
+}
+
+<span class="k">impl</span> fmt::<span class="t">Display</span> <span class="k">for</span> <span class="t">TooLow</span> {
+    <span class="k">fn</span> <span class="f">fmt</span>(&amp;<span class="k">self</span>, f: &amp;<span class="k">mut</span> fmt::<span class="t">Formatter</span>) -&gt; fmt::<span class="t">Result</span> {
+        <span class="f">write!</span>(f, <span class="s">"health {} is too low"</span>, <span class="k">self</span>.hp)
+    }
+}
+
+<span class="k">fn</span> <span class="f">check</span>(hp: <span class="t">f32</span>) -&gt; <span class="t">Result</span>&lt;<span class="t">f32</span>, <span class="t">TooLow</span>&gt; {
+    <span class="k">if</span> hp &lt; <span class="n">1.0</span> { <span class="t">Err</span>(<span class="t">TooLow</span> { hp }) } <span class="k">else</span> { <span class="t">Ok</span>(hp) }
+}
+
+<span class="k">fn</span> <span class="f">drain</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) -&gt; <span class="t">Result</span>&lt;(), <span class="t">TooLow</span>&gt; {
+    <span class="k">for</span> <span class="k">mut</span> h <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        h.current = <span class="f">check</span>(h.current - <span class="n">0.5</span>)?;
+    }
+    <span class="t">Ok</span>(())
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, drain);
+}</code></pre>
+</figure>
+<p>The error type is anything with <code>Display</code>: a <code>String</code>, <code>&amp;str</code>, or your own type with <code>impl fmt::Display</code>. Rust&rsquo;s <code>bevy::ecs::error::Result</code> (<code>Result</code> without arguments, holding any error) isn&rsquo;t there yet.</p>
 <h2 id="how-systems-run">How systems run</h2>
-<p>Each frame, the plugin copies what a system asks for into the mod&rsquo;s memory, calls it with a fresh fuel budget, then writes back what it took as <code>&amp;mut</code> (only values that changed, so <code>Changed</code> filters stay accurate), sends its messages and applies its commands. A system that traps or runs out of fuel disables the mod; the game keeps running. See <a href="/docs/latest/sandbox/">Sandbox architecture</a>.</p>
+<p>Each frame, the plugin copies what a system asks for into the mod&rsquo;s memory, calls it with a fresh fuel budget, then writes back what it took as <code>&amp;mut</code> (only values that changed, so <code>Changed</code> filters stay accurate), sends its messages and applies its commands. A call that traps (a panic) or runs out of fuel or memory changes nothing; the game keeps running, and its <a href="/docs/latest/sandbox/#when-a-mod-fails">failure policy</a> decides whether the system runs again.</p>
 <h2 id="not-yet">Not yet</h2>
 <p>Schedules other than <code>Startup</code> and <code>Update</code> (a mod that uses one gets a warning), run conditions (<code>.run_if(..)</code> is accepted but ignored), and running mod systems in parallel as real Bevy systems are planned. A mod&rsquo;s systems run one at a time, in order.</p>
       </article>

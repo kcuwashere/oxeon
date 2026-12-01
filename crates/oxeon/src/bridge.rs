@@ -444,9 +444,21 @@ pub(crate) fn run_system(
         }
     }
     let calls = instance.take_host_calls();
+    // A system that returned `Err`: what it did stays, as in Bevy, and the
+    // error is reported.
+    let error = HostCall::panic_in(&calls)
+        .and_then(|(site, args)| Some((m.log_sites.get(site as usize)?, args)))
+        .filter(|(site, _)| site.level == oxeon_compiler::format::Level::Failure)
+        .map(|(site, args)| oxeon_compiler::format::render(&site.pieces, args));
     apply_commands(world, &registry, bindings, m, calls)?;
     m.last_run.insert(system.name.clone(), this_run);
-    Ok(())
+    match error {
+        Some(message) => Err(CallFailure {
+            kind: ModFailureKind::Error,
+            message,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// Runs the mod's `plugin` function, which adds its resources (its
@@ -687,6 +699,7 @@ fn log(world: &mut World, m: &LoadedMod, site: u32, args: &[(u32, u64)]) {
         Level::Error
         | Level::EPrint
         | Level::Panic
+        | Level::Failure
         | Level::Format
         | Level::Write
         | Level::Assert
