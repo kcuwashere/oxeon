@@ -39,6 +39,8 @@ Non-goals for now: being a general-purpose language outside Bevy, self-hosting, 
 
 The VS Code extension lives in `editors/vscode`. It provides highlighting through a TextMate grammar and starts `oxeon-lsp` for everything else.
 
+How the implementation becomes more modular (lang items instead of names, the standard library as Oxeon source in `library/`, mods and programs as two targets, the big modules split) is planned in [ARCHITECTURE.md](ARCHITECTURE.md).
+
 The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, lets the CLI and the language server work without Bevy, and keeps Bevy's breaking releases confined to `oxeon` and `oxeon-shim`.
 
 ## Language

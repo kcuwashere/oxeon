@@ -1,96 +1,169 @@
 # Standalone programs: plan
 
-How Oxeon packages become real programs: command-line tools and small games that ship as one file, start fast, run as long as they need, and do what a Rust program does, inside a sandbox the package states. This is a plan; the roadmap tracks it in M6, and the operating system parts in M8 ([STD.md](STD.md)).
+How Oxeon packages become fully capable programs: what someone would write in Rust (a command-line tool, a server, a long-running service, a game) written in Oxeon, built into one file, run anywhere the `oxeon` command runs, and able to do what the Rust program does, inside a sandbox it states. This is the plan that ties the others together:
 
-## Where things stand
+- [MEMORY.md](MEMORY.md): memory that's freed, and `Drop`;
+- [STD.md](STD.md): the standard library and the operating system;
+- [THREADS.md](THREADS.md): threads;
+- [ARCHITECTURE.md](ARCHITECTURE.md): `std` as a library and programs as a target.
 
-- **`oxeon build`** writes an executable: a copy of the `oxeon` binary with the compiled program, its log sites and its `[sandbox]` appended (`crates/oxeon-cli/src/standalone.rs`). It runs `main` and exits with status 101 if the program fails, as a Rust program that panics does.
-- **Output streams, and programs end as Rust's do** (done): the executable prints as the program prints, and `main` returning `Err` or `std::process::exit(code)` gives the status Rust would.
-- **One call to `main`.** `oxeon run --frames` / `--fps` call a function frame after frame, each with fresh fuel and heap, but an executable can't.
-- **One fuel budget and one arena.** `main` gets one call's fuel (10 million by default) and a bump heap that's only freed when the call ends. A program that runs for long runs out of one or the other.
-- **It's big.** The executable carries the whole `oxeon` command, compiler included (about 28 MB), and compiles the module with Wasmtime each time it starts.
-- **It runs where it was built.** There's no way to build for another platform, though CI already builds the `oxeon` binary for five targets (for the VS Code extension).
-- **No way in or out but logging.** No arguments, environment, standard input, exit code, clock or files. [STD.md](STD.md) plans these, through WASI and behind capabilities.
-- **No bundled data.** A program can't carry its own files (levels, text, images).
-- **No tests.** There's no `oxeon test`.
+The roadmap tracks it in M6, with the parts it shares in M2, M7, M8 and M9.
+
+## What "fully capable" means
+
+A program is fully capable when the Rust programs below can be written in Oxeon, as valid Rust, and behave the same. Each one becomes a test (`examples/programs/`): built with `oxeon build`, run, its output and exit status compared with the same program built by `rustc`. They're the definition of done for this plan:
+
+| # | Program | Needs |
+|---|---|---|
+| 1 | **`wc`**: counts lines, words and bytes of files named on the command line, or of standard input | arguments, files, stdin, exit codes |
+| 2 | **`grep`**: lines matching a pattern, in a directory tree | directory walking, text, `Pattern`, iterators |
+| 3 | **A to-do list** kept in a JSON file | files, structs, enums, `HashMap`, error handling with `?` and `Box<dyn Error>` |
+| 4 | **An HTTP client** that fetches a page and reports its status | networking (outgoing), TLS through the host |
+| 5 | **A chat server**: many clients over TCP, one thread each, a shared list of them | sockets, threads, `Arc<Mutex<..>>`, channels |
+| 6 | **A long-running service** that ticks, keeps state and frees what it drops | unlimited fuel, the freeing allocator, `Rc<RefCell<..>>`, `Instant`, `sleep` |
+| 7 | **A terminal game**: keys in, the screen redrawn each frame | raw terminal input, frame loops, `Duration` |
+| 8 | **A Bevy game**, whole, in Oxeon: a window, sprites, input | the Bevy runner (below) |
+| 9 | **A library with tests**: a package with `#[test]`s and a dependency | `oxeon test`, dependencies |
+
+## Where things stand (December 2026)
+
+**Done:**
+
+- **`oxeon build`** writes one executable: a copy of the `oxeon` binary with the program, its log sites and its `[sandbox]` appended.
+- **Output and exits behave as in Rust:**
+  - output streams as it's printed;
+  - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
+- **The language** covers most of what programs use: generics, traits (static and `dyn`), closures, iterators, `Option`/`Result` with `?`, `String`, `Vec`, `HashMap`, `Box`, modules and packages with path dependencies, and `Drop`.
+
+**Missing:**
+
+- **Memory:** a program has one bump arena, freed when `main` returns. A program that runs for long runs out of memory, and nothing is freed when dropped (MEMORY.md steps 3–4).
+- **Running for long:** `main` gets one call's fuel (10 million by default).
+- **The outside world:** none, but logging. No arguments, environment, standard input, files, clock, network or processes (STD.md's OS layer).
+- **Threads:** none (THREADS.md).
+- **Language gaps** programs hit (STD.md step 10):
+  - blanket impls, `impl Trait`, `<T as Trait>::f`, `Box<dyn Error>`;
+  - `Rc`/`RefCell`, `macro_rules!`;
+  - lifetimes in signatures (checked conservatively).
+- **Distribution:**
+  - the executable carries the whole compiler (about 28 MB) and compiles the module each time it starts;
+  - it builds only for the platform it's built on.
+- **Tooling:** no `oxeon test`, no debugger support; a panic says where, but there's no backtrace.
 
 ## Goals
 
-1. A built program behaves like `oxeon run` of it: same output, at the same time, same exit status.
-2. It's one small file that starts fast, for every platform the `oxeon` command supports, built from any of them.
-3. It can run for as long as it needs, when the package says so.
-4. It reaches the outside world only through what its `[sandbox]` grants, and anyone can see what that is before running it.
-5. Its code stays valid Rust: exit codes, arguments, files and tests work through Rust's own APIs.
+1. **Rust's programs, unchanged.** Programs use Rust's APIs (`std::env::args`, `std::fs::read_to_string`, `std::net::TcpStream`, `std::thread::spawn`), so the code stays valid Rust and Rust's documentation applies.
+2. **A sandbox that's stated, not assumed.** Everything a program can reach outside itself is a capability in its `Oxeon.toml`. Anyone can see them in a built program (`oxeon inspect`) before running it, and the program can't widen them.
+3. **One small file that starts fast,** for every platform the `oxeon` command supports, built from any of them.
+4. **Mods stay mods.** None of this widens what a mod can do. Programs and mods are two targets (ARCHITECTURE.md): what a program gets, a mod doesn't link.
 
-## 1. Run like a program
+## The parts
 
-- **Stream output.** The executable prints each message as it's logged, through the runtime's log sink, as `oxeon run` does.
-- **Exit codes.**
-  - `fn main() -> Result<(), E>`: an `Err` prints `Error: {e:?}` and exits with status 1, as in Rust. It reuses the lowering systems returning `Result` already have.
-  - `std::process::exit(code)` ends the program with that code, without a capability (as STD.md plans).
-- **Ctrl-C.** In a frame loop (below), it stops between frames, as `oxeon run --frames` does; otherwise it ends the program as it ends any process.
+### 1. Memory and lifetime of values (MEMORY.md, M2/M7)
 
-## 2. Long-running programs
+- `Drop` (done), then the prelude's types freeing their memory, then a free-list allocator for programs.
+- `Rc`, `Weak`, `Cell`, `RefCell` on top.
+- Panics that unwind and run drops, for `catch_unwind` and threads' `join` (MEMORY.md's open question). Programs need it more than mods.
 
-- **A program's fuel.** `[sandbox] fuel` is per call today. Programs get `fuel = "unlimited"`, never available to mods: the program runs until it returns or is stopped. A finite budget stays the default, so a program built from someone else's package can't spin forever unless it says so.
-- **A freeing allocator.** A long `main` needs memory it can give back: a free-list allocator for programs, with `Drop` (both are in STD.md's order, step 5). Mods keep the per-call arena.
-- **Frames in executables.** A package can describe a frame loop in `Oxeon.toml`, which the executable runs as `oxeon run --frames`/`--fps` does:
+### 2. Running for long (M6)
 
-  ```toml
-  [run]
-  function = "frame"   # called once per frame, with the frame number
-  fps = 60
-  ```
+- `fuel = "unlimited"` for programs, never mods. A program built from someone else's package can't spin forever unless its manifest says so.
+- `[run]` frame loops in `Oxeon.toml` (a function called each frame, at an `fps`), as `oxeon run --frames` does.
+- `std::time::{Instant, Duration, SystemTime}` and `std::thread::sleep`, so a program can write its own loop.
+- Ctrl-C stops a program between frames, or as any process stops.
 
-  Once `std::thread::sleep` and `Instant` exist (STD.md), a program can write its own loop instead.
+### 3. The operating system, through WASI (STD.md, M8)
 
-## 3. Small, fast executables
+Programs reach the OS through WASI (Preview 2, `wasmtime-wasi`), each part behind a capability in `[sandbox]`:
 
-- **A runner binary.** A separate binary that only runs programs: the runtime, Wasmtime and the log printing, without the compiler, the package loader or the language server. `oxeon build` appends the program to it instead of to `oxeon`. Its size is to be measured; the compiler and its prelude are most of what's left out.
-- **Compiled ahead of time.** The executable carries Wasmtime's compiled code for the module (`Engine::precompile_module`), so it starts without compiling. Wasmtime checks that precompiled code matches its version and the machine, and the executable falls back to the module if it doesn't.
-- **Release settings.** The runner is built with `lto`, `codegen-units = 1`, `strip` and `panic = "abort"`.
+| Rust API | Capability | Notes |
+|---|---|---|
+| `std::env::args`, `var`, `vars` | `args`, `env = ["HOME", ..]` | only the variables listed |
+| `std::io::{stdin, stdout, stderr}`, `BufRead` | `stdin` | stdout and stderr are always there |
+| `std::fs` | `fs = { "data" = "rw", "assets" = "r" }` | directories mapped in, read-only or read-write; nothing else on the disk |
+| `std::time::SystemTime`, `Instant` | `clock` | |
+| `std::net::{TcpStream, TcpListener, UdpSocket}` | `net = { connect = ["example.com:443"], listen = ["0.0.0.0:8080"] }` | hosts and ports listed |
+| HTTP (a small client in `std`, outside Rust's `std`) | `net` | through `wasi-http`: the host does TLS |
+| `std::process::Command` | `process = ["git"]` | programs listed; not WASI: a host capability of Oxeon's |
+| Terminal: raw mode, keys, cursor, size | `terminal` | a small `oxeon::term` module, as `crossterm` provides in Rust |
 
-## 4. Build for other platforms
+- **`std` is library code over the host interface** (ARCHITECTURE.md): `std::fs::read_to_string` is Oxeon calling `wasi:filesystem` through declared imports, not compiler code.
+- **A denied capability** is an error when the module loads ("the program uses `net`, which its sandbox doesn't allow"). A path outside the mapped directories is an `io::Error` with `PermissionDenied`, as an OS would give.
 
-- **`oxeon build --target <triple>`** builds for another platform: the program's module and sandbox are the same everywhere, only the runner differs.
-- **Runners come from the release.** Each release publishes the runner for each target (CI already builds per target). `oxeon build --target` downloads the one for its own version, checks it against checksums published with the release (and signed), and caches it. `--runner <path>` uses a local one instead, for offline builds.
-- **macOS signing.** An executable for macOS is ad-hoc signed when built on macOS, as today; built elsewhere, it's left for the user to sign, with a note saying so.
+### 4. Threads (THREADS.md, M7)
 
-## 5. Bundled data
+- `Send`/`Sync`, then shared memory and atomics, then `std::thread::{spawn, scope}`, `Arc`, `Mutex`, `RwLock`, `Condvar`, `mpsc`, behind a `threads` capability with a limit.
+- Later, **`async`/`.await`** with a small executor in `std`: WASI Preview 3's async sockets and files for servers that don't want a thread per client. That's after threads, and it's a separate design.
 
-- **`include_str!` and `include_bytes!`**, as in Rust: a file of the package, read when the program compiles, as a `&'static str` or `&'static [u8; N]` in the module's data. A path outside the package is an error.
-- **Bundled files.** `[package] include = ["assets/**"]` puts files into the executable. The program reads them through `std::fs`, as a read-only directory the sandbox gives it (a WASI preopen, STD.md), without access to the real disk.
+### 5. The language programs need (M2, M8)
 
-## 6. Tests
+In the order the reference programs need them:
 
-- **`oxeon test`** runs a package's `#[test]` functions (and those in `#[cfg(test)] mod tests`), each in its own instance and sandbox. A test passes when it returns, or returns `Ok`, and fails when it panics, with the panic's message and place. `#[should_panic]` and `#[ignore]` work as in Rust.
-- Output is captured as `cargo test` captures it, and shown for failed tests.
-- The language server shows "Run test" above each test, as it shows "Run" above `main`.
+1. Blanket impls, then `ToString` for every `Display` type and `Box<dyn Error>` with `?` (programs 3, 4).
+2. `impl Trait` in arguments and returns (iterator-heavy code, programs 2, 3).
+3. `Rc`/`RefCell` (program 6).
+4. Lifetimes in signatures, checked (structs holding references, parsers).
+5. `macro_rules!` (programs that define their own `vec!`-like helpers), then derive macros for `serde`-like serialization written in Oxeon.
 
-## 7. Seeing what a program may do
+### 6. Small, fast executables for every platform (M6)
 
-- **`oxeon inspect <executable>`** prints what's in a built program without running it: its name, the Oxeon version that built it, and its sandbox (fuel, memory, capabilities, directories, variables, hosts).
-- **The executable says so too.** `OXEON_INSPECT=1 ./program` prints the same and exits, for when `oxeon` isn't installed.
+- **A runner binary:** the runtime, Wasmtime and the host interface, without the compiler or the language server. `oxeon build` appends the program to it.
+- **Compiled ahead of time:** the executable carries Wasmtime's compiled code (`Engine::precompile_module`) and falls back to the module if the machine or version doesn't match.
+- **`oxeon build --target <triple>`:** each release publishes a runner per target, with checksums. `oxeon build` downloads the right one, checks it and caches it; `--runner <path>` works offline.
+- **`oxeon inspect <executable>`,** and `OXEON_INSPECT=1 ./program`, print the program's name, version and sandbox without running it.
+- **Bundled files:** `include_str!`/`include_bytes!`, and `[package] include = ["assets/**"]` read through `std::fs` as a read-only directory.
 
-Someone given a built program can see what it's allowed to reach before running it.
+### 7. Host extensions (M6)
+
+Some programs need what WASI doesn't give: a GPU, audio, a native library. In Rust they'd use a crate with native code; in Oxeon, the native code lives in the host, behind the sandbox.
+
+- **What an extension is.** A Rust crate implements an interface: functions with their types, and a capability name. It's declared in WIT (the WebAssembly component model's interface language) or with a small Rust macro. Oxeon code sees it as a module of ordinary functions (`use ext::audio::play;`).
+- **Custom runners.** `oxeon build --runner-with audio,gpu` builds (or downloads) a runner with those extensions linked in. The program's sandbox lists the extensions it may use, and `oxeon inspect` shows them.
+- **Extensions are trusted code;** the program isn't. An extension's interface is what keeps a program inside its sandbox, so each one is reviewed like the runtime's host functions.
+- This is also how mods reach a game's own systems, so it's one mechanism for both (the plugin's bindings are already a hand-written extension).
+
+### 8. Games: the Bevy runner (M6)
+
+Program 8: a whole Bevy game in Oxeon, without writing Rust.
+
+- **An `oxeon-game` runner** embeds Bevy (windowing, rendering, input, audio) and `OxeonPlugin`. It exposes Bevy's own components and resources (`Transform`, `Sprite`, `Camera2d`, `ButtonInput<KeyCode>`, ...) through the same bindings mods use.
+- **The game is an Oxeon package** whose `plugin(app)` builds the app. `oxeon run` opens the window, and `oxeon build` makes an executable with the game's assets bundled. Hot reload comes for free: it's the mod machinery.
+- What the game can do is still the sandbox's choice: files, network and so on are capabilities, as for any program.
+- This needs `bevy` as a library target (ARCHITECTURE.md) and Bevy's built-in types exposed. It's the largest single part, and it's last.
+
+### 9. Tooling (M6)
+
+- **`oxeon test`:**
+  - `#[test]` and `#[cfg(test)] mod tests`, each test in its own instance;
+  - `#[should_panic]` and `#[ignore]`;
+  - output captured as `cargo test` captures it;
+  - "Run test" in the editor.
+- **`oxeon bench`,** later: timing in the sandbox, with fuel as a stable measure next to wall-clock time.
+- **Backtraces:** a panic prints the stack, by function name and line, from the module's name section and a line table Oxeon emits.
+- **Debugging:** DWARF in the module, so Wasmtime's debug support (`gdb`/`lldb` on the JIT code) shows Oxeon source; later, a debug adapter for the editor.
+- **Dependencies from a registry or git,** with `Oxeon.lock`. A package's sandbox is its own: a dependency can't widen it.
 
 ## Security
 
-A built program is still a sandbox: what it can reach is fixed when it's built, and it can't widen it. What this plan adds keeps that:
+A built program is a sandbox whose limits are fixed when it's built:
 
+- Every outside resource is a capability, listed in the program and shown by `oxeon inspect`. Nothing is reachable by default: no arguments, environment, files, network, processes, clock, terminal or threads.
 - Unlimited fuel is a program-only, opt-in grant; mods never have it.
-- Bundled files are read-only and only what the package listed; `include_*!` can't read outside the package.
-- A downloaded runner is checked against the release's checksums before it's used, and a mismatch is an error, not a warning.
-- Precompiled code is only loaded from the executable's own payload, and only if Wasmtime accepts it as built by its own version for this machine.
+- Files are reached only through the directories the sandbox maps, and bundled files are read-only.
+- Runners downloaded for cross-builds are checked against the release's checksums; a mismatch is an error.
+- Host extensions are trusted native code, reviewed as the runtime is, and a program can use only those its sandbox lists.
 - The payload isn't signed: anyone can append another program to a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file contains.
 
 ## Order
 
-1. Stream output; `main` returning `Result`; `std::process::exit`.
-2. `oxeon inspect`, and the payload's format version (already there) checked with a clear error.
-3. The runner binary, with ahead-of-time compiled code.
-4. `oxeon test`.
-5. `include_str!` and `include_bytes!`.
-6. Unlimited fuel for programs, and `[run]` frame loops in executables.
-7. Cross-platform builds with downloaded, checked runners.
-8. With STD.md: arguments, environment and standard input (WASI), the freeing allocator and `Drop`, then bundled files through `std::fs`.
+The reference programs, in the order they can work:
+
+1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; `Box<dyn Error>` (needs blanket impls); the freeing allocator. With it, `oxeon inspect` and the runner binary with ahead-of-time code.
+2. **Program 9: tests and packages.** `oxeon test`; dependencies from git, then a registry.
+3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics.
+4. **Programs 4–5: the network and threads.** WASI sockets and HTTP; THREADS.md's `std::thread` and `std::sync`.
+5. **Program 7: the terminal.** Raw terminal input as a capability.
+6. **Cross-platform builds,** with downloaded, checked runners; bundled files.
+7. **Host extensions,** then **program 8: the Bevy runner.**
+
+Each step adds its reference programs to `examples/programs/`, built and compared with `rustc`'s in CI. ARCHITECTURE.md's first three steps (lang items, split modules, the library as source) come before step 1, because `std` is where most of this work happens.
