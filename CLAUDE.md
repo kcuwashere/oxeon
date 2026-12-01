@@ -20,6 +20,7 @@ Pages under `website/` are generated from `website/content/`, `docs/ROADMAP.md` 
 `website/content/examples.toml` says what each example shows and what works. When a feature lands, update the examples that use it, and their `works` text, in the same pull request. `oxeon check <file>` prints a note for every function that doesn't compile yet. Tests enforce it:
 
 - `crates/oxeon-cli/tests/website_examples.rs`: an example marked `works` compiles with nothing left out, and one marked `partial` names (in backticks) each function that doesn't compile yet.
+- `crates/oxeon-compiler/tests/std_survey.tsv` lists everyday uses of Rust's `std` and whether each works (`ok` or `missing`). `tests/std_coverage.rs` fails when one marked `missing` starts working: mark it `ok`, then rebuild the website, whose standard library page shows the table.
 - Every mod shown runs in a game: a mod in `crates/oxeon/examples/assets/mods/<name>.ox` needs `crates/oxeon/examples/<name>.rs`, the Bevy app that loads it (shown in the mod's Rust tab), and `crates/oxeon/tests/examples.rs` runs each one. A mod elsewhere names its game with `game = ".."` in `examples.toml`.
 
 ## Before a pull request

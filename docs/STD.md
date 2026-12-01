@@ -147,7 +147,7 @@ Four checks, so one mistake doesn't open a hole:
 
 The library's own APIs come first: they don't need the OS, they help mods and programs alike, and most can be written in Oxeon today. Each step adds tests, and the survey's coverage goes up with it.
 
-1. **A coverage test.**
+1. **A coverage test** (done).
    - The survey (`crates/oxeon-compiler/tests/std_survey.tsv`, each use with its status in 0.0.10) becomes a test (`std_coverage.rs`): each line expected to work, or listed as missing with the step that adds it.
    - The standard library page shows the table, generated from the test, so it's never out of date.
 2. **The library's shape:**

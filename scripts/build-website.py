@@ -565,6 +565,36 @@ def build_example_index(examples: list[dict]) -> str:
 
 # ---- Documentation pages (/docs/<version>/) ----
 
+STD_AREAS = {
+    "option": "`Option`", "result": "`Result`", "vec": "`Vec` and slices", "str": "`str`",
+    "string": "`String`", "char": "`char`", "num": "Numbers", "iter": "Iterators",
+    "coll": "Collections", "mem": "`std::mem`", "cmp": "`std::cmp`",
+    "smart": "`Rc`, `Cell`, `RefCell`, `Arc`", "traits": "`Default` and other traits",
+    "time": "`std::time`", "fmt": "Formatting", "ops": "Ranges",
+}
+
+
+def std_coverage() -> str:
+    """The standard library survey's table (crates/oxeon-compiler/tests/std_survey.tsv,
+    whose statuses a test checks): for each area, how many of its uses work."""
+    counts: dict[str, list[int]] = {}
+    for line in (ROOT / "crates/oxeon-compiler/tests/std_survey.tsv").read_text().splitlines():
+        if not line or line.startswith("#"):
+            continue
+        area, status = line.split("\t")[:2]
+        c = counts.setdefault(area, [0, 0])
+        c[0] += status == "ok"
+        c[1] += 1
+    unknown = set(counts) - set(STD_AREAS)
+    if unknown:
+        raise SystemExit(f"std_survey.tsv: areas without a name: {sorted(unknown)}")
+    ok, total = sum(c[0] for c in counts.values()), sum(c[1] for c in counts.values())
+    rows = "\n".join(f"| {STD_AREAS[a]} | {c[0]} of {c[1]} |" for a, c in counts.items())
+    return (f"Of {total} everyday uses of Rust's standard library, **{ok} work** today. "
+            "The test suite checks each one, so this table is always current:\n\n"
+            f"| Area | Works |\n|---|---|\n{rows}")
+
+
 def read_docs() -> list[dict]:
     """The pages in docs.toml order: slug, group, title, description, body."""
     index = tomllib.loads((CONTENT / "docs.toml").read_text())
@@ -577,6 +607,7 @@ def read_docs() -> list[dict]:
             title = re.match(r"# (.*)", text).group(1)
             description = re.search(r"^> (.*)$", text, re.M).group(1)
             body = re.sub(r"^> .*\n", "", text.split("\n", 1)[1], count=1, flags=re.M).strip()
+            body = body.replace("{{std-coverage}}", std_coverage())
             pages.append({"slug": slug, "group": group["title"], "title": title,
                           "description": description, "body": body})
     return pages
