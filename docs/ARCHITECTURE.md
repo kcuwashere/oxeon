@@ -72,8 +72,8 @@ crates/
   #[intrinsic] fn size_of<T>() -> usize;
   ```
 
-  - An `Intrinsic` enum lists them; the resolver matches declarations to it once, and a missing or extra one is an error.
-  - The `__` naming convention and the 34 name matches go.
+  - An `IntrinsicFn` enum lists them; the resolver matches declarations to it once. An unknown, duplicate or bodied one is an error, and so is any other free function without a body. (Done.)
+  - The 34 name matches are gone. The declarations keep their `__` names until the library moves to `core` (step 3), where they become `core::intrinsics`, out of programs' way.
   - Each intrinsic's lowering lives in one module of MIR (`build/intrinsics.rs`), not in the call lowering's match.
 - **Methods the checker special-cases** (`into`, `try_into`, `to_string`, `cmp`) become ordinary trait methods resolved through their traits, with the checker's knowledge in one module (`types/conversions.rs`) keyed by lang items.
 - **What lazy checking must keep** (today's name lists) comes from the lang items and the intrinsics' declarations, not from lists of names.

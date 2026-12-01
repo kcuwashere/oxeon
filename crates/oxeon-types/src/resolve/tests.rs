@@ -510,3 +510,27 @@ fn lang_items() {
     let some = f.res.lang(LangItem::Some).unwrap();
     assert_eq!(f.res.def(some).name, "Some");
 }
+
+/// `#[intrinsic]` declares a function code generation emits; it has no
+/// body, and a free function without a body must be one.
+#[test]
+fn intrinsics() {
+    let f = fixture(
+        "fn missing() -> u8;\n\
+         #[intrinsic] fn __nothing();\n\
+         #[intrinsic] fn __random() -> u64 { 4 }\n\
+         #[intrinsic] fn __alloc(size: usize, align: usize) -> usize;\n\
+         #[intrinsic] fn __size_of<T>() -> usize;",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "`missing` has no body",
+            "`__nothing` isn't an intrinsic",
+            "the intrinsic `__random` can't have a body",
+        ]
+    );
+    let alloc = f.res.def_at(f.at("__alloc", 0)).unwrap();
+    assert_eq!(f.res.intrinsic(alloc), Some(IntrinsicFn::Alloc));
+    assert_eq!(f.res.intrinsics.len(), 2);
+}

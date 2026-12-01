@@ -20,8 +20,8 @@ pub use check::{
     check_with, fmt_method, is_entity, is_glam,
 };
 pub use resolve::{
-    Completion, Def, DefId, DefKind, ImplInfo, LangItem, ParamInfo, Reference, Resolution,
-    complete_at, is_primitive, resolve,
+    Completion, Def, DefId, DefKind, ImplInfo, IntrinsicFn, LangItem, ParamInfo, Reference,
+    Resolution, complete_at, is_primitive, resolve,
 };
 
 /// The compiler's hash maps and sets: with a fast hash (foldhash), since

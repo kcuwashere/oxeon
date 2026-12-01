@@ -48,9 +48,11 @@ pub fn drop<T>(_x: T) {}
 #[lang = "drop_in_place"]
 pub fn drop_in_place<T>(to_drop: &mut T) { __drop_glue(to_drop); }
 /// `drop_in_place`'s body, made for each type by the compiler.
-pub fn __drop_glue<T>(to_drop: &mut T) { panic!() }
+#[intrinsic]
+pub fn __drop_glue<T>(to_drop: &mut T);
 /// Takes a value without dropping it (for `mem::forget`).
-pub fn __forget<T>(value: T) { panic!() }
+#[intrinsic]
+pub fn __forget<T>(value: T);
 /// An optional value: `Some(value)` or `None`. Copied, as in Rust, when
 /// what it holds is.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
@@ -909,45 +911,75 @@ pub trait Not { type Output; fn not(self) -> Self::Output; }
 
 // Memory intrinsics, for the prelude's own types. Code generation does
 // these directly; their bodies never run.
-pub fn __alloc(size: usize, align: usize) -> usize { panic!() }
+#[intrinsic]
+pub fn __alloc(size: usize, align: usize) -> usize;
 /// 64 random bits from the host.
-pub fn __random() -> u64 { panic!() }
+#[intrinsic]
+pub fn __random() -> u64;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
-pub fn __catch<F: FnOnce()>(f: F) -> bool { panic!() }
+#[intrinsic]
+pub fn __catch<F: FnOnce()>(f: F) -> bool;
 /// Ends the program with `code` (`std::process::exit`); the call traps.
-pub fn __exit(code: i32) { panic!() }
-pub fn __size_of<T>() -> usize { panic!() }
-pub fn __align_of<T>() -> usize { panic!() }
+#[intrinsic]
+pub fn __exit(code: i32);
+#[intrinsic]
+pub fn __size_of<T>() -> usize;
+#[intrinsic]
+pub fn __align_of<T>() -> usize;
 /// The size of `count` values of `T`; too many to address traps.
-pub fn __array_bytes<T>(count: usize) -> usize { panic!() }
-pub fn __write<T>(addr: usize, value: T) { panic!() }
-pub fn __read<T>(addr: usize) -> T { panic!() }
-pub fn __ref<'a, T>(addr: usize) -> &'a T { panic!() }
-pub fn __mut<'a, T>(addr: usize) -> &'a mut T { panic!() }
-pub fn __copy(dst: usize, src: usize, len: usize) { panic!() }
+#[intrinsic]
+pub fn __array_bytes<T>(count: usize) -> usize;
+#[intrinsic]
+pub fn __write<T>(addr: usize, value: T);
+#[intrinsic]
+pub fn __read<T>(addr: usize) -> T;
+#[intrinsic]
+pub fn __ref<'a, T>(addr: usize) -> &'a T;
+#[intrinsic]
+pub fn __mut<'a, T>(addr: usize) -> &'a mut T;
+#[intrinsic]
+pub fn __copy(dst: usize, src: usize, len: usize);
 /// The box owning the value at `addr`.
-pub fn __box<T>(addr: usize) -> Box<T> { panic!() }
+#[intrinsic]
+pub fn __box<T>(addr: usize) -> Box<T>;
 /// The slice of `len` elements at `ptr`.
-pub fn __slice_from<'a, T>(ptr: usize, len: usize) -> &'a [T] { panic!() }
+#[intrinsic]
+pub fn __slice_from<'a, T>(ptr: usize, len: usize) -> &'a [T];
 /// The slice of `len` elements at `ptr`, to change.
-pub fn __slice_from_mut<'a, T>(ptr: usize, len: usize) -> &'a mut [T] { panic!() }
+#[intrinsic]
+pub fn __slice_from_mut<'a, T>(ptr: usize, len: usize) -> &'a mut [T];
 // One WebAssembly instruction each, on `u32`/`u64` or `f32`/`f64`.
-pub fn __popcnt<T>(x: T) -> T { panic!() }
-pub fn __clz<T>(x: T) -> T { panic!() }
-pub fn __ctz<T>(x: T) -> T { panic!() }
-pub fn __rotl<T>(x: T, n: T) -> T { panic!() }
-pub fn __rotr<T>(x: T, n: T) -> T { panic!() }
-pub fn __sqrt<T>(x: T) -> T { panic!() }
-pub fn __fabs<T>(x: T) -> T { panic!() }
-pub fn __floor<T>(x: T) -> T { panic!() }
-pub fn __ceil<T>(x: T) -> T { panic!() }
-pub fn __trunc<T>(x: T) -> T { panic!() }
-pub fn __nearest<T>(x: T) -> T { panic!() }
-pub fn __fmin<T>(a: T, b: T) -> T { panic!() }
-pub fn __fmax<T>(a: T, b: T) -> T { panic!() }
-pub fn __copysign<T>(x: T, sign: T) -> T { panic!() }
+#[intrinsic]
+pub fn __popcnt<T>(x: T) -> T;
+#[intrinsic]
+pub fn __clz<T>(x: T) -> T;
+#[intrinsic]
+pub fn __ctz<T>(x: T) -> T;
+#[intrinsic]
+pub fn __rotl<T>(x: T, n: T) -> T;
+#[intrinsic]
+pub fn __rotr<T>(x: T, n: T) -> T;
+#[intrinsic]
+pub fn __sqrt<T>(x: T) -> T;
+#[intrinsic]
+pub fn __fabs<T>(x: T) -> T;
+#[intrinsic]
+pub fn __floor<T>(x: T) -> T;
+#[intrinsic]
+pub fn __ceil<T>(x: T) -> T;
+#[intrinsic]
+pub fn __trunc<T>(x: T) -> T;
+#[intrinsic]
+pub fn __nearest<T>(x: T) -> T;
+#[intrinsic]
+pub fn __fmin<T>(a: T, b: T) -> T;
+#[intrinsic]
+pub fn __fmax<T>(a: T, b: T) -> T;
+#[intrinsic]
+pub fn __copysign<T>(x: T, sign: T) -> T;
 /// The same bits as another type of the same size (`f32` <-> `u32`).
-pub fn __reinterpret<T, U>(x: T) -> U { panic!() }
+#[intrinsic]
+pub fn __reinterpret<T, U>(x: T) -> U;
 "#;
 
 /// Bevy's types that every game provides to mods: the clock (filled from

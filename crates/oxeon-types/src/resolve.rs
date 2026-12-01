@@ -240,6 +240,98 @@ impl LangItem {
     }
 }
 
+/// A function code generation emits itself: the library declares it with
+/// `#[intrinsic]` and no body (`#[intrinsic] pub fn __alloc(size: usize,
+/// align: usize) -> usize;`), and the compiler knows it by this, matched
+/// once by the resolver.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IntrinsicFn {
+    StrPtr,
+    StrLen,
+    StrFrom,
+    SliceFrom,
+    SliceFromMut,
+    DropGlue,
+    Forget,
+    Hash,
+    KeyEq,
+    Alloc,
+    Random,
+    Catch,
+    Exit,
+    SizeOf,
+    AlignOf,
+    ArrayBytes,
+    Copy,
+    Write,
+    Read,
+    Ref,
+    Mut,
+    Box,
+    Reinterpret,
+    Popcnt,
+    Clz,
+    Ctz,
+    Rotl,
+    Rotr,
+    Sqrt,
+    Fabs,
+    Floor,
+    Ceil,
+    Trunc,
+    Nearest,
+    Fmin,
+    Fmax,
+    Copysign,
+}
+
+impl IntrinsicFn {
+    /// Each intrinsic by its declaration's name, without the `__`.
+    pub const ALL: &[(&str, IntrinsicFn)] = &[
+        ("str_ptr", IntrinsicFn::StrPtr),
+        ("str_len", IntrinsicFn::StrLen),
+        ("str_from", IntrinsicFn::StrFrom),
+        ("slice_from", IntrinsicFn::SliceFrom),
+        ("slice_from_mut", IntrinsicFn::SliceFromMut),
+        ("drop_glue", IntrinsicFn::DropGlue),
+        ("forget", IntrinsicFn::Forget),
+        ("hash", IntrinsicFn::Hash),
+        ("key_eq", IntrinsicFn::KeyEq),
+        ("alloc", IntrinsicFn::Alloc),
+        ("random", IntrinsicFn::Random),
+        ("catch", IntrinsicFn::Catch),
+        ("exit", IntrinsicFn::Exit),
+        ("size_of", IntrinsicFn::SizeOf),
+        ("align_of", IntrinsicFn::AlignOf),
+        ("array_bytes", IntrinsicFn::ArrayBytes),
+        ("copy", IntrinsicFn::Copy),
+        ("write", IntrinsicFn::Write),
+        ("read", IntrinsicFn::Read),
+        ("ref", IntrinsicFn::Ref),
+        ("mut", IntrinsicFn::Mut),
+        ("box", IntrinsicFn::Box),
+        ("reinterpret", IntrinsicFn::Reinterpret),
+        ("popcnt", IntrinsicFn::Popcnt),
+        ("clz", IntrinsicFn::Clz),
+        ("ctz", IntrinsicFn::Ctz),
+        ("rotl", IntrinsicFn::Rotl),
+        ("rotr", IntrinsicFn::Rotr),
+        ("sqrt", IntrinsicFn::Sqrt),
+        ("fabs", IntrinsicFn::Fabs),
+        ("floor", IntrinsicFn::Floor),
+        ("ceil", IntrinsicFn::Ceil),
+        ("trunc", IntrinsicFn::Trunc),
+        ("nearest", IntrinsicFn::Nearest),
+        ("fmin", IntrinsicFn::Fmin),
+        ("fmax", IntrinsicFn::Fmax),
+        ("copysign", IntrinsicFn::Copysign),
+    ];
+
+    pub fn from_name(name: &str) -> Option<IntrinsicFn> {
+        Self::ALL.iter().find(|(n, _)| *n == name).map(|(_, i)| *i)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Resolution {
     pub defs: Vec<Def>,
@@ -274,6 +366,8 @@ pub struct Resolution {
     pub reflect_types: std::collections::HashSet<DefId>,
     /// The library's lang items (`#[lang = ".."]`).
     pub lang_items: std::collections::HashMap<LangItem, DefId>,
+    /// The library's intrinsics (`#[intrinsic]`), by their declarations.
+    pub intrinsics: std::collections::HashMap<DefId, IntrinsicFn>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -397,6 +491,7 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     collect_derives(&file.items, source, &mut r.out);
     r.out.index();
     collect_lang_items(&file.items, &mut r.out);
+    collect_intrinsics(&file.items, &mut r.out);
     r.out.diagnostics.sort_by_key(|d| d.span.start);
     (r.out, r.completion)
 }
@@ -487,10 +582,82 @@ fn collect_lang_items(items: &[Item], out: &mut Resolution) {
     }
 }
 
+/// Records the library's intrinsics: the functions marked `#[intrinsic]`,
+/// which have no body. A free function without a body that isn't one is an
+/// error, as in Rust.
+fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
+    let mut found: Vec<(&FnItem, Option<Span>)> = Vec::new();
+    fn walk<'i>(items: &'i [Item], found: &mut Vec<(&'i FnItem, Option<Span>)>) {
+        for item in items {
+            match &item.kind {
+                ItemKind::Fn(f) => {
+                    let attr = item.attrs.iter().find(|a| {
+                        a.path
+                            .segments
+                            .last()
+                            .is_some_and(|s| s.ident.name == "intrinsic")
+                    });
+                    if attr.is_some() || f.body.is_none() {
+                        found.push((f, attr.map(|a| a.span)));
+                    }
+                }
+                ItemKind::Mod(m) => {
+                    if let Some(items) = &m.items {
+                        walk(items, found);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    walk(items, &mut found);
+    let mut seen = std::collections::HashSet::new();
+    // The library comes after the program: its declarations are taken first.
+    for (f, attr) in found.into_iter().rev() {
+        let name = &f.sig.name;
+        let Some(attr) = attr else {
+            out.diagnostics.push(Diagnostic::error(
+                format!("`{}` has no body", name.name),
+                name.span,
+            ));
+            continue;
+        };
+        if f.body.is_some() {
+            out.diagnostics.push(Diagnostic::error(
+                format!("the intrinsic `{}` can't have a body", name.name),
+                name.span,
+            ));
+            continue;
+        }
+        let Some(intrinsic) = IntrinsicFn::from_name(name.name.trim_start_matches("__")) else {
+            out.diagnostics.push(Diagnostic::error(
+                format!("`{}` isn't an intrinsic", name.name),
+                attr,
+            ));
+            continue;
+        };
+        if !seen.insert(intrinsic) {
+            out.diagnostics.push(Diagnostic::error(
+                format!("the intrinsic `{}` is declared more than once", name.name),
+                name.span,
+            ));
+            continue;
+        }
+        if let Some(def) = out.def_named(&name.name, name.span) {
+            out.intrinsics.insert(def, intrinsic);
+        }
+    }
+}
+
 impl Resolution {
     /// The library's lang item `item`, if the library has it.
     pub fn lang(&self, item: LangItem) -> Option<DefId> {
         self.lang_items.get(&item).copied()
+    }
+
+    /// The intrinsic `def` declares, if it's one.
+    pub fn intrinsic(&self, def: DefId) -> Option<IntrinsicFn> {
+        self.intrinsics.get(&def).copied()
     }
 }
 

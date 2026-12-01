@@ -1089,8 +1089,11 @@ pub mod text {
 }
 
 /// The address of a `&str`'s text.
-pub fn __str_ptr(s: &str) -> usize { panic!() }
+#[intrinsic]
+pub fn __str_ptr(s: &str) -> usize;
 /// The length of a `&str`'s text, in bytes.
-pub fn __str_len(s: &str) -> usize { panic!() }
+#[intrinsic]
+pub fn __str_len(s: &str) -> usize;
 /// The `&str` of `len` bytes at `ptr`.
-pub fn __str_from<'a>(ptr: usize, len: usize) -> &'a str { panic!() }
+#[intrinsic]
+pub fn __str_from<'a>(ptr: usize, len: usize) -> &'a str;
