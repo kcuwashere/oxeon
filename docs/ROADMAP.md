@@ -49,7 +49,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
 - [ ] Lifetimes in signatures (references returned or stored across functions are checked conservatively)
-- [ ] Drop elaboration
+- [ ] Drop elaboration: `Drop(place)` in MIR at scope ends, temporaries and assignments, with drop flags; `Drop` impls run, and `std::mem::drop` and `forget` ([MEMORY.md](MEMORY.md))
 - [ ] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))
 - [ ] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed); an error type so follow-on errors aren't reported
 - [ ] Diagnostics: fixes for the common mistakes (`.to_string()`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
@@ -221,7 +221,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A warning for two systems of a mod whose data conflicts and that have no order between them
 - [x] A mod system's cost per row back to 0.0.10's: changed fields are written in place, and nothing is cloned per row (now about 3× faster than 0.0.10)
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
-- [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena
+- [ ] A freeing allocator for long-running programs, after drop elaboration: `__free`, the prelude's types freeing their memory, and a free-list allocator chosen per module; mods keep the per-call arena ([MEMORY.md](MEMORY.md))
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks
