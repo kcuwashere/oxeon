@@ -87,7 +87,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 1. **Loading.** A `.ox` file is a Bevy asset. Spawning an entity with `OxeonMod(handle)` loads a mod. The asset loader only reads the source text.
 2. **Bindings.** Once every plugin is added, Oxeon reads the game's `TypeRegistry` and generates Oxeon declarations for each component and resource exposed with `expose_to_mods`, and each message type exposed with `expose_message_to_mods`. Nobody writes bindings by hand. An exposed type needs `#[derive(Reflect)]` (with `#[reflect(Component)]` or `#[reflect(Resource)]`), and its fields must be numbers, `bool`, `char`, or structs of those, such as `Transform` with its `Vec3` and `Quat` (declared too). With `OxeonPlugin`'s `bindings_file` set, the plugin also writes the bindings to a file, so editors know the game's types.
 3. **Compiling.** Each mod is compiled together with the bindings. Errors are reported with source snippets, like rustc's. An error inside the bindings is reported as a problem with the game, not with the mod.
-4. **Running.** Each frame, in `Update`, Oxeon copies the system's resources, messages and the rows each `Query` matches into the mod's WebAssembly memory, converting values through reflection. It calls each system with a fresh fuel budget, then writes back what the system took as `&mut` (only values that actually changed, so `Changed` filters stay accurate), sends the messages it wrote and applies its `Commands`. `Startup` systems run once each time the mod loads.
+4. **Running.** Each mod system is a Bevy system in the schedule the mod names, with the data its parameters use as its access, so Bevy runs it in parallel with the systems it doesn't conflict with. Each call takes one of the mod's instances (a pool grows as calls overlap), and Oxeon copies the system's resources, messages and the rows each `Query` matches into the mod's WebAssembly memory, converting values through reflection. It calls each system with a fresh fuel budget, then writes back what the system took as `&mut` (only values that actually changed, so `Changed` filters stay accurate), and sends the messages it wrote and applies its `Commands` at the next sync point. `Startup` systems run once each time the mod loads.
 5. **Failures.** A mod that traps or runs out of fuel is disabled, and the game keeps running. A call that fails writes nothing back.
 6. **Hot reload.** With the `hot-reload` feature, editing a `.ox` file recompiles the mod. If the new version has errors, the previous one keeps running. Game state lives in the ECS, so nothing is lost, and components the mod defines are kept if their layout didn't change.
 
@@ -129,7 +129,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 - Messages: `MessageReader<M>` (`for m in reader.read()`) and `MessageWriter<M>` (`writer.write(m)`), for the game's exposed message types and for message structs the mod declares. Mods that declare the same message type the same way share it
 - Components defined by the mod with `#[derive(Component)]`. They become dynamic Bevy components named after the mod
 - Resources defined by the mod with `#[derive(Resource)]`, added in `plugin` with `app.init_resource::<T>()` (which needs `#[derive(Default)]` and starts at zero) or `app.insert_resource(T { .. })`, and used with `Res<T>` and `ResMut<T>`. Only the mod that declares a resource sees it. A hot reload keeps a resource that `init_resource` added and replaces one that `insert_resource` added, as in Bevy
-- `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A system can have no parameters. A mod's systems run one at a time, not in parallel
+- `app.add_systems(Startup, ...)` and `app.add_systems(Update, ...)` in the mod's `plugin` function, with one system, a tuple of systems or `(a, b).chain()`. A system can have no parameters. Mod systems are Bevy systems: they run in parallel with the game's and each other's where their data doesn't conflict, ordered as Bevy orders them, and can also go in `PreUpdate`, `PostUpdate`, `FixedUpdate` and `Last`
 - A fuel limit on every call, disabling of mods that trap, and hot reloading. With `OxeonPlugin { restart_on_reload: true, .. }`, reloading or removing a mod also despawns what it spawned and removes its resources, so each version starts from scratch, as in the playground
 - Reflection for mods' own types: the `ModTypes` resource lists each component, resource and message a mod declares, with its fields, types, offsets and docs, and reads and changes their values through Bevy reflection (`DynamicStruct`), for inspectors and editor tools
 - Changing a component or resource and hot reloading keeps the data: values move to the new fields by name, `#[oxeon(was = "old")]` on a field follows a rename, numbers convert, and new fields start at zero. For other changes, the game can register `app.add_mod_migration("Type", |value| ..)`
@@ -154,7 +154,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - `Drop`
 - The rest of `std`, such as `HashMap`
-- In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; schedules other than `Startup` and `Update` (a mod that uses one gets a warning); run conditions (`.run_if(..)` is accepted but ignored); and mod systems as real Bevy systems that run in parallel with the game's
+- In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
 - Sandbox: per-mod capabilities and a fuel budget per frame
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work
@@ -1540,7 +1540,11 @@ pub fn plugin(app: &mut App) {
 
 `add_systems` takes one system, a tuple of them, or `(a, b).chain()` to run them in order. `Startup` systems run once each time the mod loads; `Update` systems run every frame.
 
-A mod's systems run one at a time, in the order `add_systems` gives, as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Where nothing orders two systems, they run in the order they're added (Bevy leaves that open). An order with a cycle is a warning, and the systems run in the order they're added.
+A mod's systems are Bevy systems. Bevy runs each one in parallel with every system whose data it doesn't conflict with: the game's, other mods', and the mod's own. Its parameters say what data it uses, as for a Rust system. They're ordered as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Two systems with no order between them may run in either order, or at the same time, so a system that needs to see what another did (including what it spawned or the messages it sent) is ordered after it, usually with `.chain()`. An order with a cycle is a warning, and then none of the order is kept.
+
+Systems can go in `Update`, `PreUpdate`, `PostUpdate`, `Last`, and `FixedUpdate` (with `FixedPreUpdate` and `FixedPostUpdate`). `Startup` systems run when the mod loads, before its first frame. Every mod system is in the `ModSystems` set, so a game can order all mods against its own systems: `app.configure_sets(Update, ModSystems.after(Movement))`.
+
+A system's changes to components and resources take effect when it returns, as a Rust system's do. Its commands and messages are applied at the next sync point, together, as Bevy applies commands. If the call fails, none of it happens.
 
 ### System parameters
 
@@ -1595,7 +1599,7 @@ Each frame, the plugin copies what a system asks for into the mod's memory, call
 
 ### Not yet
 
-Schedules other than `Startup` and `Update` (a mod that uses one gets a warning), run conditions (`.run_if(..)` is accepted but ignored), system sets (`.in_set(..)` and `configure_sets`, which don't order anything yet), and running mod systems in parallel as real Bevy systems are planned. A mod's systems run one at a time, in order.
+Run conditions (`.run_if(..)` is accepted but ignored) and a mod's own system sets (`.in_set(..)` and `configure_sets`, which don't order anything yet) are planned.
 
 ## Queries and resources
 
@@ -2254,6 +2258,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- **Mod systems are Bevy systems** (**breaking**). Each is built at runtime with the data its parameters use as its access, so Bevy runs it in parallel with every system whose data it doesn't conflict with: the game's, other mods', and its own mod's. They follow Bevy's rules for order: systems with no order between them may run in either order, where before they ran in the order they were added. A mod whose systems depend on each other orders them with `.chain()`, `before` or `after`. Their commands and messages are applied at the next sync point, all together, as Bevy applies commands; writes to components and resources take effect when the system returns; a failed call still changes nothing. Mod systems can be in `PreUpdate`, `PostUpdate`, `FixedUpdate` and `Last` too, and are in the `ModSystems` set, which a game orders against its own systems. `Startup` systems run when the mod loads. Each mod keeps a pool of instances, so two of its systems can run at once. `ModStatus` is up to date as soon as a failure happens, even after a mod's panic stopped the frame: its `get` and `iter` return copies (`ModHealth`) instead of references.
 - Rust's paths for the standard library: `std::vec::Vec`, `std::iter::Map`, `std::ops::Add`, `std::str::FromStr`, `core::option::Option`, `alloc::collections::HashMap` and the rest, from any module. A `std`, `core` or `alloc` path to something Oxeon doesn't have is now an error (E0432, `unresolved import `std::mem::swap``) instead of being accepted and failing later.
 - `use` and structs and enums (with their derives) inside function bodies.
 - `Option` and `Result` have the rest of Rust's methods: `expect`, `filter`, `or`, `xor`, `and`, `zip`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `get_or_insert(_with)`, `is_none_or`, `map_or_else`, `inspect`, `iter`, `into_iter` (and `for x in option`), `copied`, `cloned`, `transpose`; `Result`'s `is_ok_and`, `is_err_and`, `or_else`, `inspect_err` and `expect` (`message: {error:?}`). Only `unwrap_or_default` is missing.
@@ -5269,7 +5274,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-A tuple registers several systems at once. `.chain()` runs them in the order written, so `clamp` always sees what `heal` did. A mod's systems run one at a time.
+A tuple registers several systems at once. `.chain()` runs them in the order written, so `clamp` always sees what `heal` did. Without it, Bevy may run them in either order, or at the same time when they use different data: mod systems run in parallel, as Rust systems do.
 
 ### Queries
 
@@ -6007,7 +6012,7 @@ fn read_only(score: Res<Score>, mut q: Query<&mut Regen>) {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (touch, count_changed, count_added, read_only));
+    app.add_systems(Update, (touch, count_changed, count_added, read_only).chain());
 }
 ```
 
@@ -6139,7 +6144,7 @@ fn score(
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (take_hits, score));
+    app.add_systems(Update, (take_hits, score).chain());
 }
 ```
 
@@ -6282,7 +6287,7 @@ fn tick(mut q: Query<(&mut Health, &mut Poisoned)>) {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (infect, tick));
+    app.add_systems(Update, (infect, tick).chain());
 }
 ```
 
@@ -7435,7 +7440,7 @@ Status: Works today. All of it runs today, in the game in the Rust tab (`cargo r
 
 A mod is a Bevy plugin. It exports `pub fn plugin(app: &mut App)`, and in it registers its resources, messages and systems with Bevy's own API.
 
-Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. For now a mod's systems run one at a time; the plan is for Bevy to derive each system's data access from these types, so mod systems can run in parallel with the game's (see the [threads plan](https://github.com/kcuwashere/oxeon/blob/main/docs/THREADS.md)).
+Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. Bevy derives each system's data access from these types, so mod systems run in parallel with the game's and each other's, as Rust systems do.
 
 `Health`, `Transform` and `Time` belong to the game, and `Regen`, `Orbit`, `ModSettings` and `Healed` belong to the mod. Components a mod defines are registered as dynamic Bevy components, with names namespaced by the mod.
 

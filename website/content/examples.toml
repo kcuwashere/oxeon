@@ -242,7 +242,7 @@ works = "All of it runs today, in the game in the Rust tab (`cargo run -p oxeon 
 body = '''
 A mod is a Bevy plugin. It exports `pub fn plugin(app: &mut App)`, and in it registers its resources, messages and systems with Bevy's own API.
 
-Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. For now a mod's systems run one at a time; the plan is for Bevy to derive each system's data access from these types, so mod systems can run in parallel with the game's (see the [threads plan](https://github.com/kcuwashere/oxeon/blob/main/docs/THREADS.md)).
+Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. Bevy derives each system's data access from these types, so mod systems run in parallel with the game's and each other's, as Rust systems do.
 
 `Health`, `Transform` and `Time` belong to the game, and `Regen`, `Orbit`, `ModSettings` and `Healed` belong to the mod. Components a mod defines are registered as dynamic Bevy components, with names namespaced by the mod.
 '''

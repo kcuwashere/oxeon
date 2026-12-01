@@ -137,7 +137,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game with its `Display` text (`ModFailureKind::Error`), changes nothing, and the game's policy decides
 - [ ] `bevy::ecs::error::Result` (`-> Result` holding any error), once there's `Box<dyn Error>`
 - [ ] A mod's frame applied all together or not at all: its systems' changes held until its last system returns
-- [ ] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
+- [x] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
 - [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns
 - [x] `Entity` in queries; `With` and `Without` filters
 - [x] `Changed` and `Added` filters (ticks tracked per mod system; unchanged values aren't written back, so they don't count as changed)
@@ -217,14 +217,15 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 > Mod systems in parallel under Bevy's scheduler, and `std::thread` for programs ([THREADS.md](THREADS.md)).
 
-- [ ] Mod systems as real Bevy systems (M4), so Bevy runs them in parallel with the game's and each other's
-- [ ] A pool of instances per mod, so two systems of one mod run at once
+- [x] Mod systems as real Bevy systems (M4), so Bevy runs them in parallel with the game's and each other's, with Bevy's rules for order; a pool of instances per mod; commands applied together at the sync point; reloading by system set
+- [ ] A warning for two systems of a mod whose data conflicts and that have no order between them
+- [ ] A mod system's cost per row back to 0.0.10's (about 15% more since they became Bevy systems): write changed fields in place instead of cloning each component through reflection
 - [ ] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
 - [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
-- [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability
-- [ ] Parallel queries in mods (`par_iter`)
+- [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks
+- [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 
 ## M8: Standard library

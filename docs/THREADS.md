@@ -1,106 +1,159 @@
 # Threads: plan
 
-How Oxeon code comes to run on more than one thread: mods, by running their systems in parallel inside Bevy's scheduler, and standalone programs, through `std::thread` as in Rust. This is a plan; nothing here is built yet. The roadmap tracks it as M7.
+How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Step 1 for mods is built, but for its warning.
 
-## Where things stand
+## Where things stood
 
-- Mods' systems run one after another, from one exclusive Bevy system (`run_mods` in `crates/oxeon/src/lib.rs`) that holds `&mut World`. A mod can't slow the game's own parallel systems, but mods never run in parallel with each other or with the game.
-- Each mod is one Wasmtime instance (one store, one linear memory). A system call gets fresh fuel and a fresh heap: the host resets `oxeon_heap`, and nothing a call allocates outlives it. Mod state lives in components and resources, not in the instance.
-- Standalone programs (`oxeon run`, executables from `oxeon build`) are one instance on one thread. With `--frames`, they run one call per frame.
-- Code generation targets single-threaded WebAssembly: an unshared memory, a shadow-stack pointer and a bump heap in globals.
+Before step 1 (0.0.10):
 
-That last-but-one point matters most: **an instance keeps nothing between calls**. Any instance of a mod's module can run any of its system calls, so a mod's parallelism doesn't need shared memory at all.
+- **Mods run one system at a time.**
+  - Every mod's systems run from one exclusive Bevy system (`run_mods` in `crates/oxeon/src/lib.rs`) that holds `&mut World`.
+  - Mods never run in parallel with each other or with the game. While they run, nothing else does.
+- **How a call works.** A system call (`bridge::run_system`):
+  - copies its parameters' data out of the world into the mod's memory through reflection;
+  - runs;
+  - checks everything it changed and every command it gave;
+  - only then applies them all.
+  - So a failed call changes nothing (0.0.10). A failure also ends the mod's frame, and the `ModFailurePolicy` decides what happens next: panic the game, or disable the system or the mod.
+- **Order.** A mod's systems run in the order its `add_systems` calls give (`chain`, `before`, `after`). Code generation turns that into one total order (`system_order` in `oxeon-codegen`): systems with no order between them run in the order they're added.
+- **An instance keeps nothing between calls.**
+  - Each mod is one Wasmtime instance.
+  - A call gets fresh fuel and a fresh heap (the host resets `oxeon_heap`).
+  - Mod state lives in components and resources, not in the instance.
+  - So any instance of a mod's module can run any of its calls, and a mod's parallelism needs no shared memory.
+- **Programs are one instance on one thread.** This covers `oxeon run` and executables from `oxeon build`.
+- **Code generation targets single-threaded WebAssembly:** an unshared memory, and a shadow-stack pointer and a bump heap in globals.
+
+## Principles
+
+1. **Bevy's rules for mods.** A mod system is a Bevy system:
+   - It runs in parallel with every system whose data it doesn't conflict with: the game's, other mods', and its own mod's.
+   - Systems with no order between them may run in either order, as in Bevy. This replaces 0.0.10's "in the order they're added".
+2. **A failed call still changes nothing**, and the failure policy keeps its meaning.
+3. **Rust's APIs.** Programs use `std::thread` and `std::sync`, and mods use `par_iter`, as Rust and Bevy code does, so the code stays valid Rust.
+4. **Data races are compile errors**, through `Send` and `Sync`, as in Rust.
+5. **The sandbox can't widen.**
+   - Threads are a capability for programs.
+   - A mod never has a thread that outlives its call.
+   - Fuel and memory limits hold across threads.
+6. **One thread still works.**
+   - In the browser, Bevy runs systems one at a time, and mods do too.
+   - `par_iter` gives the same results on one thread as on many.
 
 ## Mods: parallel systems
 
-Mods stay single-threaded inside a call. What runs in parallel is calls: different systems, of one mod or of several, at the same time, scheduled by Bevy like the game's own systems.
+### Step 1: mod systems as Bevy systems (done, but the warning)
 
-### Step 1: mod systems as real Bevy systems
+Each system a mod's `plugin` adds becomes a Bevy system, built at runtime with Bevy's system builders, in the schedule its `add_systems` call names (`Update`, `PostUpdate`, `FixedUpdate`, ...).
 
-This is already on the roadmap (M4). Each mod system becomes a Bevy system, built at runtime, in the schedule its `add_systems` call names:
+- **Parameters become access the scheduler sees.**
+  - A `Query` becomes a dynamic query (`QueryBuilder` with each component's id, `ref_id`/`mut_id`, `with_id`/`without_id`) over `FilteredEntityMut`. Reflection reads and writes through it, as it does through `EntityRef` today.
+  - `Res`/`ResMut` are queries for the resource's entity: in Bevy 0.20, a resource is a component on its own entity. This holds for the game's resources and the mod's own.
+  - `Res<Time>` is `Res<Time>`. `Changed`/`Added` compare with the system's own ticks (`SystemChangeTick`).
+- **Writes are immediate; commands come at the sync point, all together or not at all.**
+  - While a Bevy system runs, it alone has the components it writes, and no entity can be spawned or despawned. So a write that was checked when the call returned can't fail, and it's applied at once, as a Rust system's would be.
+  - Commands and the messages a mod sends are checked then too, and queued as one Bevy command.
+  - At the next sync point, that command checks them again (an entity may be gone by then) and applies them all, or none. A failure there is reported like any other, with the policy's action.
+- **Failures:**
+  - **Panic.** The system panics, with the `ModPanic` payload. Bevy's executor carries it out of `app.update()`, as it carries a Rust system's panic.
+  - **Disabling.** A mod's disabled state and its failures are shared by its systems (atomics, and a lock for the list). A system that finds its mod disabled, or itself disabled, returns at once.
+  - **Ending the mod's frame.** After a failure, the mod's systems that haven't started yet this frame don't run. One already running in parallel finishes: nothing ordered it after the failed one.
+- **Instances: a pool per mod.**
+  - Two systems of one mod can run at once, so each call takes a free instance from its mod's pool and gives it back after.
+  - The pool makes a new instance when none is free.
+  - No call depends on which instance it gets.
+- **Where they go.**
+  - Every mod system is in the `ModSystems` set of its schedule, so a game orders mods as a whole: `app.configure_sets(Update, ModSystems.after(Movement))`.
+  - Each mod also has its own set, used to remove it.
+  - Code generation gives the host each system's ordering constraints (the `chain`, `before` and `after` pairs) instead of a total order, and Bevy orders them.
+- **Loading, reloading and `Startup`.**
+  - Loading, compiling and running `plugin` move to the `First` schedule, as exclusive systems: they change `Update` and the other schedules while those aren't running.
+  - A reload removes the old version's systems (`remove_systems_in_set`) and adds the new ones.
+  - A mod's `Startup` systems run once, there, when it loads, before its first `Update`, since the app's own `Startup` has already run.
+- **Warnings.** The compiler warns about two systems of a mod whose data conflicts and that have no order between them ("may run in either order"), as Bevy's ambiguity detection does for a game.
 
-- Its parameters (`Query<(&mut Health, &Regen)>`, `Res<Time>`, `ResMut<Score>`, `MessageReader<Hit>`) become Bevy's dynamic system parameters (`QueryBuilder` with component ids, resource access by id). Its access is then known to the scheduler, which runs it in parallel with every system it doesn't conflict with.
-- Commands and messages it writes are recorded host calls already. They go through Bevy's deferred `Commands` and message buffers, applied at the schedule's sync points, as for Rust systems.
-- Change ticks come from Bevy's system state, instead of the per-mod table.
-- Ordering (`.before`, `.after`, `.chain()`, sets, `run_if`) comes from the mod's `add_systems` call, with Bevy's meanings.
+### Step 2: per-frame budgets
 
-### Step 2: one engine, a pool of instances per mod
+- **Fuel per frame per mod.** Each call keeps its own budget. On top of it, a mod's calls in a frame draw from a frame budget (an atomic counter), so a mod with many systems can't take more of a frame than one with few.
+- **Wall-clock limit.** Wasmtime's epoch interruption stops a call that takes too long, however it spends its fuel. A host thread advances the epoch.
 
-A Wasmtime `Store` is `Send` but not `Sync`: one store runs one call at a time. So that two systems of the same mod can run together:
+### Step 3: parallel queries
 
-- Each mod has a compiled `Module` and an `InstancePre` (imports resolved once), shared by all threads.
-- Instances come from a pool per mod, created on demand up to a limit (by default the number of Bevy's compute threads), using Wasmtime's pooling allocator so creating one is cheap.
-- A system call takes any free instance, refuels it, resets its heap, runs, and gives it back. No call depends on which instance it gets, since instances hold no state between calls.
-- A mod that fails is disabled as a whole: its pool is dropped.
-- Memory limits apply per instance. A mod's total is the limit times its pool size, which `OxeonPlugin` can cap.
+`query.par_iter_mut().for_each(|(mut hp, regen)| ..)`, as in Bevy.
 
-### Step 3: per-frame budgets and fairness
-
-- **Fuel per frame per mod:** each call still gets its own budget. On top of that, a mod's calls in a frame draw from a frame budget (an atomic counter), so a mod with many systems can't use more of a frame than one with few. This answers DESIGN.md's open question on where the per-frame budget is enforced.
-- **Wall-clock limit:** Wasmtime's epoch interruption stops a call that takes too long however it spends its fuel. A host thread advances the epoch.
-
-### Step 4 (later): parallel queries
-
-`query.par_iter_mut().for_each(|(mut hp, regen)| ..)` as in Bevy:
-
-- The host splits the query's rows into batches and runs the closure's body on several pooled instances at once.
-- Code generation exports the closure as a function taking a batch.
-- The borrow checker already ensures the closure can't reach the other rows.
+- **How it runs.** The host splits the rows into batches and runs the closure on several of the mod's instances at once. Each instance gets a copy of the call's memory, so what the closure captures by reference reads the same. Code generation exports the closure's body as a function that takes a batch.
+- **Same results on any number of threads.** Batches have a fixed size, whatever the thread count.
+- **What the closure may do.**
+  - The closure is `Fn + Send + Sync`, as Bevy requires. It can't write to what it captured, only to its own row.
+  - Commands it gives are applied in row order.
+- **Limits.** `RuntimeConfig::threads` caps the threads a call may use (Bevy's compute pool by default, 1 in the browser).
 
 ### What stays the same
 
-- **Determinism:** the deterministic profile (planned) runs mod systems one at a time, in a fixed order, through Bevy's single-threaded executor.
-- **The browser:** Bevy on `wasm32-unknown-unknown` runs its systems on one thread, so mods run one at a time there, with the same code. Nothing in steps 1 to 4 needs threads in the browser.
+- **Determinism.** The deterministic profile (planned) runs systems through Bevy's single-threaded executor, in a fixed order.
+- **The browser.** Bevy on `wasm32-unknown-unknown` runs one system at a time, so mods do too, with the same code.
 
 ## Standalone programs: `std::thread`
 
-Programs get Rust's threads: `std::thread::spawn`, `JoinHandle`, `std::thread::scope`, and `std::sync` (`Arc`, `Mutex`, `RwLock`, `Condvar`, atomics, `mpsc` channels). Since the API is Rust's, a program that uses it stays valid Rust.
+Programs get Rust's threads: `std::thread::spawn`, `JoinHandle`, `std::thread::scope`, and `std::sync` (`Arc`, `Mutex`, `RwLock`, `Condvar`, `Once`/`OnceLock`, `Barrier`, atomics, `mpsc` channels).
 
 ### The model: shared memory, one instance per thread
 
-This is WebAssembly's threads proposal, supported by Wasmtime and by browsers:
+This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime supports it, and so do browsers. Spawning is the host's job: Wasmtime leaves it to the embedder, and Oxeon does it itself instead of through `wasi-threads`, to keep it under the sandbox.
 
-- The program's linear memory is **shared** (`(memory 1 1024 shared)`).
-- Each thread is its own instance of the module, importing that one memory. Globals aren't shared, so each thread has its own shadow-stack pointer and fuel counter for free.
-- `thread::spawn` is a host call. The host creates an instance on a new OS thread and calls an exported trampoline with the closure's address. The closure is boxed into the shared heap, as `Box<dyn FnOnce() + Send>` would be.
-- `join` waits for the thread's result. A panic on a thread becomes `Err` from `join`, as in Rust, instead of ending the program.
+- **One memory.** The program's linear memory is shared (`(memory 1 N shared)`, with a maximum, as shared memories need).
+- **An instance per thread.** Each thread is its own instance of the module, importing that one memory. Globals aren't shared, so each thread has its own stack pointer and its own fuel.
+- **Spawning.** `thread::spawn` is a host call (`oxeon.spawn`):
+  - The host makes an instance on a new OS thread.
+  - It gives that thread a stack region.
+  - It calls an exported trampoline with the closure, boxed in the shared heap as a `Box<dyn FnOnce() -> T + Send>`.
+- **Panics.**
+  - A panic on a thread becomes `Err` from `join`, as in Rust, through the same machinery as `catch_unwind`.
+  - A trap that isn't a panic (out of fuel or memory) ends the program.
+- **Ending.** When `main` returns, the host stops the other threads, as a process exit does in Rust.
 
 ### What the compiler needs
 
 1. **Shared memory and atomics in code generation:**
-   - declare the memory shared, with a maximum (required for shared memories);
-   - emit `memory.atomic.*`, `i32.atomic.rmw.*` and `atomic.fence` for `std::sync::atomic`;
-   - give each thread its own stack region, set by the trampoline.
-2. **An allocator that frees.** The per-call arena works for systems and for one call of `main`. Threads that run for a long time, and data shared between them, need memory that's freed when it's dropped:
-   - first, drop elaboration (M2) and a free-list allocator, behind a lock or per-thread caches;
+   - a shared memory;
+   - `memory.atomic.*`, `i32.atomic.rmw.*` and `atomic.fence` for `std::sync::atomic`;
+   - a stack per thread, set by the trampoline.
+2. **An allocator that frees.** The per-call arena works for systems and for one call of `main`. Threads that run for a long time, and data they share, need memory that's freed when it's dropped:
+   - drop elaboration (M2), then a thread-safe free-list allocator;
    - mods keep the arena.
 3. **`Send` and `Sync`:**
-   - auto traits, computed from a type's fields, with Rust's rules (`Rc` and `&Cell` aren't `Send`, raw pointers are neither);
-   - checked where `spawn` and `scope` require them.
+   - auto traits, computed from a type's fields, with Rust's rules (`Rc` and `&Cell` aren't `Send`; raw pointers are neither);
+   - required by `spawn`, `scope`'s `spawn`, and `par_iter`'s closure.
 4. **The `std::sync` types,** written in Oxeon on atomics:
-   - `Mutex` and `Condvar` on `memory.atomic.wait32` / `notify`;
+   - `Mutex`, `RwLock` and `Condvar` on `memory.atomic.wait32`/`notify`, with poisoning as in Rust;
    - `Arc` on atomic reference counts;
-   - channels on a `Mutex`-protected queue.
+   - channels on a locked queue.
 
 ### Sandbox
 
 - **A `threads` capability**, off by default, with a limit: `[sandbox] threads = 8`. `oxeon run --allow threads` turns it on.
-- **Fuel:** each thread has its own budget for each call it makes, and a program-wide budget across threads ends the run.
-- **Memory:** the memory limit is shared by all threads, since the memory is.
-- **Exit:** when `main` returns, the host stops the remaining threads, as Rust's process exit does.
+- **Mods** get scoped parallelism only (`par_iter`, and later `thread::scope`), since a mod's threads must end within its call. `thread::spawn` in a mod is a compile error, like the operating-system parts of `std`.
+- **Fuel.** Threads draw from the program's budget, so spawning doesn't multiply it.
+- **Memory.** The limit covers the shared memory once.
+- **Deadlocks.** When every thread is waiting on another, the program ends with an error that says so, instead of hanging.
 
 ### The browser
 
-Threads need Web Workers sharing a `SharedArrayBuffer`. That needs the page to be cross-origin isolated (`Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers). The playground and book runners would set them. Until then, a program that spawns threads is refused in the browser with a clear error.
+- **Real threads.** Threads need Web Workers sharing a `SharedArrayBuffer`, and that needs the page to be cross-origin isolated (the `Cross-Origin-Opener-Policy` and `Cross-Origin-Embedder-Policy` headers). The playground and the book's runners would set them.
+- **Without them,** `par_iter` runs on one thread with the same results. A program that spawns threads is refused with an error that says why.
 
 ## Order
 
-1. Mod systems as Bevy systems (M4's open item). This gives mods parallelism through Bevy, with no change to the language or runtime.
-2. The instance pool, so two systems of one mod can run at once.
-3. Per-frame fuel per mod, and epoch interruption.
-4. Drop elaboration and a freeing allocator (needed by the standard library too: see [STD.md](STD.md)).
-5. `Send`/`Sync` in the type checker.
-6. Shared memory, atomics and per-thread stacks in code generation; `std::sync::atomic`.
-7. `std::thread::spawn`, `join`, `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar`, `mpsc`, behind the `threads` capability.
-8. Parallel queries in mods (`par_iter`).
-9. Threads in the browser (Web Workers, cross-origin isolation).
+1. Mod systems as Bevy systems (done):
+   - their parameters as dynamic access;
+   - writes applied at once, and commands as one command at the sync point;
+   - an instance pool per mod;
+   - Bevy's ordering, `ModSystems`, and reloading by set;
+   - the warning about unordered conflicting systems (open).
+2. Per-frame fuel per mod, and epoch interruption.
+3. Drop elaboration and a freeing allocator (needed by the standard library too: see [STD.md](STD.md)).
+4. `Send`/`Sync` in the type checker.
+5. Shared memory, atomics and per-thread stacks in code generation; `std::sync::atomic`.
+6. `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind the `threads` capability; deadlock errors.
+7. Parallel queries in mods (`par_iter`).
+8. Threads in the browser (Web Workers, cross-origin isolation).

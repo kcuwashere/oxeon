@@ -16,7 +16,6 @@ use bevy_ecs::component::{ComponentCloneBehavior, ComponentDescriptor, Component
 use bevy_ecs::prelude::*;
 use bevy_ecs::ptr::OwningPtr;
 use bevy_ecs::reflect::ReflectComponent;
-use bevy_ecs::world::EntityRef;
 use bevy_reflect::TypeRegistry;
 use oxeon_compiler::Layout;
 
@@ -82,21 +81,6 @@ impl ComponentRef {
             id,
             size: layout.size as usize,
         })
-    }
-
-    /// The Bevy component id, if the component is registered.
-    pub fn id(&self) -> Option<ComponentId> {
-        match self {
-            ComponentRef::Host { id, .. } => *id,
-            ComponentRef::Mod { id, .. } => Some(*id),
-        }
-    }
-
-    pub fn contains(&self, entity: EntityRef) -> bool {
-        match self {
-            ComponentRef::Host { reflect, .. } => reflect.contains(entity),
-            ComponentRef::Mod { id, .. } => entity.contains_id(*id),
-        }
     }
 }
 

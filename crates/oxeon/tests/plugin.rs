@@ -1329,7 +1329,7 @@ fn broken(q: Query<&Health>) {
     let v: Vec<f32> = Vec::new();
     info!("{}", v[0]);
 }
-pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, flaky, broken)); }
+pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, flaky, broken).chain()); }
 "#;
 
 /// By default, a mod's panic panics the game, with the mod's panic as the
@@ -1553,7 +1553,7 @@ fn result_systems_can_be_called() {
             if n > 0 { Err(format!("{n} left")) } else { Ok(()) }
         }
 
-        // (`plugin` adds this one first; a failure ends the mod's frame.)
+        // (It runs first; a failure ends the mod's frame.)
         fn calls_tick(q: Query<&Health>) {
             if let Err(e) = tick() {
                 info!("tick said: {e}");
@@ -1564,7 +1564,7 @@ fn result_systems_can_be_called() {
             count(1)
         }
 
-        pub fn plugin(app: &mut App) { app.add_systems(Update, (calls_tick, tick)); }
+        pub fn plugin(app: &mut App) { app.add_systems(Update, (calls_tick, tick).chain()); }
         "#,
     );
     let reports = next_reports(&mut app);
@@ -1638,11 +1638,11 @@ fn a_mod_cant_exit_the_game() {
     );
 }
 
-/// A mod's systems run in the order `add_systems` gives: `.chain()`,
-/// `.before` and `.after`, and otherwise the order they're added in, not
-/// the order they're written.
+/// A mod's systems are ordered as Bevy orders them: `.chain()`, `.before`
+/// and `.after`. Systems with no order between them may run in either
+/// order, or at the same time.
 #[test]
-fn systems_run_in_the_order_they_are_added() {
+fn systems_run_in_the_order_add_systems_gives() {
     let mut app = game("tests");
     load_source(
         &mut app,
@@ -1662,7 +1662,43 @@ fn systems_run_in_the_order_they_are_added() {
     );
     next_reports(&mut app);
     let logs: Vec<String> = drain_logs(&mut app).into_iter().map(|(_, t)| t).collect();
-    assert_eq!(logs, ["a", "b", "c", "f", "e", "d"]);
+    let at = |name: &str| {
+        logs.iter()
+            .position(|l| l == name)
+            .unwrap_or_else(|| panic!("`{name}` ran: {logs:?}"))
+    };
+    assert_eq!(logs.len(), 6, "{logs:?}");
+    assert!(at("a") < at("b") && at("b") < at("c"), "{logs:?}");
+    assert!(at("e") < at("d"), "{logs:?}");
+}
+
+/// Mod systems run in parallel, with each other and with the game's: two
+/// systems that touch different data are in Bevy's schedule with no
+/// conflict between them.
+#[test]
+fn mod_systems_are_bevy_systems() {
+    use bevy_ecs::schedule::Schedules;
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        r#"
+        fn heal(mut q: Query<&mut Health>) { for mut h in &mut q { h.0 += 1.0; } }
+        fn regen(mut q: Query<&mut Regen>) { for mut r in &mut q { r.per_sec += 1.0; } }
+        fn read(q: Query<&Health>) { for h in &q { info!("{}", h.0); } }
+        pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, regen, read)); }
+        "#,
+    );
+    next_reports(&mut app);
+    let schedules = app.world().resource::<Schedules>();
+    let graph = schedules
+        .get(bevy_app::Update)
+        .expect("an `Update` schedule")
+        .graph();
+    assert_eq!(graph.systems.len(), 3, "the mod's systems are in `Update`");
+    // `heal` and `regen` write different components: no conflict. `heal`
+    // and `read` conflict over `Health`.
+    let conflicts = &graph.conflicting_systems().0;
+    assert_eq!(conflicts.len(), 1, "{conflicts:?}");
 }
 
 /// A cycle in the order is a warning, and the systems run in the order
@@ -1680,4 +1716,26 @@ fn a_cycle_in_the_systems_order_is_a_warning() {
         "{:?}",
         compiled.warnings
     );
+}
+
+/// Mod systems can be in Bevy's other schedules, such as `PostUpdate`.
+#[test]
+fn mod_systems_go_in_other_schedules() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(0.0)).id();
+    load_source(
+        &mut app,
+        r#"
+        fn heal(mut q: Query<&mut Health>) { for mut h in &mut q { h.0 += 1.0; } }
+        pub fn plugin(app: &mut App) { app.add_systems(PostUpdate, heal); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        reports
+            .iter()
+            .any(|r| matches!(r, ModReport::Loaded { notes, .. } if notes.is_empty())),
+        "{reports:?}"
+    );
+    assert_eq!(health(&app, e), 1.0, "it ran in `PostUpdate`");
 }

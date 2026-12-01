@@ -51,7 +51,7 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-A tuple registers several systems at once. `.chain()` runs them in the order written, so `clamp` always sees what `heal` did. A mod's systems run one at a time.
+A tuple registers several systems at once. `.chain()` runs them in the order written, so `clamp` always sees what `heal` did. Without it, Bevy may run them in either order, or at the same time when they use different data: mod systems run in parallel, as Rust systems do.
 
 ## Queries
 

@@ -746,7 +746,8 @@ pub struct App { unused: u8 }
 
 impl App {
     /// Runs `systems` (one, a tuple, or `(a, b).chain()`) in `schedule`
-    /// (`Startup` or `Update`).
+    /// (`Startup`, which runs when the mod loads, `Update`, `PreUpdate`,
+    /// `PostUpdate`, `FixedUpdate`, ...).
     pub fn add_systems<L, S>(&mut self, schedule: L, systems: S) -> &mut App { self }
     /// Adds the resource `R` with its default value (all zeros), unless the
     /// game already has one. `R` derives `Resource` and `Default`.

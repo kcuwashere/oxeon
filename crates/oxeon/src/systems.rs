@@ -1,0 +1,907 @@
+//! A mod's systems as Bevy systems: each is built at runtime with Bevy's
+//! system builders, with the data its parameters name as its access, so
+//! Bevy's scheduler runs it in parallel with every system (the game's, other
+//! mods', its own mod's) whose data it doesn't conflict with.
+//!
+//! A call copies its parameters' data into a mod instance, runs, and checks
+//! what it changed and the commands it gave before any of it takes effect:
+//!
+//! - Writes to components and resources are applied at once, as a Rust
+//!   system's are. While a system runs, it alone has the components it
+//!   writes, and nothing can be spawned or despawned, so a checked write
+//!   can't fail.
+//! - Commands, messages and log lines go into one Bevy command, applied at
+//!   the next sync point. They were checked when the call returned, and a
+//!   command for an entity that's gone by then does nothing (as in Bevy),
+//!   so they're applied all together.
+//!
+//! A failed call changes nothing, and the [`ModFailurePolicy`] decides what
+//! happens next.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use bevy_ecs::component::ComponentId;
+use bevy_ecs::intern::Interned;
+use bevy_ecs::prelude::*;
+use bevy_ecs::reflect::AppTypeRegistry;
+use bevy_ecs::schedule::{ScheduleLabel, SystemSet};
+use bevy_ecs::system::{ParamBuilder, QueryParamBuilder, SystemChangeTick};
+use bevy_ecs::world::{FilteredEntityMut, FilteredEntityRef};
+use bevy_reflect::{PartialReflect, TypeRegistry};
+use bevy_time::Time;
+use oxeon_compiler::{Layout, SystemInfo, SystemParam};
+use oxeon_runtime::{HostCall, Value};
+
+use crate::bindings::OxeonBindings;
+use crate::bridge::{self, LoadedMod, align, read_fields, write_fields};
+use crate::components::{ComponentRef, mod_resource};
+use crate::failures::{CallFailure, ModFailureKind};
+use crate::messages::{Cursor, MessageFns, ModMessages};
+use crate::{FailureAction, ModFailure, ModFailurePolicy, ModPanic, ModReport};
+
+/// Every mod system, in whichever schedule it's in: a game orders the
+/// mods as a whole against its own systems with it, such as
+/// `app.configure_sets(Update, ModSystems.after(Movement))`.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ModSystems;
+
+/// One mod's systems, by the mod's name: removed together when it reloads.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ModSet(pub String);
+
+/// One mod system, by the mod's name and its own: what `before` and
+/// `after` between a mod's systems refer to.
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) struct ModSystemSet(pub String, pub String);
+
+/// The frame, counted in `First`: a failure ends its mod's frame.
+#[derive(Resource, Default)]
+pub(crate) struct ModFrame(pub u64);
+
+/// The schedules a mod's systems can be in (other than `Startup`, whose
+/// systems run when the mod loads).
+pub(crate) fn schedule(name: &str) -> Option<Interned<dyn ScheduleLabel>> {
+    use bevy_app::{
+        FixedPostUpdate, FixedPreUpdate, FixedUpdate, Last, PostUpdate, PreUpdate, Update,
+    };
+    Some(match name {
+        "PreUpdate" => PreUpdate.intern(),
+        "Update" => Update.intern(),
+        "PostUpdate" => PostUpdate.intern(),
+        "FixedPreUpdate" => FixedPreUpdate.intern(),
+        "FixedUpdate" => FixedUpdate.intern(),
+        "FixedPostUpdate" => FixedPostUpdate.intern(),
+        "Last" => Last.intern(),
+        _ => return None,
+    })
+}
+
+/// One column of a query row.
+enum Column {
+    Entity {
+        offset: usize,
+    },
+    Component {
+        component: ComponentRef,
+        layout: Layout,
+        mutable: bool,
+        offset: usize,
+    },
+}
+
+/// How a system parameter's data is found, worked out when the mod loads.
+enum Param {
+    /// `Res<Time>`.
+    Time { layout: Option<Layout> },
+    /// A query's rows, or a resource (its entity's one row, passed as a
+    /// pointer to the value).
+    Rows {
+        query: usize,
+        row_size: usize,
+        columns: Vec<Column>,
+        changed: Vec<ComponentId>,
+        added: Vec<ComponentId>,
+        resource: Option<String>,
+    },
+    /// The game's messages: read from its `Messages<M>` resource.
+    HostMessages {
+        query: usize,
+        id: ComponentId,
+        fns: MessageFns,
+        layout: Layout,
+        row_size: usize,
+    },
+    /// Messages mods declare.
+    ModMessages {
+        key: String,
+        layout: Layout,
+        row_size: usize,
+    },
+    /// `Commands` and `MessageWriter`: a pointer the system doesn't use.
+    Placeholder,
+    /// What the game can't give it: the call fails, saying why.
+    Missing(String),
+}
+
+/// The access one of a system's queries needs.
+#[derive(Default)]
+struct QuerySpec {
+    reads: Vec<ComponentId>,
+    writes: Vec<ComponentId>,
+    with: Vec<ComponentId>,
+    without: Vec<ComponentId>,
+}
+
+/// A mutable component (or resource) to copy back after the call, if the
+/// system changed it.
+struct WriteBack {
+    query: usize,
+    entity: Entity,
+    component: ComponentRef,
+    offset: usize,
+    layout: Layout,
+    /// The bytes before the call: unchanged values aren't written back, so
+    /// they aren't marked as changed.
+    before: Vec<u8>,
+}
+
+/// A checked write, ready to apply.
+enum Write {
+    Host {
+        query: usize,
+        entity: Entity,
+        component: ComponentRef,
+        value: Box<dyn PartialReflect>,
+    },
+    Mod {
+        query: usize,
+        entity: Entity,
+        id: ComponentId,
+        bytes: Vec<u8>,
+    },
+}
+
+/// The component `name`, registered so it has an id.
+fn registered(
+    world: &mut World,
+    registry: &TypeRegistry,
+    bindings: &OxeonBindings,
+    m: &LoadedMod,
+    name: &str,
+) -> Result<(ComponentRef, ComponentId), String> {
+    let component = ComponentRef::resolve(world, registry, bindings, &m.path, &m.layouts, name)?;
+    Ok(match component {
+        ComponentRef::Host {
+            type_id,
+            reflect,
+            id,
+        } => {
+            let id = id.unwrap_or_else(|| reflect.register_component(world));
+            (
+                ComponentRef::Host {
+                    type_id,
+                    reflect,
+                    id: Some(id),
+                },
+                id,
+            )
+        }
+        ComponentRef::Mod { id, size } => (ComponentRef::Mod { id, size }, id),
+    })
+}
+
+/// Works out where each of `system`'s parameters gets its data, and the
+/// queries that reach it.
+fn plan(
+    world: &mut World,
+    registry: &TypeRegistry,
+    bindings: &OxeonBindings,
+    m: &LoadedMod,
+    system: &SystemInfo,
+) -> (Vec<Param>, Vec<QuerySpec>) {
+    let mut params = Vec::new();
+    let mut queries: Vec<QuerySpec> = Vec::new();
+    let layout = |ty: &str| {
+        m.layouts
+            .get(ty)
+            .cloned()
+            .ok_or_else(|| format!("no layout for `{ty}`"))
+    };
+    for param in &system.params {
+        let planned = (|| -> Result<Param, String> {
+            Ok(match param {
+                SystemParam::Res { ty, .. } if ty == "Time" => Param::Time {
+                    layout: m.layouts.get("Time").cloned(),
+                },
+                SystemParam::Res { ty, mutable } if !bindings.components.contains_key(ty) => {
+                    // One the mod declares.
+                    let r = mod_resource(world, &m.path, ty).ok_or_else(|| {
+                        format!(
+                            "the mod's resource `{ty}` hasn't been added: add `app.init_resource::<{ty}>()` or `app.insert_resource({ty} {{ .. }})` to `plugin`"
+                        )
+                    })?;
+                    let (id, size) = (r.id, r.size);
+                    let mut spec = QuerySpec {
+                        with: vec![id],
+                        ..Default::default()
+                    };
+                    if *mutable {
+                        spec.writes.push(id);
+                    } else {
+                        spec.reads.push(id);
+                    }
+                    queries.push(spec);
+                    Param::Rows {
+                        query: queries.len() - 1,
+                        row_size: size,
+                        columns: vec![Column::Component {
+                            component: ComponentRef::Mod { id, size },
+                            layout: layout(ty)?,
+                            mutable: *mutable,
+                            offset: 0,
+                        }],
+                        changed: Vec::new(),
+                        added: Vec::new(),
+                        resource: Some(ty.clone()),
+                    }
+                }
+                SystemParam::Res { ty, mutable } => {
+                    // The game's resources are components on their own
+                    // entities, exposed like components.
+                    let (component, id) = registered(world, registry, bindings, m, ty)
+                        .map_err(|_| format!("the resource `{ty}` isn't exposed to mods"))?;
+                    let layout = layout(ty)?;
+                    let mut spec = QuerySpec {
+                        with: vec![id],
+                        ..Default::default()
+                    };
+                    if *mutable {
+                        spec.writes.push(id);
+                    } else {
+                        spec.reads.push(id);
+                    }
+                    queries.push(spec);
+                    Param::Rows {
+                        query: queries.len() - 1,
+                        row_size: layout.size as usize,
+                        columns: vec![Column::Component {
+                            component,
+                            layout,
+                            mutable: *mutable,
+                            offset: 0,
+                        }],
+                        changed: Vec::new(),
+                        added: Vec::new(),
+                        resource: Some(ty.clone()),
+                    }
+                }
+                SystemParam::Messages { ty, row_size } => {
+                    let layout = layout(ty)?;
+                    match (m.message_fns.get(ty), bindings.messages.contains_key(ty)) {
+                        (Some(fns), true) => {
+                            let id = (fns.resource)(world)
+                                .ok_or_else(|| format!("the game hasn't added `{ty}` messages"))?;
+                            queries.push(QuerySpec {
+                                reads: vec![id],
+                                with: vec![id],
+                                ..Default::default()
+                            });
+                            Param::HostMessages {
+                                query: queries.len() - 1,
+                                id,
+                                fns: *fns,
+                                layout,
+                                row_size: *row_size as usize,
+                            }
+                        }
+                        _ => Param::ModMessages {
+                            key: ModMessages::key(ty, &layout),
+                            layout,
+                            row_size: *row_size as usize,
+                        },
+                    }
+                }
+                SystemParam::Commands | SystemParam::MessageWriter { .. } => Param::Placeholder,
+                SystemParam::Query {
+                    row_size,
+                    components,
+                    with,
+                    without,
+                    changed,
+                    added,
+                } => {
+                    let mut spec = QuerySpec::default();
+                    let mut columns = Vec::new();
+                    for c in components {
+                        let offset = c.offset as usize;
+                        if c.ty == "Entity" {
+                            columns.push(Column::Entity { offset });
+                            continue;
+                        }
+                        let (component, id) = registered(world, registry, bindings, m, &c.ty)?;
+                        spec.with.push(id);
+                        if c.mutable {
+                            spec.writes.push(id);
+                        } else {
+                            spec.reads.push(id);
+                        }
+                        columns.push(Column::Component {
+                            component,
+                            layout: layout(&c.ty)?,
+                            mutable: c.mutable,
+                            offset,
+                        });
+                    }
+                    let mut ids = |names: &Vec<String>| -> Result<Vec<ComponentId>, String> {
+                        names
+                            .iter()
+                            .map(|n| registered(world, registry, bindings, m, n).map(|(_, id)| id))
+                            .collect()
+                    };
+                    spec.with.extend(ids(with)?);
+                    spec.without.extend(ids(without)?);
+                    // `Changed<T>`/`Added<T>` read `T`'s change ticks.
+                    let changed = ids(changed)?;
+                    let added = ids(added)?;
+                    for id in changed.iter().chain(&added) {
+                        spec.with.push(*id);
+                        if !spec.writes.contains(id) {
+                            spec.reads.push(*id);
+                        }
+                    }
+                    queries.push(spec);
+                    Param::Rows {
+                        query: queries.len() - 1,
+                        row_size: *row_size as usize,
+                        columns,
+                        changed,
+                        added,
+                        resource: None,
+                    }
+                }
+            })
+        })();
+        params.push(planned.unwrap_or_else(Param::Missing));
+    }
+    (params, queries)
+}
+
+/// What a system keeps between its runs.
+#[derive(Default)]
+struct SystemState {
+    /// Each message reader's position in the game's messages, by
+    /// parameter.
+    cursors: HashMap<usize, Cursor>,
+    /// Each message reader's last seen mod message, by parameter.
+    seen: HashMap<usize, u64>,
+}
+
+/// One call of a system, with what Bevy gave it.
+struct Call<'a, 'w, 's, 'q, 'r> {
+    m: &'a LoadedMod,
+    system: &'a SystemInfo,
+    params: &'a [Param],
+    state: &'a mut SystemState,
+    ticks: &'a SystemChangeTick,
+    queries: &'a mut [Query<'w, 's, FilteredEntityMut<'q, 'r>>],
+    time: Option<&'a Time>,
+    mod_messages: Option<&'a ModMessages>,
+    registry: &'a TypeRegistry,
+}
+
+/// A component's bytes, from a mod component.
+fn mod_bytes(entity: &FilteredEntityRef, id: ComponentId, size: usize) -> Option<Vec<u8>> {
+    let ptr = entity.get_by_id(id)?;
+    // SAFETY: a mod component is registered from the layout the mod uses
+    // (`mod_component` matches name and layout), so it holds at least
+    // `size` bytes, all initialized: they're only ever written from
+    // initialized buffers.
+    Some(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), size) }.to_vec())
+}
+
+impl Call<'_, '_, '_, '_, '_> {
+    /// Runs the call. `Ok` with its commands and log lines, checked; `Err`
+    /// with why it failed and what it logged.
+    fn run(self) -> Result<Vec<HostCall>, (CallFailure, Vec<HostCall>)> {
+        let m = self.m;
+        let mut instance = m.take_instance().map_err(|e| (e.into(), Vec::new()))?;
+        let result = self.run_on(&mut instance);
+        m.give_back(instance);
+        result
+    }
+
+    fn run_on(
+        self,
+        instance: &mut oxeon_runtime::ModInstance,
+    ) -> Result<Vec<HostCall>, (CallFailure, Vec<HostCall>)> {
+        let Call {
+            m,
+            system,
+            params,
+            state,
+            ticks,
+            queries,
+            time,
+            mod_messages,
+            registry,
+        } = self;
+        let host = |e: String| (CallFailure::from(e), Vec::new());
+        // The data goes where the module says (after its stack); pointers
+        // passed to the system are relative to that.
+        let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut args = Vec::new();
+        let mut write_backs = Vec::new();
+        let (last_run, this_run) = (ticks.last_run(), ticks.this_run());
+
+        for (index, param) in params.iter().enumerate() {
+            match param {
+                Param::Missing(why) => return Err(host(why.clone())),
+                Param::Time { layout } => {
+                    let time = time.ok_or_else(|| {
+                        host("the game has no `Time` resource (add Bevy's `TimePlugin`)".into())
+                    })?;
+                    let layout = layout
+                        .as_ref()
+                        .ok_or_else(|| host("the mod has no `Time` layout".into()))?;
+                    let (delta, elapsed) = (time.delta_secs(), time.elapsed_secs());
+                    let at = align(&mut buf, 8);
+                    buf.resize(at + layout.size as usize, 0);
+                    for field in &layout.fields {
+                        let value = match field.name.as_str() {
+                            "delta" => delta,
+                            "elapsed" => elapsed,
+                            _ => 0.0,
+                        };
+                        let o = at + field.offset as usize;
+                        buf[o..o + 4].copy_from_slice(&value.to_le_bytes());
+                    }
+                    args.push(Value::I32((base + at) as i32));
+                }
+                Param::Placeholder => {
+                    let at = align(&mut buf, 8);
+                    buf.resize(at + 8, 0);
+                    args.push(Value::I32((base + at) as i32));
+                }
+                Param::ModMessages {
+                    key,
+                    layout,
+                    row_size,
+                } => {
+                    let last = state.seen.get(&index).copied().unwrap_or(0);
+                    let (messages, newest) =
+                        mod_messages.map_or((Vec::new(), last), |q| q.read_since(key, last));
+                    state.seen.insert(index, newest);
+                    push_rows(
+                        &mut buf,
+                        &mut args,
+                        base,
+                        *row_size,
+                        layout.size as usize,
+                        &messages,
+                    );
+                }
+                Param::HostMessages {
+                    query,
+                    id,
+                    fns,
+                    layout,
+                    row_size,
+                } => {
+                    let cursor = state.cursors.entry(index).or_insert_with(fns.new_cursor);
+                    let mut messages = Vec::new();
+                    if let Some(entity) = queries[*query].iter().next()
+                        && let Some(ptr) = entity.get_by_id(*id)
+                    {
+                        // SAFETY: `id` is the component id of this message
+                        // type's `Messages<M>` resource.
+                        for value in unsafe { (fns.read)(ptr, cursor) } {
+                            let mut bytes = vec![0; layout.size as usize];
+                            write_fields(value.as_ref(), layout, &m.layouts, &mut bytes)
+                                .map_err(host)?;
+                            messages.push(bytes);
+                        }
+                    }
+                    push_rows(
+                        &mut buf,
+                        &mut args,
+                        base,
+                        *row_size,
+                        layout.size as usize,
+                        &messages,
+                    );
+                }
+                Param::Rows {
+                    query,
+                    row_size,
+                    columns,
+                    changed,
+                    added,
+                    resource,
+                } => {
+                    // One pass over the query: the matching rows, kept.
+                    let found: Vec<FilteredEntityRef> = queries[*query]
+                        .iter()
+                        .filter(|e| {
+                            changed.iter().all(|id| {
+                                e.get_change_ticks_by_id(*id)
+                                    .is_some_and(|t| t.is_changed(last_run, this_run))
+                            }) && added.iter().all(|id| {
+                                e.get_change_ticks_by_id(*id)
+                                    .is_some_and(|t| t.is_added(last_run, this_run))
+                            })
+                        })
+                        .collect();
+                    if let Some(ty) = resource
+                        && found.is_empty()
+                    {
+                        return Err(host(format!("the game has no `{ty}` resource")));
+                    }
+                    let rows = align(&mut buf, 8);
+                    buf.resize(rows + row_size * found.len(), 0);
+                    for (i, e) in found.iter().enumerate() {
+                        let entity = &e.id();
+                        for column in columns {
+                            match column {
+                                Column::Entity { offset } => {
+                                    let at = rows + i * row_size + offset;
+                                    buf[at..at + 8]
+                                        .copy_from_slice(&entity.to_bits().to_le_bytes());
+                                }
+                                Column::Component {
+                                    component,
+                                    layout,
+                                    mutable,
+                                    offset,
+                                } => {
+                                    let at = rows + i * row_size + offset;
+                                    let size = layout.size as usize;
+                                    match component {
+                                        ComponentRef::Host { reflect, .. } => {
+                                            let value = reflect.reflect(*e).ok_or_else(|| {
+                                                host("a component disappeared".into())
+                                            })?;
+                                            write_fields(
+                                                value.as_partial_reflect(),
+                                                layout,
+                                                &m.layouts,
+                                                &mut buf[at..at + size],
+                                            )
+                                            .map_err(host)?;
+                                        }
+                                        ComponentRef::Mod { id, size } => {
+                                            let bytes =
+                                                mod_bytes(e, *id, *size).ok_or_else(|| {
+                                                    host("a component disappeared".into())
+                                                })?;
+                                            buf[at..at + size].copy_from_slice(&bytes);
+                                        }
+                                    }
+                                    if *mutable {
+                                        write_backs.push(WriteBack {
+                                            query: *query,
+                                            entity: *entity,
+                                            component: component.clone(),
+                                            offset: at,
+                                            layout: layout.clone(),
+                                            before: buf[at..at + size].to_vec(),
+                                        });
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    args.push(Value::I32((base + rows) as i32));
+                    if resource.is_none() {
+                        args.push(Value::I32(found.len() as i32));
+                    }
+                }
+            }
+        }
+
+        if !buf.is_empty() {
+            instance
+                .write_memory(base, &buf)
+                .map_err(|e| host(e.to_string()))?;
+        }
+        instance.refuel().map_err(|e| host(e.to_string()))?;
+        // Commands left over from a call that failed are never applied.
+        instance.take_host_calls();
+        // The call's heap starts after the data: everything a previous call
+        // allocated is free again.
+        let heap = (base + buf.len()).div_ceil(8) * 8;
+        instance.set_global_i32("oxeon_heap", heap as i32);
+        if let Err(e) = instance.call(&system.name, &args) {
+            let calls = instance.take_host_calls();
+            return Err((bridge::failure(m, &e, &calls), calls));
+        }
+        let calls = instance.take_host_calls();
+        // A system that returned `Err` changes nothing, as a panic doesn't.
+        let error = HostCall::panic_in(&calls)
+            .and_then(|(site, args)| Some((m.log_sites.get(site as usize)?, args)))
+            .filter(|(site, _)| site.level == oxeon_compiler::format::Level::Failure)
+            .map(|(site, args)| oxeon_compiler::format::render(&site.pieces, args));
+        if let Some(message) = error {
+            return Err((
+                CallFailure {
+                    kind: ModFailureKind::Error,
+                    message,
+                },
+                calls,
+            ));
+        }
+
+        // Everything the call does is checked before any of it is applied,
+        // so one that fails here changes nothing either.
+        let checked = (|| -> Result<Vec<Write>, String> {
+            let mut writes = Vec::new();
+            for wb in write_backs {
+                let bytes = instance
+                    .read_memory(base + wb.offset, wb.layout.size as usize)
+                    .map_err(|e| e.to_string())?;
+                if bytes == wb.before {
+                    continue;
+                }
+                match wb.component {
+                    ComponentRef::Host { ref reflect, .. } => {
+                        let e = queries[wb.query]
+                            .get(wb.entity)
+                            .map_err(|_| "a component disappeared")?;
+                        let current = reflect.reflect(e).ok_or("a component disappeared")?;
+                        let mut value = current
+                            .reflect_clone()
+                            .map_err(|e| e.to_string())?
+                            .into_partial_reflect();
+                        read_fields(value.as_mut(), &wb.layout, &m.layouts, &bytes)?;
+                        writes.push(Write::Host {
+                            query: wb.query,
+                            entity: wb.entity,
+                            component: wb.component.clone(),
+                            value,
+                        });
+                    }
+                    ComponentRef::Mod { id, .. } => writes.push(Write::Mod {
+                        query: wb.query,
+                        entity: wb.entity,
+                        id,
+                        bytes,
+                    }),
+                }
+            }
+            bridge::check_commands(registry, m, &calls)?;
+            Ok(writes)
+        })();
+        let writes = match checked {
+            Ok(writes) => writes,
+            Err(e) => return Err((e.into(), calls)),
+        };
+        // Nothing can fail from here: the system has these components to
+        // itself while it runs, and no entity comes or goes meanwhile.
+        for write in writes {
+            match write {
+                Write::Host {
+                    query,
+                    entity,
+                    component: ComponentRef::Host { reflect, .. },
+                    value,
+                } => {
+                    if let Ok(mut e) = queries[query].get_mut(entity)
+                        && let Some(mut target) = reflect.reflect_mut(&mut e)
+                    {
+                        let _ = target.try_apply(value.as_ref());
+                    }
+                }
+                Write::Host { .. } => {}
+                Write::Mod {
+                    query,
+                    entity,
+                    id,
+                    bytes,
+                } => {
+                    if let Ok(mut e) = queries[query].get_mut(entity)
+                        && let Some(value) = e.get_mut_by_id(id)
+                    {
+                        // SAFETY: the component holds at least `bytes.len()`
+                        // bytes (registered from this layout), and it has no
+                        // Rust type, so any bytes are a valid value.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(
+                                bytes.as_ptr(),
+                                value.into_inner().as_ptr(),
+                                bytes.len(),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(calls)
+    }
+}
+
+/// Copies messages into the call's data as rows; their pointer and count
+/// are the arguments.
+fn push_rows(
+    buf: &mut Vec<u8>,
+    args: &mut Vec<Value>,
+    base: usize,
+    row_size: usize,
+    size: usize,
+    messages: &[Vec<u8>],
+) {
+    let rows = align(buf, 8);
+    buf.resize(rows + row_size * messages.len(), 0);
+    for (i, bytes) in messages.iter().enumerate() {
+        let at = rows + i * row_size;
+        buf[at..at + size].copy_from_slice(bytes);
+    }
+    args.push(Value::I32((base + rows) as i32));
+    args.push(Value::I32(messages.len() as i32));
+}
+
+/// Records a failure and what the policy does about it. `Err` with the
+/// panic to raise, for [`FailureAction::Panic`]; otherwise the failure to
+/// report.
+pub(crate) fn decide(
+    m: &LoadedMod,
+    system: &str,
+    e: CallFailure,
+    policy: &ModFailurePolicy,
+    frame: u64,
+) -> Result<ModFailure, ModPanic> {
+    let mut failure = ModFailure {
+        name: m.path.clone(),
+        system: system.to_owned(),
+        kind: e.kind,
+        error: e.message,
+        action: ModFailurePolicy::strict(e.kind),
+    };
+    failure.action = policy.decide(&failure);
+    // `plugin` failing stops the mod: nothing runs without it.
+    if system == "plugin" && failure.action == FailureAction::DisableSystem {
+        failure.action = FailureAction::DisableMod;
+    }
+    let mut health = m.health.lock().expect("not poisoned");
+    health.failures.push(failure.clone());
+    health.failed_in = Some(frame);
+    let (path, error) = (&m.path, &failure.error);
+    match failure.action {
+        FailureAction::Panic => {
+            health.disabled = true;
+            m.publish(&health);
+            return Err(ModPanic { failure });
+        }
+        FailureAction::DisableSystem => {
+            health.disabled_systems.insert(system.to_owned());
+            bevy_log::error!("{path}: `{system}` failed, so it's disabled: {error}");
+        }
+        FailureAction::DisableMod => {
+            health.disabled = true;
+            bevy_log::error!("{path}: `{system}` failed, so the mod is disabled: {error}");
+        }
+    }
+    m.publish(&health);
+    Ok(failure)
+}
+
+/// The mod's system `system` as a Bevy system, for `world`.
+pub(crate) fn build(
+    world: &mut World,
+    bindings: &OxeonBindings,
+    m: &Arc<LoadedMod>,
+    system: &SystemInfo,
+) -> impl System<In = (), Out = ()> + use<> {
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let (params, specs) = plan(world, &registry.read(), bindings, m, system);
+    let queries: Vec<_> = specs
+        .into_iter()
+        .map(|spec| {
+            QueryParamBuilder::new_box(move |b: &mut QueryBuilder<FilteredEntityMut>| {
+                for id in &spec.reads {
+                    b.ref_id(*id);
+                }
+                for id in &spec.writes {
+                    b.mut_id(*id);
+                }
+                for id in &spec.with {
+                    b.with_id(*id);
+                }
+                for id in &spec.without {
+                    b.without_id(*id);
+                }
+            })
+        })
+        .collect();
+    let m = m.clone();
+    let system = system.clone();
+    let mut state = SystemState::default();
+    let run = move |ticks: SystemChangeTick,
+                    mut queries: Vec<Query<FilteredEntityMut>>,
+                    time: Option<Res<Time>>,
+                    mod_messages: Option<Res<ModMessages>>,
+                    policy: Res<ModFailurePolicy>,
+                    frame: Res<ModFrame>,
+                    registry: Res<AppTypeRegistry>,
+                    mut commands: Commands| {
+        let frame = frame.0;
+        if !m.may_run(&system.name, frame) {
+            return;
+        }
+        let registry = registry.read();
+        let call = Call {
+            m: &m,
+            system: &system,
+            params: &params,
+            state: &mut state,
+            ticks: &ticks,
+            queries: &mut queries,
+            time: time.as_deref(),
+            mod_messages: mod_messages.as_deref(),
+            registry: &registry,
+        };
+        match call.run() {
+            Ok(calls) => {
+                let m = m.clone();
+                let name = system.name.clone();
+                commands.queue(move |world: &mut World| apply(world, &m, &name, calls));
+            }
+            Err((e, calls)) => {
+                // What it logged before failing explains the failure, so
+                // it's still shown; its other commands are dropped.
+                let lines: Vec<_> = calls
+                    .iter()
+                    .filter_map(|call| match call {
+                        HostCall::Log { site, args } => bridge::log_line(&m, *site, args),
+                        _ => None,
+                    })
+                    .collect();
+                if !lines.is_empty() {
+                    commands.queue(move |world: &mut World| {
+                        world.write_message_batch(lines);
+                    });
+                }
+                match decide(&m, &system.name, e, &policy, frame) {
+                    Ok(failure) => {
+                        commands.queue(move |world: &mut World| {
+                            world.write_message(ModReport::Failed(failure));
+                        });
+                    }
+                    // As a panic in the game's own system would: Bevy
+                    // carries it out of `app.update()`.
+                    Err(panic) => std::panic::panic_any(panic),
+                }
+            }
+        }
+    };
+    (
+        ParamBuilder,
+        queries,
+        ParamBuilder,
+        ParamBuilder,
+        ParamBuilder,
+        ParamBuilder,
+        ParamBuilder,
+        ParamBuilder,
+    )
+        .build_state(world)
+        .build_system(run)
+}
+
+/// Applies a call's commands, messages and log lines, at a sync point.
+fn apply(world: &mut World, m: &LoadedMod, system: &str, calls: Vec<HostCall>) {
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    let result = bridge::apply_commands(world, &registry.read(), m, calls);
+    // Checked when the call returned, so this only fails if something the
+    // checks don't cover went wrong: reported like any failure.
+    if let Err(e) = result {
+        let policy = world.resource::<ModFailurePolicy>().clone();
+        let frame = world.resource::<ModFrame>().0;
+        match decide(m, system, e.into(), &policy, frame) {
+            Ok(failure) => {
+                world.write_message(ModReport::Failed(failure));
+            }
+            Err(panic) => std::panic::panic_any(panic),
+        }
+    }
+}

@@ -47,9 +47,12 @@
 //! exposed resources, `Commands` (spawn, insert, despawn),
 //! `MessageReader`/`MessageWriter` (the game's messages and their own), and
 //! `Query`s over exposed components and components the mod defines, with
-//! `Entity` and `With`, `Without`, `Changed` and `Added` filters, and run in
-//! `Startup` and `Update`. Fields must be numbers, `bool`, `char`, or
-//! structs of those, such as `Transform`.
+//! `Entity` and `With`, `Without`, `Changed` and `Added` filters. They're
+//! Bevy systems, in `Update` (or `PreUpdate`, `PostUpdate`, `FixedUpdate`,
+//! ...), run in parallel with the game's systems as Bevy runs any system,
+//! and in the [`ModSystems`] set; `Startup` systems run when the mod loads.
+//! Fields must be numbers, `bool`, `char`, or structs of those, such as
+//! `Transform`.
 
 mod asset;
 mod bindings;
@@ -59,6 +62,7 @@ mod failures;
 mod messages;
 pub mod reflect;
 pub mod save;
+mod systems;
 
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;
@@ -66,10 +70,12 @@ pub use failures::{
     FailureAction, FailureHandler, ModFailure, ModFailureKind, ModFailurePolicy, ModHealth,
     ModPanic, ModStatus,
 };
+pub use systems::ModSystems;
 
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use bevy_app::{App, Plugin, Update};
+use bevy_app::{App, First, Plugin};
 use bevy_asset::prelude::*;
 use bevy_ecs::prelude::*;
 use bevy_ecs::reflect::AppTypeRegistry;
@@ -83,8 +89,8 @@ use bridge::LoadedMod;
 pub mod prelude {
     pub use crate::{
         FailureAction, LoadModSource, LogLevel, ModFailure, ModFailureKind, ModFailurePolicy,
-        ModHealth, ModLog, ModPanic, ModReport, ModStatus, OxeonAppExt, OxeonMod, OxeonPlugin,
-        OxeonSource, UnloadMod,
+        ModHealth, ModLog, ModPanic, ModReport, ModStatus, ModSystems, OxeonAppExt, OxeonMod,
+        OxeonPlugin, OxeonSource, UnloadMod,
     };
 }
 
@@ -126,6 +132,9 @@ impl Plugin for OxeonPlugin {
             .init_resource::<ExposedTypes>()
             .init_resource::<OxeonBindings>()
             .init_resource::<LoadedMods>()
+            .init_resource::<PendingMods>()
+            .init_resource::<systems::ModFrame>()
+            .init_resource::<messages::ModMessages>()
             .init_resource::<SourceMods>()
             .init_asset::<OxeonSource>()
             .register_asset_loader(OxeonSourceLoader)
@@ -134,7 +143,12 @@ impl Plugin for OxeonPlugin {
             .add_message::<UnloadMod>()
             .add_message::<ModReport>()
             .add_message::<ModLog>()
-            .add_systems(Update, (apply_mod_sources, compile_mods, run_mods).chain());
+            // Loading changes the other schedules, so it's done in `First`,
+            // while they aren't running.
+            .add_systems(
+                First,
+                (new_frame, apply_mod_sources, compile_mods, install_mods).chain(),
+            );
     }
 
     /// Bindings are generated once every plugin has exposed its types.
@@ -307,7 +321,29 @@ pub struct OxeonMod(pub Handle<OxeonSource>);
 
 /// Mods that compiled, by source asset.
 #[derive(Resource, Default)]
-struct LoadedMods(HashMap<AssetId<OxeonSource>, LoadedMod>);
+struct LoadedMods(HashMap<AssetId<OxeonSource>, Installed>);
+
+/// A loaded mod, and the schedules its systems are in.
+struct Installed {
+    m: Arc<LoadedMod>,
+    schedules: Vec<bevy_ecs::intern::Interned<dyn bevy_ecs::schedule::ScheduleLabel>>,
+}
+
+/// What [`install_mods`] does next, from [`compile_mods`].
+#[derive(Resource, Default)]
+struct PendingMods(Vec<Pending>);
+
+enum Pending {
+    /// A mod compiled: load it, replacing a previous version.
+    Install {
+        id: AssetId<OxeonSource>,
+        path: String,
+        compiled: Box<oxeon_compiler::Compiled>,
+        module: oxeon_runtime::LoadedModule,
+    },
+    /// A mod was removed.
+    Remove(AssetId<OxeonSource>),
+}
 
 /// Adds a mod from its source text, not a file: for editors and
 /// playgrounds that hold the source themselves. A mod with the same name
@@ -443,12 +479,10 @@ fn compile_mods(
     server: Res<AssetServer>,
     bindings: Res<OxeonBindings>,
     runtime: Res<OxeonRuntime>,
-    mut mods: ResMut<LoadedMods>,
+    mods: Res<LoadedMods>,
+    mut pending: ResMut<PendingMods>,
     mut reports: MessageWriter<ModReport>,
-    mut commands: Commands,
-    restart: Res<RestartOnReload>,
 ) {
-    let restart = restart.0;
     // A change can arrive as several events; handle each mod once.
     let mut changed = Vec::new();
     for event in events.read() {
@@ -468,15 +502,8 @@ fn compile_mods(
                 }
             }
             AssetEvent::Removed { id } | AssetEvent::Unused { id } => {
-                if let Some(m) = mods.0.remove(id) {
-                    commands.queue(move |world: &mut World| {
-                        reflect::unregister(world, &m.path);
-                        if restart {
-                            restart_mod(world, &m.path);
-                        } else {
-                            components::remove_mod_resources(world, &m.path);
-                        }
-                    });
+                if mods.0.contains_key(id) {
+                    pending.0.push(Pending::Remove(*id));
                 }
                 changed.retain(|c| c != id);
             }
@@ -534,7 +561,8 @@ fn compile_mods(
         }
         for s in &compiled.systems {
             if let Some(schedule) = &s.schedule
-                && !matches!(schedule.as_str(), "Startup" | "Update")
+                && schedule != "Startup"
+                && systems::schedule(schedule).is_none()
             {
                 bevy_log::warn!(
                     "{path}: `{}` uses the schedule `{schedule}`, which mods can't use yet",
@@ -542,68 +570,8 @@ fn compile_mods(
                 );
             }
         }
-        let instance = runtime
-            .0
-            .load(&compiled.wasm)
-            .and_then(|module| runtime.0.instantiate(&module));
-        match instance {
-            Ok(instance) => {
-                bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
-                reports.write(ModReport::Loaded {
-                    name: path.clone(),
-                    systems: compiled.systems.iter().map(|s| s.name.clone()).collect(),
-                    notes: compiled
-                        .warnings
-                        .iter()
-                        .filter(|w| {
-                            w.severity == oxeon_diagnostics::Severity::Note
-                                || w.code == Some("system_wont_run")
-                        })
-                        .map(|w| w.render_plain(&path, &source.source))
-                        .collect(),
-                });
-                let layouts = compiled
-                    .layouts
-                    .iter()
-                    .map(|l| (l.name.clone(), l.clone()))
-                    .collect();
-                {
-                    let (path, types, layouts) = (
-                        path.clone(),
-                        compiled.types.clone(),
-                        compiled.layouts.clone(),
-                    );
-                    commands.queue(move |world: &mut World| {
-                        reflect::register(world, &path, &types, &layouts);
-                    });
-                }
-                if restart && let Some(old) = mods.0.get(&id) {
-                    let path = old.path.clone();
-                    commands.queue(move |world: &mut World| restart_mod(world, &path));
-                }
-                mods.0.insert(
-                    id,
-                    LoadedMod {
-                        path,
-                        instance,
-                        systems: compiled.systems,
-                        layouts,
-                        command_components: compiled.command_components,
-                        log_sites: compiled.log_sites,
-                        has_plugin: compiled
-                            .functions
-                            .iter()
-                            .any(|f| f.name == "plugin" && f.params.len() == 1),
-                        last_run: HashMap::new(),
-                        cursors: HashMap::new(),
-                        messages_seen: HashMap::new(),
-                        started: false,
-                        disabled: false,
-                        disabled_systems: Default::default(),
-                        failures: Vec::new(),
-                    },
-                );
-            }
+        let module = match runtime.0.load(&compiled.wasm) {
+            Ok(module) => module,
             Err(e) => {
                 bevy_log::error!("{path}: {e}");
                 reports.write(ModReport::CompileFailed {
@@ -611,128 +579,222 @@ fn compile_mods(
                     errors: vec![e.to_string()],
                     kept_previous: mods.0.contains_key(&id),
                 });
+                continue;
             }
-        }
+        };
+        bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
+        reports.write(ModReport::Loaded {
+            name: path.clone(),
+            systems: compiled.systems.iter().map(|s| s.name.clone()).collect(),
+            notes: compiled
+                .warnings
+                .iter()
+                .filter(|w| {
+                    w.severity == oxeon_diagnostics::Severity::Note
+                        || w.code == Some("system_wont_run")
+                })
+                .map(|w| w.render_plain(&path, &source.source))
+                .collect(),
+        });
+        pending.0.push(Pending::Install {
+            id,
+            path,
+            compiled: Box::new(compiled),
+            module,
+        });
     }
 }
 
-/// Runs each loaded mod's systems for this frame. A failed call changes
-/// nothing, and what failed never runs again: the [`ModFailurePolicy`]
-/// says whether the game panics, or the mod or the system stops.
-fn run_mods(world: &mut World) {
-    world
-        .get_resource_or_init::<messages::ModMessages>()
-        .new_frame();
-    let policy = world.get_resource_or_init::<ModFailurePolicy>().clone();
-    // A mod's panic carried into the game: raised once the mods are back in
-    // the world, so a game that catches it can go on.
-    let mut panic = None;
-    world.resource_scope(|world, mut mods: Mut<LoadedMods>| {
-        let bindings = world.resource::<OxeonBindings>().clone();
-        for m in mods.0.values_mut() {
-            if panic.is_some() {
-                // A panic stops the frame there, as in Rust.
-                break;
-            }
-            if m.disabled {
-                continue;
-            }
-            let first_run = !m.started;
-            if first_run
-                && m.has_plugin
-                && let Err(e) = bridge::run_plugin(world, m)
-            {
-                // Nothing runs without its `plugin`.
-                if let Err(p) = failed(world, &policy, m, "plugin", e) {
-                    panic = Some(p);
-                }
-                m.disabled = true;
-                continue;
-            }
-            m.started = true;
-            for system in m.systems.clone() {
-                let runs = match system.schedule.as_deref() {
-                    Some("Update") => true,
-                    Some("Startup") => first_run,
-                    _ => false,
-                };
-                if !runs || m.disabled_systems.contains(&system.name) {
-                    continue;
-                }
-                if let Err(e) = bridge::run_system(world, &bindings, m, &system) {
-                    match failed(world, &policy, m, &system.name, e) {
-                        Ok(FailureAction::DisableSystem) => {
-                            m.disabled_systems.insert(system.name.clone());
-                        }
-                        Ok(_) => m.disabled = true,
-                        // The mod stops, then the game panics.
-                        Err(p) => {
-                            m.disabled = true;
-                            panic = Some(p);
-                        }
+/// Counts frames, and starts the mods' messages' frame.
+fn new_frame(mut frame: ResMut<systems::ModFrame>, mut messages: ResMut<messages::ModMessages>) {
+    frame.0 += 1;
+    messages.new_frame();
+}
+
+/// Loads what [`compile_mods`] compiled: removes the previous version's
+/// systems, runs `plugin` and the `Startup` systems, and adds the others to
+/// their schedules.
+fn install_mods(world: &mut World) {
+    let pending = std::mem::take(&mut world.resource_mut::<PendingMods>().0);
+    let restart = world.resource::<RestartOnReload>().0;
+    for p in pending {
+        match p {
+            Pending::Remove(id) => {
+                if let Some(old) = world.resource_mut::<LoadedMods>().0.remove(&id) {
+                    uninstall(world, &old);
+                    old.m.status.remove(&old.m.path);
+                    reflect::unregister(world, &old.m.path);
+                    if restart {
+                        restart_mod(world, &old.m.path);
+                    } else {
+                        components::remove_mod_resources(world, &old.m.path);
                     }
-                    // The mod's later systems may count on what this one
-                    // didn't do: none runs until next frame.
-                    break;
                 }
             }
+            Pending::Install {
+                id,
+                path,
+                compiled,
+                module,
+            } => {
+                if let Some(old) = world.resource_mut::<LoadedMods>().0.remove(&id) {
+                    uninstall(world, &old);
+                    if restart {
+                        restart_mod(world, &old.m.path);
+                    }
+                }
+                let installed = install(world, path, *compiled, module);
+                world.resource_mut::<LoadedMods>().0.insert(id, installed);
+            }
         }
-        let status = mods
-            .0
-            .values()
-            .map(|m| {
-                let mut disabled_systems: Vec<String> =
-                    m.disabled_systems.iter().cloned().collect();
-                disabled_systems.sort();
-                let health = ModHealth {
-                    running: !m.disabled,
-                    disabled_systems,
-                    failures: m.failures.clone(),
-                };
-                (m.path.clone(), health)
-            })
-            .collect();
-        world.resource_mut::<ModStatus>().set(status);
-    });
-    if let Some(panic) = panic {
-        // As a panic in the game's own system would: the game can catch it,
-        // and see what it was, like any other.
-        std::panic::panic_any(panic);
     }
 }
 
-/// Asks the policy what to do about a failed call, and reports both; for
-/// [`FailureAction::Panic`], the panic to raise.
-fn failed(
+/// Takes a mod's systems out of their schedules.
+fn uninstall(world: &mut World, old: &Installed) {
+    for label in &old.schedules {
+        let _ = world.try_schedule_scope(*label, |world, schedule| {
+            let _ = schedule.remove_systems_in_set(
+                systems::ModSet(old.m.path.clone()),
+                world,
+                bevy_ecs::schedule::ScheduleCleanupPolicy::RemoveSystemsOnly,
+            );
+        });
+    }
+}
+
+fn install(
     world: &mut World,
-    policy: &ModFailurePolicy,
-    m: &mut bridge::LoadedMod,
-    system: &str,
-    e: failures::CallFailure,
-) -> Result<FailureAction, ModPanic> {
-    let mut failure = ModFailure {
-        name: m.path.clone(),
-        system: system.to_owned(),
-        kind: e.kind,
-        error: e.message,
-        action: ModFailurePolicy::strict(e.kind),
-    };
-    failure.action = policy.decide(&failure);
-    let (path, error) = (&m.path, &failure.error);
-    match failure.action {
-        FailureAction::Panic => {
-            m.failures.push(failure.clone());
-            return Err(ModPanic { failure });
+    path: String,
+    compiled: oxeon_compiler::Compiled,
+    module: oxeon_runtime::LoadedModule,
+) -> Installed {
+    let runtime = world.resource::<OxeonRuntime>().0.clone();
+    let bindings = world.resource::<OxeonBindings>().clone();
+    let registry = world.resource::<AppTypeRegistry>().clone();
+    reflect::register(world, &path, &compiled.types, &compiled.layouts);
+    let layouts: HashMap<String, oxeon_compiler::Layout> = compiled
+        .layouts
+        .iter()
+        .map(|l| (l.name.clone(), l.clone()))
+        .collect();
+    // What the mod's commands name, resolved now, while the world can
+    // register the mod's components.
+    let mut components_used = HashMap::new();
+    let mut message_fns = HashMap::new();
+    let mut message_types = HashMap::new();
+    for name in &compiled.command_components {
+        if let Some(&type_id) = bindings.messages.get(name) {
+            message_types.insert(name.clone(), type_id);
+            if let Some(fns) = world
+                .get_resource::<messages::MessageFnsMap>()
+                .and_then(|f| f.0.get(&type_id).copied())
+            {
+                message_fns.insert(name.clone(), fns);
+            }
+            continue;
         }
-        FailureAction::DisableSystem => {
-            bevy_log::error!("{path}: `{system}` failed, so it's disabled: {error}");
-        }
-        FailureAction::DisableMod => {
-            bevy_log::error!("{path}: `{system}` failed, so the mod is disabled: {error}");
+        let resolved = components::ComponentRef::resolve(
+            world,
+            &registry.read(),
+            &bindings,
+            &path,
+            &layouts,
+            name,
+        );
+        components_used.insert(name.clone(), resolved);
+    }
+    // The game's messages the mod reads, too.
+    for s in &compiled.systems {
+        for p in &s.params {
+            if let oxeon_compiler::SystemParam::Messages { ty, .. } = p
+                && let Some(&type_id) = bindings.messages.get(ty)
+                && let Some(fns) = world
+                    .get_resource::<messages::MessageFnsMap>()
+                    .and_then(|f| f.0.get(&type_id).copied())
+            {
+                message_fns.insert(ty.clone(), fns);
+                message_types.insert(ty.clone(), type_id);
+            }
         }
     }
-    let action = failure.action;
-    m.failures.push(failure.clone());
-    world.write_message(ModReport::Failed(failure));
-    Ok(action)
+    let m = Arc::new(LoadedMod {
+        path: path.clone(),
+        runtime,
+        module,
+        pool: Mutex::new(Vec::new()),
+        systems: compiled.systems.clone(),
+        layouts,
+        command_components: compiled.command_components,
+        components: components_used,
+        message_fns,
+        message_types,
+        log_sites: compiled.log_sites,
+        has_plugin: compiled
+            .functions
+            .iter()
+            .any(|f| f.name == "plugin" && f.params.len() == 1),
+        health: Mutex::new(bridge::Health::default()),
+        status: world.resource::<ModStatus>().clone(),
+    });
+    m.publish(&bridge::Health::default());
+    let mut installed = Installed {
+        m: m.clone(),
+        schedules: Vec::new(),
+    };
+    let frame = world.resource::<systems::ModFrame>().0;
+    if m.has_plugin
+        && let Err(e) = bridge::run_plugin(world, &m)
+    {
+        // Nothing runs without its `plugin`.
+        report(world, &m, "plugin", e, frame);
+        return installed;
+    }
+    // `Startup` systems run now, in order, before the mod's first frame.
+    for info in m.systems.iter() {
+        if info.schedule.as_deref() != Some("Startup") {
+            continue;
+        }
+        let mut system = systems::build(world, &bindings, &m, info);
+        system.initialize(world);
+        let _ = system.run((), world);
+    }
+    for info in m.systems.iter() {
+        let Some(label) = info.schedule.as_deref().and_then(systems::schedule) else {
+            continue;
+        };
+        let system = systems::build(world, &bindings, &m, info);
+        let mut config = system
+            .in_set(ModSystems)
+            .in_set(systems::ModSet(path.clone()))
+            .in_set(systems::ModSystemSet(path.clone(), info.name.clone()));
+        for first in &info.after {
+            config = config.after(systems::ModSystemSet(path.clone(), first.clone()));
+        }
+        world
+            .resource_mut::<bevy_ecs::schedule::Schedules>()
+            .add_systems(label, config);
+        if !installed.schedules.contains(&label) {
+            installed.schedules.push(label);
+        }
+    }
+    installed
+}
+
+/// Reports a failure outside a system (in `plugin`), or panics with it.
+fn report(world: &mut World, m: &LoadedMod, system: &str, e: failures::CallFailure, frame: u64) {
+    let policy = world.resource::<ModFailurePolicy>().clone();
+    let failed = systems::decide(m, system, e, &policy, frame);
+    // `plugin` failing stops the mod whatever the policy says.
+    {
+        let mut health = m.health.lock().expect("not poisoned");
+        health.disabled = true;
+        m.publish(&health);
+    }
+    match failed {
+        Ok(failure) => {
+            world.write_message(ModReport::Failed(failure));
+        }
+        Err(panic) => std::panic::panic_any(panic),
+    }
 }

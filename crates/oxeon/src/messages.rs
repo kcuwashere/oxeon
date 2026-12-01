@@ -10,8 +10,10 @@
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
 
+use bevy_ecs::component::ComponentId;
 use bevy_ecs::message::{Message, MessageCursor, Messages};
 use bevy_ecs::prelude::*;
+use bevy_ecs::ptr::Ptr;
 use bevy_reflect::{FromReflect, PartialReflect, Reflect};
 use oxeon_compiler::Layout;
 
@@ -22,8 +24,15 @@ pub(crate) type Cursor = Box<dyn Any + Send + Sync>;
 #[derive(Clone, Copy)]
 pub(crate) struct MessageFns {
     pub new_cursor: fn() -> Cursor,
+    /// The component id of the `Messages<M>` resource (a component on its
+    /// own entity), if the game added the message type.
+    pub resource: fn(&World) -> Option<ComponentId>,
     /// The messages after the cursor, as reflected values.
-    pub read: fn(&World, &mut Cursor) -> Vec<Box<dyn PartialReflect>>,
+    ///
+    /// # Safety
+    ///
+    /// `messages` points at the `Messages<M>` resource of this type.
+    pub read: unsafe fn(Ptr<'_>, &mut Cursor) -> Vec<Box<dyn PartialReflect>>,
     /// Sends a message built from a reflected value; false if it doesn't
     /// convert.
     pub write: fn(&mut World, &dyn PartialReflect) -> bool,
@@ -35,10 +44,14 @@ impl MessageFns {
     pub fn of<M: Message + Reflect + FromReflect>() -> Self {
         MessageFns {
             new_cursor: || Box::new(MessageCursor::<M>::default()),
-            read: |world, cursor| {
-                let Some(messages) = world.get_resource::<Messages<M>>() else {
-                    return Vec::new();
-                };
+            resource: |world| {
+                world
+                    .components()
+                    .get_id(std::any::TypeId::of::<Messages<M>>())
+            },
+            read: |messages, cursor| {
+                // SAFETY: the caller passes a `Messages<M>`.
+                let messages = unsafe { messages.deref::<Messages<M>>() };
                 let cursor = cursor
                     .downcast_mut::<MessageCursor<M>>()
                     .expect("a cursor for this message type");
