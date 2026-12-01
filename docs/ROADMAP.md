@@ -147,7 +147,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Nested and non-primitive fields
 - [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
-- [ ] Per-mod capabilities and a fuel budget per frame
+- [ ] Per-mod capabilities (a fuel budget per mod per frame is done, M7)
 
 ## M5: Mod features
 
@@ -220,7 +220,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Mod systems as real Bevy systems (M4), so Bevy runs them in parallel with the game's and each other's, with Bevy's rules for order; a pool of instances per mod; commands applied together at the sync point; reloading by system set
 - [x] A warning for two systems of a mod whose data conflicts and that have no order between them
 - [ ] A mod system's cost per row back to 0.0.10's (about 15% more since they became Bevy systems): write changed fields in place instead of cloning each component through reflection
-- [ ] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
+- [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
 - [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`

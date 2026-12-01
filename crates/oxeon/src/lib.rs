@@ -96,7 +96,6 @@ pub mod prelude {
 
 /// Adds Oxeon mods to a Bevy app. Requires Bevy's `AssetPlugin`, and its
 /// `TimePlugin` for mods that use `Res<Time>`.
-#[derive(Default)]
 pub struct OxeonPlugin {
     pub runtime: RuntimeConfig,
     /// Where to write the game's bindings (the Oxeon declarations of the
@@ -116,7 +115,31 @@ pub struct OxeonPlugin {
     /// the [`ModFailurePolicy`] resource, which the game can change as it
     /// runs.
     pub failure_policy: ModFailurePolicy,
+    /// The fuel all of a mod's calls in one frame may use together, on top
+    /// of each call's own budget
+    /// ([`RuntimeConfig::fuel_per_instance`](oxeon_runtime::RuntimeConfig)),
+    /// so a mod with many systems can't take more of a frame than one with
+    /// few. A call that finds it used up runs out of fuel, as one that
+    /// spends its own budget does. By default ten calls' worth (100
+    /// million); `None` for no limit.
+    pub fuel_per_frame: Option<u64>,
 }
+
+impl Default for OxeonPlugin {
+    fn default() -> Self {
+        OxeonPlugin {
+            runtime: RuntimeConfig::default(),
+            bindings_file: None,
+            restart_on_reload: false,
+            failure_policy: ModFailurePolicy::default(),
+            fuel_per_frame: Some(100_000_000),
+        }
+    }
+}
+
+/// [`OxeonPlugin::fuel_per_frame`].
+#[derive(Resource)]
+struct FuelPerFrame(Option<u64>);
 
 impl Plugin for OxeonPlugin {
     fn build(&self, app: &mut App) {
@@ -125,6 +148,7 @@ impl Plugin for OxeonPlugin {
         failures::install_panic_hook();
         app.insert_resource(OxeonRuntime(runtime))
             .insert_resource(RestartOnReload(self.restart_on_reload))
+            .insert_resource(FuelPerFrame(self.fuel_per_frame))
             .insert_resource(self.failure_policy.clone())
             .init_resource::<ModStatus>()
             .init_resource::<ModSpawns>()
@@ -735,6 +759,8 @@ fn install(
             .iter()
             .any(|f| f.name == "plugin" && f.params.len() == 1),
         health: Mutex::new(bridge::Health::default()),
+        fuel_per_frame: world.resource::<FuelPerFrame>().0,
+        frame_fuel: Mutex::new((0, 0)),
         status: world.resource::<ModStatus>().clone(),
     });
     m.publish(&bridge::Health::default());

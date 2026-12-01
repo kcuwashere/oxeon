@@ -44,6 +44,11 @@ pub(crate) struct LoadedMod {
     /// its `Startup` systems (for the resources it adds).
     pub has_plugin: bool,
     pub health: Mutex<Health>,
+    /// The fuel all its calls in one frame may use together
+    /// ([`crate::OxeonPlugin::fuel_per_frame`]), and what's left of it:
+    /// (frame, fuel left).
+    pub fuel_per_frame: Option<u64>,
+    pub frame_fuel: Mutex<(u64, u64)>,
     /// The game's [`crate::ModStatus`], updated as the health changes.
     pub status: crate::ModStatus,
 }
@@ -63,6 +68,33 @@ pub(crate) struct Health {
 }
 
 impl LoadedMod {
+    /// The fuel a call in `frame` gets: its full `budget`, or what's left
+    /// of the mod's fuel for the frame if that's less. What the call
+    /// doesn't use goes back with [`LoadedMod::return_fuel`].
+    pub fn draw_fuel(&self, frame: u64, budget: u64) -> u64 {
+        let Some(per_frame) = self.fuel_per_frame else {
+            return budget;
+        };
+        let mut f = self.frame_fuel.lock().expect("not poisoned");
+        if f.0 != frame {
+            *f = (frame, per_frame);
+        }
+        let drawn = budget.min(f.1);
+        f.1 -= drawn;
+        drawn
+    }
+
+    /// Gives back what a call in `frame` didn't use.
+    pub fn return_fuel(&self, frame: u64, unused: u64) {
+        if self.fuel_per_frame.is_none() {
+            return;
+        }
+        let mut f = self.frame_fuel.lock().expect("not poisoned");
+        if f.0 == frame {
+            f.1 = f.1.saturating_add(unused);
+        }
+    }
+
     /// An instance for a call: a free one, or a new one.
     pub fn take_instance(&self) -> Result<ModInstance, String> {
         if let Some(instance) = self.pool.lock().expect("not poisoned").pop() {
@@ -280,6 +312,7 @@ pub(crate) fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -
     }
     let kind = match error {
         RuntimeError::OutOfFuel => ModFailureKind::OutOfFuel,
+        RuntimeError::TimedOut(_) => ModFailureKind::TimedOut,
         RuntimeError::OutOfMemory(_) => ModFailureKind::OutOfMemory,
         RuntimeError::Trap(_) => ModFailureKind::Trap,
         _ => ModFailureKind::Host,
@@ -762,6 +795,8 @@ fn spawn(mut commands: Commands) {
             log_sites: compiled.log_sites,
             has_plugin: false,
             health: Mutex::new(Health::default()),
+            fuel_per_frame: None,
+            frame_fuel: Mutex::new((0, 0)),
             status: crate::ModStatus::default(),
         };
         (m, world)

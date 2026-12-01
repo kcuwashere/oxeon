@@ -155,7 +155,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - `Drop`
 - The rest of `std`, such as `HashMap`
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
-- Sandbox: per-mod capabilities and a fuel budget per frame
+- Sandbox: per-mod capabilities
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work
 - Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
@@ -1797,10 +1797,16 @@ Each mod runs in its own WebAssembly instance, with its own linear memory: a Was
 | Limit | Default | Set with |
 |---|---|---|
 | Fuel per call | 10,000,000 | `RuntimeConfig::fuel_per_instance` |
+| Fuel per mod per frame | 100,000,000 | `OxeonPlugin::fuel_per_frame` (`None` for no limit) |
+| Time per call | none | `RuntimeConfig::call_time_limit` (native only) |
 | Memory per mod | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
 | Log arguments per message | 1,024 | fixed |
 
-A mod in an infinite loop runs out of fuel instead of freezing the game. Growing memory past the cap traps.
+A mod in an infinite loop runs out of fuel instead of freezing the game. All of a mod's calls in a frame share its fuel for the frame as well, so a mod with many systems can't take more of a frame than one with few: a call that finds it used up runs out of fuel, with a message saying it was the frame's. (Since a mod's systems can run at the same time, which call that is can change from frame to frame.)
+
+Fuel counts instructions, not time. A call can still be slow while it spends little fuel, say in large copies of memory. A game that needs a hard bound sets `call_time_limit`: a call that runs longer stops (checked about every 10 ms) and fails as `TimedOut`. It's off by default because checking the time costs compiled code a little speed. Browsers can't interrupt WebAssembly, so it only applies natively.
+
+Growing memory past the cap traps.
 
 ### No ambient access
 
@@ -1848,7 +1854,7 @@ if let Err(payload) = result
 
 ### Reports and status
 
-Unless the game panics, each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), and what was done; it's logged at the error level too. The `ModStatus` resource says at any time how each mod is doing: running or not, its disabled systems, and its failures. A failed `plugin` means nothing of the mod can run: the mod stops (or the game panics).
+Unless the game panics, each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `Error`, `OutOfFuel`, `TimedOut`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), and what was done; it's logged at the error level too. The `ModStatus` resource says at any time how each mod is doing: running or not, its disabled systems, and its failures. A failed `plugin` means nothing of the mod can run: the mod stops (or the game panics).
 
 What a mod did in earlier frames stays when it stops: the game can't know which of it belonged together. `ModStatus` and the reports are there for the game to decide what to do about it.
 
@@ -2259,6 +2265,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 Merged, not yet released:
 
 - **Mod systems are Bevy systems** (**breaking**). Each is built at runtime with the data its parameters use as its access, so Bevy runs it in parallel with every system whose data it doesn't conflict with: the game's, other mods', and its own mod's. They follow Bevy's rules for order: systems with no order between them may run in either order, where before they ran in the order they were added. A mod whose systems depend on each other orders them with `.chain()`, `before` or `after`. Their commands and messages are applied at the next sync point, all together, as Bevy applies commands; writes to components and resources take effect when the system returns; a failed call still changes nothing. Mod systems can be in `PreUpdate`, `PostUpdate`, `FixedUpdate` and `Last` too, and are in the `ModSystems` set, which a game orders against its own systems. `Startup` systems run when the mod loads. Each mod keeps a pool of instances, so two of its systems can run at once. `ModStatus` is up to date as soon as a failure happens, even after a mod's panic stopped the frame: its `get` and `iter` return copies (`ModHealth`) instead of references.
+- A fuel budget per mod per frame: all of a mod's calls in a frame share `OxeonPlugin::fuel_per_frame` (100 million by default, ten calls' worth; `None` for no limit), on top of each call's own budget. A call that finds it used up runs out of fuel, with a message saying it was the frame's.
+- `RuntimeConfig::call_time_limit`: a call that runs longer stops, however it spends its fuel (through Wasmtime's epoch interruption, checked about every 10 ms), and fails as the new `ModFailureKind::TimedOut` (`RuntimeError::TimedOut`). Off by default; native only. `ModInstance::refuel_with` gives a call less than its full budget.
 - A warning for two systems of a mod that use the same component, resource or message, one of them changing it, with no order between them (``a` and `b` may run in either order: both use `Health` (`a` changes it)``), with the fix. Queries that can't match the same entities (`With<T>` and `Without<T>`) don't count, nor do `Startup` systems, which run one at a time.
 - Rust's paths for the standard library: `std::vec::Vec`, `std::iter::Map`, `std::ops::Add`, `std::str::FromStr`, `core::option::Option`, `alloc::collections::HashMap` and the rest, from any module. A `std`, `core` or `alloc` path to something Oxeon doesn't have is now an error (E0432, `unresolved import `std::mem::swap``) instead of being accepted and failing later.
 - `use` and structs and enums (with their derives) inside function bodies.

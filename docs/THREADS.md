@@ -1,6 +1,6 @@
 # Threads: plan
 
-How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Step 1 for mods is built.
+How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Steps 1 and 2 for mods are built.
 
 ## Where things stood
 
@@ -72,10 +72,10 @@ Each system a mod's `plugin` adds becomes a Bevy system, built at runtime with B
   - A mod's `Startup` systems run once, there, when it loads, before its first `Update`, since the app's own `Startup` has already run.
 - **Warnings.** The compiler warns about two systems of a mod whose data conflicts and that have no order between them ("may run in either order"), as Bevy's ambiguity detection does for a game.
 
-### Step 2: per-frame budgets
+### Step 2: per-frame budgets (done)
 
-- **Fuel per frame per mod.** Each call keeps its own budget. On top of it, a mod's calls in a frame draw from a frame budget (an atomic counter), so a mod with many systems can't take more of a frame than one with few.
-- **Wall-clock limit.** Wasmtime's epoch interruption stops a call that takes too long, however it spends its fuel. A host thread advances the epoch.
+- **Fuel per frame per mod** (`OxeonPlugin::fuel_per_frame`, 100 million by default). Each call keeps its own budget. On top of it, a call draws its fuel from the mod's budget for the frame and gives back what it didn't use, so a mod with many systems can't take more of a frame than one with few.
+- **Wall-clock limit** (`RuntimeConfig::call_time_limit`, off by default, native only). Wasmtime's epoch interruption stops a call that takes too long, however it spends its fuel. A host thread advances the epoch every 10 ms, only while a limit is set.
 
 ### Step 3: parallel queries
 
@@ -150,7 +150,7 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
    - an instance pool per mod;
    - Bevy's ordering, `ModSystems`, and reloading by set;
    - the warning about unordered conflicting systems.
-2. Per-frame fuel per mod, and epoch interruption.
+2. Per-frame fuel per mod, and epoch interruption (done).
 3. Drop elaboration and a freeing allocator (needed by the standard library too: see [STD.md](STD.md)).
 4. `Send`/`Sync` in the type checker.
 5. Shared memory, atomics and per-thread stacks in code generation; `std::sync::atomic`.

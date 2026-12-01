@@ -10,11 +10,32 @@ use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Val
 /// loop whose body is one instruction costs it about eleven times as much.
 const BACKSTOP: u64 = 16;
 
+/// How often the clock behind [`RuntimeConfig::call_time_limit`] ticks.
+const TICK: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// Shared compilation engine. Cheap to clone; create one per host.
 #[derive(Clone)]
 pub struct Runtime {
     engine: Engine,
     config: RuntimeConfig,
+    /// The thread that advances the engine's epoch, with a time limit; it
+    /// stops when the last clone of the runtime is dropped.
+    _ticker: Option<std::sync::Arc<Ticker>>,
+}
+
+/// Stops the epoch thread when dropped.
+struct Ticker(std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for Ticker {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The epoch ticks a call may run for: its limit, rounded up, and one more
+/// since the first tick may come at once.
+fn deadline_ticks(limit: std::time::Duration) -> u64 {
+    (limit.as_nanos().div_ceil(TICK.as_nanos()) as u64).saturating_add(1)
 }
 
 impl Runtime {
@@ -22,9 +43,28 @@ impl Runtime {
         let mut wasm_config = Config::new();
         wasm_config
             .consume_fuel(true)
+            .epoch_interruption(config.call_time_limit.is_some())
             .cranelift_nan_canonicalization(config.canonicalize_nans);
         let engine = Engine::new(&wasm_config).map_err(|e| RuntimeError::Compile(e.to_string()))?;
-        Ok(Self { engine, config })
+        let ticker = config.call_time_limit.map(|_| {
+            let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let (engine, stopped) = (engine.clone(), stop.clone());
+            std::thread::Builder::new()
+                .name("oxeon-epoch".to_owned())
+                .spawn(move || {
+                    while !stopped.load(std::sync::atomic::Ordering::Relaxed) {
+                        std::thread::sleep(TICK);
+                        engine.increment_epoch();
+                    }
+                })
+                .expect("the epoch thread starts");
+            std::sync::Arc::new(Ticker(stop))
+        });
+        Ok(Self {
+            engine,
+            config,
+            _ticker: ticker,
+        })
     }
 
     /// Compiles a WebAssembly binary (or WAT text) to native code.
@@ -59,6 +99,10 @@ impl Runtime {
         };
         let mut store = Store::new(&self.engine, state);
         store.limiter(|state| &mut state.limits);
+        if let Some(limit) = self.config.call_time_limit {
+            // Setting up its memory runs code too.
+            store.set_epoch_deadline(deadline_ticks(limit));
+        }
         // Before instantiating: setting up memory can use fuel (on some
         // platforms, data segments are copied by compiled code).
         store
@@ -73,6 +117,7 @@ impl Runtime {
             store,
             instance,
             fuel: self.config.fuel_per_instance,
+            time_limit: self.config.call_time_limit,
         };
         instance.refuel()?;
         Ok(instance)
@@ -90,6 +135,7 @@ pub struct ModInstance {
     instance: Instance,
     /// The fuel budget [`ModInstance::refuel`] restores.
     fuel: u64,
+    time_limit: Option<std::time::Duration>,
 }
 
 impl ModInstance {
@@ -119,7 +165,15 @@ impl ModInstance {
         }
         let args: Vec<Val> = args.iter().map(|a| to_val(*a)).collect();
         let mut results: Vec<Val> = ty.results().map(|_| Val::I32(0)).collect();
+        if let Some(limit) = self.time_limit {
+            self.store.set_epoch_deadline(deadline_ticks(limit));
+        }
         if let Err(e) = func.call(&mut self.store, &args, &mut results) {
+            if let (Some(limit), Some(Trap::Interrupt)) =
+                (self.time_limit, e.downcast_ref::<Trap>())
+            {
+                return Err(RuntimeError::TimedOut(limit));
+            }
             let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
                 || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
             let out_of_memory = HostCall::out_of_memory_in(&self.store.data().calls);
@@ -151,17 +205,25 @@ impl ModInstance {
     /// Restores the full fuel budget, e.g. before each system call, so one
     /// call can't use up the budget of the next.
     pub fn refuel(&mut self) -> Result<(), RuntimeError> {
+        self.refuel_with(self.fuel)
+    }
+
+    /// Gives the next call `fuel` (at most the full budget).
+    pub fn refuel_with(&mut self, fuel: u64) -> Result<(), RuntimeError> {
+        let fuel = fuel.min(self.fuel);
         if let Some(global) = self.instance.get_global(&mut self.store, FUEL_GLOBAL) {
             global
-                .set(
-                    &mut self.store,
-                    Val::I64(self.fuel.min(i64::MAX as u64) as i64),
-                )
+                .set(&mut self.store, Val::I64(fuel.min(i64::MAX as u64) as i64))
                 .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
         }
         self.store
-            .set_fuel(self.fuel.saturating_mul(BACKSTOP))
+            .set_fuel(fuel.saturating_mul(BACKSTOP))
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))
+    }
+
+    /// The full budget [`ModInstance::refuel`] gives.
+    pub fn fuel_budget(&self) -> u64 {
+        self.fuel
     }
 
     fn memory(&mut self) -> Result<wasmtime::Memory, RuntimeError> {

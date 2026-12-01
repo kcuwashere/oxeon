@@ -388,6 +388,7 @@ struct Call<'a, 'w, 's, 'q, 'r> {
     time: Option<&'a Time>,
     mod_messages: Option<&'a ModMessages>,
     registry: &'a TypeRegistry,
+    frame: u64,
 }
 
 /// A component's bytes, from a mod component.
@@ -425,6 +426,7 @@ impl Call<'_, '_, '_, '_, '_> {
             time,
             mod_messages,
             registry,
+            frame,
         } = self;
         let host = |e: String| (CallFailure::from(e), Vec::new());
         // The data goes where the module says (after its stack); pointers
@@ -605,15 +607,40 @@ impl Call<'_, '_, '_, '_, '_> {
                 .write_memory(base, &buf)
                 .map_err(|e| host(e.to_string()))?;
         }
-        instance.refuel().map_err(|e| host(e.to_string()))?;
+        // The call's fuel comes out of the mod's fuel for the frame.
+        let budget = instance.fuel_budget();
+        let fuel = m.draw_fuel(frame, budget);
+        let frame_out = |calls| {
+            let per_frame = m.fuel_per_frame.unwrap_or(0);
+            (
+                CallFailure {
+                    kind: ModFailureKind::OutOfFuel,
+                    message: format!(
+                        "the mod used up its fuel for this frame ({per_frame}, `OxeonPlugin::fuel_per_frame`)"
+                    ),
+                },
+                calls,
+            )
+        };
+        if fuel == 0 {
+            return Err(frame_out(Vec::new()));
+        }
+        instance
+            .refuel_with(fuel)
+            .map_err(|e| host(e.to_string()))?;
         // Commands left over from a call that failed are never applied.
         instance.take_host_calls();
         // The call's heap starts after the data: everything a previous call
         // allocated is free again.
         let heap = (base + buf.len()).div_ceil(8) * 8;
         instance.set_global_i32("oxeon_heap", heap as i32);
-        if let Err(e) = instance.call(&system.name, &args) {
+        let result = instance.call(&system.name, &args);
+        m.return_fuel(frame, instance.remaining_fuel());
+        if let Err(e) = result {
             let calls = instance.take_host_calls();
+            if matches!(e, oxeon_runtime::RuntimeError::OutOfFuel) && fuel < budget {
+                return Err(frame_out(calls));
+            }
             return Err((bridge::failure(m, &e, &calls), calls));
         }
         let calls = instance.take_host_calls();
@@ -839,6 +866,7 @@ pub(crate) fn build(
             time: time.as_deref(),
             mod_messages: mod_messages.as_deref(),
             registry: &registry,
+            frame,
         };
         match call.run() {
             Ok(calls) => {

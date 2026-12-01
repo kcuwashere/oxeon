@@ -17,6 +17,9 @@ pub enum ModFailureKind {
     /// It ran too long: it used up its fuel
     /// ([`RuntimeConfig::fuel_per_instance`](oxeon_runtime::RuntimeConfig)).
     OutOfFuel,
+    /// It ran longer than its time limit
+    /// ([`RuntimeConfig::call_time_limit`](oxeon_runtime::RuntimeConfig)).
+    TimedOut,
     /// It allocated more memory than it may have
     /// ([`RuntimeConfig::max_memory_bytes`](oxeon_runtime::RuntimeConfig)).
     OutOfMemory,
