@@ -205,6 +205,18 @@ pub struct ModInstance {
     fuel: u64,
 }
 
+// The host state holds the instance's exports (for `catch`), and the
+// instance's imports hold the host state: a cycle JavaScript's collector
+// can't see through. Dropping the instance breaks it, so the instance and
+// its memory can be freed.
+impl Drop for ModInstance {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.state.try_borrow_mut() {
+            state.exports = None;
+        }
+    }
+}
+
 // SAFETY: without the `atomics` target feature, a wasm32 program has one
 // thread, so these JavaScript handles are never used from another thread.
 // The host (a Bevy resource) needs `Send` and `Sync` to hold them.

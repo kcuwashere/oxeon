@@ -140,6 +140,13 @@ impl ModFailurePolicy {
 /// }
 /// ```
 ///
+/// As after any panic in a Bevy system, the app can't run another frame
+/// (Bevy loses the schedule that was running), so catching it is for
+/// reporting the failure and saving before the game exits: the world is
+/// whole when the panic arrives, and [`ModStatus`] says which mod failed.
+/// A game that must keep running whatever mods do uses
+/// `ModFailurePolicy::Always(FailureAction::DisableMod)` instead.
+///
 /// Its `Display` is the whole message: `mod mods/x.ox: `tick` panicked at
 /// mods/x.ox:3:5: ..`. [`OxeonPlugin`](crate::OxeonPlugin) adds a panic hook
 /// that shows it so (the standard one only shows text payloads), and
