@@ -92,6 +92,38 @@ impl Add<&str> for String {
     }
 }
 
+/// `chars.collect::<String>()`
+impl FromIterator<char> for String {
+    fn from_iter<I: Iterator<Item = char>>(mut iter: I) -> String {
+        let mut s = String::new();
+        while let Some(c) = iter.next() {
+            s.push(c);
+        }
+        s
+    }
+}
+
+/// `words.collect::<String>()`: the pieces of text joined.
+impl<'a> FromIterator<&'a str> for String {
+    fn from_iter<I: Iterator<Item = &'a str>>(mut iter: I) -> String {
+        let mut s = String::new();
+        while let Some(t) = iter.next() {
+            s.push_str(t);
+        }
+        s
+    }
+}
+
+impl FromIterator<String> for String {
+    fn from_iter<I: Iterator<Item = String>>(mut iter: I) -> String {
+        let mut s = String::new();
+        while let Some(t) = iter.next() {
+            s.push_str(t.as_str());
+        }
+        s
+    }
+}
+
 /// `a += b`: adds `b` at the end of `a`.
 impl AddAssign<&str> for String {
     fn add_assign(&mut self, s: &str) { self.push_str(s); }
@@ -107,9 +139,9 @@ impl str {
     /// A `String` with a copy of the text.
     pub fn to_owned(&self) -> String { String::from(self) }
     /// Its characters, in order.
-    pub fn chars(&self) -> text::Chars { text::Chars { s: self, i: 0 } }
+    pub fn chars(&self) -> text::Chars { text::Chars { s: self, i: 0, end: __str_len(self) } }
     /// Its UTF-8 bytes, in order.
-    pub fn bytes(&self) -> text::Bytes { text::Bytes { s: self, i: 0 } }
+    pub fn bytes(&self) -> text::Bytes { text::Bytes { s: self, i: 0, end: __str_len(self) } }
     /// The pieces between each `sep`.
     pub fn split(&self, sep: char) -> text::Split { text::Split { s: self, at: 0, sep: sep, done: false } }
     /// Its lines (split at `'\n'`).
@@ -497,11 +529,11 @@ pub mod text {
     }
 
     /// The characters of a `&str`: `s.chars()`.
-    pub struct Chars<'a> { pub s: &'a str, pub i: usize }
+    pub struct Chars<'a> { pub s: &'a str, pub i: usize, pub end: usize }
     impl<'a> Iterator for Chars<'a> {
         type Item = char;
         fn next(&mut self) -> Option<char> {
-            if self.i >= __str_len(self.s) {
+            if self.i >= self.end {
                 return None;
             }
             let (c, n) = decode(__str_ptr(self.s) + self.i);
@@ -509,18 +541,46 @@ pub mod text {
             Some(c)
         }
     }
+    impl<'a> DoubleEndedIterator for Chars<'a> {
+        type Item = char;
+        fn next_back(&mut self) -> Option<char> {
+            if self.i >= self.end {
+                return None;
+            }
+            // Back over continuation bytes (`0b10xxxxxx`) to the start of
+            // the last character.
+            let base = __str_ptr(self.s);
+            let mut at = self.end - 1;
+            while at > self.i && (byte(base + at) & 0xC0) == 0x80 {
+                at -= 1;
+            }
+            let (c, _) = decode(base + at);
+            self.end = at;
+            Some(c)
+        }
+    }
 
     /// The bytes of a `&str`: `s.bytes()`.
-    pub struct Bytes<'a> { pub s: &'a str, pub i: usize }
+    pub struct Bytes<'a> { pub s: &'a str, pub i: usize, pub end: usize }
     impl<'a> Iterator for Bytes<'a> {
         type Item = u8;
         fn next(&mut self) -> Option<u8> {
-            if self.i >= __str_len(self.s) {
+            if self.i >= self.end {
                 return None;
             }
             let b = byte(__str_ptr(self.s) + self.i);
             self.i += 1;
             Some(b)
+        }
+    }
+    impl<'a> DoubleEndedIterator for Bytes<'a> {
+        type Item = u8;
+        fn next_back(&mut self) -> Option<u8> {
+            if self.i >= self.end {
+                return None;
+            }
+            self.end -= 1;
+            Some(byte(__str_ptr(self.s) + self.end))
         }
     }
 

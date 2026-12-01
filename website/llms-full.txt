@@ -1249,8 +1249,8 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 `Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
-- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on ranges.
-- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into a `Vec`: `let v: Vec<i32> = it.collect();` or `it.collect::<Vec<_>>()`).
+- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map` of those.
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`; `let v: Vec<i32> = it.collect();` or `it.collect::<String>()`).
 
 ```rust
 struct Countdown {
@@ -1283,7 +1283,7 @@ pub fn totals() -> u32 {
 }
 ```
 
-`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Not yet: `cloned`/`copied`, `rev` on other iterators, `IntoIterator` for your own types, and `collect` into anything but a `Vec`.
+`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). Not yet: `rev` on other adapters (`enumerate`, `zip`, ...), `IntoIterator` for your own types, and `collect` into `Option<Vec<T>>` or `Result<Vec<T>, E>`.
 
 ### Numbers
 
@@ -2115,6 +2115,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `rev()` on any iterator that gives values from both ends: `v.iter().rev()`, `into_iter().rev()`, `s.chars().rev()`, `bytes()`, `map(..).rev()`, and your own types that implement `DoubleEndedIterator` (`next_back`).
+- `collect()` into a `String` (from `char`s, `&str`s or `String`s), a `HashMap` (from pairs), a `HashSet`, or your own `FromIterator` type, as well as a `Vec`. `_` in a type is inferred (`Vec<_>`, `collect::<HashMap<_, _>>()`), and `collect()` with nothing saying what it makes is Rust's E0282.
 - Functions as values: a function, method, trait method or tuple constructor goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Shape::area)`, `map(Some)`, `map(ToString::to_string)`, `map(String::from)`, `map(Into::into)`). `fn` pointers (`fn(i32) -> i32`) hold functions and closures that capture nothing, in variables, struct fields and `Vec`s, and compare with `==`. Rust's errors for a function with the wrong signature (`E0593`, `E0631`).
 - Float constants: `f64::MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN` (and `f32`'s), and `std::f32::consts` / `std::f64::consts` (`PI`, `TAU`, `E`, ...).
 - A `Formatter` knows its placeholder's spec (`width`, `precision`, `fill`, `align`, `alternate`, `sign_plus`), and `f.pad(text)` pads and cuts text as it says, so `{:>8}` works on your own types that use it.
@@ -4605,7 +4607,7 @@ fn main() {
 3
 ```
 
-Adapters make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` and, on ranges, `rev`. Nothing happens until something consumes them: `for`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` or `collect`.
+Adapters make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` and `rev`, for iterators that give values from both ends (ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, and `map` of those). Nothing happens until something consumes them: `for`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` or `collect`.
 
 ```rust
 fn main() {
@@ -4622,7 +4624,22 @@ fn main() {
 4 true 120 68
 ```
 
-`sum`, `product` and `collect` need to know the type they make: write it on the variable (`let total: u32 = ..`) or with `::<>` (`.sum::<i32>()`, `.collect::<Vec<_>>()`). `collect` makes a `Vec`.
+`sum`, `product` and `collect` need to know the type they make: write it on the variable (`let total: u32 = ..`) or with `::<>` (`.sum::<i32>()`, `.collect::<Vec<_>>()`). `collect` makes a `Vec`, a `String` (from `char`s or text), a `HashMap` (from pairs) or a `HashSet`:
+
+```rust
+use std::collections::HashMap;
+
+fn main() {
+    let backwards: String = "stressed".chars().rev().collect();
+    let words = vec!["apple", "fig"];
+    let lengths: HashMap<&str, usize> = words.iter().map(|w| (*w, w.len())).collect();
+    println!("{backwards} {:?}", lengths.get("fig"));
+}
+```
+
+```text
+desserts Some(3)
+```
 
 ## 16. Modules and packages
 
@@ -5380,8 +5397,8 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
-- **`Vec`, `HashMap` and `HashSet` are the collections so far**: no `BTreeMap`, `VecDeque` or `BinaryHeap` yet, and `collect()` makes only `Vec`s. A map's `{:?}` and iteration order are unspecified, as in Rust.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
+- **`Vec`, `HashMap` and `HashSet` are the collections so far**: no `BTreeMap`, `VecDeque` or `BinaryHeap` yet. A map's `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
 ### Printing
@@ -5414,10 +5431,9 @@ Lifetime annotations (`fn f<'a>(x: &'a T) -> &'a T`) are accepted but not yet us
 
 Iterators work as in Rust, with most adapters and consumers (see [Closures and iterators](https://oxeon.dev/book/closures-and-iterators/)). Missing so far:
 
-- `cloned()` and `copied()`, so `v.iter().map(|x| *x)` is the way to get values.
-- `rev()` on anything but ranges.
+- `rev()` on adapters other than `map` (`enumerate`, `zip`, `filter`, ...) and on a map's iterators. It works on ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, `map` of those, and your own types that implement `DoubleEndedIterator`.
 - `IntoIterator` for your own types (implementing `Iterator` is enough for `for`).
-- `collect()` into anything but a `Vec`.
+- `collect()` into `Option<Vec<T>>` or `Result<Vec<T>, E>`; `Vec`, `String`, `HashMap`, `HashSet` and your own `FromIterator` types work.
 
 ### Vec
 

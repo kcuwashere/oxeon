@@ -73,6 +73,11 @@ pub trait Iterator {
     fn inspect<F: FnMut(&Self::Item)>(self, f: F) -> iter::Inspect<Self, F> {
         iter::Inspect { iter: self, f: f }
     }
+    /// The values from the end back to the start, for an iterator that
+    /// gives them from both ends (a `DoubleEndedIterator`).
+    fn rev(self) -> iter::Rev<Self> where Self: DoubleEndedIterator {
+        iter::Rev { iter: self }
+    }
     /// An iterator that can look at its next value with `peek`.
     fn peekable(self) -> iter::Peekable<Self, Self::Item> {
         iter::Peekable { iter: self, peeked: None }
@@ -265,14 +270,36 @@ pub trait Iterator {
     fn product<S: Product<Self::Item>>(self) -> S {
         S::product(self)
     }
-    /// The values in a `Vec`: `let v: Vec<i32> = it.collect();` or `it.collect::<Vec<_>>()`.
-    fn collect(mut self) -> Vec<Self::Item> {
+    /// The values gathered into a collection (any `FromIterator`): a
+    /// `Vec`, a `String` from `char`s or text, a `HashMap` from pairs, a
+    /// `HashSet`. `let v: Vec<i32> = it.collect();` or
+    /// `it.collect::<String>()`.
+    fn collect<B: FromIterator<Self::Item>>(self) -> B {
+        B::from_iter(self)
+    }
+}
+
+/// A collection `Iterator::collect` can build from values of `A`.
+pub trait FromIterator<A> {
+    fn from_iter<I: Iterator<Item = A>>(iter: I) -> Self;
+}
+
+impl<T> FromIterator<T> for Vec<T> {
+    fn from_iter<I: Iterator<Item = T>>(mut iter: I) -> Vec<T> {
         let mut out = Vec::new();
-        while let Some(x) = self.next() {
+        while let Some(x) = iter.next() {
             out.push(x);
         }
         out
     }
+}
+
+/// An iterator that also gives its values from the end, as Rust's
+/// `DoubleEndedIterator`: `rev()` needs one.
+pub trait DoubleEndedIterator {
+    type Item;
+    /// The last value, or `None` when there are no more (from either end).
+    fn next_back(&mut self) -> Option<Self::Item>;
 }
 
 /// A type that values of `A` add up to (`Iterator::sum`): each number
@@ -308,6 +335,25 @@ impl<T: Step> Iterator for Range<T> {
     type Item = T;
     fn next(&mut self) -> Option<T> {
         if self.start.before(&self.end) { Some(self.start.step()) } else { None }
+    }
+}
+
+impl<T: Step> DoubleEndedIterator for Range<T> {
+    type Item = T;
+    fn next_back(&mut self) -> Option<T> {
+        if self.start.before(&self.end) { Some(self.end.step_back()) } else { None }
+    }
+}
+
+impl<T: Step> DoubleEndedIterator for RangeInclusive<T> {
+    type Item = T;
+    fn next_back(&mut self) -> Option<T> {
+        if self.exhausted { return None; }
+        if self.start.before(&self.end) {
+            return Some(self.end.take_back());
+        }
+        self.exhausted = true;
+        if self.end.before(&self.start) { None } else { Some(self.end.take_back()) }
     }
 }
 
@@ -371,6 +417,24 @@ pub mod iter {
                 Some(x) => Some((self.f)(x)),
                 None => None,
             }
+        }
+    }
+    impl<I: DoubleEndedIterator, F: FnMut(I::Item) -> B, B> DoubleEndedIterator for Map<I, F, B> {
+        type Item = B;
+        fn next_back(&mut self) -> Option<B> {
+            match self.iter.next_back() {
+                Some(x) => Some((self.f)(x)),
+                None => None,
+            }
+        }
+    }
+
+    /// The values from the end back to the start: `it.rev()`.
+    pub struct Rev<I> { pub iter: I }
+    impl<I: DoubleEndedIterator> Iterator for Rev<I> {
+        type Item = I::Item;
+        fn next(&mut self) -> Option<I::Item> {
+            self.iter.next_back()
         }
     }
 
@@ -589,25 +653,51 @@ pub mod iter {
             Some(s)
         }
     }
-    pub struct Iter<'a, T> { pub v: &'a Vec<T>, pub i: usize }
+    /// `v.iter()`: references to a list's elements, from `i` up to (not
+    /// including) `end`.
+    pub struct Iter<'a, T> { pub v: &'a Vec<T>, pub i: usize, pub end: usize }
     impl<'a, T> Iterator for Iter<'a, T> {
         type Item = &'a T;
         fn next(&mut self) -> Option<&'a T> {
+            if self.i >= self.end {
+                return None;
+            }
             let item = self.v.get(self.i);
             self.i += 1;
             item
         }
     }
+    impl<'a, T> DoubleEndedIterator for Iter<'a, T> {
+        type Item = &'a T;
+        fn next_back(&mut self) -> Option<&'a T> {
+            if self.i >= self.end {
+                return None;
+            }
+            self.end -= 1;
+            self.v.get(self.end)
+        }
+    }
 
     /// `v.into_iter()`: a list's elements, moved out of it.
-    pub struct IntoIter<T> { pub v: Vec<T>, pub i: usize }
+    pub struct IntoIter<T> { pub v: Vec<T>, pub i: usize, pub end: usize }
     impl<T> Iterator for IntoIter<T> {
         type Item = T;
         fn next(&mut self) -> Option<T> {
-            if self.i < self.v.len() {
+            if self.i < self.end {
                 let item = self.v.read_at(self.i);
                 self.i += 1;
                 Some(item)
+            } else {
+                None
+            }
+        }
+    }
+    impl<T> DoubleEndedIterator for IntoIter<T> {
+        type Item = T;
+        fn next_back(&mut self) -> Option<T> {
+            if self.i < self.end {
+                self.end -= 1;
+                Some(self.v.read_at(self.end))
             } else {
                 None
             }

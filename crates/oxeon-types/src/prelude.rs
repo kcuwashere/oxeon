@@ -147,9 +147,9 @@ impl<T> Vec<T> {
     /// Removes every element.
     pub fn clear(&mut self) { self.len = 0; }
     /// An iterator over references to the elements.
-    pub fn iter(&self) -> iter::Iter<T> { iter::Iter { v: self, i: 0 } }
+    pub fn iter(&self) -> iter::Iter<T> { iter::Iter { v: self, i: 0, end: self.len } }
     /// An iterator over the elements themselves, using up the list.
-    pub fn into_iter(self) -> iter::IntoIter<T> { iter::IntoIter { v: self, i: 0 } }
+    pub fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
     /// The element at `index`, read out (for `IntoIter`).
     fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
     /// The elements to change, for `for x in v.iter_mut()`.

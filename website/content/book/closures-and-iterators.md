@@ -125,7 +125,7 @@ fn main() {
 3
 ```
 
-Adapters make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` and, on ranges, `rev`. Nothing happens until something consumes them: `for`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` or `collect`.
+Adapters make a new iterator: `map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` and `rev`, for iterators that give values from both ends (ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, and `map` of those). Nothing happens until something consumes them: `for`, `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`, `product` or `collect`.
 
 ```oxeon,program
 fn main() {
@@ -142,4 +142,19 @@ fn main() {
 4 true 120 68
 ```
 
-`sum`, `product` and `collect` need to know the type they make: write it on the variable (`let total: u32 = ..`) or with `::<>` (`.sum::<i32>()`, `.collect::<Vec<_>>()`). `collect` makes a `Vec`.
+`sum`, `product` and `collect` need to know the type they make: write it on the variable (`let total: u32 = ..`) or with `::<>` (`.sum::<i32>()`, `.collect::<Vec<_>>()`). `collect` makes a `Vec`, a `String` (from `char`s or text), a `HashMap` (from pairs) or a `HashSet`:
+
+```oxeon,program
+use std::collections::HashMap;
+
+fn main() {
+    let backwards: String = "stressed".chars().rev().collect();
+    let words = vec!["apple", "fig"];
+    let lengths: HashMap<&str, usize> = words.iter().map(|w| (*w, w.len())).collect();
+    println!("{backwards} {:?}", lengths.get("fig"));
+}
+```
+
+```text,output
+desserts Some(3)
+```

@@ -613,6 +613,28 @@ pub mod std {
             }
         }
 
+        /// `pairs.collect::<HashMap<_, _>>()`: a later pair's value
+        /// replaces an earlier one's with the same key.
+        impl<K, V> crate::FromIterator<(K, V)> for HashMap<K, V> {
+            fn from_iter<I: crate::Iterator<Item = (K, V)>>(mut iter: I) -> HashMap<K, V> {
+                let mut map = HashMap::new();
+                while let Some((k, v)) = iter.next() {
+                    map.insert(k, v);
+                }
+                map
+            }
+        }
+
+        impl<T> crate::FromIterator<T> for HashSet<T> {
+            fn from_iter<I: crate::Iterator<Item = T>>(mut iter: I) -> HashSet<T> {
+                let mut set = HashSet::new();
+                while let Some(x) = iter.next() {
+                    set.insert(x);
+                }
+                set
+            }
+        }
+
         impl<T: super::fmt::Debug> super::fmt::Debug for HashSet<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 f.write_str("{")?;

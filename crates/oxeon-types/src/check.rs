@@ -137,6 +137,15 @@ pub enum Ty {
     Unknown,
 }
 
+/// A call of a function with bounded type parameters: the function, its
+/// generics, their variables at this call, and the call's span.
+struct BoundedCall {
+    def: DefId,
+    generics: Vec<DefId>,
+    map: HashMap<DefId, Ty>,
+    span: Span,
+}
+
 /// Whether two array lengths can be the same type's (an unknown length
 /// matches any).
 fn lengths_match(a: u64, b: u64) -> bool {
@@ -2287,6 +2296,10 @@ struct FnCx<'t, 'a> {
     array_methods: Vec<Span>,
     string_derefs: Vec<Span>,
     fn_pointers: Vec<Span>,
+    /// Calls with bounded type arguments, for [`FnCx::infer_from_impls`]
+    /// again once the whole function is checked, and E0282 if they're
+    /// unknown.
+    bounded_calls: Vec<BoundedCall>,
     /// Set while checking a call's callee when it's a path: a function
     /// named there takes the call's type arguments, not its own.
     callee_path: bool,
@@ -2344,6 +2357,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             array_methods: Vec::new(),
             string_derefs: Vec::new(),
             fn_pointers: Vec::new(),
+            bounded_calls: Vec::new(),
             callee_path: false,
             string_methods: Vec::new(),
             slice_coercions: Vec::new(),
@@ -2361,8 +2375,60 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
-    fn lower(&self, ty: &ast::Ty) -> Ty {
-        self.t.lower(ty, &self.self_ty, &self.allowed)
+    /// A written type, with a fresh inference variable for each `_`
+    /// (`Vec<_>`), as Rust infers them.
+    fn lower(&mut self, ty: &ast::Ty) -> Ty {
+        let lowered = self.t.lower(ty, &self.self_ty, &self.allowed);
+        self.fill_holes(ty, lowered)
+    }
+
+    /// `ty` (lowered from `ast`) with the `Unknown` where `ast` has `_`
+    /// replaced by fresh variables.
+    fn fill_holes(&mut self, ast: &ast::Ty, ty: Ty) -> Ty {
+        match (&ast.kind, ty) {
+            (TyKind::Infer, Ty::Unknown) => self.fresh(VarKind::General),
+            (TyKind::Ref { ty: a, .. }, Ty::Ref(m, t)) => {
+                Ty::Ref(m, Box::new(self.fill_holes(a, *t)))
+            }
+            (TyKind::Slice(a), Ty::Slice(t)) => Ty::Slice(Box::new(self.fill_holes(a, *t))),
+            (TyKind::Array { elem, .. }, Ty::Array(t, n)) => {
+                Ty::Array(Box::new(self.fill_holes(elem, *t)), n)
+            }
+            (TyKind::Tuple(asts), Ty::Tuple(ts)) if asts.len() == ts.len() => Ty::Tuple(
+                asts.iter()
+                    .zip(ts)
+                    .map(|(a, t)| self.fill_holes(a, t))
+                    .collect(),
+            ),
+            (TyKind::Path(path), ty @ (Ty::Adt(..) | Ty::Box(_))) => {
+                let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+                    path.segments.last().and_then(|s| s.args.as_ref())
+                else {
+                    return ty;
+                };
+                let asts: Vec<&ast::Ty> = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        ast::GenericArg::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                match ty {
+                    Ty::Box(t) if asts.len() == 1 => {
+                        Ty::Box(Box::new(self.fill_holes(asts[0], *t)))
+                    }
+                    Ty::Adt(d, ts) if asts.len() == ts.len() => Ty::Adt(
+                        d,
+                        asts.iter()
+                            .zip(ts)
+                            .map(|(a, t)| self.fill_holes(a, t))
+                            .collect(),
+                    ),
+                    ty => ty,
+                }
+            }
+            (_, ty) => ty,
+        }
     }
 
     // ---- Inference ---------------------------------------------------------
@@ -3140,7 +3206,38 @@ impl<'t, 'a> FnCx<'t, 'a> {
         u
     }
 
-    fn finish(self, out: &mut TypeckResults) {
+    fn finish(mut self, out: &mut TypeckResults) {
+        // `let v: Vec<_> = it.collect();`: the annotation came after the
+        // call. Then what's still unknown needs saying.
+        for BoundedCall {
+            def,
+            generics,
+            map,
+            span,
+        } in std::mem::take(&mut self.bounded_calls)
+        {
+            self.infer_from_impls(def, &generics, &map);
+            let unknown = generics.iter().any(|g| {
+                self.t.trait_bounds.contains_key(g)
+                    && matches!(self.deep(&map[g]), Ty::Infer(v) if self.vars[v as usize].0 == VarKind::General)
+            });
+            if unknown {
+                let help = match self.t.res.def(def).name.as_str() {
+                    "collect" => {
+                        "say what to collect into: `let v: Vec<_> = it.collect();` or `it.collect::<Vec<_>>()`"
+                    }
+                    "sum" | "product" => {
+                        "say the type: `let total: i32 = it.sum();` or `it.sum::<i32>()`"
+                    }
+                    _ => "say the type arguments: `f::<Type>(..)`",
+                };
+                out.diagnostics.push(
+                    Diagnostic::error("type annotations needed", span)
+                        .with_code("E0282")
+                        .with_help(help),
+                );
+            }
+        }
         for (span, ty) in &self.expr_types {
             out.expr_types.insert(*span, self.finalize(ty));
         }
@@ -4921,8 +5018,76 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
         }
+        self.infer_from_impls(def, &generics, &map);
+        if generics.iter().any(|g| self.t.trait_bounds.contains_key(g)) {
+            self.bounded_calls.push(BoundedCall {
+                def,
+                generics: generics.clone(),
+                map: map.clone(),
+                span,
+            });
+        }
         self.check_trait_bounds(&generics, &map, span);
         ret
+    }
+
+    /// A type argument with unsolved parts and a bound only one impl fits:
+    /// the impl decides them, as in Rust. `collect::<Vec<_>>()` on `&i32`s
+    /// is a `Vec<&i32>`, from `impl<T> FromIterator<T> for Vec<T>`.
+    fn infer_from_impls(&mut self, def: DefId, generics: &[DefId], map: &HashMap<DefId, Ty>) {
+        let Some(info) = self.t.fns.get(&def) else {
+            return;
+        };
+        let (self_ty, allowed): (Ty, HashSet<DefId>) = (
+            info.self_ty.clone(),
+            info.generics.iter().copied().collect(),
+        );
+        for g in generics {
+            let ty = self.deep(&map[g]);
+            let Ty::Adt(head, _) = &ty else {
+                continue;
+            };
+            let traits = self.t.trait_bounds.get(g).cloned().unwrap_or_default();
+            for tr in traits {
+                let bound_args: Vec<Ty> = self
+                    .t
+                    .bound_args
+                    .get(&(*g, tr))
+                    .map(|ts| {
+                        ts.iter()
+                            .map(|t| self.t.lower(t, &self_ty, &allowed).subst(map))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let fits: Vec<TraitImpl> = self
+                    .t
+                    .trait_impls
+                    .iter()
+                    .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
+                    .cloned()
+                    .collect();
+                let [imp] = fits.as_slice() else {
+                    continue;
+                };
+                // Something left to decide, on either side.
+                let mut unsolved = false;
+                for t in std::iter::once(&ty).chain(&bound_args) {
+                    let t = self.deep(t);
+                    self.walk_ty(&t, &mut |t| unsolved |= matches!(t, Ty::Infer(_)));
+                }
+                if !unsolved {
+                    continue;
+                }
+                let fresh = self.instantiate(&imp.generics);
+                let imp_self = imp.self_ty.subst(&fresh);
+                self.unify(&imp_self, &ty);
+                for (a, b) in imp.trait_args.iter().zip(&bound_args) {
+                    let a = a.subst(&fresh);
+                    let b = self.deep(b);
+                    self.unify(&a, &b);
+                }
+            }
+        }
     }
 
     /// A function passed where an `Fn(bparams) -> bret` is expected: its
