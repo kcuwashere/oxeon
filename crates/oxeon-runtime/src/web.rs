@@ -246,6 +246,9 @@ impl ModInstance {
             Ok(r) => r,
             Err(e) => {
                 let out_of_memory = HostCall::out_of_memory_in(&self.state.borrow().calls);
+                if let Some(code) = HostCall::exit_in(&self.state.borrow().calls) {
+                    return Err(RuntimeError::Exit(code));
+                }
                 return Err(if self.fuel_left().is_some_and(|f| f < 0) {
                     RuntimeError::OutOfFuel
                 } else if let Some(bytes) = out_of_memory {
@@ -646,6 +649,14 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             } = &mut *st;
             crate::log_caught_panic(calls, start, log_sink);
             0
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "exit",
+        Closure::<dyn FnMut(i32)>::new(move |code: i32| {
+            s.borrow_mut().calls.push(HostCall::Exit { code });
         })
         .into_js_value(),
     );

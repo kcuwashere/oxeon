@@ -318,10 +318,7 @@ fn main() -> ExitCode {
                         }
                         ExitCode::SUCCESS
                     }
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        ExitCode::FAILURE
-                    }
+                    Err(stop) => stop.report("error: ", 1),
                 }
             }
             Err((program, errors)) => report_program(&program, &errors),
@@ -479,18 +476,18 @@ fn run(
     config: oxeon_runtime::RuntimeConfig,
     stats: bool,
     frames: &FrameArgs,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, Stop> {
     use oxeon_runtime::{Runtime, Value};
     let Some(info) = compiled.functions.iter().find(|f| f.name == function) else {
         let available: Vec<&str> = compiled.functions.iter().map(|f| f.name.as_str()).collect();
-        return Err(if available.is_empty() {
+        return Err(Stop::Failed(if available.is_empty() {
             format!("`{function}` isn't a compiled function (nothing in this file is compiled yet)")
         } else {
             format!(
                 "`{function}` isn't a compiled function; available: {}",
                 available.join(", ")
             )
-        });
+        }));
     };
     // In frames, a last integer parameter without an argument is the frame
     // number.
@@ -501,12 +498,12 @@ fn run(
         .filter(|(last, rest)| rest.len() == args.len() && is_integer(last))
         .map(|(last, _)| last.clone());
     if args.len() != info.params.len() && frame_param.is_none() {
-        return Err(format!(
+        return Err(Stop::Failed(format!(
             "`{function}` takes {} argument(s) ({}) but {} were given",
             info.params.len(),
             info.params.join(", "),
             args.len()
-        ));
+        )));
     }
     let values = args
         .iter()
@@ -531,7 +528,7 @@ fn run(
             eprintln!("fuel used: {used} of {budget}");
         }
         let calls = instance.take_host_calls();
-        let results = results.map_err(|e| failure(&e, &calls, &compiled.log_sites))?;
+        let results = outcome(results, &calls, &compiled.log_sites)?;
         return Ok(match (results.first(), &info.result) {
             (Some(value), Some(ty)) => Some(format_value(*value, ty)),
             _ => None,
@@ -566,11 +563,9 @@ fn run(
         let results = instance.call(function, &values);
         most = most.max(budget.saturating_sub(instance.remaining_fuel()));
         let calls = instance.take_host_calls();
-        results.map_err(|e| {
-            format!(
-                "frame {frame}: {}",
-                failure(&e, &calls, &compiled.log_sites)
-            )
+        outcome(results, &calls, &compiled.log_sites).map_err(|stop| match stop {
+            Stop::Failed(m) => Stop::Failed(format!("frame {frame}: {m}")),
+            other => other,
         })?;
         frame += 1;
         if let Some(period) = period {
@@ -598,6 +593,67 @@ fn is_integer(ty: &str) -> bool {
         ty,
         "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
     )
+}
+
+/// How a program's run ended, other than by returning.
+pub(crate) enum Stop {
+    /// It failed (a panic, running out of fuel, ...), or couldn't run.
+    Failed(String),
+    /// It called `std::process::exit(code)`.
+    Exit(i32),
+    /// Its `main` returned `Err`: the error's `Debug` text.
+    Error(String),
+}
+
+impl From<String> for Stop {
+    fn from(message: String) -> Self {
+        Stop::Failed(message)
+    }
+}
+
+impl Stop {
+    /// Says how it ended, as Rust's runtime does, and the status to exit
+    /// with: `failed` for a failure (`prefix` before its message), 1 for
+    /// `main`'s `Err`, and the program's own for `exit`.
+    pub(crate) fn report(self, prefix: &str, failed: u8) -> ExitCode {
+        use std::io::Write;
+        let _ = std::io::stdout().flush();
+        match self {
+            Stop::Failed(message) => {
+                eprintln!("{prefix}{message}");
+                ExitCode::from(failed)
+            }
+            Stop::Error(message) => {
+                eprintln!("Error: {message}");
+                ExitCode::from(1)
+            }
+            Stop::Exit(code) => std::process::exit(code),
+        }
+    }
+}
+
+/// What a call's result means: what it returned, or how it stopped.
+pub(crate) fn outcome(
+    result: Result<Vec<oxeon_runtime::Value>, oxeon_runtime::RuntimeError>,
+    calls: &[oxeon_runtime::HostCall],
+    sites: &[oxeon_compiler::format::Site],
+) -> Result<Vec<oxeon_runtime::Value>, Stop> {
+    use oxeon_compiler::format::{Level, render};
+    match result {
+        Err(oxeon_runtime::RuntimeError::Exit(code)) => Err(Stop::Exit(code)),
+        Err(e) => Err(Stop::Failed(failure(&e, calls, sites))),
+        Ok(values) => {
+            // `main` returned `Err`.
+            let error = oxeon_runtime::HostCall::panic_in(calls)
+                .and_then(|(site, args)| Some((sites.get(site as usize)?, args)))
+                .filter(|(site, _)| site.level == Level::Failure)
+                .map(|(site, args)| render(&site.pieces, args));
+            match error {
+                Some(message) => Err(Stop::Error(message)),
+                None => Ok(values),
+            }
+        }
+    }
 }
 
 /// Why a call failed: its panic's message, if it panicked, or the trap.

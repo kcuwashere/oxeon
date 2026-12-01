@@ -45,6 +45,9 @@ pub enum RuntimeError {
     /// the runtime's memory limit, or WebAssembly's 4 GiB.
     #[error("memory allocation of {0} bytes failed")]
     OutOfMemory(u32),
+    /// The program called `std::process::exit` with this code.
+    #[error("the program exited with status {0}")]
+    Exit(i32),
     #[error("memory access failed: {0}")]
     Memory(String),
     #[error("{0}")]
@@ -263,6 +266,12 @@ pub enum HostCall {
     OutOfMemory {
         bytes: u32,
     },
+    /// `std::process::exit(code)`: the call then traps, and ends with
+    /// [`RuntimeError::Exit`]. It needs no capability (a game refuses it
+    /// from a mod).
+    Exit {
+        code: i32,
+    },
 }
 
 /// Receives each message a mod logs as it logs it (its site and args), in
@@ -274,6 +283,15 @@ impl HostCall {
     pub fn panic_in(calls: &[HostCall]) -> Option<(u32, &[(u32, u64)])> {
         calls.iter().find_map(|c| match c {
             HostCall::Panic { site, args } => Some((*site, args.as_slice())),
+            _ => None,
+        })
+    }
+
+    /// The exit code among `calls`, if the program called
+    /// `std::process::exit`.
+    pub fn exit_in(calls: &[HostCall]) -> Option<i32> {
+        calls.iter().find_map(|c| match c {
+            HostCall::Exit { code } => Some(*code),
             _ => None,
         })
     }
@@ -290,10 +308,13 @@ impl HostCall {
 
 /// Whether a call that trapped inside `oxeon.catch` (`catch_unwind`) is
 /// caught: a panic (or a trap Rust panics on: dividing by zero, an
-/// overflow) is; running out of fuel or memory, a stack overflow, ...
-/// aren't, as Rust doesn't unwind from them either.
+/// overflow) is; running out of fuel or memory, a stack overflow, `exit`,
+/// ... aren't, as Rust doesn't unwind from them either.
 pub(crate) fn catchable(panic_trap: bool, out_of_fuel: bool, calls: &[HostCall]) -> bool {
-    panic_trap && !out_of_fuel && HostCall::out_of_memory_in(calls).is_none()
+    panic_trap
+        && !out_of_fuel
+        && HostCall::out_of_memory_in(calls).is_none()
+        && HostCall::exit_in(calls).is_none()
 }
 
 /// A caught panic's message (the `HostCall::Panic` at or after `start`)

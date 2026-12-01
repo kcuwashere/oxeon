@@ -803,6 +803,16 @@ pub mod std {
         }
     }
 
+    /// The running program: `exit`.
+    pub mod process {
+        /// Ends the program now, with `code` as its exit status, as Rust's
+        /// does. In a mod, it's a failure: a mod can't end the game.
+        pub fn exit(code: i32) -> ! {
+            crate::__exit(code);
+            loop {}
+        }
+    }
+
     /// Comparing: `Ordering`, what `cmp` and `partial_cmp` return.
     pub mod cmp {
         /// How one value compares with another.

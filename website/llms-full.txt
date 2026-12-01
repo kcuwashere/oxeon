@@ -465,7 +465,7 @@ oxeon build
 ./target/asteroids
 ```
 
-The executable is the `oxeon` program with your compiled program appended, so it's as big as `oxeon` (around 28 MB for a release build). What the program prints with `println!` goes to standard output, and the other logging macros to standard error. If it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101, as a Rust program that panics does. Its output is shown when `main` returns, not while it runs.
+The executable is the `oxeon` program with your compiled program appended, so it's as big as `oxeon` (around 28 MB for a release build). What the program prints with `println!` goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if `main` returns `Err`, it prints `Error: ` and the error's `Debug` text and exits with status 1; `std::process::exit(code)` exits with `code`. `oxeon run` ends the same way, except that a failure's status is 1. [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md) plans what's next for standalone programs.
 
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
@@ -1311,6 +1311,10 @@ let die: u8 = rand::random_range(1..=6);
 let jitter = rand::random_range(-0.5..0.5f32);
 let coin = rand::random_bool(0.5);
 ```
+
+### Exiting
+
+`fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. In a mod, either is a failure the game reports.
 
 ### Panics
 
@@ -2209,6 +2213,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Programs end as Rust programs do: `fn main() -> Result<(), E>` (an `Err` prints `Error: ` and its `Debug` text, with status 1) and `std::process::exit(code)`, in `oxeon run`, built executables and the book. In a mod, `exit` is a failure the game reports. Built executables print their output as it's printed, not when `main` returns.
 - A mod's systems run in the order its `add_systems` calls give, as Bevy orders them (`(a, b).chain()`, `a.before(b)`, `a.after(b)`), and otherwise in the order they're added; before, they ran in the order they were written. An order with a cycle is a warning.
 - What happens when a mod fails is the game's choice, and a failure never leaves the game half-changed. A failed call (a panic, an `Err`, running out of fuel or memory, a request the game can't carry out) changes nothing: everything it does is checked before any of it is applied. A failure also ends the mod's frame, so its later systems don't run on top of it, and what failed never runs again (no retries). The `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`) decides: by default (`Strict`) a mod's panic **panics the game**, as a panic in its own Bevy systems would, with a `ModPanic` payload the game can catch with `catch_unwind` or see in a panic hook; any other failure disables the mod. `Always(Panic | DisableMod | DisableSystem)` and `Custom(handler)` choose otherwise. **Breaking:** `ModReport::Disabled` is now `ModReport::Failed(ModFailure)`, with the failure's kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, `Host`) and the action taken. The `ModStatus` resource says how each mod is doing. Every failure is logged.
 - `std::panic::catch_unwind`: a program or mod catches a panic in a closure, as in Rust (`Ok` of what it returns, or `Err` with a `Box<dyn Any + Send>`), and goes on; the panic's message is still logged. Running out of fuel or memory isn't caught. `resume_unwind` and `AssertUnwindSafe` too.
@@ -3867,6 +3872,28 @@ true
 ```
 
 The same `From` impls give `.into()`: `let e: AppError = parse_error.into();`. Numbers convert the same way where no value can be lost, like `i64::from(x)` for an `i32` and `let big: f64 = small.into();` for an `f32`.
+
+### When main fails
+
+`main` can return a `Result` too, so `?` works in it. As in Rust, an `Err` from `main` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as `Error: "too many lives"`:
+
+```rust
+fn lives(n: u32) -> Result<u32, String> {
+    if n > 9 { Err("too many lives".to_string()) } else { Ok(n) }
+}
+
+fn main() -> Result<(), String> {
+    let n = lives(3)?;
+    println!("{n} lives");
+    Ok(())
+}
+```
+
+```text
+3 lives
+```
+
+`std::process::exit(code)` ends a program at once with that status. In a mod, both are failures the game reports: a mod can't end the game.
 
 ## 12. Collections
 

@@ -40,7 +40,7 @@ oxeon build
 ./target/asteroids
 ```
 
-The executable is the `oxeon` program with your compiled program appended, so it's as big as `oxeon` (around 28 MB for a release build). What the program prints with `println!` goes to standard output, and the other logging macros to standard error. If it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101, as a Rust program that panics does. Its output is shown when `main` returns, not while it runs.
+The executable is the `oxeon` program with your compiled program appended, so it's as big as `oxeon` (around 28 MB for a release build). What the program prints with `println!` goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if `main` returns `Err`, it prints `Error: ` and the error's `Debug` text and exits with status 1; `std::process::exit(code)` exits with `code`. `oxeon run` ends the same way, except that a failure's status is 1. [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md) plans what's next for standalone programs.
 
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 

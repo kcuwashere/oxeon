@@ -927,6 +927,13 @@ impl Emitter<'_, '_> {
                 self.emit(I::Call(import));
                 self.store_result(dest, Scalar::I64 { signed: false })
             }
+            Intrinsic::Exit => {
+                let import = self.calls.borrow_mut().import("exit");
+                self.operand(&args[0])?;
+                self.emit(I::Call(import));
+                self.emit(I::Unreachable);
+                Ok(())
+            }
             Intrinsic::Catch(f) => {
                 let Ty::Closure(id, generics) = f else {
                     return Err("catches a panic in something other than a closure".to_owned());

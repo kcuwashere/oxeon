@@ -52,7 +52,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / The language</p>
       <h1>11. Option and Result</h1>
       <p class="doc-lede">Values that may be missing, operations that may fail, and the ? operator.</p>
-      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#option">Option</a></li><li><a href="#result">Result</a></li><li><a href="#the-operator">The ? operator</a></li></ul></nav>
+      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#option">Option</a></li><li><a href="#result">Result</a></li><li><a href="#the-operator">The ? operator</a></li><li><a href="#when-main-fails">When main fails</a></li></ul></nav>
       <article class="prose">
 <h2 id="option">Option</h2>
 <p><code>Option&lt;T&gt;</code> is either <code>Some(value)</code> or <code>None</code>. It&rsquo;s how Oxeon says "maybe": there&rsquo;s no null, so a value that might be missing has a type that says so, and you have to handle <code>None</code> to get at it.</p>
@@ -193,6 +193,23 @@ Err(TooBig(500))
 true</code></pre>
 </figure>
 <p>The same <code>From</code> impls give <code>.into()</code>: <code>let e: AppError = parse_error.into();</code>. Numbers convert the same way where no value can be lost, like <code>i64::from(x)</code> for an <code>i32</code> and <code>let big: f64 = small.into();</code> for an <code>f32</code>.</p>
+<h2 id="when-main-fails">When main fails</h2>
+<p><code>main</code> can return a <code>Result</code> too, so <code>?</code> works in it. As in Rust, an <code>Err</code> from <code>main</code> ends the program with status 1, printing <code>Error: </code> and the error&rsquo;s <code>Debug</code> text, as <code>Error: "too many lives"</code>:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">fn</span> <span class="f">lives</span>(n: <span class="t">u32</span>) -&gt; <span class="t">Result</span>&lt;<span class="t">u32</span>, <span class="t">String</span>&gt; {
+    <span class="k">if</span> n &gt; <span class="n">9</span> { <span class="t">Err</span>(<span class="s">"too many lives"</span>.<span class="f">to_string</span>()) } <span class="k">else</span> { <span class="t">Ok</span>(n) }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">Result</span>&lt;(), <span class="t">String</span>&gt; {
+    <span class="k">let</span> n = <span class="f">lives</span>(<span class="n">3</span>)?;
+    <span class="f">println!</span>(<span class="s">"{n} lives"</span>);
+    <span class="t">Ok</span>(())
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>3 lives</code></pre>
+</figure>
+<p><code>std::process::exit(code)</code> ends a program at once with that status. In a mod, both are failures the game reports: a mod can&rsquo;t end the game.</p>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/enums-and-match/">&larr; 10. Enums and match</a><a href="/book/collections/">12. Collections &rarr;</a></nav>
       </div>
