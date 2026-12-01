@@ -2523,9 +2523,9 @@ Most language work touches the same stages in order. Take a new method on a type
 
 1. **Syntax** (`oxeon-syntax`): only if the feature needs new syntax. Oxeon parses all of Rust's syntax already, so this is rare. Built-in macros like `vec!`, `format!` and `write!` are parsed here.
 2. **Names** (`oxeon-types/src/resolve.rs`): what each name refers to.
-3. **Types** (`oxeon-types/src/check.rs`): inference and checking, with Rust's error messages. When the compiler treats something specially (a derived comparison, a method on an array), the checker records it in `TypeckResults` for the stages after it.
+3. **Types** (`oxeon-types/src/check.rs` and `check/`, a module per construct): inference and checking, with Rust's error messages. When the compiler treats something specially (a derived comparison, a method on an array), the checker records it in `TypeckResults` for the stages after it.
 4. **The prelude** (`oxeon-types/src/*.ox`, `prelude.rs`): library code is Oxeon code, not compiler code, whenever it can be. A new method on `Vec` or `Option` is usually just Oxeon in the prelude, on a few intrinsics (`__alloc`, `__ref`, `__copy`, ...). The prelude is type-checked lazily, only for what a program uses, so code generation calling a prelude function the program doesn't name has to say so (see `check_used_prelude`).
-5. **MIR** (`oxeon-mir/src/build.rs`): lowering to a control-flow graph. The borrow checker runs on it.
+5. **MIR** (`oxeon-mir/src/build.rs` and `build/`, a module per construct): lowering to a control-flow graph. The passes in `oxeon-mir/src/passes.rs` run on it: the borrow checker, then drop elaboration for code generation.
 6. **WebAssembly** (`oxeon-codegen`): only for new kinds of values or instructions.
 
 A function the compiler can't handle yet isn't an error: it's left out with a note ("`f` isn't compiled to WebAssembly yet: ..."), and the rest of the program runs. That keeps half-finished features from breaking programs. The note should say exactly what's missing.

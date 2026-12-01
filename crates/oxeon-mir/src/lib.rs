@@ -20,6 +20,7 @@ pub mod adt;
 pub mod borrowck;
 pub mod build;
 pub mod drops;
+pub mod passes;
 mod pretty;
 
 pub use adt::AdtTable;
@@ -104,7 +105,7 @@ pub fn borrowck_file(
             continue;
         }
         if let Ok(body) = build_fn(cx, f) {
-            errors.extend(borrowck::check(&body, cx.res, cx.types, &cx.adts));
+            errors.extend(passes::analyze(cx, &body));
         }
     }
     let mut closures: Vec<u32> = cx
@@ -116,7 +117,7 @@ pub fn borrowck_file(
     closures.sort();
     for id in closures {
         if let Ok(body) = build_closure(cx, id, &HashMap::default()) {
-            errors.extend(borrowck::check(&body, cx.res, cx.types, &cx.adts));
+            errors.extend(passes::analyze(cx, &body));
         }
     }
     errors.sort_by_key(|d| d.span.start);

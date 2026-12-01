@@ -13,8 +13,8 @@ syntax → types (resolve, check) → mir (build, borrowck, drops) → codegen �
 Inside the crates, three things have grown together that should be apart.
 
 - **Very large modules.**
-  - `oxeon-types/src/check.rs` is 6,199 lines: inference, expressions, patterns, method lookup, coercions, trait impls, formatting checks, conversions, ECS checks and the lazy checking of the prelude, in one `FnCx`.
-  - `oxeon-mir/src/build.rs` is 6,023 lines, with every construct lowered in one `Builder`: expressions, patterns, loops, queries, formatting, intrinsics, drops.
+  - `oxeon-types/src/check.rs` was 6,199 lines: inference, expressions, patterns, method lookup, coercions, trait impls, formatting checks, conversions, ECS checks and the lazy checking of the prelude, in one `FnCx`. (Now split into `check/`, but still one `FnCx`.)
+  - `oxeon-mir/src/build.rs` was 6,023 lines, with every construct lowered in one `Builder`: expressions, patterns, loops, queries, formatting, intrinsics, drops. (Now split into `build/`.)
   - `oxeon-types` (17,834 lines) holds the name resolver, the type checker and the whole standard library.
 - **The standard library is part of the compiler.**
   - Its source is split between Rust string constants (`prelude.rs`: 2,118 lines, much of it generating integer and float methods in a loop) and `.ox` files (`iter.ox`, `text.ox`, `std.ox`, `libm.ox`), all assembled into one text at run time.
@@ -94,18 +94,16 @@ crates/
 
 Moves first, behaviour unchanged, each its own pull request:
 
-- **`check.rs`:**
-  - `check/infer.rs` (variables, unification);
-  - `check/expr.rs`, `check/pat.rs`, `check/call.rs`, `check/method.rs`;
-  - `check/coerce.rs`, `check/traits.rs` (impls, bounds, the method-`where` rule);
-  - `check/fmt.rs` (format strings), `check/convert.rs` (`From`, `TryFrom`, `?`);
-  - `check/lazy.rs` (checking the library on demand).
-  - `FnCx`'s state is split to match: an inference table, the results being collected, and the function's context.
-- **`build.rs`:**
-  - `build/expr.rs`, `build/place.rs`, `build/pat.rs`, `build/control.rs` (loops, `match`, `?`);
-  - `build/call.rs`, `build/fmt.rs`, `build/intrinsics.rs`, `build/scope.rs` (drop scopes);
-  - `build/ecs.rs` (queries and system parameters, moving to `oxeon-ecs`).
-- **MIR passes behind a list:** borrow checking, drop elaboration and future optimizations (constant folding, dead blocks) run from one pass list, each with its own tests, rather than called from the code generator.
+- **`check.rs`** (done) keeps the types (`Ty`, `TypeckResults`) and the tables' definitions; the rest is in `check/`:
+  - `items.rs` (signatures: the `Tables` and their collection), `body.rs` (the walk over bodies, `FnCx`'s setup and `finish`), `lazy.rs` (checking the library on demand);
+  - `infer.rs` (variables, unification), `coerce.rs`, `traits.rs` (bounds, impls, the method-`where` rule), `convert.rs` (`From`, `TryFrom`, `?`), `fmt.rs` (format strings);
+  - `expr.rs`, `call.rs`, `closure.rs`, `structs.rs`, `ops.rs`, `pat.rs`.
+  - Still to do: `FnCx`'s state split to match (an inference table, the results being collected, and the function's context), and `expr_inner` (900 lines, one `match`), with method lookup, broken up by expression kind.
+- **`build.rs`** (done) keeps the entry points and the `Builder`'s basics; the rest is in `build/`:
+  - `expr.rs`, `place.rs`, `pat.rs`, `control.rs` (`?`, `if`, loops, `match`), `for_loop.rs`;
+  - `call.rs`, `fmt.rs`, `intrinsics.rs`, `scope.rs` (drop scopes), `derive.rs` (comparisons, clones, hashes);
+  - `ecs.rs` (commands, host calls and queries, moving to `oxeon-ecs`).
+- **MIR passes behind a list** (done): `oxeon_mir::passes` lists the analyses `check` runs (borrow checking) and the lowering passes code generation runs (drop elaboration). Future optimizations (constant folding, dead blocks) join the lists, each with its own tests.
 
 ### Targets and the host interface
 

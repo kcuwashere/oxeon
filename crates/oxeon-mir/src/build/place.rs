@@ -1,0 +1,681 @@
+//! Places: fields, indexing, slices and dereferences.
+
+use super::*;
+
+impl Builder<'_> {
+    /// The place an assignment writes to (an indexed `Vec` is borrowed
+    /// mutably for it).
+    pub(super) fn place_for_write(&mut self, e: &ast::Expr) -> Result<Place> {
+        let saved = std::mem::replace(&mut self.writing, true);
+        let place = self.place(e);
+        self.writing = saved;
+        place
+    }
+
+    /// The place an expression denotes: a variable, `(*p).field`, `*p`.
+    pub(super) fn place(&mut self, e: &ast::Expr) -> Result<Place> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.place(inner),
+            ExprKind::Path(path) => {
+                if let Some(def) = self.path_def(path) {
+                    if let Some(&local) = self.vars.get(&def) {
+                        return Ok(Place::local(local));
+                    }
+                    if let Some(place) = self.captured.get(&def) {
+                        return Ok(place.clone());
+                    }
+                }
+                Err("assigns to something other than a variable".to_owned())
+            }
+            ExprKind::Field { expr, name } => {
+                let mut place = self.place_or_temp(expr)?;
+                // Auto-deref: `p.x` on a `&P` (or a `Box<P>`) is `(*p).x`.
+                let mut base = self.ty(expr)?;
+                while let Ty::Ref(_, inner) | Ty::Box(inner) = base {
+                    place.projection.push(Projection::Deref);
+                    base = *inner;
+                }
+                place.projection.push(Projection::Field {
+                    name: name.name.clone(),
+                    ty: self.ty(e)?,
+                });
+                Ok(place)
+            }
+            ExprKind::Index { expr, index } => self.index_place(expr, index),
+            ExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr,
+            } => {
+                let mut place = self.place_or_temp(expr)?;
+                place.projection.push(Projection::Deref);
+                Ok(place)
+            }
+            _ => Err("assigns to something other than a variable".to_owned()),
+        }
+    }
+
+    /// The place for `e`, or a temporary holding its value.
+    pub(super) fn place_or_temp(&mut self, e: &ast::Expr) -> Result<Place> {
+        let is_place = match &e.kind {
+            ExprKind::Path(path) => self
+                .path_def(path)
+                .is_some_and(|d| self.vars.contains_key(&d) || self.captured.contains_key(&d)),
+            ExprKind::Paren(inner) => return self.place_or_temp(inner),
+            ExprKind::Field { .. }
+            | ExprKind::Index { .. }
+            | ExprKind::Unary {
+                op: UnaryOp::Deref, ..
+            } => true,
+            _ => false,
+        };
+        if is_place {
+            return self.place(e);
+        }
+        let ty = self.ty(e)?;
+        let v = self.expr(e)?;
+        let t = self.temp(ty);
+        self.assign(Place::local(t), Rvalue::Use(v));
+        Ok(Place::local(t))
+    }
+
+    /// An array's length, when it's known.
+    pub(super) fn array_len(n: u64) -> Result<u64> {
+        if n == oxeon_types::check::ARRAY_LEN_UNKNOWN {
+            return Err("uses an array whose length isn't known".to_owned());
+        }
+        if n > 1 << 16 {
+            return Err("uses an array of more than 65536 elements".to_owned());
+        }
+        Ok(n)
+    }
+
+    /// The array `arr` evaluates to, as a place, behind any references, and
+    /// whether it was behind a reference.
+    pub(super) fn array_place(&mut self, arr: &ast::Expr) -> Result<(Place, Ty, u64, bool)> {
+        let mut place = self.place_or_temp(arr)?;
+        let mut ty = self.ty(arr)?;
+        let mut through_ref = false;
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+            through_ref = true;
+        }
+        let Ty::Array(elem, n) = ty else {
+            return Err("uses something that isn't an array as one".to_owned());
+        };
+        Ok((place, *elem, Self::array_len(n)?, through_ref))
+    }
+
+    /// `a[i]` on an array: checks `i` (out of range panics), then the
+    /// element, behind a reference.
+    pub(super) fn array_index_place(
+        &mut self,
+        arr: &ast::Expr,
+        index: &ast::Expr,
+        elem: &Ty,
+        n: u64,
+    ) -> Result<Place> {
+        let n = Self::array_len(n)?;
+        let mutable = self.writing;
+        let (place, _, _, _) = self.array_place(arr)?;
+        let arr_ty = Ty::Array(Box::new(elem.clone()), n);
+        let base = self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(arr_ty)),
+            Rvalue::Ref(mutable, place),
+        );
+        let i = self.expr(index)?;
+        let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, i.clone(), len.clone()),
+        );
+        let in_range = self.new_block();
+        let out_of_range = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr: ok,
+            targets: vec![(0, out_of_range)],
+            otherwise: in_range,
+        });
+        self.current = out_of_range;
+        let mut out = LogArgs::default();
+        out.text("index out of bounds: the len is ");
+        out.pieces.push(format::Piece::Arg(format::Spec::default()));
+        out.operands.push(len);
+        out.kinds.push(format::ArgKind::Usize);
+        out.text(" but the index is ");
+        out.pieces.push(format::Piece::Arg(format::Spec::default()));
+        out.operands.push(i.clone());
+        out.kinds.push(format::ArgKind::Usize);
+        self.panic(out, arr.span.to(index.span));
+        self.current = in_range;
+        let r_ty = Ty::Ref(mutable, Box::new(elem.clone()));
+        let element = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![base, i],
+            r_ty.clone(),
+        );
+        let r = self.temp(r_ty);
+        self.assign(Place::local(r), Rvalue::Use(element));
+        let mut p = Place::local(r);
+        p.projection.push(Projection::Deref);
+        Ok(p)
+    }
+
+    /// The prelude's `Vec`.
+    pub(super) fn vec_def(&self) -> Result<DefId> {
+        self.lang(LangItem::Vec, "Vec")
+    }
+
+    /// The library's lang item `item` (`what` in Rust's words, for the
+    /// error when it's missing).
+    pub(super) fn lang(&self, item: LangItem, what: &str) -> Result<DefId> {
+        self.res.lang(item).ok_or_else(|| {
+            format!(
+                "uses `{what}`, which the library doesn't have (lang item `{}`)",
+                item.name()
+            )
+        })
+    }
+
+    /// A reference to a `Vec` of the `len` elements at `ptr`, which it
+    /// doesn't own: `Vec`'s methods on an array or a slice.
+    pub(super) fn vec_view(
+        &mut self,
+        ptr: Operand,
+        len: Operand,
+        elem: &Ty,
+        mutable: bool,
+    ) -> Result<Operand> {
+        let vec_def = self.vec_def()?;
+        let vec_ty = Ty::Adt(vec_def, vec![elem.clone()]);
+        let v = self.temp(vec_ty.clone());
+        self.assign(
+            Place::local(v),
+            Rvalue::Aggregate(
+                AggregateKind::Struct(vec_def),
+                vec![
+                    ("ptr".to_owned(), ptr),
+                    ("len".to_owned(), len.clone()),
+                    ("cap".to_owned(), len),
+                ],
+            ),
+        );
+        Ok(self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(vec_ty)),
+            Rvalue::Ref(mutable, Place::local(v)),
+        ))
+    }
+
+    /// A `&[T]` (or `&mut [T]`) of the `len` elements at `ptr`.
+    pub(super) fn slice_value(
+        &mut self,
+        ptr: Operand,
+        len: Operand,
+        elem: Ty,
+        mutable: bool,
+    ) -> Operand {
+        self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(Ty::Slice(Box::new(elem)))),
+            Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![("ptr".to_owned(), ptr), ("len".to_owned(), len)],
+            ),
+        )
+    }
+
+    /// The address and length of the elements `e` evaluates to (a `Vec`,
+    /// an array, a slice, a `String` or text) through any references, and
+    /// their type (`u8` for text).
+    pub(super) fn seq_parts(
+        &mut self,
+        e: &ast::Expr,
+        mutable: bool,
+    ) -> Result<(Operand, Operand, Ty)> {
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let fields = |p: &Place| {
+            (
+                Operand::Copy(Self::field_place(p, "ptr", usize_ty.clone())),
+                Operand::Copy(Self::field_place(p, "len", usize_ty.clone())),
+            )
+        };
+        let mut ty = self.ty(e)?;
+        // `v[a..b].len()`: the slice first.
+        let mut place = match &e.kind {
+            ExprKind::Index { expr: base, index }
+                if matches!(index.kind, ExprKind::Range { .. }) =>
+            {
+                ty = Ty::Ref(mutable, Box::new(ty));
+                let r = self.range_slice(base, index, mutable, ty.clone())?;
+                let t = self.temp(ty.clone());
+                self.assign(Place::local(t), Rvalue::Use(r));
+                Place::local(t)
+            }
+            _ => self.place_or_temp(e)?,
+        };
+        loop {
+            match ty {
+                // A `&[T]` or `&str` is its own address and length.
+                Ty::Ref(_, inner) if matches!(*inner, Ty::Slice(_) | Ty::Str) => {
+                    let elem = match *inner {
+                        Ty::Slice(t) => *t,
+                        _ => Ty::Int(IntTy::U8),
+                    };
+                    let (ptr, len) = fields(&place);
+                    return Ok((ptr, len, elem));
+                }
+                Ty::Ref(_, inner) | Ty::Box(inner) => {
+                    place.projection.push(Projection::Deref);
+                    ty = *inner;
+                }
+                _ => break,
+            }
+        }
+        match ty {
+            Ty::Array(elem, n) => {
+                let n = Self::array_len(n)?;
+                let arr_ty = Ty::Array(elem.clone(), n);
+                let r = self.rvalue_temp(
+                    Ty::Ref(mutable, Box::new(arr_ty)),
+                    Rvalue::Ref(mutable, place),
+                );
+                Ok((r, Self::int_const(usize_ty, n as u128), *elem))
+            }
+            Ty::Adt(d, _) if Some(d) == self.res.lang(LangItem::String) => {
+                let bytes = Ty::Adt(self.vec_def()?, vec![Ty::Int(IntTy::U8)]);
+                let (ptr, len) = fields(&Self::field_place(&place, "vec", bytes));
+                Ok((ptr, len, Ty::Int(IntTy::U8)))
+            }
+            Ty::Adt(d, args) if Some(d) == self.res.lang(LangItem::Vec) && args.len() == 1 => {
+                let (ptr, len) = fields(&place);
+                Ok((ptr, len, args[0].clone()))
+            }
+            other => Err(format!("takes a slice of `{}`", other.display(self.res))),
+        }
+    }
+
+    /// `&v[a..b]`, `&s[..n]`: the elements (or text) from `a` up to `b`,
+    /// which must be in range (and, in text, between characters).
+    pub(super) fn range_slice(
+        &mut self,
+        base: &ast::Expr,
+        range: &ast::Expr,
+        mutable: bool,
+        ty: Ty,
+    ) -> Result<Operand> {
+        let ExprKind::Range {
+            start,
+            end,
+            inclusive,
+        } = &range.kind
+        else {
+            return Err("slices with something that isn't a range".to_owned());
+        };
+        let span = base.span.to(range.span);
+        let text = matches!(strip_refs(&ty), Ty::Str);
+        let (ptr, len, elem) = self.seq_parts(base, mutable)?;
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let ptr = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(ptr));
+        let len = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(len));
+        let a = match start {
+            Some(s) => self.expr(s)?,
+            None => Self::int_const(usize_ty.clone(), 0),
+        };
+        let a = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(a));
+        let b = match end {
+            Some(e) if *inclusive => {
+                let b = self.expr(e)?;
+                let one = Self::int_const(usize_ty.clone(), 1);
+                self.rvalue_temp(usize_ty.clone(), Rvalue::Binary(BinaryOp::Add, b, one))
+            }
+            Some(e) => self.expr(e)?,
+            None => len.clone(),
+        };
+        let b = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(b));
+        let what = if text { "text" } else { "slice" };
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Le, b.clone(), len.clone()),
+        );
+        let end_msg = format!(" out of range for {what} of length ");
+        self.check_or_panic(
+            ok,
+            &["range end index ", &end_msg],
+            vec![b.clone(), len.clone()],
+            span,
+        );
+        let ok = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Le, a.clone(), b.clone()));
+        let start_msg = format!("{what} index starts at ");
+        self.check_or_panic(
+            ok,
+            &[&start_msg, " but ends at "],
+            vec![a.clone(), b.clone()],
+            span,
+        );
+        if text {
+            for at in [a.clone(), b.clone()] {
+                self.char_boundary_check(ptr.clone(), len.clone(), at, span);
+            }
+        }
+        let first = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![ptr, a.clone()],
+            usize_ty.clone(),
+        );
+        let n = self.rvalue_temp(usize_ty, Rvalue::Binary(BinaryOp::Sub, b, a));
+        Ok(self.rvalue_temp(
+            ty,
+            Rvalue::Aggregate(
+                AggregateKind::Tuple,
+                vec![("ptr".to_owned(), first), ("len".to_owned(), n)],
+            ),
+        ))
+    }
+
+    /// Panics unless byte `at` of the text at `ptr` starts a character (or
+    /// is its end).
+    pub(super) fn char_boundary_check(
+        &mut self,
+        ptr: Operand,
+        len: Operand,
+        at: Operand,
+        span: oxeon_diagnostics::Span,
+    ) {
+        let u8_ty = Ty::Int(IntTy::U8);
+        let inside = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, at.clone(), len));
+        let look = self.new_block();
+        let done = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr: inside,
+            targets: vec![(0, done)],
+            otherwise: look,
+        });
+        self.current = look;
+        let r = self.intrinsic_call(
+            Intrinsic::ElementRef(u8_ty.clone()),
+            vec![ptr, at.clone()],
+            Ty::Ref(false, Box::new(u8_ty.clone())),
+        );
+        let Operand::Copy(mut p) = r else {
+            unreachable!("intrinsic results are places")
+        };
+        p.projection.push(Projection::Deref);
+        let top = self.rvalue_temp(
+            u8_ty.clone(),
+            Rvalue::Binary(
+                BinaryOp::BitAnd,
+                Operand::Copy(p),
+                Self::int_const(u8_ty.clone(), 0xC0),
+            ),
+        );
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Ne, top, Self::int_const(u8_ty, 0x80)),
+        );
+        self.check_or_panic(
+            ok,
+            &["byte index ", " is not a char boundary"],
+            vec![at],
+            span,
+        );
+        self.goto(done);
+        self.current = done;
+    }
+
+    /// The place of the `&[T]` a `[T]` place is behind.
+    pub(super) fn fat_place(place: &Place) -> Result<Place> {
+        let mut fat = place.clone();
+        match fat.projection.pop() {
+            Some(Projection::Deref) => Ok(fat),
+            _ => Err("matches a slice that isn't behind a reference".to_owned()),
+        }
+    }
+
+    /// `T` for a `Vec<T>` or a reference to one.
+    pub(super) fn vec_elem(&self, ty: &Ty) -> Option<Ty> {
+        let mut ty = ty;
+        while let Ty::Ref(_, inner) = ty {
+            ty = inner;
+        }
+        match ty {
+            Ty::Adt(d, args) if Some(*d) == self.res.lang(LangItem::Vec) => args.first().cloned(),
+            _ => None,
+        }
+    }
+
+    /// A field of the `Vec` behind the reference in `vec_ref`.
+    pub(super) fn vec_field(vec_ref: Local, name: &str) -> Operand {
+        let mut p = Place::local(vec_ref);
+        p.projection.push(Projection::Deref);
+        p.projection.push(Projection::Field {
+            name: name.to_owned(),
+            ty: Ty::Int(IntTy::Usize),
+        });
+        Operand::Copy(p)
+    }
+
+    /// `v[i]` on a `Vec`: borrows `v` (mutably when assigned through),
+    /// checks `i` (out of range traps, like Rust's panic), and is the
+    /// element behind a reference.
+    pub(super) fn index_place(&mut self, vec: &ast::Expr, index: &ast::Expr) -> Result<Place> {
+        let vec_ty = self.ty(vec)?;
+        if let Ty::Array(elem, n) = strip_refs(&vec_ty).clone() {
+            return self.array_index_place(vec, index, &elem, n);
+        }
+        if matches!(strip_refs(&vec_ty), Ty::Slice(_)) {
+            let mutable = self.writing;
+            let (ptr, len, elem) = self.seq_parts(vec, mutable)?;
+            let len = self.rvalue_temp(Ty::Int(IntTy::Usize), Rvalue::Use(len));
+            let i = self.expr(index)?;
+            let ok = self.rvalue_temp(
+                Ty::Bool,
+                Rvalue::Binary(BinaryOp::Lt, i.clone(), len.clone()),
+            );
+            self.check_or_panic(
+                ok,
+                &["index out of bounds: the len is ", " but the index is "],
+                vec![len, i.clone()],
+                vec.span.to(index.span),
+            );
+            let element = self.intrinsic_call(
+                Intrinsic::ElementRef(elem.clone()),
+                vec![ptr, i],
+                Ty::Ref(mutable, Box::new(elem)),
+            );
+            let Operand::Copy(mut p) = element else {
+                unreachable!("intrinsic results are places")
+            };
+            p.projection.push(Projection::Deref);
+            return Ok(p);
+        }
+        if let Ty::Adt(d, targs) = strip_refs(&vec_ty)
+            && Some(*d) == self.res.lang(LangItem::HashMap)
+            && targs.len() == 2
+        {
+            return self.map_index_place(vec, index, *d, targs.clone());
+        }
+        let elem = self
+            .vec_elem(&vec_ty)
+            .ok_or("indexes something that isn't a `Vec`")?;
+        let mutable = self.writing;
+        // The `Vec` itself, through however many references.
+        let mut place = self.place_or_temp(vec)?;
+        let mut ty = vec_ty;
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
+        let ref_ty = Ty::Ref(mutable, Box::new(ty));
+        let r = self.temp(ref_ty);
+        self.assign(Place::local(r), Rvalue::Ref(mutable, place));
+        let i = self.expr(index)?;
+        let len = Self::vec_field(r, "len");
+        let ok = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, i.clone(), len.clone()),
+        );
+        let in_range = self.new_block();
+        let out_of_range = self.new_block();
+        self.terminate(Terminator::SwitchInt {
+            discr: ok,
+            targets: vec![(0, out_of_range)],
+            otherwise: in_range,
+        });
+        self.current = out_of_range;
+        let mut out = LogArgs::default();
+        let usize_arg = |out: &mut LogArgs, value: Operand| {
+            out.pieces.push(format::Piece::Arg(format::Spec::default()));
+            out.operands.push(value);
+            out.kinds.push(format::ArgKind::Usize);
+        };
+        out.text("index out of bounds: the len is ");
+        usize_arg(&mut out, len);
+        out.text(" but the index is ");
+        usize_arg(&mut out, i.clone());
+        self.panic(out, vec.span.to(index.span));
+        self.current = in_range;
+        let element = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![Self::vec_field(r, "ptr"), i],
+            Ty::Ref(mutable, Box::new(elem)),
+        );
+        let Operand::Copy(mut p) = element else {
+            unreachable!("intrinsic results are places")
+        };
+        p.projection.push(Projection::Deref);
+        Ok(p)
+    }
+
+    /// `map[&key]`: `HashMap::index(&map, &key)`, which panics when the
+    /// key isn't there, then the value it refers to.
+    pub(super) fn map_index_place(
+        &mut self,
+        map: &ast::Expr,
+        index: &ast::Expr,
+        map_def: DefId,
+        targs: Vec<Ty>,
+    ) -> Result<Place> {
+        if self.writing {
+            return Err("changes a value through `map[key]`".to_owned());
+        }
+        let index_fn = self
+            .res
+            .defs
+            .iter()
+            .position(|d| d.parent == Some(map_def) && d.name == "index")
+            .map(|i| DefId(i as u32))
+            .ok_or("indexes a `HashMap`, but `HashMap::index` is missing")?;
+        let Ty::Ref(_, key) = self.ty(index)? else {
+            return Err("indexes a map with a key that isn't a reference".to_owned());
+        };
+        let mut place = self.place_or_temp(map)?;
+        let mut ty = self.ty(map)?;
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
+        let r = self.rvalue_temp(Ty::Ref(false, Box::new(ty)), Rvalue::Ref(false, place));
+        let k = self.expr(index)?;
+        let value = targs[1].clone();
+        let mut type_args = targs;
+        type_args.push(*key);
+        let found = self.call_with(
+            index_fn,
+            type_args,
+            vec![r, k],
+            Ty::Ref(false, Box::new(value)),
+        );
+        let Operand::Copy(mut p) = found else {
+            unreachable!("call results are places")
+        };
+        p.projection.push(Projection::Deref);
+        Ok(p)
+    }
+
+    /// The `&str` of the `&String` in `value` (`as_str()`).
+    pub(super) fn as_str(&mut self, value: Operand) -> Result<Operand> {
+        let string_def = self.lang(LangItem::String, "String")?;
+        let as_str = self.method_of(string_def, "as_str")?;
+        Ok(self.call_with(
+            as_str,
+            Vec::new(),
+            vec![value],
+            Ty::Ref(false, Box::new(Ty::Str)),
+        ))
+    }
+}
+
+impl Builder<'_> {
+    /// Structural patterns look through references: matching `Some(x)`
+    /// against a `&Option<T>` matches `*place`.
+    pub(super) fn auto_deref(pat: &ast::Pat, mut place: Place, mut ty: Ty) -> (Place, Ty) {
+        if !matches!(
+            pat.kind,
+            PatKind::Ident { .. } | PatKind::Wild | PatKind::Ref { .. } | PatKind::Rest
+        ) {
+            while let Ty::Ref(_, inner) = ty {
+                place.projection.push(Projection::Deref);
+                ty = *inner;
+            }
+        }
+        (place, ty)
+    }
+
+    pub(super) fn field_place(place: &Place, name: &str, ty: Ty) -> Place {
+        let mut p = place.clone();
+        p.projection.push(Projection::Field {
+            name: name.to_owned(),
+            ty,
+        });
+        p
+    }
+
+    /// The place of a struct's or variant's fields (without checking the
+    /// discriminant again).
+    pub(super) fn downcast_place(
+        &self,
+        def: DefId,
+        place: &Place,
+        ty: &Ty,
+    ) -> Result<(Place, Vec<(String, Ty)>)> {
+        let fields = self
+            .adts
+            .fields_in(def, type_args(ty))
+            .ok_or("matches a type it can't lay out")?;
+        let mut inner = place.clone();
+        if self.adts.variants.contains_key(&def) {
+            inner.projection.push(Projection::Downcast(def));
+        }
+        Ok((inner, fields))
+    }
+}
+
+/// `i32::MIN`, `u8::MAX` and the other integer limits.
+pub(super) fn int_limit(path: &ast::Path) -> Option<Constant> {
+    let [ty, name] = path.segments.as_slice() else {
+        return None;
+    };
+    let int = IntTy::from_name(&ty.ident.name)?;
+    let bits: u32 = match int {
+        IntTy::I8 | IntTy::U8 => 8,
+        IntTy::I16 | IntTy::U16 => 16,
+        IntTy::I32 | IntTy::U32 | IntTy::Isize | IntTy::Usize => 32,
+        IntTy::I64 | IntTy::U64 => 64,
+        IntTy::I128 | IntTy::U128 => 128,
+    };
+    let signed = matches!(
+        int,
+        IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128 | IntTy::Isize
+    );
+    // Two's complement bit patterns, truncated to the type's width by codegen.
+    let value = match (name.ident.name.as_str(), signed) {
+        ("MAX", false) => u128::MAX >> (128 - bits),
+        ("MAX", true) => u128::MAX >> (128 - bits + 1),
+        ("MIN", false) => 0,
+        ("MIN", true) => 1u128 << (bits - 1) | !(u128::MAX >> (128 - bits)),
+        _ => return None,
+    };
+    Some(Constant {
+        ty: Ty::Int(int),
+        value: ConstValue::Int(value),
+    })
+}

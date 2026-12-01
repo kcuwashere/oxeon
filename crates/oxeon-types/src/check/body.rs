@@ -1,0 +1,721 @@
+//! Checking function bodies: the walk over items, a function's context, and what's left to check once its body is typed.
+
+use super::*;
+
+impl Visitor for Bodies<'_, '_> {
+    fn visit_item(&mut self, item: &ast::Item) {
+        match &item.kind {
+            ast::ItemKind::Impl(i) => {
+                self.ctx.push(Ctx {
+                    self_ty: impl_self(self.tables, i),
+                    generics: self.tables.generics(&i.generics),
+                });
+                visit::walk_item(self, item);
+                self.ctx.pop();
+            }
+            ast::ItemKind::Trait(t) => {
+                let self_ty = self.tables.named(&t.name).map_or(Ty::Unknown, Ty::Param);
+                self.ctx.push(Ctx {
+                    self_ty,
+                    generics: self.tables.generics(&t.generics),
+                });
+                visit::walk_item(self, item);
+                self.ctx.pop();
+            }
+            ast::ItemKind::Const(c) => self.check_const(&c.ty, c.value.as_ref()),
+            ast::ItemKind::Static(s) => self.check_const(&s.ty, s.value.as_ref()),
+            _ => visit::walk_item(self, item),
+        }
+    }
+
+    fn visit_assoc_item(&mut self, item: &ast::AssocItem) {
+        if let ast::AssocItemKind::Const { ty, value, .. } = &item.kind {
+            self.check_const(ty, value.as_ref());
+            return;
+        }
+        visit::walk_assoc_item(self, item);
+    }
+
+    fn visit_fn(&mut self, f: &ast::FnItem) {
+        // The prelude's functions are checked as they're used (its consts,
+        // which code generation reads, always are).
+        if self.own_len.is_some_and(|n| f.sig.name.span.start >= n) {
+            return;
+        }
+        if let Some(body) = &f.body {
+            let ctx = self.ctx.last().cloned().unwrap_or(Ctx {
+                self_ty: Ty::Unknown,
+                generics: Vec::new(),
+            });
+            let mut allowed: HashSet<DefId> = ctx.generics.iter().copied().collect();
+            allowed.extend(self.tables.generics(&f.sig.generics));
+            let mut cx = FnCx::new(self.tables, ctx.self_ty.clone(), allowed);
+            cx.check_fn(f, body);
+            if self.own_len.is_some() {
+                let used = cx.uses();
+                self.uses.defs.extend(used.defs);
+                self.uses.owners.extend(used.owners);
+                // What the body names, from the resolver.
+                self.uses.defs.extend(
+                    self.tables
+                        .res
+                        .references
+                        .iter()
+                        .filter(|r| body.span.start <= r.span.start && r.span.start < body.span.end)
+                        .map(|r| r.def),
+                );
+            }
+            cx.finish(self.out);
+        }
+        // Items nested in the body (functions in blocks) are checked on
+        // their own.
+        if let Some(body) = &f.body {
+            let mut nested = NestedItems { bodies: self };
+            nested.visit_block(body);
+        }
+    }
+}
+
+impl Bodies<'_, '_> {
+    pub(super) fn check_const(&mut self, ty: &ast::Ty, value: Option<&ast::Expr>) {
+        let Some(value) = value else { return };
+        let self_ty = self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone());
+        let mut cx = FnCx::new(self.tables, self_ty.clone(), HashSet::default());
+        let expected = self.tables.lower(ty, &self_ty, &HashSet::default());
+        let actual = cx.expr(value);
+        cx.coerce(&actual, &expected, value.span);
+        cx.finish(self.out);
+    }
+}
+
+impl Visitor for NestedItems<'_, '_, '_> {
+    fn visit_item(&mut self, item: &ast::Item) {
+        // Items inside a function don't see the enclosing impl's `Self`.
+        let saved = std::mem::take(&mut self.bodies.ctx);
+        self.bodies.visit_item(item);
+        self.bodies.ctx = saved;
+    }
+}
+
+impl<'t, 'a> FnCx<'t, 'a> {
+    pub(super) fn new(t: &'t Tables<'a>, self_ty: Ty, allowed: HashSet<DefId>) -> Self {
+        Self {
+            t,
+            self_ty,
+            allowed,
+            vars: Vec::new(),
+            locals: HashMap::default(),
+            expr_types: Vec::new(),
+            member_refs: Vec::new(),
+            call_type_args: Vec::new(),
+            operator_methods: Vec::new(),
+            fn_returns: Vec::new(),
+            closures: HashMap::default(),
+            dyn_coercions: Vec::new(),
+            deref_coercions: Vec::new(),
+            copy_checks: Vec::new(),
+            format_checks: Vec::new(),
+            pat_checks: Vec::new(),
+            resource_checks: Vec::new(),
+            compare_checks: Vec::new(),
+            clone_checks: Vec::new(),
+            display_strings: Vec::new(),
+            builtin_cmps: Vec::new(),
+            call_overrides: Vec::new(),
+            for_iter_methods: Vec::new(),
+            key_checks: Vec::new(),
+            into_checks: Vec::new(),
+            try_into_checks: Vec::new(),
+            try_checks: Vec::new(),
+            cmp_checks: Vec::new(),
+            clones: Vec::new(),
+            array_methods: Vec::new(),
+            string_derefs: Vec::new(),
+            fn_pointers: Vec::new(),
+            bounded_calls: Vec::new(),
+            callee_path: false,
+            string_methods: Vec::new(),
+            slice_coercions: Vec::new(),
+            expected: None,
+            branches: None,
+            explicit_type_args: Vec::new(),
+            explicit_self: None,
+            explicit_trait_args: Vec::new(),
+            vec_elements: None,
+            expected_closure: None,
+            diagnostics: Vec::new(),
+            ret: Ty::Unknown,
+            loops: Vec::new(),
+            diverges: false,
+        }
+    }
+
+    /// A written type, with a fresh inference variable for each `_`
+    /// (`Vec<_>`), as Rust infers them.
+    pub(super) fn lower(&mut self, ty: &ast::Ty) -> Ty {
+        let lowered = self.t.lower(ty, &self.self_ty, &self.allowed);
+        self.fill_holes(ty, lowered)
+    }
+
+    /// `ty` (lowered from `ast`) with the `Unknown` where `ast` has `_`
+    /// replaced by fresh variables.
+    pub(super) fn fill_holes(&mut self, ast: &ast::Ty, ty: Ty) -> Ty {
+        match (&ast.kind, ty) {
+            (TyKind::Infer, Ty::Unknown) => self.fresh(VarKind::General),
+            (TyKind::Ref { ty: a, .. }, Ty::Ref(m, t)) => {
+                Ty::Ref(m, Box::new(self.fill_holes(a, *t)))
+            }
+            (TyKind::Slice(a), Ty::Slice(t)) => Ty::Slice(Box::new(self.fill_holes(a, *t))),
+            (TyKind::Array { elem, .. }, Ty::Array(t, n)) => {
+                Ty::Array(Box::new(self.fill_holes(elem, *t)), n)
+            }
+            (TyKind::Tuple(asts), Ty::Tuple(ts)) if asts.len() == ts.len() => Ty::Tuple(
+                asts.iter()
+                    .zip(ts)
+                    .map(|(a, t)| self.fill_holes(a, t))
+                    .collect(),
+            ),
+            (TyKind::Path(path), ty @ (Ty::Adt(..) | Ty::Box(_))) => {
+                let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+                    path.segments.last().and_then(|s| s.args.as_ref())
+                else {
+                    return ty;
+                };
+                let asts: Vec<&ast::Ty> = args
+                    .iter()
+                    .filter_map(|a| match a {
+                        ast::GenericArg::Type(t) => Some(t),
+                        _ => None,
+                    })
+                    .collect();
+                match ty {
+                    Ty::Box(t) if asts.len() == 1 => {
+                        Ty::Box(Box::new(self.fill_holes(asts[0], *t)))
+                    }
+                    Ty::Adt(d, ts) if asts.len() == ts.len() => Ty::Adt(
+                        d,
+                        asts.iter()
+                            .zip(ts)
+                            .map(|(a, t)| self.fill_holes(a, t))
+                            .collect(),
+                    ),
+                    ty => ty,
+                }
+            }
+            (_, ty) => ty,
+        }
+    }
+
+    pub(super) fn check_fn(&mut self, f: &ast::FnItem, body: &ast::Block) {
+        if let Some(sp) = &f.sig.self_param {
+            let ty = match &sp.kind {
+                ast::SelfKind::Value(_) => self.self_ty.clone(),
+                ast::SelfKind::Ref(_, m) => {
+                    Ty::Ref(*m == Mutability::Mut, Box::new(self.self_ty.clone()))
+                }
+                ast::SelfKind::Explicit(_, ty) => self.lower(ty),
+            };
+            let self_def = self
+                .t
+                .self_params
+                .range(sp.span.start..=sp.span.end)
+                .map(|(_, d)| *d)
+                .find(|d| self.t.res.def(*d).name_span.end <= sp.span.end);
+            if let Some(def) = self_def {
+                self.locals.insert(def, ty);
+            }
+        }
+        for p in &f.sig.params {
+            let ty = self.lower(&p.ty);
+            self.pat(&p.pat, &ty, None);
+        }
+        self.ret = if f.sig.is_async {
+            Ty::Unknown
+        } else {
+            f.sig.ret.as_ref().map_or(Ty::Unit, |r| self.lower(r))
+        };
+        let ret = self.ret.clone();
+        if let Some(def) = self.t.named(&f.sig.name) {
+            self.fn_returns.push((def, ret.clone()));
+        }
+        self.expected = Some(ret.clone());
+        let body_ty = self.block(body);
+        let span = body.tail().map_or(body.span, |e| e.span);
+        self.coerce(&body_ty, &ret, span);
+    }
+
+    pub(super) fn block(&mut self, block: &ast::Block) -> Ty {
+        // An expectation is for the block's value: its tail.
+        let tail_expected = self.expected.take();
+        let saved = self.diverges;
+        self.diverges = false;
+        let mut ty = Ty::Unit;
+        for (i, stmt) in block.stmts.iter().enumerate() {
+            let last = i + 1 == block.stmts.len();
+            match &stmt.kind {
+                StmtKind::Let(l) => {
+                    let declared = match &l.ty {
+                        Some(t) => self.lower(t),
+                        None => self.fresh(VarKind::General),
+                    };
+                    if let Some(init) = &l.init {
+                        let t = self.expr_expecting(init, &declared);
+                        self.coerce(&t, &declared, init.span);
+                    }
+                    if let Some(e) = &l.else_block {
+                        self.block(e);
+                    }
+                    self.pat(&l.pat, &declared, None);
+                    if l.else_block.is_none() {
+                        self.pat_checks.push(exhaustive::PatCheck {
+                            span: l.pat.span,
+                            ty: declared.clone(),
+                            arms: vec![(l.pat.clone(), false)],
+                            is_let: true,
+                        });
+                    }
+                }
+                StmtKind::Expr { expr, semi } => {
+                    if last && !semi {
+                        self.expected = tail_expected.clone();
+                    }
+                    let t = self.expr(expr);
+                    if matches!(self.shallow(&t), Ty::Never) {
+                        self.diverges = true;
+                    }
+                    if last && !semi {
+                        ty = t;
+                    }
+                }
+                StmtKind::Item(_) | StmtKind::Empty => {}
+            }
+        }
+        let has_tail = block.tail().is_some();
+        let result = if !has_tail && self.diverges {
+            Ty::Never
+        } else {
+            ty
+        };
+        self.diverges = saved || self.diverges;
+        result
+    }
+
+    /// Element patterns against element types; `..` skips the middle.
+    pub(super) fn sequence(&mut self, pats: &[ast::Pat], tys: &[Ty], by_ref: Option<bool>) {
+        let rest = pats.iter().position(|p| matches!(p.kind, PatKind::Rest));
+        for (i, p) in pats.iter().enumerate() {
+            let ty = match rest {
+                Some(r) if i > r => tys
+                    .len()
+                    .checked_sub(pats.len() - i)
+                    .and_then(|j| tys.get(j)),
+                _ => tys.get(i),
+            };
+            let ty = ty.cloned().unwrap_or(Ty::Unknown);
+            self.pat(p, &ty, by_ref);
+        }
+    }
+
+    /// What this body uses: the definitions its member and operator calls
+    /// went to, and the owners of its values' types.
+    pub(super) fn uses(&self) -> Uses {
+        let mut u = Uses::default();
+        u.defs.extend(self.member_refs.iter().map(|r| r.def));
+        u.defs.extend(self.operator_methods.iter().map(|(_, d)| *d));
+        u.defs.extend(self.call_overrides.iter().map(|(_, d)| *d));
+        u.defs
+            .extend(self.for_iter_methods.iter().map(|(_, d, ..)| *d));
+        for (_, src, target) in self.into_checks.iter().chain(&self.try_checks) {
+            if let Some(Ok(Some((def, _)))) = self.conversion(src, target) {
+                u.defs.push(def);
+            }
+        }
+        for (_, src, target, _) in &self.try_into_checks {
+            if let Some(Ok((def, _))) = self.try_conversion(src, target) {
+                u.defs.push(def);
+            }
+        }
+        let mut walk_types: Vec<Ty> = self
+            .expr_types
+            .iter()
+            .map(|(_, t)| self.finalize(t))
+            .collect();
+        walk_types.extend(self.locals.values().map(|t| self.finalize(t)));
+        while let Some(t) = walk_types.pop() {
+            match t {
+                Ty::Adt(d, args) => {
+                    u.owners.push(d);
+                    walk_types.extend(args);
+                }
+                Ty::Str => u.owners.extend(self.t.primitive(&Ty::Str)),
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
+                    u.owners.extend(self.t.primitive(&t))
+                }
+                Ty::Tuple(ts) => walk_types.extend(ts),
+                Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                    walk_types.push(*t)
+                }
+                Ty::Closure(_, args) => walk_types.extend(args),
+                Ty::Assoc(t, _) => walk_types.push(*t),
+                Ty::FnDef(d, args) => {
+                    u.defs.push(d);
+                    walk_types.extend(args);
+                }
+                Ty::FnPtr(ps, r) => {
+                    walk_types.extend(ps);
+                    walk_types.push(*r);
+                }
+                _ => {}
+            }
+        }
+        u
+    }
+
+    pub(super) fn finish(mut self, out: &mut TypeckResults) {
+        // `x.try_into()`: now that the target is known, its `try_from` for
+        // the receiver says what the error is.
+        for (span, src, target, error) in std::mem::take(&mut self.try_into_checks) {
+            match self.try_conversion(&src, &target) {
+                Some(Ok((def, type_args))) => {
+                    if let Some((_, ret, _, generics)) = self.t.signature(def) {
+                        let map: HashMap<DefId, Ty> =
+                            generics.iter().copied().zip(type_args.clone()).collect();
+                        if let Ty::Adt(_, args) = self.deep(&ret.subst(&map))
+                            && let Some(e) = args.get(1)
+                        {
+                            self.unify(&error, e);
+                        }
+                    }
+                }
+                None if matches!(self.deep(&target), Ty::Infer(_)) => {
+                    out.diagnostics.push(
+                        Diagnostic::error(
+                            "type annotations needed: what `try_into()` makes isn't known",
+                            span,
+                        )
+                        .with_code("E0282")
+                        .with_help("say the type: `let x: Result<Target, _> = value.try_into();`"),
+                    );
+                }
+                Some(Err(())) => {
+                    let (src, target) = (self.finalize(&src), self.finalize(&target));
+                    out.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "the trait `TryFrom<{}>` isn't implemented for `{}`",
+                                src.display(self.t.res),
+                                target.display(self.t.res)
+                            ),
+                            span,
+                        )
+                        .with_code("E0277")
+                        .with_help(format!(
+                            "`try_into()` needs `impl TryFrom<{}> for {}`",
+                            src.display(self.t.res),
+                            target.display(self.t.res)
+                        )),
+                    );
+                }
+                _ => {}
+            }
+            self.try_into_checks.push((span, src, target, error));
+        }
+        // `let v: Vec<_> = it.collect();`: the annotation came after the
+        // call. Then what's still unknown needs saying.
+        for BoundedCall {
+            def,
+            generics,
+            map,
+            span,
+        } in std::mem::take(&mut self.bounded_calls)
+        {
+            self.infer_from_impls(def, &generics, &map);
+            let unknown = generics.iter().any(|g| {
+                !self.bounds_for(def, *g).is_empty()
+                    && matches!(self.deep(&map[g]), Ty::Infer(v) if self.vars[v as usize].0 == VarKind::General)
+            });
+            if unknown {
+                let help = match self.t.res.def(def).name.as_str() {
+                    "collect" => {
+                        "say what to collect into: `let v: Vec<_> = it.collect();` or `it.collect::<Vec<_>>()`"
+                    }
+                    "sum" | "product" => {
+                        "say the type: `let total: i32 = it.sum();` or `it.sum::<i32>()`"
+                    }
+                    _ => "say the type arguments: `f::<Type>(..)`",
+                };
+                out.diagnostics.push(
+                    Diagnostic::error("type annotations needed", span)
+                        .with_code("E0282")
+                        .with_help(help),
+                );
+            }
+        }
+        for (span, ty) in &self.expr_types {
+            out.expr_types.insert(*span, self.finalize(ty));
+        }
+        for (def, ty) in &self.locals {
+            out.binding_types.insert(*def, self.finalize(ty));
+        }
+        for (id, info) in &self.closures {
+            let info = ClosureInfo {
+                generics: info.generics.clone(),
+                params: info.params.iter().map(|t| self.finalize(t)).collect(),
+                ret: self.finalize(&info.ret),
+                captures: info
+                    .captures
+                    .iter()
+                    .map(|c| Capture {
+                        ty: self.finalize(&c.ty),
+                        ..c.clone()
+                    })
+                    .collect(),
+            };
+            out.closures.insert(*id, info);
+        }
+        out.deref_coercions
+            .extend(self.deref_coercions.iter().copied());
+        for (span, ty, tr) in &self.dyn_coercions {
+            out.dyn_coercions.insert(*span, (self.finalize(ty), *tr));
+        }
+        out.operator_methods
+            .extend(self.operator_methods.iter().copied());
+        for (def, ty) in &self.fn_returns {
+            out.fn_returns.insert(*def, self.finalize(ty));
+        }
+        for (span, args) in &self.call_type_args {
+            let args = args.iter().map(|t| self.finalize(t)).collect();
+            out.call_type_args.insert(*span, args);
+        }
+        for (span, ty) in &self.copy_checks {
+            let ty = self.finalize(ty);
+            if !self.is_copy(&ty) {
+                self.diagnostics_for_copy(&ty, *span, out);
+            }
+        }
+        for (span, ty, init) in &self.resource_checks {
+            let ty = self.finalize(ty);
+            if let Some(mut problem) = self.t.resource_problem(&ty, *init) {
+                problem.span = *span;
+                out.diagnostics.push(problem);
+            }
+        }
+        for (span, ty, kind) in &self.format_checks {
+            let ty = self.finalize(ty);
+            if let Err(problem) = self.t.printable(&ty, *kind) {
+                out.diagnostics.push(problem.diagnostic(*span));
+            }
+        }
+        for check in &self.pat_checks {
+            self.check_patterns(check, out);
+        }
+        for (span, ty, op) in &self.compare_checks {
+            let ty = self.finalize(ty);
+            let ordered = !matches!(op, BinaryOp::Eq | BinaryOp::Ne);
+            if !self.comparable(&ty, ordered) {
+                let derive = if ordered {
+                    "PartialEq, PartialOrd"
+                } else {
+                    "PartialEq"
+                };
+                let mut d = Diagnostic::error(
+                    format!(
+                        "binary operation `{}` cannot be applied to type `{}`",
+                        op.symbol(),
+                        ty.display(self.t.res)
+                    ),
+                    *span,
+                )
+                .with_code("E0369");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help(format!(
+                        "add `#[derive({derive})]` to the type, to compare its values field by field"
+                    ));
+                }
+                out.diagnostics.push(d);
+            }
+        }
+        for (span, ty, partial) in &self.cmp_checks {
+            let ty = self.finalize(ty);
+            let name = if *partial { "partial_cmp" } else { "cmp" };
+            if !*partial && matches!(ty, Ty::Float(_)) {
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        format!("`{}` doesn't implement `Ord`", ty.display(self.t.res)),
+                        *span,
+                    )
+                    .with_code("E0277")
+                    .with_help("floats compare with `partial_cmp` (`NaN` compares with nothing), or `total_cmp`"),
+                );
+            } else if !self.comparable(&ty, true) {
+                let mut d = Diagnostic::error(
+                    format!(
+                        "no method named `{name}` found for `{}`: it doesn't implement `{}`",
+                        ty.display(self.t.res),
+                        if *partial { "PartialOrd" } else { "Ord" }
+                    ),
+                    *span,
+                )
+                .with_code("E0599");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help("add `#[derive(PartialEq, PartialOrd)]` to the type to compare its values field by field, or implement `PartialOrd` yourself");
+                }
+                out.diagnostics.push(d);
+            }
+        }
+        let mut reported: HashSet<String> = HashSet::default();
+        for (span, k) in &self.key_checks {
+            let k = self.finalize(k);
+            let name = k.display(self.t.res);
+            let missing = if !self.hashable(&k) {
+                "Hash"
+            } else if !self.comparable(&k, false) {
+                "PartialEq"
+            } else {
+                continue;
+            };
+            if !reported.insert(name.clone()) {
+                continue;
+            }
+            let mut d = Diagnostic::error(
+                format!(
+                    "the trait `{missing}` isn't implemented for `{name}`, so it can't be a key"
+                ),
+                *span,
+            )
+            .with_code("E0277");
+            d = match (&k, missing) {
+                (Ty::Float(_), _) => d.with_help("floats aren't `Hash` (NaN isn't equal to itself): use integers, or the float's `to_bits()`"),
+                (Ty::Adt(..), _) => d.with_help("add `#[derive(PartialEq, Eq, Hash)]` to the type"),
+                _ => d,
+            };
+            out.diagnostics.push(d);
+        }
+        for (span, src, target) in &self.into_checks {
+            match self.conversion(src, target) {
+                // (An unknown type, from outside the program, isn't one.)
+                None if matches!(self.deep(target), Ty::Infer(_)) => {
+                    out.diagnostics.push(
+                        Diagnostic::error(
+                            "type annotations needed: what `into()` makes isn't known",
+                            *span,
+                        )
+                        .with_code("E0282")
+                        .with_help("say the type: `let x: Target = value.into();`"),
+                    );
+                }
+                Some(Err(())) => {
+                    let (src, target) = (self.finalize(src), self.finalize(target));
+                    out.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "the trait `From<{}>` isn't implemented for `{}`",
+                                src.display(self.t.res),
+                                target.display(self.t.res)
+                            ),
+                            *span,
+                        )
+                        .with_code("E0277")
+                        .with_help(format!(
+                            "`into()` needs `impl From<{}> for {}`",
+                            src.display(self.t.res),
+                            target.display(self.t.res)
+                        )),
+                    );
+                }
+                _ => {}
+            }
+        }
+        for (span, e1, e2) in &self.try_checks {
+            if self.conversion(e1, e2).is_none() {
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        "type annotations needed: the error type of `?` isn't known",
+                        *span,
+                    )
+                    .with_code("E0282"),
+                );
+            }
+            if let Some(Err(())) = self.conversion(e1, e2) {
+                let (e1, e2) = (self.finalize(e1), self.finalize(e2));
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "`?` couldn't convert the error to `{}`",
+                            e2.display(self.t.res)
+                        ),
+                        *span,
+                    )
+                    .with_code("E0277")
+                    .with_note(format!(
+                        "the trait `From<{}>` isn't implemented for `{}`",
+                        e1.display(self.t.res),
+                        e2.display(self.t.res)
+                    ))
+                    .with_help(format!(
+                        "add `impl From<{}> for {}`, or convert the error with `map_err`",
+                        e1.display(self.t.res),
+                        e2.display(self.t.res)
+                    )),
+                );
+            }
+        }
+        for (span, ty) in &self.clone_checks {
+            let ty = self.finalize(ty);
+            if !self.cloneable(&ty) {
+                let mut d = Diagnostic::error(
+                    format!(
+                        "no method named `clone` found for `{}`",
+                        ty.display(self.t.res)
+                    ),
+                    *span,
+                )
+                .with_code("E0599");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help("add `#[derive(Clone)]` to the type");
+                }
+                out.diagnostics.push(d);
+            }
+        }
+        out.clones.extend(self.clones.iter().copied());
+        out.display_strings
+            .extend(self.display_strings.iter().copied());
+        out.builtin_cmps.extend(self.builtin_cmps.iter().copied());
+        out.call_overrides
+            .extend(self.call_overrides.iter().copied());
+        for (span, def, args, ret) in &self.for_iter_methods {
+            out.for_iter_methods.insert(
+                *span,
+                (
+                    *def,
+                    args.iter().map(|t| self.finalize(t)).collect(),
+                    self.finalize(ret),
+                ),
+            );
+        }
+        for (span, src, target) in &self.into_checks {
+            if let Some(Ok(conv)) = self.conversion(src, target) {
+                out.into_calls.insert(*span, conv);
+            }
+        }
+        for (span, src, target, _) in &self.try_into_checks {
+            if let Some(Ok(conv)) = self.try_conversion(src, target) {
+                out.into_calls.insert(*span, Some(conv));
+            }
+        }
+        for (span, e1, e2) in &self.try_checks {
+            if let Some(Ok(Some(conv))) = self.conversion(e1, e2) {
+                out.try_conversions.insert(*span, conv);
+            }
+        }
+        out.array_methods.extend(self.array_methods.iter().copied());
+        out.string_derefs.extend(self.string_derefs.iter().copied());
+        out.fn_pointers.extend(self.fn_pointers.iter().copied());
+        out.string_methods
+            .extend(self.string_methods.iter().copied());
+        out.slice_coercions
+            .extend(self.slice_coercions.iter().copied());
+        out.member_refs.extend(self.member_refs);
+        out.diagnostics.extend(self.diagnostics);
+    }
+}

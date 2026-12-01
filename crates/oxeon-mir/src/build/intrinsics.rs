@@ -5,7 +5,7 @@ use oxeon_syntax::ast;
 use oxeon_types::{IntTy, IntrinsicFn, Ty};
 
 use super::{Builder, Result};
-use crate::{AggregateKind, Intrinsic, Op, Operand, Place, Rvalue};
+use crate::{AggregateKind, Intrinsic, Op, Operand, Place, Rvalue, Terminator};
 
 impl Builder<'_> {
     /// Lowers a call of `intrinsic` with `args`, whose result is a `ty`.
@@ -124,5 +124,24 @@ impl Builder<'_> {
     fn type_arg(&self, span: oxeon_diagnostics::Span, i: usize) -> Option<Ty> {
         let t = self.types.call_type_args.get(&span)?.get(i)?;
         Some(self.types.normalize(&t.subst(&self.subst)))
+    }
+
+    /// A call of intrinsic `kind` with `args`, whose result is a `ty`.
+    pub(super) fn intrinsic_call(
+        &mut self,
+        kind: Intrinsic,
+        args: Vec<Operand>,
+        ty: Ty,
+    ) -> Operand {
+        let dest = self.temp(ty);
+        let target = self.new_block();
+        self.terminate(Terminator::Intrinsic {
+            kind,
+            args,
+            dest: Place::local(dest),
+            target,
+        });
+        self.current = target;
+        Operand::Copy(Place::local(dest))
     }
 }
