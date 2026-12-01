@@ -4696,7 +4696,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -4714,7 +4714,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-codegen"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-mir",
@@ -4725,7 +4725,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-compiler"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
@@ -4736,11 +4736,11 @@ dependencies = [
 
 [[package]]
 name = "oxeon-diagnostics"
-version = "0.0.9"
+version = "0.0.10"
 
 [[package]]
 name = "oxeon-lsp"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -4760,7 +4760,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-mir"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
@@ -4769,7 +4769,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-package"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "serde",
  "toml",
@@ -4804,7 +4804,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runner"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "oxeon-compiler",
  "oxeon-runtime",
@@ -4812,7 +4812,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runtime"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "js-sys",
  "oxeon-syntax",
@@ -4824,7 +4824,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-syntax"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "logos",
  "oxeon-diagnostics",
@@ -4832,7 +4832,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-types"
-version = "0.0.9"
+version = "0.0.10"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",

@@ -33,12 +33,12 @@ App::new()
     .run();
 ```
 
-> **Status:** early development. Mods run in Bevy: systems that take `Res`/`ResMut` of the game's resources, `Commands`, `MessageReader`/`MessageWriter`, and `Query`s over the game's components and their own (with `Entity`, `With`, `Without`, `Changed` and `Added`) run in `Startup` and `Update`, with fuel limits and hot reloading. The compiler handles numbers, structs, enums and tuples by value, `match` and patterns, control flow and methods; generics, closures, traits (static dispatch and `&dyn Trait`), `Option` and `Result` with `?` and their methods, `Vec<T>` and `vec!`, `Box<T>` and `Box<dyn Trait>`, Rust's methods on numbers (`count_ones`, `sqrt`, `round`, ...), all checked by a borrow checker like Rust's. See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** early development. Mods run in Bevy: systems that take `Res`/`ResMut` of the game's resources, `Commands`, `MessageReader`/`MessageWriter`, and `Query`s over the game's components and their own (with `Entity`, `With`, `Without`, `Changed` and `Added`) run in `Startup` and `Update`, in the order `add_systems` gives, with fuel limits and hot reloading. A failed call changes nothing, and the game decides what a failure does. The compiler handles numbers, structs, enums and tuples by value, `match` and patterns, control flow and methods; generics, closures, functions as values, traits (static dispatch and `&dyn Trait`), `Option` and `Result` with `?`, `catch_unwind`, `String` and `format!`, `Vec`, `HashMap` and `HashSet`, iterators with their adapters and `collect`, `Box<T>` and `Box<dyn Trait>`, Rust's methods on numbers and the math library, all checked by a borrow checker like Rust's. Packages build into standalone programs. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Features (planned)
 
 - Rust semantics: ownership, borrowing, lifetimes, traits, generics, enums, pattern matching, closures, `Result` and `?`
-- A sandbox that is safe for untrusted mods: fuel limits, per-mod capabilities, and a trapped mod never crashes the game
+- A sandbox that is safe for untrusted mods: fuel and memory limits, per-mod capabilities, and failed calls that change nothing (the game chooses whether a mod's panic stops the game or only the mod)
 - Hot reloading, with mod state carried across reloads through reflection
 - Bindings generated from the game's Bevy `TypeRegistry`
 - `async`/`.await` driven by the host's executor
@@ -59,6 +59,7 @@ The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
 | [`oxeon-compiler`](crates/oxeon-compiler) | Compiler pipeline driver |
 | [`oxeon-syntax`](crates/oxeon-syntax), [`oxeon-types`](crates/oxeon-types), [`oxeon-mir`](crates/oxeon-mir), [`oxeon-codegen`](crates/oxeon-codegen) | Compiler stages |
 | [`oxeon-runtime`](crates/oxeon-runtime) | Sandboxed runtime: Wasmtime natively, the browser's engine on the web |
+| [`oxeon-runner`](crates/oxeon-runner) | Runs a program as `oxeon run` shows it, for the book's tests and pages (not published) |
 | [`oxeon-diagnostics`](crates/oxeon-diagnostics) | Spans and error reporting |
 
 ```sh

@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.0.10 (preview)
+
+What 0.0.10's compiler knows, as you type.
+
+- Iterators: `rev()` on the adapters (`filter`, `enumerate`, `zip`, `chain`, ...), `len()` (`ExactSizeIterator`), and `collect()` into a `String`, `HashMap`, `HashSet`, `Option<Vec<T>>` or `Result<Vec<T>, E>`, with `_` in the type inferred. `rev()` on an iterator that can't go backwards and `collect()` with nothing saying what it makes are Rust's errors (E0277, E0282).
+- Functions as values: `map(i32::abs)`, `map(Shape::area)`, `map(ToString::to_string)` and `fn` pointer types, with Rust's errors for a function of the wrong shape (E0593, E0631).
+- `map[&key]` on a `HashMap`; a key that isn't a reference (E0277) and assigning through it (E0594) are errors.
+- `std::panic::catch_unwind`, `std::process::exit`, and `main` and systems that return `Result` and use `?`.
+- A warning when the order `add_systems` gives a mod's systems has a cycle.
+
 ## 0.0.9 (preview)
 
 Formatting like rustfmt, packages analyzed as a whole, `oxeon.toml`, and the game's types from its Rust source.

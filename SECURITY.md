@@ -3,7 +3,10 @@
 Oxeon runs code from mods inside a sandbox, so a way out of it is a security
 issue. So is anything that lets a mod affect the game beyond what its
 bindings allow: reading or writing memory it shouldn't, running without fuel
-limits, or crashing the host.
+limits, or crashing the host. (By default, `ModFailurePolicy::Strict` carries a
+mod's panic into the game on purpose, as a panic in the game's own code would
+be; with `ModFailurePolicy::Always(FailureAction::DisableMod)`, a mod that can
+still stop the game is a security issue.)
 
 ## Reporting a vulnerability
 

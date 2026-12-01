@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.0.9"
+version = "0.0.10"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/kcuwashere/oxeon"
@@ -12,14 +12,14 @@ authors = ["The Oxeon Project Developers"]
 
 [workspace.dependencies]
 # Internal crates
-oxeon-diagnostics = { path = "crates/oxeon-diagnostics", version = "0.0.9" }
-oxeon-syntax = { path = "crates/oxeon-syntax", version = "0.0.9" }
-oxeon-types = { path = "crates/oxeon-types", version = "0.0.9" }
-oxeon-mir = { path = "crates/oxeon-mir", version = "0.0.9" }
-oxeon-codegen = { path = "crates/oxeon-codegen", version = "0.0.9" }
-oxeon-compiler = { path = "crates/oxeon-compiler", version = "0.0.9" }
-oxeon-runtime = { path = "crates/oxeon-runtime", version = "0.0.9" }
-oxeon-package = { path = "crates/oxeon-package", version = "0.0.9" }
+oxeon-diagnostics = { path = "crates/oxeon-diagnostics", version = "0.0.10" }
+oxeon-syntax = { path = "crates/oxeon-syntax", version = "0.0.10" }
+oxeon-types = { path = "crates/oxeon-types", version = "0.0.10" }
+oxeon-mir = { path = "crates/oxeon-mir", version = "0.0.10" }
+oxeon-codegen = { path = "crates/oxeon-codegen", version = "0.0.10" }
+oxeon-compiler = { path = "crates/oxeon-compiler", version = "0.0.10" }
+oxeon-runtime = { path = "crates/oxeon-runtime", version = "0.0.10" }
+oxeon-package = { path = "crates/oxeon-package", version = "0.0.10" }
 
 # Compiler
 logos = "0.16"
