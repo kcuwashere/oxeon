@@ -321,6 +321,7 @@ impl ModInstance {
         let mut state = self.state.borrow_mut();
         state.next_provisional = 0;
         state.log_args.clear();
+        state.saved_log_args.clear();
         std::mem::take(&mut state.calls)
     }
 
@@ -381,6 +382,9 @@ struct HostState {
     log_args: Vec<(u32, u64)>,
     /// Where logged messages go as they're logged, if not into `calls`.
     log_sink: Option<crate::LogSink>,
+    /// Arguments set aside by `log_save` while a message formats a value
+    /// with messages of its own (your `fmt`); `log_restore` brings them back.
+    saved_log_args: Vec<Vec<(u32, u64)>>,
     rng: Option<crate::Rng>,
     memory: Option<WebAssembly::Memory>,
     /// The mod's heap pointer, for `format!`'s text.
@@ -536,6 +540,25 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
                     0
                 }
             }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "log_save",
+        Closure::<dyn FnMut()>::new(move || {
+            let mut state = s.borrow_mut();
+            let args = std::mem::take(&mut state.log_args);
+            state.saved_log_args.push(args);
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "log_restore",
+        Closure::<dyn FnMut()>::new(move || {
+            let mut state = s.borrow_mut();
+            state.log_args = state.saved_log_args.pop().unwrap_or_default();
         })
         .into_js_value(),
     );

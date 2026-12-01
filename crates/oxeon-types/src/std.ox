@@ -51,6 +51,12 @@ pub mod std {
         }
     }
 
+    /// Conversions: `From` and `Into` (also in the prelude).
+    pub mod convert {
+        pub use crate::From;
+        pub use crate::Into;
+    }
+
     /// Comparing: `Ordering`, what `cmp` and `partial_cmp` return.
     pub mod cmp {
         /// How one value compares with another.

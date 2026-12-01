@@ -369,7 +369,7 @@ fn question_mark() {
         f.errors(),
         [
             "`?` can only be used in a function that returns `Result`; this one returns `i32`",
-            "mismatched types: expected `u8`, found `bool`",
+            "`?` couldn't convert the error to `u8`",
         ]
     );
 }

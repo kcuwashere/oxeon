@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()`, with several impls per type chosen by the argument's type; `?` converts errors with the function's error type's `From`, as in Rust. Rust's lossless number conversions (`i64::from(x)`, `let f: f64 = x.into();`), `String`'s, and `std::convert`. `Result::unwrap_err` and `expect_err`.
+- Fixed: a value printed with your own `fmt` (`impl Display` or `impl Debug`) after an `Option`, an enum or a `Vec` in the same message garbled the message.
 - `impl fmt::Display` and `impl fmt::Debug` for your own types: `{}`, `{:?}`, `format!` and `to_string()` use your `fmt`, which writes with `write!`, `writeln!` or `f.write_str`. `T: fmt::Display` bounds work in generic code.
 - `impl PartialEq`, `PartialOrd` and `Ord` by hand: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` your `partial_cmp` (also inside `sort`, `contains` and generic code).
 - `std::cmp::Ordering`, with `reverse`, `then`, `then_with` and `is_lt` and friends; `cmp` and `partial_cmp` on numbers, text, tuples, `Vec`s and comparable types; `std::cmp::max` and `min`; `sort_by`, `sort_unstable_by` and `sort_unstable_by_key`; `Iterator::max_by`, `min_by`, `max_by_key` and `min_by_key`.

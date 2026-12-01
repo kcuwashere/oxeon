@@ -637,6 +637,15 @@ impl Emitter<'_, '_> {
                         self.operand(&args[0])?;
                         self.emit(I::Call(import));
                     }
+                    HostFn::LogSave | HostFn::LogRestore => {
+                        let name = if matches!(func, HostFn::LogSave) {
+                            "log_save"
+                        } else {
+                            "log_restore"
+                        };
+                        let import = self.calls.borrow_mut().import(name);
+                        self.emit(I::Call(import));
+                    }
                     HostFn::LogArg(kind) => {
                         let a = args.first().ok_or("logs an argument without a value")?;
                         self.log_arg(a, *kind)?;

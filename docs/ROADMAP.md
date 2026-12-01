@@ -62,7 +62,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Structs, enums and tuples by value (a shadow stack in linear memory); references
 - [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms; guards
 - [x] Exhaustiveness checking: `match` (E0004) and `let` (E0005), with the missing patterns in the error (enums, structs, tuples, bools, integer and char ranges, slices; guards don't count)
-- [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?` (same error type, no `From` conversion yet)
+- [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?`
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
 - [x] Methods on `Option` and `Result` (`is_some`, `unwrap_or`, `ok_or`, `ok`, ...), written in Oxeon in the prelude; `panic!` traps
 - [x] Closures: their own types, called directly or through `Fn`/`FnMut`/`FnOnce`-bounded generics (monomorphized); `map`, `and_then`, `map_or`, `unwrap_or_else`, `is_some_and`, `map_err`, ... in the prelude
@@ -72,9 +72,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `for` loops over types implementing `Iterator<Item = T>`, with `next(&mut self)` and associated item types
 - [x] The prelude's `Iterator` with its adapters (`map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`) and consumers (`count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`/`product` through `Sum<A>`/`Product<A>`, `collect` into a `Vec`); ranges as values and iterators, with `rev`; `Vec::iter` and `into_iter`
 - [x] `impl fmt::Display` and `fmt::Debug` (`write!`, `writeln!`, `to_string`), `impl PartialEq`/`PartialOrd`/`Ord` by hand for `==` and `<`, `std::cmp::Ordering` with `cmp`, `partial_cmp`, `sort_by` and `max_by`; `std::fmt` and `std::cmp` paths; type aliases
-- [ ] `From` and `Into`, and `?` converting errors with `From`
-- [ ] Float constants (`f64::MAX`, `MIN`, `EPSILON`, `INFINITY`, `NAN`) and a `Formatter`'s width and precision (`f.width()`, `f.pad(..)`)
+- [x] `From` and `Into` (several impls per type, chosen by argument type; `x.into()` from the target type), `?` converting errors with `From`, Rust's lossless number conversions
 - [ ] `HashMap` and `HashSet`
+- [ ] `assert!`, `assert_eq!` and `assert_ne!`
+- [ ] Float constants (`f64::MAX`, `MIN`, `EPSILON`, `INFINITY`, `NAN`) and a `Formatter`'s width and precision (`f.width()`, `f.pad(..)`)
 - [ ] `cloned`/`copied`, `rev` beyond ranges, `IntoIterator` for other types, `collect` into other collections
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit

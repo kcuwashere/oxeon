@@ -25,6 +25,8 @@ pub fn core_prelude() -> &'static str {
         text.push_str(&number_iter_impls("f64", "0.0", "1.0", false));
         text.push_str(TEXT_PRELUDE);
         text.push_str(&text_impls());
+        text.push_str(CONVERT);
+        text.push_str(&primitive_conversions());
         text.push_str(STD);
         text
     })
@@ -84,6 +86,10 @@ impl<T, E> Result<T, E> {
     pub fn unwrap(self) -> T { match self { Ok(v) => v, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
     /// The value, or `default` if this is `Err`.
     pub fn unwrap_or(self, default: T) -> T { match self { Ok(v) => v, Err(_) => default } }
+    /// The error; stops the mod (traps) if this is `Ok`.
+    pub fn unwrap_err(self) -> E { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
+    /// The error; stops the mod with `message` if this is `Ok`.
+    pub fn expect_err(self, message: &str) -> E { match self { Ok(_) => panic!("{}", message), Err(e) => e } }
     /// The value as an `Option`, dropping the error.
     pub fn ok(self) -> Option<T> { match self { Ok(v) => Some(v), Err(_) => None } }
     /// The error as an `Option`.
@@ -672,6 +678,61 @@ const ITERATORS: &str = include_str!("iter.ox");
 const TEXT_PRELUDE: &str = include_str!("text.ox");
 /// `std::fmt` and `std::cmp`, at Rust's paths.
 const STD: &str = include_str!("std.ox");
+
+/// `From` and `Into`, as in Rust's prelude. `x.into()` is the compiler's:
+/// the target's `from` (Rust's blanket `impl<T, U: From<T>> Into<U> for T`).
+const CONVERT: &str = r#"
+/// Makes a value from another type's: `impl From<io::Error> for AppError`,
+/// which `?` uses to convert errors, and `x.into()` too.
+pub trait From<T> {
+    fn from(value: T) -> Self;
+}
+/// Turns a value into another type's: `x.into()`, for any type with a
+/// `From` for it.
+pub trait Into<T> {
+    fn into(self) -> T;
+}
+"#;
+
+/// Rust's lossless `From` conversions between primitive types (`i64::from(x)`
+/// for an `i32`, `u32::from('a')`, `f64::from(1.5_f32)`).
+fn primitive_conversions() -> String {
+    const PAIRS: &[(&str, &[&str])] = &[
+        (
+            "u8",
+            &[
+                "u16", "u32", "u64", "usize", "i16", "i32", "i64", "isize", "f32", "f64", "char",
+            ],
+        ),
+        ("u16", &["u32", "u64", "usize", "i32", "i64", "f32", "f64"]),
+        ("u32", &["u64", "i64", "f64"]),
+        ("i8", &["i16", "i32", "i64", "isize", "f32", "f64"]),
+        ("i16", &["i32", "i64", "isize", "f32", "f64"]),
+        ("i32", &["i64", "f64"]),
+        ("f32", &["f64"]),
+        ("char", &["u32", "u64"]),
+        (
+            "bool",
+            &[
+                "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+            ],
+        ),
+    ];
+    let mut out = String::new();
+    for (from, tos) in PAIRS {
+        for to in *tos {
+            // `bool` and `char` go through an integer, as Rust's casts allow.
+            let value = match (*from, *to) {
+                ("bool", _) => format!("v as u8 as {to}"),
+                _ => format!("v as {to}"),
+            };
+            out.push_str(&format!(
+                "impl From<{from}> for {to} {{ fn from(v: {from}) -> {to} {{ {value} }} }}\n"
+            ));
+        }
+    }
+    out
+}
 
 /// `to_string` for numbers, `bool` and `char`, and `parse` for integers.
 fn text_impls() -> String {

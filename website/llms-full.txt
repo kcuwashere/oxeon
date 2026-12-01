@@ -1179,7 +1179,9 @@ Oxeon has no `std`: a mod gets a small built-in prelude, written mostly in Oxeon
 
 ### Option and Result
 
-`Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`), with `is_some`, `is_none`, `unwrap`, `unwrap_or`, `unwrap_or_else`, `map`, `and_then`, `map_or`, `ok_or`, `ok`, `is_some_and`, `map_err` and the `?` operator. `?` doesn't convert errors with `From` yet: both sides need the same error type.
+`Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`), with `is_some`, `is_none`, `unwrap`, `unwrap_or`, `unwrap_or_else`, `map`, `and_then`, `map_or`, `ok_or`, `ok`, `is_some_and`, `map_err` `unwrap_err` and the `?` operator, which converts errors with the function's error type's `From` impl.
+
+`From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`.
 
 ```rust
 fn half(n: i32) -> Result<i32, u32> {
@@ -2078,6 +2080,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()`, with several impls per type chosen by the argument's type; `?` converts errors with the function's error type's `From`, as in Rust. Rust's lossless number conversions (`i64::from(x)`, `let f: f64 = x.into();`), `String`'s, and `std::convert`. `Result::unwrap_err` and `expect_err`.
+- Fixed: a value printed with your own `fmt` (`impl Display` or `impl Debug`) after an `Option`, an enum or a `Vec` in the same message garbled the message.
 - `impl fmt::Display` and `impl fmt::Debug` for your own types: `{}`, `{:?}`, `format!` and `to_string()` use your `fmt`, which writes with `write!`, `writeln!` or `f.write_str`. `T: fmt::Display` bounds work in generic code.
 - `impl PartialEq`, `PartialOrd` and `Ord` by hand: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` your `partial_cmp` (also inside `sort`, `contains` and generic code).
 - `std::cmp::Ordering`, with `reverse`, `then`, `then_with` and `is_lt` and friends; `cmp` and `partial_cmp` on numbers, text, tuples, `Vec`s and comparable types; `std::cmp::max` and `min`; `sort_by`, `sort_unstable_by` and `sort_unstable_by_key`; `Iterator::max_by`, `min_by`, `max_by_key` and `min_by_key`.
@@ -3674,7 +3678,47 @@ fn main() {
 not a digit: x
 ```
 
-It works on `Option` too, in a function that returns an `Option`. The error types must be the same for now: Rust's conversion of errors with `From` is planned.
+It works on `Option` too, in a function that returns an `Option`.
+
+When the errors have different types, `?` converts them with `From`, as in Rust. A program's own error type usually wraps the errors of what it calls, with an `impl From` for each:
+
+```rust
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+enum AppError {
+    BadNumber(ParseIntError),
+    TooBig(u32),
+}
+
+impl From<ParseIntError> for AppError {
+    fn from(e: ParseIntError) -> Self {
+        AppError::BadNumber(e)
+    }
+}
+
+fn parse_level(s: &str) -> Result<u32, AppError> {
+    let n: u32 = s.parse()?; // a `ParseIntError` becomes an `AppError`
+    if n > 99 {
+        return Err(AppError::TooBig(n));
+    }
+    Ok(n)
+}
+
+fn main() {
+    println!("{:?}", parse_level("42"));
+    println!("{:?}", parse_level("500"));
+    println!("{}", parse_level("x").is_err());
+}
+```
+
+```text
+Ok(42)
+Err(TooBig(500))
+true
+```
+
+The same `From` impls give `.into()`: `let e: AppError = parse_error.into();`. Numbers convert the same way where no value can be lost, like `i64::from(x)` for an `i32` and `let big: f64 = small.into();` for an `f32`.
 
 ## 12. Collections
 
@@ -5237,7 +5281,6 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No `Drop`.** Values are freed, but no code runs when they are.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
-- **`?` doesn't convert errors with `From`.** The error types must match.
 
 ### Functions and closures
 
@@ -6826,7 +6869,7 @@ fn boxed_callbacks() -> Vec<Box<dyn FnMut()>> {
 
 Page: https://oxeon.dev/examples/error-handling/
 
-Status: Partly works today. `Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. Not yet: `.into()` (`From` and `Into`, used in `parse_speed`, so `double_speed`, which calls it, doesn't compile either) and `assert!` (`invariant`). `?` doesn't convert errors with `From` yet, so both sides need the same error type.
+Status: Partly works today. `Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. `.into()` and `?` converting errors with `From` work too. Not yet: `assert!` (`invariant`).
 
 Errors are values, as in Rust. A function that can fail returns `Result<T, E>`, and a value that may be missing is an `Option<T>`. Both are ordinary generic enums, defined in Oxeon in a small prelude that's compiled with every mod.
 
