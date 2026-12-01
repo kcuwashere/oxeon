@@ -261,6 +261,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             expected_closure: None,
             diagnostics: Vec::new(),
             ret: Ty::Unknown,
+            ret_span: None,
+            cause: None,
             loops: Vec::new(),
             diverges: false,
         }
@@ -322,6 +324,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// The label at the return type, for a value that doesn't match it.
+    pub(super) fn return_cause(&self) -> Option<(Span, String)> {
+        let span = self.ret_span?;
+        (span.start < self.t.own_len).then(|| {
+            (
+                span,
+                format!(
+                    "expected `{}` because of the return type",
+                    self.describe(&self.ret)
+                ),
+            )
+        })
+    }
+
     pub(super) fn check_fn(&mut self, f: &ast::FnItem, body: &ast::Block) {
         if let Some(span) = self.t.missing_lifetime(&f.sig) {
             let what = if f.sig.params.is_empty() && f.sig.self_param.is_none() {
@@ -368,9 +384,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
             self.fn_returns.push((def, ret.clone()));
         }
         self.expected = Some(ret.clone());
+        self.ret_span = f.sig.ret.as_ref().map(|r| r.span);
         let body_ty = self.block(body);
         let span = body.tail().map_or(body.span, |e| e.span);
+        self.cause = self.return_cause();
         self.coerce(&body_ty, &ret, span);
+        self.cause = None;
     }
 
     pub(super) fn block(&mut self, block: &ast::Block) -> Ty {
@@ -389,7 +408,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     };
                     if let Some(init) = &l.init {
                         let t = self.expr_expecting(init, &declared);
+                        // `let a: u8 = "text";`: the annotation says so.
+                        self.cause =
+                            l.ty.as_ref()
+                                .map(|t| (t.span, "expected due to this".to_owned()));
                         self.coerce(&t, &declared, init.span);
+                        self.cause = None;
                     }
                     if let Some(e) = &l.else_block {
                         self.block(e);

@@ -54,7 +54,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Drop elaboration: `Drop` in MIR at scope ends, `break`/`continue`/`return`/`?`, temporaries and reassignments, with drop flags; `Drop` impls run (then fields'), through `Box` and enums; `drop`, `mem::forget`, `ptr::drop_in_place` ([MEMORY.md](MEMORY.md))
 - [x] Drops: the rest of a partly moved value, and Rust's errors for `Drop` (E0040 calling `drop` directly, E0184 `Copy` and `Drop`, E0366, E0367, E0509)
 - [x] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))
-- [ ] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed); an error type so follow-on errors aren't reported
+- [x] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed, where a borrow is used later); follow-on errors not reported (unknown types absorb them)
 - [ ] Diagnostics: fixes for the common mistakes (`.to_string()`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
 - [ ] Unknown methods on the prelude's types as errors in lone files; E0618, `overflowing_literals`, E0317
 - [ ] Parser diagnostics: a missing `;` after the expression, unclosed and mismatched delimiters at their opening, recovery at statement and item boundaries

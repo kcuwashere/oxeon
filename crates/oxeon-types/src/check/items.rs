@@ -54,6 +54,7 @@ impl<'a> Tables<'a> {
             fn_bounds: HashMap::default(),
             trait_bounds: HashMap::default(),
             supertraits: HashMap::default(),
+            own_len: u32::MAX,
             adt_lifetimes: HashSet::default(),
             adt_param_bounds: HashMap::default(),
             result_borrows: HashMap::default(),
