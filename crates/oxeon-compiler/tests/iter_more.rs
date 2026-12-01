@@ -1,0 +1,127 @@
+//! Iterator adapters and consumers (`flat_map`, `flatten`, `scan`,
+//! `map_while`, `fuse`, `reduce`, `find_map`, `partition`, `is_sorted`),
+//! `std::iter`'s constructors, `Vec::iter_mut()` as an iterator, and
+//! ranges' `contains`, `is_empty`, `start` and `end`.
+
+use oxeon_compiler::format::render;
+use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
+
+/// What `main` prints, and why it failed if it did.
+fn run(src: &str) -> String {
+    let compiled = match oxeon_compiler::compile(src) {
+        Ok(c) => c,
+        Err(e) => panic!("{e:#?}"),
+    };
+    let notes: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(notes.is_empty(), "{notes:#?}");
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call("main", &[]);
+    let calls = instance.take_host_calls();
+    let mut out = String::new();
+    for call in &calls {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[*site as usize].pieces, args));
+        }
+    }
+    if result.is_err() {
+        let (site, args) = HostCall::panic_in(&calls).expect("a panic");
+        out.push_str(&render(&compiled.log_sites[site as usize].pieces, args));
+    }
+    out
+}
+
+fn errors(src: &str) -> Vec<String> {
+    oxeon_compiler::compile(src)
+        .err()
+        .expect("an error")
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn adapters_and_consumers() {
+    let out = run(r#"
+fn main() {
+    let fm: Vec<u32> = (1..4u32).flat_map(|n| 0..n).collect();
+    let fl: Vec<i32> = vec![1..3, 5..7].into_iter().flatten().collect();
+    let sc: Vec<i32> = (1..5).scan(0, |acc, x| { *acc += x; Some(*acc) }).collect();
+    let mw: Vec<i32> = (1..10).map_while(|x| if x < 4 { Some(x * 10) } else { None }).collect();
+    let fu: Vec<i32> = (1..4).fuse().collect();
+    println!("{fm:?} {fl:?} {sc:?} {mw:?} {fu:?}");
+    let r = (1..5).reduce(|a, b| a * b);
+    let none = (0..0).reduce(|a: i32, b| a + b);
+    let fmap = (1..10).find_map(|x| if x * x > 20 { Some(x) } else { None });
+    let (even, odd): (Vec<i32>, Vec<i32>) = (1..7).partition(|x| x % 2 == 0);
+    println!("{r:?} {none:?} {fmap:?} {even:?} {odd:?}");
+    println!("{} {}", (1..4).is_sorted(), vec![3, 1].into_iter().is_sorted());
+}
+"#);
+    assert_eq!(
+        out,
+        "[0, 0, 1, 0, 1, 2] [1, 2, 5, 6] [1, 3, 6, 10] [10, 20, 30] [1, 2, 3]\nSome(24) None Some(5) [2, 4, 6] [1, 3, 5]\ntrue false\n"
+    );
+}
+
+#[test]
+fn constructors_and_ranges() {
+    let out = run(r#"
+use std::iter;
+
+fn main() {
+    let once: Vec<i32> = iter::once(7).chain(iter::empty::<i32>()).collect();
+    let rep: Vec<char> = iter::repeat('x').take(3).collect();
+    let mut n = 0;
+    let rw: Vec<i32> = iter::repeat_with(|| { n += 1; n }).take(3).collect();
+    let mut k = 0;
+    let ff: Vec<i32> = iter::from_fn(|| { k += 1; if k < 4 { Some(k) } else { None } }).collect();
+    let su: Vec<u32> = iter::successors(Some(1u32), |x| if *x < 100 { Some(x * 10) } else { None }).collect();
+    println!("{once:?} {rep:?} {rw:?} {ff:?} {su:?}");
+    let r = 1..5;
+    let ri = 1..=5;
+    println!("{} {} {} {} {} {}", r.contains(&3), r.contains(&5), r.is_empty(), (5..1).is_empty(), ri.contains(&5), *ri.start() + *ri.end());
+}
+"#);
+    assert_eq!(
+        out,
+        "[7] ['x', 'x', 'x'] [1, 2, 3] [1, 2, 3] [1, 10, 100]\ntrue false false true true 6\n"
+    );
+}
+
+#[test]
+fn iter_mut_is_an_iterator() {
+    let out = run(r#"
+fn main() {
+    let mut v = vec![1, 2, 3];
+    for x in v.iter_mut() {
+        *x *= 2;
+    }
+    v.iter_mut().for_each(|x| *x += 1);
+    for x in v.iter_mut().rev().take(1) {
+        *x = 0;
+    }
+    let n = v.iter_mut().len();
+    let mut w = vec![String::from("a")];
+    for s in w.iter_mut() {
+        s.push_str("!");
+    }
+    println!("{v:?} {n} {w:?}");
+}
+"#);
+    assert_eq!(out, "[3, 5, 0] 3 [\"a!\"]\n");
+    // It holds the list's borrow: the list can't change while it's iterated.
+    let errs = errors(
+        "fn main() {\n    let mut v = vec![1];\n    let it = v.iter_mut();\n    v.push(2);\n    it.count();\n}\n",
+    );
+    assert!(
+        errs.iter()
+            .any(|e| e.contains("cannot borrow `v` as mutable")),
+        "{errs:?}"
+    );
+}
