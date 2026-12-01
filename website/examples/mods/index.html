@@ -221,7 +221,7 @@
 
 <span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
     app.<span class="f">add_systems</span>(<span class="t">Startup</span>, spawn_wave);
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (poison, reap));
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (poison, reap).<span class="f">chain</span>());
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/commands.ox">crates/oxeon/examples/assets/mods/commands.ox on GitHub</a></p>

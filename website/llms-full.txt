@@ -1540,7 +1540,7 @@ pub fn plugin(app: &mut App) {
 
 `add_systems` takes one system, a tuple of them, or `(a, b).chain()` to run them in order. `Startup` systems run once each time the mod loads; `Update` systems run every frame.
 
-A mod's systems are Bevy systems. Bevy runs each one in parallel with every system whose data it doesn't conflict with: the game's, other mods', and the mod's own. Its parameters say what data it uses, as for a Rust system. They're ordered as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Two systems with no order between them may run in either order, or at the same time, so a system that needs to see what another did (including what it spawned or the messages it sent) is ordered after it, usually with `.chain()`. An order with a cycle is a warning, and then none of the order is kept.
+A mod's systems are Bevy systems. Bevy runs each one in parallel with every system whose data it doesn't conflict with: the game's, other mods', and the mod's own. Its parameters say what data it uses, as for a Rust system. They're ordered as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Two systems with no order between them may run in either order, or at the same time, so a system that needs to see what another did (including what it spawned or the messages it sent) is ordered after it, usually with `.chain()`. Two systems of a mod that use the same data, one of them changing it, with no order between them get a warning saying so, as Bevy's ambiguity detection gives for a game: order them, or they may see each other's changes one frame and not the next. An order with a cycle is a warning, and then none of the order is kept.
 
 Systems can go in `Update`, `PreUpdate`, `PostUpdate`, `Last`, and `FixedUpdate` (with `FixedPreUpdate` and `FixedPostUpdate`). `Startup` systems run when the mod loads, before its first frame. Every mod system is in the `ModSystems` set, so a game can order all mods against its own systems: `app.configure_sets(Update, ModSystems.after(Movement))`.
 
@@ -2259,6 +2259,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 Merged, not yet released:
 
 - **Mod systems are Bevy systems** (**breaking**). Each is built at runtime with the data its parameters use as its access, so Bevy runs it in parallel with every system whose data it doesn't conflict with: the game's, other mods', and its own mod's. They follow Bevy's rules for order: systems with no order between them may run in either order, where before they ran in the order they were added. A mod whose systems depend on each other orders them with `.chain()`, `before` or `after`. Their commands and messages are applied at the next sync point, all together, as Bevy applies commands; writes to components and resources take effect when the system returns; a failed call still changes nothing. Mod systems can be in `PreUpdate`, `PostUpdate`, `FixedUpdate` and `Last` too, and are in the `ModSystems` set, which a game orders against its own systems. `Startup` systems run when the mod loads. Each mod keeps a pool of instances, so two of its systems can run at once. `ModStatus` is up to date as soon as a failure happens, even after a mod's panic stopped the frame: its `get` and `iter` return copies (`ModHealth`) instead of references.
+- A warning for two systems of a mod that use the same component, resource or message, one of them changing it, with no order between them (``a` and `b` may run in either order: both use `Health` (`a` changes it)``), with the fix. Queries that can't match the same entities (`With<T>` and `Without<T>`) don't count, nor do `Startup` systems, which run one at a time.
 - Rust's paths for the standard library: `std::vec::Vec`, `std::iter::Map`, `std::ops::Add`, `std::str::FromStr`, `core::option::Option`, `alloc::collections::HashMap` and the rest, from any module. A `std`, `core` or `alloc` path to something Oxeon doesn't have is now an error (E0432, `unresolved import `std::mem::swap``) instead of being accepted and failing later.
 - `use` and structs and enums (with their derives) inside function bodies.
 - `Option` and `Result` have the rest of Rust's methods: `expect`, `filter`, `or`, `xor`, `and`, `zip`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `get_or_insert(_with)`, `is_none_or`, `map_or_else`, `inspect`, `iter`, `into_iter` (and `for x in option`), `copied`, `cloned`, `transpose`; `Result`'s `is_ok_and`, `is_err_and`, `or_else`, `inspect_err` and `expect` (`message: {error:?}`). Only `unwrap_or_default` is missing.
@@ -5897,7 +5898,7 @@ fn reap(mut commands: Commands, q: Query<(Entity, &Health)>) {
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn_wave);
-    app.add_systems(Update, (poison, reap));
+    app.add_systems(Update, (poison, reap).chain());
 }
 ```
 
