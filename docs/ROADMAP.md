@@ -127,11 +127,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::panic::catch_unwind` in mods (and `resume_unwind`, `AssertUnwindSafe`): the host calls the closure back through the module's `oxeon_call` and catches a panic in it; running out of fuel or memory isn't caught
 - [ ] `std::any::Any` with `downcast_ref`, for a caught panic's payload
 - [x] A failed call changes nothing, even when it fails while being applied (everything is checked first), and ends the mod's frame
+- [x] A mod's systems run in the order `add_systems` gives (`.chain()`, `.before`, `.after`, then the order they're added), not the order they're written; a cycle is a warning
 - [x] Demo: `cargo run -p oxeon --example regen`
 - [x] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game with its `Display` text (`ModFailureKind::Error`), changes nothing, and the game's policy decides
 - [ ] `bevy::ecs::error::Result` (`-> Result` holding any error), once there's `Box<dyn Error>`
 - [ ] A mod's frame applied all together or not at all: its systems' changes held until its last system returns
-- [ ] A mod's systems run in the order `add_systems` gives (`.chain()`, `.before`, `.after`), not the order they're written
 - [ ] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
 - [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns
 - [x] `Entity` in queries; `With` and `Without` filters

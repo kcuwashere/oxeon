@@ -35,6 +35,8 @@ pub fn plugin(app: &mut App) {
 
 `add_systems` takes one system, a tuple of them, or `(a, b).chain()` to run them in order. `Startup` systems run once each time the mod loads; `Update` systems run every frame.
 
+A mod's systems run one at a time, in the order `add_systems` gives, as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Where nothing orders two systems, they run in the order they're added (Bevy leaves that open). An order with a cycle is a warning, and the systems run in the order they're added.
+
 ## System parameters
 
 | Parameter | Gives |
@@ -84,8 +86,8 @@ The error type is anything with `Display`: a `String`, `&str`, or your own type 
 
 ## How systems run
 
-Each frame, the plugin copies what a system asks for into the mod's memory, calls it with a fresh fuel budget, then writes back what it took as `&mut` (only values that changed, so `Changed` filters stay accurate), sends its messages and applies its commands. A call that fails (a panic, an `Err`, running out of fuel or memory) changes nothing, and the mod's later systems don't run that frame. By default a panic panics the game, as a panic in its own systems would, and any other failure disables the mod; the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails) can choose otherwise. A mod's systems run in the order they're written.
+Each frame, the plugin copies what a system asks for into the mod's memory, calls it with a fresh fuel budget, then writes back what it took as `&mut` (only values that changed, so `Changed` filters stay accurate), sends its messages and applies its commands. A call that fails (a panic, an `Err`, running out of fuel or memory) changes nothing, and the mod's later systems don't run that frame. By default a panic panics the game, as a panic in its own systems would, and any other failure disables the mod; the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails) can choose otherwise.
 
 ## Not yet
 
-Schedules other than `Startup` and `Update` (a mod that uses one gets a warning), run conditions (`.run_if(..)` is accepted but ignored), and running mod systems in parallel as real Bevy systems are planned. A mod's systems run one at a time, in order.
+Schedules other than `Startup` and `Update` (a mod that uses one gets a warning), run conditions (`.run_if(..)` is accepted but ignored), system sets (`.in_set(..)` and `configure_sets`, which don't order anything yet), and running mod systems in parallel as real Bevy systems are planned. A mod's systems run one at a time, in order.
