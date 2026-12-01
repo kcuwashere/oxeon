@@ -1195,13 +1195,13 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **94 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **106 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 10 of 11 |
 | `Result` | 5 of 6 |
-| `Vec` and slices | 10 of 23 |
+| `Vec` and slices | 22 of 23 |
 | `str` | 4 of 17 |
 | `String` | 5 of 11 |
 | `char` | 6 of 6 |
@@ -1247,7 +1247,7 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ### Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search`, `as_slice`, `to_vec`, `split_at`, `windows` and `chunks` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search` (and `_by`, `_by_key`), `drain` (any range: `v.drain(..2)`, `v.drain(1..)`), `split_off`, `resize` and `resize_with`, `extend_from_slice`, `fill` and `fill_with`, `rotate_left` and `rotate_right`, `retain_mut`, `dedup_by_key`, `starts_with` and `ends_with`, `repeat`, `split_first` and `split_last`, `copy_from_slice`, `concat` (of lists, or of text into a `String`) and `join` (of text, with a separator), `as_slice`, `to_vec`, `split_at`, `windows`, `chunks` and `chunks_exact` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 ### Assertions
 
@@ -2260,6 +2260,15 @@ Page: https://oxeon.dev/docs/latest/changelog/
 What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-runtime, ...) and the VS Code extension.
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
+
+### Unreleased
+
+Merged, not yet released:
+
+- `Vec` and slices: `drain` (with any range), `split_off`, `resize`, `resize_with`, `extend_from_slice`, `fill`, `fill_with`, `rotate_left`, `rotate_right`, `retain_mut`, `dedup_by_key`, `chunks_exact`, `starts_with`, `ends_with`, `repeat`, `split_first`, `split_last`, `copy_from_slice`, `binary_search_by` and `_by_key`, and `concat` and `join` (`["a", "b"].join(", ")`).
+- Ranges are values however they're written: `..2`, `1..`, `..=2` and `..` are `std::ops`' `RangeTo`, `RangeFrom`, `RangeToInclusive` and `RangeFull`, and `RangeBounds<usize>` takes any of them (`fn f<R: RangeBounds<usize>>(r: R)`).
+- Trait impls for references to the prelude's types (`impl Shout for &str`), with method calls on them.
+- Fixed: a method's `where` bound on its impl's parameter (`fn concat(&self) where T: Concat`) was required by calls of the impl's other methods too.
 
 ### 0.0.11 (VS Code extension 0.0.11)
 

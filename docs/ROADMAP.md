@@ -238,7 +238,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Option` and `Result`: the rest of their methods (`expect`, `filter`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `zip`, `transpose`, `iter`, `copied`, ...), but `unwrap_or_default` (with `Default`, below)
 - [x] Iterators: `flat_map`, `flatten`, `scan`, `map_while`, `fuse`, `reduce`, `find_map`, `partition`, `is_sorted`; `std::iter`'s constructors; `iter_mut()` as an iterator; ranges' `contains`, `is_empty`, `start`, `end`
 - [x] Numbers: `checked_*`, `saturating_*`, `overflowing_*`, `wrapping_*`, Euclidean division, `abs_diff`, `ilog2`/`ilog10`, `next_power_of_two`, byte conversions, `from_str_radix`, `total_cmp`, `mul_add`, `TryFrom`/`TryInto` between integers and for your own types
-- [ ] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...
+- [x] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...; ranges as values (`..2`, `1..`, `..`)
 - [ ] Text: a `Pattern` trait (`char`, `&str`, closures) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
 - [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
 - [ ] `std::mem` (`swap`, `take`, `replace`), `cmp::Reverse` in sorts, `Default` calls and values, `std::time::Duration`

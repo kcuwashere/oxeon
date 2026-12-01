@@ -4,6 +4,15 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
+## Unreleased
+
+Merged, not yet released:
+
+- `Vec` and slices: `drain` (with any range), `split_off`, `resize`, `resize_with`, `extend_from_slice`, `fill`, `fill_with`, `rotate_left`, `rotate_right`, `retain_mut`, `dedup_by_key`, `chunks_exact`, `starts_with`, `ends_with`, `repeat`, `split_first`, `split_last`, `copy_from_slice`, `binary_search_by` and `_by_key`, and `concat` and `join` (`["a", "b"].join(", ")`).
+- Ranges are values however they're written: `..2`, `1..`, `..=2` and `..` are `std::ops`' `RangeTo`, `RangeFrom`, `RangeToInclusive` and `RangeFull`, and `RangeBounds<usize>` takes any of them (`fn f<R: RangeBounds<usize>>(r: R)`).
+- Trait impls for references to the prelude's types (`impl Shout for &str`), with method calls on them.
+- Fixed: a method's `where` bound on its impl's parameter (`fn concat(&self) where T: Concat`) was required by calls of the impl's other methods too.
+
 ## 0.0.11 (VS Code extension 0.0.11)
 
 - **Mod systems are Bevy systems** (**breaking**). Each is built at runtime with the data its parameters use as its access, so Bevy runs it in parallel with every system whose data it doesn't conflict with: the game's, other mods', and its own mod's. They follow Bevy's rules for order: systems with no order between them may run in either order, where before they ran in the order they were added. A mod whose systems depend on each other orders them with `.chain()`, `before` or `after`. Their commands and messages are applied at the next sync point, all together, as Bevy applies commands; writes to components and resources take effect when the system returns; a failed call still changes nothing. Mod systems can be in `PreUpdate`, `PostUpdate`, `FixedUpdate` and `Last` too, and are in the `ModSystems` set, which a game orders against its own systems. `Startup` systems run when the mod loads. Each mod keeps a pool of instances, so two of its systems can run at once. `ModStatus` is up to date as soon as a failure happens, even after a mod's panic stopped the frame: its `get` and `iter` return copies (`ModHealth`) instead of references.

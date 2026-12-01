@@ -980,7 +980,12 @@ impl<'a> Resolver<'a> {
                     _ => None,
                 }
             });
-            let owner = match &imp.item.self_ty.kind {
+            // `impl Shout for &str`: its methods belong with `str`.
+            let mut self_ty = &imp.item.self_ty;
+            while let TyKind::Ref { ty, .. } = &self_ty.kind {
+                self_ty = ty;
+            }
+            let owner = match &self_ty.kind {
                 TyKind::Path(path) => {
                     match self.resolve_path_in_module(
                         imp.module,

@@ -159,7 +159,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - `iter_mut()` as an iterator for `Vec` and slices;
    - ranges' `contains`, `is_empty`, `start` and `end`.
 5. **Numbers** (done): `checked_*`, `saturating_*`, `overflowing_*`, the Euclidean operations, byte conversions, `from_str_radix`, `total_cmp`, and `TryFrom`/`TryInto` with Rust's errors.
-6. **`Vec` and slices:** the missing methods; `concat` and `join`.
+6. **`Vec` and slices** (done): the missing methods; `concat` and `join`.
 7. **Text:**
    - a `Pattern` trait for `str`'s searches, and the missing `str` and `String` methods;
    - `fmt::Write` for `String`;

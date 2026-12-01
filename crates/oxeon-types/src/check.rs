@@ -643,7 +643,8 @@ fn collect_pending<'f>(
             }),
             ast::ItemKind::Impl(i) => {
                 let self_ty = impl_self(tables, i);
-                let owner = match &self_ty {
+                // (`impl Concat for &str` belongs with `str`.)
+                let owner = match self_ty.strip_refs() {
                     Ty::Adt(d, _) => Some(*d),
                     t => tables.primitive(t),
                 };
@@ -934,6 +935,13 @@ struct Tables<'a> {
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
     /// The traits (defined in the file) each generic parameter is bounded by.
     trait_bounds: HashMap<DefId, Vec<DefId>>,
+    /// Bounds a method's `where` puts on its impl's parameters (`impl<T>
+    /// Vec<T> { fn concat(&self) where T: Concat }`), by (parameter,
+    /// trait): the methods that need them. Calls of the impl's other
+    /// methods don't.
+    method_where: HashMap<(DefId, DefId), Vec<DefId>>,
+    /// Bounds the impl or function itself puts on its parameters.
+    own_bounds: HashSet<(DefId, DefId)>,
     /// The traits a method's `where Self: ..` asks of the type it's called
     /// on (`Iterator::rev` needs `DoubleEndedIterator`).
     self_bounds: HashMap<DefId, Vec<DefId>>,
@@ -1039,6 +1047,8 @@ impl<'a> Tables<'a> {
             adt_generics: HashMap::new(),
             fn_bounds: HashMap::new(),
             trait_bounds: HashMap::new(),
+            method_where: HashMap::new(),
+            own_bounds: HashSet::new(),
             self_bounds: HashMap::new(),
             consts: HashMap::new(),
             type_aliases: HashMap::new(),
@@ -1138,13 +1148,15 @@ impl<'a> Tables<'a> {
 
     /// Records the bounds of generic parameters (inline, and in `where`):
     /// traits, `Fn(..) -> ..`, and associated types they fix.
-    fn record_fn_bounds(&mut self, generics: &ast::Generics) {
+    fn record_fn_bounds(&mut self, generics: &ast::Generics, method: Option<DefId>) {
         let mut pairs: Vec<(DefId, &[ast::GenericBound])> = Vec::new();
+        let mut own: Vec<DefId> = Vec::new();
         for p in &generics.params {
             if let ast::GenericParam::Type { name, bounds, .. } = p
                 && let Some(def) = self.named(name)
             {
                 pairs.push((def, bounds));
+                own.push(def);
             }
         }
         for w in &generics.where_clause {
@@ -1168,6 +1180,14 @@ impl<'a> Tables<'a> {
                     let list = self.trait_bounds.entry(def).or_default();
                     if !list.contains(&tr) {
                         list.push(tr);
+                    }
+                    match method {
+                        Some(m) if !own.contains(&def) => {
+                            self.method_where.entry((def, tr)).or_default().push(m);
+                        }
+                        _ => {
+                            self.own_bounds.insert((def, tr));
+                        }
                     }
                     // `Iterator<Item = u32>`, and `Sum<A>`'s `A`.
                     if let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
@@ -1213,6 +1233,34 @@ impl<'a> Tables<'a> {
     /// The prelude's `Range` (or `RangeInclusive`).
     fn range_def(&self, inclusive: bool) -> Option<DefId> {
         prelude_struct(self.res, if inclusive { "RangeInclusive" } else { "Range" })
+    }
+
+    /// The prelude's range struct for a range written with or without a
+    /// start and an end: `Range`, `RangeFrom`, `RangeTo`, ...
+    fn range_struct(&self, start: bool, end: bool, inclusive: bool) -> Option<DefId> {
+        let name = match (start, end, inclusive) {
+            (true, true, false) => "Range",
+            (true, true, true) => "RangeInclusive",
+            (true, false, _) => "RangeFrom",
+            (false, true, false) => "RangeTo",
+            (false, true, true) => "RangeToInclusive",
+            (false, false, _) => "RangeFull",
+        };
+        prelude_struct(self.res, name)
+    }
+
+    /// Whether `d` is one of the prelude's range structs.
+    fn is_range_struct(&self, d: DefId) -> bool {
+        [
+            "Range",
+            "RangeInclusive",
+            "RangeFrom",
+            "RangeTo",
+            "RangeToInclusive",
+            "RangeFull",
+        ]
+        .iter()
+        .any(|n| prelude_struct(self.res, n) == Some(d))
     }
 
     /// The prelude's `Iterator` trait.
@@ -1821,7 +1869,7 @@ impl Collect<'_, '_> {
                 .last()
                 .map_or_else(Vec::new, |c| c.generics.clone());
             generics.extend(self.tables.generics(&f.sig.generics));
-            self.tables.record_fn_bounds(&f.sig.generics);
+            self.tables.record_fn_bounds(&f.sig.generics, Some(def));
             self.tables.record_self_bounds(def, &f.sig.generics);
             let info = FnInfo {
                 sig: f.sig.clone(),
@@ -1962,6 +2010,15 @@ fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
         | Ty::Bool
         | Ty::Char
         | Ty::Str) => t,
+        // `impl Concat for &str`: a reference to one of those.
+        Ty::Ref(m, inner)
+            if matches!(
+                *inner,
+                Ty::Adt(..) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str
+            ) =>
+        {
+            Ty::Ref(m, inner)
+        }
         _ => Ty::Unknown,
     }
 }
@@ -2029,7 +2086,7 @@ impl Visitor for Collect<'_, '_> {
                 }
             }
             ast::ItemKind::Impl(i) => {
-                self.tables.record_fn_bounds(&i.generics);
+                self.tables.record_fn_bounds(&i.generics, None);
                 let ctx = Ctx {
                     self_ty: impl_self(self.tables, i),
                     generics: self.tables.generics(&i.generics),
@@ -3325,7 +3382,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         {
             self.infer_from_impls(def, &generics, &map);
             let unknown = generics.iter().any(|g| {
-                self.t.trait_bounds.contains_key(g)
+                !self.bounds_for(def, *g).is_empty()
                     && matches!(self.deep(&map[g]), Ty::Infer(v) if self.vars[v as usize].0 == VarKind::General)
             });
             if unknown {
@@ -4454,9 +4511,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let base = self.deep(&base).strip_refs().clone();
                 let is_range = match self.shallow(&idx) {
                     Ty::Range(_) => true,
-                    Ty::Adt(d, _) => [false, true]
-                        .iter()
-                        .any(|&i| self.t.range_def(i) == Some(d)),
+                    Ty::Adt(d, _) => self.t.is_range_struct(d),
                     _ => false,
                 };
                 // A range of positions is of `usize`s.
@@ -4536,11 +4591,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let t = self.expr(part);
                     self.coerce(&t, &elem, part.span);
                 }
-                // `a..b` and `a..=b` are the prelude's `Range` and
-                // `RangeInclusive` (iterators); `a..`, `..b` only slice.
-                match self.t.range_def(*inclusive) {
-                    Some(d) if start.is_some() && end.is_some() => Ty::Adt(d, vec![elem]),
-                    _ => Ty::Range(Box::new(elem)),
+                // The prelude's `Range`, `RangeInclusive` (iterators),
+                // `RangeFrom`, `RangeTo`, `RangeToInclusive` and `RangeFull`.
+                match self
+                    .t
+                    .range_struct(start.is_some(), end.is_some(), *inclusive)
+                {
+                    Some(d) if start.is_none() && end.is_none() => Ty::Adt(d, Vec::new()),
+                    Some(d) => Ty::Adt(d, vec![elem]),
+                    None => Ty::Range(Box::new(elem)),
                 }
             }
             ExprKind::Tuple(es) if es.is_empty() => Ty::Unit,
@@ -5170,7 +5229,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         self.infer_from_impls(def, &generics, &map);
-        if generics.iter().any(|g| self.t.trait_bounds.contains_key(g)) {
+        if generics
+            .iter()
+            .any(|g| !self.bounds_for(def, *g).is_empty())
+        {
             self.bounded_calls.push(BoundedCall {
                 def,
                 generics: generics.clone(),
@@ -5178,7 +5240,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 span,
             });
         }
-        self.check_trait_bounds(&generics, &map, span);
+        self.check_trait_bounds(def, &generics, &map, span);
         self.check_self_bounds(def, &generics, &map, span);
         ret
     }
@@ -5275,7 +5337,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         );
         for g in generics {
             let ty = self.deep(&map[g]);
-            let traits = self.t.trait_bounds.get(g).cloned().unwrap_or_default();
+            let traits = self.bounds_for(def, *g);
             for tr in traits {
                 let bound_args: Vec<Ty> = self
                     .t
@@ -5402,7 +5464,36 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// Reports type arguments that don't implement a bound's trait. Only
     /// the file's own types are checked (others may have impls elsewhere).
-    fn check_trait_bounds(&mut self, generics: &[DefId], map: &HashMap<DefId, Ty>, span: Span) {
+    /// Whether calling `def` needs `g: tr`: not when it's another method's
+    /// `where` bound on the impl's parameter.
+    fn bound_applies(&self, def: DefId, g: DefId, tr: DefId) -> bool {
+        self.t.own_bounds.contains(&(g, tr))
+            || self
+                .t
+                .method_where
+                .get(&(g, tr))
+                .is_none_or(|ms| ms.contains(&def))
+    }
+
+    /// The bounds calling `def` needs on `g`.
+    fn bounds_for(&self, def: DefId, g: DefId) -> Vec<DefId> {
+        self.t
+            .trait_bounds
+            .get(&g)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|tr| self.bound_applies(def, g, *tr))
+            .collect()
+    }
+
+    fn check_trait_bounds(
+        &mut self,
+        def: DefId,
+        generics: &[DefId],
+        map: &HashMap<DefId, Ty>,
+        span: Span,
+    ) {
         // `I: Iterator<Item = i32>`: the type's `Item` must be `i32`.
         let fixed: Vec<((DefId, DefId), ast::Ty)> = self
             .t
@@ -5459,6 +5550,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 continue;
             };
             for tr in traits {
+                // Another method's `where` bound on the impl's parameter.
+                if !self.bound_applies(def, *g, tr) {
+                    continue;
+                }
                 // `T: fmt::Debug` (`Display`): what `{:?}` (`{}`) prints, the
                 // prelude's types included, though their `fmt` is built in.
                 let fmt_kind = if Some(tr) == self.t.debug_def {

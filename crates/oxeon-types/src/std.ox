@@ -787,7 +787,7 @@ pub mod std {
     pub mod ops {
         pub use crate::{Add, AddAssign, Sub, SubAssign, Mul, MulAssign, Div, DivAssign, Rem, RemAssign};
         pub use crate::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign};
-        pub use crate::{Shl, ShlAssign, Shr, ShrAssign, Neg, Not, Range, RangeInclusive};
+        pub use crate::{Shl, ShlAssign, Shr, ShrAssign, Neg, Not, Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, RangeBounds};
     }
     /// Text: `FromStr` (what `parse` uses).
     pub mod str {

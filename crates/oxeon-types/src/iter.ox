@@ -479,6 +479,62 @@ pub struct Range<Idx> { pub start: Idx, pub end: Idx }
 /// `start..=end`: from `start` to `end`, both included.
 pub struct RangeInclusive<Idx> { pub start: Idx, pub end: Idx, pub exhausted: bool }
 
+/// `start..`: from `start` on.
+pub struct RangeFrom<Idx> { pub start: Idx }
+
+/// `..end`: up to but not including `end`.
+pub struct RangeTo<Idx> { pub end: Idx }
+
+/// `..=end`: up to `end`, included.
+pub struct RangeToInclusive<Idx> { pub end: Idx }
+
+/// `..`: everything.
+pub struct RangeFull;
+
+/// A range of positions in a list of `len` elements, as `drain` and the
+/// other methods that take one use it: the first position and the one
+/// after the last, checked as Rust checks a slice's range.
+pub trait RangeBounds<T> {
+    /// The positions the range covers in a list of `len` elements: the
+    /// first, and the one after the last. Panics as slicing does when
+    /// they're out of order or past the end.
+    fn positions_in(&self, len: usize) -> (usize, usize);
+}
+
+fn check_range_positions(start: usize, end: usize, len: usize) -> (usize, usize) {
+    if start > end { panic!("slice index starts at {} but ends at {}", start, end); }
+    if end > len { panic!("range end index {} out of range for slice of length {}", end, len); }
+    (start, end)
+}
+
+impl RangeBounds<usize> for Range<usize> {
+    fn positions_in(&self, len: usize) -> (usize, usize) { check_range_positions(self.start, self.end, len) }
+}
+impl RangeBounds<usize> for RangeInclusive<usize> {
+    fn positions_in(&self, len: usize) -> (usize, usize) {
+        if self.end == usize::MAX { panic!("attempted to index slice up to maximum usize"); }
+        check_range_positions(self.start, self.end + 1, len)
+    }
+}
+impl RangeBounds<usize> for RangeFrom<usize> {
+    fn positions_in(&self, len: usize) -> (usize, usize) {
+        if self.start > len { panic!("range start index {} out of range for slice of length {}", self.start, len); }
+        (self.start, len)
+    }
+}
+impl RangeBounds<usize> for RangeTo<usize> {
+    fn positions_in(&self, len: usize) -> (usize, usize) { check_range_positions(0, self.end, len) }
+}
+impl RangeBounds<usize> for RangeToInclusive<usize> {
+    fn positions_in(&self, len: usize) -> (usize, usize) {
+        if self.end == usize::MAX { panic!("attempted to index slice up to maximum usize"); }
+        check_range_positions(0, self.end + 1, len)
+    }
+}
+impl RangeBounds<usize> for RangeFull {
+    fn positions_in(&self, len: usize) -> (usize, usize) { (0, len) }
+}
+
 impl<T: Step> Iterator for Range<T> {
     type Item = T;
     fn next(&mut self) -> Option<T> {
