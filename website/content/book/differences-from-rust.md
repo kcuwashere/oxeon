@@ -50,9 +50,9 @@ Lifetime annotations (`fn f<'a>(x: &'a T) -> &'a T`) are accepted but not yet us
 
 Iterators work as in Rust, with most adapters and consumers (see [Closures and iterators](/book/closures-and-iterators/)). Missing so far:
 
-- `rev()` on adapters other than `map` (`enumerate`, `zip`, `filter`, ...) and on a map's iterators. It works on ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, `map` of those, and your own types that implement `DoubleEndedIterator`.
+- `rev()` on `step_by` and `peekable`. The other adapters have it where Rust does.
 - `IntoIterator` for your own types (implementing `Iterator` is enough for `for`).
-- `collect()` into `Option<Vec<T>>` or `Result<Vec<T>, E>`; `Vec`, `String`, `HashMap`, `HashSet` and your own `FromIterator` types work.
+- `DoubleEndedIterator` and `ExactSizeIterator` aren't subtraits of `Iterator` (there are no supertraits yet), so a bound says each one it needs: `I: Iterator + DoubleEndedIterator`.
 
 ## Vec
 

@@ -833,7 +833,9 @@ fn number_iter_impls(ty: &str, zero: &str, one: &str, integer: bool) -> String {
              fn step(&mut self) -> {ty} {{ let v = *self; *self = v + 1; v }} \
              fn step_back(&mut self) -> {ty} {{ *self = *self - 1; *self }} \
              fn take_back(&mut self) -> {ty} {{ let v = *self; *self = v - 1; v }} \
-             fn before(&self, end: &{ty}) -> bool {{ *self < *end }} }}\n"
+             fn before(&self, end: &{ty}) -> bool {{ *self < *end }} \
+             fn steps_to(&self, end: &{ty}) -> usize {{ \
+             if *self < *end {{ (*end as i64 - *self as i64) as usize }} else {{ 0 }} }} }}\n"
         ));
     }
     out

@@ -4167,6 +4167,12 @@ impl Builder<'_> {
             p.projection.push(Projection::Deref);
             return Ok(p);
         }
+        if let Ty::Adt(d, targs) = strip_refs(&vec_ty)
+            && self.res.def(*d).name == "HashMap"
+            && targs.len() == 2
+        {
+            return self.map_index_place(vec, index, *d, targs.clone());
+        }
         let elem = self
             .vec_elem(&vec_ty)
             .ok_or("indexes something that isn't a `Vec`")?;
@@ -4214,6 +4220,52 @@ impl Builder<'_> {
         );
         let Operand::Copy(mut p) = element else {
             unreachable!("intrinsic results are places")
+        };
+        p.projection.push(Projection::Deref);
+        Ok(p)
+    }
+
+    /// `map[&key]`: `HashMap::index(&map, &key)`, which panics when the
+    /// key isn't there, then the value it refers to.
+    fn map_index_place(
+        &mut self,
+        map: &ast::Expr,
+        index: &ast::Expr,
+        map_def: DefId,
+        targs: Vec<Ty>,
+    ) -> Result<Place> {
+        if self.writing {
+            return Err("changes a value through `map[key]`".to_owned());
+        }
+        let index_fn = self
+            .res
+            .defs
+            .iter()
+            .position(|d| d.parent == Some(map_def) && d.name == "index")
+            .map(|i| DefId(i as u32))
+            .ok_or("indexes a `HashMap`, but `HashMap::index` is missing")?;
+        let Ty::Ref(_, key) = self.ty(index)? else {
+            return Err("indexes a map with a key that isn't a reference".to_owned());
+        };
+        let mut place = self.place_or_temp(map)?;
+        let mut ty = self.ty(map)?;
+        while let Ty::Ref(_, inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
+        let r = self.rvalue_temp(Ty::Ref(false, Box::new(ty)), Rvalue::Ref(false, place));
+        let k = self.expr(index)?;
+        let value = targs[1].clone();
+        let mut type_args = targs;
+        type_args.push(*key);
+        let found = self.call_with(
+            index_fn,
+            type_args,
+            vec![r, k],
+            Ty::Ref(false, Box::new(value)),
+        );
+        let Operand::Copy(mut p) = found else {
+            unreachable!("call results are places")
         };
         p.projection.push(Projection::Deref);
         Ok(p)

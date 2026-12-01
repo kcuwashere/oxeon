@@ -43,7 +43,7 @@ assertion `left == right` failed: totals differ
 
 ## HashMap and HashSet
 
-`std::collections::HashMap<K, V>`: `new`, `with_capacity`, `insert` (the old value, if any), `get`, `get_mut`, `get_key_value`, `contains_key`, `remove`, `entry(key)` with `or_insert`, `or_insert_with` and `and_modify`, `len`, `is_empty`, `capacity`, `clear`, `retain`, `iter`, `iter_mut`, `keys`, `values`, `values_mut`, `into_iter`, `for (k, v) in &map` (and `&mut map`, `map`), and `{:?}`. `HashSet<T>`: `new`, `with_capacity`, `insert` (whether it was new), `contains`, `remove`, `len`, `is_empty`, `clear`, `retain`, `iter` and `{:?}`.
+`std::collections::HashMap<K, V>`: `new`, `with_capacity`, `insert` (the old value, if any), `get`, `get_mut`, `get_key_value`, `contains_key`, `remove`, `entry(key)` with `or_insert`, `or_insert_with` and `and_modify`, `len`, `is_empty`, `capacity`, `clear`, `retain`, `iter`, `iter_mut`, `keys`, `values`, `values_mut`, `into_iter`, `for (k, v) in &map` (and `&mut map`, `map`), `map[&key]` (panics when the key is missing; read-only, as in Rust), and `{:?}`. `HashSet<T>`: `new`, `with_capacity`, `insert` (whether it was new), `contains`, `remove`, `len`, `is_empty`, `clear`, `retain`, `iter` and `{:?}`.
 
 Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `Result`, `Vec`, and types that derive `PartialEq`, `Eq` and `Hash`; a key type without them is an error (E0277). A `HashMap<String, V>` is looked up with a `&str` as well. Entries are kept in open-addressed slots, and their order is unspecified.
 
@@ -62,8 +62,8 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 `Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
-- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map` of those.
-- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`; `let v: Vec<i32> = it.collect();` or `it.collect::<String>()`).
+- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain` and `rev` of those; `enumerate`, `zip`, `take` and `skip` of those that also know their length (`ExactSizeIterator`, with `len()`: ranges, a `Vec`'s iterators, and the adapters of them that keep a known length).
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`, and `Option`/`Result` of those from `Option`s/`Result`s, stopping at the first `None` or `Err`; `let v: Vec<i32> = it.collect();` or `it.collect::<Result<Vec<_>, _>>()?`).
 
 ```oxeon
 struct Countdown {
@@ -96,7 +96,7 @@ pub fn totals() -> u32 {
 }
 ```
 
-`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). Not yet: `rev` on other adapters (`enumerate`, `zip`, ...), `IntoIterator` for your own types, and `collect` into `Option<Vec<T>>` or `Result<Vec<T>, E>`.
+`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). Not yet: `rev` on `step_by` and `peekable`, and `IntoIterator` for your own types.
 
 ## Numbers
 

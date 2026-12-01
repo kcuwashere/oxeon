@@ -8,7 +8,10 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
-- `rev()` on any iterator that gives values from both ends: `v.iter().rev()`, `into_iter().rev()`, `s.chars().rev()`, `bytes()`, `map(..).rev()`, and your own types that implement `DoubleEndedIterator` (`next_back`).
+- `rev()` on any iterator that gives values from both ends: `v.iter().rev()`, `into_iter().rev()`, `s.chars().rev()`, `bytes()`, the adapters `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain`, `enumerate`, `zip`, `take`, `skip` and `rev` of those, and your own types that implement `DoubleEndedIterator` (`next_back`). `rev()` on one that can't (`take_while`, your own iterator without `next_back`) is Rust's E0277.
+- `ExactSizeIterator`: `len()` on ranges, a `Vec`'s iterators and the adapters that keep a known length.
+- `collect()` into `Option<Vec<T>>` (`None` at the first `None`) and `Result<Vec<T>, E>` (the first `Err`), or `Option`/`Result` of any other `FromIterator`: `collect::<Result<Vec<_>, _>>()?`.
+- `map[&key]` (and `map["text"]` for text keys): the value for a key, panicking with Rust's "no entry found for key" when it's missing. As in Rust, the key is a reference (`map[1]` is E0277) and the value can't be assigned through it (E0594).
 - `collect()` into a `String` (from `char`s, `&str`s or `String`s), a `HashMap` (from pairs), a `HashSet`, or your own `FromIterator` type, as well as a `Vec`. `_` in a type is inferred (`Vec<_>`, `collect::<HashMap<_, _>>()`), and `collect()` with nothing saying what it makes is Rust's E0282.
 - Functions as values: a function, method, trait method or tuple constructor goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Shape::area)`, `map(Some)`, `map(ToString::to_string)`, `map(String::from)`, `map(Into::into)`). `fn` pointers (`fn(i32) -> i32`) hold functions and closures that capture nothing, in variables, struct fields and `Vec`s, and compare with `==`. Rust's errors for a function with the wrong signature (`E0593`, `E0631`).
 - Float constants: `f64::MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN` (and `f32`'s), and `std::f32::consts` / `std::f64::consts` (`PI`, `TAU`, `E`, ...).
