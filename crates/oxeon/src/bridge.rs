@@ -27,7 +27,12 @@ pub(crate) struct LoadedMod {
     pub module: LoadedModule,
     /// Instances ready for a call: one is taken for each call and given
     /// back after. They keep nothing between calls, so any will do.
-    pub pool: Mutex<Vec<ModInstance>>,
+    pub pool: Mutex<Pool>,
+    /// Signalled when an instance is given back.
+    pub pool_free: std::sync::Condvar,
+    /// The most instances it may have ([`crate::OxeonPlugin::instances_per_mod`]):
+    /// each has its own memory, up to the runtime's limit.
+    pub max_instances: usize,
     pub systems: Vec<SystemInfo>,
     pub layouts: HashMap<String, Layout>,
     /// The component types the mod's commands refer to, by index.
@@ -51,6 +56,13 @@ pub(crate) struct LoadedMod {
     pub frame_fuel: Mutex<(u64, u64)>,
     /// The game's [`crate::ModStatus`], updated as the health changes.
     pub status: crate::ModStatus,
+}
+
+/// A mod's instances: those free, and how many there are in all.
+#[derive(Default)]
+pub(crate) struct Pool {
+    pub free: Vec<ModInstance>,
+    pub made: usize,
 }
 
 /// How a mod is doing, as its systems run.
@@ -96,17 +108,33 @@ impl LoadedMod {
     }
 
     /// An instance for a call: a free one, or a new one.
+    ///
+    /// With [`LoadedMod::max_instances`] made and all busy, it waits for one
+    /// to come back. That can't deadlock: a call holds one instance and
+    /// waits for nothing else.
     pub fn take_instance(&self) -> Result<ModInstance, String> {
-        if let Some(instance) = self.pool.lock().expect("not poisoned").pop() {
-            return Ok(instance);
+        let mut pool = self.pool.lock().expect("not poisoned");
+        loop {
+            if let Some(instance) = pool.free.pop() {
+                return Ok(instance);
+            }
+            if pool.made < self.max_instances.max(1) {
+                pool.made += 1;
+                drop(pool);
+                let made = self.runtime.instantiate(&self.module);
+                if made.is_err() {
+                    self.pool.lock().expect("not poisoned").made -= 1;
+                    self.pool_free.notify_one();
+                }
+                return made.map_err(|e| e.to_string());
+            }
+            pool = self.pool_free.wait(pool).expect("not poisoned");
         }
-        self.runtime
-            .instantiate(&self.module)
-            .map_err(|e| e.to_string())
     }
 
     pub fn give_back(&self, instance: ModInstance) {
-        self.pool.lock().expect("not poisoned").push(instance);
+        self.pool.lock().expect("not poisoned").free.push(instance);
+        self.pool_free.notify_one();
     }
 
     /// Whether `system` runs now, in frame `frame`.
@@ -809,7 +837,9 @@ fn spawn(mut commands: Commands) {
             path: "test.ox".to_owned(),
             runtime,
             module,
-            pool: Mutex::new(Vec::new()),
+            pool: Mutex::new(Pool::default()),
+            pool_free: std::sync::Condvar::new(),
+            max_instances: 1,
             systems: compiled.systems,
             layouts,
             command_components: compiled.command_components,
@@ -881,6 +911,35 @@ fn spawn(mut commands: Commands) {
         };
         let checked = check_commands(&TypeRegistry::default(), &m, &good);
         assert_eq!(checked, Ok(()));
+    }
+
+    /// A mod never has more instances than its limit: a call that finds
+    /// them all busy waits for one to come back.
+    #[test]
+    fn a_mods_instances_are_capped() {
+        let (m, _world) = loaded();
+        assert_eq!(m.max_instances, 1);
+        let m = std::sync::Arc::new(m);
+        let first = m.take_instance().expect("an instance");
+        let (sent, got) = std::sync::mpsc::channel();
+        let waiter = {
+            let m = m.clone();
+            std::thread::spawn(move || {
+                let second = m.take_instance().expect("an instance");
+                sent.send(()).unwrap();
+                m.give_back(second);
+            })
+        };
+        // It waits while the only instance is out.
+        assert!(
+            got.recv_timeout(std::time::Duration::from_millis(100))
+                .is_err()
+        );
+        m.give_back(first);
+        got.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("it gets the instance back");
+        waiter.join().unwrap();
+        assert_eq!(m.pool.lock().unwrap().made, 1);
     }
 
     /// A changed component is written in place only once its values are

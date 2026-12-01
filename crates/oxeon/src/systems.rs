@@ -223,6 +223,15 @@ fn plan(
                         )
                     })?;
                     let (id, size) = (r.id, r.size);
+                    // Found by name. A reload moves it to the new layout
+                    // (`reflect::register`), so this only guards the
+                    // copies below against a mismatch that slipped past.
+                    let layout = layout(ty)?;
+                    if size != layout.size as usize {
+                        return Err(format!(
+                            "the resource `{ty}` was added by an earlier version of the mod, with a different layout: add it again in `plugin` (`app.init_resource::<{ty}>()` or `app.insert_resource(..)`)"
+                        ));
+                    }
                     let mut spec = QuerySpec {
                         with: vec![id],
                         ..Default::default()
@@ -238,7 +247,7 @@ fn plan(
                         row_size: size,
                         columns: vec![Column::Component {
                             component: ComponentRef::Mod { id, size },
-                            layout: layout(ty)?,
+                            layout,
                             mutable: *mutable,
                             offset: 0,
                         }],
@@ -395,8 +404,9 @@ struct Call<'a, 'w, 's, 'q, 'r> {
 /// A component's bytes, from a mod component.
 fn mod_bytes(entity: &FilteredEntityRef, id: ComponentId, size: usize) -> Option<Vec<u8>> {
     let ptr = entity.get_by_id(id)?;
-    // SAFETY: a mod component is registered from the layout the mod uses
-    // (`mod_component` matches name and layout), so it holds at least
+    // SAFETY: `size` is the size of the layout the component was
+    // registered with (`mod_component` matches name and layout; a mod
+    // resource keeps the size it was added with), so it holds at least
     // `size` bytes, all initialized: they're only ever written from
     // initialized buffers.
     Some(unsafe { std::slice::from_raw_parts(ptr.as_ptr(), size) }.to_vec())
@@ -635,7 +645,8 @@ impl Call<'_, '_, '_, '_, '_> {
         let heap = (base + buf.len()).div_ceil(8) * 8;
         instance.set_global_i32("oxeon_heap", heap as i32);
         let result = instance.call(&system.name, &args);
-        m.return_fuel(frame, instance.remaining_fuel());
+        // (Never more than it drew.)
+        m.return_fuel(frame, instance.remaining_fuel().min(fuel));
         if let Err(e) = result {
             let calls = instance.take_host_calls();
             if matches!(e, oxeon_runtime::RuntimeError::OutOfFuel) && fuel < budget {
@@ -691,12 +702,23 @@ impl Call<'_, '_, '_, '_, '_> {
                             bytes,
                         });
                     }
-                    ComponentRef::Mod { id, .. } => writes.push(Write::Mod {
-                        query: wb.query,
-                        entity: wb.entity,
-                        id: *id,
-                        bytes,
-                    }),
+                    ComponentRef::Mod { id, size } => {
+                        // The copy below writes this many bytes into the
+                        // component, which holds `size`.
+                        if bytes.len() > *size {
+                            return Err(format!(
+                                "`{}` is {} bytes in the mod but {size} in the game",
+                                wb.layout.name,
+                                bytes.len()
+                            ));
+                        }
+                        writes.push(Write::Mod {
+                            query: wb.query,
+                            entity: wb.entity,
+                            id: *id,
+                            bytes,
+                        });
+                    }
                 }
             }
             bridge::check_commands(registry, m, &calls)?;

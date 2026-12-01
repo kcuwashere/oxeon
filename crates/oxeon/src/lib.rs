@@ -123,6 +123,12 @@ pub struct OxeonPlugin {
     /// spends its own budget does. By default ten calls' worth (100
     /// million); `None` for no limit.
     pub fuel_per_frame: Option<u64>,
+    /// The most instances a mod may have, so that many of its systems can
+    /// run at the same time; one more waits for one to be free. Each has
+    /// its own memory, so a mod may use up to this many times
+    /// [`RuntimeConfig::max_memory_bytes`](oxeon_runtime::RuntimeConfig).
+    /// 4 by default.
+    pub instances_per_mod: usize,
 }
 
 impl Default for OxeonPlugin {
@@ -133,9 +139,14 @@ impl Default for OxeonPlugin {
             restart_on_reload: false,
             failure_policy: ModFailurePolicy::default(),
             fuel_per_frame: Some(100_000_000),
+            instances_per_mod: 4,
         }
     }
 }
+
+/// [`OxeonPlugin::instances_per_mod`].
+#[derive(Resource)]
+struct InstancesPerMod(usize);
 
 /// [`OxeonPlugin::fuel_per_frame`].
 #[derive(Resource)]
@@ -149,6 +160,7 @@ impl Plugin for OxeonPlugin {
         app.insert_resource(OxeonRuntime(runtime))
             .insert_resource(RestartOnReload(self.restart_on_reload))
             .insert_resource(FuelPerFrame(self.fuel_per_frame))
+            .insert_resource(InstancesPerMod(self.instances_per_mod))
             .insert_resource(self.failure_policy.clone())
             .init_resource::<ModStatus>()
             .init_resource::<ModSpawns>()
@@ -746,7 +758,9 @@ fn install(
         path: path.clone(),
         runtime,
         module,
-        pool: Mutex::new(Vec::new()),
+        pool: Mutex::new(bridge::Pool::default()),
+        pool_free: std::sync::Condvar::new(),
+        max_instances: world.resource::<InstancesPerMod>().0,
         systems: compiled.systems.clone(),
         layouts,
         command_components: compiled.command_components,
