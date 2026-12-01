@@ -74,6 +74,73 @@ impl String {
     pub fn clear(&mut self) { self.vec.len = 0; }
     /// Keeps the first `len` bytes.
     pub fn truncate(&mut self, len: usize) { if len < self.vec.len { self.vec.len = len; } }
+    /// Inserts a character at byte `idx`.
+    pub fn insert(&mut self, idx: usize, ch: char) {
+        let mut c = String::new();
+        c.push(ch);
+        self.insert_str(idx, c.as_str());
+    }
+    /// Inserts text at byte `idx`.
+    pub fn insert_str(&mut self, idx: usize, s: &str) {
+        if !self.as_str().is_char_boundary(idx) { panic!("assertion failed: self.is_char_boundary(idx)"); }
+        let tail = self.vec.split_off(idx);
+        self.push_str(s);
+        self.vec.extend_from_slice(tail.as_slice());
+    }
+    /// Removes the character at byte `idx` and returns it.
+    pub fn remove(&mut self, idx: usize) -> char {
+        if idx >= self.vec.len { panic!("cannot remove a char from the end of a string"); }
+        if !self.as_str().is_char_boundary(idx) { panic!("byte index {} is not a char boundary", idx); }
+        let (c, len) = text::decode(self.vec.ptr + idx);
+        let tail = self.vec.split_off(idx + len);
+        self.vec.truncate(idx);
+        self.vec.extend_from_slice(tail.as_slice());
+        c
+    }
+    /// Keeps only the characters for which `f` returns `true`.
+    pub fn retain<F: FnMut(char) -> bool>(&mut self, mut f: F) {
+        let p = self.vec.ptr;
+        let n = self.vec.len;
+        let mut kept: Vec<u8> = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < n {
+            let (c, len) = text::decode(p + i);
+            if f(c) {
+                let mut k = 0;
+                while k < len { kept.push(text::byte(p + i + k)); k += 1; }
+            }
+            i += len;
+        }
+        self.vec = kept;
+    }
+    /// Its UTF-8 bytes, using it up.
+    pub fn into_bytes(self) -> Vec<u8> { self.vec }
+    /// Splits it at byte `at`: it keeps what's before, and the rest is
+    /// returned.
+    pub fn split_off(&mut self, at: usize) -> String {
+        if !self.as_str().is_char_boundary(at) { panic!("assertion failed: self.is_char_boundary(at)"); }
+        String { vec: self.vec.split_off(at) }
+    }
+    /// Replaces the bytes in `range` with `with`.
+    pub fn replace_range<R: RangeBounds<usize>>(&mut self, range: R, with: &str) {
+        let (a, b) = range.positions_in(self.vec.len);
+        if !self.as_str().is_char_boundary(a) { panic!("assertion failed: self.is_char_boundary(n)"); }
+        if !self.as_str().is_char_boundary(b) { panic!("assertion failed: self.is_char_boundary(n)"); }
+        let tail = self.vec.split_off(b);
+        self.vec.truncate(a);
+        self.push_str(with);
+        self.vec.extend_from_slice(tail.as_slice());
+    }
+    /// The text in `vec`, if it's UTF-8.
+    pub fn from_utf8(vec: Vec<u8>) -> Result<String, FromUtf8Error> {
+        match text::validate(vec.ptr, vec.len) {
+            None => Ok(String { vec: vec }),
+            Some((valid_up_to, error_len)) => Err(FromUtf8Error {
+                bytes: vec,
+                error: Utf8Error { valid_up_to: valid_up_to, error_len: error_len },
+            }),
+        }
+    }
     /// The text `format!` made, from where the host put it
     /// (`address | length << 32`).
     pub fn from_host_text(bits: u64) -> String {
@@ -129,6 +196,118 @@ impl AddAssign<&str> for String {
     fn add_assign(&mut self, s: &str) { self.push_str(s); }
 }
 
+/// What `str`'s searches look for: a `char`, a `&str` or a `&String`
+/// (`s.split(',')`, `s.find("ab")`), as in Rust. (Closures and lists of
+/// `char`s aren't patterns yet.)
+pub trait Pattern {
+    /// The first match starting at or after byte `from`: where it starts
+    /// and ends.
+    fn find_in(&self, s: &str, from: usize) -> Option<(usize, usize)>;
+    /// The last match ending at or before byte `end`.
+    fn rfind_in(&self, s: &str, end: usize) -> Option<(usize, usize)>;
+    /// How long the match starting at byte `at` is, if one does.
+    fn len_at(&self, s: &str, at: usize) -> Option<usize>;
+    /// How long the match ending at byte `end` is, if one does.
+    fn len_before(&self, s: &str, end: usize) -> Option<usize>;
+}
+
+impl Pattern for char {
+    fn find_in(&self, s: &str, from: usize) -> Option<(usize, usize)> {
+        let n = __str_len(s);
+        let mut i = from;
+        while i < n {
+            let (c, len) = text::decode(__str_ptr(s) + i);
+            if c == *self { return Some((i, i + len)); }
+            i += len;
+        }
+        None
+    }
+    fn rfind_in(&self, s: &str, end: usize) -> Option<(usize, usize)> {
+        let mut e = end;
+        while e > 0 {
+            let start = text::char_start(s, e - 1);
+            let (c, _) = text::decode(__str_ptr(s) + start);
+            if c == *self { return Some((start, e)); }
+            e = start;
+        }
+        None
+    }
+    fn len_at(&self, s: &str, at: usize) -> Option<usize> {
+        if at >= __str_len(s) { return None; }
+        let (c, len) = text::decode(__str_ptr(s) + at);
+        if c == *self { Some(len) } else { None }
+    }
+    fn len_before(&self, s: &str, end: usize) -> Option<usize> {
+        if end == 0 { return None; }
+        let start = text::char_start(s, end - 1);
+        let (c, len) = text::decode(__str_ptr(s) + start);
+        if c == *self { Some(len) } else { None }
+    }
+}
+
+impl<'a> Pattern for &'a str {
+    fn find_in(&self, s: &str, from: usize) -> Option<(usize, usize)> {
+        let n = __str_len(s);
+        let m = __str_len(*self);
+        let mut i = from;
+        while i + m <= n {
+            if text::same(__str_ptr(s) + i, __str_ptr(*self), m) { return Some((i, i + m)); }
+            i += 1;
+        }
+        None
+    }
+    fn rfind_in(&self, s: &str, end: usize) -> Option<(usize, usize)> {
+        let m = __str_len(*self);
+        if m > end { return None; }
+        let mut i = end - m + 1;
+        while i > 0 {
+            i -= 1;
+            if text::same(__str_ptr(s) + i, __str_ptr(*self), m) { return Some((i, i + m)); }
+        }
+        None
+    }
+    fn len_at(&self, s: &str, at: usize) -> Option<usize> {
+        let m = __str_len(*self);
+        if at + m <= __str_len(s) && text::same(__str_ptr(s) + at, __str_ptr(*self), m) { Some(m) } else { None }
+    }
+    fn len_before(&self, s: &str, end: usize) -> Option<usize> {
+        let m = __str_len(*self);
+        if m <= end && text::same(__str_ptr(s) + end - m, __str_ptr(*self), m) { Some(m) } else { None }
+    }
+}
+
+impl<'a> Pattern for &'a String {
+    fn find_in(&self, s: &str, from: usize) -> Option<(usize, usize)> { let p: &str = self.as_str(); p.find_in(s, from) }
+    fn rfind_in(&self, s: &str, end: usize) -> Option<(usize, usize)> { let p: &str = self.as_str(); p.rfind_in(s, end) }
+    fn len_at(&self, s: &str, at: usize) -> Option<usize> { let p: &str = self.as_str(); p.len_at(s, at) }
+    fn len_before(&self, s: &str, end: usize) -> Option<usize> { let p: &str = self.as_str(); p.len_before(s, end) }
+}
+
+/// Why bytes aren't UTF-8: how many from the start are, and how long the
+/// bad sequence is (`None` when the bytes end in the middle of one).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Utf8Error { valid_up_to: usize, error_len: Option<u8> }
+
+impl Utf8Error {
+    /// How many bytes from the start are valid UTF-8.
+    pub fn valid_up_to(&self) -> usize { self.valid_up_to }
+    /// How long the bad sequence is, or `None` if the bytes end in one.
+    pub fn error_len(&self) -> Option<usize> {
+        match self.error_len { Some(n) => Some(n as usize), None => None }
+    }
+}
+
+/// `String::from_utf8`'s error: the bytes, and why they aren't UTF-8.
+#[derive(Clone, PartialEq, Debug)]
+pub struct FromUtf8Error { bytes: Vec<u8>, error: Utf8Error }
+
+impl FromUtf8Error {
+    /// The bytes that weren't UTF-8.
+    pub fn into_bytes(self) -> Vec<u8> { self.bytes }
+    /// Why they aren't.
+    pub fn utf8_error(&self) -> Utf8Error { self.error }
+}
+
 impl str {
     /// The number of bytes (not characters).
     pub fn len(&self) -> usize { __str_len(self) }
@@ -142,41 +321,160 @@ impl str {
     pub fn chars(&self) -> text::Chars { text::Chars { s: self, i: 0, end: __str_len(self) } }
     /// Its UTF-8 bytes, in order.
     pub fn bytes(&self) -> text::Bytes { text::Bytes { s: self, i: 0, end: __str_len(self) } }
-    /// The pieces between each `sep`.
-    pub fn split(&self, sep: char) -> text::Split { text::Split { s: self, at: 0, sep: sep, done: false } }
-    /// Its lines (split at `'\n'`).
-    pub fn lines(&self) -> text::Split { text::Split { s: self, at: 0, sep: '\n', done: false } }
+    /// The pieces between each match of `pat` (a `char`, `&str` or
+    /// `&String`).
+    pub fn split<P: Pattern>(&self, pat: P) -> text::Split<P> {
+        text::Split { s: self, at: 0, search: 0, pat: pat, done: false, terminator: false }
+    }
+    /// The pieces between each match, without an empty last one.
+    pub fn split_terminator<P: Pattern>(&self, pat: P) -> text::Split<P> {
+        text::Split { s: self, at: 0, search: 0, pat: pat, done: false, terminator: true }
+    }
+    /// The pieces between the first `n - 1` matches, and the rest.
+    pub fn splitn<P: Pattern>(&self, n: usize, pat: P) -> text::SplitN<P> {
+        text::SplitN { inner: self.split(pat), left: n }
+    }
+    /// The text before the first match and after it, if there's one.
+    pub fn split_once<P: Pattern>(&self, pat: P) -> Option<(&str, &str)> {
+        let p = __str_ptr(self);
+        let n = __str_len(self);
+        match pat.find_in(self, 0) {
+            Some((a, b)) => Some((__str_from(p, a), __str_from(p + b, n - b))),
+            None => None,
+        }
+    }
+    /// The text before the last match and after it, if there's one.
+    pub fn rsplit_once<P: Pattern>(&self, pat: P) -> Option<(&str, &str)> {
+        let p = __str_ptr(self);
+        let n = __str_len(self);
+        match pat.rfind_in(self, n) {
+            Some((a, b)) => Some((__str_from(p, a), __str_from(p + b, n - b))),
+            None => None,
+        }
+    }
+    /// The text after `prefix`, if it starts with it.
+    pub fn strip_prefix<P: Pattern>(&self, prefix: P) -> Option<&str> {
+        match prefix.len_at(self, 0) {
+            Some(m) => Some(__str_from(__str_ptr(self) + m, __str_len(self) - m)),
+            None => None,
+        }
+    }
+    /// The text before `suffix`, if it ends with it.
+    pub fn strip_suffix<P: Pattern>(&self, suffix: P) -> Option<&str> {
+        let n = __str_len(self);
+        match suffix.len_before(self, n) {
+            Some(m) => Some(__str_from(__str_ptr(self), n - m)),
+            None => None,
+        }
+    }
+    /// Without the matches at the start and end.
+    pub fn trim_matches<P: Pattern>(&self, pat: P) -> &str {
+        let n = __str_len(self);
+        let mut a = 0;
+        loop {
+            match pat.len_at(self, a) {
+                Some(m) if m > 0 => a += m,
+                _ => break,
+            }
+        }
+        let mut b = n;
+        while b > a {
+            match pat.len_before(self, b) {
+                Some(m) if m > 0 && b - m >= a => b -= m,
+                _ => break,
+            }
+        }
+        __str_from(__str_ptr(self) + a, b - a)
+    }
+    /// Without the matches at the start.
+    pub fn trim_start_matches<P: Pattern>(&self, pat: P) -> &str {
+        let n = __str_len(self);
+        let mut a = 0;
+        loop {
+            match pat.len_at(self, a) {
+                Some(m) if m > 0 => a += m,
+                _ => break,
+            }
+        }
+        __str_from(__str_ptr(self) + a, n - a)
+    }
+    /// Without the matches at the end.
+    pub fn trim_end_matches<P: Pattern>(&self, pat: P) -> &str {
+        let mut b = __str_len(self);
+        loop {
+            match pat.len_before(self, b) {
+                Some(m) if m > 0 => b -= m,
+                _ => break,
+            }
+        }
+        __str_from(__str_ptr(self), b)
+    }
+    /// The matches of `pat`, in order.
+    pub fn matches<P: Pattern>(&self, pat: P) -> text::Matches<P> {
+        text::Matches { s: self, search: 0, pat: pat }
+    }
+    /// The matches of `pat` and where each starts.
+    pub fn match_indices<P: Pattern>(&self, pat: P) -> text::MatchIndices<P> {
+        text::MatchIndices { s: self, search: 0, pat: pat }
+    }
+    /// Its lines: split at `'\n'` (and a `'\r'` before it), without an
+    /// empty last one.
+    pub fn lines(&self) -> text::Lines { text::Lines { s: self, at: 0 } }
+    /// Its characters and the byte each starts at.
+    pub fn char_indices(&self) -> text::CharIndices { text::CharIndices { s: self, i: 0, end: __str_len(self) } }
+    /// Whether byte `index` is where a character starts (or the end).
+    pub fn is_char_boundary(&self, index: usize) -> bool {
+        let n = __str_len(self);
+        if index == 0 || index == n { return true; }
+        index < n && (text::byte(__str_ptr(self) + index) & 0xC0) != 0x80
+    }
+    /// Its UTF-8 bytes.
+    pub fn as_bytes(&self) -> &[u8] { __slice_from(__str_ptr(self), __str_len(self)) }
+    /// The text in a range of bytes, if the range is in it and on
+    /// character boundaries.
+    pub fn get<R: RangeBounds<usize>>(&self, range: R) -> Option<&str> {
+        match range.checked_positions_in(__str_len(self)) {
+            Some((a, b)) => {
+                if self.is_char_boundary(a) && self.is_char_boundary(b) {
+                    Some(__str_from(__str_ptr(self) + a, b - a))
+                } else {
+                    None
+                }
+            }
+            None => None,
+        }
+    }
+    /// Whether the texts are the same, ignoring ASCII letters' case.
+    pub fn eq_ignore_ascii_case(&self, other: &str) -> bool {
+        let n = __str_len(self);
+        if n != __str_len(other) { return false; }
+        let mut i = 0;
+        while i < n {
+            let mut a = text::byte(__str_ptr(self) + i);
+            let mut b = text::byte(__str_ptr(other) + i);
+            if a >= 65 && a <= 90 { a += 32; }
+            if b >= 65 && b <= 90 { b += 32; }
+            if a != b { return false; }
+            i += 1;
+        }
+        true
+    }
     /// The pieces between runs of whitespace, without empty ones.
     pub fn split_whitespace(&self) -> text::SplitWhitespace { text::SplitWhitespace { s: self, at: 0 } }
     /// Where `pat` first appears (in bytes), if it does.
-    pub fn find(&self, pat: &str) -> Option<usize> {
-        let n = __str_len(self);
-        let m = __str_len(pat);
-        if m > n {
-            return None;
-        }
-        let mut i = 0;
-        while i + m <= n {
-            if text::same(__str_ptr(self) + i, __str_ptr(pat), m) {
-                return Some(i);
-            }
-            i += 1;
-        }
-        None
+    pub fn find<P: Pattern>(&self, pat: P) -> Option<usize> {
+        match pat.find_in(self, 0) { Some((a, _)) => Some(a), None => None }
+    }
+    /// Where `pat` last appears (in bytes), if it does.
+    pub fn rfind<P: Pattern>(&self, pat: P) -> Option<usize> {
+        match pat.rfind_in(self, __str_len(self)) { Some((a, _)) => Some(a), None => None }
     }
     /// Whether `pat` appears in it.
-    pub fn contains(&self, pat: &str) -> bool { self.find(pat).is_some() }
+    pub fn contains<P: Pattern>(&self, pat: P) -> bool { pat.find_in(self, 0).is_some() }
     /// Whether it starts with `pat`.
-    pub fn starts_with(&self, pat: &str) -> bool {
-        let m = __str_len(pat);
-        m <= __str_len(self) && text::same(__str_ptr(self), __str_ptr(pat), m)
-    }
+    pub fn starts_with<P: Pattern>(&self, pat: P) -> bool { pat.len_at(self, 0).is_some() }
     /// Whether it ends with `pat`.
-    pub fn ends_with(&self, pat: &str) -> bool {
-        let n = __str_len(self);
-        let m = __str_len(pat);
-        m <= n && text::same(__str_ptr(self) + n - m, __str_ptr(pat), m)
-    }
+    pub fn ends_with<P: Pattern>(&self, pat: P) -> bool { pat.len_before(self, __str_len(self)).is_some() }
     /// Whether the texts are the same (what `==` calls).
     pub fn eq_str(&self, other: &str) -> bool {
         let n = __str_len(self);
@@ -240,25 +538,30 @@ impl str {
         }
         t
     }
-    /// A copy with every `from` replaced by `to`.
-    pub fn replace(&self, from: &str, to: &str) -> String {
+    /// A copy with every match of `from` replaced by `to`.
+    pub fn replace<P: Pattern>(&self, from: P, to: &str) -> String { self.replace_first_n(from, to, usize::MAX) }
+    /// A copy with the first `count` matches of `from` replaced by `to`.
+    pub fn replacen<P: Pattern>(&self, from: P, to: &str, count: usize) -> String { self.replace_first_n(from, to, count) }
+    fn replace_first_n<P: Pattern>(&self, from: P, to: &str, count: usize) -> String {
         let p = __str_ptr(self);
         let n = __str_len(self);
-        let m = __str_len(from);
         let mut t = String::with_capacity(n);
-        let mut i = 0;
-        let mut start = 0;
-        while m > 0 && i + m <= n {
-            if text::same(p + i, __str_ptr(from), m) {
-                t.push_str(__str_from(p + start, i - start));
-                t.push_str(to);
-                i += m;
-                start = i;
-            } else {
-                i += 1;
+        let mut at = 0;
+        let mut search = 0;
+        let mut done = 0;
+        while done < count && search <= n {
+            match from.find_in(self, search) {
+                Some((a, b)) => {
+                    t.push_str(__str_from(p + at, a - at));
+                    t.push_str(to);
+                    at = b;
+                    search = if a == b { b + text::char_len_at(self, b) } else { b };
+                    done += 1;
+                }
+                None => break,
             }
         }
-        t.push_str(__str_from(p + start, n - start));
+        t.push_str(__str_from(p + at, n - at));
         t
     }
     /// The text as a number (or `true`/`false`): `"42".parse::<i32>()`.
@@ -481,6 +784,47 @@ pub mod text {
         true
     }
 
+    /// Where the character holding byte `i` of `s` starts.
+    pub fn char_start(s: &str, i: usize) -> usize {
+        let p = __str_ptr(s);
+        let mut at = i;
+        while at > 0 && (byte(p + at) & 0xC0) == 0x80 { at -= 1; }
+        at
+    }
+
+    /// How many bytes the character at byte `i` has (1 at the end, so a
+    /// search moves past it).
+    pub fn char_len_at(s: &str, i: usize) -> usize {
+        if i >= __str_len(s) { return 1; }
+        let (_, len) = decode(__str_ptr(s) + i);
+        len
+    }
+
+    /// Where `n` bytes at `p` stop being UTF-8, as Rust checks it: how many
+    /// are valid, and how long the bad sequence is (`None` if they end in
+    /// the middle of one). `None` if they're all valid.
+    pub fn validate(p: usize, n: usize) -> Option<(usize, Option<u8>)> {
+        let mut i = 0;
+        while i < n {
+            let b0 = byte(p + i);
+            if b0 < 0x80 { i += 1; continue; }
+            let width = if b0 >= 0xC2 && b0 <= 0xDF { 2 } else if b0 >= 0xE0 && b0 <= 0xEF { 3 } else if b0 >= 0xF0 && b0 <= 0xF4 { 4 } else { 0 };
+            if width == 0 { return Some((i, Some(1))); }
+            if i + 1 >= n { return Some((i, None)); }
+            let b1 = byte(p + i + 1);
+            let (lo, hi) = if b0 == 0xE0 { (0xA0, 0xBF) } else if b0 == 0xED { (0x80, 0x9F) } else if b0 == 0xF0 { (0x90, 0xBF) } else if b0 == 0xF4 { (0x80, 0x8F) } else { (0x80, 0xBF) };
+            if b1 < lo || b1 > hi { return Some((i, Some(1))); }
+            if width == 2 { i += 2; continue; }
+            if i + 2 >= n { return Some((i, None)); }
+            if (byte(p + i + 2) & 0xC0) != 0x80 { return Some((i, Some(2))); }
+            if width == 3 { i += 3; continue; }
+            if i + 3 >= n { return Some((i, None)); }
+            if (byte(p + i + 3) & 0xC0) != 0x80 { return Some((i, Some(3))); }
+            i += 4;
+        }
+        None
+    }
+
     /// Whether a byte is ASCII whitespace (as `char::is_whitespace` is for
     /// those).
     pub fn is_space(b: u8) -> bool { b == 32 || (b >= 9 && b <= 13) }
@@ -584,9 +928,18 @@ pub mod text {
         }
     }
 
-    /// The pieces of a `&str` between each separator: `s.split(',')`.
-    pub struct Split<'a> { pub s: &'a str, pub at: usize, pub sep: char, pub done: bool }
-    impl<'a> Iterator for Split<'a> {
+    /// The pieces of a `&str` between matches: `s.split(',')`.
+    pub struct Split<'a, P> {
+        pub s: &'a str,
+        /// Where the next piece starts, and where to look for the next match.
+        pub at: usize,
+        pub search: usize,
+        pub pat: P,
+        pub done: bool,
+        /// `split_terminator`: no empty last piece.
+        pub terminator: bool,
+    }
+    impl<'a, P: Pattern> Iterator for Split<'a, P> {
         type Item = &'a str;
         fn next(&mut self) -> Option<&'a str> {
             if self.done {
@@ -594,18 +947,121 @@ pub mod text {
             }
             let p = __str_ptr(self.s);
             let n = __str_len(self.s);
-            let mut i = self.at;
-            while i < n {
-                let (c, len) = decode(p + i);
-                if c == self.sep {
-                    let piece = __str_from(p + self.at, i - self.at);
-                    self.at = i + len;
-                    return Some(piece);
+            if self.search <= n {
+                match self.pat.find_in(self.s, self.search) {
+                    Some((a, b)) => {
+                        let piece = __str_from(p + self.at, a - self.at);
+                        self.at = b;
+                        self.search = if a == b { b + char_len_at(self.s, b) } else { b };
+                        return Some(piece);
+                    }
+                    None => {}
                 }
-                i += len;
             }
             self.done = true;
+            if self.terminator && self.at == n {
+                return None;
+            }
             Some(__str_from(p + self.at, n - self.at))
+        }
+    }
+
+    /// At most `n` pieces: `s.splitn(2, '=')`.
+    pub struct SplitN<'a, P> { pub inner: Split<'a, P>, pub left: usize }
+    impl<'a, P: Pattern> Iterator for SplitN<'a, P> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            if self.left == 0 {
+                return None;
+            }
+            self.left -= 1;
+            if self.left == 0 {
+                if self.inner.done {
+                    return None;
+                }
+                self.inner.done = true;
+                let p = __str_ptr(self.inner.s);
+                let n = __str_len(self.inner.s);
+                return Some(__str_from(p + self.inner.at, n - self.inner.at));
+            }
+            self.inner.next()
+        }
+    }
+
+    /// The matches in a `&str`: `s.matches('a')`.
+    pub struct Matches<'a, P> { pub s: &'a str, pub search: usize, pub pat: P }
+    impl<'a, P: Pattern> Iterator for Matches<'a, P> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            if self.search > __str_len(self.s) {
+                return None;
+            }
+            match self.pat.find_in(self.s, self.search) {
+                Some((a, b)) => {
+                    self.search = if a == b { b + char_len_at(self.s, b) } else { b };
+                    Some(__str_from(__str_ptr(self.s) + a, b - a))
+                }
+                None => {
+                    self.search = __str_len(self.s) + 1;
+                    None
+                }
+            }
+        }
+    }
+
+    /// The matches in a `&str` and where each starts: `s.match_indices(',')`.
+    pub struct MatchIndices<'a, P> { pub s: &'a str, pub search: usize, pub pat: P }
+    impl<'a, P: Pattern> Iterator for MatchIndices<'a, P> {
+        type Item = (usize, &'a str);
+        fn next(&mut self) -> Option<(usize, &'a str)> {
+            if self.search > __str_len(self.s) {
+                return None;
+            }
+            match self.pat.find_in(self.s, self.search) {
+                Some((a, b)) => {
+                    self.search = if a == b { b + char_len_at(self.s, b) } else { b };
+                    Some((a, __str_from(__str_ptr(self.s) + a, b - a)))
+                }
+                None => {
+                    self.search = __str_len(self.s) + 1;
+                    None
+                }
+            }
+        }
+    }
+
+    /// The lines of a `&str`: `s.lines()`.
+    pub struct Lines<'a> { pub s: &'a str, pub at: usize }
+    impl<'a> Iterator for Lines<'a> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            let p = __str_ptr(self.s);
+            let n = __str_len(self.s);
+            if self.at >= n {
+                return None;
+            }
+            let start = self.at;
+            let mut i = start;
+            while i < n && byte(p + i) != 10 { i += 1; }
+            self.at = i + 1;
+            let mut end = i;
+            if end > start && byte(p + end - 1) == 13 { end -= 1; }
+            Some(__str_from(p + start, end - start))
+        }
+    }
+
+    /// The characters of a `&str` and where each starts: `s.char_indices()`.
+    pub struct CharIndices<'a> { pub s: &'a str, pub i: usize, pub end: usize }
+    impl<'a> Iterator for CharIndices<'a> {
+        type Item = (usize, char);
+        fn next(&mut self) -> Option<(usize, char)> {
+            if self.i >= self.end {
+                return None;
+            }
+            let at = self.i;
+            let (c, n) = decode(__str_ptr(self.s) + at);
+            self.i += n;
+            Some((at, c))
         }
     }
 

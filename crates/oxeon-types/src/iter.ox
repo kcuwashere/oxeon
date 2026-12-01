@@ -499,6 +499,12 @@ pub trait RangeBounds<T> {
     /// first, and the one after the last. Panics as slicing does when
     /// they're out of order or past the end.
     fn positions_in(&self, len: usize) -> (usize, usize);
+    /// The same, or `None` where `positions_in` panics (for `get`).
+    fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)>;
+}
+
+fn checked_range(start: usize, end: usize, len: usize) -> Option<(usize, usize)> {
+    if start > end || end > len { None } else { Some((start, end)) }
 }
 
 fn check_range_positions(start: usize, end: usize, len: usize) -> (usize, usize) {
@@ -509,11 +515,15 @@ fn check_range_positions(start: usize, end: usize, len: usize) -> (usize, usize)
 
 impl RangeBounds<usize> for Range<usize> {
     fn positions_in(&self, len: usize) -> (usize, usize) { check_range_positions(self.start, self.end, len) }
+    fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> { checked_range(self.start, self.end, len) }
 }
 impl RangeBounds<usize> for RangeInclusive<usize> {
     fn positions_in(&self, len: usize) -> (usize, usize) {
         if self.end == usize::MAX { panic!("attempted to index slice up to maximum usize"); }
         check_range_positions(self.start, self.end + 1, len)
+    }
+    fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> {
+        if self.end == usize::MAX { None } else { checked_range(self.start, self.end + 1, len) }
     }
 }
 impl RangeBounds<usize> for RangeFrom<usize> {
@@ -521,18 +531,24 @@ impl RangeBounds<usize> for RangeFrom<usize> {
         if self.start > len { panic!("range start index {} out of range for slice of length {}", self.start, len); }
         (self.start, len)
     }
+    fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> { checked_range(self.start, len, len) }
 }
 impl RangeBounds<usize> for RangeTo<usize> {
     fn positions_in(&self, len: usize) -> (usize, usize) { check_range_positions(0, self.end, len) }
+    fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> { checked_range(0, self.end, len) }
 }
 impl RangeBounds<usize> for RangeToInclusive<usize> {
     fn positions_in(&self, len: usize) -> (usize, usize) {
         if self.end == usize::MAX { panic!("attempted to index slice up to maximum usize"); }
         check_range_positions(0, self.end + 1, len)
     }
+    fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> {
+        if self.end == usize::MAX { None } else { checked_range(0, self.end + 1, len) }
+    }
 }
 impl RangeBounds<usize> for RangeFull {
     fn positions_in(&self, len: usize) -> (usize, usize) { (0, len) }
+    fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> { Some((0, len)) }
 }
 
 impl<T: Step> Iterator for Range<T> {
