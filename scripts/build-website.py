@@ -185,7 +185,13 @@ def markdown(text: str, code_labels: dict | None = None) -> tuple[str, list[tupl
                 label = "Terminal"
             elif lang == "text" and flag in ("output", "error"):
                 label = "Output" if flag == "output" else "Error"
-            out.append(code_window(code, lang, label))
+            window = code_window(code, lang, label)
+            # A program the book's tests run (or one that must fail): the
+            # reader can run it, and edit it first (website/book-run.js).
+            if lang in ("oxeon", "ox") and flag in ("program", "fail"):
+                seed = attrs.get("seed", "42")
+                window = f'<div class="runnable" data-seed="{html.escape(seed)}">{window}</div>'
+            out.append(window)
             i = j + 1
             continue
         m = re.match(r"(#{1,3}) (.*)", line)
@@ -250,7 +256,7 @@ def include_code(path: str, anchor: str | None) -> str:
 NAV = [("/docs/latest/", "Docs"), ("/book/", "Book"), ("/learn/", "Learn"), ("/examples/", "Examples"), ("/play/", "Playground"), ("/#roadmap", "Roadmap")]
 
 
-def page(path: str, title: str, description: str, body: str, section: str, canonical: str | None = None) -> str:
+def page(path: str, title: str, description: str, body: str, section: str, canonical: str | None = None, script: str | None = None) -> str:
     url = ORIGIN + (canonical or path)
     nav = nav_items(section)
     full_title = f"{title} · Oxeon"
@@ -281,7 +287,8 @@ def page(path: str, title: str, description: str, body: str, section: str, canon
   <meta property="og:image" content="https://oxeon.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{ld}</script>
-  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/style.css">{f"""
+  <script type="module" src="{script}"></script>""" if script else ""}
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -632,7 +639,8 @@ def build_book(chapters: list[dict]) -> dict[str, str]:
       <nav class="pager-links" aria-label="More chapters">{"".join(pager)}</nav>
       </div>
       </div>"""
-        out[f"book/{c['slug']}/index.html"] = page(f"/book/{c['slug']}/", f"{c['title']} · The Oxeon book", c["description"], content, "Book")
+        script = "/book-run.js" if 'class="runnable"' in body else None
+        out[f"book/{c['slug']}/index.html"] = page(f"/book/{c['slug']}/", f"{c['title']} · The Oxeon book", c["description"], content, "Book", script=script)
     parts = []
     for c in chapters:
         if c["part"] not in [p for p, _ in parts]:

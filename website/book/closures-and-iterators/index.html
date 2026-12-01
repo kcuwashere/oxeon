@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Closures and iterators · The Oxeon book", "description": "Anonymous functions that capture their surroundings, and Rust's iterators: adapters, consumers, ranges and for loops.", "url": "https://oxeon.dev/book/closures-and-iterators/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -55,7 +56,7 @@
       <article class="prose">
 <h2 id="closures">Closures</h2>
 <p>A closure is a function without a name, written <code>|params| body</code>. It can use the variables around it:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> apply&lt;<span class="t">F</span>: <span class="t">Fn</span>(<span class="t">i32</span>) -&gt; <span class="t">i32</span>&gt;(f: <span class="t">F</span>, x: <span class="t">i32</span>) -&gt; <span class="t">i32</span> {
     <span class="f">f</span>(x)
 }
@@ -71,7 +72,7 @@
     <span class="f">tick</span>();
     <span class="f">println!</span>(<span class="s">"{count}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>15 49
 2</code></pre>
@@ -79,7 +80,7 @@
 <p>A closure borrows what it uses (or borrows it mutably, if it changes it, like <code>tick</code>). <code>move |x| ..</code> takes it instead. A function takes a closure through a generic bounded by <code>Fn</code>, <code>FnMut</code> (it may change what it captured) or <code>FnOnce</code> (it may be called once).</p>
 <h2 id="iterators">Iterators</h2>
 <p>An iterator gives values one at a time, from <code>next()</code>. Anything implementing <code>Iterator</code> gets the rest of the methods:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Countdown</span> {
     n: <span class="t">u32</span>,
 }
@@ -102,7 +103,7 @@
     <span class="k">let</span> evens: <span class="t">u32</span> = <span class="t">Countdown</span> { n: <span class="n">10</span> }.<span class="f">filter</span>(|x| x % <span class="n">2</span> == <span class="n">0</span>).<span class="f">sum</span>();
     <span class="f">println!</span>(<span class="s">"{evens}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3
 2
@@ -110,7 +111,7 @@
 30</code></pre>
 </figure>
 <p>Ranges are iterators, and so are <code>v.iter()</code> (references to a <code>Vec</code>&rsquo;s elements) and <code>v.into_iter()</code> (the elements themselves):</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> squares: <span class="t">Vec</span>&lt;<span class="t">u32</span>&gt; = (<span class="n">1</span>..=<span class="n">5</span>).<span class="f">map</span>(|x| x * x).<span class="f">collect</span>();
     <span class="f">println!</span>(<span class="s">"{}"</span>, squares[<span class="n">4</span>]);
@@ -123,7 +124,7 @@
     <span class="k">let</span> firsts: <span class="t">Vec</span>&lt;<span class="t">i32</span>&gt; = (<span class="n">0</span>..<span class="n">10</span>).<span class="f">step_by</span>(<span class="n">4</span>).<span class="f">collect</span>();
     <span class="f">println!</span>(<span class="s">"{}"</span>, firsts.<span class="f">len</span>());
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>25
 55 25
@@ -132,7 +133,7 @@
 3</code></pre>
 </figure>
 <p>Adapters make a new iterator: <code>map</code>, <code>filter</code>, <code>filter_map</code>, <code>enumerate</code>, <code>zip</code>, <code>chain</code>, <code>take</code>, <code>skip</code>, <code>step_by</code>, <code>take_while</code>, <code>skip_while</code>, <code>inspect</code>, <code>peekable</code> and, on ranges, <code>rev</code>. Nothing happens until something consumes them: <code>for</code>, <code>count</code>, <code>last</code>, <code>nth</code>, <code>fold</code>, <code>for_each</code>, <code>any</code>, <code>all</code>, <code>find</code>, <code>position</code>, <code>min</code>, <code>max</code>, <code>sum</code>, <code>product</code> or <code>collect</code>.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> words = <span class="f">vec!</span>[<span class="n">3</span>, <span class="n">1</span>, <span class="n">4</span>, <span class="n">1</span>, <span class="n">5</span>, <span class="n">9</span>, <span class="n">2</span>, <span class="n">6</span>];
     <span class="k">let</span> first_big = words.<span class="f">iter</span>().<span class="f">position</span>(|x| *x &gt; <span class="n">4</span>).<span class="f">unwrap</span>();
@@ -141,7 +142,7 @@
     <span class="k">let</span> pairs = (<span class="n">1</span>..<span class="n">4</span>).<span class="f">zip</span>(<span class="n">10</span>..<span class="n">20</span>).<span class="f">map</span>(|(a, b)| a * b).<span class="f">sum</span>::&lt;<span class="t">i32</span>&gt;();
     <span class="f">println!</span>(<span class="s">"{first_big} {all_small} {product} {pairs}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>4 true 120 68</code></pre>
 </figure>

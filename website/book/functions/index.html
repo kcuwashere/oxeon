@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Functions · The Oxeon book", "description": "Declaring functions, parameters and return values, expressions and statements, and recursion.", "url": "https://oxeon.dev/book/functions/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -54,7 +55,7 @@
       <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#declaring-a-function">Declaring a function</a></li><li><a href="#expressions-and-statements">Expressions and statements</a></li><li><a href="#recursion">Recursion</a></li><li><a href="#constant-functions">Constant functions</a></li></ul></nav>
       <article class="prose">
 <h2 id="declaring-a-function">Declaring a function</h2>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">area</span>(width: <span class="t">f32</span>, height: <span class="t">f32</span>) -&gt; <span class="t">f32</span> {
     width * height
 }
@@ -69,7 +70,7 @@
     <span class="f">greet</span>(<span class="n">2</span>);
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">area</span>(<span class="n">3.0</span>, <span class="n">4.5</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>hi
 hi
@@ -78,7 +79,7 @@ hi
 <p>Each parameter&rsquo;s type is written. <code>-&gt; f32</code> is what the function returns; without it, it returns <code>()</code>. Functions can be declared in any order.</p>
 <h2 id="expressions-and-statements">Expressions and statements</h2>
 <p>A block&rsquo;s last expression, with no <code>;</code> after it, is its value. That&rsquo;s what a function returns, and it works anywhere a value is expected:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">sign</span>(x: <span class="t">i32</span>) -&gt; <span class="t">i32</span> {
     <span class="k">if</span> x &gt; <span class="n">0</span> {
         <span class="n">1</span>
@@ -96,12 +97,12 @@ hi
     };
     <span class="f">println!</span>(<span class="s">"{} {} {y}"</span>, <span class="f">sign</span>(-<span class="n">5</span>), <span class="f">sign</span>(<span class="n">0</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>-1 0 10</code></pre>
 </figure>
 <p><code>return value;</code> leaves a function early:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">first_even</span>(a: <span class="t">i32</span>, b: <span class="t">i32</span>) -&gt; <span class="t">i32</span> {
     <span class="k">if</span> a % <span class="n">2</span> == <span class="n">0</span> {
         <span class="k">return</span> a;
@@ -112,12 +113,12 @@ hi
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{} {}"</span>, <span class="f">first_even</span>(<span class="n">4</span>, <span class="n">7</span>), <span class="f">first_even</span>(<span class="n">3</span>, <span class="n">8</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>4 8</code></pre>
 </figure>
 <p>A <code>;</code> after the last expression makes it a statement, and the block&rsquo;s value is <code>()</code>. Returning a number from a function that says <code>-&gt; i32</code> and ending with a <code>;</code> is a common mistake:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">double</span>(x: <span class="t">i32</span>) -&gt; <span class="t">i32</span> {
     x * <span class="n">2</span>;
 }
@@ -125,13 +126,13 @@ hi
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">double</span>(<span class="n">2</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
 <pre><code>error: mismatched types: expected `i32`, found `()`</code></pre>
 </figure>
 <h2 id="recursion">Recursion</h2>
 <p>A function can call itself:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">fib</span>(n: <span class="t">u64</span>) -&gt; <span class="t">u64</span> {
     <span class="k">if</span> n &lt; <span class="n">2</span> { n } <span class="k">else</span> { <span class="f">fib</span>(n - <span class="n">1</span>) + <span class="f">fib</span>(n - <span class="n">2</span>) }
 }
@@ -139,14 +140,14 @@ hi
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">fib</span>(<span class="n">20</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>6765</code></pre>
 </figure>
 <p>Every call costs fuel (see <a href="/book/the-sandbox/">The sandbox</a>), so a recursion that never ends stops when the fuel runs out, instead of hanging.</p>
 <h2 id="constant-functions">Constant functions</h2>
 <p><code>const fn</code> can be called in a <code>const</code>: the value is worked out when the program compiles.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">const</span> <span class="k">fn</span> <span class="f">kib</span>(n: <span class="t">u32</span>) -&gt; <span class="t">u32</span> {
     n * <span class="n">1024</span>
 }
@@ -156,7 +157,7 @@ hi
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{BUFFER}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>16384</code></pre>
 </figure>

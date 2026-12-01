@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Generics and traits · The Oxeon book", "description": "Generic functions and types, traits with default methods, bounds, associated types, trait objects and operators.", "url": "https://oxeon.dev/book/generics-and-traits/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -55,7 +56,7 @@
       <article class="prose">
 <h2 id="generics">Generics</h2>
 <p>A generic function works for any type its caller picks. <code>T</code> is a type parameter:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> largest&lt;<span class="t">T</span>: <span class="t">PartialOrd</span> + <span class="t">Copy</span>&gt;(a: <span class="t">T</span>, b: <span class="t">T</span>) -&gt; <span class="t">T</span> {
     <span class="k">if</span> a &gt; b { a } <span class="k">else</span> { b }
 }
@@ -76,7 +77,7 @@
     <span class="k">let</span> p = <span class="t">Pair</span> { first: <span class="n">1</span>, second: <span class="n">2</span> }.<span class="f">swap</span>();
     <span class="f">println!</span>(<span class="s">"{} {}"</span>, p.first, p.second);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>9 2.5
 2 1</code></pre>
@@ -84,7 +85,7 @@
 <p>Each use with different types gets its own compiled copy (monomorphization, as in Rust), so generic code is as fast as code written for one type.</p>
 <h2 id="traits">Traits</h2>
 <p>A trait is a set of methods a type can implement. Methods can have a default body, which implementations get unless they write their own:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">trait</span> <span class="t">Shape</span> {
     <span class="k">fn</span> <span class="f">area</span>(&amp;<span class="k">self</span>) -&gt; <span class="t">f32</span>;
 
@@ -129,7 +130,7 @@
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">total_area</span>(&amp;squares));
     <span class="f">println!</span>(<span class="s">"{} {}"</span>, squares[<span class="n">1</span>].<span class="f">describe</span>(), <span class="t">Circle</span> { r: <span class="n">1.0</span> }.<span class="f">describe</span>());
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>5
 400 -1</code></pre>
@@ -140,7 +141,7 @@
 </figure>
 <h2 id="trait-objects">Trait objects</h2>
 <p><code>dyn Trait</code> is "some type implementing the trait", decided when the program runs. Behind a reference or a <code>Box</code>, it lets a list hold different types:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">trait</span> <span class="t">Animal</span> {
     <span class="k">fn</span> <span class="f">legs</span>(&amp;<span class="k">self</span>) -&gt; <span class="t">u32</span>;
 }
@@ -168,13 +169,13 @@
     }
     <span class="f">println!</span>(<span class="s">"{legs} legs"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>10 legs</code></pre>
 </figure>
 <h2 id="associated-types">Associated types</h2>
 <p>A trait can declare a type each implementation picks, like <code>Item</code> in an iterator. Generic code refers to it as <code>T::Item</code>, and a bound can fix it: <code>T: Source&lt;Item = u32&gt;</code>.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">trait</span> <span class="t">Source</span> {
     <span class="k">type</span> <span class="t">Item</span>;
     <span class="k">fn</span> <span class="f">take</span>(&amp;<span class="k">mut</span> <span class="k">self</span>) -&gt; <span class="t">Option</span>&lt;<span class="k">Self</span>::<span class="t">Item</span>&gt;;
@@ -206,14 +207,14 @@
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">total</span>(<span class="t">Countdown</span> { left: <span class="n">5</span> }));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>10</code></pre>
 </figure>
 <p>That&rsquo;s exactly how <code>Iterator</code> is built, in the <a href="/book/closures-and-iterators/">next chapter</a>.</p>
 <h2 id="operators">Operators</h2>
 <p>Operators on your own types come from the <code>std::ops</code> traits (<code>Add</code>, <code>Sub</code>, <code>Mul</code>, <code>Div</code>, <code>Rem</code>, <code>Neg</code>, <code>Not</code>, the bit operators and the <code>*Assign</code> forms):</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">use</span> std::ops::{<span class="t">Add</span>, <span class="t">Mul</span>};
 
 <span class="a">#[derive(Clone, Copy, Debug)]</span>
@@ -240,7 +241,7 @@
     <span class="k">let</span> a = <span class="t">V2</span> { x: <span class="n">1.0</span>, y: <span class="n">2.0</span> };
     <span class="f">println!</span>(<span class="s">"{:?}"</span>, (a + a) * <span class="n">3.0</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>V2 { x: 6.0, y: 12.0 }</code></pre>
 </figure>

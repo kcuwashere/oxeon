@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Option and Result · The Oxeon book", "description": "Values that may be missing, operations that may fail, and the ? operator.", "url": "https://oxeon.dev/book/option-and-result/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -55,7 +56,7 @@
       <article class="prose">
 <h2 id="option">Option</h2>
 <p><code>Option&lt;T&gt;</code> is either <code>Some(value)</code> or <code>None</code>. It&rsquo;s how Oxeon says "maybe": there&rsquo;s no null, so a value that might be missing has a type that says so, and you have to handle <code>None</code> to get at it.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">find_even</span>(list: &amp;<span class="t">Vec</span>&lt;<span class="t">i32</span>&gt;) -&gt; <span class="t">Option</span>&lt;<span class="t">i32</span>&gt; {
     <span class="k">for</span> x <span class="k">in</span> list {
         <span class="k">if</span> x % <span class="n">2</span> == <span class="n">0</span> {
@@ -74,26 +75,26 @@
     }
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">find_even</span>(&amp;b).<span class="f">unwrap_or</span>(-<span class="n">1</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>found 8
 -1</code></pre>
 </figure>
 <p><code>Option</code> has the methods you&rsquo;d expect from Rust: <code>is_some</code>, <code>is_none</code>, <code>unwrap</code> (stops the program on <code>None</code>), <code>unwrap_or</code>, <code>unwrap_or_else</code>, <code>map</code>, <code>and_then</code>, <code>map_or</code>, <code>ok_or</code>, <code>is_some_and</code>, <code>take</code>.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> maybe: <span class="t">Option</span>&lt;<span class="t">i32</span>&gt; = <span class="t">Some</span>(<span class="n">4</span>);
     <span class="k">let</span> doubled = maybe.<span class="f">map</span>(|x| x * <span class="n">2</span>);
     <span class="k">let</span> nothing: <span class="t">Option</span>&lt;<span class="t">i32</span>&gt; = <span class="t">None</span>;
     <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, doubled.<span class="f">unwrap</span>(), nothing.<span class="f">map_or</span>(<span class="n">0</span>, |x| x + <span class="n">1</span>), maybe.<span class="f">is_some_and</span>(|x| x &gt; <span class="n">3</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>8 0 true</code></pre>
 </figure>
 <h2 id="result">Result</h2>
 <p><code>Result&lt;T, E&gt;</code> is <code>Ok(value)</code> or <code>Err(error)</code>: the result of something that can fail, with the reason it failed.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">enum</span> <span class="t">ParseError</span> {
     <span class="t">Empty</span>,
     <span class="t">TooBig</span>(<span class="t">u32</span>),
@@ -122,7 +123,7 @@
     <span class="f">show</span>(<span class="f">check</span>(<span class="n">0</span>));
     <span class="f">show</span>(<span class="f">check</span>(<span class="n">500</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>ok: 42
 empty
@@ -131,7 +132,7 @@ empty
 <p><code>Result</code> has <code>is_ok</code>, <code>is_err</code>, <code>unwrap</code>, <code>unwrap_or</code>, <code>map</code>, <code>map_err</code>, <code>and_then</code> and <code>ok</code>.</p>
 <h2 id="the-operator">The ? operator</h2>
 <p><code>?</code> after a <code>Result</code> gives the <code>Ok</code> value, or returns the <code>Err</code> from the function right away. It turns a chain of checks into straight-line code:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">parse_digit</span>(c: <span class="t">char</span>) -&gt; <span class="t">Result</span>&lt;<span class="t">u32</span>, <span class="t">char</span>&gt; {
     <span class="k">let</span> d = c <span class="k">as</span> <span class="t">u32</span> - <span class="s">'0'</span> <span class="k">as</span> <span class="t">u32</span>;
     <span class="k">if</span> d &lt; <span class="n">10</span> { <span class="t">Ok</span>(d) } <span class="k">else</span> { <span class="t">Err</span>(c) }
@@ -150,7 +151,7 @@ empty
         <span class="t">Err</span>(c) =&gt; <span class="f">println!</span>(<span class="s">"not a digit: {c}"</span>),
     }
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>9
 not a digit: x</code></pre>

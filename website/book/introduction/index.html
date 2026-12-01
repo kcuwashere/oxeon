@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Introduction · The Oxeon book", "description": "What Oxeon is, who this book is for, and how to read it.", "url": "https://oxeon.dev/book/introduction/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -61,21 +62,21 @@
 <p>If you&rsquo;re here to mod a game, the chapters on the language come first, because mods are written in it. Then <a href="/book/mods/">Modding Bevy games</a> shows how a mod plugs into a game.</p>
 <h2 id="how-to-read-it">How to read it</h2>
 <p>Read the chapters in order, or jump to the one you need. Every program in the book is compiled and run by Oxeon&rsquo;s test suite, and what it prints is checked against what the book shows. So the examples work, and they keep working as Oxeon changes.</p>
-<p>Programs look like this, with their output after them:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<p>Programs look like this, with their output after them. Press <strong>Run</strong> to compile and run one in your browser, in the same sandbox as <code>oxeon run</code>. You can change the code first (Ctrl+Enter runs it), and <strong>Reset</strong> brings the book&rsquo;s version back:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"Hello from the book!"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>Hello from the book!</code></pre>
 </figure>
 <p>Some examples show code that doesn&rsquo;t compile, to explain an error. The error follows them:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> x: <span class="t">i32</span> = <span class="k">true</span>;
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
 <pre><code>error: mismatched types: expected `i32`, found `bool`</code></pre>
 </figure>

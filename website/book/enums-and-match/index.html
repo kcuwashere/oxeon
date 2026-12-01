@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Enums and match · The Oxeon book", "description": "Enums with data, match and its patterns, if let, while let and let else.", "url": "https://oxeon.dev/book/enums-and-match/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -55,7 +56,7 @@
       <article class="prose">
 <h2 id="enums">Enums</h2>
 <p>An enum is a type whose value is one of several variants. Variants can hold data:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">enum</span> <span class="t">Shape</span> {
     <span class="t">Circle</span>(<span class="t">f32</span>),
     <span class="t">Rect</span> { w: <span class="t">f32</span>, h: <span class="t">f32</span> },
@@ -76,14 +77,14 @@
         <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">area</span>(s));
     }
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3.14
 6
 0</code></pre>
 </figure>
 <p>With <code>#[derive(Debug)]</code>, <code>{:?}</code> prints an enum as it&rsquo;s written, with its variant&rsquo;s data. <code>Option</code> and <code>Result</code> print the same way:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="a">#[derive(Debug)]</span>
 <span class="k">enum</span> <span class="t">Command</span> {
     <span class="t">Wait</span>,
@@ -99,7 +100,7 @@
     <span class="k">let</span> found: <span class="t">Option</span>&lt;<span class="t">u32</span>&gt; = <span class="t">Some</span>(<span class="n">4</span>);
     <span class="f">println!</span>(<span class="s">"{:?} {:?}"</span>, found, <span class="t">None</span>::&lt;<span class="t">u32</span>&gt;);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>Move { x: 2, y: -1 }
 Wait
@@ -108,7 +109,7 @@ Some(4) None</code></pre>
 </figure>
 <h2 id="match">match</h2>
 <p><code>match</code> compares a value against patterns, top to bottom, and runs the first arm that fits. Patterns can be literals, ranges, <code>|</code> alternatives, <code>_</code> (anything), bindings with <code>@</code>, and guards with <code>if</code>:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">describe</span>(n: <span class="t">i32</span>) -&gt; <span class="t">u32</span> {
     <span class="k">match</span> n {
         <span class="n">0</span> =&gt; <span class="n">0</span>,
@@ -131,12 +132,12 @@ Some(4) None</code></pre>
         <span class="f">describe</span>(<span class="n">500</span>)
     );
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>0 1 2 3 5 9</code></pre>
 </figure>
 <p>Every <code>match</code> is an expression, so its arms have the same type. Tuples and structs can be matched by shape:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">side</span>(point: (<span class="t">i32</span>, <span class="t">i32</span>)) -&gt; <span class="t">u32</span> {
     <span class="k">match</span> point {
         (<span class="n">0</span>, <span class="n">0</span>) =&gt; <span class="n">0</span>,
@@ -149,12 +150,12 @@ Some(4) None</code></pre>
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, <span class="f">side</span>((<span class="n">0</span>, <span class="n">0</span>)), <span class="f">side</span>((<span class="n">3</span>, -<span class="n">2</span>)), <span class="f">side</span>((-<span class="n">1</span>, <span class="n">4</span>)));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>0 2 3</code></pre>
 </figure>
 <p>A <code>match</code> must handle every possible value. One that leaves a case out doesn&rsquo;t compile, and the error names what&rsquo;s missing:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">enum</span> <span class="t">Shape</span> {
     <span class="t">Circle</span>(<span class="t">f32</span>),
     <span class="t">Rect</span> { w: <span class="t">f32</span>, h: <span class="t">f32</span> },
@@ -167,14 +168,14 @@ Some(4) None</code></pre>
         <span class="t">Shape</span>::<span class="t">Point</span> =&gt; <span class="n">0</span>,
     }
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
 <pre><code>error: non-exhaustive patterns: `Shape::Circle(_)` not covered</code></pre>
 </figure>
 <p>Add the missing arm, or end with <code>_ =&gt; ..</code> to handle everything else at once. Arms with a guard don&rsquo;t count toward this, because the guard might be false. In VS Code, the quick fix <strong>Add missing match arms</strong> adds an arm for each variant that&rsquo;s missing.</p>
 <h2 id="if-let-while-let-and-let-else">if let, while let and let else</h2>
 <p>When only one pattern matters, <code>if let</code> is shorter than <code>match</code>:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">enum</span> <span class="t">Event</span> {
     <span class="t">Key</span>(<span class="t">char</span>),
     <span class="t">Click</span>(<span class="t">i32</span>, <span class="t">i32</span>),
@@ -188,13 +189,13 @@ Some(4) None</code></pre>
         }
     }
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>click at 1,2
 click at 5,5</code></pre>
 </figure>
 <p><code>while let</code> loops as long as the pattern matches, and <code>let .. else</code> binds a pattern or leaves the function:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">half</span>(n: <span class="t">i32</span>) -&gt; <span class="t">Option</span>&lt;<span class="t">i32</span>&gt; {
     <span class="k">if</span> n % <span class="n">2</span> == <span class="n">0</span> { <span class="t">Some</span>(n / <span class="n">2</span>) } <span class="k">else</span> { <span class="t">None</span> }
 }
@@ -222,7 +223,7 @@ click at 5,5</code></pre>
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, <span class="f">halvings</span>(<span class="n">40</span>), <span class="f">must_be_even</span>(<span class="n">10</span>), <span class="f">must_be_even</span>(<span class="n">7</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3 5 -1</code></pre>
 </figure>

@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Control flow · The Oxeon book", "description": "if and else, loop, while and for, break and continue with labels and values.", "url": "https://oxeon.dev/book/control-flow/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -54,7 +55,7 @@
       <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#if">if</a></li><li><a href="#loop">loop</a></li><li><a href="#while">while</a></li><li><a href="#for">for</a></li><li><a href="#break-and-continue">break and continue</a></li></ul></nav>
       <article class="prose">
 <h2 id="if">if</h2>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> temperature = <span class="n">31</span>;
     <span class="k">if</span> temperature &gt; <span class="n">30</span> {
@@ -67,7 +68,7 @@
     <span class="k">let</span> label = <span class="k">if</span> temperature % <span class="n">2</span> == <span class="n">0</span> { <span class="n">0</span> } <span class="k">else</span> { <span class="n">1</span> };
     <span class="f">println!</span>(<span class="s">"{label}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>hot
 1</code></pre>
@@ -75,7 +76,7 @@
 <p>The condition must be a <code>bool</code>; there&rsquo;s no "truthy" number. <code>if</code> is an expression, so both branches of a value-producing <code>if</code> have the same type.</p>
 <h2 id="loop">loop</h2>
 <p><code>loop</code> repeats until <code>break</code>. <code>break value</code> makes the loop an expression with that value:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> n = <span class="n">27</span>;
     <span class="k">let</span> <span class="k">mut</span> steps = <span class="n">0</span>;
@@ -88,12 +89,12 @@
     };
     <span class="f">println!</span>(<span class="s">"{steps_to_one}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>111</code></pre>
 </figure>
 <h2 id="while">while</h2>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> n = <span class="n">1</span>;
     <span class="k">while</span> n &lt; <span class="n">1000</span> {
@@ -101,13 +102,13 @@
     }
     <span class="f">println!</span>(<span class="s">"{n}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>2187</code></pre>
 </figure>
 <h2 id="for">for</h2>
 <p><code>for</code> goes through a range, a <code>Vec</code>, or any other iterator (see <a href="/book/closures-and-iterators/">Closures and iterators</a>). <code>a..b</code> counts from <code>a</code> up to, not including, <code>b</code>; <code>a..=b</code> includes <code>b</code>.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> sum = <span class="n">0</span>;
     <span class="k">for</span> i <span class="k">in</span> <span class="n">1</span>..=<span class="n">10</span> {
@@ -119,7 +120,7 @@
     }
     <span class="f">println!</span>(<span class="s">"liftoff"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>55
 2...
@@ -129,7 +130,7 @@ liftoff</code></pre>
 </figure>
 <h2 id="break-and-continue">break and continue</h2>
 <p><code>continue</code> skips to the next round. A label (<code>'name:</code>) on a loop lets <code>break</code> or <code>continue</code> leave an outer loop:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> found = (<span class="n">0</span>, <span class="n">0</span>);
     <span class="a">'search</span>: <span class="k">for</span> a <span class="k">in</span> <span class="n">1</span>..<span class="n">20</span> {
@@ -145,7 +146,7 @@ liftoff</code></pre>
     }
     <span class="f">println!</span>(<span class="s">"{} x {}"</span>, found.<span class="n">0</span>, found.<span class="n">1</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>4 x 9</code></pre>
 </figure>

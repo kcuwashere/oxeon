@@ -4795,6 +4795,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxeon-playground-runner"
+version = "0.0.0"
+dependencies = [
+ "oxeon-runner",
+ "wasm-bindgen",
+]
+
+[[package]]
+name = "oxeon-runner"
+version = "0.0.9"
+dependencies = [
+ "oxeon-compiler",
+ "oxeon-runtime",
+]
+
+[[package]]
 name = "oxeon-runtime"
 version = "0.0.9"
 dependencies = [

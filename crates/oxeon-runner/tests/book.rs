@@ -4,20 +4,9 @@
 //! with the error in the ```text,error block after it. (Mod examples,
 //! ```oxeon, are compiled against a game by crates/oxeon/tests/docs.rs.)
 
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use oxeon_compiler::format::{Level, render};
-use oxeon_compiler::sources::{Crate, Files, load};
-use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
-
-struct Mem(HashMap<PathBuf, String>);
-
-impl Files for Mem {
-    fn read(&self, path: &Path) -> Option<String> {
-        self.0.get(path).cloned()
-    }
-}
+use oxeon_runner::{compile, run};
 
 /// A block: chapter, line, kind (`oxeon,program`), code, and the block
 /// after it if it's `text,..`.
@@ -87,61 +76,6 @@ fn blocks() -> Vec<Block> {
     out
 }
 
-/// Compiles a program; its errors as `error: message` lines if it fails.
-fn compile(code: &str) -> Result<oxeon_compiler::Compiled, String> {
-    let files = Mem(HashMap::from([(
-        PathBuf::from("src/main.ox"),
-        code.to_owned(),
-    )]));
-    let program = load(&[Crate::new("book", "src/main.ox")], &files);
-    oxeon_compiler::compile_program(&program, "").map_err(|errors| {
-        errors
-            .iter()
-            .map(|e| {
-                let (file, d) = program.map.locate(e);
-                let before = &file.text[..(d.span.start as usize).min(file.text.len())];
-                let line = before.matches('\n').count() + 1;
-                format!("error: {} (line {line})", d.message)
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    })
-}
-
-/// Runs `main` with random numbers from `seed`: what it prints, as
-/// `oxeon run --seed <seed>` shows it.
-fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> String {
-    let config = RuntimeConfig {
-        random_seed: Some(seed),
-        ..RuntimeConfig::default()
-    };
-    let rt = Runtime::new(config).unwrap();
-    let module = rt.load(&compiled.wasm).unwrap();
-    let mut instance = rt.instantiate(&module).unwrap();
-    let result = instance.call("main", &[]);
-    let mut out = String::new();
-    let calls = instance.take_host_calls();
-    for call in &calls {
-        if let HostCall::Log { site, args } = call {
-            let site = &compiled.log_sites[*site as usize];
-            let text = render(&site.pieces, args);
-            match site.level {
-                Level::Print | Level::EPrint => out.push_str(&text),
-                level => out.push_str(&format!("{}: {text}\n", level.name())),
-            }
-        }
-    }
-    if let Err(e) = result {
-        // A panic's message, as `oxeon run` shows it.
-        let message = match HostCall::panic_in(&calls) {
-            Some((site, args)) => render(&compiled.log_sites[site as usize].pieces, args),
-            None => e.to_string(),
-        };
-        out.push_str(&format!("error: {message}\n"));
-    }
-    out
-}
-
 #[test]
 fn the_books_programs_run_as_shown() {
     let mut problems = Vec::new();
@@ -160,7 +94,7 @@ fn the_books_programs_run_as_shown() {
                     if !notes.is_empty() {
                         problems.push(format!("{at}: notes: {notes:?}"));
                     }
-                    let output = run(&compiled, b.seed);
+                    let output = run(&compiled, b.seed).output;
                     match &b.after {
                         Some((kind, expected)) if kind == "text,output" => {
                             if &output != expected {

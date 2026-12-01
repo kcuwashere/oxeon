@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "A dice game · The Oxeon book", "description": "A first real program: random numbers, variables, loops and functions, before the chapters that explain each one.", "url": "https://oxeon.dev/book/a-dice-game/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -55,19 +56,19 @@
       <article class="prose">
 <p>This chapter writes a small program without explaining every detail: the following chapters do that. The game: roll two dice until they show a double, counting the rolls.</p>
 <h2 id="rolling-a-die">Rolling a die</h2>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="1"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> die: <span class="t">u32</span> = rand::<span class="f">random_range</span>(<span class="n">1</span>..=<span class="n">6</span>);
     <span class="f">println!</span>(<span class="s">"You rolled {die}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>You rolled 6</code></pre>
 </figure>
 <p><code>let die: u32 = ..</code> makes a variable named <code>die</code>, holding a <code>u32</code>: an unsigned 32-bit integer. <code>rand::random_range(1..=6)</code> picks a number from 1 to 6, both included. <code>{die}</code> in the format string prints the variable.</p>
 <p>The number is random, so your run prints whatever it rolled. This chapter&rsquo;s runs use a fixed seed for the random numbers, so they print the same numbers every time; <code>oxeon run --seed 1</code> does that too.</p>
 <h2 id="rolling-until-a-double">Rolling until a double</h2>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="1"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">roll</span>() -&gt; <span class="t">u32</span> {
     rand::<span class="f">random_range</span>(<span class="n">1</span>..=<span class="n">6</span>)
 }
@@ -85,7 +86,7 @@
     }
     <span class="f">println!</span>(<span class="s">"A double after {rolls} rolls!"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>6 and 2
 1 and 6
@@ -97,7 +98,7 @@ A double after 4 rolls!</code></pre>
 <ul><li><code>fn roll() -&gt; u32</code> is a function that returns a <code>u32</code>. Its last expression, with no <code>;</code> after it, is what it returns.</li><li><code>let mut rolls = 0;</code> makes a variable that can change (<code>mut</code>). Variables can&rsquo;t change unless they say so.</li><li><code>loop { .. }</code> repeats forever, until <code>break</code> leaves it.</li><li><code>if a == b { .. }</code> runs its block when the condition is true.</li></ul>
 <h2 id="counting-the-rolls">Counting the rolls</h2>
 <p>Let&rsquo;s roll a thousand times and count how often each total comes up, keeping the counts in a <code>Vec</code>, a list that grows:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="1"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">roll</span>() -&gt; <span class="t">u32</span> {
     rand::<span class="f">random_range</span>(<span class="n">1</span>..=<span class="n">6</span>)
 }
@@ -119,7 +120,7 @@ A double after 4 rolls!</code></pre>
     <span class="k">let</span> sevens = counts[<span class="n">7</span>];
     <span class="f">println!</span>(<span class="s">"Sevens: {sevens} of 1000"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>Most common total: 7
 Sevens: 149 of 1000</code></pre>

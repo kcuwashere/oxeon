@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Collections · The Oxeon book", "description": "Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.", "url": "https://oxeon.dev/book/collections/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -55,7 +56,7 @@
       <article class="prose">
 <h2 id="vec">Vec</h2>
 <p><code>Vec&lt;T&gt;</code> is a list of values of one type that can grow:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> scores = <span class="t">Vec</span>::<span class="f">new</span>();
     scores.<span class="f">push</span>(<span class="n">30</span>);
@@ -74,7 +75,7 @@
     <span class="f">println!</span>(<span class="s">"{}"</span>, more.<span class="f">get</span>(<span class="n">2</span>).<span class="f">unwrap</span>());
     <span class="f">println!</span>(<span class="s">"{}"</span>, more.<span class="f">get</span>(<span class="n">9</span>).<span class="f">is_none</span>());
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>2 45 30
 1
@@ -85,20 +86,20 @@ true</code></pre>
 </figure>
 <p><code>vec![a, b, c]</code> makes a list of those values, and <code>vec![x; n]</code> one of <code>n</code> copies of <code>x</code>. <code>v[i]</code> reads an element, and <code>v.get(i)</code> returns an <code>Option</code> instead. Also: <code>first</code>, <code>last</code>, <code>is_empty</code>, <code>clear</code>, <code>with_capacity</code>, <code>capacity</code>, <code>get_mut</code>, and the methods that change a list, below.</p>
 <p>Reading an element that isn&rsquo;t there panics: the program stops, saying why and where, as a Rust program does:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> scores = <span class="f">vec!</span>[<span class="n">30</span>, <span class="n">12</span>];
     <span class="f">println!</span>(<span class="s">"{}"</span>, scores[<span class="n">1</span>]);
     <span class="f">println!</span>(<span class="s">"{}"</span>, scores[<span class="n">2</span>]);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>12
 error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the index is 2</code></pre>
 </figure>
 <p><code>for x in &amp;v</code> visits references to the elements, and <code>for x in &amp;mut v</code> mutable references. <code>v.iter()</code> and <code>v.into_iter()</code> are iterators over them (see <a href="/book/closures-and-iterators/">Closures and iterators</a>).</p>
 <p>Lists can be changed in the middle too, sorted and searched, as in Rust:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> v = <span class="f">vec!</span>[<span class="n">40</span>, <span class="n">10</span>, <span class="n">30</span>];
     v.<span class="f">insert</span>(<span class="n">1</span>, <span class="n">20</span>);
@@ -118,7 +119,7 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
         <span class="t">Err</span>(i) =&gt; <span class="f">println!</span>(<span class="s">"51 would go at {i}"</span>),
     }
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>10 20 30 (removed 40)
 5 true false
@@ -126,7 +127,7 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
 </figure>
 <p><code>sort</code> keeps equal elements in order, and <code>sort_by_key(|x| ..)</code> sorts by whatever the closure returns.</p>
 <p>A <code>Vec</code> of structs works the same way:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Enemy</span> {
     hp: <span class="t">i32</span>,
 }
@@ -144,13 +145,13 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
     }
     <span class="f">println!</span>(<span class="s">"{alive} alive"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>2 alive</code></pre>
 </figure>
 <h2 id="arrays">Arrays</h2>
 <p>An array, <code>[T; N]</code>, holds exactly <code>N</code> values. Its length is part of its type, so it never grows, and it needs no memory of its own beyond its values:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">const</span> <span class="t">DAYS</span>: <span class="t">usize</span> = <span class="n">7</span>;
 
 <span class="k">fn</span> <span class="f">main</span>() {
@@ -169,7 +170,7 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
     }
     <span class="f">println!</span>(<span class="s">"{scores:?}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>[0, 0, 12, 0, 0, 4, 0] total 16
 10 40 3
@@ -178,7 +179,7 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
 <p><code>[x; N]</code> makes <code>N</code> copies of <code>x</code>, so <code>x</code> must be <code>Copy</code>, and <code>N</code> must be a number or a constant. Arrays have <code>Vec</code>&rsquo;s reading methods (<code>len</code>, <code>iter</code>, <code>contains</code>, <code>binary_search</code>, ...) and <code>sort</code>, <code>sort_by_key</code>, <code>reverse</code> and <code>swap</code>. <code>to_vec()</code> copies an array into a <code>Vec</code>, for everything else.</p>
 <h2 id="box">Box</h2>
 <p><code>Box&lt;T&gt;</code> puts a value on the heap, and owns it. It&rsquo;s what makes recursive types possible, and lists of different types behind a trait (see <a href="/book/generics-and-traits/">Generics and traits</a>):</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">enum</span> <span class="t">List</span> {
     <span class="t">Cons</span>(<span class="t">i32</span>, <span class="t">Box</span>&lt;<span class="t">List</span>&gt;),
     <span class="t">Nil</span>,
@@ -195,7 +196,7 @@ error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the i
     <span class="k">let</span> list = <span class="t">List</span>::<span class="t">Cons</span>(<span class="n">1</span>, <span class="t">Box</span>::<span class="f">new</span>(<span class="t">List</span>::<span class="t">Cons</span>(<span class="n">2</span>, <span class="t">Box</span>::<span class="f">new</span>(<span class="t">List</span>::<span class="t">Cons</span>(<span class="n">3</span>, <span class="t">Box</span>::<span class="f">new</span>(<span class="t">List</span>::<span class="t">Nil</span>))))));
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">sum</span>(&amp;list));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>6</code></pre>
 </figure>

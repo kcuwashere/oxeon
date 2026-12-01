@@ -2,7 +2,7 @@
 # starts with `# Title` and a `> description` line.
 #
 # Code blocks: ```oxeon,program is a package's src/main.ox, compiled and run
-# by crates/oxeon-compiler/tests/book.rs; the ```text,output block after it
+# by crates/oxeon-runner/tests/book.rs; the ```text,output block after it
 # must be what it prints. ```oxeon,fail must not compile, with the first line
 # of the ```text,error block after it among its errors. ```oxeon is a mod,
 # compiled against the docs' example game by crates/oxeon/tests/docs.rs.

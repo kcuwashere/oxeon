@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Strings · The Oxeon book", "description": "Text: string literals and &str, String, format!, and the methods for searching, splitting and converting text.", "url": "https://oxeon.dev/book/strings/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -56,7 +57,7 @@
 <p>Oxeon has Rust&rsquo;s two kinds of text. A <code>&amp;str</code> is text you borrow: a string literal, or part of some other text. A <code>String</code> owns its text and can grow. Both hold UTF-8.</p>
 <h2 id="str">&amp;str</h2>
 <p>A string literal is a <code>&amp;str</code>:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">greet</span>(name: &amp;<span class="t">str</span>) -&gt; <span class="t">usize</span> {
     <span class="f">println!</span>(<span class="s">"Hello, {name}!"</span>);
     name.<span class="f">len</span>()
@@ -66,7 +67,7 @@
     <span class="k">let</span> n = <span class="f">greet</span>(<span class="s">"Ferris"</span>);
     <span class="f">println!</span>(<span class="s">"{n} {:?}"</span>, <span class="s">"tab\tand \"quotes\""</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>Hello, Ferris!
 6 "tab\tand \"quotes\""</code></pre>
@@ -74,7 +75,7 @@
 <p><code>{}</code> prints text as it is, and <code>{:?}</code> quotes it and shows escapes, as Rust does. Width, alignment and precision work too: <code>{:&gt;8}</code> pads to 8 characters, and <code>{:.3}</code> keeps the first 3.</p>
 <h2 id="string">String</h2>
 <p>A <code>String</code> is text you build. <code>String::from</code> and <code>to_string</code> copy a <code>&amp;str</code> into one; <code>push_str</code> and <code>push</code> add text and characters; <code>+</code> and <code>+=</code> add a <code>&amp;str</code>:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> log = <span class="t">String</span>::<span class="f">from</span>(<span class="s">"start"</span>);
     log.<span class="f">push_str</span>(<span class="s">", load"</span>);
@@ -84,7 +85,7 @@
     <span class="f">println!</span>(<span class="s">"{log}"</span>);
     <span class="f">println!</span>(<span class="s">"{shout} {}"</span>, shout.<span class="f">len</span>());
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>start, load, run!
 START, LOAD, RUN!? 18</code></pre>
@@ -93,7 +94,7 @@ START, LOAD, RUN!? 18</code></pre>
 <p>Strings live in the call&rsquo;s memory, like a <code>Vec</code>: a mod keeps lasting state in components and resources, which hold numbers, not text.</p>
 <h2 id="format-and-to-string">format! and to_string</h2>
 <p><code>format!</code> works like <code>println!</code>, but gives the text back as a <code>String</code>. <code>to_string()</code> turns a number, <code>bool</code> or <code>char</code> into text:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">label</span>(name: &amp;<span class="t">str</span>, hp: <span class="t">f32</span>) -&gt; <span class="t">String</span> {
     <span class="f">format!</span>(<span class="s">"{name:&lt;6}|{hp:&gt;6.1}"</span>)
 }
@@ -106,14 +107,14 @@ START, LOAD, RUN!? 18</code></pre>
     <span class="k">let</span> id = <span class="n">42</span>.<span class="f">to_string</span>() + <span class="s">"-"</span> + &amp;<span class="k">true</span>.<span class="f">to_string</span>();
     <span class="f">println!</span>(<span class="s">"{id}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>[Ada   |  31.2]
 [Grace |   7.0]
 42-true</code></pre>
 </figure>
 <h2 id="searching-and-splitting">Searching and splitting</h2>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> line = <span class="s">"  move 3, jump,  wait 10 "</span>;
     <span class="k">let</span> commands: <span class="t">Vec</span>&lt;&amp;<span class="t">str</span>&gt; = line.<span class="f">trim</span>().<span class="f">split</span>(<span class="s">','</span>).<span class="f">map</span>(|c| c.<span class="f">trim</span>()).<span class="f">collect</span>();
@@ -127,7 +128,7 @@ START, LOAD, RUN!? 18</code></pre>
     <span class="f">println!</span>(<span class="s">"{:?} {:?}"</span>, line.<span class="f">find</span>(<span class="s">"jump"</span>), line.<span class="f">find</span>(<span class="s">"run"</span>));
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="s">"a-b-c"</span>.<span class="f">replace</span>(<span class="s">"-"</span>, <span class="s">" + "</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>["move 3", "jump", "wait 10"]
 move x3
@@ -138,7 +139,7 @@ a + b + c</code></pre>
 <p>Also: <code>starts_with</code>, <code>ends_with</code>, <code>trim_start</code>, <code>trim_end</code>, <code>lines</code>, <code>to_lowercase</code>, <code>repeat</code>, and <code>is_empty</code>.</p>
 <h2 id="characters-and-numbers">Characters and numbers</h2>
 <p><code>chars()</code> goes through the characters, and <code>char</code>&rsquo;s methods tell them apart. <code>parse</code> turns text into a number, or <code>true</code> and <code>false</code>, with a <code>Result</code> for text that isn&rsquo;t one:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> code = <span class="s">"a1b22c"</span>;
     <span class="k">let</span> digits: <span class="t">u32</span> = code.<span class="f">chars</span>().<span class="f">filter_map</span>(|c| c.<span class="f">to_digit</span>(<span class="n">10</span>)).<span class="f">sum</span>();
@@ -153,7 +154,7 @@ a + b + c</code></pre>
         <span class="t">Err</span>(e) =&gt; <span class="f">println!</span>(<span class="s">"not a u8: {e:?}"</span>),
     }
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>5 3
 -34 5
@@ -162,7 +163,7 @@ not a u8: PosOverflow</code></pre>
 <p><code>len()</code> counts bytes, not characters: <code>"héllo".len()</code> is 6, and <code>"héllo".chars().count()</code> is 5. <code>char</code>&rsquo;s methods for kinds of characters (<code>is_alphabetic</code>, <code>is_uppercase</code>, ...) only know ASCII so far.</p>
 <h2 id="matching-on-text">Matching on text</h2>
 <p>A <code>match</code> can compare a <code>&amp;str</code> with string literals:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">cost</span>(item: &amp;<span class="t">str</span>) -&gt; <span class="t">u32</span> {
     <span class="k">match</span> item {
         <span class="s">"apple"</span> | <span class="s">"pear"</span> =&gt; <span class="n">2</span>,
@@ -176,7 +177,7 @@ not a u8: PosOverflow</code></pre>
     <span class="k">let</span> total: <span class="t">u32</span> = basket.<span class="f">iter</span>().<span class="f">map</span>(|i| <span class="f">cost</span>(i)).<span class="f">sum</span>();
     <span class="f">println!</span>(<span class="s">"{total}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>7</code></pre>
 </figure>
