@@ -36,13 +36,16 @@ pub fn core_prelude() -> &'static str {
 const CORE_TYPES: &str = r#"
 /// What to do when a value goes away: its `drop` runs where it goes out of
 /// scope (or is dropped with `drop(x)`), before its fields are dropped.
+#[lang = "drop"]
 pub trait Drop {
+    #[lang = "drop_method"]
     fn drop(&mut self);
 }
 /// Drops `x` now: moving it in ends its scope here.
 pub fn drop<T>(_x: T) {}
 /// Drops the value `to_drop` points to: its `Drop::drop`, then its fields'.
 /// What a value going out of scope calls.
+#[lang = "drop_in_place"]
 pub fn drop_in_place<T>(to_drop: &mut T) { __drop_glue(to_drop); }
 /// `drop_in_place`'s body, made for each type by the compiler.
 pub fn __drop_glue<T>(to_drop: &mut T) { panic!() }
@@ -51,10 +54,12 @@ pub fn __forget<T>(value: T) { panic!() }
 /// An optional value: `Some(value)` or `None`. Copied, as in Rust, when
 /// what it holds is.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
-pub enum Option<T> { None, Some(T) }
+#[lang = "option"]
+pub enum Option<T> { #[lang = "none"] None, #[lang = "some"] Some(T) }
 /// The result of something that can fail: `Ok(value)` or `Err(error)`.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
-pub enum Result<T, E> { Ok(T), Err(E) }
+#[lang = "result"]
+pub enum Result<T, E> { #[lang = "ok"] Ok(T), #[lang = "err"] Err(E) }
 use Option::{None, Some};
 use Result::{Ok, Err};
 
@@ -267,6 +272,7 @@ impl<T, E> Result<Option<T>, E> {
 
 /// A list that grows (Rust's `Vec`). Its memory lasts for the system call
 /// it's made in (mods keep state in components).
+#[lang = "vec"]
 pub struct Vec<T> { ptr: usize, len: usize, cap: usize }
 
 impl<T> Vec<T> {
@@ -841,6 +847,7 @@ impl<'a> Join for &'a str {
 /// A value on the heap, owned by the box: `Box::new(value)`. A
 /// `Box<dyn Trait>` holds any type implementing the trait. The memory is the
 /// call's, so it's freed when the system returns.
+#[lang = "box"]
 pub struct Box<T> { ptr: usize }
 
 impl<T> Box<T> {
@@ -976,6 +983,7 @@ impl Time {
 /// An entity (Bevy's `Entity`). Query it like a component, by value:
 /// `Query<(Entity, &Health)>`.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[lang = "entity"]
 pub struct Entity { bits: u64 }
 
 impl Entity {
@@ -1017,6 +1025,7 @@ impl<M> MessageWriter<M> {
 }
 
 /// The game, as a mod's `plugin` function sees it (Bevy's `App`).
+#[lang = "app"]
 pub struct App { unused: u8 }
 
 impl App {
@@ -1056,8 +1065,10 @@ pub mod rand {
     pub fn random<T: Random>() -> T { T::from_random_bits(super::__random()) }
     /// A random value in `range`, written in the call (`a..b` or `a..=b`).
     /// Stops the mod if the range is empty.
+    #[lang = "random_range"]
     pub fn random_range<T: SampleUniform>(range: Range<T>) -> T { panic!() }
     /// What `random_range(low..high)` calls.
+    #[lang = "sample_between"]
     pub fn sample_between<T: SampleUniform>(low: T, high: T, inclusive: bool) -> T {
         T::sample_from_bits(low, high, inclusive, super::__random())
     }
@@ -1761,8 +1772,10 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
         )
     };
     let upper = |c: &str| c.to_uppercase();
+    // Its lang item: `vec2`, `vec3`, `vec4`.
+    let lang = name.to_lowercase();
     let mut t = format!(
-        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy, Debug, PartialEq)]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
+        "\n/// Bevy's `{name}` (glam's): {what}.\n#[derive(Clone, Copy, Debug, PartialEq)]\n#[lang = \"{lang}\"]\npub struct {name} {{ {} }}\n\nimpl {name} {{\n",
         each(&|c| format!("pub {c}: f32"), ", ")
     );
     t += &format!(
@@ -1969,6 +1982,7 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
 const QUAT: &str = r#"
 /// Bevy's `Quat` (glam's): a rotation, as a unit quaternion.
 #[derive(Clone, Copy, Debug, PartialEq)]
+#[lang = "quat"]
 pub struct Quat { pub x: f32, pub y: f32, pub z: f32, pub w: f32 }
 
 impl Quat {

@@ -63,8 +63,8 @@ crates/
 ### Lang items and intrinsics
 
 - **Lang items.** An item the compiler relies on is marked in the library: `#[lang = "option"] enum Option<T>`, `#[lang = "drop_in_place"] fn drop_in_place<T>(..)`, `#[lang = "formatter"] struct Formatter`.
-  - The resolver collects them into a `LangItems` table, and the rest of the compiler asks it (`lang.option`, `lang.drop_in_place`). The ~90 lookups by name become field reads.
-  - A lang item missing from the library is one clear error ("the library has no `drop_in_place` lang item") instead of a feature failing somewhere later.
+  - The resolver collects them into a table, and the rest of the compiler asks it (`res.lang(LangItem::Option)`) instead of looking names up. (Done: the library's types, traits and the functions the compiler calls are lang items.)
+  - A lang item missing from the library is one clear error ("uses `Option`, which the library doesn't have (lang item `option`)") instead of a feature failing somewhere later. A program can't take a lang item over: the library's definition is kept, and the program's is reported as defined twice.
 - **Intrinsics.** What code generation emits directly is declared in `core`, by signature, without a body:
 
   ```rust

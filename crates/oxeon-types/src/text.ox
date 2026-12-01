@@ -7,6 +7,7 @@
 /// `&String` passes where a `&str` is expected, and a `String` has `str`'s
 /// methods.
 #[derive(Clone, PartialEq, PartialOrd)]
+#[lang = "string"]
 pub struct String { vec: Vec<u8> }
 
 impl String {

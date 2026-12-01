@@ -17,11 +17,11 @@ pub mod resolve;
 
 pub use check::{
     AssocValue, FloatTy, IntTy, SliceFrom, TraitImpl, Ty, TypeckResults, arg_kind, check,
-    check_with, fmt_method, is_entity, is_glam, prelude_struct, std_item,
+    check_with, fmt_method, is_entity, is_glam,
 };
 pub use resolve::{
-    Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,
-    is_primitive, resolve,
+    Completion, Def, DefId, DefKind, ImplInfo, LangItem, ParamInfo, Reference, Resolution,
+    complete_at, is_primitive, resolve,
 };
 
 /// The compiler's hash maps and sets: with a fast hash (foldhash), since

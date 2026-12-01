@@ -361,7 +361,7 @@ fn commands_entities_and_filters() {
     let src = "struct Health(f32);\n\
          struct Regen { per_sec: f32 }\n\
          struct Boss;\n\
-         #[derive(Clone, Copy)] struct Entity { bits: u64 }\n\
+         #[derive(Clone, Copy)] #[lang = \"entity\"] struct Entity { bits: u64 }\n\
          struct Commands { unused: u8 }\n\
          struct EntityCommands { entity: Entity }\n\
          impl Commands {\n\
@@ -663,8 +663,8 @@ fn stack_overflow_traps() {
 #[test]
 fn generic_enums_and_question_mark() {
     let mut run = Run::new(
-        "enum Option<T> { None, Some(T) }\n\
-         enum Result<T, E> { Ok(T), Err(E) }\n\
+        "#[lang = \"option\"] enum Option<T> { #[lang = \"none\"] None, #[lang = \"some\"] Some(T) }\n\
+         #[lang = \"result\"] enum Result<T, E> { #[lang = \"ok\"] Ok(T), #[lang = \"err\"] Err(E) }\n\
          use Option::{None, Some};\n\
          use Result::{Ok, Err};\n\
          struct Pair<A, B> { a: A, b: B }\n\
@@ -719,7 +719,7 @@ fn generic_enums_and_question_mark() {
 /// arguments they're called with.
 #[test]
 fn generic_functions_are_monomorphized() {
-    let src = "enum Option<T> { None, Some(T) }\n\
+    let src = "#[lang = \"option\"] enum Option<T> { #[lang = \"none\"] None, #[lang = \"some\"] Some(T) }\n\
          use Option::{None, Some};\n\
          struct Pair<A, B> { a: A, b: B }\n\
          struct Stack<T> { top: T, below: Option<T>, len: u32 }\n\

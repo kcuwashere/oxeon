@@ -13,6 +13,7 @@ pub mod std {
     pub mod fmt {
         /// The error a formatting function returns.
         #[derive(Debug, Clone, Copy, PartialEq)]
+        #[lang = "fmt_error"]
         pub struct Error;
 
         /// What `Display::fmt` and `Debug::fmt` return.
@@ -20,6 +21,7 @@ pub mod std {
 
         /// Where a `fmt` function writes its text, with `write!(f, ..)` or
         /// `f.write_str(..)`.
+        #[lang = "formatter"]
         pub struct Formatter {
             buf: crate::String,
             /// The placeholder's: `{:>8.2}` is a width of 8, a precision of
@@ -151,12 +153,14 @@ pub mod std {
         }
 
         /// How a type prints with `{}`, and its `to_string()`.
+        #[lang = "display"]
         pub trait Display {
             fn fmt(&self, f: &mut Formatter) -> Result;
         }
 
         /// How a type prints with `{:?}`, when `#[derive(Debug)]` isn't what
         /// you want.
+        #[lang = "debug"]
         pub trait Debug {
             fn fmt(&self, f: &mut Formatter) -> Result;
         }
@@ -168,6 +172,7 @@ pub mod std {
         /// numbers, text, `bool`, `char`, tuples, `Option`s, `Vec`s or
         /// types that derive `Hash` and `PartialEq`. The order of its
         /// entries is unspecified, as in Rust.
+        #[lang = "hash_map"]
         pub struct HashMap<K, V> {
             /// Each slot: 0 empty, 1 holding an entry, 2 emptied by `remove`.
             states: crate::Vec<u8>,
@@ -589,6 +594,7 @@ pub mod std {
         }
 
         /// A set of values, found by their hashes (see `HashMap`).
+        #[lang = "hash_set"]
         pub struct HashSet<T> {
             map: HashMap<T, bool>,
         }
@@ -680,6 +686,7 @@ pub mod std {
         // For the compiler: hashes of the values it takes apart.
 
         /// `h` with `x` mixed in.
+        #[lang = "hash_mix"]
         pub fn hash_mix(h: u64, x: u64) -> u64 {
             let mut z = (h ^ x).wrapping_add(0x9E37_79B9_7F4A_7C15);
             z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
@@ -688,6 +695,7 @@ pub mod std {
         }
 
         /// The hash of text (FNV-1a over its bytes, then mixed).
+        #[lang = "hash_str"]
         pub fn hash_str(s: &str) -> u64 {
             let mut h: u64 = 0xcbf2_9ce4_8422_2325;
             for b in s.bytes() {
@@ -896,6 +904,7 @@ pub mod std {
     pub mod cmp {
         /// How one value compares with another.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+        #[lang = "ordering"]
         pub enum Ordering {
             Less,
             Equal,
@@ -960,6 +969,7 @@ pub mod std {
         // as `Ordering`s and back.
 
         /// `Less`, `Equal` or `Greater` for -1, 0 or 1.
+        #[lang = "ordering_from_sign"]
         pub fn ordering_from_sign(c: i32) -> Ordering {
             if c < 0 {
                 Ordering::Less
@@ -971,11 +981,13 @@ pub mod std {
         }
 
         /// `Some` ordering for -1, 0 or 1.
+        #[lang = "partial_ordering_from_sign"]
         pub fn partial_ordering_from_sign(c: i32) -> Option<Ordering> {
             Some(ordering_from_sign(c))
         }
 
         /// -1, 0 or 1 for `Less`, `Equal` or `Greater`.
+        #[lang = "sign_of_ordering"]
         pub fn sign_of_ordering(o: Ordering) -> i32 {
             match o {
                 Ordering::Less => -1,
@@ -985,6 +997,7 @@ pub mod std {
         }
 
         /// -1, 0 or 1 for `Some` ordering; 0 for `None`.
+        #[lang = "sign_of_partial_ordering"]
         pub fn sign_of_partial_ordering(o: Option<Ordering>) -> i32 {
             match o {
                 Some(o) => sign_of_ordering(o),
@@ -995,6 +1008,7 @@ pub mod std {
         /// Whether `a op b` holds, from `a.partial_cmp(&b)`: `op` is 0 for
         /// `<`, 1 for `<=`, 2 for `>` and 3 for `>=`. Nothing holds for
         /// values that don't compare (`None`).
+        #[lang = "partial_ordering_holds"]
         pub fn partial_ordering_holds(o: Option<Ordering>, op: u32) -> bool {
             match o {
                 Some(Ordering::Less) => op <= 1,

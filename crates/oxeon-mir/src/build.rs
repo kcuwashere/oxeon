@@ -10,7 +10,7 @@ use oxeon_types::fast::{HashMap, HashSet};
 
 use oxeon_syntax::ast::{self, BinaryOp, ExprKind, LitKind, PatKind, StmtKind, UnaryOp};
 use oxeon_syntax::format;
-use oxeon_types::{DefId, DefKind, IntTy, Resolution, SliceFrom, Ty, TypeckResults};
+use oxeon_types::{DefId, DefKind, IntTy, LangItem, Resolution, SliceFrom, Ty, TypeckResults};
 
 use oxeon_diagnostics::Span;
 
@@ -89,7 +89,7 @@ pub fn build_fallible_system(
     let (err_def, err_index) = variants
         .iter()
         .enumerate()
-        .find(|(_, (v, _))| b.res.def(*v).name == "Err")
+        .find(|(_, (v, _))| Some(*v) == b.res.lang(LangItem::Err))
         .map(|(i, (v, _))| (*v, i))
         .ok_or("returns an unusual `Result`")?;
     let discr = b.rvalue_temp(
@@ -1188,9 +1188,9 @@ impl Builder<'_> {
                 }
                 let c = self.cmp_places(a, b, &rty)?;
                 let helper = self.cmp_helper(if partial {
-                    "partial_ordering_from_sign"
+                    LangItem::PartialOrderingFromSign
                 } else {
-                    "ordering_from_sign"
+                    LangItem::OrderingFromSign
                 })?;
                 Ok(self.call_with(helper, Vec::new(), vec![c], ty))
             }
@@ -1601,7 +1601,7 @@ impl Builder<'_> {
                     Rvalue::Ref(false, text_place),
                 );
                 let s = self.as_str(r)?;
-                let formatter = self.std_item("fmt", "Formatter", DefKind::Struct)?;
+                let formatter = self.lang(LangItem::Formatter, "fmt::Formatter")?;
                 let dest_ty = self.ty(dest)?;
                 let mut inner = &dest_ty;
                 while let Ty::Ref(_, t) = inner {
@@ -1993,21 +1993,24 @@ impl Builder<'_> {
         let Ty::Adt(d, args) = &inner_ty else {
             return Err("uses `?` on something that isn't an `Option` or `Result`".to_owned());
         };
-        let (success, failure) = match self.res.def(*d).name.as_str() {
-            "Option" => ("Some", "None"),
-            "Result" => ("Ok", "Err"),
-            _ => return Err("uses `?` on something that isn't an `Option` or `Result`".to_owned()),
+        let (success, failure) = if Some(*d) == self.res.lang(LangItem::Option) {
+            (LangItem::Some, LangItem::None)
+        } else if Some(*d) == self.res.lang(LangItem::Result) {
+            (LangItem::Ok, LangItem::Err)
+        } else {
+            return Err("uses `?` on something that isn't an `Option` or `Result`".to_owned());
         };
         let variants = self
             .adts
             .enums
             .get(d)
             .ok_or("uses `?` on a type it can't lay out")?;
-        let find = |name: &str| {
+        let find = |item: LangItem| {
+            let lang = self.res.lang(item)?;
             variants
                 .iter()
                 .enumerate()
-                .find(|(_, (v, _))| self.res.def(*v).name == name)
+                .find(|(_, (v, _))| *v == lang)
                 .map(|(i, (v, _))| (*v, i))
         };
         let (ok_def, ok_index) = find(success).ok_or("uses `?` on an unusual `Option`")?;
@@ -2244,17 +2247,10 @@ impl Builder<'_> {
         ty: Ty,
         span: oxeon_diagnostics::Span,
     ) -> Option<Result<Operand>> {
-        let d = self.res.def(def);
-        let parent = d.parent?;
-        if d.name != "random_range" || self.res.def(parent).name != "rand" {
+        if self.res.lang(LangItem::RandomRange) != Some(def) {
             return None;
         }
-        let sample = self
-            .res
-            .defs
-            .iter()
-            .position(|s| s.parent == Some(parent) && s.name == "sample_between")
-            .map(|i| DefId(i as u32))?;
+        let sample = self.res.lang(LangItem::SampleBetween)?;
         Some((|| {
             let [arg] = args else {
                 return Err("calls `random_range` without a range".to_owned());
@@ -2457,7 +2453,7 @@ impl Builder<'_> {
         // text itself.
         let text = match ty {
             Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => Some(place.clone()),
-            Ty::Adt(d, _) if self.res.def(*d).name == "String" => {
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::String) => {
                 let string_ty = ty.clone();
                 let r = self.rvalue_temp(
                     Ty::Ref(false, Box::new(string_ty)),
@@ -2540,7 +2536,7 @@ impl Builder<'_> {
                 out.text("]");
                 return Ok(());
             }
-            Ty::Adt(d, targs) if self.res.def(*d).name == "Vec" && targs.len() == 1 => {
+            Ty::Adt(d, targs) if Some(*d) == self.res.lang(LangItem::Vec) && targs.len() == 1 => {
                 return self.log_vec(place, &targs[0], spec, indent, out);
             }
             Ty::Adt(d, targs) if self.adts.enums.contains_key(d) => {
@@ -2954,7 +2950,7 @@ impl Builder<'_> {
                     BinaryOp::Gt => 2,
                     _ => 3,
                 };
-                let holds = self.cmp_helper("partial_ordering_holds")?;
+                let holds = self.cmp_helper(LangItem::PartialOrderingHolds)?;
                 self.call_with(
                     holds,
                     Vec::new(),
@@ -3060,7 +3056,7 @@ impl Builder<'_> {
                 b.projection.push(Projection::Deref);
                 self.eq_places(a, b, inner)
             }
-            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => {
                 self.vec_call("elements_eq", a, Some(b), ty, Ty::Bool)
             }
             Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
@@ -3140,9 +3136,9 @@ impl Builder<'_> {
                 let (ordering, option) = self.ordering_tys()?;
                 let o = self.own_compare(m, a, b, ty, if partial { option } else { ordering });
                 let sign = self.cmp_helper(if partial {
-                    "sign_of_partial_ordering"
+                    LangItem::SignOfPartialOrdering
                 } else {
-                    "sign_of_ordering"
+                    LangItem::SignOfOrdering
                 })?;
                 return Ok(self.call_with(sign, Vec::new(), vec![o], i32_ty));
             }
@@ -3169,7 +3165,7 @@ impl Builder<'_> {
                 b.projection.push(Projection::Deref);
                 self.cmp_places(a, b, inner)
             }
-            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => {
                 self.vec_call("elements_cmp", a, Some(b), ty, i32_ty)
             }
             Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
@@ -3292,7 +3288,7 @@ impl Builder<'_> {
             Ty::Ref(false, _) | Ty::Closure(..) => true,
             Ty::Tuple(ts) => ts.iter().all(|t| self.owns_nothing(t, depth + 1)),
             Ty::Range(t) | Ty::Array(t, _) => self.owns_nothing(t, depth + 1),
-            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => false,
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => false,
             Ty::Adt(d, args) => match self.variants_of(ty) {
                 Some(variants) => variants
                     .iter()
@@ -3312,7 +3308,7 @@ impl Builder<'_> {
             return Ok(self.rvalue_temp(ty.clone(), Rvalue::Duplicate(place)));
         }
         match ty {
-            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => {
                 self.vec_call("clone", place, None, ty, ty.clone())
             }
             Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
@@ -3407,41 +3403,26 @@ impl Builder<'_> {
         }
     }
 
-    /// A function of the prelude's `std::collections` (hashing).
-    fn collections_fn(&self, name: &str) -> Result<DefId> {
-        self.res
-            .defs
-            .iter()
-            .rposition(|d| {
-                d.kind == DefKind::Function
-                    && d.name == name
-                    && d.parent
-                        .is_some_and(|p| self.res.def(p).name == "collections")
-            })
-            .map(|i| DefId(i as u32))
-            .ok_or_else(|| format!("uses `std::collections::{name}`, which is missing"))
-    }
-
     /// The hash of the value of type `ty` in `place`, as `#[derive(Hash)]`
     /// would make it: its fields', mixed (and an enum's variant).
     fn hash_place(&mut self, place: Place, ty: &Ty) -> Result<Operand> {
         let u64_ty = Ty::Int(IntTy::U64);
-        let mix = self.collections_fn("hash_mix")?;
+        let mix = self.lang(LangItem::HashMix, "std::collections::hash_mix")?;
         let mix_in = |b: &mut Self, h: Operand, x: Operand| {
             b.call_with(mix, Vec::new(), vec![h, x], u64_ty.clone())
         };
         match ty {
             Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
-                let hash_str = self.collections_fn("hash_str")?;
+                let hash_str = self.lang(LangItem::HashStr, "std::collections::hash_str")?;
                 Ok(self.call_with(hash_str, Vec::new(), vec![Operand::Copy(place)], u64_ty))
             }
-            Ty::Adt(d, _) if Some(*d) == oxeon_types::prelude_struct(self.res, "String") => {
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::String) => {
                 let r = self.rvalue_temp(
                     Ty::Ref(false, Box::new(ty.clone())),
                     Rvalue::Ref(false, place),
                 );
                 let text = self.as_str(r)?;
-                let hash_str = self.collections_fn("hash_str")?;
+                let hash_str = self.lang(LangItem::HashStr, "std::collections::hash_str")?;
                 Ok(self.call_with(hash_str, Vec::new(), vec![text], u64_ty))
             }
             Ty::Int(_) | Ty::Bool | Ty::Char => {
@@ -3458,7 +3439,7 @@ impl Builder<'_> {
                 p.projection.push(Projection::Deref);
                 self.hash_place(p, inner)
             }
-            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => {
                 self.vec_call("hash_elements", place, None, ty, u64_ty)
             }
             Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
@@ -3545,7 +3526,7 @@ impl Builder<'_> {
                     place.projection.push(Projection::Deref);
                     ty = *inner;
                 }
-                Ty::Adt(d, _) if Some(d) == oxeon_types::prelude_struct(self.res, "String") => {
+                Ty::Adt(d, _) if Some(d) == self.res.lang(LangItem::String) => {
                     let r = self.rvalue_temp(
                         Ty::Ref(false, Box::new(ty.clone())),
                         Rvalue::Ref(false, place),
@@ -3568,30 +3549,16 @@ impl Builder<'_> {
 
     /// Whether one of two types is a `String` and the other `&str`.
     fn text_pair(&self, a: &Ty, b: &Ty) -> bool {
-        let string = |t: &Ty| matches!(t, Ty::Adt(d, _) if Some(*d) == oxeon_types::prelude_struct(self.res, "String"));
+        let string =
+            |t: &Ty| matches!(t, Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::String));
         let text = |t: &Ty| matches!(t, Ty::Ref(_, inner) if matches!(**inner, Ty::Str));
         (string(a) && text(b)) || (text(a) && string(b))
     }
 
-    /// The prelude's `std::{module}::{name}`.
-    fn std_item(&self, module: &str, name: &str, kind: DefKind) -> Result<DefId> {
-        oxeon_types::std_item(self.res, module, name, kind)
-            .ok_or_else(|| format!("uses `std::{module}::{name}`, which is missing"))
-    }
-
     /// A function of the prelude's `std::cmp` that turns comparisons into
     /// `Ordering`s and back.
-    fn cmp_helper(&self, name: &str) -> Result<DefId> {
-        self.res
-            .defs
-            .iter()
-            .rposition(|d| {
-                d.kind == DefKind::Function
-                    && d.name == name
-                    && d.parent.is_some_and(|p| self.res.def(p).name == "cmp")
-            })
-            .map(|i| DefId(i as u32))
-            .ok_or_else(|| format!("uses `std::cmp::{name}`, which is missing"))
+    fn cmp_helper(&self, item: LangItem) -> Result<DefId> {
+        self.lang(item, item.name())
     }
 
     /// The text `format!(..)` with these pieces and arguments makes, as a
@@ -3619,7 +3586,9 @@ impl Builder<'_> {
 
     /// The `String` of text the host put on the heap (`ptr | len << 32`).
     fn string_from_host(&mut self, bits: Operand) -> Result<Operand> {
-        let string_def = oxeon_types::prelude_struct(self.res, "String")
+        let string_def = self
+            .res
+            .lang(LangItem::String)
             .ok_or("uses `String`, which is missing")?;
         let ty = Ty::Adt(string_def, Vec::new());
         let from = self.method_of(string_def, "from_host_text")?;
@@ -3654,12 +3623,11 @@ impl Builder<'_> {
         debug: bool,
         spec: &format::Spec,
     ) -> Result<Option<Operand>> {
-        let trait_ = oxeon_types::std_item(
-            self.res,
-            "fmt",
-            if debug { "Debug" } else { "Display" },
-            DefKind::Trait,
-        );
+        let trait_ = self.res.lang(if debug {
+            LangItem::Debug
+        } else {
+            LangItem::Display
+        });
         let Some(fmt) = oxeon_types::fmt_method(&self.types.trait_impls, trait_, ty) else {
             return Ok(None);
         };
@@ -3670,7 +3638,7 @@ impl Builder<'_> {
             .find(|i| i.methods.iter().any(|(_, m)| *m == fmt))
             .expect("the impl of its method");
         let type_args = Self::impl_type_args(imp, ty);
-        let formatter = self.std_item("fmt", "Formatter", DefKind::Struct)?;
+        let formatter = self.lang(LangItem::Formatter, "fmt::Formatter")?;
         let f_ty = Ty::Adt(formatter, Vec::new());
         // The placeholder's spec, for `f.width()`, `f.pad(..)` and the like.
         let with_spec = self.method_of(formatter, "with_spec")?;
@@ -3712,7 +3680,9 @@ impl Builder<'_> {
         self.call_with(fmt, type_args, vec![v_ref, f_ref], result_ty);
         self.host_call(HostFn::LogRestore, Vec::new(), Ty::Unit);
         let into_text = self.method_of(formatter, "into_text")?;
-        let string_def = oxeon_types::prelude_struct(self.res, "String")
+        let string_def = self
+            .res
+            .lang(LangItem::String)
             .ok_or("uses `String`, which is missing")?;
         let string_ty = Ty::Adt(string_def, Vec::new());
         let text = self.call_with(
@@ -3753,26 +3723,14 @@ impl Builder<'_> {
 
     /// The prelude's `Ordering`, and `Option<Ordering>`.
     fn ordering_tys(&self) -> Result<(Ty, Ty)> {
-        let ordering = Ty::Adt(self.std_item("cmp", "Ordering", DefKind::Enum)?, Vec::new());
-        let option = self
-            .res
-            .defs
-            .iter()
-            .rposition(|d| d.kind == DefKind::Enum && d.parent.is_none() && d.name == "Option")
-            .map(|i| DefId(i as u32))
-            .ok_or("uses `Option`, which is missing")?;
+        let ordering = Ty::Adt(self.lang(LangItem::Ordering, "cmp::Ordering")?, Vec::new());
+        let option = self.lang(LangItem::Option, "Option")?;
         Ok((ordering.clone(), Ty::Adt(option, vec![ordering])))
     }
 
     /// The `&str` of the `&String` in `value` (`as_str()`).
     fn as_str(&mut self, value: Operand) -> Result<Operand> {
-        let string_def = self
-            .res
-            .defs
-            .iter()
-            .rposition(|d| d.kind == DefKind::Struct && d.parent.is_none() && d.name == "String")
-            .map(|i| DefId(i as u32))
-            .ok_or("uses `String`, which is missing")?;
+        let string_def = self.lang(LangItem::String, "String")?;
         let as_str = self.method_of(string_def, "as_str")?;
         Ok(self.call_with(
             as_str,
@@ -4084,12 +4042,18 @@ impl Builder<'_> {
 
     /// The prelude's `Vec`.
     fn vec_def(&self) -> Result<DefId> {
-        self.res
-            .defs
-            .iter()
-            .position(|d| d.kind == DefKind::Struct && d.name == "Vec")
-            .map(|i| DefId(i as u32))
-            .ok_or_else(|| "uses a `Vec`, which is missing".to_owned())
+        self.lang(LangItem::Vec, "Vec")
+    }
+
+    /// The library's lang item `item` (`what` in Rust's words, for the
+    /// error when it's missing).
+    fn lang(&self, item: LangItem, what: &str) -> Result<DefId> {
+        self.res.lang(item).ok_or_else(|| {
+            format!(
+                "uses `{what}`, which the library doesn't have (lang item `{}`)",
+                item.name()
+            )
+        })
     }
 
     /// A reference to a `Vec` of the `len` elements at `ptr`, which it
@@ -4185,12 +4149,12 @@ impl Builder<'_> {
                 );
                 Ok((r, Self::int_const(usize_ty, n as u128), *elem))
             }
-            Ty::Adt(d, _) if self.res.def(d).name == "String" => {
+            Ty::Adt(d, _) if Some(d) == self.res.lang(LangItem::String) => {
                 let bytes = Ty::Adt(self.vec_def()?, vec![Ty::Int(IntTy::U8)]);
                 let (ptr, len) = fields(&Self::field_place(&place, "vec", bytes));
                 Ok((ptr, len, Ty::Int(IntTy::U8)))
             }
-            Ty::Adt(d, args) if self.res.def(d).name == "Vec" && args.len() == 1 => {
+            Ty::Adt(d, args) if Some(d) == self.res.lang(LangItem::Vec) && args.len() == 1 => {
                 let (ptr, len) = fields(&place);
                 Ok((ptr, len, args[0].clone()))
             }
@@ -4460,7 +4424,7 @@ impl Builder<'_> {
             ty = inner;
         }
         match ty {
-            Ty::Adt(d, args) if self.res.def(*d).name == "Vec" => args.first().cloned(),
+            Ty::Adt(d, args) if Some(*d) == self.res.lang(LangItem::Vec) => args.first().cloned(),
             _ => None,
         }
     }
@@ -4511,7 +4475,7 @@ impl Builder<'_> {
             return Ok(p);
         }
         if let Ty::Adt(d, targs) = strip_refs(&vec_ty)
-            && self.res.def(*d).name == "HashMap"
+            && Some(*d) == self.res.lang(LangItem::HashMap)
             && targs.len() == 2
         {
             return self.map_index_place(vec, index, *d, targs.clone());
@@ -4962,9 +4926,7 @@ impl Builder<'_> {
             },
             _ => return None,
         };
-        let trait_def = self.res.defs.iter().enumerate().find_map(|(i, def)| {
-            (def.kind == DefKind::Trait && def.name == "Iterator").then_some(DefId(i as u32))
-        })?;
+        let trait_def = self.res.lang(LangItem::Iterator)?;
         if !self
             .res
             .impls
@@ -5060,23 +5022,12 @@ impl Builder<'_> {
         };
         let option = self
             .res
-            .defs
-            .iter()
-            .enumerate()
-            .find_map(|(i, def)| {
-                (def.kind == DefKind::Enum && def.name == "Option").then_some(DefId(i as u32))
-            })
+            .lang(LangItem::Option)
             .ok_or_else(|| "uses an iterator without `Option`".to_owned())?;
         let next_ty = Ty::Adt(option, vec![elem.clone()]);
         let some = self
             .res
-            .defs
-            .iter()
-            .enumerate()
-            .find_map(|(i, def)| {
-                (def.kind == DefKind::Variant && def.parent == Some(option) && def.name == "Some")
-                    .then_some(DefId(i as u32))
-            })
+            .lang(LangItem::Some)
             .ok_or_else(|| "uses an iterator with an unusual `Option`".to_owned())?;
         let some_index = self.adts.variants.get(&some).map(|(_, i)| *i).unwrap_or(1);
 
