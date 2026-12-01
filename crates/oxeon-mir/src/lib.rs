@@ -24,7 +24,7 @@ mod pretty;
 pub use adt::AdtTable;
 pub use build::{build, build_closure, build_fallible_system, build_fn, collect_consts};
 
-use std::collections::HashMap;
+use oxeon_types::fast::HashMap;
 
 use oxeon_syntax::ast;
 use oxeon_types::{Resolution, TypeckResults};
@@ -114,7 +114,7 @@ pub fn borrowck_file(
         .collect();
     closures.sort();
     for id in closures {
-        if let Ok(body) = build_closure(cx, id, &HashMap::new()) {
+        if let Ok(body) = build_closure(cx, id, &HashMap::default()) {
             errors.extend(borrowck::check(&body, cx.res, cx.types, &cx.adts));
         }
     }
@@ -133,7 +133,7 @@ fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Op
             out.insert(def, by_ref);
         }
     }
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for item in items {
         let assoc = match &item.kind {
             ast::ItemKind::Impl(i) => &i.items,
@@ -157,7 +157,7 @@ fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Op
 
 /// Each trait's methods, in order.
 fn collect_traits(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Vec<DefId>> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for item in items {
         match &item.kind {
             ast::ItemKind::Trait(t) => {
@@ -196,7 +196,7 @@ fn collect_closures(file: &ast::SourceFile) -> HashMap<u32, ast::Closure> {
             visit::walk_expr(self, e);
         }
     }
-    let mut find = Find(HashMap::new());
+    let mut find = Find(HashMap::default());
     find.visit_file(file);
     find.0
 }

@@ -49,7 +49,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
 - [ ] Lifetimes in signatures (references returned or stored across functions are checked conservatively)
-- [ ] Drop elaboration
+- [ ] Drop elaboration: `Drop(place)` in MIR at scope ends, temporaries and assignments, with drop flags; `Drop` impls run, and `std::mem::drop` and `forget` ([MEMORY.md](MEMORY.md))
 - [ ] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))
 - [ ] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed); an error type so follow-on errors aren't reported
 - [ ] Diagnostics: fixes for the common mistakes (`.to_string()`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
@@ -92,7 +92,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
 - [x] The prelude's functions are type-checked as the program uses them (`check_with`): its own functions, then what they name, the methods code generation calls on the types its values have, and the impls of the trait methods it calls for those types
 - [x] Cache the parsed prelude across compiles (parsed once per host prelude, at a place past the program; a small mod's compile from about 10 ms to 6.5 ms)
-- [ ] Cache the resolved prelude too: compiling a mod takes 11.5 ms, up from 6.6 ms in 0.0.10 as the standard library made the prelude half as big again, and resolving the prelude is about 5 ms of it (the resolver's state borrows the AST, and the program and prelude share the root module)
+- [ ] Cache the resolved prelude too: compiling a mod takes about 6.6 ms, and resolving the prelude is about 3 ms of it (the resolver's state borrows the AST, its imports and globs hold references into it, and the program and prelude share the root module)
 - [x] Text: `&str` (literals in the module's data segment) and the prelude's `String`; `str`, `String` and `char` methods in Oxeon; `format!` filled in by the host from a custom section of messages; text log arguments copied out of the mod's memory; `Debug` for `Vec`s
 - [x] Arrays (`[T; N]`, laid out like tuples): literals, `[x; N]` with constant lengths, bounds-checked indexing, `for` loops, patterns, `Debug`, comparison, `clone`, and `Vec`'s methods
 - [x] Slices (`&[T]`, `&mut [T]`): from `Vec`s and arrays, `&v[a..b]` and `&s[a..b]` with Rust's panics, indexing, `for`, patterns, printing, comparison, `split_at`, `windows`, `chunks`
@@ -221,7 +221,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A warning for two systems of a mod whose data conflicts and that have no order between them
 - [x] A mod system's cost per row back to 0.0.10's: changed fields are written in place, and nothing is cloned per row (now about 3× faster than 0.0.10)
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
-- [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena
+- [ ] A freeing allocator for long-running programs, after drop elaboration: `__free`, the prelude's types freeing their memory, and a free-list allocator chosen per module; mods keep the per-call arena ([MEMORY.md](MEMORY.md))
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks

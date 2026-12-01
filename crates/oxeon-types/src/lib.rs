@@ -23,3 +23,12 @@ pub use resolve::{
     Completion, Def, DefId, DefKind, ImplInfo, ParamInfo, Reference, Resolution, complete_at,
     is_primitive, resolve,
 };
+
+/// The compiler's hash maps and sets: with a fast hash (foldhash), since
+/// names and spans are hashed for nearly every lookup. Not resistant to
+/// crafted collisions; nothing a program contains can make that worse
+/// than slow.
+pub mod fast {
+    pub type HashMap<K, V> = std::collections::HashMap<K, V, foldhash::fast::RandomState>;
+    pub type HashSet<K> = std::collections::HashSet<K, foldhash::fast::RandomState>;
+}

@@ -19,7 +19,7 @@
 //! reference (`*r`, `self.x` for `&self`) aren't tracked as loans: they
 //! belong to the caller, and the reference's own loan covers them.
 
-use std::collections::{HashMap, HashSet};
+use oxeon_types::fast::{HashMap, HashSet};
 
 use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_types::{Resolution, Ty, TypeckResults};
@@ -42,7 +42,7 @@ pub fn check(
         types,
         adts,
         errors: Vec::new(),
-        reported: HashSet::new(),
+        reported: HashSet::default(),
     };
     cx.run()
 }
@@ -194,7 +194,7 @@ impl Checker<'_> {
     /// What each statement and terminator does to places, in order: reads
     /// and moves first, then the write.
     fn all_accesses(&self, reachable: &[bool]) -> HashMap<Loc, Vec<Access>> {
-        let mut out = HashMap::new();
+        let mut out = HashMap::default();
         for (b, block) in self.body.blocks.iter().enumerate() {
             if !reachable[b] {
                 continue;
@@ -629,7 +629,7 @@ impl Checker<'_> {
     /// For each loan, the locals that may hold it.
     fn carriers(&self, loans: &[Loan], reachable: &[bool]) -> Vec<HashSet<Local>> {
         let mut carriers: Vec<HashSet<Local>> =
-            loans.iter().map(|l| HashSet::from([l.dest])).collect();
+            loans.iter().map(|l| HashSet::from_iter([l.dest])).collect();
         // Each statement: the locals its result may get loans from.
         let mut flows: Vec<(Local, Vec<Local>)> = Vec::new();
         let roots = |ops: &mut dyn Iterator<Item = &Operand>| -> Vec<Local> {
@@ -699,7 +699,7 @@ impl Checker<'_> {
             // (`IterMut<'a, T>` holds a `&'a mut Vec<T>`).
             Ty::Adt(d, ts) => {
                 ts.iter().any(|t| self.may_hold_reference(t))
-                    || self.fields_hold_reference(*d, &mut HashSet::new())
+                    || self.fields_hold_reference(*d, &mut HashSet::default())
             }
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => {
                 self.may_hold_reference(t)
@@ -766,8 +766,8 @@ impl Checker<'_> {
         accesses: &HashMap<Loc, Vec<Access>>,
     ) -> HashMap<Loc, HashSet<Local>> {
         let n = self.body.blocks.len();
-        let mut live_in: Vec<HashSet<Local>> = vec![HashSet::new(); n];
-        let mut after: HashMap<Loc, HashSet<Local>> = HashMap::new();
+        let mut live_in: Vec<HashSet<Local>> = vec![HashSet::default(); n];
+        let mut after: HashMap<Loc, HashSet<Local>> = HashMap::default();
         let mut changed = true;
         while changed {
             changed = false;
@@ -776,7 +776,7 @@ impl Checker<'_> {
                     continue;
                 }
                 let block = &self.body.blocks[b];
-                let mut live: HashSet<Local> = HashSet::new();
+                let mut live: HashSet<Local> = HashSet::default();
                 for s in block.terminator.successors() {
                     live.extend(live_in[s.index()].iter().copied());
                 }

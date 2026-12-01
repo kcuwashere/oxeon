@@ -26,8 +26,8 @@
 //! passed as a pointer to a copy the callee owns, and returned by writing
 //! through a hidden first parameter.
 
+use oxeon_types::fast::HashSet;
 use std::cell::RefCell;
-use std::collections::HashSet;
 use std::rc::Rc;
 
 use oxeon_mir::{

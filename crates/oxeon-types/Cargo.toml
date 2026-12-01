@@ -9,5 +9,6 @@ homepage.workspace = true
 authors.workspace = true
 
 [dependencies]
+foldhash.workspace = true
 oxeon-diagnostics.workspace = true
 oxeon-syntax.workspace = true
