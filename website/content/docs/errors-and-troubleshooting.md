@@ -9,7 +9,7 @@ Oxeon reports errors as rustc does: a message, the code it points at, and often 
 | Message | What to do |
 |---|---|
 | mismatched types: expected `f32`, found `{integer}` | Use a value of the expected type (`1.0`, not `1`), or convert with `as` |
-| use of moved value `x` | `x` moved earlier; borrow it (`&x`), clone it, or derive `Copy` for small types |
+| use of moved value `x`, borrow of moved value `x` | `x` moved earlier; borrow it (`&x`), clone it, or derive `Copy` for small types |
 | cannot borrow `x` as mutable, as `x` isn't declared `mut` | Declare it `let mut x` (the quick fix does this) |
 | cannot borrow `v` as mutable because it is also borrowed | Finish using the other borrow first; borrows end at their last use |
 | cannot assign twice to immutable variable `x` | Declare it `let mut x` |

@@ -986,6 +986,7 @@ impl Emitter<'_, '_> {
                 });
                 Ok(())
             }
+            Intrinsic::Opaque => Err("uses something that isn't defined in this file".to_owned()),
             Intrinsic::ElementRef(t) => {
                 let size = self.lcx.layout(t)?.size;
                 self.operand(&args[0])?;

@@ -140,6 +140,24 @@ pub fn borrowck_file(
     file: &ast::SourceFile,
     own_len: usize,
 ) -> Vec<oxeon_diagnostics::Diagnostic> {
+    borrowck_file_except(cx, file, own_len, &[])
+}
+
+/// [`borrowck_file`], but not for the functions (and their closures) with
+/// an error at one of `errors`: what type-checked is borrow-checked, though
+/// another function has a type error, as rustc's per-function stages do.
+pub fn borrowck_file_except(
+    cx: &Context,
+    file: &ast::SourceFile,
+    own_len: usize,
+    errors: &[oxeon_diagnostics::Span],
+) -> Vec<oxeon_diagnostics::Diagnostic> {
+    let failed: Vec<oxeon_diagnostics::Span> = errors.to_vec();
+    let clean = |span: oxeon_diagnostics::Span| {
+        !failed
+            .iter()
+            .any(|e| e.start >= span.start && e.start < span.end)
+    };
     fn fns<'a>(items: &'a [ast::Item], out: &mut Vec<&'a ast::FnItem>) {
         for item in items {
             match &item.kind {
@@ -167,9 +185,21 @@ pub fn borrowck_file(
     }
     let mut items = Vec::new();
     fns(&file.items, &mut items);
+    // Built to be checked: what the file doesn't define is opaque.
+    let _checking = build::checking();
     let mut errors = Vec::new();
+    // The bodies with a type error, whose closures are skipped too.
+    let mut skipped: Vec<oxeon_diagnostics::Span> = Vec::new();
     for f in items {
         if f.body.is_none() || f.sig.name.span.start as usize >= own_len {
+            continue;
+        }
+        // The whole function, its signature's errors (E0106) included.
+        let span = f.body.as_ref().map_or(f.sig.name.span, |b| {
+            oxeon_diagnostics::Span::new(f.sig.name.span.start, b.span.end)
+        });
+        if !clean(span) {
+            skipped.push(span);
             continue;
         }
         if let Ok(body) = build_fn(cx, f) {
@@ -181,6 +211,7 @@ pub fn borrowck_file(
         .keys()
         .copied()
         .filter(|&id| (id as usize) < own_len)
+        .filter(|&id| !skipped.iter().any(|s| id >= s.start && id < s.end))
         .collect();
     closures.sort();
     for id in closures {
@@ -516,6 +547,11 @@ pub enum Intrinsic {
     /// A reference to element `index` of an array of this type starting at
     /// `base` (args: base, index).
     ElementRef(Ty),
+    /// Something the file doesn't define (a name from the game, a method
+    /// that isn't known): its arguments are used, and its result may hold
+    /// what they do. Only in MIR built for the borrow checker
+    /// ([`build::checking`]), which checks the rest of the function.
+    Opaque,
 }
 
 /// What a mod asks the host to do. Commands are queued and applied after

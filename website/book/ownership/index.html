@@ -73,7 +73,7 @@
 }</code></pre>
 </figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
-<pre><code>error: use of moved value `ship`</code></pre>
+<pre><code>error: borrow of moved value `ship`</code></pre>
 </figure>
 <h2 id="copies">Copies</h2>
 <p>Small values that are just bits (numbers, <code>bool</code>, <code>char</code>, and tuples of them) are *copied* instead: both names stay usable. A struct or enum is copied too if it says <code>#[derive(Clone, Copy)]</code>.</p>

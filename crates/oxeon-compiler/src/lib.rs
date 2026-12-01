@@ -623,22 +623,22 @@ fn compile_file(
         own_len as u32,
         &options.experimental,
     ));
-    let (errors, mut warnings): (Vec<_>, Vec<_>) = diagnostics
+    let (mut errors, mut warnings): (Vec<_>, Vec<_>) = diagnostics
         .into_iter()
         .partition(|d| d.severity == Severity::Error);
-    if !errors.is_empty() {
-        return Err(errors);
-    }
-    // Ownership and borrowing, as in Rust.
+    // Ownership and borrowing, as in Rust: for every function that
+    // type-checked, whatever the others have.
     let cx = match library {
         Some(library) => {
             oxeon_mir::Context::with_library(file, &resolution, &types, &library.parts)
         }
         None => oxeon_mir::Context::new(file, &resolution, &types),
     };
-    let borrow_errors = oxeon_mir::borrowck_file(&cx, file, own_len);
-    if !borrow_errors.is_empty() {
-        return Err(borrow_errors);
+    let failed: Vec<oxeon_diagnostics::Span> = errors.iter().map(|d| d.span).collect();
+    errors.extend(oxeon_mir::borrowck_file_except(&cx, file, own_len, &failed));
+    if !errors.is_empty() {
+        errors.sort_by_key(|d| d.span.start);
+        return Err(errors);
     }
     let output = oxeon_codegen::generate_with(&cx, file, &resolution, &types, own_len);
     let mut declared = Vec::new();

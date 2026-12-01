@@ -138,6 +138,20 @@ impl Builder<'_> {
         }
     }
 
+    /// Something the file doesn't define, for the borrow checker: `args`
+    /// are used, and the result may hold what they do.
+    pub(super) fn opaque<'e>(
+        &mut self,
+        args: impl Iterator<Item = &'e ast::Expr>,
+        ty: Ty,
+    ) -> Result<Operand> {
+        let mut operands = Vec::new();
+        for a in args {
+            operands.push(self.expr(a)?);
+        }
+        Ok(self.intrinsic_call(Intrinsic::Opaque, operands, ty))
+    }
+
     /// Lowers an expression; where the type checker recorded a coercion to
     /// `&dyn Trait`, the value becomes a fat pointer.
     pub(super) fn expr(&mut self, e: &ast::Expr) -> Result<Operand> {
@@ -420,8 +434,13 @@ impl Builder<'_> {
                     .get(&e.span)
                     .copied()
                     .or_else(|| self.path_def(path))
-                    .or_else(assoc)
-                    .ok_or("calls a function that isn't defined in this file")?;
+                    .or_else(assoc);
+                let Some(def) = def else {
+                    if self.checking {
+                        return self.opaque(args.iter(), ty);
+                    }
+                    return Err("calls a function that isn't defined in this file".to_owned());
+                };
                 if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
                     return op;
                 }
@@ -583,13 +602,16 @@ impl Builder<'_> {
                     .member_refs
                     .iter()
                     .find(|r| r.span == method.span)
-                    .map(|r| r.def)
-                    .ok_or_else(|| {
-                        format!(
-                            "calls the method `{}`, which isn't defined in this file",
-                            method.name
-                        )
-                    })?;
+                    .map(|r| r.def);
+                let Some(def) = def else {
+                    if self.checking {
+                        return self.opaque(std::iter::once(&**receiver).chain(args.iter()), ty);
+                    }
+                    return Err(format!(
+                        "calls the method `{}`, which isn't defined in this file",
+                        method.name
+                    ));
+                };
                 if let Some(host) = self.host_method(def) {
                     return self.host_command(host, receiver, args, ty, e.span);
                 }
@@ -1185,9 +1207,12 @@ impl Builder<'_> {
                 value: ConstValue::Unit,
             }));
         }
-        let def = self
-            .path_def(path)
-            .ok_or("uses a name from outside this file")?;
+        let Some(def) = self.path_def(path) else {
+            if self.checking {
+                return self.opaque(std::iter::empty(), ty.clone());
+            }
+            return Err("uses a name from outside this file".to_owned());
+        };
         match self.res.def(def).kind {
             DefKind::Local | DefKind::Param => {
                 if let Some(place) = self.captured.get(&def) {

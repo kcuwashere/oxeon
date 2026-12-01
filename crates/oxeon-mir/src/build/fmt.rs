@@ -56,6 +56,15 @@ impl Builder<'_> {
         for e in args {
             places.push((self.place_or_temp(e)?, self.ty(e)?));
         }
+        // For the borrow checker, the arguments are only borrowed (as Rust's
+        // formatting does); how they print doesn't matter.
+        if self.checking {
+            for (place, ty) in places {
+                let t = self.temp(Ty::Ref(false, Box::new(ty)));
+                self.assign(Place::local(t), Rvalue::Ref(false, place));
+            }
+            return Ok(());
+        }
         for piece in pieces {
             match piece {
                 ast::FormatPiece::Text(t) => out.text(t),
