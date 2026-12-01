@@ -123,6 +123,9 @@ impl ModInstance {
             let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
                 || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
             let out_of_memory = HostCall::out_of_memory_in(&self.store.data().calls);
+            if let Some(code) = HostCall::exit_in(&self.store.data().calls) {
+                return Err(RuntimeError::Exit(code));
+            }
             return Err(if out_of_fuel {
                 RuntimeError::OutOfFuel
             } else if let Some(bytes) = out_of_memory {
@@ -459,6 +462,13 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             state.saved_log_args.truncate(saved);
             crate::log_caught_panic(&mut state.calls, start, &mut state.log_sink);
             Ok(0)
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "exit",
+        |mut caller: Caller<'_, HostState>, code: i32| {
+            caller.data_mut().calls.push(HostCall::Exit { code });
         },
     )?;
     linker.func_wrap(

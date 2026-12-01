@@ -736,6 +736,13 @@ mod tests {
         assert!(run(src, "resumed", &[I32(5)]).is_err());
         let forever = run(src, "forever", &[I32(0)]).unwrap_err();
         assert!(forever.contains("fuel"), "{forever}");
+        // `exit` ends the program; `catch_unwind` doesn't catch it.
+        let exits =
+            "fn main() -> i32 { std::panic::catch_unwind(|| std::process::exit(3)).unwrap_or(1) }";
+        assert_eq!(
+            run(exits, "main", &[]).unwrap_err(),
+            "the program exited with status 3"
+        );
     }
 
     #[test]

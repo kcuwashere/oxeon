@@ -1612,3 +1612,22 @@ fn a_mod_catches_its_own_panic() {
         "{logs:?}"
     );
 }
+
+/// `std::process::exit` in a mod is a failure: a mod can't end the game.
+#[test]
+fn a_mod_cant_exit_the_game() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "fn quit() { std::process::exit(0); }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, quit); }",
+    );
+    let seen = failures(&mut app, 3);
+    assert_eq!(seen, [("quit".to_owned(), FailureAction::DisableMod)]);
+    let status = app.world().resource::<ModStatus>();
+    let health = status.get("playground/heal.ox").expect("loaded");
+    assert_eq!(
+        health.failures[0].error,
+        "a mod can't end the game: it called `std::process::exit(0)`"
+    );
+}

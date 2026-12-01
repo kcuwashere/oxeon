@@ -352,6 +352,7 @@ pub fn generate(
             // when `plugin` adds it).
             if let Some(params) = &c.fallible_system
                 && (!params.is_empty()
+                    || c.export_name == "main"
                     || schedules
                         .as_ref()
                         .is_some_and(|map| map.contains_key(&c.export_name)))
@@ -385,6 +386,14 @@ pub fn generate(
                         .expect("systems are candidates")
                         .clone();
                     c.system = c.fallible_system.take();
+                    // A program's `main` isn't a system: it's called as one
+                    // is, and reports its `Err` to whoever runs it.
+                    let added = schedules
+                        .as_ref()
+                        .is_some_and(|map| map.contains_key(&c.export_name));
+                    if c.export_name == "main" && c.params.is_empty() && !added {
+                        c.system = None;
+                    }
                     c.ret = RetRepr::None;
                     c.reports_err = true;
                     Ok(c)
@@ -482,6 +491,8 @@ pub fn generate(
             "log" | "panic" => (vec![ValType::I32], vec![]),
             // the allocation's size
             "out_of_memory" => (vec![ValType::I32], vec![]),
+            // the exit code
+            "exit" => (vec![ValType::I32], vec![]),
             // table slot, environment; whether it returned (not panicked)
             "catch" => (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
             // site index; the text's address and length
@@ -1816,7 +1827,9 @@ fn compile_fn(
         .map(|((def, _), ty)| (*def, ty.clone()))
         .collect();
     let mir = if c.reports_err {
-        oxeon_mir::build_fallible_system(cx, body, &params, c.ret_ty.clone(), &c.subst)?
+        // A program's `main` reports its error as Rust does: `Error: {e:?}`.
+        let debug = c.system.is_none();
+        oxeon_mir::build_fallible_system(cx, body, &params, c.ret_ty.clone(), &c.subst, debug)?
     } else {
         oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?
     };

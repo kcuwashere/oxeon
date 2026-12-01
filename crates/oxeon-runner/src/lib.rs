@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use oxeon_compiler::format::{Level, render};
 use oxeon_compiler::sources::{Crate, Files, load};
-use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
+use oxeon_runtime::{HostCall, Runtime, RuntimeConfig, RuntimeError};
 
 struct Mem(HashMap<PathBuf, String>);
 
@@ -89,14 +89,37 @@ pub fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> Run {
         }
     })));
     let result = instance.call("main", &[]);
-    if let Err(e) = result {
-        // A panic's message, as `oxeon run` shows it.
-        let calls = instance.take_host_calls();
-        let message = match HostCall::panic_in(&calls) {
-            Some((site, args)) => render(&compiled.log_sites[site as usize].pieces, args),
-            None => e.to_string(),
-        };
-        return fail(&out, message);
+    let calls = instance.take_host_calls();
+    let panic =
+        HostCall::panic_in(&calls).map(|(site, args)| (&compiled.log_sites[site as usize], args));
+    match result {
+        // `std::process::exit(0)` ends a program as returning does.
+        Err(RuntimeError::Exit(0)) => {}
+        Err(RuntimeError::Exit(code)) => {
+            return fail(&out, format!("the program exited with status {code}"));
+        }
+        Err(e) => {
+            // A panic's message, as `oxeon run` shows it.
+            let message = match panic {
+                Some((site, args)) => render(&site.pieces, args),
+                None => e.to_string(),
+            };
+            return fail(&out, message);
+        }
+        // `main` returned `Err`, as Rust shows it.
+        Ok(_) => {
+            if let Some((site, args)) = panic
+                && site.level == Level::Failure
+            {
+                out.lock()
+                    .unwrap()
+                    .push_str(&format!("Error: {}\n", render(&site.pieces, args)));
+                return Run {
+                    output: out.lock().unwrap().clone(),
+                    failed: true,
+                };
+            }
+        }
     }
     let output = out.lock().unwrap().clone();
     Run {

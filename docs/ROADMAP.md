@@ -174,6 +174,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A formatter (`oxeon_syntax::fmt`): rustfmt's layout (width limits, overflowing last arguments, chains, `where` clauses, trailing commas, `=> x,` arms), checked to change only whitespace, commas and those arm braces, and tested against rustfmt itself; `oxeon fmt [--check]`, `textDocument/formatting` (as small whitespace edits), format on save in VS Code by default and in the playground
 - [x] Packages (`oxeon-package`): `oxeon.toml` with `[package]`, path `[dependencies]`, `[workspace]` and `[sandbox]`; `src/main.ox` and `src/lib.ox`; `oxeon new` / `init`, and `check`, `build`, `run`, `fmt` on the package or the workspace; dependencies built first, each error shown once; in a package every name must be known (E0425, E0412, E0433)
 - [x] Standalone programs: `oxeon build` writes an executable (the `oxeon` binary with the compiled program, its log sites and its sandbox appended) that runs it in its `[sandbox]`
+- [x] Programs end as Rust programs do: executables stream their output as it's printed; `main` returning `Result` (`Error: ..`, status 1) and `std::process::exit(code)`
 - [x] Every mod on oxeon.dev/examples/ comes with the Bevy game it runs in (a Cargo example, shown in a Rust tab), and the tests run each pair; a test checks each example's `works` and `partial` claims against what compiles
 - [x] The book's programs run in the page (Run, with editable code), on the compiler and the browser runtime in a Web Worker; the book's tests and the page share `oxeon-runner`
 - [x] The Oxeon book (oxeon.dev/book/): the language, programs and modding, from the start; every example is compiled, and every program's output checked, by `cargo test`
@@ -195,7 +196,6 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Formatter: a method chain after a call whose last argument breaks over lines (`app.insert_resource(S {\n ..\n})\n.add_systems(..)`) is indented, where rustfmt doesn't indent it
 - [ ] Test runner
 - [ ] Deterministic execution profile
-- [ ] Standalone executables stream their output as it's printed; `main` returning `Result` (`Error: ..`, status 1) and `std::process::exit`
 - [ ] `oxeon inspect <executable>`: the program, the version that built it, and its sandbox, without running it
 - [ ] A runner binary without the compiler for `oxeon build`, carrying Wasmtime's ahead-of-time compiled code so programs start without compiling
 - [ ] `include_str!` and `include_bytes!` (files of the package)

@@ -123,33 +123,31 @@ pub fn run(payload: Result<Payload, String>) -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    use oxeon_runtime::{HostCall, Runtime};
+    use oxeon_runtime::Runtime;
+    let name = payload.name.clone();
     let result = Runtime::new(payload.config)
         .and_then(|rt| {
             let module = rt.load(&payload.wasm)?;
             rt.instantiate(&module)
         })
-        .map_err(|e| e.to_string())
+        .map_err(|e| crate::Stop::Failed(e.to_string()))
         .and_then(|mut instance| {
-            let result = instance.call("main", &[]);
-            // What it logged, even if it then failed.
-            let calls = instance.take_host_calls();
-            for call in &calls {
-                if let HostCall::Log { site, args } = call
-                    && let Some(site) = payload.log_sites.get(*site as usize)
-                {
+            // What it logs is printed as it logs it, as `oxeon run` does.
+            let sites = std::sync::Arc::new(payload.log_sites.clone());
+            let printing = sites.clone();
+            instance.set_log_sink(Some(Box::new(move |site, args| {
+                if let Some(site) = printing.get(site as usize) {
                     crate::print_log(site, args);
                 }
-            }
-            result.map_err(|e| crate::failure(&e, &calls, &payload.log_sites))
+            })));
+            let result = instance.call("main", &[]);
+            let calls = instance.take_host_calls();
+            crate::outcome(result, &calls, &sites)
         });
     match result {
         Ok(_) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("{}: {message}", payload.name);
-            // As a Rust program that panics.
-            ExitCode::from(101)
-        }
+        // A failure as a Rust program that panics: status 101.
+        Err(stop) => stop.report(&format!("{name}: "), 101),
     }
 }
 
@@ -229,7 +227,9 @@ fn read_pieces(r: &mut Reader, _depth: usize) -> Option<Vec<Piece>> {
     oxeon_compiler::format::decode_pieces(&mut r.0)
 }
 
-const LEVELS: [Level; 9] = [
+/// Each level's code in the payload. New levels go at the end, so older
+/// executables' codes keep their meaning.
+const LEVELS: [Level; 10] = [
     Level::Trace,
     Level::Debug,
     Level::Info,
@@ -239,6 +239,7 @@ const LEVELS: [Level; 9] = [
     Level::EPrint,
     Level::Panic,
     Level::Format,
+    Level::Failure,
 ];
 
 fn level_code(level: Level) -> u8 {

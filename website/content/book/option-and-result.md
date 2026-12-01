@@ -161,3 +161,25 @@ true
 ```
 
 The same `From` impls give `.into()`: `let e: AppError = parse_error.into();`. Numbers convert the same way where no value can be lost, like `i64::from(x)` for an `i32` and `let big: f64 = small.into();` for an `f32`.
+
+## When main fails
+
+`main` can return a `Result` too, so `?` works in it. As in Rust, an `Err` from `main` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as `Error: "too many lives"`:
+
+```oxeon,program
+fn lives(n: u32) -> Result<u32, String> {
+    if n > 9 { Err("too many lives".to_string()) } else { Ok(n) }
+}
+
+fn main() -> Result<(), String> {
+    let n = lives(3)?;
+    println!("{n} lives");
+    Ok(())
+}
+```
+
+```text,output
+3 lives
+```
+
+`std::process::exit(code)` ends a program at once with that status. In a mod, both are failures the game reports: a mod can't end the game.
