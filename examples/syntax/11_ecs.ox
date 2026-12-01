@@ -29,8 +29,10 @@ struct Healed {
 // Mod entry point: a plain `fn(&mut App)`, which Bevy accepts as a plugin.
 // The same function works natively through `oxeon-shim`.
 pub fn plugin(app: &mut App) {
-    app.init_resource::<ModSettings>()
-        .add_message::<Healed>()
+    app.insert_resource(ModSettings {
+        regen_enabled: true,
+    });
+    app.add_message::<Healed>()
         .add_systems(Startup, spawn_orbs)
         .add_systems(Update, (regen, orbit, log_heals).chain());
 }
@@ -43,9 +45,10 @@ fn spawn_orbs(mut commands: Commands) {
                 radius: 2.0 + i as f32,
                 speed: 1.0,
             },
-            Regen { per_sec: 5.0 },
         ));
     }
+    // A healer: the game's `Health`, and the mod's `Regen`.
+    commands.spawn((Health(10.0), Regen { per_sec: 5.0 }));
 }
 
 // Each system's data access is derived from its parameter types, so Bevy

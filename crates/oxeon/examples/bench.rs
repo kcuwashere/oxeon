@@ -53,6 +53,7 @@ fn compile_times() {
     let mut files: Vec<String> = Vec::new();
     for dir in [
         "crates/oxeon/examples/assets/mods/docs",
+        "crates/oxeon/examples/assets/mods",
         "crates/oxeon/tests/mods",
     ] {
         let mut found: Vec<_> = std::fs::read_dir(format!("{root}/{dir}"))

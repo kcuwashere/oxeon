@@ -13,25 +13,20 @@ slug = "mods"
 title = "Mods that run today"
 summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
 status = "works"
-works = "Every mod on this page runs in Bevy today. They're the mods Oxeon's own test suite runs (`crates/oxeon/tests/plugin.rs`), and the regen mod is the `cargo run -p oxeon --example regen` demo."
+works = "Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all."
 files = [
-  "crates/oxeon/examples/regen.rs",
   "crates/oxeon/examples/assets/mods/regen.ox",
-  "crates/oxeon/tests/mods/commands.ox",
-  "crates/oxeon/tests/mods/changes.ox",
-  "crates/oxeon/tests/mods/messages.ox",
-  "crates/oxeon/tests/mods/poison.ox",
-  "crates/oxeon/tests/mods/tiers.ox",
-  "crates/oxeon/tests/mods/option.ox",
-  "crates/oxeon/tests/mods/spin.ox",
-  "crates/oxeon/tests/mods/broken.ox",
+  "crates/oxeon/examples/assets/mods/commands.ox",
+  "crates/oxeon/examples/assets/mods/changes.ox",
+  "crates/oxeon/examples/assets/mods/messages.ox",
+  "crates/oxeon/examples/assets/mods/poison.ox",
+  "crates/oxeon/examples/assets/mods/tiers.ox",
+  "crates/oxeon/examples/assets/mods/option.ox",
+  "crates/oxeon/examples/assets/mods/spin.ox",
+  "crates/oxeon/examples/assets/mods/broken.ox",
 ]
 body = '''
-In these mods, `Health`, `Regen`, `Score`, `Hit`, `Scored` and `Time` are types from the game. The game makes components and resources available with `app.expose_to_mods::<T>()`, and message types with `app.expose_message_to_mods::<M>()`. In the demo game, `Health` has `current` and `max` fields; in the test game it's a tuple struct, `Health(f32)`, so those mods write `hp.0`.
-
-## regen.rs: the game
-
-The Rust side of the demo: a headless Bevy app that declares `Health` and `Regen`, exposes them to mods with `expose_to_mods`, spawns three units, and loads `regen.ox` by spawning `OxeonMod` with an asset handle. In a game with a window, `DefaultPlugins` replaces the headless plugins. The test game behind the other mods is set up the same way (`game()` in `crates/oxeon/tests/plugin.rs`).
+Each mod comes with the game it runs in: the **Oxeon** tab is the mod, and the **Rust** tab is the Bevy app that loads it. In each game, `Health`, `Regen`, `Score`, `Hit` and `Scored` are the game's own types. It makes components and resources available to mods with `app.expose_to_mods::<T>()`, and message types with `app.expose_message_to_mods::<M>()`, then loads the mod by spawning `OxeonMod` with an asset handle. These games are headless and print what happens; in a game with a window, `DefaultPlugins` replaces their plugins.
 
 ## regen.ox: the demo
 
@@ -93,7 +88,7 @@ title = "Structs and enums"
 file = "examples/syntax/02_structs_enums.ox"
 summary = "Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon."
 status = "partial"
-works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today. `Vec` and float methods such as `sqrt` work too. Not yet: struct update syntax (`..a`)."
+works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today. `Vec` and float methods such as `sqrt` work too. Not yet: struct update syntax (`..a`, in `update_syntax`)."
 body = '''
 Structs come in three forms: with named fields (`Vec2`), tuple structs (`Meters(pub f32)`) and unit structs (`Marker`). `pub` controls visibility as in Rust.
 
@@ -109,7 +104,7 @@ slug = "pattern-matching"
 title = "Pattern matching"
 file = "examples/syntax/03_pattern_matching.ox"
 summary = "match, guards, @ bindings, ranges, slice patterns, if let and let-else in Oxeon."
-status = "partial"
+status = "works"
 works = "`match` with guards, `@` bindings and ranges, `if let` and `let ... else` compile today, and so does `optional`. Every `match` is checked to cover all values, as in Rust. Strings, arrays and slices work too."
 body = '''
 Patterns work as in Rust. `describe` matches on enum variants and their fields: a literal field (`dx: 0`) only matches that value, `..` ignores the remaining fields, and an `if` guard adds a condition to an arm.
@@ -143,7 +138,7 @@ slug = "ownership"
 title = "Ownership and borrowing"
 file = "examples/syntax/05_ownership.ox"
 summary = "Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules."
-status = "partial"
+status = "works"
 works = "The borrow checker enforces these rules today: moves, `Copy` types, `&` and `&mut`, and conflicting borrows, with non-lexical lifetimes. The functions here compile, `String`s and slices of text (`&self.src[self.pos..]`) included. Lifetimes in signatures are accepted but not checked yet, and `Drop` isn't supported."
 body = '''
 Oxeon follows Rust's ownership model, checked at compile time. Passing a `String` by value moves it: after `let b = a;`, using `a` is an error. `&T` borrows a value to read it, and `&mut T` borrows it exclusively to change it.
@@ -176,7 +171,7 @@ title = "Error handling"
 file = "examples/syntax/07_error_handling.ox"
 summary = "Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod."
 status = "partial"
-works = "`Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. Not yet: `.into()` (`From` and `Into`, used in `parse_speed`) and `assert!` (`invariant`). `?` doesn't convert errors with `From` yet, so both sides need the same error type."
+works = "`Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. Not yet: `.into()` (`From` and `Into`, used in `parse_speed`, so `double_speed`, which calls it, doesn't compile either) and `assert!` (`invariant`). `?` doesn't convert errors with `From` yet, so both sides need the same error type."
 body = '''
 Errors are values, as in Rust. A function that can fail returns `Result<T, E>`, and a value that may be missing is an `Option<T>`. Both are ordinary generic enums, defined in Oxeon in a small prelude that's compiled with every mod.
 
@@ -194,7 +189,7 @@ file = "examples/syntax/08_modules.ox"
 extra_files = ["examples/syntax/util.ox"]
 summary = "Modules, visibility, use imports and file modules in Oxeon."
 status = "partial"
-works = "Inline `mod` blocks, `pub`, `pub(crate)` and `use` (with renames, nested lists and globs) work within one file today. Float methods such as `max` work too. Not yet: `mod util;` loading another file, and `std` paths such as `HashMap`."
+works = "Inline `mod` blocks, `mod util;` (loading `util.ox`), `pub`, `pub(crate)` and `use` (with renames, nested lists and globs) work today. Float methods such as `max` work too. Not yet: `std` paths such as `HashMap`, which `uses` needs."
 body = '''
 Modules group items and control visibility. Items are private to their module unless marked `pub`; `pub(crate)` makes an item visible to the whole mod and no further.
 
@@ -208,7 +203,7 @@ slug = "const-eval"
 title = "Compile-time evaluation"
 file = "examples/syntax/09_const_eval.ox"
 summary = "const, static, const fn, const blocks and const generics in Oxeon."
-status = "partial"
+status = "works"
 works = "Every function here compiles today, including `const fn` and constants that call it. `oxeon run 09_const_eval.ox inline_const` prints 832040. Not yet: compile-time evaluation beyond what Rust's `const fn` does."
 body = '''
 `const` items are values known at compile time, and `static` items have a fixed address. A `const fn` can be called in constant expressions, such as `FIB_20`.
@@ -239,13 +234,15 @@ Network access needs the `net` capability. A mod gets no capabilities unless the
 slug = "ecs"
 title = "Bevy ECS in a mod"
 file = "examples/syntax/11_ecs.ox"
+# The Bevy game it runs in, shown in a Rust tab.
+game = "crates/oxeon/examples/ecs.rs"
 summary = "Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game."
-status = "partial"
-works = "Most of this works today: components the mod defines, `Commands`, `Entity`, `Without` and other filters, messages, `Res<Time>`, game resources, and systems added in `Startup` and `Update`, including with `.chain()`; see [Mods that run today](/examples/mods/). `Transform` works too, with Bevy's math types (`Vec3`, `Quat`) and their methods. Not yet: resources the mod defines (`ModSettings`) and `info!`."
+status = "works"
+works = "All of it runs today, in the game in the Rust tab (`cargo run -p oxeon --example ecs`): components, resources and messages the mod defines, `Commands`, `Entity`, `Without` and other filters, `Res<Time>`, the game's `Transform` with Bevy's math types, `info!`, and systems added in `Startup` and `Update`, including with `.chain()`. See also [Mods that run today](/examples/mods/)."
 body = '''
 A mod is a Bevy plugin. It exports `pub fn plugin(app: &mut App)`, and in it registers its resources, messages and systems with Bevy's own API.
 
-Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. For now a mod's systems run one at a time; the plan is for Bevy to derive each system's data access from these types, so mod systems can run in parallel with the game's.
+Systems are plain functions. Their parameters say what data they use: `Res<T>` reads a resource, `Query<(&mut Health, &Regen)>` visits every entity that has both components, and `MessageWriter` and `MessageReader` send and receive messages. For now a mod's systems run one at a time; the plan is for Bevy to derive each system's data access from these types, so mod systems can run in parallel with the game's (see the [threads plan](https://github.com/kcuwashere/oxeon/blob/main/docs/THREADS.md)).
 
 `Health`, `Transform` and `Time` belong to the game, and `Regen`, `Orbit`, `ModSettings` and `Healed` belong to the mod. Components a mod defines are registered as dynamic Bevy components, with names namespaced by the mod.
 '''

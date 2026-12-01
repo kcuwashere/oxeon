@@ -1,0 +1,71 @@
+//! The game the `broken.ox` mod runs in: its mod has a type error, so it doesn't load; the report says why.
+//!
+//! ```sh
+//! cargo run -p oxeon --example broken
+//! ```
+
+use std::time::Duration;
+
+use bevy_app::{App, AppExit, PostUpdate, ScheduleRunnerPlugin, Startup, TaskPoolPlugin};
+use bevy_asset::{AssetPlugin, AssetServer};
+use bevy_ecs::prelude::*;
+use bevy_reflect::Reflect;
+use bevy_time::TimePlugin;
+use oxeon::prelude::*;
+
+/// The game's health component. Mods see it as `Health(f32)`.
+#[derive(Component, Reflect)]
+#[reflect(Component)]
+struct Health(f32);
+
+fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+    commands.spawn(Health(1.0));
+    commands.spawn(OxeonMod(assets.load("mods/broken.ox")));
+}
+
+/// Prints what happened to the mod, then everyone's health for a few frames.
+fn report(
+    mut reports: MessageReader<ModReport>,
+    mut frame: Local<Option<u32>>,
+    q: Query<&Health>,
+    mut exit: MessageWriter<AppExit>,
+) {
+    for report in reports.read() {
+        println!("{report:?}");
+        match report {
+            ModReport::Loaded { .. } => *frame = Some(0),
+            // It didn't compile, or it stopped.
+            _ => {
+                exit.write(AppExit::Success);
+            }
+        }
+    }
+    let Some(n) = frame.as_mut() else {
+        return;
+    };
+    *n += 1;
+    let mut hps: Vec<f32> = q.iter().map(|hp| hp.0).collect();
+    hps.sort_by(f32::total_cmp);
+    println!("frame {n}: health {hps:?}");
+    if *n == 3 {
+        exit.write(AppExit::Success);
+    }
+}
+
+fn main() -> AppExit {
+    App::new()
+        .add_plugins((
+            TaskPoolPlugin::default(),
+            TimePlugin,
+            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+            AssetPlugin {
+                file_path: "examples/assets".into(),
+                ..Default::default()
+            },
+            OxeonPlugin::default(),
+        ))
+        .expose_to_mods::<Health>()
+        .add_systems(Startup, setup)
+        .add_systems(PostUpdate, report)
+        .run()
+}
