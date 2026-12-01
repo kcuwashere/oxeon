@@ -34,6 +34,20 @@ pub fn core_prelude() -> &'static str {
 }
 
 const CORE_TYPES: &str = r#"
+/// What to do when a value goes away: its `drop` runs where it goes out of
+/// scope (or is dropped with `drop(x)`), before its fields are dropped.
+pub trait Drop {
+    fn drop(&mut self);
+}
+/// Drops `x` now: moving it in ends its scope here.
+pub fn drop<T>(_x: T) {}
+/// Drops the value `to_drop` points to: its `Drop::drop`, then its fields'.
+/// What a value going out of scope calls.
+pub fn drop_in_place<T>(to_drop: &mut T) { __drop_glue(to_drop); }
+/// `drop_in_place`'s body, made for each type by the compiler.
+pub fn __drop_glue<T>(to_drop: &mut T) { panic!() }
+/// Takes a value without dropping it (for `mem::forget`).
+pub fn __forget<T>(value: T) { panic!() }
 /// An optional value: `Some(value)` or `None`. Copied, as in Rust, when
 /// what it holds is.
 #[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]

@@ -2174,7 +2174,8 @@ fn compile_fn(
 ) -> Result<emit::Emitted> {
     let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
     if let Some(id) = c.closure {
-        let mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
+        let mut mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
+        oxeon_mir::drops::elaborate(cx, &mut mir)?;
         return emit::function(&mir, &reprs, c.ret, lcx, calls);
     }
     let item = c.item.expect("functions have items");
@@ -2185,13 +2186,14 @@ fn compile_fn(
         .zip(&c.param_tys)
         .map(|((def, _), ty)| (*def, ty.clone()))
         .collect();
-    let mir = if c.reports_err {
+    let mut mir = if c.reports_err {
         // A program's `main` reports its error as Rust does: `Error: {e:?}`.
         let debug = c.system.is_none();
         oxeon_mir::build_fallible_system(cx, body, &params, c.ret_ty.clone(), &c.subst, debug)?
     } else {
         oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?
     };
+    oxeon_mir::drops::elaborate(cx, &mut mir)?;
     emit::function(&mir, &reprs, c.ret, lcx, calls)
 }
 

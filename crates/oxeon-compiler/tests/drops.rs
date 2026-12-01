@@ -1,0 +1,207 @@
+//! Drops, as in Rust: `Drop` impls run where a value goes out of scope
+//! (in reverse order, before its fields), not after it's moved, when it's
+//! reassigned, at `break`, `return` and `?`, for temporaries at the end of
+//! their statement, and through `Box` and enums; `drop` and
+//! `mem::forget`. Each program is also Rust, and prints what it prints
+//! under rustc.
+
+use oxeon_compiler::format::render;
+use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
+
+/// What `main` prints, and why it failed if it did.
+fn run(src: &str) -> String {
+    let compiled = match oxeon_compiler::compile(src) {
+        Ok(c) => c,
+        Err(e) => panic!("{e:#?}"),
+    };
+    let notes: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(notes.is_empty(), "{notes:#?}");
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call("main", &[]);
+    let calls = instance.take_host_calls();
+    let mut out = String::new();
+    for call in &calls {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[*site as usize].pieces, args));
+        }
+    }
+    if result.is_err() {
+        let (site, args) = HostCall::panic_in(&calls).expect("a panic");
+        out.push_str(&render(&compiled.log_sites[site as usize].pieces, args));
+    }
+    out
+}
+
+#[test]
+fn drops_run_where_rust_runs_them() {
+    let out = run(r#"
+struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+struct Pair {
+    a: Noisy,
+    b: Noisy,
+}
+
+impl Drop for Pair {
+    fn drop(&mut self) {
+        println!("drop pair");
+    }
+}
+
+fn make(name: &'static str) -> Noisy {
+    Noisy(name)
+}
+
+fn take(n: Noisy) {
+    println!("took {}", n.0);
+}
+
+fn main() {
+    let _a = Noisy("a");
+    {
+        let _b = Noisy("b");
+        let _c = Noisy("c");
+        println!("inner end");
+    }
+    let d = Noisy("d");
+    take(d);
+    let e = Noisy("e");
+    if true {
+        take(e);
+    }
+    let mut f = Noisy("f1");
+    f = Noisy("f2");
+    println!("reassigned {}", f.0);
+    let _p = Pair { a: Noisy("pa"), b: Noisy("pb") };
+    for i in 0..2 {
+        let _l = Noisy(if i == 0 { "loop0" } else { "loop1" });
+        if i == 1 {
+            break;
+        }
+        println!("loop body {}", i);
+    }
+    let g = { let inner = make("g"); inner };
+    println!("got {}", g.0);
+    make("temp");
+    println!("after temp");
+    drop(Noisy("explicit"));
+    std::mem::forget(Noisy("forgotten"));
+    let o: Option<Noisy> = Some(Noisy("some"));
+    let t = (Noisy("t0"), 5, Noisy("t1"));
+    println!("end {} {}", o.is_some(), t.1);
+}
+"#);
+    assert_eq!(
+        out,
+        "inner end\ndrop c\ndrop b\ntook d\ndrop d\ntook e\ndrop e\ndrop f1\nreassigned f2\nloop body 0\ndrop loop0\ndrop loop1\ngot g\ndrop temp\nafter temp\ndrop explicit\nend true 5\ndrop t0\ndrop t1\ndrop some\ndrop g\ndrop pair\ndrop pa\ndrop pb\ndrop f2\ndrop a\n"
+    );
+}
+
+#[test]
+fn drops_on_every_way_out() {
+    let out = run(r#"
+struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+struct Holder {
+    first: Noisy,
+    second: Noisy,
+}
+
+enum List {
+    Cons(Noisy, Box<List>),
+    Nil,
+}
+
+fn early(stop: bool) -> u32 {
+    let _x = Noisy("early x");
+    if stop {
+        let _y = Noisy("early y");
+        return 1;
+    }
+    let _z = Noisy("early z");
+    2
+}
+
+fn question(fail: bool) -> Result<u32, String> {
+    let _q = Noisy("q");
+    let r: Result<u32, String> = if fail { Err(String::from("bad")) } else { Ok(3) };
+    let v = r?;
+    println!("question got {}", v);
+    Ok(v)
+}
+
+fn generic<T>(value: T) -> u32 {
+    let _held = value;
+    println!("generic body");
+    7
+}
+
+fn pick(o: Option<Noisy>) {
+    match o {
+        Some(n) => println!("picked {}", n.0),
+        None => println!("none"),
+    }
+    println!("after match");
+}
+
+fn main() {
+    println!("{}", early(true));
+    println!("{}", early(false));
+    println!("{:?}", question(true));
+    println!("{:?}", question(false));
+    println!("{}", generic(Noisy("g")));
+    println!("{}", generic(5));
+    pick(Some(Noisy("p")));
+    pick(None);
+    let mut h = Holder { first: Noisy("h1"), second: Noisy("h2") };
+    h.first = Noisy("h1 new");
+    println!("holder {} {}", h.first.0, h.second.0);
+    let boxed = Box::new(Noisy("boxed"));
+    println!("box {}", boxed.0);
+    let list = List::Cons(Noisy("l1"), Box::new(List::Cons(Noisy("l2"), Box::new(List::Nil))));
+    if let List::Cons(ref n, _) = list {
+        println!("head {}", n.0);
+    }
+    println!("main end");
+}
+"#);
+    assert_eq!(
+        out,
+        "drop early y\ndrop early x\n1\ndrop early z\ndrop early x\n2\ndrop q\nErr(\"bad\")\nquestion got 3\ndrop q\nOk(3)\ngeneric body\ndrop g\n7\ngeneric body\n7\npicked p\ndrop p\nafter match\nnone\nafter match\ndrop h1\nholder h1 new h2\nbox boxed\nhead l1\nmain end\ndrop l1\ndrop l2\ndrop boxed\ndrop h1 new\ndrop h2\n"
+    );
+}
+
+/// A type named `Drop` (a game's raindrop) shadows the prelude's trait,
+/// as Rust's prelude names are shadowed.
+#[test]
+fn a_type_named_drop_is_allowed() {
+    let out = run(r#"
+struct Drop {
+    size: u32,
+}
+
+fn main() {
+    let d = Drop { size: 3 };
+    println!("{}", d.size);
+}
+"#);
+    assert_eq!(out, "3\n");
+}

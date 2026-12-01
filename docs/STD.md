@@ -41,7 +41,7 @@ The survey also found compiler gaps that stop library code:
 - `<T as Trait>::f` doesn't parse in an expression.
 - `impl Trait` returns aren't supported.
 - There are no blanket impls, so `ToString` can't be given to every `Display` type, nor `Iterator` to `&mut I`.
-- There's no `Drop`, which `Rc` and `RefCell`'s guards need.
+- `Drop` runs (MEMORY.md), but collections don't drop their elements or free memory yet, which `Rc` and `RefCell`'s guards need.
 - An unknown method on a prelude type is only a note in a lone file (see [DIAGNOSTICS.md](DIAGNOSTICS.md)).
 
 ## Principles

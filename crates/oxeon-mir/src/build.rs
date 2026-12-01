@@ -309,6 +309,9 @@ struct LoopScope {
     continue_to: BasicBlock,
     /// Where `break value` stores the value.
     result: Option<Local>,
+    /// How many drop scopes were open where the loop starts: `break` and
+    /// `continue` drop what the scopes after them hold.
+    depth: usize,
 }
 
 struct Builder<'a> {
@@ -338,6 +341,9 @@ struct Builder<'a> {
     /// Where `return` and `?` put the function's value: its return place,
     /// or for a system returning a `Result`, a local the host never sees.
     ret_local: Local,
+    /// The values each open scope (the function's, then blocks' and
+    /// statements') drops when it ends, in the order they were made.
+    drop_scopes: Vec<Vec<Local>>,
 }
 
 impl<'a> Builder<'a> {
@@ -366,14 +372,17 @@ impl<'a> Builder<'a> {
             span: Span::default(),
             writing: false,
             ret_local: Local::RETURN,
+            drop_scopes: vec![Vec::new()],
         }
     }
 
-    /// Returns `value` and ends the body.
+    /// Returns `value` and ends the body: the value goes to the return
+    /// place, then what's still in scope (parameters included) is dropped.
     fn finish(mut self, value: Operand, ret: &Ty, arg_count: usize) -> Body {
         if has_value(ret) {
             self.assign(Place::local(Local::RETURN), Rvalue::Use(value));
         }
+        self.drop_scopes_from(0);
         self.terminate(Terminator::Return);
         Body {
             locals: self.locals,
@@ -396,6 +405,17 @@ impl Builder<'_> {
     // ---- Building blocks -------------------------------------------------------
 
     fn new_local(&mut self, ty: Ty, name: Option<String>) -> Local {
+        let needs_drop = self.drop_cx().needs_drop(&ty, true);
+        let local = self.new_local_unscoped(ty, name);
+        // A value that may need dropping is dropped where its scope ends.
+        if needs_drop && let Some(scope) = self.drop_scopes.last_mut() {
+            scope.push(local);
+        }
+        local
+    }
+
+    /// A local no scope drops (yet).
+    fn new_local_unscoped(&mut self, ty: Ty, name: Option<String>) -> Local {
         // Temporaries are mutable; variables say (see `new_var`).
         let mutable = name.is_none();
         self.locals.push(LocalDecl {
@@ -405,6 +425,70 @@ impl Builder<'_> {
             span: None,
         });
         Local(self.locals.len() as u32 - 1)
+    }
+
+    fn drop_cx(&self) -> crate::drops::DropCx<'_> {
+        crate::drops::DropCx {
+            res: self.res,
+            types: self.types,
+            adts: self.adts,
+        }
+    }
+
+    // ---- Drops -------------------------------------------------------------------
+
+    /// Drops `local` (if it holds a value then), continuing after it.
+    fn emit_drop(&mut self, local: Local) {
+        let next = self.new_block();
+        self.terminate(Terminator::Drop {
+            place: Place::local(local),
+            target: next,
+        });
+        self.current = next;
+    }
+
+    /// Drops what the scopes from `depth` on hold, innermost first, without
+    /// closing them (for `break`, `continue` and `return`).
+    fn drop_scopes_from(&mut self, depth: usize) {
+        let locals: Vec<Local> = self.drop_scopes[depth.min(self.drop_scopes.len())..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.iter().rev().copied())
+            .collect();
+        for local in locals {
+            self.emit_drop(local);
+        }
+    }
+
+    /// Closes the innermost scope, dropping what it holds in reverse order.
+    fn pop_scope(&mut self) {
+        let scope = self.drop_scopes.pop().unwrap_or_default();
+        for local in scope.into_iter().rev() {
+            self.emit_drop(local);
+        }
+    }
+
+    /// Moves a value out of the scope about to close, into a new local
+    /// (given to the enclosing scope once it's closed), so it isn't dropped
+    /// with the scope.
+    fn escape(&mut self, value: Operand) -> (Operand, Option<Local>) {
+        let Operand::Copy(place) = &value else {
+            return (value, None);
+        };
+        let ty = crate::place_ty_in(&self.locals, place);
+        if !self.drop_cx().needs_drop(&ty, true) {
+            return (value, None);
+        }
+        let t = self.new_local_unscoped(ty, None);
+        self.assign(Place::local(t), Rvalue::Use(value));
+        (Operand::Copy(Place::local(t)), Some(t))
+    }
+
+    /// Hands an escaped value to the innermost open scope.
+    fn adopt(&mut self, local: Option<Local>) {
+        if let (Some(local), Some(scope)) = (local, self.drop_scopes.last_mut()) {
+            scope.push(local);
+        }
     }
 
     /// A variable: mutable only if declared `mut`.
@@ -535,14 +619,31 @@ impl Builder<'_> {
     fn block(&mut self, b: &ast::Block) -> Result<Operand> {
         let tail = b.tail().map(|e| e.span);
         let mut value = Operand::unit();
+        self.drop_scopes.push(Vec::new());
         for stmt in &b.stmts {
             // Statements made for it (like a `let` binding reading its
             // value) point at it.
             let saved = std::mem::replace(&mut self.span, stmt.span);
+            // An expression statement's temporaries are dropped at its end;
+            // a `let`'s live to the end of the block (as Rust extends those
+            // a reference in it holds).
+            let own_scope = !matches!(stmt.kind, StmtKind::Let(_));
+            if own_scope {
+                self.drop_scopes.push(Vec::new());
+            }
             let r = self.stmt(stmt, tail, &mut value);
+            if own_scope {
+                let (v, escaped) = self.escape(std::mem::replace(&mut value, Operand::unit()));
+                value = v;
+                self.pop_scope();
+                self.adopt(escaped);
+            }
             self.span = saved;
             r?;
         }
+        let (value, escaped) = self.escape(value);
+        self.pop_scope();
+        self.adopt(escaped);
         Ok(value)
     }
 
@@ -927,6 +1028,30 @@ impl Builder<'_> {
                             Ty::Int(IntTy::Usize),
                         )));
                     }
+                    // `drop_in_place::<T>`'s body: `T`'s drop, then its
+                    // fields'.
+                    (None, "__drop_glue") => {
+                        let p = self.expr(&args[0])?;
+                        let t = self
+                            .types
+                            .call_type_args
+                            .get(&e.span)
+                            .and_then(|a| a.first())
+                            .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                            .ok_or("drops a value of unknown type")?;
+                        return self.drop_glue(p, &t);
+                    }
+                    // `mem::forget`: the value is moved in, and nothing
+                    // drops it.
+                    (None, "__forget") => {
+                        let v = self.expr(&args[0])?;
+                        if let Operand::Copy(place) = &v {
+                            let t = crate::place_ty_in(&self.locals, place);
+                            let kept = self.new_local_unscoped(t, None);
+                            self.assign(Place::local(kept), Rvalue::Use(v));
+                        }
+                        return Ok(Operand::unit());
+                    }
                     // A `HashMap` key's hash, from its fields.
                     (None, "__hash") => {
                         let (place, ty) = self.arg_place(&args[0])?;
@@ -1233,6 +1358,8 @@ impl Builder<'_> {
                     }
                 }
                 let target = self.loops[frame].break_to;
+                let depth = self.loops[frame].depth;
+                self.drop_scopes_from(depth);
                 self.goto(target);
                 self.unreachable_continuation();
                 Ok(Operand::unit())
@@ -1240,6 +1367,8 @@ impl Builder<'_> {
             ExprKind::Continue { label } => {
                 let frame = self.frame(label.as_ref())?;
                 let target = self.loops[frame].continue_to;
+                let depth = self.loops[frame].depth;
+                self.drop_scopes_from(depth);
                 self.goto(target);
                 self.unreachable_continuation();
                 Ok(Operand::unit())
@@ -1251,6 +1380,7 @@ impl Builder<'_> {
                         self.assign(Place::local(self.ret_local), Rvalue::Use(v));
                     }
                 }
+                self.drop_scopes_from(0);
                 self.terminate(Terminator::Return);
                 self.unreachable_continuation();
                 Ok(Operand::unit())
@@ -1660,6 +1790,91 @@ impl Builder<'_> {
         Operand::Copy(Place::local(dest))
     }
 
+    /// What dropping the value `to_drop` (a `&mut T`) points to does: its
+    /// `Drop::drop`, then `drop_in_place` on each field that needs it (the
+    /// variant's, for an enum), in order.
+    fn drop_glue(&mut self, to_drop: Operand, ty: &Ty) -> Result<Operand> {
+        let Operand::Copy(ptr) = to_drop else {
+            return Err("drops through something that isn't a reference".to_owned());
+        };
+        let mut value = ptr.clone();
+        value.projection.push(Projection::Deref);
+        if let Ty::Adt(d, _) = ty
+            && crate::drops::has_drop_impl(self.res, self.types, *d)
+        {
+            let drop = crate::drops::drop_method(self.res)
+                .ok_or("needs `Drop::drop`, which is missing")?;
+            self.call_with(
+                drop,
+                vec![ty.clone()],
+                vec![Operand::Copy(ptr.clone())],
+                Ty::Unit,
+            );
+        }
+        let drop_in_place = crate::drops::drop_in_place(self.res)
+            .ok_or("needs `drop_in_place`, which is missing")?;
+        // `drop_in_place::<F>(&mut place)` for a part that needs it.
+        let drop_part = |b: &mut Self, place: Place, fty: Ty| {
+            if b.drop_cx().needs_drop(&fty, false) {
+                let r = b.rvalue_temp(
+                    Ty::Ref(true, Box::new(fty.clone())),
+                    Rvalue::Ref(true, place),
+                );
+                b.call_with(drop_in_place, vec![fty], vec![r], Ty::Unit);
+            }
+        };
+        match ty {
+            Ty::Adt(d, args) => {
+                if let Some(variants) = self.adts.enums.get(d).cloned() {
+                    let u32_ty = Ty::Int(IntTy::U32);
+                    let discr = self.rvalue_temp(u32_ty, Rvalue::Discriminant(value.clone()));
+                    let join = self.new_block();
+                    let blocks: Vec<BasicBlock> =
+                        variants.iter().map(|_| self.new_block()).collect();
+                    self.terminate(Terminator::SwitchInt {
+                        discr,
+                        targets: blocks
+                            .iter()
+                            .enumerate()
+                            .map(|(i, bb)| (i as u128, *bb))
+                            .collect(),
+                        otherwise: join,
+                    });
+                    for ((v, _), bb) in variants.iter().zip(blocks) {
+                        self.current = bb;
+                        let mut variant = value.clone();
+                        variant.projection.push(Projection::Downcast(*v));
+                        for (name, fty) in self.adts.fields_in(*v, args).unwrap_or_default() {
+                            drop_part(self, Self::field_place(&variant, &name, fty.clone()), fty);
+                        }
+                        self.goto(join);
+                    }
+                    self.current = join;
+                } else {
+                    for (name, fty) in self.adts.fields_in(*d, args).unwrap_or_default() {
+                        drop_part(self, Self::field_place(&value, &name, fty.clone()), fty);
+                    }
+                }
+            }
+            Ty::Tuple(ts) => {
+                for (i, fty) in ts.iter().enumerate() {
+                    drop_part(
+                        self,
+                        Self::field_place(&value, &i.to_string(), fty.clone()),
+                        fty.clone(),
+                    );
+                }
+            }
+            Ty::Box(inner) => {
+                let mut boxed = value.clone();
+                boxed.projection.push(Projection::Deref);
+                drop_part(self, boxed, (**inner).clone());
+            }
+            _ => {}
+        }
+        Ok(Operand::unit())
+    }
+
     fn lit(&mut self, lit: &ast::Lit, ty: Ty) -> Result<Operand> {
         let value = match lit.kind {
             LitKind::Bool => ConstValue::Int(u128::from(lit.text == "true")),
@@ -1812,6 +2027,7 @@ impl Builder<'_> {
             Place::local(self.ret_local),
             Rvalue::Aggregate(AggregateKind::Variant(fail_def, fail_index), fields),
         );
+        self.drop_scopes_from(0);
         self.terminate(Terminator::Return);
         self.current = ok_bb;
         let mut value = place;
@@ -3773,6 +3989,7 @@ impl Builder<'_> {
             }
         }
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: latch,
@@ -4427,6 +4644,7 @@ impl Builder<'_> {
             StatementKind::Binding,
         );
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: latch,
@@ -4629,6 +4847,7 @@ impl Builder<'_> {
         });
         self.current = body_bb;
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: header,
@@ -4653,6 +4872,7 @@ impl Builder<'_> {
         self.goto(header);
         self.current = header;
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: header,
@@ -4885,6 +5105,7 @@ impl Builder<'_> {
         });
         self.bind_pat(pat, item, elem)?;
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: latch,
@@ -4980,6 +5201,7 @@ impl Builder<'_> {
             }
         }
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: latch,
@@ -5066,6 +5288,7 @@ impl Builder<'_> {
         });
         self.current = body_bb;
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: latch,
@@ -5198,6 +5421,7 @@ impl Builder<'_> {
         self.test(pat, place.clone(), value_ty.clone(), exit)?;
         self.bind_pat(pat, place, value_ty)?;
         self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: header,

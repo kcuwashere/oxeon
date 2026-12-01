@@ -8,6 +8,9 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `Drop`: `impl Drop for T` runs where Rust runs it: at the end of a value's scope (in reverse order, then its fields'), not after it's moved (drop flags decide for a value moved on some paths only), when it's reassigned, at `break`, `continue`, `return` and `?`, and for temporaries at the end of their statement; through `Box`, enums and tuples, recursive types included. `drop(x)`, `std::mem::forget`, `std::ptr::drop_in_place` and `std::ops::Drop`. Not yet: dropping the rest of a partly moved value, drops on a panic, and collections dropping their elements.
+- Fixed: `ref x` and `ref mut x` in patterns bound a copy of the value instead of a reference to it.
+
 - Faster compiles: a small mod compiles in about 6.6 ms again, against 11.5 ms in 0.0.11. Code generation only prepares the prelude's functions the program uses (the type checker checked), the borrow checker's MIR context is reused, the compiler's hash tables use a fast hash, and the resolver indexes names without a map per position.
 
 - `Vec` and slices: `drain` (with any range), `split_off`, `resize`, `resize_with`, `extend_from_slice`, `fill`, `fill_with`, `rotate_left`, `rotate_right`, `retain_mut`, `dedup_by_key`, `chunks_exact`, `starts_with`, `ends_with`, `repeat`, `split_first`, `split_last`, `copy_from_slice`, `binary_search_by` and `_by_key`, and `concat` and `join` (`["a", "b"].join(", ")`).
