@@ -233,7 +233,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 - [x] `std::panic::catch_unwind` and `std::process::exit`
 - [x] A coverage test of everyday `std` use (158 uses, 53 working in 0.0.10), and its table on the standard library page
-- [ ] The prelude as `core`, `alloc` and `std` modules with Rust's paths, so `use std::...` resolves (also inside function bodies)
+- [x] Rust's paths for the prelude (`std::vec::Vec`, `core::option::Option`, `alloc::collections::HashMap`, ...) from any module and inside function bodies; a `std` path to what Oxeon doesn't have is an error (E0432); structs and enums declared in function bodies
 - [ ] `Option` and `Result`: the rest of their methods (`filter`, `flatten`, `as_ref`, `as_mut`, `take`, `replace`, `zip`, `transpose`, `iter`, `unwrap_or_default`, ...)
 - [ ] Iterators: `flat_map`, `flatten`, `scan`, `reduce`, `partition`, `unzip`, `find_map`, `map_while`, `cycle`, ...; `std::iter`'s constructors; `iter_mut()` as an iterator; ranges' `contains`, `start`, `end`
 - [ ] Numbers: `checked_*`, `saturating_*`, `overflowing_*`, Euclidean division, byte conversions, `from_str_radix`, `total_cmp`, `TryFrom`/`TryInto`

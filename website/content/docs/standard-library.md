@@ -2,7 +2,7 @@
 
 > What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy's math types, random numbers and logging.
 
-Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust's names and some of its paths (`std::collections`, `std::fmt`, `std::cmp`, `std::panic`, ...); a mod also gets the types the game exposes. Everything here is available in every mod without a `use`.
+Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust's names and paths: `std::vec::Vec`, `std::collections::HashMap`, `std::iter::Iterator`, `core::option::Option`, `alloc::string::String` and the rest, from any module. A path to something it doesn't have yet is an error (E0432). A mod also gets the types the game exposes. Everything here is available in every mod without a `use`.
 
 ## How much of Rust's std
 

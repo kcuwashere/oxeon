@@ -291,59 +291,85 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
 /// and `Resource`.
 fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
     for item in items {
-        let name = match &item.kind {
-            ItemKind::Struct(s) => &s.name,
-            ItemKind::Enum(e) => &e.name,
+        match &item.kind {
             ItemKind::Mod(m) => {
                 if let Some(items) = &m.items {
                     collect_derives(items, source, out);
                 }
-                continue;
             }
-            _ => continue,
-        };
-        let derives = |name: &str| {
-            item.attrs.iter().any(|a| {
-                a.path
-                    .segments
-                    .last()
-                    .is_some_and(|s| s.ident.name == "derive")
-                    && source.get(a.span.range()).is_some_and(|text| {
-                        text.split(|c: char| !c.is_alphanumeric() && c != '_')
-                            .any(|word| word == name)
-                    })
-            })
-        };
-        let Some(def) = out
-            .defs
-            .iter()
-            .position(|d| d.name_span == name.span && d.name == name.name)
-            .map(|i| DefId(i as u32))
-        else {
-            continue;
-        };
-        for (derive, set) in [
-            ("Copy", &mut out.copy_types),
-            ("Debug", &mut out.debug_types),
-            ("Hash", &mut out.hash_types),
-            ("Default", &mut out.default_types),
-            ("Resource", &mut out.resource_types),
-            ("Reflect", &mut out.reflect_types),
-        ] {
-            if derives(derive) {
-                set.insert(def);
+            ItemKind::Fn(_) | ItemKind::Impl(_) | ItemKind::Trait(_) => {
+                // Types declared in function bodies.
+                let mut bodies = InBodies { source, out };
+                oxeon_syntax::visit::Visitor::visit_item(&mut bodies, item);
             }
+            _ => record_derives(item, source, out),
         }
-        // Each also counts for what it implies (`Copy` is `Clone`, `Eq` is
-        // `PartialEq`).
-        for (names, set) in [
-            (&["Clone", "Copy"][..], &mut out.clone_types),
-            (&["PartialEq", "Eq"][..], &mut out.eq_types),
-            (&["PartialOrd", "Ord"][..], &mut out.ord_types),
-        ] {
-            if names.iter().any(|n| derives(n)) {
-                set.insert(def);
-            }
+    }
+}
+
+/// Finds the structs and enums declared in function bodies.
+struct InBodies<'s, 'o> {
+    source: &'s str,
+    out: &'o mut Resolution,
+}
+
+impl oxeon_syntax::visit::Visitor for InBodies<'_, '_> {
+    fn visit_stmt(&mut self, stmt: &Stmt) {
+        if let StmtKind::Item(item) = &stmt.kind {
+            record_derives(item, self.source, self.out);
+        }
+        oxeon_syntax::visit::walk_stmt(self, stmt);
+    }
+}
+
+/// Records what a struct or enum derives.
+fn record_derives(item: &Item, source: &str, out: &mut Resolution) {
+    let name = match &item.kind {
+        ItemKind::Struct(s) => &s.name,
+        ItemKind::Enum(e) => &e.name,
+        _ => return,
+    };
+    let derives = |name: &str| {
+        item.attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == "derive")
+                && source.get(a.span.range()).is_some_and(|text| {
+                    text.split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .any(|word| word == name)
+                })
+        })
+    };
+    let Some(def) = out
+        .defs
+        .iter()
+        .position(|d| d.name_span == name.span && d.name == name.name)
+        .map(|i| DefId(i as u32))
+    else {
+        return;
+    };
+    for (derive, set) in [
+        ("Copy", &mut out.copy_types),
+        ("Debug", &mut out.debug_types),
+        ("Hash", &mut out.hash_types),
+        ("Default", &mut out.default_types),
+        ("Resource", &mut out.resource_types),
+        ("Reflect", &mut out.reflect_types),
+    ] {
+        if derives(derive) {
+            set.insert(def);
+        }
+    }
+    // Each also counts for what it implies (`Copy` is `Clone`, `Eq` is
+    // `PartialEq`).
+    for (names, set) in [
+        (&["Clone", "Copy"][..], &mut out.clone_types),
+        (&["PartialEq", "Eq"][..], &mut out.eq_types),
+        (&["PartialOrd", "Ord"][..], &mut out.ord_types),
+    ] {
+        if names.iter().any(|n| derives(n)) {
+            set.insert(def);
         }
     }
 }
@@ -774,7 +800,8 @@ impl<'a> Resolver<'a> {
                 let decl = self.header(item.span, &item.attrs, m.name.span.end, false);
                 let def = self.new_def(DefKind::Module, &m.name, decl, doc, parent);
                 self.declare_in_module(module, Ns::Type, def);
-                let in_std = (m.name.name == "std" && self.modules[module].parent.is_none())
+                let in_std = (KNOWN_EXTERNAL.contains(&m.name.name.as_str())
+                    && self.modules[module].parent.is_none())
                     || self.std_modules.contains(&module);
                 let child = self.new_module(Some(def), Some(module), m.items.is_none());
                 if in_std {
@@ -1099,6 +1126,15 @@ impl<'a> Resolver<'a> {
                         Res::NotFound if let Some(c) = self.extern_crate(module, name, ns_here) => {
                             Res::Module(c)
                         }
+                        // `std`, `core` and `alloc` (and Rust's prelude) from
+                        // any module, a block's included, as Rust's extern
+                        // prelude.
+                        Res::NotFound
+                            if KNOWN_EXTERNAL.contains(&name)
+                                && self.lookup_prelude(name, ns_here) != Res::NotFound =>
+                        {
+                            self.lookup_prelude(name, ns_here)
+                        }
                         // An unknown first segment names another crate.
                         Res::NotFound if !rest.is_empty() && self.primitives.contains_key(name) => {
                             Res::Def(self.primitives[name])
@@ -1136,9 +1172,15 @@ impl<'a> Resolver<'a> {
                 "super" => self.modules[m].parent.map_or(Res::NotFound, Res::Module),
                 "self" => Res::Module(m),
                 _ => match self.lookup_in_module(m, name, ns, visiting) {
-                    // `std::collections::HashMap`: what the prelude's `std`
-                    // doesn't have is another crate's.
-                    Res::NotFound if self.std_modules.contains(&m) => Res::External,
+                    // In `std`, `core` and `alloc`, what the compiler knows by
+                    // name (`std::cmp::PartialEq`, `std::marker::Copy`) isn't
+                    // declared; anything else missing is an error, naming it.
+                    Res::NotFound
+                        if self.std_modules.contains(&m)
+                            && (RUST_PRELUDE.contains(&name) || COMPILER_KNOWN.contains(&name)) =>
+                    {
+                        Res::External
+                    }
                     res => self.as_module(res),
                 },
             },
@@ -2006,7 +2048,7 @@ impl<'a> Resolver<'a> {
     /// An item of the prelude (after the program, at the root), which
     /// every module of a package sees, as in Rust.
     fn lookup_prelude(&self, name: &str, ns: Ns) -> Res {
-        let rust_prelude = name == "std" || RUST_PRELUDE.contains(&name);
+        let rust_prelude = KNOWN_EXTERNAL.contains(&name) || RUST_PRELUDE.contains(&name);
         let found = match self.modules[0].names.get(ns, name) {
             Some(def) => Res::Def(def),
             // `Some` and `Ok` are imported at the root.
@@ -2611,6 +2653,28 @@ const RUST_PRELUDE: &[&str] = &[
 ];
 /// Crates whose paths the type checker knows by name (`std::ops::Add`).
 const KNOWN_EXTERNAL: &[&str] = &["std", "core", "alloc"];
+
+/// Names in `std` the compiler knows without the prelude declaring them,
+/// besides Rust's prelude ([`RUST_PRELUDE`]): traits it derives or treats
+/// specially, and the modules Rust has them in.
+const COMPILER_KNOWN: &[&str] = &[
+    "marker",
+    "clone",
+    "default",
+    "hash",
+    // `core::arch::wasm32`, for SIMD (planned).
+    "arch",
+    "Hash",
+    "Hasher",
+    "Debug",
+    "Display",
+    "Deref",
+    "DerefMut",
+    "Index",
+    "IndexMut",
+    "PhantomData",
+    "Borrow",
+];
 
 /// `alias = "module"` pairs in an attribute's text.
 fn attr_pairs(text: &str) -> Vec<(String, String)> {

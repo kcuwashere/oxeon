@@ -5,10 +5,11 @@ Oxeon's standard library will have Rust's shape and Rust's paths (`std::collecti
 ## Where things stand
 
 - **Written in Oxeon.** The prelude (`crates/oxeon-types/src/prelude.rs`, `iter.ox`, `text.ox`, `std.ox`, `libm.ox`) holds `Option`, `Result`, `Vec`, `String` and `str`, `Box`, `HashMap`, `HashSet`, the iterators, the numeric and text methods, the math library, `rand`, and Bevy's math types. It's compiled with every program and type-checked lazily.
-- **Some of Rust's paths.**
-  - `std::fmt`, `std::cmp`, `std::collections`, `std::convert`, `std::any`, `std::panic`, `std::process`, and `std::f32::consts`/`std::f64::consts` resolve.
-  - Other `std::` paths are tolerated as another crate's names: they don't error, and they don't resolve.
-  - Everything else is a flat namespace.
+- **Rust's paths.**
+  - The prelude's items are defined at its root, and re-exported where Rust has them: `std::option`, `std::result`, `std::vec`, `std::string`, `std::boxed`, `std::iter`, `std::ops`, `std::str`, `std::num`, `std::fmt`, `std::cmp`, `std::collections`, `std::convert`, `std::any`, `std::panic`, `std::process`, `std::f32`/`std::f64`.
+  - `core::` and `alloc::` reach the same modules.
+  - Paths resolve from any module, including inside function bodies.
+  - A `std`, `core` or `alloc` path to something Oxeon doesn't have is an error (E0432). The exception is a name the compiler knows without declaring it (`std::cmp::PartialEq`, `std::marker::Copy`, ...).
 - **The OS through the host.** What a program does outside its memory goes through host calls (`log`, `format`, `random`, `spawn`, `exit`, ...), each gated by a capability: log, random, commands, messages, resources.
 
 ## Coverage today
@@ -36,7 +37,6 @@ A survey (December 2026, Oxeon 0.0.10) ran 158 everyday uses of Rust's standard 
 
 The survey also found compiler gaps that stop library code:
 
-- A `use` or a `#[derive]`d item inside a function body doesn't take effect.
 - `Default::default()` and `T::default()` can't be called.
 - `<T as Trait>::f` doesn't parse in an expression.
 - `impl Trait` returns aren't supported.
@@ -134,7 +134,6 @@ Four checks, so one mistake doesn't open a hole:
 - **Drop:** files and sockets close when dropped, and long-running programs free memory. That needs drop elaboration (M2) and a freeing allocator for programs (shared with [THREADS.md](THREADS.md)). Mods keep the per-call arena.
 - **Byte buffers:** `&[u8]`, `&mut [u8]` (done) and `Vec<u8>` for `Read::read` and `Write::write`.
 - **For the library's own APIs** (from the survey):
-  - items and `use` inside function bodies;
   - calls of `Default::default()` and `T::default()`;
   - `<T as Trait>::f` in expressions;
   - `impl Trait` in return position;
@@ -150,9 +149,10 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
 1. **A coverage test** (done).
    - The survey (`crates/oxeon-compiler/tests/std_survey.tsv`, each use with its status in 0.0.10) becomes a test (`std_coverage.rs`): each line expected to work, or listed as missing with the step that adds it.
    - The standard library page shows the table, generated from the test, so it's never out of date.
-2. **The library's shape:**
-   - the prelude reorganized into `core`/`alloc`/`std` modules with Rust's paths, so new APIs land where Rust has them;
-   - `use std::...` resolves for all of it, and inside function bodies too.
+2. **The library's shape** (done):
+   - Rust's paths for everything in the prelude, as re-exports (as Rust's prelude is), so new APIs land where Rust has them;
+   - `use std::...` resolves for all of it, and inside function bodies too;
+   - a path to what `std` doesn't have is an error.
 3. **`Option` and `Result`:** the rest of their methods.
 4. **Iterators:**
    - the missing adapters and consumers, and `std::iter`'s constructors;
