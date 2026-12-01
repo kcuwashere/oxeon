@@ -679,8 +679,16 @@ function onGameEvent(json) {
     const kept = event.kept_previous ? " (the previous version keeps running)" : "";
     log(withLocations(`✗ ${event.name} doesn't compile${kept}:\n  ${event.errors.join("\n  ")}`), "error");
     if (file) file.status = "error";
-  } else if (event.type === "disabled") {
-    log(`✗ ${event.name} stopped: \`${event.system}\` ${event.error}`, "error");
+  } else if (event.type === "failed") {
+    // A system failing every frame is shown once, and when it stops.
+    const system = `\`${event.system}\``;
+    if (event.action === "skip" && event.in_a_row === 1) {
+      log(`✗ ${event.name}: ${system} failed: ${event.error}`, "error");
+    } else if (event.action === "disable_system") {
+      log(`✗ ${event.name}: ${system} stopped after failing ${event.in_a_row} times in a row: ${event.error}`, "error");
+    } else if (event.action === "disable_mod") {
+      log(`✗ ${event.name} stopped: ${system} ${event.error}`, "error");
+    }
     if (file) file.status = "error";
   }
   renderTabs();

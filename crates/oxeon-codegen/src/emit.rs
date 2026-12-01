@@ -752,10 +752,14 @@ impl Emitter<'_, '_> {
                 self.emit(I::LocalGet(size));
                 self.emit(I::I32Add);
                 self.emit(I::LocalTee(end));
-                // A size that wraps around would reach the stack: trap.
+                // A size that wraps around would reach the stack: trap,
+                // telling the host why.
+                let out_of_memory = self.calls.borrow_mut().import("out_of_memory");
                 self.emit(I::LocalGet(p));
                 self.emit(I::I32LtU);
                 self.emit(I::If(BlockType::Empty));
+                self.emit(I::LocalGet(size));
+                self.emit(I::Call(out_of_memory));
                 self.emit(I::Unreachable);
                 self.emit(I::End);
                 // Grow memory to fit (past the limit, growing traps).
@@ -778,6 +782,8 @@ impl Emitter<'_, '_> {
                 self.emit(I::I32Const(-1));
                 self.emit(I::I32Eq);
                 self.emit(I::If(BlockType::Empty));
+                self.emit(I::LocalGet(size));
+                self.emit(I::Call(out_of_memory));
                 self.emit(I::Unreachable);
                 self.emit(I::End);
                 self.emit(I::End);

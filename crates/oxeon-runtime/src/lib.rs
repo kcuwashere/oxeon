@@ -41,6 +41,10 @@ pub enum RuntimeError {
     Trap(String),
     #[error("the mod ran out of fuel (it ran too long)")]
     OutOfFuel,
+    /// Its memory couldn't grow to fit an allocation of this many bytes:
+    /// the runtime's memory limit, or WebAssembly's 4 GiB.
+    #[error("memory allocation of {0} bytes failed")]
+    OutOfMemory(u32),
     #[error("memory access failed: {0}")]
     Memory(String),
     #[error("{0}")]
@@ -254,6 +258,11 @@ pub enum HostCall {
         site: u32,
         args: Vec<(u32, u64)>,
     },
+    /// An allocation of `bytes` didn't fit in the memory the mod may have;
+    /// the call then traps. It needs no capability.
+    OutOfMemory {
+        bytes: u32,
+    },
 }
 
 /// Receives each message a mod logs as it logs it (its site and args), in
@@ -265,6 +274,15 @@ impl HostCall {
     pub fn panic_in(calls: &[HostCall]) -> Option<(u32, &[(u32, u64)])> {
         calls.iter().find_map(|c| match c {
             HostCall::Panic { site, args } => Some((*site, args.as_slice())),
+            _ => None,
+        })
+    }
+
+    /// The failed allocation among `calls`, if the call ran out of memory:
+    /// its size.
+    pub fn out_of_memory_in(calls: &[HostCall]) -> Option<u32> {
+        calls.iter().find_map(|c| match c {
+            HostCall::OutOfMemory { bytes } => Some(*bytes),
             _ => None,
         })
     }

@@ -90,7 +90,7 @@ oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run</code>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2</code></pre>
 </figure>
-<ul><li>With <code>oxeon run</code>, the error is printed and the command exits with status 1.</li><li>A standalone executable from <code>oxeon build</code> prints the error and exits with status 101, as a Rust program that panics does.</li><li>A mod is disabled, and the game keeps running. The system call that failed changes nothing in the game, and the game gets a report saying why.</li></ul>
+<ul><li>With <code>oxeon run</code>, the error is printed and the command exits with status 1.</li><li>A standalone executable from <code>oxeon build</code> prints the error and exits with status 101, as a Rust program that panics does.</li><li>In a game, the system call that failed changes nothing, and the game keeps running. The game gets a report saying why, and decides what happens next: by default the call is skipped, and a system that keeps failing (3 times in a row) is stopped while the rest of the mod runs on.</li></ul>
 <h2 id="random-numbers-and-determinism">Random numbers and determinism</h2>
 <p>Without randomness from outside, an Oxeon program does the same thing every time it runs, on every platform. Even float math gives the same bits everywhere. <code>rand::random</code> is the one exception. Its numbers come from the host, from a <strong>seed</strong>: a new one each run unless you give one. With a seed, the "random" numbers repeat, which helps with tests and replays.</p>
 <figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
@@ -108,7 +108,7 @@ allow = ["log", "random"]    # only these; or: deny = ["random"]</code></pre>
 <p><code>oxeon run</code> and the executable from <code>oxeon build</code> both use it. Options on the command line override it for one run. In a workspace, a <code>[sandbox]</code> in the workspace&rsquo;s <code>oxeon.toml</code> applies to every member that doesn&rsquo;t have its own.</p>
 <p>A game sets its mods&rsquo; sandbox in Rust, with <code>RuntimeConfig</code> (see <a href="/docs/latest/capabilities/">Runtime capabilities</a>).</p>
 <h2 id="summary">Summary</h2>
-<ul><li>A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.</li><li>Fuel and a memory cap bound what a run can use.</li><li>A failing program stops by itself. A failing mod is disabled, and the game goes on.</li><li><code>[sandbox]</code> in <code>oxeon.toml</code> sets all of this for a package.</li></ul>
+<ul><li>A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.</li><li>Fuel and a memory cap bound what a run can use.</li><li>A failing program stops by itself. A failing mod&rsquo;s call changes nothing, and the game decides whether the mod goes on.</li><li><code>[sandbox]</code> in <code>oxeon.toml</code> sets all of this for a package.</li></ul>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/modules-and-packages/">&larr; 16. Modules and packages</a><a href="/book/experimental-features/">18. Experimental features &rarr;</a></nav>
       </div>
