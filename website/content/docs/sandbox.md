@@ -15,7 +15,8 @@ Each mod runs in its own WebAssembly instance, with its own linear memory: a Was
 | Fuel per call | 10,000,000 | `RuntimeConfig::fuel_per_instance` |
 | Fuel per mod per frame | 100,000,000 | `OxeonPlugin::fuel_per_frame` (`None` for no limit) |
 | Time per call | none | `RuntimeConfig::call_time_limit` (native only) |
-| Memory per mod | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
+| Memory per instance | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
+| Instances per mod | 4 | `OxeonPlugin::instances_per_mod`: a mod's systems that run at the same time each use an instance, so a mod may use this many times the memory limit; one more call waits for an instance to be free |
 | Log arguments per message | 1,024 | fixed |
 
 A mod in an infinite loop runs out of fuel instead of freezing the game. All of a mod's calls in a frame share its fuel for the frame as well, so a mod with many systems can't take more of a frame than one with few: a call that finds it used up runs out of fuel, with a message saying it was the frame's. (Since a mod's systems can run at the same time, which call that is can change from frame to frame.)
