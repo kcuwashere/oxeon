@@ -556,14 +556,6 @@ pub fn resolve_library(items: &[Item], source: &str) -> LibraryResolution {
 /// library's own module among `items` (if there) is skipped: it's already
 /// resolved.
 pub fn resolve_on(library: &LibraryResolution, items: &[Item], source: &str) -> Resolution {
-    let is_library = |item: &Item| {
-        item.attrs.iter().any(|a| {
-            a.path
-                .segments
-                .last()
-                .is_some_and(|s| s.ident.name == LIBRARY_ATTR)
-        })
-    };
     // The program's items, and the game's bindings after the library.
     let (before, after) = match items.iter().position(is_library) {
         Some(i) => (&items[..i], &items[i + 1..]),
@@ -583,9 +575,9 @@ pub fn resolve_on(library: &LibraryResolution, items: &[Item], source: &str) -> 
     r.macro_words = lib.macro_words;
     r.std_modules = lib.std_modules;
     let root = 0;
-    for part in [before, after] {
-        r.collect_items(part, root);
-    }
+    r.collect_items(before, root);
+    r.after_library = true;
+    r.collect_items(after, root);
     r.link_externs();
     r.attach_impls();
     r.check_imports();
@@ -955,6 +947,12 @@ struct Resolver<'a> {
     /// every module or definition skip the library's.
     first_module: usize,
     first_def: usize,
+    /// The game's items (the root's after the library: the Bevy prelude and
+    /// the game's bindings), as a module of their own, which `bevy` names:
+    /// `bevy::prelude::Transform`, `bevy::math::Vec3::ZERO`.
+    host: Option<ModId>,
+    /// Collecting the root's items after the library's module.
+    after_library: bool,
     /// Primitive types with methods, by name.
     primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
@@ -1026,6 +1024,8 @@ impl<'a> Resolver<'a> {
             library: None,
             first_module: 0,
             first_def: 0,
+            host: None,
+            after_library: false,
             frames: Vec::new(),
             current_module: 0,
             attached_impls: 0,
@@ -1156,6 +1156,25 @@ impl<'a> Resolver<'a> {
             &self.out.defs,
             &mut self.out.diagnostics,
         );
+        // The game's items are in `bevy` too.
+        if module == 0 && self.after_library {
+            let host = match self.host {
+                Some(h) => h,
+                None => {
+                    let h = self.new_module(None, None, false);
+                    self.host = Some(h);
+                    h
+                }
+            };
+            let names = &mut self.modules[host].names;
+            let map = match ns {
+                Ns::Type => &mut names.types,
+                Ns::Value => &mut names.values,
+                Ns::Macro => &mut names.macros,
+            };
+            map.entry(self.out.defs[def.0 as usize].name.clone())
+                .or_insert(def);
+        }
     }
 
     fn declare_member(&mut self, owner: DefId, ns: Ns, def: DefId) {
@@ -1206,6 +1225,9 @@ impl<'a> Resolver<'a> {
     fn collect_items(&mut self, items: &'a [Item], module: ModId) {
         for item in items {
             self.collect_item(item, module);
+            if module == 0 && is_library(item) {
+                self.after_library = true;
+            }
         }
     }
 
@@ -1673,6 +1695,16 @@ impl<'a> Resolver<'a> {
                 "super" => self.modules[m].parent.map_or(Res::NotFound, Res::Module),
                 "self" => Res::Module(m),
                 _ => match self.lookup_in_module(m, name, ns, visiting) {
+                    // In `bevy`, a module's name (`prelude`, `math`) leads to
+                    // the same items, and what the game doesn't have stays
+                    // Bevy's (`Query`, `Update`), known to the compiler.
+                    Res::NotFound if Some(m) == self.host => {
+                        if ns == Ns::Type && name.starts_with(|c: char| c.is_ascii_lowercase()) {
+                            Res::Module(m)
+                        } else {
+                            Res::External
+                        }
+                    }
                     // In `std`, `core` and `alloc`, what the compiler knows by
                     // name (`std::cmp::PartialEq`, `std::marker::Copy`) isn't
                     // declared; anything else missing is an error, naming it.
@@ -2606,6 +2638,12 @@ impl<'a> Resolver<'a> {
         if let Some(&(_, m)) = self.modules[root].externs.iter().find(|(a, _)| a == name) {
             return Some(m);
         }
+        // `bevy::..`: the game's items.
+        if name == "bevy"
+            && let Some(host) = self.host
+        {
+            return Some(host);
+        }
         if BUILTIN_CRATES.contains(&name)
             && let Some(def) = self.modules[self.library.unwrap_or(0)]
                 .names
@@ -3142,6 +3180,16 @@ const CRATE_ATTR: &str = "oxeon_crate";
 /// The attribute on the standard library's root module (see
 /// `prelude::core_prelude`).
 const LIBRARY_ATTR: &str = "oxeon_library";
+
+/// Whether `item` is the standard library's module.
+fn is_library(item: &Item) -> bool {
+    item.attrs.iter().any(|a| {
+        a.path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident.name == LIBRARY_ATTR)
+    })
+}
 
 /// Crates in the prelude, which every module sees by name.
 const BUILTIN_CRATES: &[&str] = &["rand"];

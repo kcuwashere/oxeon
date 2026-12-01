@@ -16,6 +16,8 @@ fn heal(mut q: Query<&mut Health>) {
 
 Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, or structs of those, like `Transform` (with `Vec3` and `Quat`).
 
+The game's types are under `bevy` too, as a Bevy plugin's code names them: `use bevy::prelude::*;`, `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` reach the same definitions as the bare names.
+
 ## A mod's own components
 
 A struct with `#[derive(Component)]` is a component. It becomes a Bevy component named after the mod (`mods/regen.ox::Shield`), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.

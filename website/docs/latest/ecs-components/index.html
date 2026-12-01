@@ -63,6 +63,7 @@
 }</code></pre>
 </figure>
 <p>Exposed components need <code>#[derive(Reflect)]</code> and <code>#[reflect(Component)]</code>. Their fields must be numbers, <code>bool</code>, <code>char</code>, or structs of those, like <code>Transform</code> (with <code>Vec3</code> and <code>Quat</code>).</p>
+<p>The game&rsquo;s types are under <code>bevy</code> too, as a Bevy plugin&rsquo;s code names them: <code>use bevy::prelude::*;</code>, <code>use bevy::prelude::Health;</code> and <code>bevy::math::Vec3::ZERO</code> reach the same definitions as the bare names.</p>
 <h2 id="a-mod-s-own-components">A mod&rsquo;s own components</h2>
 <p>A struct with <code>#[derive(Component)]</code> is a component. It becomes a Bevy component named after the mod (<code>mods/regen.ox::Shield</code>), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
