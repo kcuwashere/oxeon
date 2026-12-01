@@ -1,5 +1,5 @@
 //! `oxeon run`'s sandbox: fuel, memory, seed and capabilities, from options
-//! or an `oxeon.toml`.
+//! or an `Oxeon.toml`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -64,7 +64,7 @@ fn options_set_the_sandbox() {
 fn oxeon_toml_sets_the_sandbox() {
     let d = dir("toml");
     std::fs::write(
-        d.join("oxeon.toml"),
+        d.join("Oxeon.toml"),
         "[sandbox]\nseed = 3\ndeny = [\"log\"]\n",
     )
     .unwrap();
@@ -77,7 +77,7 @@ fn oxeon_toml_sets_the_sandbox() {
         err.contains("sandbox settings from") && err.contains("seed: 3"),
         "{err}"
     );
-    std::fs::write(d.join("oxeon.toml"), "[sandbox]\nfule = 3\n").unwrap();
+    std::fs::write(d.join("Oxeon.toml"), "[sandbox]\nfule = 3\n").unwrap();
     let (ok, _, err) = run(&d, &["roll"]);
     assert!(!ok && err.contains("unknown field `fule`"), "{err}");
     std::fs::remove_dir_all(d).unwrap();

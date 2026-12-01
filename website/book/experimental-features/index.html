@@ -56,7 +56,7 @@
 <p>Some parts of Oxeon, and of the APIs games give their mods, are <strong>experimental</strong>. They work, but their design may still change, so code has to ask for each one by name. That way nothing comes to depend on an experimental part by accident, and when one changes, you know which code to look at.</p>
 <h2 id="asking-for-a-feature">Asking for a feature</h2>
 <p>There are three ways to enable a feature. Choose the one that matches how long you want it:</p>
-<ul><li>In the code, for a crate: <code>#![feature(name)]</code> at the top of <code>src/main.ox</code> or <code>src/lib.ox</code> (or of a mod&rsquo;s file). Several go in one list: <code>#![feature(a, b)]</code>.</li><li>In <code>oxeon.toml</code>, for a package: <code>experimental = ["name"]</code> under <code>[package]</code>.</li><li>On the command line, for one command: <code>oxeon run --experimental name</code> (also <code>check</code> and <code>build</code>).</li></ul>
+<ul><li>In the code, for a crate: <code>#![feature(name)]</code> at the top of <code>src/main.ox</code> or <code>src/lib.ox</code> (or of a mod&rsquo;s file). Several go in one list: <code>#![feature(a, b)]</code>.</li><li>In <code>Oxeon.toml</code>, for a package: <code>experimental = ["name"]</code> under <code>[package]</code>.</li><li>On the command line, for one command: <code>oxeon run --experimental name</code> (also <code>check</code> and <code>build</code>).</li></ul>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>[package]
 name = "starship"
@@ -71,12 +71,12 @@ experimental = ["warp"]</code></pre>
 4 |     warp(2.0);
   |     ^^^^
   |
-  = help: it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in oxeon.toml, or `--experimental warp`</code></pre>
+  = help: it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in Oxeon.toml, or `--experimental warp`</code></pre>
 </figure>
 <p>Enabling a feature that doesn&rsquo;t exist is error E0635, which lists the ones that do. <code>#![feature(..)]</code> anywhere but the top of a crate&rsquo;s root file is an error too, because a feature applies to a whole crate.</p>
 <h2 id="which-features-exist">Which features exist</h2>
 <p>Oxeon&rsquo;s own language has no experimental features at the moment. New parts of the language will start out as features, and the <a href="/docs/latest/experimental-features/">reference</a> lists them.</p>
-<p>Games are the other source. A game can mark parts of the Oxeon code it gives its mods with <code>#[unstable(feature = "..", reason = "..")]</code>. Its documentation says what the features are, and the language server completes their names in <code>oxeon.toml</code> and <code>#![feature(..)]</code>.</p>
+<p>Games are the other source. A game can mark parts of the Oxeon code it gives its mods with <code>#[unstable(feature = "..", reason = "..")]</code>. Its documentation says what the features are, and the language server completes their names in <code>Oxeon.toml</code> and <code>#![feature(..)]</code>.</p>
 <h2 id="summary">Summary</h2>
 <ul><li>Experimental items need their feature, from <code>#![feature(..)]</code>, <code>experimental = [..]</code> or <code>--experimental</code>.</li><li>Without it, the code doesn&rsquo;t compile (E0658), and the error says how to fix that.</li></ul>
       </article>

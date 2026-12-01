@@ -140,7 +140,7 @@ Every mod has a `pub fn plugin(app: &mut App)` entry point, the same shape as a 
 ### Tools
 
 - The [playground](https://oxeon.dev/play/): write mods for a small game and play it in your browser. The compiler, the sandbox, the language server and the game all run on the page
-- The `oxeon` command-line tool, which is also the package manager: `new` and `init` make a package (`oxeon.toml`, `src/main.ox` or `src/lib.ox`, path dependencies, workspaces), and without a file the commands below work on the package. `check` (report errors), `build` (write a `.wasm` file, or in a package a standalone executable), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`, printing what it logs), `fmt` (format files in place; `--check` lists the ones that aren't formatted), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
+- The `oxeon` command-line tool, which is also the package manager: `new` and `init` make a package (`Oxeon.toml`, `src/main.ox` or `src/lib.ox`, path dependencies, workspaces), and without a file the commands below work on the package. `check` (report errors), `build` (write a `.wasm` file, or in a package a standalone executable), `run` (call one function in the sandbox, as in `oxeon run math.ox fib 10`, printing what it logs), `fmt` (format files in place; `--check` lists the ones that aren't formatted), plus `lex`, `parse` and `mir` to print the compiler's intermediate results for debugging. `oxeon completions <shell>` sets up Tab completion, which also lists a file's functions for `oxeon run`
 - `oxeon-lsp`, a language server with diagnostics, go to definition, find references, completion, rename, hover with types and docs, signature help, inlay hints, semantic tokens and quick fixes. It formats files in Rust's style (only whitespace changes; lines aren't joined or split, except to put the braces of a block that spans lines on lines of their own). It knows the built-in prelude and Bevy's types, and the game's types from an `oxeon-bindings.ox` file next to the mod or in a folder above it
 - A VS Code extension, on the VS Code Marketplace and Open VSX, which includes the language server. It formats `.ox` files when you save them (`"[oxeon]": { "editor.formatOnSave": false }` turns that off)
 
@@ -410,7 +410,7 @@ oxeon check mods/regen.ox   # report errors
 oxeon fmt mods/*.ox         # format in place
 oxeon build mods/regen.ox   # write regen.wasm
 oxeon run math.ox fib 10    # call a function in the sandbox
-oxeon new asteroids         # a package: oxeon.toml and src/main.ox
+oxeon new asteroids         # a package: Oxeon.toml and src/main.ox
 ```
 
 In a package, `oxeon check`, `build`, `run` and `fmt` need no file: see [Packages and workspaces](https://oxeon.dev/docs/latest/packages/).
@@ -425,9 +425,9 @@ The [playground](https://oxeon.dev/play/) runs the compiler, the language server
 
 Page: https://oxeon.dev/docs/latest/packages/
 
-Programs and libraries of several files: oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.
+Programs and libraries of several files: Oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.
 
-A package is a folder with an `oxeon.toml` and a `src` folder, laid out as a Cargo package is. The `oxeon` command is its package manager.
+A package is a folder with an `Oxeon.toml` and a `src` folder, laid out as a Cargo package is. The `oxeon` command is its package manager.
 
 ### Create a package
 
@@ -439,7 +439,7 @@ cd asteroids && oxeon init   # or: make the current folder a package
 
 ```text
 asteroids/
-├── oxeon.toml
+├── Oxeon.toml
 ├── .gitignore        # /target
 └── src/
     └── main.ox
@@ -501,7 +501,7 @@ A package can have both `src/main.ox` and `src/lib.ox`. The program uses the lib
 
 ### Dependencies
 
-A package uses other packages listed under `[dependencies]` by their folder, relative to its `oxeon.toml`:
+A package uses other packages listed under `[dependencies]` by their folder, relative to its `Oxeon.toml`:
 
 ```toml
 [dependencies]
@@ -516,19 +516,21 @@ Dependencies from a registry or a git repository aren't supported yet.
 
 ### Workspaces
 
-A workspace is a folder whose `oxeon.toml` lists packages that are built together:
+A workspace is a folder whose `Oxeon.toml` lists packages that are built together:
 
 ```toml
 [workspace]
-members = ["game", "crates/*"]   # a last `*` is every folder with an oxeon.toml
+members = ["game", "crates/*"]   # a last `*` is every folder with an Oxeon.toml
 exclude = ["crates/experiments"]
 ```
 
-In the workspace's folder, `check`, `build` and `fmt` work on every member, and `run` asks which program with `-p NAME` if there are several. In a member's folder, they work on that member. Members share one `target` folder, in the workspace. A workspace's `oxeon.toml` may also have a `[package]` of its own.
+In the workspace's folder, `check`, `build` and `fmt` work on every member, and `run` asks which program with `-p NAME` if there are several. In a member's folder, they work on that member. Members share one `target` folder, in the workspace. A workspace's `Oxeon.toml` may also have a `[package]` of its own.
 
 Packages are compiled after the ones they depend on, and a package whose dependency has errors is skipped, so each error is shown once.
 
-### oxeon.toml
+### Oxeon.toml
+
+A package's settings are in `Oxeon.toml`, as Cargo's are in `Cargo.toml`. (Before 0.0.11 it was called `oxeon.toml`: that name still works, with a warning to rename the file; a folder with both is an error.)
 
 ```toml
 [package]
@@ -553,7 +555,7 @@ allow = ["log", "random"]    # or: deny = ["random"]
 
 In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
-In VS Code (and other editors with the Oxeon language server), `oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
+In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
 Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/); a workspace's applies to members that don't have their own.
 
@@ -1368,7 +1370,7 @@ info!("score {score:>5}, at {pos:?}, {:.1}% done", 12.345);
 
 Page: https://oxeon.dev/docs/latest/experimental-features/
 
-Opting into parts of Oxeon, or of a game's API, that work but may still change: #![feature], experimental in oxeon.toml, and --experimental.
+Opting into parts of Oxeon, or of a game's API, that work but may still change: #![feature], experimental in Oxeon.toml, and --experimental.
 
 Some parts of Oxeon, and of the API a game gives its mods, are experimental: they work, but their design may still change. Code has to opt into each one by name, so that it doesn't come to depend on them by accident.
 
@@ -1377,7 +1379,7 @@ Some parts of Oxeon, and of the API a game gives its mods, are experimental: the
 Any of these enables a feature:
 
 - `#![feature(name)]` at the top of a crate's root file: `src/main.ox` or `src/lib.ox` in a package, or a mod's file. Several are separated by commas: `#![feature(a, b)]`.
-- `experimental = ["name"]` in `[package]` in `oxeon.toml`. It applies to the package's program and library, and a dependency's list applies to the programs that use it.
+- `experimental = ["name"]` in `[package]` in `Oxeon.toml`. It applies to the package's program and library, and a dependency's list applies to the programs that use it.
 - `--experimental name` on the command line (`oxeon check`, `build` and `run`), for one command.
 
 ```rust
@@ -1886,7 +1888,7 @@ App::new().add_plugins(OxeonPlugin {
 error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
-`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
+`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `Oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
 
 ```sh
 oxeon run dice.ox roll --fuel 1000000 --max-memory 16MiB --seed 42 --deny random --stats
@@ -1994,7 +1996,7 @@ oxeon-compiler      the driver: source (one file, or a program's files and crate
 oxeon-runtime       Wasmtime natively, WebAssembly in browsers; fuel, memory, host calls
 oxeon               the Bevy plugin: bindings, systems, assets, hot reload
 oxeon-lsp           the language server (also built for browsers)
-oxeon-package       oxeon.toml, packages and workspaces
+oxeon-package       Oxeon.toml, packages and workspaces
 oxeon-cli           the `oxeon` command: compiler and package manager
 ```
 
@@ -2234,6 +2236,12 @@ What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-run
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
+### Unreleased
+
+Merged, not yet released:
+
+- A package's settings file is `Oxeon.toml`, as Cargo's is `Cargo.toml`. `oxeon new` and `oxeon init` write it. An `oxeon.toml` (the old name) still works: `oxeon` and the language server warn to rename it, and a folder with both is an error.
+
 ### 0.0.10 (VS Code extension 0.0.10)
 
 - Programs end as Rust programs do: `fn main() -> Result<(), E>` (an `Err` prints `Error: ` and its `Debug` text, with status 1) and `std::process::exit(code)`, in `oxeon run`, built executables and the book. In a mod, `exit` is a failure the game reports. Built executables print their output as it's printed, not when `main` returns.
@@ -2420,7 +2428,7 @@ cargo run -p oxeon --example commands           # a Bevy game running a mod
 | `crates/oxeon-compiler` | The driver: source to a module, with what the host needs to know about it |
 | `crates/oxeon-runtime` | The sandbox: Wasmtime natively, the browser's engine on the web; fuel, memory, capabilities, host calls |
 | `crates/oxeon` | The Bevy plugin: loading mods, running their systems, hot reload, saving |
-| `crates/oxeon-cli`, `crates/oxeon-package` | The `oxeon` command and `oxeon.toml` |
+| `crates/oxeon-cli`, `crates/oxeon-package` | The `oxeon` command and `Oxeon.toml` |
 | `crates/oxeon-lsp`, `editors/vscode` | The language server and the VS Code extension |
 | `crates/oxeon-runner` | Runs a program as `oxeon run` does: the book's tests, and its Run buttons |
 | `examples/` | The syntax examples on oxeon.dev/examples/ |
@@ -2607,7 +2615,7 @@ cd hello
 
 ```text
 hello/
-├── oxeon.toml       the package's settings
+├── Oxeon.toml       the package's settings
 ├── .gitignore
 └── src/
     └── main.ox      the program
@@ -2633,7 +2641,7 @@ oxeon run
 
 `oxeon run` compiles the package and calls its `main` function. A program starts there. `fn main() { .. }` declares a function named `main` that takes nothing, and `println!` prints a line. (The `!` means it's a macro: it takes a format string, like `"{} apples"`, and the values for it.)
 
-### oxeon.toml
+### Oxeon.toml
 
 ```toml
 [package]
@@ -4919,7 +4927,7 @@ When a package has both, the program uses the library by the package's name, wit
 
 ### Dependencies
 
-A package uses other packages by listing them under `[dependencies]` in its `oxeon.toml`, by their folder:
+A package uses other packages by listing them under `[dependencies]` in its `Oxeon.toml`, by their folder:
 
 ```toml
 [package]
@@ -4945,11 +4953,11 @@ In a package, every name must be known. A misspelled function is error E0425, a 
 
 ### Workspaces
 
-A larger project can hold several packages in one **workspace**: a folder whose `oxeon.toml` lists them.
+A larger project can hold several packages in one **workspace**: a folder whose `Oxeon.toml` lists them.
 
 ```toml
 [workspace]
-members = ["game", "crates/*"]    # `*`: every folder in crates/ with an oxeon.toml
+members = ["game", "crates/*"]    # `*`: every folder in crates/ with an Oxeon.toml
 exclude = ["crates/experiments"]
 ```
 
@@ -4968,7 +4976,7 @@ The reference for all of this is [Packages and workspaces](https://oxeon.dev/doc
 
 Page: https://oxeon.dev/book/the-sandbox/
 
-What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in oxeon.toml.
+What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in Oxeon.toml.
 
 Every Oxeon program runs in a sandbox. That's true of a mod in a game and of a program run with `oxeon run` or built with `oxeon build`. The sandbox is why a game can load mods it has never seen, and why you can run an Oxeon program from someone you don't know.
 
@@ -5044,9 +5052,9 @@ Without randomness from outside, an Oxeon program does the same thing every time
 oxeon run --seed 42
 ```
 
-### Setting the sandbox in oxeon.toml
+### Setting the sandbox in Oxeon.toml
 
-Options on the command line are good for one run. A program that always needs more fuel, or should never use random numbers, says so in a `[sandbox]` table in its `oxeon.toml`:
+Options on the command line are good for one run. A program that always needs more fuel, or should never use random numbers, says so in a `[sandbox]` table in its `Oxeon.toml`:
 
 ```toml
 [sandbox]
@@ -5056,7 +5064,7 @@ seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]
 ```
 
-`oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `oxeon.toml` applies to every member that doesn't have its own.
+`oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `Oxeon.toml` applies to every member that doesn't have its own.
 
 A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/)).
 
@@ -5065,7 +5073,7 @@ A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabi
 - A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.
 - Fuel and a memory cap bound what a run can use.
 - A failing program stops by itself. A failing mod's call changes nothing; by default, a panic panics the game and any other failure stops the mod.
-- `[sandbox]` in `oxeon.toml` sets all of this for a package.
+- `[sandbox]` in `Oxeon.toml` sets all of this for a package.
 
 ## 18. Experimental features
 
@@ -5080,7 +5088,7 @@ Some parts of Oxeon, and of the APIs games give their mods, are **experimental**
 There are three ways to enable a feature. Choose the one that matches how long you want it:
 
 - In the code, for a crate: `#![feature(name)]` at the top of `src/main.ox` or `src/lib.ox` (or of a mod's file). Several go in one list: `#![feature(a, b)]`.
-- In `oxeon.toml`, for a package: `experimental = ["name"]` under `[package]`.
+- In `Oxeon.toml`, for a package: `experimental = ["name"]` under `[package]`.
 - On the command line, for one command: `oxeon run --experimental name` (also `check` and `build`).
 
 ```toml
@@ -5100,7 +5108,7 @@ error[E0658]: use of unstable `warp` (feature `warp`): its range may change
 4 |     warp(2.0);
   |     ^^^^
   |
-  = help: it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in oxeon.toml, or `--experimental warp`
+  = help: it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in Oxeon.toml, or `--experimental warp`
 ```
 
 Enabling a feature that doesn't exist is error E0635, which lists the ones that do. `#![feature(..)]` anywhere but the top of a crate's root file is an error too, because a feature applies to a whole crate.
@@ -5109,7 +5117,7 @@ Enabling a feature that doesn't exist is error E0635, which lists the ones that 
 
 Oxeon's own language has no experimental features at the moment. New parts of the language will start out as features, and the [reference](https://oxeon.dev/docs/latest/experimental-features/) lists them.
 
-Games are the other source. A game can mark parts of the Oxeon code it gives its mods with `#[unstable(feature = "..", reason = "..")]`. Its documentation says what the features are, and the language server completes their names in `oxeon.toml` and `#![feature(..)]`.
+Games are the other source. A game can mark parts of the Oxeon code it gives its mods with `#[unstable(feature = "..", reason = "..")]`. Its documentation says what the features are, and the language server completes their names in `Oxeon.toml` and `#![feature(..)]`.
 
 ### Summary
 
@@ -5637,7 +5645,7 @@ It knows a whole package at once, and a mod's game:
 - Symbol search across the workspace, the outline, and the call hierarchy.
 - Quick fixes: a misspelled name, an unused variable, an import for a name defined elsewhere, a struct literal's missing fields, a `match`'s missing variants.
 - **Run** and **Check** above a package's `main`, which run the `oxeon` command in a terminal.
-- `oxeon.toml`: problems as you type, completion of its tables, keys and values, and each key's docs on hover.
+- `Oxeon.toml`: problems as you type, completion of its tables, keys and values, and each key's docs on hover.
 
 ### The formatter
 

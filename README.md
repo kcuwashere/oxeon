@@ -52,7 +52,7 @@ The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
 |---|---|
 | [`oxeon`](crates/oxeon) | The Bevy plugin, which is the crate games depend on |
 | [`oxeon-shim`](crates/oxeon-shim) | The mod API implemented natively in Rust |
-| [`oxeon-package`](crates/oxeon-package) | `oxeon.toml`: packages, dependencies and workspaces |
+| [`oxeon-package`](crates/oxeon-package) | `Oxeon.toml`: packages, dependencies and workspaces |
 | [`oxeon-cli`](crates/oxeon-cli) | The `oxeon` command-line tool: compiler and package manager |
 | [`oxeon-lsp`](crates/oxeon-lsp) | Language server |
 | [`editors/vscode`](editors/vscode) | VS Code extension |

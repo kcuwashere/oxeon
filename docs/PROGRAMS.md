@@ -34,7 +34,7 @@ How Oxeon packages become real programs: command-line tools and small games that
 
 - **A program's fuel.** `[sandbox] fuel` is per call today. Programs get `fuel = "unlimited"`, never available to mods: the program runs until it returns or is stopped. A finite budget stays the default, so a program built from someone else's package can't spin forever unless it says so.
 - **A freeing allocator.** A long `main` needs memory it can give back: a free-list allocator for programs, with `Drop` (both are in STD.md's order, step 5). Mods keep the per-call arena.
-- **Frames in executables.** A package can describe a frame loop in `oxeon.toml`, which the executable runs as `oxeon run --frames`/`--fps` does:
+- **Frames in executables.** A package can describe a frame loop in `Oxeon.toml`, which the executable runs as `oxeon run --frames`/`--fps` does:
 
   ```toml
   [run]

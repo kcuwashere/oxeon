@@ -15,7 +15,7 @@ cd hello
 
 ```text
 hello/
-├── oxeon.toml       the package's settings
+├── Oxeon.toml       the package's settings
 ├── .gitignore
 └── src/
     └── main.ox      the program
@@ -41,7 +41,7 @@ oxeon run
 
 `oxeon run` compiles the package and calls its `main` function. A program starts there. `fn main() { .. }` declares a function named `main` that takes nothing, and `println!` prints a line. (The `!` means it's a macro: it takes a format string, like `"{} apples"`, and the values for it.)
 
-## oxeon.toml
+## Oxeon.toml
 
 ```toml
 [package]

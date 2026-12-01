@@ -52,7 +52,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / Getting started</p>
       <h1>3. Your first package</h1>
       <p class="doc-lede">Making a package with oxeon new, running it, and building a standalone executable.</p>
-      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#hello-world">Hello, world</a></li><li><a href="#oxeon-toml">oxeon.toml</a></li><li><a href="#the-commands">The commands</a></li><li><a href="#errors">Errors</a></li></ul></nav>
+      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#hello-world">Hello, world</a></li><li><a href="#oxeon-toml">Oxeon.toml</a></li><li><a href="#the-commands">The commands</a></li><li><a href="#errors">Errors</a></li></ul></nav>
       <article class="prose">
 <h2 id="hello-world">Hello, world</h2>
 <p>Make a package:</p>
@@ -63,7 +63,7 @@ cd hello</code></pre>
 <p><code>oxeon new</code> creates a folder with this in it:</p>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>hello/
-├── oxeon.toml       the package's settings
+├── Oxeon.toml       the package's settings
 ├── .gitignore
 └── src/
     └── main.ox      the program</code></pre>
@@ -82,7 +82,7 @@ cd hello</code></pre>
 <pre><code>oxeon run</code></pre>
 </figure>
 <p><code>oxeon run</code> compiles the package and calls its <code>main</code> function. A program starts there. <code>fn main() { .. }</code> declares a function named <code>main</code> that takes nothing, and <code>println!</code> prints a line. (The <code>!</code> means it&rsquo;s a macro: it takes a format string, like <code>"{} apples"</code>, and the values for it.)</p>
-<h2 id="oxeon-toml">oxeon.toml</h2>
+<h2 id="oxeon-toml">Oxeon.toml</h2>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>[package]
 name = "hello"

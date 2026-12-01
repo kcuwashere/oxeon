@@ -20,7 +20,7 @@ mod standalone;
     version,
     about = "The Oxeon compiler and package manager",
     long_about = "The Oxeon compiler and package manager.\n\n\
-        In a package (a folder with an `oxeon.toml`, made by `oxeon new`), `check`, `build`, \
+        In a package (a folder with an `Oxeon.toml`, made by `oxeon new`), `check`, `build`, \
         `run` and `fmt` work on the package, or on every package of a workspace. Given a \
         file, they work on that file and the modules it declares."
 )]
@@ -125,7 +125,7 @@ enum Command {
     /// With a file, calls FUNCTION (default `main`) with ARGS.
     ///
     /// The sandbox's settings come from, in order: the defaults, a
-    /// `[sandbox]` table in an `oxeon.toml` (the package's, or for a file,
+    /// `[sandbox]` table in an `Oxeon.toml` (the package's, or for a file,
     /// one next to it or in a folder above, or the one `--config` names),
     /// and these options:
     ///
@@ -852,7 +852,7 @@ struct SandboxArgs {
     /// Deny these capabilities (comma-separated)
     #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(oxeon_runtime::Capabilities::NAMES))]
     deny: Vec<String>,
-    /// Read sandbox settings from this file instead of looking for `oxeon.toml`
+    /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
     /// Print the fuel the call used, and the settings it ran with
@@ -885,14 +885,13 @@ fn parse_fps(s: &str) -> Result<f64, String> {
     }
 }
 
-/// The `oxeon.toml` for `file`: next to it, or in a folder above.
+/// The `Oxeon.toml` for `file`: next to it, or in a folder above.
 fn find_config(file: &std::path::Path) -> Option<PathBuf> {
     let start = oxeon_package::canonical(file).ok()?;
     start
         .ancestors()
         .skip(1)
-        .map(|d| d.join("oxeon.toml"))
-        .find(|p| p.is_file())
+        .find_map(|d| oxeon_package::manifest_in(d).ok().flatten())
 }
 
 /// The sandbox `oxeon run` uses for `file`, and where its settings came from.

@@ -1,5 +1,5 @@
 //! Experimental features: `#[unstable]` items in a prelude need
-//! `#![feature(..)]`, `experimental` in oxeon.toml, or `--experimental`.
+//! `#![feature(..)]`, `experimental` in Oxeon.toml, or `--experimental`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ fn unstable_items_need_their_feature() {
             "use of unstable `engage` (feature `warp`) [engage]",
         ]
     );
-    // Enabled in the file, or by the command line / oxeon.toml.
+    // Enabled in the file, or by the command line / Oxeon.toml.
     assert_eq!(
         errors(&format!("#![feature(warp)]\n{uses}"), &[]),
         Vec::<String>::new()
@@ -74,7 +74,7 @@ fn the_help_says_how_to_enable_it() {
     assert_eq!(
         errors[0].help,
         [
-            "it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = [\"warp\"]` in `[package]` in oxeon.toml, or `--experimental warp`"
+            "it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = [\"warp\"]` in `[package]` in Oxeon.toml, or `--experimental warp`"
         ]
     );
 }
@@ -87,7 +87,7 @@ fn unknown_features_are_errors() {
     );
     assert_eq!(
         errors("pub fn f() {}\n", &["hyperdrive"]),
-        ["unknown feature `hyperdrive` (enabled in oxeon.toml or with --experimental) []"]
+        ["unknown feature `hyperdrive` (enabled in Oxeon.toml or with --experimental) []"]
     );
     let Err(errors) = compile_with_options(
         "#![feature(hyperdrive)]\npub fn f() {}\n",

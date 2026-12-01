@@ -1,4 +1,4 @@
-//! `oxeon.toml`: problems as you type, completion of tables, keys,
+//! `Oxeon.toml`: problems as you type, completion of tables, keys,
 //! capabilities and features, and docs on hover.
 
 use std::path::Path;
@@ -9,14 +9,16 @@ use lsp_types::{
 };
 use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_package::schema::{self, CAPABILITIES, DEPENDENCY_KEYS, TABLES};
-use oxeon_package::{Dependency, DependencyTable, MANIFEST, Manifest};
+use oxeon_package::{Dependency, DependencyTable, MANIFEST, Manifest, OLD_MANIFEST, manifest_in};
 use oxeon_types::features::FEATURES;
 
 use crate::line_index::LineIndex;
 
-/// Whether a document is an `oxeon.toml`.
+/// Whether a document is an `Oxeon.toml`.
 pub fn is_manifest(path: &str) -> bool {
-    path.rsplit(['/', '\\']).next() == Some(MANIFEST)
+    path.rsplit(['/', '\\'])
+        .next()
+        .is_some_and(|n| n == MANIFEST || n == OLD_MANIFEST)
 }
 
 /// A line of the file: where it starts, its text, and the table it's in.
@@ -99,7 +101,7 @@ fn string_in(text: &str, within: Span, word: &str) -> Option<Span> {
     ))
 }
 
-/// Problems in an `oxeon.toml` (at `path`, if it's a file on disk).
+/// Problems in an `Oxeon.toml` (at `path`, if it's a file on disk).
 pub fn diagnostics(text: &str, path: Option<&Path>) -> Vec<Diagnostic> {
     let manifest: Manifest = match toml::from_str(text) {
         Ok(m) => m,
@@ -112,6 +114,15 @@ pub fn diagnostics(text: &str, path: Option<&Path>) -> Vec<Diagnostic> {
     };
     let mut out = Vec::new();
     let whole = Span::new(0, 0);
+    if path.is_some_and(|p| p.file_name().is_some_and(|n| n == OLD_MANIFEST)) {
+        out.push(
+            Diagnostic::warning(
+                format!("rename this file to `{MANIFEST}`, the settings file's name now (the old name still works)"),
+                whole,
+            )
+            .with_code("old_manifest_name"),
+        );
+    }
     if let Some(package) = &manifest.package {
         if let Err(message) = oxeon_package::check_name(&package.name) {
             let span = value_span(text, "package", "name").unwrap_or(whole);
@@ -159,7 +170,7 @@ pub fn diagnostics(text: &str, path: Option<&Path>) -> Vec<Diagnostic> {
         };
         if let Some(dir) = dir {
             let folder = dir.join(path);
-            if !folder.join(MANIFEST).is_file() {
+            if !matches!(manifest_in(&folder), Ok(Some(_))) {
                 out.push(Diagnostic::error(
                     format!("there's no `{MANIFEST}` in `{path}`"),
                     span,
@@ -211,7 +222,7 @@ pub fn diagnostics(text: &str, path: Option<&Path>) -> Vec<Diagnostic> {
             if member.ends_with('*') {
                 continue;
             }
-            if !dir.join(member).join(MANIFEST).is_file() {
+            if !matches!(manifest_in(&dir.join(member)), Ok(Some(_))) {
                 out.push(Diagnostic::warning(
                     format!("there's no `{MANIFEST}` in `{member}`"),
                     string_in(text, list, member).unwrap_or(list),
@@ -440,13 +451,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("app")).unwrap();
         std::fs::create_dir_all(dir.join("tool/src")).unwrap();
-        std::fs::write(dir.join("tool/oxeon.toml"), "[package]\nname = \"tool\"\n").unwrap();
+        std::fs::write(dir.join("tool/Oxeon.toml"), "[package]\nname = \"tool\"\n").unwrap();
         std::fs::write(dir.join("tool/src/main.ox"), "fn main() {}\n").unwrap();
         let text = "[package]\nname = \"app\"\n\n[dependencies]\ngone = { path = \"../gone\" }\ntool = { path = \"../tool\" }\n";
         assert_eq!(
-            messages(text, Some(&dir.join("app/oxeon.toml"))),
+            messages(text, Some(&dir.join("app/Oxeon.toml"))),
             [
-                "there's no `oxeon.toml` in `../gone` [gone]",
+                "there's no `Oxeon.toml` in `../gone` [gone]",
                 "`../tool` has no library (`src/lib.ox`) to depend on [tool]",
             ]
         );
@@ -503,8 +514,8 @@ mod tests {
 
     #[test]
     fn manifests_are_recognized() {
-        assert!(is_manifest("/a/b/oxeon.toml"));
-        assert!(is_manifest("C:\\a\\oxeon.toml"));
+        assert!(is_manifest("/a/b/Oxeon.toml"));
+        assert!(is_manifest("C:\\a\\Oxeon.toml"));
         assert!(!is_manifest("/a/Cargo.toml"));
     }
 }

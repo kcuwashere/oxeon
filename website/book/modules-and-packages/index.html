@@ -147,7 +147,7 @@
 <p>A package can be a program (<code>src/main.ox</code>), a library (<code>src/lib.ox</code>), or both. <code>oxeon new --lib physics</code> makes a library. A library has no <code>main</code>: it&rsquo;s code for other packages to use.</p>
 <p>When a package has both, the program uses the library by the package&rsquo;s name, with <code>-</code> turned into <code>_</code>. In a package named <code>space-game</code>, <code>main.ox</code> calls <code>space_game::launch()</code>.</p>
 <h2 id="dependencies">Dependencies</h2>
-<p>A package uses other packages by listing them under <code>[dependencies]</code> in its <code>oxeon.toml</code>, by their folder:</p>
+<p>A package uses other packages by listing them under <code>[dependencies]</code> in its <code>Oxeon.toml</code>, by their folder:</p>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>[package]
 name = "asteroids"
@@ -167,10 +167,10 @@ physics = { path = "../physics" }</code></pre>
 <p>Each dependency is a crate of its own, as in Rust. Only its <code>pub</code> items are visible, and inside it <code>crate::</code> means its own root. A package sees its own dependencies but not theirs. Dependencies from a registry or a git repository aren&rsquo;t supported yet: only folders.</p>
 <p>In a package, every name must be known. A misspelled function is error E0425, a misspelled type E0412, and a path through a crate that isn&rsquo;t a dependency E0433. When a similar name exists, the error suggests it.</p>
 <h2 id="workspaces">Workspaces</h2>
-<p>A larger project can hold several packages in one <strong>workspace</strong>: a folder whose <code>oxeon.toml</code> lists them.</p>
+<p>A larger project can hold several packages in one <strong>workspace</strong>: a folder whose <code>Oxeon.toml</code> lists them.</p>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>[workspace]
-members = ["game", "crates/*"]    # `*`: every folder in crates/ with an oxeon.toml
+members = ["game", "crates/*"]    # `*`: every folder in crates/ with an Oxeon.toml
 exclude = ["crates/experiments"]</code></pre>
 </figure>
 <p>In the workspace&rsquo;s folder, <code>oxeon check</code>, <code>build</code> and <code>fmt</code> work on every member, compiling each package after the ones it depends on. <code>oxeon run -p game</code> picks which program to run. In a member&rsquo;s folder, the commands work on that member alone. All members share one <code>target</code> folder.</p>

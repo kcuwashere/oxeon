@@ -33,7 +33,7 @@ Non-goals for now: being a general-purpose language outside Bevy, self-hosting, 
 | `oxeon-runner` | Compiles a program and runs its `main`, as `oxeon run` shows it: the book's tests, and the book's Run buttons in the browser (not published) | no |
 | `oxeon` | Published crate: `OxeonPlugin`, asset loader, ECS bridge | yes |
 | `oxeon-shim` | The mod API implemented natively in Rust | yes |
-| `oxeon-package` | `oxeon.toml`: packages, path dependencies, workspaces | no |
+| `oxeon-package` | `Oxeon.toml`: packages, path dependencies, workspaces | no |
 | `oxeon-cli` | `oxeon` binary: compiler and package manager (new, init, check, build, run, fmt) | no |
 | `oxeon-lsp` | Language server (`oxeon-lsp` binary) | no |
 

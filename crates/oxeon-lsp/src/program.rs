@@ -1,5 +1,5 @@
 //! Documents that are part of a program of several files: a package's
-//! (`oxeon.toml`, `src/main.ox` or `src/lib.ox`, `mod name;`, path
+//! (`Oxeon.toml`, `src/main.ox` or `src/lib.ox`, `mod name;`, path
 //! dependencies), or a mod that declares `mod name;`.
 //!
 //! Such a document is analyzed with the whole program, laid out so that
@@ -32,7 +32,7 @@ pub struct View {
     pub load_errors: Vec<Diagnostic>,
     /// Every file of the program, the document's included.
     pub paths: Vec<PathBuf>,
-    /// Experimental features its packages enable in `oxeon.toml`.
+    /// Experimental features its packages enable in `Oxeon.toml`.
     pub experimental: Vec<String>,
 }
 

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- A package's settings file is `Oxeon.toml`, as Cargo's is `Cargo.toml`. The extension starts in a folder with one, checks it as you type, and still does both for an `oxeon.toml` (the old name), with a warning to rename it.
+
 ## 0.0.10 (preview)
 
 What 0.0.10's compiler knows, as you type.

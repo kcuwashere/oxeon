@@ -1,6 +1,6 @@
 [package]
 name = "oxeon-package"
-description = "Oxeon packages and workspaces: the oxeon.toml format, and finding a project's crates."
+description = "Oxeon packages and workspaces: the Oxeon.toml format, and finding a project's crates."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

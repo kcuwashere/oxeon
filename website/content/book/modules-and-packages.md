@@ -116,7 +116,7 @@ When a package has both, the program uses the library by the package's name, wit
 
 ## Dependencies
 
-A package uses other packages by listing them under `[dependencies]` in its `oxeon.toml`, by their folder:
+A package uses other packages by listing them under `[dependencies]` in its `Oxeon.toml`, by their folder:
 
 ```toml
 [package]
@@ -142,11 +142,11 @@ In a package, every name must be known. A misspelled function is error E0425, a 
 
 ## Workspaces
 
-A larger project can hold several packages in one **workspace**: a folder whose `oxeon.toml` lists them.
+A larger project can hold several packages in one **workspace**: a folder whose `Oxeon.toml` lists them.
 
 ```toml
 [workspace]
-members = ["game", "crates/*"]    # `*`: every folder in crates/ with an oxeon.toml
+members = ["game", "crates/*"]    # `*`: every folder in crates/ with an Oxeon.toml
 exclude = ["crates/experiments"]
 ```
 

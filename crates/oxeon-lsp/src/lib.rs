@@ -188,7 +188,7 @@ impl lsp_types::notification::Notification for SetBindings {
 /// drive it directly.
 pub struct LanguageServer {
     documents: HashMap<Uri, Document>,
-    /// Open `oxeon.toml` files, by their text.
+    /// Open `Oxeon.toml` files, by their text.
     manifests: HashMap<Uri, String>,
     /// Bindings from [`SetBindings`], used instead of a bindings file.
     bindings: Option<String>,
@@ -984,7 +984,7 @@ fn run_lenses(doc: &Document, uri: &Uri) -> Vec<lsp_types::CodeLens> {
     let Some(package) = path.parent().and_then(|p| p.parent()) else {
         return Vec::new();
     };
-    if !is_main || !package.join(oxeon_package::MANIFEST).is_file() {
+    if !is_main || !matches!(oxeon_package::manifest_in(package), Ok(Some(_))) {
         return Vec::new();
     }
     let parsed = oxeon_syntax::parse(&doc.text);
@@ -1069,7 +1069,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("oxeon-lsp-pkg-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
-        std::fs::write(dir.join("oxeon.toml"), "[package]\nname = \"shapes\"\n").unwrap();
+        std::fs::write(dir.join("Oxeon.toml"), "[package]\nname = \"shapes\"\n").unwrap();
         std::fs::write(
             dir.join("src/main.ox"),
             "mod shapes;\n\nfn main() {\n    let a = shapes::area(3);\n    println!(\"{a}\");\n}\n",
@@ -1427,7 +1427,7 @@ mod tests {
             &mut server,
             serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
         );
-        let uri = "file:///tmp/game/oxeon.toml";
+        let uri = "file:///tmp/game/Oxeon.toml";
         let open = send(
             &mut server,
             serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {

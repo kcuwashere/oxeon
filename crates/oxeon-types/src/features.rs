@@ -6,7 +6,7 @@
 //! used by code that enables `name`:
 //!
 //! - `#![feature(name)]` at the top of a crate's root file,
-//! - `experimental = ["name"]` in `[package]` in `oxeon.toml`,
+//! - `experimental = ["name"]` in `[package]` in `Oxeon.toml`,
 //! - `--experimental name` on the command line.
 //!
 //! Using it otherwise is an error (E0658), and so is enabling a feature
@@ -44,7 +44,7 @@ struct Unstable {
 
 /// Checks experimental features in `file`, whose first `own_len` bytes are
 /// the program and the rest preludes: the features its crate roots enable
-/// (and `extra`, from the command line or `oxeon.toml`) must exist, and its
+/// (and `extra`, from the command line or `Oxeon.toml`) must exist, and its
 /// uses of unstable items must be enabled.
 pub fn check(
     file: &SourceFile,
@@ -92,7 +92,7 @@ pub fn check(
             unknown(
                 name,
                 Span::new(0, 0),
-                " (enabled in oxeon.toml or with --experimental)",
+                " (enabled in Oxeon.toml or with --experimental)",
                 &mut out,
             );
         }
@@ -144,7 +144,7 @@ pub fn check(
         }
         let mut d = Diagnostic::error(message, span).with_code("E0658");
         d.help.push(format!(
-            "it's experimental: enable it with `#![feature({f})]` at the top of the crate's root file, `experimental = [\"{f}\"]` in `[package]` in oxeon.toml, or `--experimental {f}`",
+            "it's experimental: enable it with `#![feature({f})]` at the top of the crate's root file, `experimental = [\"{f}\"]` in `[package]` in Oxeon.toml, or `--experimental {f}`",
             f = u.feature
         ));
         out.push(d);
