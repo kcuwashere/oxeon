@@ -28,7 +28,7 @@ use bevy_ecs::reflect::AppTypeRegistry;
 use bevy_ecs::schedule::{ScheduleLabel, SystemSet};
 use bevy_ecs::system::{ParamBuilder, QueryParamBuilder, SystemChangeTick};
 use bevy_ecs::world::{FilteredEntityMut, FilteredEntityRef};
-use bevy_reflect::{PartialReflect, TypeRegistry};
+use bevy_reflect::TypeRegistry;
 use bevy_time::Time;
 use oxeon_compiler::{Layout, SystemInfo, SystemParam};
 use oxeon_runtime::{HostCall, Value};
@@ -135,24 +135,25 @@ struct QuerySpec {
 
 /// A mutable component (or resource) to copy back after the call, if the
 /// system changed it.
-struct WriteBack {
+/// Unchanged values aren't written back, so they aren't marked as changed:
+/// the call's data before it ran is still in the buffer it was copied from.
+struct WriteBack<'a> {
     query: usize,
     entity: Entity,
-    component: ComponentRef,
+    component: &'a ComponentRef,
     offset: usize,
-    layout: Layout,
-    /// The bytes before the call: unchanged values aren't written back, so
-    /// they aren't marked as changed.
-    before: Vec<u8>,
+    layout: &'a Layout,
 }
 
 /// A checked write, ready to apply.
-enum Write {
+enum Write<'a> {
+    /// The game's component: its changed bytes, read into it in place.
     Host {
         query: usize,
         entity: Entity,
-        component: ComponentRef,
-        value: Box<dyn PartialReflect>,
+        reflect: &'a bevy_ecs::reflect::ReflectComponent,
+        layout: &'a Layout,
+        bytes: Vec<u8>,
     },
     Mod {
         query: usize,
@@ -584,10 +585,9 @@ impl Call<'_, '_, '_, '_, '_> {
                                         write_backs.push(WriteBack {
                                             query: *query,
                                             entity: *entity,
-                                            component: component.clone(),
+                                            component,
                                             offset: at,
-                                            layout: layout.clone(),
-                                            before: buf[at..at + size].to_vec(),
+                                            layout,
                                         });
                                     }
                                 }
@@ -663,35 +663,38 @@ impl Call<'_, '_, '_, '_, '_> {
         // so one that fails here changes nothing either.
         let checked = (|| -> Result<Vec<Write>, String> {
             let mut writes = Vec::new();
+            // The call's data as it left it, read once.
+            let after = if write_backs.is_empty() {
+                Vec::new()
+            } else {
+                instance
+                    .read_memory(base, buf.len())
+                    .map_err(|e| e.to_string())?
+            };
             for wb in write_backs {
-                let bytes = instance
-                    .read_memory(base + wb.offset, wb.layout.size as usize)
-                    .map_err(|e| e.to_string())?;
-                if bytes == wb.before {
+                let range = wb.offset..wb.offset + wb.layout.size as usize;
+                let bytes = &after[range.clone()];
+                if bytes == &buf[range] {
                     continue;
                 }
+                let bytes = bytes.to_vec();
                 match wb.component {
-                    ComponentRef::Host { ref reflect, .. } => {
-                        let e = queries[wb.query]
-                            .get(wb.entity)
-                            .map_err(|_| "a component disappeared")?;
-                        let current = reflect.reflect(e).ok_or("a component disappeared")?;
-                        let mut value = current
-                            .reflect_clone()
-                            .map_err(|e| e.to_string())?
-                            .into_partial_reflect();
-                        read_fields(value.as_mut(), &wb.layout, &m.layouts, &bytes)?;
+                    ComponentRef::Host { reflect, .. } => {
+                        // Its fields were read through this layout when the
+                        // call started, so only their values can be wrong.
+                        bridge::check_values(wb.layout, &m.layouts, &bytes)?;
                         writes.push(Write::Host {
                             query: wb.query,
                             entity: wb.entity,
-                            component: wb.component.clone(),
-                            value,
+                            reflect,
+                            layout: wb.layout,
+                            bytes,
                         });
                     }
                     ComponentRef::Mod { id, .. } => writes.push(Write::Mod {
                         query: wb.query,
                         entity: wb.entity,
-                        id,
+                        id: *id,
                         bytes,
                     }),
                 }
@@ -710,16 +713,23 @@ impl Call<'_, '_, '_, '_, '_> {
                 Write::Host {
                     query,
                     entity,
-                    component: ComponentRef::Host { reflect, .. },
-                    value,
+                    reflect,
+                    layout,
+                    bytes,
                 } => {
                     if let Ok(mut e) = queries[query].get_mut(entity)
                         && let Some(mut target) = reflect.reflect_mut(&mut e)
                     {
-                        let _ = target.try_apply(value.as_ref());
+                        // Checked above: the fields match and the values
+                        // are valid, so this can't stop halfway.
+                        let _ = read_fields(
+                            target.as_partial_reflect_mut(),
+                            layout,
+                            &m.layouts,
+                            &bytes,
+                        );
                     }
                 }
-                Write::Host { .. } => {}
                 Write::Mod {
                     query,
                     entity,

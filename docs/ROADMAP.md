@@ -92,7 +92,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
 - [x] The prelude's functions are type-checked as the program uses them (`check_with`): its own functions, then what they name, the methods code generation calls on the types its values have, and the impls of the trait methods it calls for those types
 - [x] Cache the parsed prelude across compiles (parsed once per host prelude, at a place past the program; a small mod's compile from about 10 ms to 6.5 ms)
-- [ ] Cache the resolved prelude too (resolving it is about 4 ms of the 6.5: the resolver's state borrows the AST, and the program and prelude share the root module)
+- [ ] Cache the resolved prelude too: compiling a mod takes 11.5 ms, up from 6.6 ms in 0.0.10 as the standard library made the prelude half as big again, and resolving the prelude is about 5 ms of it (the resolver's state borrows the AST, and the program and prelude share the root module)
 - [x] Text: `&str` (literals in the module's data segment) and the prelude's `String`; `str`, `String` and `char` methods in Oxeon; `format!` filled in by the host from a custom section of messages; text log arguments copied out of the mod's memory; `Debug` for `Vec`s
 - [x] Arrays (`[T; N]`, laid out like tuples): literals, `[x; N]` with constant lengths, bounds-checked indexing, `for` loops, patterns, `Debug`, comparison, `clone`, and `Vec`'s methods
 - [x] Slices (`&[T]`, `&mut [T]`): from `Vec`s and arrays, `&v[a..b]` and `&s[a..b]` with Rust's panics, indexing, `for`, patterns, printing, comparison, `split_at`, `windows`, `chunks`
@@ -219,7 +219,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 - [x] Mod systems as real Bevy systems (M4), so Bevy runs them in parallel with the game's and each other's, with Bevy's rules for order; a pool of instances per mod; commands applied together at the sync point; reloading by system set
 - [x] A warning for two systems of a mod whose data conflicts and that have no order between them
-- [ ] A mod system's cost per row back to 0.0.10's (about 15% more since they became Bevy systems): write changed fields in place instead of cloning each component through reflection
+- [x] A mod system's cost per row back to 0.0.10's: changed fields are written in place, and nothing is cloned per row (now about 3× faster than 0.0.10)
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
 - [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena
 - [ ] `Send` and `Sync` in the type checker
