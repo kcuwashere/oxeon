@@ -50,6 +50,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
 - [ ] Lifetimes in signatures (references returned or stored across functions are checked conservatively)
 - [ ] Drop elaboration
+- [ ] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))
+- [ ] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed); an error type so follow-on errors aren't reported
+- [ ] Diagnostics: fixes for the common mistakes (`.to_string()`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
+- [ ] Unknown methods on the prelude's types as errors in lone files; E0618, `overflowing_literals`, E0317
+- [ ] Parser diagnostics: a missing `;` after the expression, unclosed and mismatched delimiters at their opening, recovery at statement and item boundaries
 
 ## M3: Codegen
 
@@ -164,7 +169,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 ## M6: Tooling
 
-> The `oxeon` command, packages, the language server, the VS Code extension, the book and the playground ([PROGRAMS.md](PROGRAMS.md) for standalone programs).
+> The `oxeon` command, packages, the language server, the VS Code extension, the book and the playground ([PROGRAMS.md](PROGRAMS.md) for standalone programs, [DIAGNOSTICS.md](DIAGNOSTICS.md) for errors).
 
 - [x] Language server (`oxeon-lsp`): parser diagnostics, document outline, folding
 - [x] VS Code extension (`editors/vscode`): highlighting, LSP client
@@ -202,6 +207,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Long-running programs: `fuel = "unlimited"` for programs (never mods), and `[run]` frame loops (`function`, `fps`) in executables
 - [ ] `oxeon build --target <triple>`, with each release's runners downloaded and checked against its checksums
 - [ ] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
+- [ ] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode)
+- [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
+- [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
+- [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
 
 ## M7: Threads
 
