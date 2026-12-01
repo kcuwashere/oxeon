@@ -461,6 +461,10 @@ pub struct TypeckResults {
     /// (`T: Into<i64>`): the target's `from` functions, with the type each
     /// takes, for each instance to pick from once `T` is known.
     pub generic_into: HashMap<Span, Vec<(DefId, Ty)>>,
+    /// For each function with reference parameters, which of its arguments'
+    /// borrows (`self` first) its result may hold, from its signature's
+    /// lifetimes; the borrow checker follows a call's loans by it.
+    pub result_borrows: HashMap<DefId, Vec<bool>>,
     /// `x?` whose error the function's error type is made `From`, by the
     /// `?` expression's span: that `from`, and its type arguments.
     pub try_conversions: HashMap<Span, (DefId, Vec<Ty>)>,
@@ -544,6 +548,7 @@ fn check_bodies(
         trait_generics: tables.trait_generics.clone(),
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
+        result_borrows: tables.result_borrows.clone(),
         ..TypeckResults::default()
     };
     let mut bodies = Bodies {
@@ -596,6 +601,8 @@ pub struct CheckedLibrary {
     supertraits: HashMap<DefId, Vec<DefId>>,
     proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
     assoc_type_bounds: HashMap<DefId, Vec<DefId>>,
+    adt_lifetimes: HashSet<DefId>,
+    result_borrows: HashMap<DefId, Vec<bool>>,
 }
 
 /// Collects the signatures of the library's module (`items`), resolved as
@@ -643,6 +650,8 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         supertraits: tables.supertraits.clone(),
         proj_bounds: tables.proj_bounds.clone(),
         assoc_type_bounds: tables.assoc_type_bounds.clone(),
+        adt_lifetimes: tables.adt_lifetimes.clone(),
+        result_borrows: tables.result_borrows.clone(),
     }
 }
 
@@ -697,6 +706,8 @@ impl Tables<'_> {
             .extend(lib.proj_bounds.iter().map(|(k, v)| (*k, v.clone())));
         self.assoc_type_bounds
             .extend(lib.assoc_type_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.result_borrows
+            .extend(lib.result_borrows.iter().map(|(k, v)| (*k, v.clone())));
     }
 }
 
@@ -724,6 +735,7 @@ pub fn check_on(
     };
     let mut tables = Tables::new(res);
     tables.adt_generics = library.adt_generics.clone();
+    tables.adt_lifetimes = library.adt_lifetimes.clone();
     adt_generics(before, &mut tables);
     adt_generics(after, &mut tables);
     let mut collect = Collect {
@@ -796,6 +808,10 @@ struct Tables<'a> {
     trait_bounds: HashMap<DefId, Vec<DefId>>,
     /// Each trait's supertraits (`trait Greeter: Named`), as written.
     supertraits: HashMap<DefId, Vec<DefId>>,
+    /// The structs and enums with lifetime parameters (`struct View<'a>`).
+    adt_lifetimes: HashSet<DefId>,
+    /// [`TypeckResults::result_borrows`].
+    result_borrows: HashMap<DefId, Vec<bool>>,
     /// Bounds on a parameter's associated type, from a `where` clause
     /// (`where I::Item: Named`), by (parameter, associated type).
     proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
@@ -1007,6 +1023,7 @@ mod fmt;
 mod infer;
 mod items;
 mod lazy;
+mod lifetimes;
 mod ops;
 mod pat;
 mod structs;

@@ -34,11 +34,22 @@ impl Builder<'_> {
         }
     }
 
-    /// Closes the innermost scope, dropping what it holds in reverse order.
+    /// Opens a scope.
+    pub(super) fn push_scope(&mut self) {
+        self.drop_scopes.push(Vec::new());
+        self.live_scopes.push(Vec::new());
+    }
+
+    /// Closes the innermost scope, dropping what it holds in reverse order;
+    /// its variables' lives end there.
     pub(super) fn pop_scope(&mut self) {
         let scope = self.drop_scopes.pop().unwrap_or_default();
         for local in scope.into_iter().rev() {
             self.emit_drop(local);
+        }
+        let at = self.blocks[self.current.index()].statements.len();
+        for local in self.live_scopes.pop().unwrap_or_default() {
+            self.dead.push((local, self.current, at, self.span));
         }
     }
 

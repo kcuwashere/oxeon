@@ -48,7 +48,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ## Lifetimes
 
-Lifetime annotations (`fn f<'a>(x: &'a T) -> &'a T`) are accepted but not yet used. Without them, references returned from functions or kept in structs are checked conservatively, so some code Rust accepts is refused.
+Lifetimes in signatures (written, or elided by Rust's rules) decide what a call's result borrows, and a borrow can't outlive its variable. A function's own body isn't checked against its lifetimes yet, so a function returning a reference with the wrong lifetime is accepted where Rust refuses it.
 
 ## Iterators
 

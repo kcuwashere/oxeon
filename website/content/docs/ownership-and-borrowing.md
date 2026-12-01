@@ -104,6 +104,12 @@ Different from Rust, for now:
 
 `&mut` query items and `ResMut` follow the same rules: a system gets the data it asked for, and the host writes back only what it took as `&mut` (and only values that changed).
 
+## Lifetimes
+
+- **What a call returns borrows what its signature says.** `fn longest<'a>(a: &'a str, b: &'a str) -> &'a str` borrows both arguments; `fn pick<'a, 'b>(a: &'a str, b: &'b str) -> &'a str` only `a`. Left out, lifetimes follow Rust's elision rules: a result borrows `&self`, or the only reference parameter, and `fn next(&mut self) -> Option<Self::Item>` doesn't borrow the iterator itself.
+- **A borrow can't outlive its variable** (E0597): `let w; { let s = String::from("a"); w = &s; } println!("{}", w);` is an error, at the end of `s`'s block.
+- **`let x;`** declares a variable to assign later: its first assignment on each path initializes it (no `mut` needed), a second is an error, and using it before it's assigned on every path is E0381.
+
 ## Not yet
 
-Lifetime annotations in signatures (`fn f<'a>(x: &'a T) -> &'a T`) are planned; until then, references returned from functions or stored in structs are checked conservatively.
+A function's own body isn't checked against its lifetimes yet (returning `b` from `pick` above isn't refused), and a returned reference without a lifetime to borrow from isn't E0106.

@@ -306,6 +306,14 @@ pub struct Body {
     pub locals: Vec<LocalDecl>,
     pub arg_count: usize,
     pub blocks: Vec<BlockData>,
+    /// Where each variable declared without a value (`let x;`) starts out
+    /// uninitialized: its block, and the statement it comes before. Its
+    /// first assignment initializes it.
+    pub uninit: Vec<(Local, BasicBlock, usize)>,
+    /// Where each variable's scope ends (its block's end): its block, the
+    /// statement it comes before, and the end's span. A borrow of it can't
+    /// be used after (E0597).
+    pub dead: Vec<(Local, BasicBlock, usize, Span)>,
 }
 
 #[derive(Debug, Clone)]
@@ -632,6 +640,19 @@ pub enum Terminator {
 }
 
 impl Terminator {
+    /// Where a call puts its result.
+    pub fn dest(&self) -> Option<&Place> {
+        match self {
+            Terminator::CallDyn { dest, .. }
+            | Terminator::Intrinsic { dest, .. }
+            | Terminator::CallClosure { dest, .. }
+            | Terminator::CallPointer { dest, .. }
+            | Terminator::Call { dest, .. }
+            | Terminator::HostCall { dest, .. } => Some(dest),
+            _ => None,
+        }
+    }
+
     pub fn successors(&self) -> Vec<BasicBlock> {
         match self {
             Terminator::Goto(t) => vec![*t],

@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Language</p>
       <h1>Ownership and borrowing</h1>
       <p class="doc-lede">Oxeon follows Rust&rsquo;s ownership rules: moves, Copy types, shared and mutable borrows, checked by a borrow checker with non-lexical lifetimes.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#moves-and-copies">Moves and copies</a></li><li><a href="#borrowing">Borrowing</a></li><li><a href="#box">Box</a></li><li><a href="#drop">Drop</a></li><li><a href="#in-systems">In systems</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#moves-and-copies">Moves and copies</a></li><li><a href="#borrowing">Borrowing</a></li><li><a href="#box">Box</a></li><li><a href="#drop">Drop</a></li><li><a href="#in-systems">In systems</a></li><li><a href="#lifetimes">Lifetimes</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
       <article class="prose">
 <p>Oxeon has Rust&rsquo;s ownership model, checked by a borrow checker as you type. Code that the borrow checker accepts in Rust behaves the same way in Oxeon.</p>
 <h2 id="moves-and-copies">Moves and copies</h2>
@@ -130,8 +130,10 @@
 <ul><li>A value partly moved out of (<code>let n = s.name;</code>) counts as moved: its other fields aren&rsquo;t dropped.</li><li>A panic doesn&rsquo;t unwind, so drops don&rsquo;t run then (as Rust with <code>panic = "abort"</code>).</li><li><code>Vec</code>, <code>String</code>, <code>HashMap</code> and the other collections don&rsquo;t drop their elements yet. That comes with freeing their memory (see the <a href="https://github.com/kcuwashere/oxeon/blob/main/docs/MEMORY.md">memory plan</a>).</li></ul>
 <h2 id="in-systems">In systems</h2>
 <p><code>&amp;mut</code> query items and <code>ResMut</code> follow the same rules: a system gets the data it asked for, and the host writes back only what it took as <code>&amp;mut</code> (and only values that changed).</p>
+<h2 id="lifetimes">Lifetimes</h2>
+<ul><li><strong>What a call returns borrows what its signature says.</strong> <code>fn longest&lt;'a&gt;(a: &amp;'a str, b: &amp;'a str) -&gt; &amp;'a str</code> borrows both arguments; <code>fn pick&lt;'a, 'b&gt;(a: &amp;'a str, b: &amp;'b str) -&gt; &amp;'a str</code> only <code>a</code>. Left out, lifetimes follow Rust&rsquo;s elision rules: a result borrows <code>&amp;self</code>, or the only reference parameter, and <code>fn next(&amp;mut self) -&gt; Option&lt;Self::Item&gt;</code> doesn&rsquo;t borrow the iterator itself.</li><li><strong>A borrow can&rsquo;t outlive its variable</strong> (E0597): <code>let w; { let s = String::from("a"); w = &amp;s; } println!("{}", w);</code> is an error, at the end of <code>s</code>&rsquo;s block.</li><li>**<code>let x;</code>** declares a variable to assign later: its first assignment on each path initializes it (no <code>mut</code> needed), a second is an error, and using it before it&rsquo;s assigned on every path is E0381.</li></ul>
 <h2 id="not-yet">Not yet</h2>
-<p>Lifetime annotations in signatures (<code>fn f&lt;'a&gt;(x: &amp;'a T) -&gt; &amp;'a T</code>) are planned; until then, references returned from functions or stored in structs are checked conservatively.</p>
+<p>A function&rsquo;s own body isn&rsquo;t checked against its lifetimes yet (returning <code>b</code> from <code>pick</code> above isn&rsquo;t refused), and a returned reference without a lifetime to borrow from isn&rsquo;t E0106.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/structs-and-enums/">&larr; Structs and enums</a><a href="/docs/latest/traits-and-generics/">Traits and generics &rarr;</a></nav>
       </div>
