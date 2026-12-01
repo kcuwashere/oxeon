@@ -22,7 +22,7 @@ pub mod build;
 mod pretty;
 
 pub use adt::AdtTable;
-pub use build::{build, build_closure, build_fn, collect_consts};
+pub use build::{build, build_closure, build_fallible_system, build_fn, collect_consts};
 
 use std::collections::HashMap;
 

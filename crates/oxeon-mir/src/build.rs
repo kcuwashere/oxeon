@@ -43,6 +43,86 @@ pub fn build(
     Ok(b.finish(value, &ret, params.len()))
 }
 
+/// Lowers a system that returns `Result<(), E>` (`ret`) as one that returns
+/// nothing: an `Err` is reported to the host with its `Display` text
+/// (a [`format::Level::Failure`] message), after what the system did,
+/// which stays, as in Bevy.
+pub fn build_fallible_system(
+    cx: &Context,
+    body: &ast::Block,
+    params: &[(DefId, Ty)],
+    ret: Ty,
+    subst: &HashMap<DefId, Ty>,
+) -> Result<Body> {
+    let Ty::Adt(result_def, args) = &ret else {
+        return Err("returns something other than a `Result`".to_owned());
+    };
+    let err_ty = args
+        .get(1)
+        .cloned()
+        .ok_or("returns a `Result` without an error type")?;
+    let mut b = Builder::new(cx, Ty::Unit, subst);
+    for (def, ty) in params {
+        let local = b.new_var(ty.clone(), *def);
+        b.vars.insert(*def, local);
+    }
+    let result = b.temp(ret.clone());
+    b.ret_local = result;
+    let value = b.block(body)?;
+    b.assign(Place::local(result), Rvalue::Use(value));
+    // Every way out of the body (the end, `return`, `?`) goes through the
+    // check.
+    let check = b.new_block();
+    b.goto(check);
+    for block in &mut b.blocks {
+        if matches!(block.terminator, Some(Terminator::Return)) {
+            block.terminator = Some(Terminator::Goto(check));
+        }
+    }
+    b.current = check;
+    let variants = b
+        .adts
+        .enums
+        .get(result_def)
+        .ok_or("returns a `Result` it can't lay out")?;
+    let (err_def, err_index) = variants
+        .iter()
+        .enumerate()
+        .find(|(_, (v, _))| b.res.def(*v).name == "Err")
+        .map(|(i, (v, _))| (*v, i))
+        .ok_or("returns an unusual `Result`")?;
+    let discr = b.rvalue_temp(
+        Ty::Int(IntTy::U32),
+        Rvalue::Discriminant(Place::local(result)),
+    );
+    let failed = b.new_block();
+    let done = b.new_block();
+    b.terminate(Terminator::SwitchInt {
+        discr,
+        targets: vec![(err_index as u128, failed)],
+        otherwise: done,
+    });
+    b.current = failed;
+    let mut error = Place::local(result);
+    error.projection.push(Projection::Downcast(err_def));
+    error.projection.push(Projection::Field {
+        name: "0".to_owned(),
+        ty: err_ty.clone(),
+    });
+    let mut out = LogArgs::default();
+    b.log_value(error, &err_ty, &format::Spec::default(), 0, &mut out)?;
+    let site = format::Site {
+        level: format::Level::Failure,
+        pieces: out.pieces,
+        span: None,
+    };
+    let kinds = out.kinds;
+    b.host_call(HostFn::Log { site, kinds }, out.operands, Ty::Unit);
+    b.goto(done);
+    b.current = done;
+    Ok(b.finish(Operand::unit(), &Ty::Unit, params.len()))
+}
+
 /// Lowers the body of the closure with this id as a function: its first
 /// parameter is the closure value (its captures, by value), then the
 /// closure's own parameters.
@@ -246,6 +326,9 @@ struct Builder<'a> {
     span: Span,
     /// The place being lowered is written to (for `v[i] = ..`).
     writing: bool,
+    /// Where `return` and `?` put the function's value: its return place,
+    /// or for a system returning a `Result`, a local the host never sees.
+    ret_local: Local,
 }
 
 impl<'a> Builder<'a> {
@@ -273,6 +356,7 @@ impl<'a> Builder<'a> {
             captured: HashMap::new(),
             span: Span::default(),
             writing: false,
+            ret_local: Local::RETURN,
         }
     }
 
@@ -1154,8 +1238,8 @@ impl Builder<'_> {
             ExprKind::Return(value) => {
                 if let Some(v) = value {
                     let v = self.expr(v)?;
-                    if has_value(&self.locals[0].ty) {
-                        self.assign(Place::local(Local::RETURN), Rvalue::Use(v));
+                    if has_value(&self.locals[self.ret_local.index()].ty) {
+                        self.assign(Place::local(self.ret_local), Rvalue::Use(v));
                     }
                 }
                 self.terminate(Terminator::Return);
@@ -1699,7 +1783,7 @@ impl Builder<'_> {
                         .iter()
                         .map(|t| self.types.normalize(&t.subst(&self.subst)))
                         .collect();
-                    let ret = self.locals[Local::RETURN.index()].ty.clone();
+                    let ret = self.locals[self.ret_local.index()].ty.clone();
                     let Ty::Adt(_, rargs) = ret else {
                         return Err(
                             "uses `?` in a function that doesn't return a `Result`".to_owned()
@@ -1713,7 +1797,7 @@ impl Builder<'_> {
             fields.push(("0".to_owned(), error));
         }
         self.assign(
-            Place::local(Local::RETURN),
+            Place::local(self.ret_local),
             Rvalue::Aggregate(AggregateKind::Variant(fail_def, fail_index), fields),
         );
         self.terminate(Terminator::Return);

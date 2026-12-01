@@ -24,6 +24,10 @@ pub enum Level {
     /// `panic!`, `unreachable!`, `todo!` and `unimplemented!`: the message
     /// the program stops with.
     Panic,
+    /// A system's `Err`: the error's `Display` text, which the host reports.
+    /// Sent like a panic's message (through the `panic` import), but the
+    /// call then returns normally. No macro has this level.
+    Failure,
     /// `format!`: the text, as a `String` for the program.
     Format,
     /// `write!(f, ..)` and `writeln!(f, ..)`: the text, written to `f` (a
@@ -71,6 +75,7 @@ impl Level {
             Level::Print => "print",
             Level::EPrint => "eprint",
             Level::Panic => "panic",
+            Level::Failure => "failure",
             Level::Format => "format",
             Level::Write => "write",
             Level::Assert => "assert",

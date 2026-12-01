@@ -47,9 +47,44 @@ pub fn plugin(app: &mut App) {
 
 A system can also take no parameters at all.
 
+## Systems that fail
+
+A system can return `Result<(), E>`, as in Bevy, and use `?`. An `Err` isn't a crash: what the system did before it (components it changed, commands, messages) stays, and the game gets the error's `Display` text in a `ModReport::Failed` (kind `ModFailureKind::Error`). What happens next is the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails), as for a panic: by default the system runs again next frame, and is disabled after 3 failures in a row.
+
+```oxeon
+use std::fmt;
+
+struct TooLow {
+    hp: f32,
+}
+
+impl fmt::Display for TooLow {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "health {} is too low", self.hp)
+    }
+}
+
+fn check(hp: f32) -> Result<f32, TooLow> {
+    if hp < 1.0 { Err(TooLow { hp }) } else { Ok(hp) }
+}
+
+fn drain(mut q: Query<&mut Health>) -> Result<(), TooLow> {
+    for mut h in &mut q {
+        h.current = check(h.current - 0.5)?;
+    }
+    Ok(())
+}
+
+pub fn plugin(app: &mut App) {
+    app.add_systems(Update, drain);
+}
+```
+
+The error type is anything with `Display`: a `String`, `&str`, or your own type with `impl fmt::Display`. Rust's `bevy::ecs::error::Result` (`Result` without arguments, holding any error) isn't there yet.
+
 ## How systems run
 
-Each frame, the plugin copies what a system asks for into the mod's memory, calls it with a fresh fuel budget, then writes back what it took as `&mut` (only values that changed, so `Changed` filters stay accurate), sends its messages and applies its commands. A system that traps or runs out of fuel disables the mod; the game keeps running. See [Sandbox architecture](/docs/latest/sandbox/).
+Each frame, the plugin copies what a system asks for into the mod's memory, calls it with a fresh fuel budget, then writes back what it took as `&mut` (only values that changed, so `Changed` filters stay accurate), sends its messages and applies its commands. A call that traps (a panic) or runs out of fuel or memory changes nothing; the game keeps running, and its [failure policy](/docs/latest/sandbox/#when-a-mod-fails) decides whether the system runs again.
 
 ## Not yet
 
