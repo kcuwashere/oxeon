@@ -122,10 +122,13 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Res<T>`, `ResMut<T>` and `Query<..>` as built-in system parameter types; `Res<Time>`
 - [x] Mod systems run in `Startup` and `Update`, from `add_systems` in the mod's `plugin` function
 - [x] A trapped mod, or one out of fuel, is disabled without affecting the game
-- [x] The game decides what a failure does (`ModFailurePolicy`: skip the call, disable the system or the mod; by default a system is disabled after 3 failures in a row), with the kind of failure (panic, out of fuel, out of memory, trap) in `ModReport::Failed`, and `EnableMod` / `RestartMod`
+- [x] The game decides what a failure does (`ModFailurePolicy`: panic the game, disable the mod or the system, skip the call; by default a panic panics the game and any other failure disables the mod), with the kind of failure in `ModReport::Failed`, `ModStatus`, and `EnableMod` / `RestartMod`
+- [x] A failed call changes nothing, even when it fails while being applied (everything is checked first), and ends the mod's frame
 - [x] Demo: `cargo run -p oxeon --example regen`
-- [x] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game with its `Display` text (`ModFailureKind::Error`), what the system did stays, and the game's policy decides
+- [x] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game with its `Display` text (`ModFailureKind::Error`), changes nothing, and the game's policy decides
 - [ ] `bevy::ecs::error::Result` (`-> Result` holding any error), once there's `Box<dyn Error>`
+- [ ] A mod's frame applied all together or not at all: its systems' changes held until its last system returns
+- [ ] A mod's systems run in the order `add_systems` gives (`.chain()`, `.before`, `.after`), not the order they're written
 - [ ] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
 - [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns
 - [x] `Entity` in queries; `With` and `Without` filters

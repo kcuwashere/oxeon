@@ -49,7 +49,7 @@ A system can also take no parameters at all.
 
 ## Systems that fail
 
-A system can return `Result<(), E>`, as in Bevy, and use `?`. An `Err` isn't a crash: what the system did before it (components it changed, commands, messages) stays, and the game gets the error's `Display` text in a `ModReport::Failed` (kind `ModFailureKind::Error`). What happens next is the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails), as for a panic: by default the system runs again next frame, and is disabled after 3 failures in a row.
+A system can return `Result<(), E>`, as in Bevy, and use `?`. An `Err` is a failure the mod chose, with its own message: the game gets the error's `Display` text in a `ModReport::Failed` (kind `ModFailureKind::Error`). As for any failure, the call changes nothing: unlike in Bevy, what the system did before the `Err` is undone, so a system can't leave its work half done. What happens next is the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails): by default, the mod is disabled (not the game panicking, as for a panic). A system that wants to keep part of its work returns `Ok` and logs the problem.
 
 ```oxeon
 use std::fmt;
@@ -84,7 +84,7 @@ The error type is anything with `Display`: a `String`, `&str`, or your own type 
 
 ## How systems run
 
-Each frame, the plugin copies what a system asks for into the mod's memory, calls it with a fresh fuel budget, then writes back what it took as `&mut` (only values that changed, so `Changed` filters stay accurate), sends its messages and applies its commands. A call that traps (a panic) or runs out of fuel or memory changes nothing; the game keeps running, and its [failure policy](/docs/latest/sandbox/#when-a-mod-fails) decides whether the system runs again.
+Each frame, the plugin copies what a system asks for into the mod's memory, calls it with a fresh fuel budget, then writes back what it took as `&mut` (only values that changed, so `Changed` filters stay accurate), sends its messages and applies its commands. A call that fails (a panic, an `Err`, running out of fuel or memory) changes nothing, and the mod's later systems don't run that frame. By default a panic panics the game, as a panic in its own systems would, and any other failure disables the mod; the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails) can choose otherwise. A mod's systems run in the order they're written.
 
 ## Not yet
 

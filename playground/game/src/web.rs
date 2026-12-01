@@ -170,7 +170,7 @@ fn send_reports(mut reports: MessageReader<ModReport>) {
                 "action": match f.action {
                     FailureAction::Skip => "skip",
                     FailureAction::DisableSystem => "disable_system",
-                    FailureAction::DisableMod => "disable_mod",
+                    FailureAction::DisableMod | FailureAction::Panic => "disable_mod",
                 },
             }),
         });

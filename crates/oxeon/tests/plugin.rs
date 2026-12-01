@@ -524,6 +524,8 @@ fn drain_logs(app: &mut App) -> Vec<(LogLevel, String)> {
 #[test]
 fn mods_log_messages() {
     let mut app = game("tests");
+    // The mod stops, and the game goes on.
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
     app.world_mut().spawn(Health(2.5));
     app.world_mut()
         .spawn((Health(7.0), Transform::from_xyz(1.0, 2.0, 3.0)));
@@ -1220,6 +1222,8 @@ fn systems_that_wont_run_are_reported() {
 #[test]
 fn a_panicking_mod_says_why_and_where() {
     let mut app = game("tests");
+    // The mod stops, and the game goes on.
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
     load_source(
         &mut app,
         "fn pick(q: Query<&Health>) {\n\
@@ -1328,13 +1332,16 @@ fn broken(q: Query<&Health>) {
 pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, flaky, broken)); }
 "#;
 
-/// By default, a failed call is skipped, and a system failing 3 times in a
-/// row is disabled; the mod's other systems keep running.
+/// With `DisableSystemAfter(3)`, a failed call is skipped, and a system
+/// failing 3 times in a row is disabled; the mod's other systems keep
+/// running. A failure ends the mod's frame: `broken` only runs once
+/// `flaky`, before it, stops failing.
 #[test]
 fn failing_systems_are_skipped_then_disabled() {
     use FailureAction::*;
     let mut app = game("tests");
     let e = app.world_mut().spawn(Health(0.0)).id();
+    app.insert_resource(ModFailurePolicy::DisableSystemAfter(3));
     load_source(&mut app, FLAKY);
     let seen = failures(&mut app, 8);
     let of = |name: &str| -> Vec<(u32, FailureAction)> {
@@ -1349,6 +1356,86 @@ fn failing_systems_are_skipped_then_disabled() {
     let before = health(&app, e);
     app.update();
     assert_eq!(health(&app, e), before + 1.0);
+    let status = app.world().resource::<ModStatus>();
+    let health = status.get("playground/heal.ox").expect("loaded");
+    assert!(health.running);
+    assert_eq!(health.disabled_systems, ["broken"]);
+    assert_eq!(health.failures, 5);
+    assert!(!status.all_healthy());
+}
+
+/// By default, a mod's panic panics the game, with the mod's message, as a
+/// panic in a Bevy system does.
+#[test]
+#[should_panic(
+    expected = "mod playground/heal.ox: `flaky` failed: panicked at playground/heal.ox:10:13: low: 1"
+)]
+fn by_default_a_mod_panic_panics_the_game() {
+    let mut app = game("tests");
+    app.world_mut().spawn(Health(0.0));
+    load_source(&mut app, FLAKY);
+    failures(&mut app, 3);
+}
+
+/// By default, a failure other than a panic stops the mod; so does any
+/// failure with `Always(DisableMod)`. `ModStatus` says so.
+#[test]
+fn by_default_an_error_stops_the_mod() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "fn fail() -> Result<(), String> { Err(\"no\".to_string()) }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, fail); }",
+    );
+    let seen = failures(&mut app, 3);
+    assert_eq!(seen, [("fail".to_owned(), 1, FailureAction::DisableMod)]);
+    let health = app.world().resource::<ModStatus>();
+    assert!(!health.get("playground/heal.ox").expect("loaded").running);
+}
+
+/// With `Always(DisableMod)`, a mod stops at its first failure.
+#[test]
+fn a_failing_mod_stops() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(0.0)).id();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
+    load_source(&mut app, FLAKY);
+    let seen = failures(&mut app, 3);
+    assert_eq!(seen, [("flaky".to_owned(), 1, FailureAction::DisableMod)]);
+    let stopped = health(&app, e);
+    failures(&mut app, 2);
+    assert_eq!(health(&app, e), stopped);
+    let status = app.world().resource::<ModStatus>();
+    let health = status.get("playground/heal.ox").expect("loaded");
+    assert!(!health.running);
+    assert_eq!(
+        health.last_failure.as_ref().map(|f| f.error.as_str()),
+        Some("panicked at playground/heal.ox:10:13: low: 1")
+    );
+}
+
+/// A call that fails changes nothing: neither what it wrote before failing
+/// nor what it asked for (a spawn).
+#[test]
+fn a_failed_call_changes_nothing() {
+    let mut app = game("tests");
+    // The mod stops, and the game goes on.
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
+    let e = app.world_mut().spawn(Health(3.0)).id();
+    load_source(
+        &mut app,
+        "fn heal(mut q: Query<&mut Health>, mut c: Commands) {\n\
+         \x20   for mut h in &mut q { h.0 += 1.0; }\n\
+         \x20   c.spawn(Health(9.0));\n\
+         \x20   let v = vec![1u8; 3];\n\
+         \x20   info!(\"{}\", v[5]);\n\
+         }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, heal); }",
+    );
+    next_reports(&mut app);
+    assert_eq!(health(&app, e), 3.0);
+    let count = app.world_mut().query::<&Health>().iter(app.world()).count();
+    assert_eq!(count, 1, "the spawn was dropped");
 }
 
 /// The game's policy decides; `EnableMod` runs a disabled mod again.
@@ -1429,11 +1516,13 @@ fn running_out_of_memory_is_reported() {
 }
 
 /// A system can return `Result<(), E>`: an `Err` is reported with its
-/// `Display` text, and what the system did before it stays, as in Bevy.
+/// `Display` text, and, like a panic, changes nothing: the call's writes
+/// are undone.
 #[test]
 fn systems_return_errors() {
     let mut app = game("tests");
-    let e = app.world_mut().spawn(Health(0.0)).id();
+    let fine = app.world_mut().spawn(Health(5.0)).id();
+    let low = app.world_mut().spawn(Health(0.0)).id();
     app.insert_resource(ModFailurePolicy::Always(FailureAction::Skip));
     load_source(
         &mut app,
@@ -1459,49 +1548,53 @@ fn systems_return_errors() {
             Ok(())
         }
 
+        pub fn plugin(app: &mut App) { app.add_systems(Update, heal); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        reports.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.kind == ModFailureKind::Error && f.error == "health 1 is too low")),
+        "{reports:?}"
+    );
+    // Neither entity changed, though one was healed before the `Err`.
+    assert_eq!((health(&app, fine), health(&app, low)), (5.0, 0.0));
+}
+
+/// A system without parameters returning a `Result` is also an ordinary
+/// function, which the mod's own code can call.
+#[test]
+fn result_systems_can_be_called() {
+    let mut app = game("tests");
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::Skip));
+    load_source(
+        &mut app,
+        r#"
         fn count(n: u32) -> Result<(), String> {
             if n > 0 { Err(format!("{n} left")) } else { Ok(()) }
         }
 
-        fn tick() -> Result<(), String> {
-            count(1)
-        }
-
+        // (A mod's systems run in the order they're written; a failure
+        // ends the mod's frame, so this one goes first.)
         fn calls_tick(q: Query<&Health>) {
             if let Err(e) = tick() {
                 info!("tick said: {e}");
             }
         }
 
-        pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, tick, calls_tick)); }
+        fn tick() -> Result<(), String> {
+            count(1)
+        }
+
+        pub fn plugin(app: &mut App) { app.add_systems(Update, (calls_tick, tick)); }
         "#,
     );
     let reports = next_reports(&mut app);
-    let failed: Vec<(String, ModFailureKind, String)> = reports
-        .iter()
-        .filter_map(|r| match r {
-            ModReport::Failed(f) => Some((f.system.clone(), f.kind, f.error.clone())),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        failed,
-        [
-            (
-                "heal".to_owned(),
-                ModFailureKind::Error,
-                "health 1 is too low".to_owned()
-            ),
-            (
-                "tick".to_owned(),
-                ModFailureKind::Error,
-                "1 left".to_owned()
-            ),
-        ],
+    assert!(
+        reports.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.system == "tick" && f.kind == ModFailureKind::Error && f.error == "1 left")),
         "{reports:?}"
     );
-    // The write before the `Err` stayed; the next frame is fine.
-    assert_eq!(health(&app, e), 1.0);
     let logs = drain_logs(&mut app);
     assert!(
         logs.iter().any(|(_, t)| t == "tick said: 1 left"),
@@ -1509,5 +1602,4 @@ fn systems_return_errors() {
     );
     let seen = failures(&mut app, 1);
     assert_eq!(seen, [("tick".to_owned(), 2, FailureAction::Skip)]);
-    assert_eq!(health(&app, e), 2.0);
 }

@@ -416,6 +416,28 @@ pub(crate) fn run_system(
         return Err(failure(m, &e, &calls));
     }
 
+    let calls = instance.take_host_calls();
+    // A system that returned `Err` changes nothing, as a panic doesn't:
+    // only what it logged is shown.
+    let error = HostCall::panic_in(&calls)
+        .and_then(|(site, args)| Some((m.log_sites.get(site as usize)?, args)))
+        .filter(|(site, _)| site.level == oxeon_compiler::format::Level::Failure)
+        .map(|(site, args)| oxeon_compiler::format::render(&site.pieces, args));
+    if let Some(message) = error {
+        for call in &calls {
+            if let HostCall::Log { site, args } = call {
+                log(world, m, *site, args);
+            }
+        }
+        return Err(CallFailure {
+            kind: ModFailureKind::Error,
+            message,
+        });
+    }
+
+    // Everything the call does is checked before any of it is applied, so
+    // one that fails here changes nothing either.
+    let mut writes = Vec::new();
     for wb in write_backs {
         let bytes = instance
             .read_memory(base + wb.offset, wb.layout.size as usize)
@@ -423,42 +445,149 @@ pub(crate) fn run_system(
         if bytes == wb.before {
             continue;
         }
-        match &wb.component {
+        match wb.component {
             ComponentRef::Host { reflect, .. } => {
-                let mut entity = world.entity_mut(wb.entity);
-                let mut value = reflect
-                    .reflect_mut(&mut entity)
+                let current = world
+                    .get_entity(wb.entity)
+                    .ok()
+                    .and_then(|e| reflect.reflect(e))
                     .ok_or("a component disappeared")?;
-                read_fields(
-                    value.as_partial_reflect_mut(),
-                    &wb.layout,
-                    &m.layouts,
-                    &bytes,
-                )?;
+                let mut value = current
+                    .reflect_clone()
+                    .map_err(|e| e.to_string())?
+                    .into_partial_reflect();
+                read_fields(value.as_mut(), &wb.layout, &m.layouts, &bytes)?;
+                writes.push(Write::Host {
+                    entity: wb.entity,
+                    reflect,
+                    value,
+                });
             }
             ComponentRef::Mod { id, .. } => {
-                if !write_bytes(world, wb.entity, *id, &bytes) {
+                if !world.get_entity(wb.entity).is_ok_and(|e| e.contains_id(id)) {
+                    return Err("a component disappeared".into());
+                }
+                writes.push(Write::Mod {
+                    entity: wb.entity,
+                    id,
+                    bytes,
+                });
+            }
+        }
+    }
+    check_commands(world, &registry, bindings, m, &calls)?;
+    for write in writes {
+        match write {
+            Write::Host {
+                entity,
+                reflect,
+                value,
+            } => {
+                let mut entity = world.entity_mut(entity);
+                let mut target = reflect
+                    .reflect_mut(&mut entity)
+                    .ok_or("a component disappeared")?;
+                target
+                    .try_apply(value.as_ref())
+                    .map_err(|e| e.to_string())?;
+            }
+            Write::Mod { entity, id, bytes } => {
+                if !write_bytes(world, entity, id, &bytes) {
                     return Err("a component disappeared".into());
                 }
             }
         }
     }
-    let calls = instance.take_host_calls();
-    // A system that returned `Err`: what it did stays, as in Bevy, and the
-    // error is reported.
-    let error = HostCall::panic_in(&calls)
-        .and_then(|(site, args)| Some((m.log_sites.get(site as usize)?, args)))
-        .filter(|(site, _)| site.level == oxeon_compiler::format::Level::Failure)
-        .map(|(site, args)| oxeon_compiler::format::render(&site.pieces, args));
     apply_commands(world, &registry, bindings, m, calls)?;
     m.last_run.insert(system.name.clone(), this_run);
-    match error {
-        Some(message) => Err(CallFailure {
-            kind: ModFailureKind::Error,
-            message,
-        }),
-        None => Ok(()),
+    Ok(())
+}
+
+/// A component value a system changed, checked and ready to write back.
+enum Write {
+    Host {
+        entity: Entity,
+        reflect: ReflectComponent,
+        value: Box<dyn PartialReflect>,
+    },
+    Mod {
+        entity: Entity,
+        id: ComponentId,
+        bytes: Vec<u8>,
+    },
+}
+
+/// Checks that each of a system's commands can be carried out, without
+/// carrying any out: [`apply_commands`] then can't fail halfway.
+fn check_commands(
+    world: &mut World,
+    registry: &TypeRegistry,
+    bindings: &OxeonBindings,
+    m: &LoadedMod,
+    calls: &[HostCall],
+) -> Result<(), String> {
+    // Entities the system spawns don't exist yet: a stand-in for each.
+    let mut spawned: HashMap<u64, Entity> = HashMap::new();
+    for call in calls {
+        match call {
+            HostCall::Spawn(id) => {
+                spawned.insert(*id, Entity::PLACEHOLDER);
+            }
+            HostCall::Insert {
+                component, bytes, ..
+            } => {
+                let name = m
+                    .command_components
+                    .get(*component as usize)
+                    .ok_or("a command names an unknown component")?;
+                let layout = m
+                    .layouts
+                    .get(name)
+                    .ok_or_else(|| format!("no layout for `{name}`"))?;
+                check_size(name, layout, bytes)?;
+                let mut bytes = bytes.clone();
+                resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
+                let component =
+                    ComponentRef::resolve(world, registry, bindings, &m.path, &m.layouts, name)?;
+                if let ComponentRef::Host { type_id, .. } = component {
+                    let registration = registry
+                        .get(type_id)
+                        .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                    component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
+                }
+            }
+            HostCall::Write { ty, bytes } => {
+                let name = m
+                    .command_components
+                    .get(*ty as usize)
+                    .ok_or("a message of an unknown type")?;
+                let layout = m
+                    .layouts
+                    .get(name)
+                    .ok_or_else(|| format!("no layout for `{name}`"))?;
+                check_size(name, layout, bytes)?;
+                if let Some(&type_id) = bindings.messages.get(name) {
+                    let fns = *world
+                        .resource::<MessageFnsMap>()
+                        .0
+                        .get(&type_id)
+                        .ok_or_else(|| format!("`{name}` isn't exposed as a message"))?;
+                    let registration = registry
+                        .get(type_id)
+                        .ok_or_else(|| format!("`{name}` isn't registered"))?;
+                    let mut bytes = bytes.clone();
+                    resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
+                    let value =
+                        component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
+                    if !(fns.check)(value.as_partial_reflect()) {
+                        return Err(format!("couldn't build a `{name}` message"));
+                    }
+                }
+            }
+            _ => {}
+        }
     }
+    Ok(())
 }
 
 /// Runs the mod's `plugin` function, which adds its resources (its
@@ -473,6 +602,24 @@ pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), Cal
     let result = instance.call("plugin", &[Value::I32(0)]);
     let calls = instance.take_host_calls();
     let result = result.map_err(|e| failure(m, &e, &calls));
+    // Its resources are checked before any is added.
+    if result.is_ok() {
+        for call in &calls {
+            if let HostCall::InitResource { ty } | HostCall::InsertResource { ty, .. } = call {
+                let name = m
+                    .command_components
+                    .get(*ty as usize)
+                    .ok_or("a resource of an unknown type")?;
+                let layout = m
+                    .layouts
+                    .get(name)
+                    .ok_or_else(|| format!("no layout for `{name}`"))?;
+                if let HostCall::InsertResource { bytes, .. } = call {
+                    check_size(name, layout, bytes)?;
+                }
+            }
+        }
+    }
     for call in calls {
         let resource = |ty: u32| -> Result<(String, Layout), String> {
             let name = m
@@ -1006,6 +1153,56 @@ fn spawn(mut commands: Commands) {
             }],
         );
         (world, entity, result)
+    }
+
+    /// A command that can't be carried out is found before any is: the
+    /// spawn before it doesn't happen.
+    #[test]
+    fn commands_are_checked_before_any_is_applied() {
+        let m = loaded();
+        let mut world = World::new();
+        world.init_resource::<crate::ModSpawns>();
+        let component = m
+            .command_components
+            .iter()
+            .position(|c| c == "Pos")
+            .expect("`Pos` is used in a command") as u32;
+        let before = world.entities().len();
+        let spawned = PROVISIONAL | 1;
+        let calls = vec![
+            HostCall::Spawn(spawned),
+            HostCall::Insert {
+                entity: spawned,
+                component,
+                bytes: vec![0; 3],
+            },
+        ];
+        let checked = check_commands(
+            &mut world,
+            &TypeRegistry::default(),
+            &OxeonBindings::default(),
+            &m,
+            &calls,
+        );
+        assert_eq!(
+            checked,
+            Err("the mod passed 3 bytes for `Pos`, which has 8".to_owned())
+        );
+        assert_eq!(world.entities().len(), before);
+        let mut good = calls.clone();
+        good[1] = HostCall::Insert {
+            entity: spawned,
+            component,
+            bytes: vec![0; 8],
+        };
+        let checked = check_commands(
+            &mut world,
+            &TypeRegistry::default(),
+            &OxeonBindings::default(),
+            &m,
+            &good,
+        );
+        assert_eq!(checked, Ok(()));
     }
 
     #[test]

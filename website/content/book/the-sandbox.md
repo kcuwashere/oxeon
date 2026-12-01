@@ -66,7 +66,7 @@ error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the i
 
 - With `oxeon run`, the error is printed and the command exits with status 1.
 - A standalone executable from `oxeon build` prints the error and exits with status 101, as a Rust program that panics does.
-- In a game, the system call that failed changes nothing, and the game keeps running. The game gets a report saying why, and decides what happens next: by default the call is skipped, and a system that keeps failing (3 times in a row) is stopped while the rest of the mod runs on.
+- In a game, the system call that failed changes nothing, and the game decides what happens next. By default, a panic panics the game too, with the mod's message, as a panic in the game's own Rust code would; any other failure stops the mod, and the game gets a report saying why.
 
 ## Random numbers and determinism
 
@@ -96,5 +96,5 @@ A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabi
 
 - A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.
 - Fuel and a memory cap bound what a run can use.
-- A failing program stops by itself. A failing mod's call changes nothing, and the game decides whether the mod goes on.
+- A failing program stops by itself. A failing mod's call changes nothing; by default, a panic panics the game and any other failure stops the mod.
 - `[sandbox]` in `oxeon.toml` sets all of this for a package.
