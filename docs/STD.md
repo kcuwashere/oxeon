@@ -4,7 +4,7 @@ Oxeon's standard library will have Rust's shape and Rust's paths (`std::collecti
 
 ## Where things stand
 
-- **Written in Oxeon.** The prelude (`crates/oxeon-types/src/prelude.rs`, `iter.ox`, `text.ox`, `std.ox`, `libm.ox`) holds `Option`, `Result`, `Vec`, `String` and `str`, `Box`, `HashMap`, `HashSet`, the iterators, the numeric and text methods, the math library, `rand`, and Bevy's math types. It's compiled with every program and type-checked lazily.
+- **Written in Oxeon.** The prelude (`crates/oxeon-types/library/`: `core`, `alloc`, `std` and `bevy`) holds `Option`, `Result`, `Vec`, `String` and `str`, `Box`, `HashMap`, `HashSet`, the iterators, the numeric and text methods, the math library, `rand`, and Bevy's math types. It's compiled with every program and type-checked lazily.
 - **Rust's paths.**
   - The prelude's items are defined at its root, and re-exported where Rust has them: `std::option`, `std::result`, `std::vec`, `std::string`, `std::boxed`, `std::iter`, `std::ops`, `std::str`, `std::num`, `std::fmt`, `std::cmp`, `std::collections`, `std::convert`, `std::any`, `std::panic`, `std::process`, `std::f32`/`std::f64`.
   - `core::` and `alloc::` reach the same modules.

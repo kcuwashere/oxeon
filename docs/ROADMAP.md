@@ -266,7 +266,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Lang items (`#[lang = ".."]`) declared in the library; the compiler finds the library's types, traits and functions through them, not by name
 - [x] Intrinsics (`#[intrinsic]`) declared in the library, in place of the compiler's matches on `__` names
 - [x] `check.rs` and `build.rs` split into modules by construct; MIR passes behind a pass list
-- [ ] The standard library as source: `library/core`, `alloc`, `std`, `bevy`, with a generator for repetitive code; `prelude.rs` goes
+- [x] The standard library's source as `.ox` files in `library/core`, `alloc`, `std` and `bevy`, its generated code checked in; `prelude.rs` only puts it together
+- [ ] The library's parts as packages (`Oxeon.toml`, `core::` and `alloc::` paths) that programs compile against like a dependency
 - [ ] The library resolved and checked once per process, then cached on disk
 - [ ] `oxeon-host`: one table of host imports, their signatures and capabilities, for code generation, both runtimes and `oxeon inspect`
 - [ ] Targets (`Mod`, `Program`), and `oxeon-ecs` holding mods' ECS rules

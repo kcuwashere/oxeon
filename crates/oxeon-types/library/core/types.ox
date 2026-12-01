@@ -1,0 +1,947 @@
+
+/// What to do when a value goes away: its `drop` runs where it goes out of
+/// scope (or is dropped with `drop(x)`), before its fields are dropped.
+#[lang = "drop"]
+pub trait Drop {
+    #[lang = "drop_method"]
+    fn drop(&mut self);
+}
+/// Drops `x` now: moving it in ends its scope here.
+pub fn drop<T>(_x: T) {}
+/// Drops the value `to_drop` points to: its `Drop::drop`, then its fields'.
+/// What a value going out of scope calls.
+#[lang = "drop_in_place"]
+pub fn drop_in_place<T>(to_drop: &mut T) { __drop_glue(to_drop); }
+/// `drop_in_place`'s body, made for each type by the compiler.
+#[intrinsic]
+pub fn __drop_glue<T>(to_drop: &mut T);
+/// Takes a value without dropping it (for `mem::forget`).
+#[intrinsic]
+pub fn __forget<T>(value: T);
+/// An optional value: `Some(value)` or `None`. Copied, as in Rust, when
+/// what it holds is.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+#[lang = "option"]
+pub enum Option<T> { #[lang = "none"] None, #[lang = "some"] Some(T) }
+/// The result of something that can fail: `Ok(value)` or `Err(error)`.
+#[derive(Clone, Copy, PartialEq, PartialOrd, Debug)]
+#[lang = "result"]
+pub enum Result<T, E> { #[lang = "ok"] Ok(T), #[lang = "err"] Err(E) }
+use Option::{None, Some};
+use Result::{Ok, Err};
+
+impl<T> Option<T> {
+    /// The value, leaving `None` in its place.
+    pub fn take(&mut self) -> Option<T> {
+        let at: usize = __reinterpret::<&mut Option<T>, usize>(self);
+        let out: Option<T> = __read(at);
+        *self = None;
+        out
+    }
+    /// Whether this is `Some`.
+    pub fn is_some(&self) -> bool { match self { Some(_) => true, None => false } }
+    /// Whether this is `None`.
+    pub fn is_none(&self) -> bool { match self { Some(_) => false, None => true } }
+    /// The value; stops the mod (traps) if this is `None`.
+    pub fn unwrap(self) -> T { match self { Some(v) => v, None => panic!("called `Option::unwrap()` on a `None` value") } }
+    /// The value, or `default` if this is `None`.
+    pub fn unwrap_or(self, default: T) -> T { match self { Some(v) => v, None => default } }
+    /// `Ok(value)`, or `Err(err)` if this is `None`.
+    pub fn ok_or<E>(self, err: E) -> Result<T, E> { match self { Some(v) => Ok(v), None => Err(err) } }
+    /// `Ok(value)`, or `Err(f())` if this is `None`.
+    pub fn ok_or_else<E, F: FnOnce() -> E>(self, f: F) -> Result<T, E> { match self { Some(v) => Ok(v), None => Err(f()) } }
+    /// `Some(f(value))`, or `None`.
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Option<U> { match self { Some(v) => Some(f(v)), None => None } }
+    /// `f(value)` (itself an `Option`), or `None`.
+    pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> { match self { Some(v) => f(v), None => None } }
+    /// The value, or `f()` if this is `None`.
+    pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T { match self { Some(v) => v, None => f() } }
+    /// `f(value)`, or `default` if this is `None`.
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Some(v) => f(v), None => default } }
+    /// Whether this is `Some` and `f(value)` holds.
+    pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Some(v) => f(v), None => false } }
+    /// This, or `f()` if this is `None`.
+    pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> { match self { Some(v) => Some(v), None => f() } }
+    /// The value; stops the program with `message` if this is `None`.
+    pub fn expect(self, message: &str) -> T { match self { Some(v) => v, None => panic!("{}", message) } }
+    /// `f(value)`, or `default()` if this is `None`.
+    pub fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U { match self { Some(v) => f(v), None => default() } }
+    /// Whether this is `None`, or `f(value)` holds.
+    pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Some(v) => f(v), None => true } }
+    /// This, if it's `Some` and `predicate(&value)` holds; else `None`.
+    pub fn filter<P: FnOnce(&T) -> bool>(self, predicate: P) -> Option<T> {
+        match self { Some(v) => if predicate(&v) { Some(v) } else { None }, None => None }
+    }
+    /// This, or `other` if this is `None`.
+    pub fn or(self, other: Option<T>) -> Option<T> { match self { Some(v) => Some(v), None => other } }
+    /// The one that's `Some`, if exactly one is.
+    pub fn xor(self, other: Option<T>) -> Option<T> {
+        match self { Some(v) => match other { Some(_) => None, None => Some(v) }, None => other }
+    }
+    /// `other`, if this is `Some`; else `None`.
+    pub fn and<U>(self, other: Option<U>) -> Option<U> { match self { Some(_) => other, None => None } }
+    /// Both values, if both are `Some`.
+    pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
+        match self { Some(a) => match other { Some(b) => Some((a, b)), None => None }, None => None }
+    }
+    /// A reference to the value, if any.
+    pub fn as_ref(&self) -> Option<&T> { match self { Some(v) => Some(v), None => None } }
+    /// A mutable reference to the value, if any.
+    pub fn as_mut(&mut self) -> Option<&mut T> { match self { Some(v) => Some(v), None => None } }
+    /// Puts `value` in, giving back the old value.
+    pub fn replace(&mut self, value: T) -> Option<T> {
+        let old = self.take();
+        *self = Some(value);
+        old
+    }
+    /// Puts `value` in, and gives a reference to it.
+    pub fn insert(&mut self, value: T) -> &mut T {
+        *self = Some(value);
+        match self { Some(v) => v, None => unreachable!() }
+    }
+    /// The value, putting `value` in first if this is `None`.
+    pub fn get_or_insert(&mut self, value: T) -> &mut T {
+        if self.is_none() {
+            *self = Some(value);
+        }
+        match self { Some(v) => v, None => unreachable!() }
+    }
+    /// The value, putting `f()` in first if this is `None`.
+    pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
+        if self.is_none() {
+            *self = Some(f());
+        }
+        match self { Some(v) => v, None => unreachable!() }
+    }
+    /// Calls `f` with a reference to the value, if any, and gives this back.
+    pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Option<T> {
+        if let Some(v) = &self {
+            f(v);
+        }
+        self
+    }
+    /// An iterator over a reference to the value: none or one.
+    pub fn iter(&self) -> iter::OptionIter<&T> { iter::OptionIter { item: self.as_ref() } }
+    /// An iterator over a mutable reference to the value: none or one.
+    pub fn iter_mut(&mut self) -> iter::OptionIter<&mut T> { iter::OptionIter { item: self.as_mut() } }
+    /// An iterator over the value: none or one.
+    pub fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self } }
+}
+
+impl<T> Option<Option<T>> {
+    /// The inner `Option`, or `None`.
+    pub fn flatten(self) -> Option<T> { match self { Some(inner) => inner, None => None } }
+}
+
+impl<'a, T: Copy> Option<&'a T> {
+    /// A copy of the value.
+    pub fn copied(self) -> Option<T> { match self { Some(v) => Some(*v), None => None } }
+}
+
+impl<'a, T: Clone> Option<&'a T> {
+    /// A clone of the value.
+    pub fn cloned(self) -> Option<T> { match self { Some(v) => Some(v.clone()), None => None } }
+}
+
+impl<T, E> Option<Result<T, E>> {
+    /// `Ok(Some(value))`, `Err(error)`, or `Ok(None)`.
+    pub fn transpose(self) -> Result<Option<T>, E> {
+        match self { Some(Ok(v)) => Ok(Some(v)), Some(Err(e)) => Err(e), None => Ok(None) }
+    }
+}
+
+impl<T, E> Result<T, E> {
+    /// Whether this is `Ok`.
+    pub fn is_ok(&self) -> bool { match self { Ok(_) => true, Err(_) => false } }
+    /// Whether this is `Err`.
+    pub fn is_err(&self) -> bool { match self { Ok(_) => false, Err(_) => true } }
+    /// The value; stops the mod (traps) if this is `Err`.
+    pub fn unwrap(self) -> T { match self { Ok(v) => v, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
+    /// The value, or `default` if this is `Err`.
+    pub fn unwrap_or(self, default: T) -> T { match self { Ok(v) => v, Err(_) => default } }
+    /// The error; stops the mod (traps) if this is `Ok`.
+    pub fn unwrap_err(self) -> E { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
+    /// The error; stops the mod with `message` if this is `Ok`.
+    pub fn expect_err(self, message: &str) -> E { match self { Ok(_) => panic!("{}", message), Err(e) => e } }
+    /// The value as an `Option`, dropping the error.
+    pub fn ok(self) -> Option<T> { match self { Ok(v) => Some(v), Err(_) => None } }
+    /// The error as an `Option`.
+    pub fn err(self) -> Option<E> { match self { Ok(_) => None, Err(e) => Some(e) } }
+    /// `Ok(f(value))`, or the error.
+    pub fn map<U, F: FnOnce(T) -> U>(self, f: F) -> Result<U, E> { match self { Ok(v) => Ok(f(v)), Err(e) => Err(e) } }
+    /// The value, or `Err(f(error))`.
+    pub fn map_err<G, F: FnOnce(E) -> G>(self, f: F) -> Result<T, G> { match self { Ok(v) => Ok(v), Err(e) => Err(f(e)) } }
+    /// `f(value)` (itself a `Result`), or the error.
+    pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, f: F) -> Result<U, E> { match self { Ok(v) => f(v), Err(e) => Err(e) } }
+    /// The value, or `f(error)`.
+    pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T { match self { Ok(v) => v, Err(e) => f(e) } }
+    /// Whether this is `Ok` and `f(value)` holds.
+    pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Ok(v) => f(v), Err(_) => false } }
+    /// Whether this is `Err` and `f(error)` holds.
+    pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool { match self { Ok(_) => false, Err(e) => f(e) } }
+    /// References to the value or the error.
+    pub fn as_ref(&self) -> Result<&T, &E> { match self { Ok(v) => Ok(v), Err(e) => Err(e) } }
+    /// Mutable references to the value or the error.
+    pub fn as_mut(&mut self) -> Result<&mut T, &mut E> { match self { Ok(v) => Ok(v), Err(e) => Err(e) } }
+    /// `f(value)`, or `default` if this is `Err`.
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Ok(v) => f(v), Err(_) => default } }
+    /// `f(value)`, or `default(error)`.
+    pub fn map_or_else<U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U { match self { Ok(v) => f(v), Err(e) => default(e) } }
+    /// `other`, if this is `Ok`; else this error.
+    pub fn and<U>(self, other: Result<U, E>) -> Result<U, E> { match self { Ok(_) => other, Err(e) => Err(e) } }
+    /// This, or `other` if this is `Err`.
+    pub fn or<G>(self, other: Result<T, G>) -> Result<T, G> { match self { Ok(v) => Ok(v), Err(_) => other } }
+    /// This, or `f(error)` if this is `Err`.
+    pub fn or_else<G, F: FnOnce(E) -> Result<T, G>>(self, f: F) -> Result<T, G> { match self { Ok(v) => Ok(v), Err(e) => f(e) } }
+    /// Calls `f` with a reference to the value, if any, and gives this back.
+    pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> {
+        if let Ok(v) = &self {
+            f(v);
+        }
+        self
+    }
+    /// Calls `f` with a reference to the error, if any, and gives this back.
+    pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> {
+        if let Err(e) = &self {
+            f(e);
+        }
+        self
+    }
+    /// An iterator over a reference to the value: none or one.
+    pub fn iter(&self) -> iter::OptionIter<&T> { iter::OptionIter { item: self.as_ref().ok() } }
+    /// An iterator over the value: none or one.
+    pub fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self.ok() } }
+}
+
+
+impl<T, E: crate::std::fmt::Debug> Result<T, E> {
+    /// The value; stops the program with `message: {error:?}` if this is
+    /// `Err`, as Rust says it.
+    pub fn expect(self, message: &str) -> T { match self { Ok(v) => v, Err(e) => panic!("{}: {:?}", message, e) } }
+}
+
+impl<'a, T: Copy, E> Result<&'a T, E> {
+    /// A copy of the value.
+    pub fn copied(self) -> Result<T, E> { match self { Ok(v) => Ok(*v), Err(e) => Err(e) } }
+}
+
+impl<'a, T: Clone, E> Result<&'a T, E> {
+    /// A clone of the value.
+    pub fn cloned(self) -> Result<T, E> { match self { Ok(v) => Ok(v.clone()), Err(e) => Err(e) } }
+}
+
+impl<T, E> Result<Option<T>, E> {
+    /// `Some(Ok(value))`, `Some(Err(error))`, or `None`.
+    pub fn transpose(self) -> Option<Result<T, E>> {
+        match self { Ok(Some(v)) => Some(Ok(v)), Ok(None) => None, Err(e) => Some(Err(e)) }
+    }
+}
+
+/// A list that grows (Rust's `Vec`). Its memory lasts for the system call
+/// it's made in (mods keep state in components).
+#[lang = "vec"]
+pub struct Vec<T> { ptr: usize, len: usize, cap: usize }
+
+impl<T> Vec<T> {
+    /// An empty list.
+    pub fn new() -> Vec<T> { Vec { ptr: 0, len: 0, cap: 0 } }
+    /// An empty list with room for `capacity` elements.
+    pub fn with_capacity(capacity: usize) -> Vec<T> {
+        if capacity == 0 { return Vec::new(); }
+        Vec { ptr: __alloc(__array_bytes::<T>(capacity), __align_of::<T>()), len: 0, cap: capacity }
+    }
+    /// How many elements fit before it needs more memory.
+    pub fn capacity(&self) -> usize { self.cap }
+    /// The number of elements.
+    pub fn len(&self) -> usize { self.len }
+    /// Whether there are no elements.
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+    /// Adds an element at the end.
+    pub fn push(&mut self, value: T) {
+        if self.len == self.cap { self.grow(); }
+        __write(self.ptr + self.len * __size_of::<T>(), value);
+        self.len += 1;
+    }
+    /// Removes the last element, if there is one.
+    pub fn pop(&mut self) -> Option<T> {
+        if self.len == 0 { None } else { self.len -= 1; Some(__read(self.ptr + self.len * __size_of::<T>())) }
+    }
+    /// The element at `index`, if there is one.
+    pub fn get(&self, index: usize) -> Option<&T> {
+        if index < self.len { Some(__ref(self.ptr + index * __size_of::<T>())) } else { None }
+    }
+    /// The element at `index`, to change, if there is one.
+    pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+        if index < self.len { Some(__mut(self.ptr + index * __size_of::<T>())) } else { None }
+    }
+    /// The first element, if there is one.
+    pub fn first(&self) -> Option<&T> { self.get(0) }
+    /// The last element, if there is one.
+    pub fn last(&self) -> Option<&T> { if self.len == 0 { None } else { self.get(self.len - 1) } }
+    /// Removes every element.
+    pub fn clear(&mut self) { self.len = 0; }
+    /// An iterator over references to the elements.
+    pub fn iter(&self) -> iter::Iter<T> { iter::Iter { v: self, i: 0, end: self.len } }
+    /// An iterator over the elements themselves, using up the list.
+    pub fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
+    /// The element at `index`, read out (for `IntoIter`).
+    fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
+    /// Mutable references to the elements: `for x in v.iter_mut()`, or
+    /// `v.iter_mut().for_each(|x| *x += 1)`.
+    pub fn iter_mut(&mut self) -> iter::IterMut<T> { let end = self.len; iter::IterMut { v: self, i: 0, end: end } }
+    /// The elements, as a slice.
+    pub fn as_slice(&self) -> &[T] { __slice_from(self.ptr, self.len) }
+    /// The elements, as a slice to change.
+    pub fn as_mut_slice(&mut self) -> &mut [T] { __slice_from_mut(self.ptr, self.len) }
+    /// A new `Vec` with clones of the elements (as on a slice).
+    pub fn to_vec(&self) -> Vec<T> where T: Clone { self.clone() }
+    /// The elements before `mid`, and the rest.
+    pub fn split_at(&self, mid: usize) -> (&[T], &[T]) {
+        if mid > self.len { panic!("mid > len"); }
+        let size = __size_of::<T>();
+        (__slice_from(self.ptr, mid), __slice_from(self.ptr + mid * size, self.len - mid))
+    }
+    /// Every run of `size` elements in a row, overlapping: `[1, 2, 3]`
+    /// gives `[1, 2]` and `[2, 3]`.
+    pub fn windows(&self, size: usize) -> iter::Windows<T> {
+        if size == 0 { panic!("window size must be non-zero"); }
+        iter::Windows { ptr: self.ptr, len: self.len, size: size, i: 0 }
+    }
+    /// The elements `size` at a time, the last piece maybe shorter:
+    /// `[1, 2, 3]` by 2 gives `[1, 2]` and `[3]`.
+    pub fn chunks(&self, size: usize) -> iter::Chunks<T> {
+        if size == 0 { panic!("chunk size must be non-zero"); }
+        iter::Chunks { ptr: self.ptr, len: self.len, size: size, i: 0 }
+    }
+    /// A copy of the list, cloning each element.
+    pub fn clone(&self) -> Vec<T> where T: Clone {
+        let mut out = Vec::with_capacity(self.len);
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len {
+            let e: &T = __ref(self.ptr + i * size);
+            out.push(e.clone());
+            i += 1;
+        }
+        out
+    }
+    /// `==` on lists: the same length, and equal elements. (What `a == b`
+    /// calls; use `==`.)
+    pub fn elements_eq(&self, other: &Vec<T>) -> bool where T: PartialEq {
+        if self.len != other.len { return false; }
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len {
+            let a: &T = __ref(self.ptr + i * size);
+            let b: &T = __ref(other.ptr + i * size);
+            if *a != *b { return false; }
+            i += 1;
+        }
+        true
+    }
+    /// Lists in order, as Rust compares them: element by element, then the
+    /// shorter first. -1, 0 or 1. (What `a < b` calls; use `<`.)
+    pub fn elements_cmp(&self, other: &Vec<T>) -> i32 where T: PartialOrd {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len && i < other.len {
+            let a: &T = __ref(self.ptr + i * size);
+            let b: &T = __ref(other.ptr + i * size);
+            if *a < *b { return -1; }
+            if *b < *a { return 1; }
+            i += 1;
+        }
+        if self.len < other.len { -1 } else if self.len > other.len { 1 } else { 0 }
+    }
+    /// The last element, to change, if there is one.
+    pub fn last_mut(&mut self) -> Option<&mut T> { if self.len == 0 { None } else { self.get_mut(self.len - 1) } }
+    /// The first element, to change, if there is one.
+    pub fn first_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
+    /// Inserts `value` at `index`, moving the elements after it along.
+    pub fn insert(&mut self, index: usize, value: T) {
+        if index > self.len { panic!("insertion index (is {}) should be <= len (is {})", index, self.len); }
+        if self.len == self.cap { self.grow(); }
+        let size = __size_of::<T>();
+        let at = self.ptr + index * size;
+        __copy(at + size, at, (self.len - index) * size);
+        __write(at, value);
+        self.len += 1;
+    }
+    /// Removes the element at `index` and returns it, moving the elements
+    /// after it back.
+    pub fn remove(&mut self, index: usize) -> T {
+        if index >= self.len { panic!("removal index (is {}) should be < len (is {})", index, self.len); }
+        let size = __size_of::<T>();
+        let at = self.ptr + index * size;
+        let value = __read(at);
+        __copy(at, at + size, (self.len - index - 1) * size);
+        self.len -= 1;
+        value
+    }
+    /// Removes the element at `index` and returns it, putting the last
+    /// element in its place (faster than `remove`; the order changes).
+    pub fn swap_remove(&mut self, index: usize) -> T {
+        if index >= self.len { panic!("swap_remove index (is {}) should be < len (is {})", index, self.len); }
+        let size = __size_of::<T>();
+        let at = self.ptr + index * size;
+        let value = __read(at);
+        self.len -= 1;
+        __copy(at, self.ptr + self.len * size, size);
+        value
+    }
+    /// Swaps the elements at `a` and `b`.
+    pub fn swap(&mut self, a: usize, b: usize) {
+        if a >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, a); }
+        if b >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, b); }
+        if a != b {
+            let size = __size_of::<T>();
+            let pa = self.ptr + a * size;
+            let pb = self.ptr + b * size;
+            let first: T = __read(pa);
+            __copy(pa, pb, size);
+            __write(pb, first);
+        }
+    }
+    /// Keeps the first `len` elements, dropping the rest.
+    pub fn truncate(&mut self, len: usize) { if len < self.len { self.len = len; } }
+    /// Reverses the order of the elements.
+    pub fn reverse(&mut self) {
+        let n = self.len;
+        let mut i = 0;
+        while i < n / 2 { self.swap(i, n - 1 - i); i += 1; }
+    }
+    /// Keeps only the elements for which `f` returns `true`, in order.
+    pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut f: F) {
+        let size = __size_of::<T>();
+        let mut kept = 0;
+        let mut i = 0;
+        while i < self.len {
+            if f(__ref(self.ptr + i * size)) {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// Adds every value of an iterator at the end.
+    pub fn extend<I: Iterator<Item = T>>(&mut self, iter: I) { for x in iter { self.push(x); } }
+    /// Moves every element of `other` to the end of this list, leaving
+    /// `other` empty.
+    pub fn append(&mut self, other: &mut Vec<T>) {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < other.len { self.push(__read(other.ptr + i * size)); i += 1; }
+        other.len = 0;
+    }
+    /// Whether an element equals `x`.
+    pub fn contains(&self, x: &T) -> bool where T: PartialEq {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len {
+            let e: &T = __ref(self.ptr + i * size);
+            if *e == *x { return true; }
+            i += 1;
+        }
+        false
+    }
+    /// Removes consecutive equal elements, keeping the first of each run.
+    pub fn dedup(&mut self) where T: PartialEq {
+        if self.len < 2 { return; }
+        let size = __size_of::<T>();
+        let mut kept = 1;
+        let mut i = 1;
+        while i < self.len {
+            let last: &T = __ref(self.ptr + (kept - 1) * size);
+            let e: &T = __ref(self.ptr + i * size);
+            if *e != *last {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// Sorts the elements, smallest first, keeping equal ones in order
+    /// (a merge sort, as Rust's `sort` is).
+    pub fn sort(&mut self) where T: Ord { self.merge_sort(|a: &T, b: &T| *a < *b); }
+    /// Sorts the elements (as `sort`; there's no faster unstable sort yet).
+    pub fn sort_unstable(&mut self) where T: Ord { self.merge_sort(|a: &T, b: &T| *a < *b); }
+    /// Sorts the elements by the key `f` gives each, smallest first.
+    pub fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) {
+        self.merge_sort(|a: &T, b: &T| f(a) < f(b));
+    }
+    /// The elements' hash, for `HashMap` keys (code generation's).
+    pub fn hash_elements(&self) -> u64 {
+        let mut h = self.len as u64;
+        let mut i = 0;
+        while i < self.len {
+            let e: &T = __ref(self.ptr + i * __size_of::<T>());
+            h = std::collections::hash_mix(h, __hash(e));
+            i += 1;
+        }
+        h
+    }
+    /// Sorts the elements as `compare` orders them, keeping equal ones in
+    /// order: `v.sort_by(|a, b| b.cmp(a))` sorts largest first.
+    pub fn sort_by<F: FnMut(&T, &T) -> std::cmp::Ordering>(&mut self, mut compare: F) {
+        self.merge_sort(|a: &T, b: &T| compare(a, b) == std::cmp::Ordering::Less);
+    }
+    /// Sorts the elements as `compare` orders them (as `sort_by`).
+    pub fn sort_unstable_by<F: FnMut(&T, &T) -> std::cmp::Ordering>(&mut self, compare: F) {
+        self.sort_by(compare);
+    }
+    /// Sorts the elements by the key `f` gives each (as `sort_by_key`).
+    pub fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, f: F) {
+        self.sort_by_key(f);
+    }
+    /// Where `x` is in this sorted list: `Ok(index)` if it's there, or
+    /// `Err(index)` where it would go.
+    pub fn binary_search(&self, x: &T) -> Result<usize, usize> where T: Ord {
+        let size = __size_of::<T>();
+        let mut lo = 0;
+        let mut hi = self.len;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let e: &T = __ref(self.ptr + mid * size);
+            if *e == *x { return Ok(mid); }
+            if *e < *x { lo = mid + 1; } else { hi = mid; }
+        }
+        Err(lo)
+    }
+    /// Where `f` finds what it's looking for in a sorted list (`f` says how
+    /// an element compares with it): `Ok` with its position, or `Err` with
+    /// where it would go.
+    pub fn binary_search_by<F: FnMut(&T) -> std::cmp::Ordering>(&self, mut f: F) -> Result<usize, usize> {
+        let size = __size_of::<T>();
+        let mut lo = 0;
+        let mut hi = self.len;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let e: &T = __ref(self.ptr + mid * size);
+            let o = f(e);
+            if o == std::cmp::Ordering::Equal { return Ok(mid); }
+            if o == std::cmp::Ordering::Less { lo = mid + 1; } else { hi = mid; }
+        }
+        Err(lo)
+    }
+    /// Where an element whose key is `key` is in a list sorted by `f`.
+    pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, key: &B, mut f: F) -> Result<usize, usize> {
+        self.binary_search_by(|e| f(e).cmp(key))
+    }
+    /// Removes the elements in `range` (`..2`, `1..`, `a..b`, `..`) and
+    /// gives them back as an iterator; the rest close up.
+    pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> iter::IntoIter<T> {
+        let (a, b) = range.positions_in(self.len);
+        let size = __size_of::<T>();
+        let mut out = Vec::with_capacity(b - a);
+        let mut i = a;
+        while i < b { out.push(__read(self.ptr + i * size)); i += 1; }
+        __copy(self.ptr + a * size, self.ptr + b * size, (self.len - b) * size);
+        self.len -= b - a;
+        out.into_iter()
+    }
+    /// Splits the list at `at`: it keeps the elements before, and the rest
+    /// are returned as a new list.
+    pub fn split_off(&mut self, at: usize) -> Vec<T> {
+        if at > self.len { panic!("`at` split index (is {}) should be <= len (is {})", at, self.len); }
+        let size = __size_of::<T>();
+        let mut out = Vec::with_capacity(self.len - at);
+        let mut i = at;
+        while i < self.len { out.push(__read(self.ptr + i * size)); i += 1; }
+        self.len = at;
+        out
+    }
+    /// Makes the list `new_len` long: shorter by dropping the end, or longer
+    /// with clones of `value`.
+    pub fn resize(&mut self, new_len: usize, value: T) where T: Clone {
+        if new_len <= self.len { self.len = new_len; return; }
+        while self.len < new_len { self.push(value.clone()); }
+    }
+    /// Makes the list `new_len` long, with what `f` makes for new elements.
+    pub fn resize_with<F: FnMut() -> T>(&mut self, new_len: usize, mut f: F) {
+        if new_len <= self.len { self.len = new_len; return; }
+        while self.len < new_len { self.push(f()); }
+    }
+    /// Adds clones of a slice's elements at the end.
+    pub fn extend_from_slice(&mut self, other: &[T]) where T: Clone {
+        for x in other.iter() { self.push(x.clone()); }
+    }
+    /// Sets every element to a clone of `value`.
+    pub fn fill(&mut self, value: T) where T: Clone {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len { __write(self.ptr + i * size, value.clone()); i += 1; }
+    }
+    /// Sets every element to what `f` makes.
+    pub fn fill_with<F: FnMut() -> T>(&mut self, mut f: F) {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len { __write(self.ptr + i * size, f()); i += 1; }
+    }
+    /// Reverses the elements from `a` up to `b`.
+    fn reverse_part(&mut self, a: usize, b: usize) {
+        let mut i = a;
+        let mut j = b;
+        while i + 1 < j { self.swap(i, j - 1); i += 1; j -= 1; }
+    }
+    /// Moves the first `mid` elements to the end: `[1, 2, 3, 4]` rotated
+    /// left by 1 is `[2, 3, 4, 1]`.
+    pub fn rotate_left(&mut self, mid: usize) {
+        if mid > self.len { panic!("assertion failed: mid <= self.len()"); }
+        let n = self.len;
+        self.reverse_part(0, mid);
+        self.reverse_part(mid, n);
+        self.reverse_part(0, n);
+    }
+    /// Moves the last `k` elements to the front.
+    pub fn rotate_right(&mut self, k: usize) {
+        if k > self.len { panic!("assertion failed: k <= self.len()"); }
+        let n = self.len;
+        self.rotate_left(n - k);
+    }
+    /// Keeps only the elements for which `f` returns `true`, in order; `f`
+    /// may change them.
+    pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
+        let size = __size_of::<T>();
+        let mut kept = 0;
+        let mut i = 0;
+        while i < self.len {
+            if f(__mut(self.ptr + i * size)) {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// The elements `size` at a time, leaving out a last piece that's
+    /// shorter: `[1, 2, 3]` by 2 gives `[1, 2]`.
+    pub fn chunks_exact(&self, size: usize) -> iter::Chunks<T> {
+        if size == 0 { panic!("chunk size must be non-zero"); }
+        iter::Chunks { ptr: self.ptr, len: self.len - self.len % size, size: size, i: 0 }
+    }
+    /// Whether the list begins with the elements of `prefix`.
+    pub fn starts_with(&self, prefix: &[T]) -> bool where T: PartialEq {
+        let n = prefix.len();
+        if n > self.len { return false; }
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < n {
+            let a: &T = __ref(self.ptr + i * size);
+            if *a != prefix[i] { return false; }
+            i += 1;
+        }
+        true
+    }
+    /// Whether the list ends with the elements of `suffix`.
+    pub fn ends_with(&self, suffix: &[T]) -> bool where T: PartialEq {
+        let n = suffix.len();
+        if n > self.len { return false; }
+        let size = __size_of::<T>();
+        let from = self.len - n;
+        let mut i = 0;
+        while i < n {
+            let a: &T = __ref(self.ptr + (from + i) * size);
+            if *a != suffix[i] { return false; }
+            i += 1;
+        }
+        true
+    }
+    /// The list `n` times over.
+    pub fn repeat(&self, n: usize) -> Vec<T> where T: Copy {
+        let mut out = Vec::with_capacity(self.len * n);
+        let size = __size_of::<T>();
+        let mut k = 0;
+        while k < n {
+            let mut i = 0;
+            while i < self.len { out.push(__read(self.ptr + i * size)); i += 1; }
+            k += 1;
+        }
+        out
+    }
+    /// Removes consecutive elements with the same key, keeping the first.
+    pub fn dedup_by_key<K: PartialEq, F: FnMut(&mut T) -> K>(&mut self, mut key: F) {
+        if self.len < 2 { return; }
+        let size = __size_of::<T>();
+        let mut kept = 1;
+        let mut last = key(__mut(self.ptr));
+        let mut i = 1;
+        while i < self.len {
+            let k = key(__mut(self.ptr + i * size));
+            if k != last {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+                last = k;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// The first element and the rest, if there is one.
+    pub fn split_first(&self) -> Option<(&T, &[T])> {
+        if self.len == 0 { return None; }
+        let size = __size_of::<T>();
+        Some((__ref(self.ptr), __slice_from(self.ptr + size, self.len - 1)))
+    }
+    /// The last element and the rest, if there is one.
+    pub fn split_last(&self) -> Option<(&T, &[T])> {
+        if self.len == 0 { return None; }
+        let size = __size_of::<T>();
+        Some((__ref(self.ptr + (self.len - 1) * size), __slice_from(self.ptr, self.len - 1)))
+    }
+    /// Copies `src`'s elements over these; the lengths must be the same.
+    pub fn copy_from_slice(&mut self, src: &[T]) where T: Copy {
+        if src.len() != self.len {
+            panic!("source slice length ({}) does not match destination slice length ({})", src.len(), self.len);
+        }
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len { __write(self.ptr + i * size, src[i]); i += 1; }
+    }
+    /// A stable bottom-up merge sort: `less(a, b)` says `a` goes first.
+    fn merge_sort<F: FnMut(&T, &T) -> bool>(&mut self, mut less: F) {
+        let n = self.len;
+        if n < 2 { return; }
+        let size = __size_of::<T>();
+        let buf = __alloc(__array_bytes::<T>(n), __align_of::<T>());
+        let mut src = self.ptr;
+        let mut dst = buf;
+        let mut width = 1;
+        while width < n {
+            let mut lo = 0;
+            while lo < n {
+                let mid = if lo + width < n { lo + width } else { n };
+                let hi = if lo + 2 * width < n { lo + 2 * width } else { n };
+                let mut i = lo;
+                let mut j = mid;
+                let mut k = lo;
+                while k < hi {
+                    let right = j < hi && (i >= mid || less(__ref(src + j * size), __ref(src + i * size)));
+                    if right { __copy(dst + k * size, src + j * size, size); j += 1; }
+                    else { __copy(dst + k * size, src + i * size, size); i += 1; }
+                    k += 1;
+                }
+                lo = hi;
+            }
+            let t = src;
+            src = dst;
+            dst = t;
+            width *= 2;
+        }
+        if src != self.ptr { __copy(self.ptr, src, n * size); }
+    }
+    fn grow(&mut self) {
+        let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
+        let ptr = __alloc(__array_bytes::<T>(cap), __align_of::<T>());
+        __copy(ptr, self.ptr, self.len * __size_of::<T>());
+        self.ptr = ptr;
+        self.cap = cap;
+    }
+    /// The elements put together: lists into one list (`[[1], [2, 3]]`
+    /// gives `[1, 2, 3]`), text into one `String`.
+    pub fn concat(&self) -> T::Output where T: Concat { T::concat_parts(self) }
+    /// Text put together with `sep` between: `["a", "b"].join(", ")` is
+    /// `"a, b"`.
+    pub fn join(&self, sep: &str) -> String where T: Join { T::join_parts(self, sep) }
+}
+
+/// What `concat` puts together: lists, into a list, and text, into a
+/// `String`.
+pub trait Concat {
+    type Output;
+    fn concat_parts(parts: &Vec<Self>) -> Self::Output;
+}
+
+impl<U: Clone> Concat for Vec<U> {
+    type Output = Vec<U>;
+    fn concat_parts(parts: &Vec<Vec<U>>) -> Vec<U> {
+        let mut out = Vec::new();
+        for p in parts.iter() { out.extend_from_slice(p); }
+        out
+    }
+}
+
+impl Concat for String {
+    type Output = String;
+    fn concat_parts(parts: &Vec<String>) -> String {
+        let mut out = String::new();
+        for p in parts.iter() { out.push_str(p); }
+        out
+    }
+}
+
+impl<'a> Concat for &'a str {
+    type Output = String;
+    fn concat_parts(parts: &Vec<&'a str>) -> String {
+        let mut out = String::new();
+        for p in parts.iter() { out.push_str(p); }
+        out
+    }
+}
+
+/// What `join` puts together with a separator: text.
+pub trait Join {
+    fn join_parts(parts: &Vec<Self>, sep: &str) -> String;
+}
+
+impl Join for String {
+    fn join_parts(parts: &Vec<String>, sep: &str) -> String {
+        let mut out = String::new();
+        let mut first = true;
+        for p in parts.iter() {
+            if !first { out.push_str(sep); }
+            out.push_str(p);
+            first = false;
+        }
+        out
+    }
+}
+
+impl<'a> Join for &'a str {
+    fn join_parts(parts: &Vec<&'a str>, sep: &str) -> String {
+        let mut out = String::new();
+        let mut first = true;
+        for p in parts.iter() {
+            if !first { out.push_str(sep); }
+            out.push_str(p);
+            first = false;
+        }
+        out
+    }
+}
+
+/// A value on the heap, owned by the box: `Box::new(value)`. A
+/// `Box<dyn Trait>` holds any type implementing the trait. The memory is the
+/// call's, so it's freed when the system returns.
+#[lang = "box"]
+pub struct Box<T> { ptr: usize }
+
+impl<T> Box<T> {
+    /// Moves `value` to the heap.
+    pub fn new(value: T) -> Box<T> {
+        let p = __alloc(__size_of::<T>(), __align_of::<T>());
+        __write(p, value);
+        __box(p)
+    }
+}
+
+
+// Operators: `a + b` on a struct or enum calls `Add::add` of its impl, and
+// so on. As in Rust's `std::ops`.
+/// `a + b`.
+pub trait Add<Rhs = Self> { type Output; fn add(self, rhs: Rhs) -> Self::Output; }
+/// `a += b`.
+pub trait AddAssign<Rhs = Self> { fn add_assign(&mut self, rhs: Rhs); }
+/// `a - b`.
+pub trait Sub<Rhs = Self> { type Output; fn sub(self, rhs: Rhs) -> Self::Output; }
+/// `a -= b`.
+pub trait SubAssign<Rhs = Self> { fn sub_assign(&mut self, rhs: Rhs); }
+/// `a * b`.
+pub trait Mul<Rhs = Self> { type Output; fn mul(self, rhs: Rhs) -> Self::Output; }
+/// `a *= b`.
+pub trait MulAssign<Rhs = Self> { fn mul_assign(&mut self, rhs: Rhs); }
+/// `a / b`.
+pub trait Div<Rhs = Self> { type Output; fn div(self, rhs: Rhs) -> Self::Output; }
+/// `a /= b`.
+pub trait DivAssign<Rhs = Self> { fn div_assign(&mut self, rhs: Rhs); }
+/// `a % b`.
+pub trait Rem<Rhs = Self> { type Output; fn rem(self, rhs: Rhs) -> Self::Output; }
+/// `a %= b`.
+pub trait RemAssign<Rhs = Self> { fn rem_assign(&mut self, rhs: Rhs); }
+/// `a & b`.
+pub trait BitAnd<Rhs = Self> { type Output; fn bitand(self, rhs: Rhs) -> Self::Output; }
+/// `a &= b`.
+pub trait BitAndAssign<Rhs = Self> { fn bitand_assign(&mut self, rhs: Rhs); }
+/// `a | b`.
+pub trait BitOr<Rhs = Self> { type Output; fn bitor(self, rhs: Rhs) -> Self::Output; }
+/// `a |= b`.
+pub trait BitOrAssign<Rhs = Self> { fn bitor_assign(&mut self, rhs: Rhs); }
+/// `a ^ b`.
+pub trait BitXor<Rhs = Self> { type Output; fn bitxor(self, rhs: Rhs) -> Self::Output; }
+/// `a ^= b`.
+pub trait BitXorAssign<Rhs = Self> { fn bitxor_assign(&mut self, rhs: Rhs); }
+/// `a << b`.
+pub trait Shl<Rhs = Self> { type Output; fn shl(self, rhs: Rhs) -> Self::Output; }
+/// `a <<= b`.
+pub trait ShlAssign<Rhs = Self> { fn shl_assign(&mut self, rhs: Rhs); }
+/// `a >> b`.
+pub trait Shr<Rhs = Self> { type Output; fn shr(self, rhs: Rhs) -> Self::Output; }
+/// `a >>= b`.
+pub trait ShrAssign<Rhs = Self> { fn shr_assign(&mut self, rhs: Rhs); }
+/// `-a`.
+pub trait Neg { type Output; fn neg(self) -> Self::Output; }
+/// `!a`.
+pub trait Not { type Output; fn not(self) -> Self::Output; }
+
+// Memory intrinsics, for the prelude's own types. Code generation does
+// these directly; their bodies never run.
+#[intrinsic]
+pub fn __alloc(size: usize, align: usize) -> usize;
+/// 64 random bits from the host.
+#[intrinsic]
+pub fn __random() -> u64;
+/// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
+#[intrinsic]
+pub fn __catch<F: FnOnce()>(f: F) -> bool;
+/// Ends the program with `code` (`std::process::exit`); the call traps.
+#[intrinsic]
+pub fn __exit(code: i32);
+#[intrinsic]
+pub fn __size_of<T>() -> usize;
+#[intrinsic]
+pub fn __align_of<T>() -> usize;
+/// The size of `count` values of `T`; too many to address traps.
+#[intrinsic]
+pub fn __array_bytes<T>(count: usize) -> usize;
+#[intrinsic]
+pub fn __write<T>(addr: usize, value: T);
+#[intrinsic]
+pub fn __read<T>(addr: usize) -> T;
+#[intrinsic]
+pub fn __ref<'a, T>(addr: usize) -> &'a T;
+#[intrinsic]
+pub fn __mut<'a, T>(addr: usize) -> &'a mut T;
+#[intrinsic]
+pub fn __copy(dst: usize, src: usize, len: usize);
+/// The box owning the value at `addr`.
+#[intrinsic]
+pub fn __box<T>(addr: usize) -> Box<T>;
+/// The slice of `len` elements at `ptr`.
+#[intrinsic]
+pub fn __slice_from<'a, T>(ptr: usize, len: usize) -> &'a [T];
+/// The slice of `len` elements at `ptr`, to change.
+#[intrinsic]
+pub fn __slice_from_mut<'a, T>(ptr: usize, len: usize) -> &'a mut [T];
+// One WebAssembly instruction each, on `u32`/`u64` or `f32`/`f64`.
+#[intrinsic]
+pub fn __popcnt<T>(x: T) -> T;
+#[intrinsic]
+pub fn __clz<T>(x: T) -> T;
+#[intrinsic]
+pub fn __ctz<T>(x: T) -> T;
+#[intrinsic]
+pub fn __rotl<T>(x: T, n: T) -> T;
+#[intrinsic]
+pub fn __rotr<T>(x: T, n: T) -> T;
+#[intrinsic]
+pub fn __sqrt<T>(x: T) -> T;
+#[intrinsic]
+pub fn __fabs<T>(x: T) -> T;
+#[intrinsic]
+pub fn __floor<T>(x: T) -> T;
+#[intrinsic]
+pub fn __ceil<T>(x: T) -> T;
+#[intrinsic]
+pub fn __trunc<T>(x: T) -> T;
+#[intrinsic]
+pub fn __nearest<T>(x: T) -> T;
+#[intrinsic]
+pub fn __fmin<T>(a: T, b: T) -> T;
+#[intrinsic]
+pub fn __fmax<T>(a: T, b: T) -> T;
+#[intrinsic]
+pub fn __copysign<T>(x: T, sign: T) -> T;
+/// The same bits as another type of the same size (`f32` <-> `u32`).
+#[intrinsic]
+pub fn __reinterpret<T, U>(x: T) -> U;
