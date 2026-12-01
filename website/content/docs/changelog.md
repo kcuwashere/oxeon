@@ -26,7 +26,7 @@ Merged, not yet released:
 - `oxeon run --frames N` and `--fps RATE` call a function again and again, like a game calls a system, so a program can animate in the terminal: each call gets the whole fuel budget and a fresh heap, a function that takes one more integer than the arguments given gets the frame number, and Ctrl-C stops between frames. Hosts can do the same with `ModInstance::set_log_sink`, which receives each logged message as it's logged.
 - Slices, `&[T]` and `&mut [T]`: a function taking `&[T]` takes a `&Vec<T>` or an array; `&v[1..3]`, `&v[2..]`, `&v[..=1]` and `&s[1..3]` on text, with Rust's panics for bad ranges (and for text cut inside a character); `s[i]`, `for x in s`, slice patterns (`[first, .., last]`, `[head, rest @ ..]`), `{:?}`, `==` and `<` (also against an array: `s == &[1, 2]`), `to_vec`, `Vec`'s reading methods plus `sort`, `reverse`, `swap` and `iter_mut`, and `split_at`, `windows` and `chunks` (on `Vec`s too). Changing the elements through a `&[T]` is an error (E0596).
 - Arrays' methods work on the array itself: `sort`, `reverse` and `swap` no longer copy it into a `Vec` and back.
-- Faster compiles: the prelude's functions are type-checked only when the program uses them (a third of the prelude is the math library). A small program compiles in about 6 ms instead of 10.
+- Faster compiles: the prelude's functions are type-checked only when the program uses them, and of a type the program has, only the methods it calls (and those code generation calls for it, like `next` in a `for` loop). Checking a small program's prelude takes under 2 ms; a whole compile takes about 9 ms with today's larger prelude, most of it parsing and resolving the prelude, which caching will remove.
 
 ## 0.0.9 (VS Code extension 0.0.9)
 

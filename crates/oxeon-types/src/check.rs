@@ -575,6 +575,8 @@ struct Pending<'f> {
     ctx: Ctx,
     /// The type its `impl` is for (a struct, enum or primitive).
     owner: Option<DefId>,
+    /// It's in an `impl Trait for Type`.
+    in_trait_impl: bool,
 }
 
 /// The prelude's functions (from `own_len` on), and their consts, which
@@ -598,6 +600,7 @@ fn collect_pending<'f>(
                 f,
                 ctx: no_ctx(),
                 owner: None,
+                in_trait_impl: false,
             }),
             ast::ItemKind::Impl(i) => {
                 let self_ty = impl_self(tables, i);
@@ -617,6 +620,7 @@ fn collect_pending<'f>(
                             f,
                             ctx: ctx.clone(),
                             owner,
+                            in_trait_impl: i.trait_ref.is_some(),
                         });
                     }
                 }
@@ -634,6 +638,7 @@ fn collect_pending<'f>(
                             f,
                             ctx: ctx.clone(),
                             owner: None,
+                            in_trait_impl: false,
                         });
                     }
                 }
@@ -656,6 +661,27 @@ fn collect_pending<'f>(
 /// it calls (`S::sum`, through a bound, is an impl's `sum`). Primitive
 /// types' methods are checked one by one, as they're named, except
 /// `str`'s.
+/// Prelude methods code generation calls on the types a program has,
+/// without the program naming them: `next` for `for` loops, `as_str` for a
+/// `&String` passed as `&str`, `from_host_text` for `format!`, comparisons,
+/// clones, hashes, and a `Formatter`'s for `impl Display`.
+const CALLED_BY_CODEGEN: &[&str] = &[
+    "next",
+    "as_str",
+    "from_host_text",
+    "clone",
+    "to_vec",
+    "elements_eq",
+    "elements_cmp",
+    "eq_str",
+    "cmp_str",
+    "hash_elements",
+    "new",
+    "write_str",
+    "into_text",
+    "fmt",
+];
+
 fn check_used_prelude(
     file: &ast::SourceFile,
     tables: &Tables,
@@ -681,7 +707,6 @@ fn check_used_prelude(
             .or_default()
             .push(i);
     }
-    let str_owner = tables.primitive(&Ty::Str);
     let mut queue: Vec<usize> = Vec::new();
     // Comparisons with `Ordering`, which code generation calls for `cmp`,
     // `partial_cmp` and impls of `PartialOrd`, even in generic code.
@@ -706,6 +731,9 @@ fn check_used_prelude(
     let mut done = vec![false; pending.len()];
     let mut seen_defs: HashSet<DefId> = HashSet::new();
     let mut seen_owners: HashSet<DefId> = HashSet::new();
+    // Trait methods the program calls, whose impls are checked for each
+    // type it has.
+    let mut called: HashSet<&str> = HashSet::new();
     let mut defs = uses.defs;
     let mut owners = uses.owners;
     loop {
@@ -724,12 +752,14 @@ fn check_used_prelude(
             match def.kind {
                 DefKind::Struct | DefKind::Enum => owners.push(d),
                 DefKind::Variant => owners.extend(def.parent),
-                // A trait's method: each impl's.
+                // A trait's method: its default, and the impls' for the
+                // types the program has (and those it gets later).
                 DefKind::Method
                     if def
                         .parent
                         .is_some_and(|p| res.def(p).kind == DefKind::Trait) =>
                 {
+                    called.insert(def.name.as_str());
                     queue.extend(
                         by_name
                             .get(def.name.as_str())
@@ -737,7 +767,7 @@ fn check_used_prelude(
                             .flatten()
                             .copied()
                             .filter(|&i| {
-                                pending[i].owner.is_some()
+                                pending[i].owner.is_some_and(|o| seen_owners.contains(&o))
                                     || tables.named(&pending[i].f.sig.name) == Some(d)
                             }),
                     );
@@ -749,10 +779,20 @@ fn check_used_prelude(
             if !seen_owners.insert(o) {
                 continue;
             }
-            let primitive = res.def(o).kind == DefKind::Primitive;
-            if !primitive || Some(o) == str_owner {
-                queue.extend(by_owner.get(&o).into_iter().flatten().copied());
-            }
+            // The type's methods code generation calls without the program
+            // naming them, and its impls of trait methods the program calls.
+            queue.extend(
+                by_owner
+                    .get(&o)
+                    .into_iter()
+                    .flatten()
+                    .copied()
+                    .filter(|&i| {
+                        let name = pending[i].f.sig.name.name.as_str();
+                        CALLED_BY_CODEGEN.contains(&name)
+                            || (pending[i].in_trait_impl && called.contains(name))
+                    }),
+            );
         }
         let Some(i) = queue.pop() else { break };
         if std::mem::replace(&mut done[i], true) {
@@ -2907,6 +2947,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     walk_types.extend(args);
                 }
                 Ty::Str => u.owners.extend(self.t.primitive(&Ty::Str)),
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
+                    u.owners.extend(self.t.primitive(&t))
+                }
                 Ty::Tuple(ts) => walk_types.extend(ts),
                 Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
                     walk_types.push(*t)
