@@ -13,8 +13,8 @@
 //! Events: `{"type": "bindings", "text": ..}` once, then for each mod
 //! `{"type": "loaded", "name", "systems"}`, `{"type": "compile_failed",
 //! "name", "errors", "kept_previous"}` or `{"type": "failed", "name",
-//! "system", "error", "in_a_row", "action"}` (`action` is `skip`,
-//! `disable_system` or `disable_mod`), and `{"type": "log", "name", "level", "text"}` for
+//! "system", "error", "action"}` (`action` is `disable_system` or
+//! `disable_mod`), and `{"type": "log", "name", "level", "text"}` for
 //! each message a mod logs (`level` is `trace`, `debug`, `info`, `warn`,
 //! `error`, `print` or `eprint`).
 
@@ -166,9 +166,7 @@ fn send_reports(mut reports: MessageReader<ModReport>) {
             }),
             ModReport::Failed(f) => json!({
                 "type": "failed", "name": f.name, "system": f.system, "error": f.error,
-                "in_a_row": f.in_a_row,
                 "action": match f.action {
-                    FailureAction::Skip => "skip",
                     FailureAction::DisableSystem => "disable_system",
                     FailureAction::DisableMod | FailureAction::Panic => "disable_mod",
                 },

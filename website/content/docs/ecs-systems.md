@@ -49,7 +49,7 @@ A system can also take no parameters at all.
 
 ## Systems that fail
 
-A system can return `Result<(), E>`, as in Bevy, and use `?`. An `Err` is a failure the mod chose, with its own message: the game gets the error's `Display` text in a `ModReport::Failed` (kind `ModFailureKind::Error`). As for any failure, the call changes nothing: unlike in Bevy, what the system did before the `Err` is undone, so a system can't leave its work half done. What happens next is the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails): by default, the mod is disabled (not the game panicking, as for a panic). A system that wants to keep part of its work returns `Ok` and logs the problem.
+A system can return `Result<(), E>`, as in Bevy, and use `?`. An `Err` is a failure the mod chose, with its own message: the game gets the error's `Display` text in a `ModReport::Failed` (kind `ModFailureKind::Error`). As for any failure, the call changes nothing: unlike in Bevy, what the system did before the `Err` is undone, so a system can't leave its work half done. What happens next is the game's [failure policy](/docs/latest/sandbox/#when-a-mod-fails): by default, the mod is disabled (not the game panicking, as for a panic), and it doesn't run again until it's reloaded. A system that wants to keep part of its work returns `Ok` and logs the problem.
 
 ```oxeon
 use std::fmt;

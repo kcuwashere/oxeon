@@ -47,8 +47,10 @@ pub(crate) struct LoadedMod {
     pub started: bool,
     /// Disabled after a failure (see [`crate::ModFailurePolicy`]).
     pub disabled: bool,
-    /// Its failures so far, and the systems they disabled.
-    pub failures: crate::failures::FailureCounts,
+    /// Systems a failure disabled.
+    pub disabled_systems: std::collections::HashSet<String>,
+    /// Its failures so far: each stopped a system, or the mod.
+    pub failures: Vec<crate::ModFailure>,
 }
 
 /// One column of a query row.
@@ -1128,7 +1130,8 @@ fn spawn(mut commands: Commands) {
             messages_seen: HashMap::new(),
             started: false,
             disabled: false,
-            failures: Default::default(),
+            disabled_systems: Default::default(),
+            failures: Vec::new(),
         }
     }
 

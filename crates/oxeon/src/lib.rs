@@ -63,8 +63,8 @@ pub mod save;
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;
 pub use failures::{
-    EnableMod, FailureAction, FailureHandler, ModFailure, ModFailureKind, ModFailurePolicy,
-    ModHealth, ModStatus, RestartMod,
+    FailureAction, FailureHandler, ModFailure, ModFailureKind, ModFailurePolicy, ModHealth,
+    ModPanic, ModStatus,
 };
 
 use std::collections::HashMap;
@@ -82,9 +82,9 @@ use bridge::LoadedMod;
 
 pub mod prelude {
     pub use crate::{
-        EnableMod, FailureAction, LoadModSource, LogLevel, ModFailure, ModFailureKind,
-        ModFailurePolicy, ModHealth, ModLog, ModReport, ModStatus, OxeonAppExt, OxeonMod,
-        OxeonPlugin, OxeonSource, RestartMod, UnloadMod,
+        FailureAction, LoadModSource, LogLevel, ModFailure, ModFailureKind, ModFailurePolicy,
+        ModHealth, ModLog, ModPanic, ModReport, ModStatus, OxeonAppExt, OxeonMod, OxeonPlugin,
+        OxeonSource, UnloadMod,
     };
 }
 
@@ -116,6 +116,7 @@ impl Plugin for OxeonPlugin {
     fn build(&self, app: &mut App) {
         let runtime =
             Runtime::new(self.runtime.clone()).expect("failed to create the Oxeon runtime");
+        failures::install_panic_hook();
         app.insert_resource(OxeonRuntime(runtime))
             .insert_resource(RestartOnReload(self.restart_on_reload))
             .insert_resource(self.failure_policy.clone())
@@ -133,18 +134,7 @@ impl Plugin for OxeonPlugin {
             .add_message::<UnloadMod>()
             .add_message::<ModReport>()
             .add_message::<ModLog>()
-            .add_message::<EnableMod>()
-            .add_message::<RestartMod>()
-            .add_systems(
-                Update,
-                (
-                    apply_mod_sources,
-                    compile_mods,
-                    apply_mod_controls,
-                    run_mods,
-                )
-                    .chain(),
-            );
+            .add_systems(Update, (apply_mod_sources, compile_mods, run_mods).chain());
     }
 
     /// Bindings are generated once every plugin has exposed its types.
@@ -609,7 +599,8 @@ fn compile_mods(
                         messages_seen: HashMap::new(),
                         started: false,
                         disabled: false,
-                        failures: Default::default(),
+                        disabled_systems: Default::default(),
+                        failures: Vec::new(),
                     },
                 );
             }
@@ -625,53 +616,9 @@ fn compile_mods(
     }
 }
 
-/// Applies [`EnableMod`] and [`RestartMod`].
-fn apply_mod_controls(
-    mut enables: MessageReader<EnableMod>,
-    mut restarts: MessageReader<RestartMod>,
-    mut mods: ResMut<LoadedMods>,
-    mut commands: Commands,
-    restart: Res<RestartOnReload>,
-) {
-    fn find<'m>(mods: &'m mut LoadedMods, name: &str) -> Option<&'m mut bridge::LoadedMod> {
-        let found = mods.0.values_mut().find(|m| m.path == name);
-        if found.is_none() {
-            bevy_log::warn!("there's no mod named {name} to enable or restart");
-        }
-        found
-    }
-    for EnableMod { name, system } in enables.read() {
-        let Some(m) = find(&mut mods, name) else {
-            continue;
-        };
-        match system {
-            Some(system) => {
-                m.failures.disabled.remove(system);
-                m.failures.counts.remove(system);
-            }
-            None => {
-                m.disabled = false;
-                m.failures = Default::default();
-            }
-        }
-    }
-    for RestartMod { name } in restarts.read() {
-        let Some(m) = find(&mut mods, name) else {
-            continue;
-        };
-        m.disabled = false;
-        m.failures = Default::default();
-        m.started = false;
-        if restart.0 {
-            let path = m.path.clone();
-            commands.queue(move |world: &mut World| restart_mod(world, &path));
-        }
-    }
-}
-
 /// Runs each loaded mod's systems for this frame. A failed call changes
-/// nothing; the [`ModFailurePolicy`] says whether the system, or the mod,
-/// keeps running. The game keeps running either way.
+/// nothing, and what failed never runs again: the [`ModFailurePolicy`]
+/// says whether the game panics, or the mod or the system stops.
 fn run_mods(world: &mut World) {
     world
         .get_resource_or_init::<messages::ModMessages>()
@@ -684,18 +631,14 @@ fn run_mods(world: &mut World) {
                 continue;
             }
             let first_run = !m.started;
-            if first_run && m.has_plugin {
-                match bridge::run_plugin(world, m) {
-                    Ok(()) => m.failures.succeeded("plugin"),
-                    Err(e) => {
-                        // Nothing runs without its `plugin`: it runs again
-                        // next frame, or the mod stops.
-                        if failed(world, &policy, m, "plugin", e) != FailureAction::Skip {
-                            m.disabled = true;
-                        }
-                        continue;
-                    }
-                }
+            if first_run
+                && m.has_plugin
+                && let Err(e) = bridge::run_plugin(world, m)
+            {
+                // Nothing runs without its `plugin`.
+                failed(world, &policy, m, "plugin", e);
+                m.disabled = true;
+                continue;
             }
             m.started = true;
             for system in m.systems.clone() {
@@ -704,24 +647,20 @@ fn run_mods(world: &mut World) {
                     Some("Startup") => first_run,
                     _ => false,
                 };
-                if !runs || m.failures.disabled.contains(&system.name) {
+                if !runs || m.disabled_systems.contains(&system.name) {
                     continue;
                 }
-                match bridge::run_system(world, &bindings, m, &system) {
-                    Ok(()) => m.failures.succeeded(&system.name),
-                    Err(e) => {
-                        match failed(world, &policy, m, &system.name, e) {
-                            FailureAction::Skip => {}
-                            FailureAction::DisableSystem => {
-                                m.failures.disabled.insert(system.name.clone());
-                            }
-                            // (`failed` panicked for `Panic`.)
-                            FailureAction::DisableMod | FailureAction::Panic => m.disabled = true,
+                if let Err(e) = bridge::run_system(world, &bindings, m, &system) {
+                    match failed(world, &policy, m, &system.name, e) {
+                        FailureAction::DisableSystem => {
+                            m.disabled_systems.insert(system.name.clone());
                         }
-                        // The mod's later systems may count on what this
-                        // one didn't do: none runs until next frame.
-                        break;
+                        // (`failed` panicked for `Panic`.)
+                        FailureAction::DisableMod | FailureAction::Panic => m.disabled = true,
                     }
+                    // The mod's later systems may count on what this one
+                    // didn't do: none runs until next frame.
+                    break;
                 }
             }
         }
@@ -730,13 +669,12 @@ fn run_mods(world: &mut World) {
             .values()
             .map(|m| {
                 let mut disabled_systems: Vec<String> =
-                    m.failures.disabled.iter().cloned().collect();
+                    m.disabled_systems.iter().cloned().collect();
                 disabled_systems.sort();
                 let health = ModHealth {
                     running: !m.disabled,
                     disabled_systems,
-                    failures: m.failures.counts.values().map(|c| c.1).sum(),
-                    last_failure: m.failures.last.clone(),
+                    failures: m.failures.clone(),
                 };
                 (m.path.clone(), health)
             })
@@ -745,7 +683,8 @@ fn run_mods(world: &mut World) {
     });
 }
 
-/// Counts a failed call, asks the policy what to do, and reports both.
+/// Asks the policy what to do about a failed call, and reports both; for
+/// [`FailureAction::Panic`], panics.
 fn failed(
     world: &mut World,
     policy: &ModFailurePolicy,
@@ -753,67 +692,31 @@ fn failed(
     system: &str,
     e: failures::CallFailure,
 ) -> FailureAction {
-    let (in_a_row, total) = m.failures.failed(system);
     let mut failure = ModFailure {
         name: m.path.clone(),
         system: system.to_owned(),
         kind: e.kind,
         error: e.message,
-        in_a_row,
-        total,
-        action: FailureAction::Skip,
+        action: ModFailurePolicy::strict(e.kind),
     };
     failure.action = policy.decide(&failure);
-    // Every failure is logged; one that repeats is summed up once a
-    // second, so the log shows it without filling up.
-    let now = world
-        .get_resource::<bevy_time::Time<bevy_time::Real>>()
-        .map(|t| t.elapsed());
-    let (last, held) = m
-        .failures
-        .logged
-        .entry(system.to_owned())
-        .or_insert((None, 0));
-    let due = match (now, *last) {
-        (Some(now), Some(last)) => now.saturating_sub(last) >= std::time::Duration::from_secs(1),
-        _ => true,
-    };
-    let stops = failure.action != FailureAction::Skip;
-    if due || stops {
-        let (path, error) = (&m.path, &failure.error);
-        let also = match *held {
-            0 => String::new(),
-            n => format!(
-                " (and {n} more time{} since the last report)",
-                if n == 1 { "" } else { "s" }
-            ),
-        };
-        let what = match failure.action {
-            FailureAction::Skip => "it runs again next frame".to_owned(),
-            FailureAction::DisableSystem => "so it's disabled".to_owned(),
-            FailureAction::DisableMod => "so the mod is disabled".to_owned(),
-            FailureAction::Panic => "so the game panics".to_owned(),
-        };
-        let times = if in_a_row > 1 {
-            format!(" {in_a_row} times in a row")
-        } else {
-            String::new()
-        };
-        bevy_log::error!("{path}: `{system}` failed{times}{also}, {what}: {error}");
-        *last = now;
-        *held = 0;
-    } else {
-        *held += 1;
+    let (path, error) = (&m.path, &failure.error);
+    match failure.action {
+        // As a panic in the game's own system would: the game can catch it,
+        // and see what it was, like any other.
+        FailureAction::Panic => {
+            m.failures.push(failure.clone());
+            std::panic::panic_any(ModPanic { failure })
+        }
+        FailureAction::DisableSystem => {
+            bevy_log::error!("{path}: `{system}` failed, so it's disabled: {error}");
+        }
+        FailureAction::DisableMod => {
+            bevy_log::error!("{path}: `{system}` failed, so the mod is disabled: {error}");
+        }
     }
-    m.failures.last = Some(failure.clone());
     let action = failure.action;
-    if action == FailureAction::Panic {
-        // As a panic in the game's own system would.
-        panic!(
-            "mod {}: `{}` failed: {}",
-            failure.name, failure.system, failure.error
-        );
-    }
+    m.failures.push(failure.clone());
     world.write_message(ModReport::Failed(failure));
     action
 }

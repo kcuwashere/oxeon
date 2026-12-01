@@ -1,7 +1,7 @@
 //! What happens when a mod's call fails: the game decides, with a
-//! [`ModFailurePolicy`]. A failed call changes nothing in the game (its
-//! component writes and commands are dropped), and the mod keeps no state
-//! between calls, so skipping one is always safe.
+//! [`ModFailurePolicy`]. A failed call changes nothing in the game (what
+//! it wrote, its commands and messages are dropped), and what failed never
+//! runs again: there are no retries.
 
 use std::sync::Arc;
 
@@ -29,22 +29,20 @@ pub enum ModFailureKind {
 }
 
 /// What the game does about a failure. Whatever it is, the failed call
-/// changed nothing, and the mod's other systems don't run for the rest of
-/// the frame (they may count on what the failed one didn't do).
+/// changed nothing, what failed never runs again, and the mod's other
+/// systems don't run for the rest of the frame (they may count on what
+/// the failed one didn't do).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FailureAction {
-    /// Nothing more: the mod runs again next frame, the failed system
-    /// included. (A failed `plugin` runs again next frame, with the mod's
-    /// `Startup` systems.)
-    Skip,
-    /// Stop running the system that failed; the mod's others keep running.
-    /// (For `plugin`, the whole mod stops: nothing runs without it.)
-    DisableSystem,
-    /// Stop running the mod.
-    DisableMod,
     /// Panic in the game, with the mod's message, as a Bevy system that
     /// panics does: the game stops there (unless it catches the panic).
     Panic,
+    /// Stop running the mod.
+    DisableMod,
+    /// Stop running the system that failed; from the next frame, the
+    /// mod's others run on. (For `plugin`, the whole mod stops: nothing
+    /// runs without it.)
+    DisableSystem,
 }
 
 /// A failed call of a mod's system (or `plugin`), and what was done about
@@ -60,15 +58,11 @@ pub struct ModFailure {
     /// bounds: the len is 2 but the index is 5`, `attempt to divide by
     /// zero`, the mod's own error, ...
     pub error: String,
-    /// How many times in a row this system has failed, this time included.
-    pub in_a_row: u32,
-    /// How many times it has failed since the mod (re)loaded.
-    pub total: u32,
     pub action: FailureAction,
 }
 
 /// The game's own choice, for [`ModFailurePolicy::Custom`]: it gets the
-/// failure (with `action` still [`FailureAction::Skip`]).
+/// failure (with `action` what [`ModFailurePolicy::Strict`] would do).
 pub type FailureHandler = Arc<dyn Fn(&ModFailure) -> FailureAction + Send + Sync>;
 
 /// What the game does when a mod's call fails. A resource: set it with
@@ -79,8 +73,7 @@ pub type FailureHandler = Arc<dyn Fn(&ModFailure) -> FailureAction + Send + Sync
 /// failure: a panic stops the game as a panic in its own Rust code would,
 /// and any other failure stops the mod. A mod that kept running after
 /// part of it failed could leave the game's data in a state no version of
-/// it meant to. Choose another policy for mods whose systems don't depend
-/// on each other, or to keep the game running whatever mods do.
+/// it meant to.
 #[derive(Resource, Clone, Default)]
 pub enum ModFailurePolicy {
     /// A panic (`panic!`, `unwrap` on `None`, an index out of range,
@@ -89,19 +82,16 @@ pub enum ModFailurePolicy {
     /// running out of fuel or memory, ...) disables the mod. The default.
     #[default]
     Strict,
-    /// The same action for every failure.
+    /// The same action for every failure: `Always(DisableMod)` keeps the
+    /// game running whatever mods do.
     Always(FailureAction),
-    /// Skips failed calls, until a system fails this many times in a row:
-    /// then it's disabled, and the mod's other systems run on.
-    DisableSystemAfter(u32),
     /// The game decides each time: by the mod, the system, the kind of
-    /// failure, how often it failed, ...
+    /// failure, ...
     ///
     /// ```ignore
     /// ModFailurePolicy::Custom(Arc::new(|f: &ModFailure| match f.kind {
-    ///     ModFailureKind::OutOfFuel => FailureAction::DisableMod,
-    ///     _ if f.in_a_row >= 10 => FailureAction::DisableSystem,
-    ///     _ => FailureAction::Skip,
+    ///     ModFailureKind::Panic => FailureAction::Panic,
+    ///     _ => FailureAction::DisableMod,
     /// }))
     /// ```
     Custom(FailureHandler),
@@ -112,51 +102,84 @@ impl std::fmt::Debug for ModFailurePolicy {
         match self {
             ModFailurePolicy::Strict => f.write_str("Strict"),
             ModFailurePolicy::Always(a) => f.debug_tuple("Always").field(a).finish(),
-            ModFailurePolicy::DisableSystemAfter(n) => {
-                f.debug_tuple("DisableSystemAfter").field(n).finish()
-            }
             ModFailurePolicy::Custom(_) => f.write_str("Custom(..)"),
         }
     }
 }
 
 impl ModFailurePolicy {
+    /// What [`Strict`](Self::Strict) does about a failure of this kind.
+    pub fn strict(kind: ModFailureKind) -> FailureAction {
+        match kind {
+            ModFailureKind::Panic | ModFailureKind::Trap => FailureAction::Panic,
+            _ => FailureAction::DisableMod,
+        }
+    }
+
     /// What to do about `failure`.
     pub fn decide(&self, failure: &ModFailure) -> FailureAction {
         match self {
-            ModFailurePolicy::Strict => match failure.kind {
-                ModFailureKind::Panic | ModFailureKind::Trap => FailureAction::Panic,
-                _ => FailureAction::DisableMod,
-            },
+            ModFailurePolicy::Strict => Self::strict(failure.kind),
             ModFailurePolicy::Always(action) => *action,
-            ModFailurePolicy::DisableSystemAfter(n) if failure.in_a_row >= (*n).max(1) => {
-                FailureAction::DisableSystem
-            }
-            ModFailurePolicy::DisableSystemAfter(_) => FailureAction::Skip,
             ModFailurePolicy::Custom(handler) => handler(failure),
         }
     }
 }
 
-/// Runs a mod, or one of its systems, again after a failure disabled it,
-/// from where it was. Its failure counts start again.
-#[derive(bevy_ecs::message::Message, Clone, Debug)]
-pub struct EnableMod {
-    /// The mod: its asset path, or the name it was loaded with.
-    pub name: String,
-    /// One system to enable again; `None` enables the mod and all its
-    /// systems.
-    pub system: Option<String>,
+/// A mod's panic, carried into the game as a Rust panic
+/// ([`FailureAction::Panic`]): the panic's payload, so the game handles it
+/// as any other panic. `std::panic::catch_unwind` around the code that runs
+/// the mods (`app.update()`) gets it back, and a panic hook sees it:
+///
+/// ```ignore
+/// let result = std::panic::catch_unwind(AssertUnwindSafe(|| app.update()));
+/// if let Err(payload) = result
+///     && let Some(panic) = payload.downcast_ref::<ModPanic>()
+/// {
+///     eprintln!("{} failed: {}", panic.failure.name, panic.failure.error);
+/// }
+/// ```
+///
+/// Its `Display` is the whole message: `mod mods/x.ox: `tick` panicked at
+/// mods/x.ox:3:5: ..`. [`OxeonPlugin`](crate::OxeonPlugin) adds a panic hook
+/// that shows it so (the standard one only shows text payloads), and
+/// passes other panics to the hook before it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ModPanic {
+    pub failure: ModFailure,
 }
 
-/// Starts a mod over, as if it had just loaded: it's enabled with all its
-/// systems, and its `plugin` and `Startup` systems run again. What it
-/// spawned and its resources stay, unless
-/// [`OxeonPlugin::restart_on_reload`](crate::OxeonPlugin::restart_on_reload)
-/// is on, which removes them first.
-#[derive(bevy_ecs::message::Message, Clone, Debug)]
-pub struct RestartMod {
-    pub name: String,
+impl std::fmt::Display for ModPanic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let ModFailure {
+            name,
+            system,
+            error,
+            ..
+        } = &self.failure;
+        write!(f, "mod {name}: `{system}` failed: {error}")
+    }
+}
+
+impl std::error::Error for ModPanic {}
+
+/// Shows a [`ModPanic`] in the panic message, once per process; other
+/// panics go to the hook that was there before.
+pub(crate) fn install_panic_hook() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let previous = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            match info.payload().downcast_ref::<ModPanic>() {
+                Some(panic) => {
+                    let thread = std::thread::current();
+                    let name = thread.name().unwrap_or("<unnamed>");
+                    eprintln!("thread '{name}' panicked: {panic}");
+                }
+                None => previous(info),
+            }
+        }));
+    });
 }
 
 /// Why a call failed, before the policy decides.
@@ -181,37 +204,6 @@ impl From<&str> for CallFailure {
     }
 }
 
-/// A mod's failures so far, by system (`plugin` included).
-#[derive(Default)]
-pub(crate) struct FailureCounts {
-    /// Failures in a row, and in all.
-    pub counts: std::collections::HashMap<String, (u32, u32)>,
-    /// Systems a failure disabled.
-    pub disabled: std::collections::HashSet<String>,
-    /// The latest failure.
-    pub last: Option<ModFailure>,
-    /// When each system's failures were last logged, and how many weren't
-    /// since.
-    pub logged: std::collections::HashMap<String, (Option<std::time::Duration>, u32)>,
-}
-
-impl FailureCounts {
-    /// Counts a failure of `system`: in a row, and in all.
-    pub fn failed(&mut self, system: &str) -> (u32, u32) {
-        let c = self.counts.entry(system.to_owned()).or_default();
-        c.0 += 1;
-        c.1 += 1;
-        *c
-    }
-
-    /// `system` ran without failing.
-    pub fn succeeded(&mut self, system: &str) {
-        if let Some(c) = self.counts.get_mut(system) {
-            c.0 = 0;
-        }
-    }
-}
-
 /// How each loaded mod is doing, by name: a resource the game can check at
 /// any time (the [`ModReport`](crate::ModReport) messages say when it
 /// changes). Updated every frame, after the mods run.
@@ -221,16 +213,15 @@ pub struct ModStatus {
 }
 
 /// How one mod is doing.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ModHealth {
     /// Its systems run (some may be disabled).
     pub running: bool,
     /// Systems a failure disabled, while the mod runs.
     pub disabled_systems: Vec<String>,
-    /// Failed calls since it (re)loaded.
-    pub failures: u32,
-    /// Its latest failure.
-    pub last_failure: Option<ModFailure>,
+    /// Its failures since it (re)loaded, in order: each stopped a system
+    /// or the mod.
+    pub failures: Vec<ModFailure>,
 }
 
 impl ModHealth {
