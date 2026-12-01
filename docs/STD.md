@@ -4,9 +4,45 @@ Oxeon's standard library will have Rust's shape and Rust's paths (`std::collecti
 
 ## Where things stand
 
-- **One flat prelude:** `Option`, `Result`, `Vec`, `String`, `Box`, iterators, the numeric and text methods, the math library, `rand`, and Bevy's math types. It's written in Oxeon (`crates/oxeon-types/src/prelude.rs`, `iter.ox`, `text.ox`, `libm.ox`), compiled with every program, and type-checked lazily.
-- **`std::` paths are only tolerated:** the resolver accepts paths into `std`, `core` and `alloc` and treats them as unknown external names. So `use std::collections::HashMap;` doesn't error, but it doesn't resolve either.
-- **The OS through the host:** what a program does outside its memory goes through host calls (`log`, `format`, `random`, `spawn`, ...), each gated by a capability: log, random, commands, messages, resources.
+- **Written in Oxeon.** The prelude (`crates/oxeon-types/src/prelude.rs`, `iter.ox`, `text.ox`, `std.ox`, `libm.ox`) holds `Option`, `Result`, `Vec`, `String` and `str`, `Box`, `HashMap`, `HashSet`, the iterators, the numeric and text methods, the math library, `rand`, and Bevy's math types. It's compiled with every program and type-checked lazily.
+- **Some of Rust's paths.**
+  - `std::fmt`, `std::cmp`, `std::collections`, `std::convert`, `std::any`, `std::panic`, `std::process`, and `std::f32::consts`/`std::f64::consts` resolve.
+  - Other `std::` paths are tolerated as another crate's names: they don't error, and they don't resolve.
+  - Everything else is a flat namespace.
+- **The OS through the host.** What a program does outside its memory goes through host calls (`log`, `format`, `random`, `spawn`, `exit`, ...), each gated by a capability: log, random, commands, messages, resources.
+
+## Coverage today
+
+A survey (December 2026, Oxeon 0.0.10) ran 158 everyday uses of Rust's standard library, one line each, through `oxeon run` (`crates/oxeon-compiler/tests/std_survey.tsv`). **53 work (34%).**
+
+| Area | Works | Missing |
+|---|---|---|
+| `Option` | 1 / 11 | `filter`, `flatten`, `as_ref`, `as_mut`, `take`/`replace`, `xor`, `zip`, `get_or_insert`, `is_none_or`, `iter`, `unwrap_or_default` |
+| `Result` | 1 / 6 | `as_ref`, `is_ok_and`, `transpose`, `iter`, `unwrap_or_default` |
+| `Vec` and slices | 7 / 23 | `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_left`, `retain_mut`, `concat`, `join`, `repeat`, `chunks_exact`, `starts_with`; `iter_mut()` as an iterator (it only works in `for`) |
+| `str` | 4 / 17 | patterns beyond `&str` (`split(',')` with a `char`, closures), `split_once`, `strip_prefix`, `rfind`, `trim_matches`, `char_indices`, `splitn`, `get`, `is_char_boundary`, `eq_ignore_ascii_case` |
+| `String` | 5 / 11 | `insert`, `retain`, `into_bytes`, `from_utf8`, `replace_range`, `fmt::Write` for `String` |
+| `char` | 6 / 6 | |
+| Numbers | 6 / 19 | `checked_*`, `saturating_*`, `overflowing_*`, `rem_euclid`/`div_euclid`, `abs_diff`, `next_power_of_two`, `to_le_bytes`/`from_be_bytes`, `from_str_radix`, `total_cmp`, `TryFrom`/`TryInto`, `mul_add` |
+| Iterators | 9 / 25 | `flat_map`, `flatten`, `scan`, `reduce`, `partition`, `unzip`, `find_map`, `map_while`, `cycle`, `rposition`, `eq`, `is_sorted`; `std::iter::{repeat, once, empty, from_fn, successors}` |
+| Collections | 2 / 9 | `HashMap::extend`, `HashSet`'s `union`/`intersection`/`difference`, `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap` |
+| `std::mem` | 0 / 4 | `swap`, `take`, `replace`, `size_of` |
+| `std::cmp` | 4 / 5 | `Reverse` in `sort_by_key` |
+| `Rc`, `Cell`, `RefCell`, `Arc` | 1 / 5 | all but `Box` |
+| `Default` and friends | 3 / 9 | `T::default()`, `Default::default()`, `#[derive(Default)]` values, `Vec::default()`, `<T as Default>::default()`, `impl Fn` returns |
+| `std::time` | 0 / 1 | `Duration` |
+| Formatting | 3 / 4 | widths and precisions from arguments (`{:w$}`) |
+| Ranges | 1 / 3 | `contains`, `is_empty`, `start`/`end` |
+
+The survey also found compiler gaps that stop library code:
+
+- A `use` or a `#[derive]`d item inside a function body doesn't take effect.
+- `Default::default()` and `T::default()` can't be called.
+- `<T as Trait>::f` doesn't parse in an expression.
+- `impl Trait` returns aren't supported.
+- There are no blanket impls, so `ToString` can't be given to every `Display` type, nor `Iterator` to `&mut I`.
+- There's no `Drop`, which `Rc` and `RefCell`'s guards need.
+- An unknown method on a prelude type is only a note in a lone file (see [DIAGNOSTICS.md](DIAGNOSTICS.md)).
 
 ## Principles
 
@@ -97,20 +133,48 @@ Four checks, so one mistake doesn't open a hole:
   - `Read`/`Write`/`BufRead`, and `Iterator` over lines.
 - **Drop:** files and sockets close when dropped, and long-running programs free memory. That needs drop elaboration (M2) and a freeing allocator for programs (shared with [THREADS.md](THREADS.md)). Mods keep the per-call arena.
 - **Byte buffers:** `&[u8]`, `&mut [u8]` (done) and `Vec<u8>` for `Read::read` and `Write::write`.
+- **For the library's own APIs** (from the survey):
+  - items and `use` inside function bodies;
+  - calls of `Default::default()` and `T::default()`;
+  - `<T as Trait>::f` in expressions;
+  - `impl Trait` in return position;
+  - blanket impls (`impl<T: Display> ToString for T`, `impl<I: Iterator> Iterator for &mut I`);
+  - a `Pattern` trait for `str`'s searches (`&str`, `char`, `&[char]`, closures);
+  - `Drop` for `Rc` and `RefCell`'s guards;
+  - `Any` with downcasting.
 
 ## Order
 
-1. **The library's shape:** the prelude reorganized into `core`/`alloc`/`std` modules with Rust's paths; `use std::...` resolves.
-2. **`core` traits:** `Display`, `PartialEq`/`PartialOrd`/`Ord` impls by hand, `Ordering`, `From`/`Into`, `Hash`. Already next on the roadmap (M3).
-3. **`alloc`:** `HashMap`, `HashSet`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`.
-4. **Pure `std`:** `Duration`, `std::io`'s traits, `io::Error`, `Cursor`.
-5. **Drop elaboration, and a freeing allocator for programs.**
-6. **WASI in the runtime for programs:**
-   - `wasmtime-wasi` behind the new capabilities, with the load-time import check;
-   - `[sandbox]` and CLI options for the grants;
-   - the mod-side refusals (compiler, runtime, plugin).
-7. **`std::env`** (`args`, `var`), **`std::io`** (`stdin`, `stdout`), **`std::time`** (`Instant`, `SystemTime`), **`std::process::exit`**.
-8. **`std::fs`:** `File`, `read_to_string`, `write`, `read_dir`, `create_dir_all`, `metadata`.
-9. **`std::net`:** `TcpStream`, `TcpListener`, `UdpSocket`; `std::process::Command`.
-10. **`std::thread` and `std::sync`:** see [THREADS.md](THREADS.md).
-11. **The browser shim** for the OS layer, for the playground and the book.
+The library's own APIs come first: they don't need the OS, they help mods and programs alike, and most can be written in Oxeon today. Each step adds tests, and the survey's coverage goes up with it.
+
+1. **A coverage test.**
+   - The survey (`crates/oxeon-compiler/tests/std_survey.tsv`, each use with its status in 0.0.10) becomes a test (`std_coverage.rs`): each line expected to work, or listed as missing with the step that adds it.
+   - The standard library page shows the table, generated from the test, so it's never out of date.
+2. **The library's shape:**
+   - the prelude reorganized into `core`/`alloc`/`std` modules with Rust's paths, so new APIs land where Rust has them;
+   - `use std::...` resolves for all of it, and inside function bodies too.
+3. **`Option` and `Result`:** the rest of their methods.
+4. **Iterators:**
+   - the missing adapters and consumers, and `std::iter`'s constructors;
+   - `iter_mut()` as an iterator for `Vec` and slices;
+   - ranges' `contains`, `is_empty`, `start` and `end`.
+5. **Numbers:** `checked_*`, `saturating_*`, `overflowing_*`, the Euclidean operations, byte conversions, `from_str_radix`, `total_cmp`, and `TryFrom`/`TryInto` with Rust's errors.
+6. **`Vec` and slices:** the missing methods; `concat` and `join`.
+7. **Text:**
+   - a `Pattern` trait for `str`'s searches, and the missing `str` and `String` methods;
+   - `fmt::Write` for `String`;
+   - `from_utf8` with its error.
+8. **Collections:** `HashMap` and `HashSet`'s missing methods, set operations, then `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, written in Oxeon.
+9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`**.
+10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait`, blanket impls (then `ToString` for every `Display` type), `Drop`, then `Rc`, `Cell`, `RefCell` and `Any::downcast_ref`.
+11. **Pure `std`:** `std::io`'s traits and types (`Read`, `Write`, `BufRead`, `Cursor`, `io::Error`).
+12. **A freeing allocator for programs.** Mods keep the per-call arena.
+13. **The operating system for programs (WASI):**
+    - capabilities and the mod-side refusals;
+    - `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}`;
+    - `std::fs`;
+    - `std::net` and `std::process::Command`;
+    - `std::thread` and `std::sync` (see [THREADS.md](THREADS.md));
+    - the browser shim.
+
+Done since the first version of this plan: the `core` traits (`Display`, `PartialEq`/`PartialOrd`/`Ord` by hand, `Ordering`, `From`/`Into`, `Hash` through derive), `HashMap` and `HashSet`, `std::panic::catch_unwind` and `std::process::exit`.
