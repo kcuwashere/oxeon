@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>The sandbox · The Oxeon book · Oxeon</title>
-  <meta name="description" content="What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in oxeon.toml.">
+  <meta name="description" content="What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in Oxeon.toml.">
   <link rel="canonical" href="https://oxeon.dev/book/the-sandbox/">
   <meta name="theme-color" content="#16141f">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -14,10 +14,10 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://oxeon.dev/book/the-sandbox/">
   <meta property="og:title" content="The sandbox · The Oxeon book · Oxeon">
-  <meta property="og:description" content="What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in oxeon.toml.">
+  <meta property="og:description" content="What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in Oxeon.toml.">
   <meta property="og:image" content="https://oxeon.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "The sandbox · The Oxeon book", "description": "What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in oxeon.toml.", "url": "https://oxeon.dev/book/the-sandbox/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "The sandbox · The Oxeon book", "description": "What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in Oxeon.toml.", "url": "https://oxeon.dev/book/the-sandbox/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -50,8 +50,8 @@
       <div class="docs-main">
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / Programs</p>
       <h1>17. The sandbox</h1>
-      <p class="doc-lede">What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in oxeon.toml.</p>
-      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#what-a-program-can-reach">What a program can reach</a></li><li><a href="#limits">Limits</a></li><li><a href="#when-a-program-fails">When a program fails</a></li><li><a href="#random-numbers-and-determinism">Random numbers and determinism</a></li><li><a href="#setting-the-sandbox-in-oxeon-toml">Setting the sandbox in oxeon.toml</a></li><li><a href="#summary">Summary</a></li></ul></nav>
+      <p class="doc-lede">What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in Oxeon.toml.</p>
+      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#what-a-program-can-reach">What a program can reach</a></li><li><a href="#limits">Limits</a></li><li><a href="#when-a-program-fails">When a program fails</a></li><li><a href="#random-numbers-and-determinism">Random numbers and determinism</a></li><li><a href="#setting-the-sandbox-in-oxeon-toml">Setting the sandbox in Oxeon.toml</a></li><li><a href="#summary">Summary</a></li></ul></nav>
       <article class="prose">
 <p>Every Oxeon program runs in a sandbox. That&rsquo;s true of a mod in a game and of a program run with <code>oxeon run</code> or built with <code>oxeon build</code>. The sandbox is why a game can load mods it has never seen, and why you can run an Oxeon program from someone you don&rsquo;t know.</p>
 <h2 id="what-a-program-can-reach">What a program can reach</h2>
@@ -96,8 +96,8 @@ oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run</code>
 <figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
 <pre><code>oxeon run --seed 42</code></pre>
 </figure>
-<h2 id="setting-the-sandbox-in-oxeon-toml">Setting the sandbox in oxeon.toml</h2>
-<p>Options on the command line are good for one run. A program that always needs more fuel, or should never use random numbers, says so in a <code>[sandbox]</code> table in its <code>oxeon.toml</code>:</p>
+<h2 id="setting-the-sandbox-in-oxeon-toml">Setting the sandbox in Oxeon.toml</h2>
+<p>Options on the command line are good for one run. A program that always needs more fuel, or should never use random numbers, says so in a <code>[sandbox]</code> table in its <code>Oxeon.toml</code>:</p>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>[sandbox]
 fuel = 50_000_000
@@ -105,10 +105,10 @@ max_memory = "16MiB"
 seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]</code></pre>
 </figure>
-<p><code>oxeon run</code> and the executable from <code>oxeon build</code> both use it. Options on the command line override it for one run. In a workspace, a <code>[sandbox]</code> in the workspace&rsquo;s <code>oxeon.toml</code> applies to every member that doesn&rsquo;t have its own.</p>
+<p><code>oxeon run</code> and the executable from <code>oxeon build</code> both use it. Options on the command line override it for one run. In a workspace, a <code>[sandbox]</code> in the workspace&rsquo;s <code>Oxeon.toml</code> applies to every member that doesn&rsquo;t have its own.</p>
 <p>A game sets its mods&rsquo; sandbox in Rust, with <code>RuntimeConfig</code> (see <a href="/docs/latest/capabilities/">Runtime capabilities</a>).</p>
 <h2 id="summary">Summary</h2>
-<ul><li>A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.</li><li>Fuel and a memory cap bound what a run can use.</li><li>A failing program stops by itself. A failing mod&rsquo;s call changes nothing; by default, a panic panics the game and any other failure stops the mod.</li><li><code>[sandbox]</code> in <code>oxeon.toml</code> sets all of this for a package.</li></ul>
+<ul><li>A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.</li><li>Fuel and a memory cap bound what a run can use.</li><li>A failing program stops by itself. A failing mod&rsquo;s call changes nothing; by default, a panic panics the game and any other failure stops the mod.</li><li><code>[sandbox]</code> in <code>Oxeon.toml</code> sets all of this for a package.</li></ul>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/modules-and-packages/">&larr; 16. Modules and packages</a><a href="/book/experimental-features/">18. Experimental features &rarr;</a></nav>
       </div>

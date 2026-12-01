@@ -9,7 +9,7 @@ Some parts of Oxeon, and of the APIs games give their mods, are **experimental**
 There are three ways to enable a feature. Choose the one that matches how long you want it:
 
 - In the code, for a crate: `#![feature(name)]` at the top of `src/main.ox` or `src/lib.ox` (or of a mod's file). Several go in one list: `#![feature(a, b)]`.
-- In `oxeon.toml`, for a package: `experimental = ["name"]` under `[package]`.
+- In `Oxeon.toml`, for a package: `experimental = ["name"]` under `[package]`.
 - On the command line, for one command: `oxeon run --experimental name` (also `check` and `build`).
 
 ```toml
@@ -29,7 +29,7 @@ error[E0658]: use of unstable `warp` (feature `warp`): its range may change
 4 |     warp(2.0);
   |     ^^^^
   |
-  = help: it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in oxeon.toml, or `--experimental warp`
+  = help: it's experimental: enable it with `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in Oxeon.toml, or `--experimental warp`
 ```
 
 Enabling a feature that doesn't exist is error E0635, which lists the ones that do. `#![feature(..)]` anywhere but the top of a crate's root file is an error too, because a feature applies to a whole crate.
@@ -38,7 +38,7 @@ Enabling a feature that doesn't exist is error E0635, which lists the ones that 
 
 Oxeon's own language has no experimental features at the moment. New parts of the language will start out as features, and the [reference](/docs/latest/experimental-features/) lists them.
 
-Games are the other source. A game can mark parts of the Oxeon code it gives its mods with `#[unstable(feature = "..", reason = "..")]`. Its documentation says what the features are, and the language server completes their names in `oxeon.toml` and `#![feature(..)]`.
+Games are the other source. A game can mark parts of the Oxeon code it gives its mods with `#[unstable(feature = "..", reason = "..")]`. Its documentation says what the features are, and the language server completes their names in `Oxeon.toml` and `#![feature(..)]`.
 
 ## Summary
 

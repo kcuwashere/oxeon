@@ -1,8 +1,8 @@
 # Packages and workspaces
 
-> Programs and libraries of several files: oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.
+> Programs and libraries of several files: Oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.
 
-A package is a folder with an `oxeon.toml` and a `src` folder, laid out as a Cargo package is. The `oxeon` command is its package manager.
+A package is a folder with an `Oxeon.toml` and a `src` folder, laid out as a Cargo package is. The `oxeon` command is its package manager.
 
 ## Create a package
 
@@ -14,7 +14,7 @@ cd asteroids && oxeon init   # or: make the current folder a package
 
 ```text
 asteroids/
-├── oxeon.toml
+├── Oxeon.toml
 ├── .gitignore        # /target
 └── src/
     └── main.ox
@@ -76,7 +76,7 @@ A package can have both `src/main.ox` and `src/lib.ox`. The program uses the lib
 
 ## Dependencies
 
-A package uses other packages listed under `[dependencies]` by their folder, relative to its `oxeon.toml`:
+A package uses other packages listed under `[dependencies]` by their folder, relative to its `Oxeon.toml`:
 
 ```toml
 [dependencies]
@@ -91,19 +91,21 @@ Dependencies from a registry or a git repository aren't supported yet.
 
 ## Workspaces
 
-A workspace is a folder whose `oxeon.toml` lists packages that are built together:
+A workspace is a folder whose `Oxeon.toml` lists packages that are built together:
 
 ```toml
 [workspace]
-members = ["game", "crates/*"]   # a last `*` is every folder with an oxeon.toml
+members = ["game", "crates/*"]   # a last `*` is every folder with an Oxeon.toml
 exclude = ["crates/experiments"]
 ```
 
-In the workspace's folder, `check`, `build` and `fmt` work on every member, and `run` asks which program with `-p NAME` if there are several. In a member's folder, they work on that member. Members share one `target` folder, in the workspace. A workspace's `oxeon.toml` may also have a `[package]` of its own.
+In the workspace's folder, `check`, `build` and `fmt` work on every member, and `run` asks which program with `-p NAME` if there are several. In a member's folder, they work on that member. Members share one `target` folder, in the workspace. A workspace's `Oxeon.toml` may also have a `[package]` of its own.
 
 Packages are compiled after the ones they depend on, and a package whose dependency has errors is skipped, so each error is shown once.
 
-## oxeon.toml
+## Oxeon.toml
+
+A package's settings are in `Oxeon.toml`, as Cargo's are in `Cargo.toml`. (Before 0.0.11 it was called `oxeon.toml`: that name still works, with a warning to rename the file; a folder with both is an error.)
 
 ```toml
 [package]
@@ -128,6 +130,6 @@ allow = ["log", "random"]    # or: deny = ["random"]
 
 In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
-In VS Code (and other editors with the Oxeon language server), `oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
+In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
 Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own.

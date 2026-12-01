@@ -365,7 +365,7 @@ mod tests {
 
 #[cfg(test)]
 mod schema_tests {
-    /// `oxeon.toml`'s documented capabilities are the runtime's.
+    /// `Oxeon.toml`'s documented capabilities are the runtime's.
     #[test]
     fn capabilities_match_the_runtime() {
         let documented: Vec<&str> = oxeon_package::schema::CAPABILITIES

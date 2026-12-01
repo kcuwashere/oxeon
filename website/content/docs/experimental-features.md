@@ -1,6 +1,6 @@
 # Experimental features
 
-> Opting into parts of Oxeon, or of a game's API, that work but may still change: #![feature], experimental in oxeon.toml, and --experimental.
+> Opting into parts of Oxeon, or of a game's API, that work but may still change: #![feature], experimental in Oxeon.toml, and --experimental.
 
 Some parts of Oxeon, and of the API a game gives its mods, are experimental: they work, but their design may still change. Code has to opt into each one by name, so that it doesn't come to depend on them by accident.
 
@@ -9,7 +9,7 @@ Some parts of Oxeon, and of the API a game gives its mods, are experimental: the
 Any of these enables a feature:
 
 - `#![feature(name)]` at the top of a crate's root file: `src/main.ox` or `src/lib.ox` in a package, or a mod's file. Several are separated by commas: `#![feature(a, b)]`.
-- `experimental = ["name"]` in `[package]` in `oxeon.toml`. It applies to the package's program and library, and a dependency's list applies to the programs that use it.
+- `experimental = ["name"]` in `[package]` in `Oxeon.toml`. It applies to the package's program and library, and a dependency's list applies to the programs that use it.
 - `--experimental name` on the command line (`oxeon check`, `build` and `run`), for one command.
 
 ```oxeon,ignore

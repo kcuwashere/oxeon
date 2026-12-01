@@ -22,7 +22,7 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 - **Run** and **Check** above a package's `main`, which run `oxeon run` and `oxeon check` in a terminal
 - **Code folding** for items and groups of `use` declarations
 - **Packages**: analyzed as a whole, with go to definition, references and rename across files; **Run** and **Check** above `main`; workspace symbol search; the call hierarchy; and a quick fix that adds the `use` for a name defined elsewhere
-- **`oxeon.toml`**: problems as you type, completion of tables, keys, capabilities and features, and docs on hover
+- **`Oxeon.toml`**: problems as you type, completion of tables, keys, capabilities and features, and docs on hover
 - **Highlighting in Markdown:** code blocks fenced with ` ```oxeon ` (or ` ```ox `) are highlighted as Oxeon in the Markdown editor
 - **Snippets** for Bevy mods: `plugin`, `system`, `component`, `resource`, `message`, plus common Rust constructs
 - **Oxeon: Show Syntax Tree**, a live view of the parsed syntax tree beside your file

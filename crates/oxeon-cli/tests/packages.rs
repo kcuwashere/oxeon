@@ -55,7 +55,7 @@ fn new_makes_a_package_that_runs() {
     assert!(ok, "{err}");
     let pkg = d.join("hello-world");
     assert_eq!(
-        std::fs::read_to_string(pkg.join("oxeon.toml")).unwrap(),
+        std::fs::read_to_string(pkg.join("Oxeon.toml")).unwrap(),
         "[package]\nname = \"hello-world\"\nversion = \"0.1.0\"\n\n[dependencies]\n"
     );
     assert!(pkg.join("src/main.ox").is_file());
@@ -94,7 +94,7 @@ fn init_keeps_existing_code() {
     assert_eq!(out, "mine\n");
     let (ok, _, err) = oxeon(&d, &["init"]);
     assert!(!ok);
-    assert!(err.contains("already has an `oxeon.toml`"), "{err}");
+    assert!(err.contains("already has an `Oxeon.toml`"), "{err}");
 }
 
 /// A workspace: `app` (a program using `shapes`), `shapes` (a library with
@@ -102,11 +102,11 @@ fn init_keeps_existing_code() {
 fn workspace(name: &str) -> Fresh {
     let d = fresh(name);
     write(
-        &d.join("oxeon.toml"),
+        &d.join("Oxeon.toml"),
         "[workspace]\nmembers = [\"crates/*\"]\n\n[sandbox]\nfuel = 100000\n",
     );
     write(
-        &d.join("crates/app/oxeon.toml"),
+        &d.join("crates/app/Oxeon.toml"),
         "[package]\nname = \"app\"\n\n[dependencies]\nshapes = { path = \"../shapes\" }\n",
     );
     write(
@@ -114,7 +114,7 @@ fn workspace(name: &str) -> Fresh {
         "use shapes::area;\n\nfn main() {\n    println!(\"{}\", area::square(4));\n}\n",
     );
     write(
-        &d.join("crates/shapes/oxeon.toml"),
+        &d.join("crates/shapes/Oxeon.toml"),
         "[package]\nname = \"shapes\"\n",
     );
     write(&d.join("crates/shapes/src/lib.ox"), "pub mod area;\n");
@@ -123,7 +123,7 @@ fn workspace(name: &str) -> Fresh {
         "pub fn square(side: i32) -> i32 {\n    side * side\n}\n",
     );
     write(
-        &d.join("crates/tool/oxeon.toml"),
+        &d.join("crates/tool/Oxeon.toml"),
         "[package]\nname = \"tool\"\n",
     );
     write(
@@ -202,21 +202,21 @@ fn fmt_formats_the_packages_files() {
 fn problems_with_the_manifest() {
     let d = fresh("manifest");
     write(
-        &d.join("oxeon.toml"),
+        &d.join("Oxeon.toml"),
         "[package]\nname = \"x\"\n[dependencies]\nfoo = \"1.0\"\n",
     );
     write(&d.join("src/main.ox"), "fn main() {}\n");
     let (ok, _, err) = oxeon(&d, &["build"]);
     assert!(!ok);
     assert!(
-        err.contains("oxeon.toml: dependency `foo`: only `path` dependencies"),
+        err.contains("Oxeon.toml: dependency `foo`: only `path` dependencies"),
         "{err}"
     );
 
     let d = fresh("none");
     let (ok, _, err) = oxeon(&d, &["build"]);
     assert!(!ok);
-    assert!(err.contains("could not find `oxeon.toml`"), "{err}");
+    assert!(err.contains("could not find `Oxeon.toml`"), "{err}");
 }
 
 #[test]
@@ -240,7 +240,7 @@ fn a_file_still_works_on_its_own() {
 fn build_makes_a_standalone_executable() {
     let d = workspace("exe");
     write(
-        &d.join("crates/app/oxeon.toml"),
+        &d.join("crates/app/Oxeon.toml"),
         "[package]\nname = \"app\"\n\n[dependencies]\nshapes = { path = \"../shapes\" }\n\n[sandbox]\nseed = 3\n",
     );
     write(
@@ -277,17 +277,17 @@ fn build_makes_a_standalone_executable() {
 fn experimental_features_are_checked() {
     let d = fresh("features");
     write(
-        &d.join("oxeon.toml"),
+        &d.join("Oxeon.toml"),
         "[package]\nname = \"x\"\nexperimental = [\"hyperdrive\"]\n",
     );
     write(&d.join("src/main.ox"), "fn main() {}\n");
     let (ok, _, err) = oxeon(&d, &["check"]);
     assert!(!ok);
     assert!(
-        err.contains("unknown feature `hyperdrive` (enabled in oxeon.toml or with --experimental)"),
+        err.contains("unknown feature `hyperdrive` (enabled in Oxeon.toml or with --experimental)"),
         "{err}"
     );
-    write(&d.join("oxeon.toml"), "[package]\nname = \"x\"\n");
+    write(&d.join("Oxeon.toml"), "[package]\nname = \"x\"\n");
     let (ok, _, err) = oxeon(&d, &["check", "--experimental", "warp"]);
     assert!(!ok);
     assert!(err.contains("unknown feature `warp`"), "{err}");
@@ -337,7 +337,7 @@ fn programs_exit_as_rust_programs_do() {
     assert_eq!((code, out.as_str()), (Some(7), "before\n"));
 
     // Built, the same.
-    write(&d.join("app/oxeon.toml"), "[package]\nname = \"app\"\n");
+    write(&d.join("app/Oxeon.toml"), "[package]\nname = \"app\"\n");
     write(
         &d.join("app/src/main.ox"),
         "fn main() -> Result<(), String> {\n    if 2 > 1 {\n        std::process::exit(4);\n    }\n    Err(\"no\".to_string())\n}\n",
@@ -355,4 +355,23 @@ fn programs_exit_as_rust_programs_do() {
     assert!(ok, "{err}");
     let (code, _, err) = status(&[], Some(&exe));
     assert_eq!((code, err.as_str()), (Some(1), "Error: \"no\"\n"));
+}
+
+/// A package whose settings are still in `oxeon.toml` runs, with a warning
+/// to rename the file.
+#[test]
+fn the_old_settings_file_name_still_works() {
+    let d = fresh("old-name");
+    write(&d.join("oxeon.toml"), "[package]\nname = \"app\"\n");
+    write(
+        &d.join("src/main.ox"),
+        "fn main() {\n    println!(\"hi\");\n}\n",
+    );
+    let (ok, out, err) = oxeon(&d, &["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "hi\n");
+    assert!(
+        err.contains("oxeon.toml`: rename it to `Oxeon.toml`"),
+        "{err}"
+    );
 }

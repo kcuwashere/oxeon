@@ -1,6 +1,6 @@
 # The sandbox
 
-> What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in oxeon.toml.
+> What a program may do, the limits it runs within, what happens when it fails, and how to set all of it in Oxeon.toml.
 
 Every Oxeon program runs in a sandbox. That's true of a mod in a game and of a program run with `oxeon run` or built with `oxeon build`. The sandbox is why a game can load mods it has never seen, and why you can run an Oxeon program from someone you don't know.
 
@@ -76,9 +76,9 @@ Without randomness from outside, an Oxeon program does the same thing every time
 oxeon run --seed 42
 ```
 
-## Setting the sandbox in oxeon.toml
+## Setting the sandbox in Oxeon.toml
 
-Options on the command line are good for one run. A program that always needs more fuel, or should never use random numbers, says so in a `[sandbox]` table in its `oxeon.toml`:
+Options on the command line are good for one run. A program that always needs more fuel, or should never use random numbers, says so in a `[sandbox]` table in its `Oxeon.toml`:
 
 ```toml
 [sandbox]
@@ -88,7 +88,7 @@ seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]
 ```
 
-`oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `oxeon.toml` applies to every member that doesn't have its own.
+`oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `Oxeon.toml` applies to every member that doesn't have its own.
 
 A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabilities](/docs/latest/capabilities/)).
 
@@ -97,4 +97,4 @@ A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabi
 - A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.
 - Fuel and a memory cap bound what a run can use.
 - A failing program stops by itself. A failing mod's call changes nothing; by default, a panic panics the game and any other failure stops the mod.
-- `[sandbox]` in `oxeon.toml` sets all of this for a package.
+- `[sandbox]` in `Oxeon.toml` sets all of this for a package.

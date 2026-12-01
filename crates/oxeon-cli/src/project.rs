@@ -1,4 +1,4 @@
-//! Commands on packages and workspaces (an `oxeon.toml` with `[package]`
+//! Commands on packages and workspaces (an `Oxeon.toml` with `[package]`
 //! or `[workspace]`): `oxeon new`, `init`, and `check`, `build`, `run` and
 //! `fmt` without a file.
 
@@ -22,11 +22,11 @@ pub fn new(path: &Path, lib: bool, name: Option<&str>) -> ExitCode {
 
 /// `oxeon init [PATH]`: a package in an existing folder.
 pub fn init(path: &Path, lib: bool, name: Option<&str>) -> ExitCode {
-    if path.join(oxeon_package::MANIFEST).exists() {
+    if let Ok(Some(existing)) = oxeon_package::manifest_in(path) {
         eprintln!(
             "error: `{}` already has an `{}`",
             path.display(),
-            oxeon_package::MANIFEST
+            existing.file_name().unwrap_or_default().to_string_lossy()
         );
         return ExitCode::FAILURE;
     }
@@ -81,10 +81,18 @@ fn create(path: &Path, lib: bool, name: Option<&str>, verb: &str) -> ExitCode {
 /// The project the current folder is in.
 fn find() -> Result<Project, ExitCode> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    Project::find(&cwd).map_err(|e| {
+    let project = Project::find(&cwd).map_err(|e| {
         eprintln!("error: {e}");
         ExitCode::FAILURE
-    })
+    })?;
+    for path in project.old_manifests() {
+        eprintln!(
+            "warning: `{}`: rename it to `{}`, the settings file's name now (the old name still works)",
+            path.display(),
+            oxeon_package::MANIFEST
+        );
+    }
+    Ok(project)
 }
 
 /// The packages a command works on: the one named with `-p`, the one the
@@ -383,7 +391,10 @@ fn sandbox_table(project: &Project, index: usize) -> (&oxeon_package::Sandbox, P
     } else {
         (
             &project.manifest.sandbox,
-            project.root.join(oxeon_package::MANIFEST),
+            oxeon_package::manifest_in(&project.root)
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| project.root.join(oxeon_package::MANIFEST)),
         )
     }
 }

@@ -76,7 +76,7 @@
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends</code></pre>
 </figure>
-<p><code>oxeon run</code> takes the sandbox&rsquo;s settings as options, or from a <code>[sandbox]</code> table in an <code>oxeon.toml</code> next to the file (or in a folder above it, or the file <code>--config</code> names); options override the file:</p>
+<p><code>oxeon run</code> takes the sandbox&rsquo;s settings as options, or from a <code>[sandbox]</code> table in an <code>Oxeon.toml</code> next to the file (or in a folder above it, or the file <code>--config</code> names); options override the file:</p>
 <figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
 <pre><code>oxeon run dice.ox roll --fuel 1000000 --max-memory 16MiB --seed 42 --deny random --stats</code></pre>
 </figure>

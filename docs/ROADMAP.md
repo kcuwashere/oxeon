@@ -145,7 +145,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Mod resources: `#[derive(Resource)]` structs added in `plugin` with `init_resource::<T>()` (zeroed; needs `Default`) or `insert_resource(value)`, stored as dynamic components on their own entities; `plugin` is compiled and run once before `Startup` (its `add_systems` calls are still read from the source)
 - [x] Messages: `MessageReader<M>` and `MessageWriter<M>` for the game's message types (`expose_message_to_mods`) and for message types mods declare (shared between mods that declare them the same way)
 - [ ] Nested and non-primitive fields
-- [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `oxeon.toml`
+- [x] Capabilities (`RuntimeConfig::capabilities`: log, random, commands, messages, resources), checked against a module's imports when it loads; `oxeon run --fuel --max-memory --seed --allow --deny --stats`, and `[sandbox]` in `Oxeon.toml`
 - [x] `oxeon run` streams what a program prints (`ModInstance::set_log_sink`); `--frames` and `--fps` call a function frame after frame, each with fresh fuel and heap
 - [ ] Per-mod capabilities and a fuel budget per frame
 
@@ -177,7 +177,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The language server without a transport (`LanguageServer::handle`), for a browser worker (`WebLanguageServer` on wasm32), and an `oxeon/setBindings` notification for the game's bindings without a file
 - [x] The playground (oxeon.dev/play/): a 2D Bevy game built for the web and a mod editor (Monaco, with the language server in a worker), with three template mods; everything runs in the browser
 - [x] A formatter (`oxeon_syntax::fmt`): rustfmt's layout (width limits, overflowing last arguments, chains, `where` clauses, trailing commas, `=> x,` arms), checked to change only whitespace, commas and those arm braces, and tested against rustfmt itself; `oxeon fmt [--check]`, `textDocument/formatting` (as small whitespace edits), format on save in VS Code by default and in the playground
-- [x] Packages (`oxeon-package`): `oxeon.toml` with `[package]`, path `[dependencies]`, `[workspace]` and `[sandbox]`; `src/main.ox` and `src/lib.ox`; `oxeon new` / `init`, and `check`, `build`, `run`, `fmt` on the package or the workspace; dependencies built first, each error shown once; in a package every name must be known (E0425, E0412, E0433)
+- [x] Packages (`oxeon-package`): `Oxeon.toml` with `[package]`, path `[dependencies]`, `[workspace]` and `[sandbox]`; `src/main.ox` and `src/lib.ox`; `oxeon new` / `init`, and `check`, `build`, `run`, `fmt` on the package or the workspace; dependencies built first, each error shown once; in a package every name must be known (E0425, E0412, E0433)
+- [x] A package's settings file is `Oxeon.toml`, as Cargo's is `Cargo.toml` (`oxeon.toml`, the name before 0.0.11, still read, with a warning)
 - [x] Standalone programs: `oxeon build` writes an executable (the `oxeon` binary with the compiled program, its log sites and its sandbox appended) that runs it in its `[sandbox]`
 - [x] Programs end as Rust programs do: executables stream their output as it's printed; `main` returning `Result` (`Error: ..`, status 1) and `std::process::exit(code)`
 - [x] Every mod on oxeon.dev/examples/ comes with the Bevy game it runs in (a Cargo example, shown in a Rust tab), and the tests run each pair; a test checks each example's `works` and `partial` claims against what compiles
@@ -188,7 +189,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The language server analyzes a package (or a mod with `mod name;`) as a whole, each file a window of the program's text (`Layout::Contiguous`): diagnostics for every file, definition, references, implementations, rename and hover across files, with open documents' unsaved text
 - [x] Quick fixes: missing struct fields and missing match arms, filled in with `todo!()`
 - [x] Workspace symbols, the call hierarchy, Run/Check code lenses above a package's `main` (the VS Code extension runs the CLI), and an import quick fix for names defined elsewhere in the program
-- [x] `oxeon.toml` in the language server: diagnostics (structure, names, dependency folders, capabilities, sizes, features), completion of tables, keys and values, hover docs (`oxeon_package::schema`)
+- [x] `Oxeon.toml` in the language server: diagnostics (structure, names, dependency folders, capabilities, sizes, features), completion of tables, keys and values, hover docs (`oxeon_package::schema`)
 - [x] Experimental features: `#![feature(..)]`, `experimental` in `[package]`, `--experimental`; `#[unstable(feature = "..", reason = "..")]` on prelude items (E0658), unknown features (E0635), in the compiler and the language server
 - [x] Shell completion for the CLI (`oxeon completions <shell>`): subcommands, `.ox` files, and a file's functions with their signatures for `oxeon run`
 - [x] VS Code extension: bundled server builds, snippets, syntax tree view, status bar, icons

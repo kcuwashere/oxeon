@@ -1,7 +1,7 @@
-//! What `oxeon.toml` may contain, with docs: for editors (completion,
+//! What `Oxeon.toml` may contain, with docs: for editors (completion,
 //! hover) and for checks beyond its structure (names, capabilities, sizes).
 
-/// A table of `oxeon.toml`.
+/// A table of `Oxeon.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Table {
     pub name: &'static str,
@@ -68,7 +68,7 @@ pub const TABLES: &[Table] = &[
         keys: &[
             Key {
                 name: "members",
-                doc: "The packages' folders, relative to this file. A last `*` stands for every folder with an `oxeon.toml` in it: `\"crates/*\"`.",
+                doc: "The packages' folders, relative to this file. A last `*` stands for every folder with an `Oxeon.toml` in it: `\"crates/*\"`.",
                 snippet: "[\"$1\"]",
             },
             Key {
@@ -115,7 +115,7 @@ pub const TABLES: &[Table] = &[
 pub const DEPENDENCY_KEYS: &[Key] = &[
     Key {
         name: "path",
-        doc: "The dependency's folder (with its `oxeon.toml`), relative to this file.",
+        doc: "The dependency's folder (with its `Oxeon.toml`), relative to this file.",
         snippet: "\"../$1\"",
     },
     Key {

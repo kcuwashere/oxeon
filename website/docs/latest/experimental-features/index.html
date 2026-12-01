@@ -5,7 +5,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Experimental features · Oxeon</title>
-  <meta name="description" content="Opting into parts of Oxeon, or of a game&#x27;s API, that work but may still change: #![feature], experimental in oxeon.toml, and --experimental.">
+  <meta name="description" content="Opting into parts of Oxeon, or of a game&#x27;s API, that work but may still change: #![feature], experimental in Oxeon.toml, and --experimental.">
   <link rel="canonical" href="https://oxeon.dev/docs/latest/experimental-features/">
   <meta name="theme-color" content="#16141f">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
@@ -14,10 +14,10 @@
   <meta property="og:type" content="article">
   <meta property="og:url" content="https://oxeon.dev/docs/latest/experimental-features/">
   <meta property="og:title" content="Experimental features · Oxeon">
-  <meta property="og:description" content="Opting into parts of Oxeon, or of a game&#x27;s API, that work but may still change: #![feature], experimental in oxeon.toml, and --experimental.">
+  <meta property="og:description" content="Opting into parts of Oxeon, or of a game&#x27;s API, that work but may still change: #![feature], experimental in Oxeon.toml, and --experimental.">
   <meta property="og:image" content="https://oxeon.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
-  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Experimental features", "description": "Opting into parts of Oxeon, or of a game's API, that work but may still change: #![feature], experimental in oxeon.toml, and --experimental.", "url": "https://oxeon.dev/docs/latest/experimental-features/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
+  <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Experimental features", "description": "Opting into parts of Oxeon, or of a game's API, that work but may still change: #![feature], experimental in Oxeon.toml, and --experimental.", "url": "https://oxeon.dev/docs/latest/experimental-features/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
@@ -50,13 +50,13 @@
       <div class="docs-main">
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Language</p>
       <h1>Experimental features</h1>
-      <p class="doc-lede">Opting into parts of Oxeon, or of a game&rsquo;s API, that work but may still change: #![feature], experimental in oxeon.toml, and --experimental.</p>
+      <p class="doc-lede">Opting into parts of Oxeon, or of a game&rsquo;s API, that work but may still change: #![feature], experimental in Oxeon.toml, and --experimental.</p>
       <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#enabling-a-feature">Enabling a feature</a></li><li><a href="#the-features">The features</a></li><li><a href="#marking-a-game-s-api-as-experimental">Marking a game&rsquo;s API as experimental</a></li></ul></nav>
       <article class="prose">
 <p>Some parts of Oxeon, and of the API a game gives its mods, are experimental: they work, but their design may still change. Code has to opt into each one by name, so that it doesn&rsquo;t come to depend on them by accident.</p>
 <h2 id="enabling-a-feature">Enabling a feature</h2>
 <p>Any of these enables a feature:</p>
-<ul><li><code>#![feature(name)]</code> at the top of a crate&rsquo;s root file: <code>src/main.ox</code> or <code>src/lib.ox</code> in a package, or a mod&rsquo;s file. Several are separated by commas: <code>#![feature(a, b)]</code>.</li><li><code>experimental = ["name"]</code> in <code>[package]</code> in <code>oxeon.toml</code>. It applies to the package&rsquo;s program and library, and a dependency&rsquo;s list applies to the programs that use it.</li><li><code>--experimental name</code> on the command line (<code>oxeon check</code>, <code>build</code> and <code>run</code>), for one command.</li></ul>
+<ul><li><code>#![feature(name)]</code> at the top of a crate&rsquo;s root file: <code>src/main.ox</code> or <code>src/lib.ox</code> in a package, or a mod&rsquo;s file. Several are separated by commas: <code>#![feature(a, b)]</code>.</li><li><code>experimental = ["name"]</code> in <code>[package]</code> in <code>Oxeon.toml</code>. It applies to the package&rsquo;s program and library, and a dependency&rsquo;s list applies to the programs that use it.</li><li><code>--experimental name</code> on the command line (<code>oxeon check</code>, <code>build</code> and <code>run</code>), for one command.</li></ul>
 <figure class="code-window code-small" aria-label="Oxeon (planned, not compiled yet)"><div class="code-bar"><span class="code-file">Oxeon (planned, not compiled yet)</span></div>
 <pre><code><span class="a">#![feature(warp)]</span>
 

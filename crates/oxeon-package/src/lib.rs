@@ -1,7 +1,7 @@
-//! Oxeon packages and workspaces: the `oxeon.toml` format, and finding the
+//! Oxeon packages and workspaces: the `Oxeon.toml` format, and finding the
 //! crates a project is made of.
 //!
-//! A package is a folder with an `oxeon.toml` and a `src` folder:
+//! A package is a folder with an `Oxeon.toml` and a `src` folder:
 //! `src/main.ox` for a program, `src/lib.ox` for a library, or both (the
 //! program can then use the library by the package's name).
 //!
@@ -17,7 +17,7 @@
 //! fuel = 50_000_000
 //! ```
 //!
-//! A workspace is a folder whose `oxeon.toml` has a `[workspace]` table
+//! A workspace is a folder whose `Oxeon.toml` has a `[workspace]` table
 //! listing its packages (`members = ["game", "crates/*"]`); it may be a
 //! package too. Commands run in a workspace work on all of its packages,
 //! and they share one `target` folder.
@@ -30,10 +30,58 @@ use serde::Deserialize;
 
 pub mod schema;
 
-/// The file name of a package's or workspace's settings.
-pub const MANIFEST: &str = "oxeon.toml";
+/// The file name of a package's or workspace's settings, as Cargo's
+/// `Cargo.toml`.
+pub const MANIFEST: &str = "Oxeon.toml";
 
-/// The contents of an `oxeon.toml`.
+/// What [`MANIFEST`] was called before 0.0.11: still read, and
+/// [`Project::old_manifests`] lists the ones to rename.
+pub const OLD_MANIFEST: &str = "oxeon.toml";
+
+/// The settings file in `dir`: an `Oxeon.toml`, or an old `oxeon.toml`.
+/// Names are compared as written, also where the file system ignores
+/// case. Having both is an error.
+pub fn manifest_in(dir: &Path) -> Result<Option<PathBuf>, Error> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Ok(None);
+    };
+    let (mut new, mut old) = (false, false);
+    for entry in entries.flatten() {
+        if !entry
+            .file_type()
+            .is_ok_and(|t| t.is_file() || t.is_symlink())
+        {
+            continue;
+        }
+        let name = entry.file_name();
+        new |= name == MANIFEST;
+        old |= name == OLD_MANIFEST;
+    }
+    match (new, old) {
+        (true, true) => Err(Error::at(
+            &dir.join(OLD_MANIFEST),
+            format!(
+                "there's a `{MANIFEST}` here too: remove this one (`{MANIFEST}` is the name now)"
+            ),
+        )),
+        (true, false) => Ok(Some(dir.join(MANIFEST))),
+        (false, true) => Ok(Some(dir.join(OLD_MANIFEST))),
+        (false, false) => Ok(None),
+    }
+}
+
+/// The settings file in `dir`, which must have one.
+fn manifest_file(dir: &Path) -> Result<PathBuf, Error> {
+    manifest_in(dir)?.ok_or_else(|| Error::at(&dir.join(MANIFEST), "there's no such file"))
+}
+
+/// Whether `path` is a package's settings file, by either name.
+pub fn is_manifest_name(path: &Path) -> bool {
+    path.file_name()
+        .is_some_and(|n| n == MANIFEST || n == OLD_MANIFEST)
+}
+
+/// The contents of an `Oxeon.toml`.
 #[derive(Deserialize, Debug, Default, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
@@ -75,7 +123,7 @@ pub enum Dependency {
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct DependencyTable {
-    /// A folder with the dependency's `oxeon.toml`, relative to this one.
+    /// A folder with the dependency's `Oxeon.toml`, relative to this one.
     pub path: Option<String>,
     /// From a registry (not supported yet).
     pub version: Option<String>,
@@ -113,7 +161,7 @@ pub struct Sandbox {
 }
 
 impl Manifest {
-    /// Parses and checks an `oxeon.toml`.
+    /// Parses and checks an `Oxeon.toml`.
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let manifest: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
         if let Some(package) = &manifest.package {
@@ -122,7 +170,7 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// Reads and parses the `oxeon.toml` at `path`.
+    /// Reads and parses the `Oxeon.toml` at `path`.
     pub fn read(path: &Path) -> Result<Manifest, Error> {
         let text = std::fs::read_to_string(path)
             .map_err(|e| Error::at(path, format!("could not read it: {e}")))?;
@@ -196,7 +244,7 @@ impl std::error::Error for Error {}
 pub struct PackageInfo {
     /// Its `[package] name`.
     pub name: String,
-    /// The folder with its `oxeon.toml`.
+    /// The folder with its `Oxeon.toml`.
     pub dir: PathBuf,
     pub manifest: Manifest,
     /// `src/lib.ox`, if it has one.
@@ -215,7 +263,10 @@ impl PackageInfo {
     }
 
     pub fn manifest_path(&self) -> PathBuf {
-        self.dir.join(MANIFEST)
+        manifest_in(&self.dir)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| self.dir.join(MANIFEST))
     }
 }
 
@@ -230,7 +281,7 @@ pub struct Project {
     /// How many of [`Project::packages`] are its own (the rest are
     /// dependencies).
     pub members: usize,
-    /// The root's `[sandbox]`... and the rest of its `oxeon.toml`.
+    /// The root's `[sandbox]`... and the rest of its `Oxeon.toml`.
     pub manifest: Manifest,
 }
 
@@ -253,17 +304,35 @@ pub struct CrateSpec {
 }
 
 impl Project {
-    /// The project `start` is in: the nearest `oxeon.toml` in it or a folder
+    /// The project `start` is in: the nearest `Oxeon.toml` in it or a folder
     /// above with a `[package]` or `[workspace]`, and the workspace that
     /// package belongs to, if any.
+    /// Its settings files still called `oxeon.toml` ([`OLD_MANIFEST`]), to
+    /// rename to `Oxeon.toml`.
+    pub fn old_manifests(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<&Path> = vec![&self.root];
+        dirs.extend(self.packages.iter().map(|p| p.dir.as_path()));
+        let mut out: Vec<PathBuf> = dirs
+            .into_iter()
+            .filter_map(|d| manifest_in(d).ok().flatten())
+            .filter(|p| p.file_name().is_some_and(|n| n == OLD_MANIFEST))
+            .collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
     pub fn find(start: &Path) -> Result<Project, Error> {
         let start =
             canonical(start).map_err(|e| Error::at(start, format!("could not open it: {e}")))?;
-        let nearest = start
-            .ancestors()
-            .map(|d| d.join(MANIFEST))
-            .find(|p| p.is_file())
-            .ok_or_else(|| {
+        let mut nearest = None;
+        for dir in start.ancestors() {
+            if let Some(path) = manifest_in(dir)? {
+                nearest = Some(path);
+                break;
+            }
+        }
+        let nearest = nearest.ok_or_else(|| {
                 Error::new(format!(
                     "could not find `{MANIFEST}` in `{}` or a folder above it (make a package with `oxeon new`)",
                     start.display()
@@ -282,10 +351,9 @@ impl Project {
         }
         // A workspace above that lists this package.
         for above in dir.ancestors().skip(1) {
-            let path = above.join(MANIFEST);
-            if !path.is_file() {
+            let Ok(Some(path)) = manifest_in(above) else {
                 continue;
-            }
+            };
             let Ok(outer) = Manifest::read(&path) else {
                 continue;
             };
@@ -298,7 +366,7 @@ impl Project {
         Project::load(&dir, manifest)
     }
 
-    /// The project whose `oxeon.toml` (already read) is in `root`.
+    /// The project whose `Oxeon.toml` (already read) is in `root`.
     pub fn load(root: &Path, manifest: Manifest) -> Result<Project, Error> {
         let mut dirs = Vec::new();
         if manifest.package.is_some() {
@@ -321,7 +389,7 @@ impl Project {
             let m = if d == root {
                 manifest.clone()
             } else {
-                Manifest::read(&d.join(MANIFEST))?
+                Manifest::read(&manifest_file(d)?)?
             };
             project.add(d, m)?;
         }
@@ -355,7 +423,7 @@ impl Project {
                 let index = match project.packages.iter().position(|p| p.dir == dep_dir) {
                     Some(index) => index,
                     None => {
-                        let m = Manifest::read(&dep_dir.join(MANIFEST))?;
+                        let m = Manifest::read(&manifest_file(&dep_dir)?)?;
                         project.add(&dep_dir, m)?
                     }
                 };
@@ -379,7 +447,7 @@ impl Project {
     }
 
     fn add(&mut self, dir: &Path, manifest: Manifest) -> Result<usize, Error> {
-        let path = dir.join(MANIFEST);
+        let path = manifest_file(dir)?;
         let Some(package) = &manifest.package else {
             return Err(Error::at(&path, "it has no `[package]`"));
         };
@@ -559,7 +627,7 @@ pub fn canonical(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
 
 /// A workspace's member folders, in order.
 fn members(root: &Path, ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
-    let manifest = root.join(MANIFEST);
+    let manifest = manifest_file(root)?;
     let excluded: Vec<PathBuf> = ws.exclude.iter().map(|e| root.join(e)).collect();
     let mut out = Vec::new();
     for member in &ws.members {
@@ -569,7 +637,7 @@ fn members(root: &Path, ws: &Workspace) -> Result<Vec<PathBuf>, Error> {
                 let mut dirs: Vec<PathBuf> = std::fs::read_dir(&parent)
                     .map_err(|e| Error::at(&manifest, format!("member `{member}`: {e}")))?
                     .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| p.join(MANIFEST).is_file())
+                    .filter(|p| matches!(manifest_in(p), Ok(Some(_))))
                     .collect();
                 dirs.sort();
                 dirs
@@ -637,7 +705,7 @@ mod tests {
     #[test]
     fn a_package_with_a_program_and_a_library() {
         let dir = tree(&[
-            ("oxeon.toml", "[package]\nname = \"my-game\"\n"),
+            ("Oxeon.toml", "[package]\nname = \"my-game\"\n"),
             ("src/main.ox", "fn main() {}\n"),
             ("src/lib.ox", "pub fn f() {}\n"),
         ]);
@@ -655,16 +723,16 @@ mod tests {
     #[test]
     fn a_workspace_with_path_dependencies() {
         let dir = tree(&[
-            ("oxeon.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("Oxeon.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
             (
-                "crates/app/oxeon.toml",
+                "crates/app/Oxeon.toml",
                 "[package]\nname = \"app\"\n\n[dependencies]\nmath = { path = \"../math\" }\nshapes = { path = \"../../shapes\" }\n",
             ),
             ("crates/app/src/main.ox", "fn main() {}\n"),
-            ("crates/math/oxeon.toml", "[package]\nname = \"math\"\n"),
+            ("crates/math/Oxeon.toml", "[package]\nname = \"math\"\n"),
             ("crates/math/src/lib.ox", "pub fn f() {}\n"),
             (
-                "shapes/oxeon.toml",
+                "shapes/Oxeon.toml",
                 "[package]\nname = \"shapes\"\n[dependencies]\nmath = { path = \"../crates/math\" }\n",
             ),
             ("shapes/src/lib.ox", "pub fn g() {}\n"),
@@ -691,17 +759,17 @@ mod tests {
     fn cycles_are_errors() {
         let dir = tree(&[
             (
-                "a/oxeon.toml",
+                "a/Oxeon.toml",
                 "[package]\nname = \"a\"\n[dependencies]\nb = { path = \"../b\" }\n",
             ),
             ("a/src/main.ox", "fn main() {}\n"),
             (
-                "b/oxeon.toml",
+                "b/Oxeon.toml",
                 "[package]\nname = \"b\"\n[dependencies]\nc = { path = \"../c\" }\n",
             ),
             ("b/src/lib.ox", ""),
             (
-                "c/oxeon.toml",
+                "c/Oxeon.toml",
                 "[package]\nname = \"c\"\n[dependencies]\nb = { path = \"../b\" }\n",
             ),
             ("c/src/lib.ox", ""),
@@ -715,24 +783,24 @@ mod tests {
     fn problems_name_their_file() {
         let dir = tree(&[
             (
-                "oxeon.toml",
+                "Oxeon.toml",
                 "[package]\nname = \"x\"\n[dependencies]\ny = \"1.0\"\n",
             ),
             ("src/main.ox", ""),
         ]);
         let e = Project::find(&dir).unwrap_err();
-        assert_eq!(e.path.as_deref(), Some(dir.join("oxeon.toml").as_path()));
+        assert_eq!(e.path.as_deref(), Some(dir.join("Oxeon.toml").as_path()));
         assert!(e.message.contains("only `path` dependencies"), "{e}");
 
-        let dir = tree(&[("oxeon.toml", "[package]\nname = \"x\"\nbogus = 1\n")]);
+        let dir = tree(&[("Oxeon.toml", "[package]\nname = \"x\"\nbogus = 1\n")]);
         let e = Project::find(&dir).unwrap_err();
         assert!(e.message.contains("unknown field `bogus`"), "{e}");
 
-        let dir = tree(&[("oxeon.toml", "[sandbox]\nfuel = 5\n"), ("a.ox", "")]);
+        let dir = tree(&[("Oxeon.toml", "[sandbox]\nfuel = 5\n"), ("a.ox", "")]);
         let e = Project::find(&dir).unwrap_err();
         assert!(e.message.contains("no `[package]` or `[workspace]`"), "{e}");
 
-        let dir = tree(&[("oxeon.toml", "[package]\nname = \"x\"\n")]);
+        let dir = tree(&[("Oxeon.toml", "[package]\nname = \"x\"\n")]);
         let e = Project::find(&dir).unwrap_err();
         assert!(e.message.contains("no `src/main.ox`"), "{e}");
     }
@@ -744,5 +812,46 @@ mod tests {
         assert!(check_name("my game").is_err());
         assert!(check_name("std").is_err());
         assert!(check_name("self").is_err());
+    }
+
+    /// A package whose settings are still in `oxeon.toml` (the name before
+    /// 0.0.11) loads, and `old_manifests` lists the file to rename.
+    #[test]
+    fn the_old_settings_file_name_still_works() {
+        let dir = tree(&[
+            ("oxeon.toml", "[workspace]\nmembers = [\"app\"]\n"),
+            ("app/Oxeon.toml", "[package]\nname = \"app\"\n"),
+            ("app/src/main.ox", "fn main() {}\n"),
+        ]);
+        let project = Project::find(&dir.join("app")).unwrap();
+        assert_eq!(project.packages[0].name, "app");
+        assert_eq!(project.old_manifests(), [dir.join("oxeon.toml")]);
+        assert_eq!(
+            project.packages[0].manifest_path(),
+            dir.join("app/Oxeon.toml")
+        );
+    }
+
+    /// Both names in one folder are an error. (Only where the file system
+    /// tells them apart.)
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn both_settings_file_names_are_an_error() {
+        let dir = tree(&[
+            ("Oxeon.toml", "[package]\nname = \"a\"\n"),
+            ("oxeon.toml", "[package]\nname = \"a\"\n"),
+            ("src/main.ox", "fn main() {}\n"),
+        ]);
+        let e = Project::find(&dir).unwrap_err();
+        assert!(
+            e.to_string().contains("there's a `Oxeon.toml` here too"),
+            "{e}"
+        );
+    }
+
+    /// `oxeon new` writes `Oxeon.toml`.
+    #[test]
+    fn new_packages_get_oxeon_toml() {
+        assert_eq!(template("x", false)[0].0, "Oxeon.toml");
     }
 }

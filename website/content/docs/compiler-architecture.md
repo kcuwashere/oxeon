@@ -12,7 +12,7 @@ oxeon-compiler      the driver: source (one file, or a program's files and crate
 oxeon-runtime       Wasmtime natively, WebAssembly in browsers; fuel, memory, host calls
 oxeon               the Bevy plugin: bindings, systems, assets, hot reload
 oxeon-lsp           the language server (also built for browsers)
-oxeon-package       oxeon.toml, packages and workspaces
+oxeon-package       Oxeon.toml, packages and workspaces
 oxeon-cli           the `oxeon` command: compiler and package manager
 ```
 

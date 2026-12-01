@@ -2241,7 +2241,7 @@ impl<'a> Resolver<'a> {
             )
             .with_code("E0433")
             .with_help(format!(
-                "to use a crate named `{}`, add it to `[dependencies]` in oxeon.toml",
+                "to use a crate named `{}`, add it to `[dependencies]` in Oxeon.toml",
                 name.name
             )),
         );

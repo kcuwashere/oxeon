@@ -42,7 +42,7 @@ App::new().add_plugins(OxeonPlugin {
 error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
-`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
+`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `Oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
 
 ```sh
 oxeon run dice.ox roll --fuel 1000000 --max-memory 16MiB --seed 42 --deny random --stats

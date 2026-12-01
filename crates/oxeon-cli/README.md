@@ -17,7 +17,7 @@ oxeon run mod.ox fib 10     # compile, then call `fib(10)` in the sandbox
 ## Packages and programs
 
 ```sh
-oxeon new game              # a package: oxeon.toml and src/main.ox
+oxeon new game              # a package: Oxeon.toml and src/main.ox
 oxeon run                   # compile the package and run its `main` in its [sandbox]
 oxeon build                 # write target/game, an executable that runs it anywhere
 ```

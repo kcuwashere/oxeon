@@ -88,7 +88,7 @@ oxeon check mods/regen.ox   # report errors
 oxeon fmt mods/*.ox         # format in place
 oxeon build mods/regen.ox   # write regen.wasm
 oxeon run math.ox fib 10    # call a function in the sandbox
-oxeon new asteroids         # a package: oxeon.toml and src/main.ox
+oxeon new asteroids         # a package: Oxeon.toml and src/main.ox
 ```
 
 In a package, `oxeon check`, `build`, `run` and `fmt` need no file: see [Packages and workspaces](/docs/latest/packages/).
