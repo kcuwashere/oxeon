@@ -4,7 +4,7 @@
 
 Oxeon is not Rust and can't use crates from crates.io. A mod uses the language, a small built-in prelude (Option, Result) and the components the game exposes with `app.expose_to_mods::<T>()`. Many Rust features are designed but not implemented yet; the guide lists exactly what works today. When writing Oxeon code, stay within that list.
 
-These docs describe Oxeon 0.0.9 (the `oxeon` crates) and the VS Code extension 0.0.9, the latest releases. Official sources: this site (https://oxeon.dev/) and the GitHub repository (https://github.com/kcuwashere/oxeon).
+These docs describe Oxeon 0.0.10 (the `oxeon` crates) and the VS Code extension 0.0.10, the latest releases. Official sources: this site (https://oxeon.dev/) and the GitHub repository (https://github.com/kcuwashere/oxeon).
 
 ## Docs
 

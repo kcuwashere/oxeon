@@ -4,9 +4,7 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-## Unreleased
-
-Merged, not yet released:
+## 0.0.10 (VS Code extension 0.0.10)
 
 - Programs end as Rust programs do: `fn main() -> Result<(), E>` (an `Err` prints `Error: ` and its `Debug` text, with status 1) and `std::process::exit(code)`, in `oxeon run`, built executables and the book. In a mod, `exit` is a failure the game reports. Built executables print their output as it's printed, not when `main` returns.
 - A mod's systems run in the order its `add_systems` calls give, as Bevy orders them (`(a, b).chain()`, `a.before(b)`, `a.after(b)`), and otherwise in the order they're added; before, they ran in the order they were written. An order with a cycle is a warning.
