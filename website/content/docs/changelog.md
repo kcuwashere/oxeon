@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `assert!`, `assert_eq!` and `assert_ne!` (and the `debug_` forms), with Rust's messages: `assertion failed: x > 1`, or `assertion `left == right` failed` with both values as `{:?}`, and your own message after it.
+- A `String` compares with text: `name == "bob"`, `"a" < name`, `assert_eq!(name, "bob")`.
 - `HashMap` and `HashSet` (`std::collections`): `insert`, `get`, `get_mut`, `contains_key`, `remove`, `entry(..).or_insert(..)`, `retain`, `iter`, `keys`, `values` and more, `{:?}`, and lookups of `String` keys by `&str`. Keys hash by their fields; `#[derive(Hash)]` makes your own types keys, and a key that can't hash (a float, a struct without the derive) is an error.
 - `for x in &v` over any type with `iter()` (and `&mut v` with `iter_mut()`, `v` with `into_iter()`), as Rust's `IntoIterator` does.
 - `From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()`, with several impls per type chosen by the argument's type; `?` converts errors with the function's error type's `From`, as in Rust. Rust's lossless number conversions (`i64::from(x)`, `let f: f64 = x.into();`), `String`'s, and `std::convert`. `Result::unwrap_err` and `expect_err`.

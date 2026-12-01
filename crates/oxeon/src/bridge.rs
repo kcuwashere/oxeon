@@ -668,7 +668,14 @@ fn log(world: &mut World, m: &LoadedMod, site: u32, args: &[(u32, u64)]) {
         Level::Debug => bevy_log::debug!("[{name}] {text}"),
         Level::Info | Level::Print => bevy_log::info!("[{name}] {text}"),
         Level::Warn => bevy_log::warn!("[{name}] {text}"),
-        Level::Error | Level::EPrint | Level::Panic | Level::Format | Level::Write => {
+        Level::Error
+        | Level::EPrint
+        | Level::Panic
+        | Level::Format
+        | Level::Write
+        | Level::Assert
+        | Level::AssertEq
+        | Level::AssertNe => {
             bevy_log::error!("[{name}] {text}")
         }
     }

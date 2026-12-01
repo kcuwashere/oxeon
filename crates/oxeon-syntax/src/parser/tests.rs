@@ -409,7 +409,7 @@ fn vec_macro_arguments_are_expressions() {
         Some(MacroArgs::List(_))
     ));
     // Other macros keep only their tokens.
-    assert_eq!(args("assert!(x)"), None);
+    assert_eq!(args("my_macro!(x)"), None);
     assert_eq!(
         messages("fn f() { vec![1 2]; }"),
         ["expected `]`, found integer literal"]

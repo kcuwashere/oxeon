@@ -48,7 +48,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Error handling</p>
       <h1>Error handling</h1>
       <p class="doc-lede">Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p><code>Option</code>, <code>Result</code>, their methods, <code>?</code> and <code>panic!</code> compile today. Closures work with them too, as in <code>ok_or_else</code> and <code>map_err</code>. <code>&amp;str</code>, <code>String</code> and <code>parse</code> work too. <code>.into()</code> and <code>?</code> converting errors with <code>From</code> work too. Not yet: <code>assert!</code> (<code>invariant</code>).</p></div>
+      <div class="status status-works"><span class="pill pill-done">Works today</span><p><code>Option</code>, <code>Result</code>, their methods, <code>?</code> and <code>panic!</code> compile today. Closures work with them too, as in <code>ok_or_else</code> and <code>map_err</code>. <code>&amp;str</code>, <code>String</code> and <code>parse</code> work too. <code>.into()</code>, <code>?</code> converting errors with <code>From</code>, and <code>assert!</code> work too.</p></div>
       <article class="prose">
 <p>Errors are values, as in Rust. A function that can fail returns <code>Result&lt;T, E&gt;</code>, and a value that may be missing is an <code>Option&lt;T&gt;</code>. Both are ordinary generic enums, defined in Oxeon in a small prelude that&rsquo;s compiled with every mod.</p>
 <p><code>?</code> returns early: on an <code>Err</code> or <code>None</code> it returns that from the function, and otherwise it unwraps the value.</p>

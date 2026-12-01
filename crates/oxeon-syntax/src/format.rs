@@ -30,6 +30,14 @@ pub enum Level {
     /// `Formatter`). The destination is the macro's last argument. It's
     /// compiled as a `format!`, so no host sees this level.
     Write,
+    /// `assert!(cond)` and `assert!(cond, "..", ..)`: the condition is the
+    /// macro's last argument, and the pieces are the message (without
+    /// one, `assertion failed: cond`). Compiled to a `panic!`.
+    Assert,
+    /// `assert_eq!(a, b)` and `assert_ne!(a, b)`, with an optional message:
+    /// `a` and `b` are the last two arguments. Compiled to a `panic!`.
+    AssertEq,
+    AssertNe,
 }
 
 impl Level {
@@ -46,6 +54,9 @@ impl Level {
             "panic" | "unreachable" | "todo" | "unimplemented" => Level::Panic,
             "format" => Level::Format,
             "write" | "writeln" => Level::Write,
+            "assert" | "debug_assert" => Level::Assert,
+            "assert_eq" | "debug_assert_eq" => Level::AssertEq,
+            "assert_ne" | "debug_assert_ne" => Level::AssertNe,
             _ => return None,
         })
     }
@@ -62,6 +73,9 @@ impl Level {
             Level::Panic => "panic",
             Level::Format => "format",
             Level::Write => "write",
+            Level::Assert => "assert",
+            Level::AssertEq => "assert_eq",
+            Level::AssertNe => "assert_ne",
         }
     }
 }
