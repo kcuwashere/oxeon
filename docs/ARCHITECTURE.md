@@ -17,7 +17,7 @@ Inside the crates, three things have grown together that should be apart.
   - `oxeon-mir/src/build.rs` was 6,023 lines, with every construct lowered in one `Builder`: expressions, patterns, loops, queries, formatting, intrinsics, drops. (Now split into `build/`.)
   - `oxeon-types` (17,834 lines) holds the name resolver, the type checker and the whole standard library.
 - **The standard library is part of the compiler.**
-  - Its source is split between Rust string constants (`prelude.rs`: 2,118 lines, much of it generating integer and float methods in a loop) and `.ox` files (`iter.ox`, `text.ox`, `std.ox`, `libm.ox`), all assembled into one text at run time.
+  - Its source was split between Rust string constants (`prelude.rs`: 2,118 lines, much of it generating integer and float methods in a loop) and `.ox` files, all assembled into one text at run time. (Now all `.ox` files in `library/`, the generated ones checked in.)
   - It's parsed, resolved and checked with every program, and can't be read, tested or versioned as a library.
 - **The compiler and the library know each other by name.**
   - About 90 places look up a library item by its name (`prelude_struct(res, "Range")`, `std_item(.., "fmt", "Formatter")`, `d.name == "drop_in_place"`).
@@ -80,10 +80,11 @@ crates/
 
 ### The standard library as source
 
-- **`library/core`, `alloc`, `std` and `bevy` are packages** (`Oxeon.toml` each), in Oxeon. The compiler depends on them the way a program depends on a package: `core` and `alloc` always, `std` for programs, `bevy` for mods (with the game's bindings).
-- **Generated code becomes ordinary code.**
-  - Today, integer methods for twelve types and `TryFrom` for 132 pairs are generated in Rust at run time.
-  - They become source made by a generator script (`scripts/gen-library.py`), checked in, and checked for being current (as the website is).
+- **The source is in `crates/oxeon-types/library/{core,alloc,std,bevy}`** (done), as `.ox` files that `prelude.rs` puts together.
+- **`library/core`, `alloc`, `std` and `bevy` become packages** (`Oxeon.toml` each), in Oxeon. The compiler depends on them the way a program depends on a package: `core` and `alloc` always, `std` for programs, `bevy` for mods (with the game's bindings).
+- **Generated code becomes ordinary code** (done).
+  - Integer methods for twelve types, `TryFrom` for 132 pairs and glam's vectors were generated in Rust at run time.
+  - They're now `library/**/*.gen.ox`, made by `crates/oxeon-types/src/prelude/generate.rs`, checked in, and checked for being current by a test (`scripts/gen-library.sh` rewrites them).
   - Generics take over where Oxeon can express them (macros, once there are `macro_rules!`).
 - **Compiled once.**
   - The library is parsed, resolved and type-checked once per process and kept (the prelude cache today keeps only the parse).
