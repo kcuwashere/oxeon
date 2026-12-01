@@ -1,6 +1,6 @@
 # Threads: plan
 
-How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Step 1 for mods is built, but for its warning.
+How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Step 1 for mods is built.
 
 ## Where things stood
 
@@ -42,7 +42,7 @@ Before step 1 (0.0.10):
 
 ## Mods: parallel systems
 
-### Step 1: mod systems as Bevy systems (done, but the warning)
+### Step 1: mod systems as Bevy systems (done)
 
 Each system a mod's `plugin` adds becomes a Bevy system, built at runtime with Bevy's system builders, in the schedule its `add_systems` call names (`Update`, `PostUpdate`, `FixedUpdate`, ...).
 
@@ -149,7 +149,7 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
    - writes applied at once, and commands as one command at the sync point;
    - an instance pool per mod;
    - Bevy's ordering, `ModSystems`, and reloading by set;
-   - the warning about unordered conflicting systems (open).
+   - the warning about unordered conflicting systems.
 2. Per-frame fuel per mod, and epoch interruption.
 3. Drop elaboration and a freeing allocator (needed by the standard library too: see [STD.md](STD.md)).
 4. `Send`/`Sync` in the type checker.

@@ -784,7 +784,7 @@ pub fn generate(
     // How `add_systems` orders them: sorted so (with no cycle) a system
     // comes after those it runs after, and each knows which those are.
     match system_order(&file.items) {
-        Some(Ok((order, edges))) => {
+        Some(Ok((order, edges, spans))) => {
             systems.sort_by_key(|s| {
                 order
                     .iter()
@@ -798,6 +798,7 @@ pub fn generate(
                     }
                 }
             }
+            notes.extend(ambiguities(&systems, &spans));
         }
         Some(Err((cycle, span))) => {
             notes.push(
@@ -1470,7 +1471,11 @@ fn system_order(
     items: &[ast::Item],
 ) -> Option<
     std::result::Result<
-        (Vec<String>, Vec<(String, String)>),
+        (
+            Vec<String>,
+            Vec<(String, String)>,
+            HashMap<String, oxeon_diagnostics::Span>,
+        ),
         (Vec<String>, oxeon_diagnostics::Span),
     >,
 > {
@@ -1485,6 +1490,8 @@ fn system_order(
         added: Vec<String>,
         /// (first, then).
         edges: Vec<(String, String)>,
+        /// Where each is first added.
+        spans: HashMap<String, oxeon_diagnostics::Span>,
     }
     impl Order {
         /// The systems in `e`, recording how its methods order them.
@@ -1496,6 +1503,7 @@ fn system_order(
                         && !self.added.contains(name)
                     {
                         self.added.push(name.clone());
+                        self.spans.insert(name.clone(), e.span);
                     }
                     name.into_iter().collect()
                 }
@@ -1582,7 +1590,161 @@ fn system_order(
             None => return Some(Err((left, plugin.sig.name.span))),
         }
     }
-    Some(Ok((sorted, order.edges)))
+    Some(Ok((sorted, order.edges, order.spans)))
+}
+
+/// What a system parameter uses, to find systems that conflict as Bevy
+/// does: the data, whether it's changed, and the query's filters.
+struct Use<'a> {
+    data: String,
+    writes: bool,
+    with: Vec<&'a str>,
+    without: Vec<&'a str>,
+}
+
+fn uses(s: &SystemInfo) -> Vec<Use<'_>> {
+    let mut out = Vec::new();
+    for p in &s.params {
+        match p {
+            SystemParam::Query {
+                components,
+                with,
+                without,
+                changed,
+                added,
+                ..
+            } => {
+                let has: Vec<&str> = components
+                    .iter()
+                    .filter(|c| c.ty != "Entity")
+                    .map(|c| c.ty.as_str())
+                    .chain(with.iter().chain(changed).chain(added).map(String::as_str))
+                    .collect();
+                for c in components.iter().filter(|c| c.ty != "Entity") {
+                    out.push(Use {
+                        data: format!("`{}`", c.ty),
+                        writes: c.mutable,
+                        with: has.clone(),
+                        without: without.iter().map(String::as_str).collect(),
+                    });
+                }
+            }
+            SystemParam::Res { ty, mutable } => out.push(Use {
+                data: format!("the resource `{ty}`"),
+                writes: *mutable,
+                with: Vec::new(),
+                without: Vec::new(),
+            }),
+            SystemParam::Messages { ty, .. } => out.push(Use {
+                data: format!("`{ty}` messages"),
+                writes: false,
+                with: Vec::new(),
+                without: Vec::new(),
+            }),
+            SystemParam::MessageWriter { ty } => out.push(Use {
+                data: format!("`{ty}` messages"),
+                writes: true,
+                with: Vec::new(),
+                without: Vec::new(),
+            }),
+            SystemParam::Commands => {}
+        }
+    }
+    out
+}
+
+/// Warnings for two systems in the same schedule that use the same data,
+/// one of them changing it, with no order between them: Bevy may run them
+/// in either order (Bevy's "system order ambiguity").
+fn ambiguities(
+    systems: &[SystemInfo],
+    spans: &HashMap<String, oxeon_diagnostics::Span>,
+) -> Vec<Diagnostic> {
+    // Whether `a` runs after `b`, through any chain of `after`.
+    let after = |a: &str, b: &str| -> bool {
+        let mut todo = vec![a];
+        let mut seen = std::collections::HashSet::new();
+        while let Some(n) = todo.pop() {
+            let Some(s) = systems.iter().find(|s| s.name == n) else {
+                continue;
+            };
+            for first in &s.after {
+                if first == b {
+                    return true;
+                }
+                if seen.insert(first.as_str()) {
+                    todo.push(first);
+                }
+            }
+        }
+        false
+    };
+    let mut out = Vec::new();
+    for (i, a) in systems.iter().enumerate() {
+        for b in &systems[i + 1..] {
+            // `Startup` systems run one at a time, in order, when the mod
+            // loads.
+            let (Some(sa), Some(sb)) = (&a.schedule, &b.schedule) else {
+                continue;
+            };
+            if sa != sb || sa == "Startup" || after(&a.name, &b.name) || after(&b.name, &a.name) {
+                continue;
+            }
+            let (ua, ub) = (uses(a), uses(b));
+            let mut shared: Vec<(String, Option<&str>)> = Vec::new();
+            for x in &ua {
+                for y in &ub {
+                    let disjoint = x.with.iter().any(|w| y.without.contains(w))
+                        || y.with.iter().any(|w| x.without.contains(w));
+                    if x.data != y.data || !(x.writes || y.writes) || disjoint {
+                        continue;
+                    }
+                    let changer = match (x.writes, y.writes) {
+                        (true, true) => None,
+                        (true, false) => Some(a.name.as_str()),
+                        _ => Some(b.name.as_str()),
+                    };
+                    if !shared.iter().any(|(d, _)| *d == x.data) {
+                        shared.push((x.data.clone(), changer));
+                    }
+                }
+            }
+            if shared.is_empty() {
+                continue;
+            }
+            let (Some(&span_a), Some(&span_b)) = (spans.get(&a.name), spans.get(&b.name)) else {
+                continue;
+            };
+            let (first, second, span, other) = if span_a.start <= span_b.start {
+                (&a.name, &b.name, span_b, span_a)
+            } else {
+                (&b.name, &a.name, span_a, span_b)
+            };
+            let what: Vec<String> = shared
+                .iter()
+                .map(|(data, changer)| match changer {
+                    Some(c) => format!("{data} (`{c}` changes it)"),
+                    None => format!("{data} (both change it)"),
+                })
+                .collect();
+            out.push(
+                Diagnostic::warning(
+                    format!(
+                        "`{first}` and `{second}` may run in either order: both use {}",
+                        what.join(", ")
+                    ),
+                    span,
+                )
+                .with_label(other, format!("`{first}` is added here"))
+                .with_note("as in Bevy, systems with no order between them may run in either order, or at the same time")
+                .with_help(format!(
+                    "order them: `({first}, {second}).chain()`, `{first}.before({second})` or `{second}.before({first})`"
+                ))
+                .with_code("system_order_ambiguity"),
+            );
+        }
+    }
+    out
 }
 
 /// Notes for functions skipped before compiling (methods, generics, ...).

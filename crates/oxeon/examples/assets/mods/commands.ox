@@ -23,5 +23,5 @@ fn reap(mut commands: Commands, q: Query<(Entity, &Health)>) {
 
 pub fn plugin(app: &mut App) {
     app.add_systems(Startup, spawn_wave);
-    app.add_systems(Update, (poison, reap));
+    app.add_systems(Update, (poison, reap).chain());
 }

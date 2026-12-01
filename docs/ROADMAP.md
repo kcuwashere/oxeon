@@ -218,7 +218,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 > Mod systems in parallel under Bevy's scheduler, and `std::thread` for programs ([THREADS.md](THREADS.md)).
 
 - [x] Mod systems as real Bevy systems (M4), so Bevy runs them in parallel with the game's and each other's, with Bevy's rules for order; a pool of instances per mod; commands applied together at the sync point; reloading by system set
-- [ ] A warning for two systems of a mod whose data conflicts and that have no order between them
+- [x] A warning for two systems of a mod whose data conflicts and that have no order between them
 - [ ] A mod system's cost per row back to 0.0.10's (about 15% more since they became Bevy systems): write changed fields in place instead of cloning each component through reflection
 - [ ] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
 - [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena

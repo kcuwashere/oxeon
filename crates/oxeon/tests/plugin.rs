@@ -1739,3 +1739,70 @@ fn mod_systems_go_in_other_schedules() {
     );
     assert_eq!(health(&app, e), 1.0, "it ran in `PostUpdate`");
 }
+
+fn warnings(source: &str) -> Vec<String> {
+    let compiled = oxeon_compiler::compile_with_prelude(source, oxeon_compiler::bevy_prelude())
+        .expect("it compiles");
+    compiled
+        .warnings
+        .iter()
+        .filter(|w| w.code == Some("system_order_ambiguity"))
+        .map(|w| w.render_plain("m.ox", source))
+        .collect()
+}
+
+/// Two systems that use the same data, one changing it, with no order
+/// between them get a warning, as Bevy's ambiguity detection gives.
+#[test]
+fn unordered_systems_that_conflict_get_a_warning() {
+    let items = "#[derive(Component)] struct Poison(f32);\n\
+        #[derive(Component)] struct Health(f32);\n\
+        #[derive(Component)] struct Regen(f32);\n\
+        fn heal(mut q: Query<&mut Health>) {}\n\
+        fn show(q: Query<&Health>) {}\n\
+        fn regen(mut q: Query<&mut Regen>) {}\n\
+        fn hurt(mut q: Query<&mut Health, With<Poison>>) {}\n\
+        fn mend(mut q: Query<&mut Health, Without<Poison>>) {}\n";
+    let w = warnings(&format!(
+        "{items}pub fn plugin(app: &mut App) {{ app.add_systems(Update, (heal, show, regen)); }}"
+    ));
+    assert_eq!(w.len(), 1, "{w:#?}");
+    assert!(
+        w[0].contains(
+            "`heal` and `show` may run in either order: both use `Health` (`heal` changes it)"
+        ),
+        "{w:#?}"
+    );
+    assert!(
+        w[0].contains("order them: `(heal, show).chain()`"),
+        "{w:#?}"
+    );
+    // Ordered, in different schedules, or on entities no query shares:
+    // no warning.
+    for plugin in [
+        "app.add_systems(Update, (heal, show).chain());",
+        "app.add_systems(Update, heal); app.add_systems(PostUpdate, show);",
+        "app.add_systems(Update, (show, heal.after(show)));",
+        "app.add_systems(Update, (hurt, mend));",
+        "app.add_systems(Startup, (heal, show));",
+    ] {
+        let w = warnings(&format!(
+            "{items}pub fn plugin(app: &mut App) {{ {plugin} }}"
+        ));
+        assert!(w.is_empty(), "{plugin}: {w:#?}");
+    }
+    // Resources and messages too.
+    let w = warnings(
+        "#[derive(Resource, Default)] struct Count(u32);\nstruct Killed { n: u32 }\n\
+         fn add(mut c: ResMut<Count>, mut out: MessageWriter<Killed>) {}\n\
+         fn read(c: Res<Count>, mut k: MessageReader<Killed>) {}\n\
+         pub fn plugin(app: &mut App) { app.init_resource::<Count>(); app.add_systems(Update, (add, read)); }",
+    );
+    assert_eq!(w.len(), 1, "{w:#?}");
+    assert!(
+        w[0].contains(
+            "both use the resource `Count` (`add` changes it), `Killed` messages (`add` changes it)"
+        ),
+        "{w:#?}"
+    );
+}
