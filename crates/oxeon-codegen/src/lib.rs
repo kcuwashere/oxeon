@@ -1154,9 +1154,9 @@ fn add_fn<'a>(
     out: &mut Vec<Candidate<'a>>,
     generic: &mut HashMap<DefId, GenericFn<'a>>,
 ) {
-    // The prelude's memory intrinsics are code generation's own; their
-    // declarations aren't compiled.
-    if f.sig.name.name.starts_with("__") {
+    // The library's intrinsics are code generation's own: they have no
+    // body to compile.
+    if f.body.is_none() {
         return;
     }
     // A prelude function the program doesn't use: it has no types to

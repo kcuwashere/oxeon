@@ -2055,7 +2055,7 @@ Only `oxeon` depends on Bevy. Keeping Bevy out of the compiler and runtime keeps
 
 ### The prelude
 
-The prelude is Oxeon source text, compiled with every mod: `Option`, `Result`, `Vec`, `Box`, the number methods, the float math functions (after fdlibm), the math types, `rand`, and the operator traits. It's compiled on demand, so a mod only pays for what it uses. Low-level operations are intrinsics (`__alloc`, `__sqrt`, `__random`, ...) that code generation turns into WebAssembly instructions or host calls.
+The prelude is Oxeon source text, compiled with every mod: `Option`, `Result`, `Vec`, `Box`, the number methods, the float math functions (after fdlibm), the math types, `rand`, and the operator traits. It's compiled on demand, so a mod only pays for what it uses. Low-level operations are intrinsics (`__alloc`, `__sqrt`, `__random`, ...), declared with `#[intrinsic]` and no body, that code generation turns into WebAssembly instructions or host calls. The items the compiler relies on (`Option`, `Vec`, `Formatter`, `drop_in_place`, ...) carry `#[lang = ".."]` attributes, and the compiler finds them by those, never by name.
 
 ### The host side
 
@@ -2291,7 +2291,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
-- The compiler finds what it needs in the standard library by `#[lang = ".."]` attributes on the library's items, not by their names. A program can't take one over: marking its own item with a lang item the library has is an error.
+- The compiler finds what it needs in the standard library by `#[lang = ".."]` attributes on the library's items, and its built-in functions by `#[intrinsic]` declarations, not by their names. A program can't take one over: marking its own item with a lang item the library has is an error.
+- A function outside a trait without a body (`fn f();`) is an error, as in Rust; it used to be accepted.
 - `Drop`: `impl Drop for T` runs where Rust runs it: at the end of a value's scope (in reverse order, then its fields'), not after it's moved (drop flags decide for a value moved on some paths only), when it's reassigned, at `break`, `continue`, `return` and `?`, and for temporaries at the end of their statement; through `Box`, enums and tuples, recursive types included. `drop(x)`, `std::mem::forget`, `std::ptr::drop_in_place` and `std::ops::Drop`. Not yet: dropping the rest of a partly moved value, drops on a panic, and collections dropping their elements.
 - Fixed: `ref x` and `ref mut x` in patterns bound a copy of the value instead of a reference to it.
 - Text: `str`'s searches take a pattern, as Rust's `Pattern` (a `char`, a `&str` or a `&String`): `split`, `find`, `contains`, `starts_with`, `ends_with` and `replace`, and the new `rfind`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `strip_prefix`, `strip_suffix`, `trim_matches` (and `_start_`/`_end_`), `matches`, `match_indices` and `replacen`. Also `char_indices`, `is_char_boundary`, `as_bytes`, `get(range)` and `eq_ignore_ascii_case`; `String`'s `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes` and `from_utf8`; and `write!` into a `String` (`fmt::Write`). Fixed: `lines()` gave an empty last line for text ending in `\n`, and kept a `\r` before it.

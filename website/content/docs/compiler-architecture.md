@@ -20,7 +20,7 @@ Only `oxeon` depends on Bevy. Keeping Bevy out of the compiler and runtime keeps
 
 ## The prelude
 
-The prelude is Oxeon source text, compiled with every mod: `Option`, `Result`, `Vec`, `Box`, the number methods, the float math functions (after fdlibm), the math types, `rand`, and the operator traits. It's compiled on demand, so a mod only pays for what it uses. Low-level operations are intrinsics (`__alloc`, `__sqrt`, `__random`, ...) that code generation turns into WebAssembly instructions or host calls.
+The prelude is Oxeon source text, compiled with every mod: `Option`, `Result`, `Vec`, `Box`, the number methods, the float math functions (after fdlibm), the math types, `rand`, and the operator traits. It's compiled on demand, so a mod only pays for what it uses. Low-level operations are intrinsics (`__alloc`, `__sqrt`, `__random`, ...), declared with `#[intrinsic]` and no body, that code generation turns into WebAssembly instructions or host calls. The items the compiler relies on (`Option`, `Vec`, `Formatter`, `drop_in_place`, ...) carry `#[lang = ".."]` attributes, and the compiler finds them by those, never by name.
 
 ## The host side
 

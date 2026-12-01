@@ -1,9 +1,11 @@
 /// A value's hash, computed by code generation from its fields (as `==`
 /// compares them): for `HashMap`'s keys.
-pub fn __hash<T>(value: &T) -> u64 { panic!() }
+#[intrinsic]
+pub fn __hash<T>(value: &T) -> u64;
 /// Whether a key equals one being looked up, which may be a borrowed form
 /// of it (a `&str` for a `String` key).
-pub fn __key_eq<K, Q>(key: &K, query: &Q) -> bool { panic!() }
+#[intrinsic]
+pub fn __key_eq<K, Q>(key: &K, query: &Q) -> bool;
 
 /// Rust's `std` paths for what the prelude provides, so code says
 /// `use std::fmt;` and `std::cmp::Ordering` as in Rust. Paths it doesn't

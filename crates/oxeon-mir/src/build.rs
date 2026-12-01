@@ -14,11 +14,13 @@ use oxeon_types::{DefId, DefKind, IntTy, LangItem, Resolution, SliceFrom, Ty, Ty
 
 use oxeon_diagnostics::Span;
 
+mod intrinsics;
+
 use crate::adt::{AdtTable, FieldList, lower_ty};
 use crate::{
     AggregateKind, BasicBlock, BlockData, Body, ConstValue, Constant, Context, HostFn, Intrinsic,
-    Local, LocalDecl, Op, Operand, Place, Projection, Rvalue, Statement, StatementInfo,
-    StatementKind, Terminator,
+    Local, LocalDecl, Operand, Place, Projection, Rvalue, Statement, StatementInfo, StatementKind,
+    Terminator,
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -1011,78 +1013,8 @@ impl Builder<'_> {
                 if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
                     return op;
                 }
-                // A `&str` is its address and length, side by side.
-                match (self.res.def(def).parent, self.res.def(def).name.as_str()) {
-                    (None, "__str_ptr" | "__str_len") => {
-                        let field = if self.res.def(def).name == "__str_ptr" {
-                            "ptr"
-                        } else {
-                            "len"
-                        };
-                        let s = self.expr(&args[0])?;
-                        let t = self.temp(Ty::Ref(false, Box::new(Ty::Str)));
-                        self.assign(Place::local(t), Rvalue::Use(s));
-                        return Ok(Operand::Copy(Self::field_place(
-                            &Place::local(t),
-                            field,
-                            Ty::Int(IntTy::Usize),
-                        )));
-                    }
-                    // `drop_in_place::<T>`'s body: `T`'s drop, then its
-                    // fields'.
-                    (None, "__drop_glue") => {
-                        let p = self.expr(&args[0])?;
-                        let t = self
-                            .types
-                            .call_type_args
-                            .get(&e.span)
-                            .and_then(|a| a.first())
-                            .map(|t| self.types.normalize(&t.subst(&self.subst)))
-                            .ok_or("drops a value of unknown type")?;
-                        return self.drop_glue(p, &t);
-                    }
-                    // `mem::forget`: the value is moved in, and nothing
-                    // drops it.
-                    (None, "__forget") => {
-                        let v = self.expr(&args[0])?;
-                        if let Operand::Copy(place) = &v {
-                            let t = crate::place_ty_in(&self.locals, place);
-                            let kept = self.new_local_unscoped(t, None);
-                            self.assign(Place::local(kept), Rvalue::Use(v));
-                        }
-                        return Ok(Operand::unit());
-                    }
-                    // A `HashMap` key's hash, from its fields.
-                    (None, "__hash") => {
-                        let (place, ty) = self.arg_place(&args[0])?;
-                        return self.hash_place(place, &ty);
-                    }
-                    // A key equal to the one looked up (a `String` to a
-                    // `&str`, too).
-                    (None, "__key_eq") => {
-                        let (a, at) = self.arg_place(&args[0])?;
-                        let (b, bt) = self.arg_place(&args[1])?;
-                        return self.key_eq(a, &at, b, &bt);
-                    }
-                    (None, "__str_from" | "__slice_from" | "__slice_from_mut") => {
-                        let ptr = self.expr(&args[0])?;
-                        let len = self.expr(&args[1])?;
-                        return Ok(self.rvalue_temp(
-                            ty,
-                            Rvalue::Aggregate(
-                                AggregateKind::Tuple,
-                                vec![("ptr".to_owned(), ptr), ("len".to_owned(), len)],
-                            ),
-                        ));
-                    }
-                    _ => {}
-                }
-                if let Some(kind) = self.intrinsic(def, e.span) {
-                    let mut operands = Vec::new();
-                    for a in args {
-                        operands.push(self.expr(a)?);
-                    }
-                    return Ok(self.intrinsic_call(kind, operands, ty));
+                if let Some(intrinsic) = self.res.intrinsic(def) {
+                    return self.call_intrinsic(intrinsic, args, ty, e.span);
                 }
                 if let Some(kind) = self.constructor(def) {
                     // `Point(1, 2)`, `Shape::Circle(r)`
@@ -2271,65 +2203,6 @@ impl Builder<'_> {
             let inclusive = Self::int_const(Ty::Bool, u128::from(*inclusive));
             Ok(self.call(sample, vec![low, high, inclusive], ty, span))
         })())
-    }
-
-    /// A call of one of the prelude's memory intrinsics, by name.
-    fn intrinsic(&self, def: DefId, span: oxeon_diagnostics::Span) -> Option<Intrinsic> {
-        let d = self.res.def(def);
-        if d.parent.is_some() || !d.name.starts_with("__") {
-            return None;
-        }
-        let ty_arg = || {
-            self.types
-                .call_type_args
-                .get(&span)
-                .and_then(|a| a.first())
-                .map(|t| self.types.normalize(&t.subst(&self.subst)))
-                .unwrap_or(Ty::Unknown)
-        };
-        Some(match d.name.as_str() {
-            "__alloc" => Intrinsic::Alloc,
-            "__random" => Intrinsic::Random,
-            "__catch" => Intrinsic::Catch(ty_arg()),
-            "__exit" => Intrinsic::Exit,
-            "__size_of" => Intrinsic::SizeOf(ty_arg()),
-            "__align_of" => Intrinsic::AlignOf(ty_arg()),
-            "__array_bytes" => Intrinsic::ArrayBytes(ty_arg()),
-            "__copy" => Intrinsic::Copy,
-            "__write" => Intrinsic::Write(ty_arg()),
-            "__read" => Intrinsic::Read(ty_arg()),
-            "__ref" | "__mut" | "__box" => Intrinsic::Ref(ty_arg()),
-            "__reinterpret" => {
-                let args = self.types.call_type_args.get(&span)?;
-                let [from, to] = args.as_slice() else {
-                    return None;
-                };
-                Intrinsic::Reinterpret(
-                    self.types.normalize(&from.subst(&self.subst)),
-                    self.types.normalize(&to.subst(&self.subst)),
-                )
-            }
-            name => {
-                let op = match name {
-                    "__popcnt" => Op::Popcnt,
-                    "__clz" => Op::Clz,
-                    "__ctz" => Op::Ctz,
-                    "__rotl" => Op::Rotl,
-                    "__rotr" => Op::Rotr,
-                    "__sqrt" => Op::Sqrt,
-                    "__fabs" => Op::Abs,
-                    "__floor" => Op::Floor,
-                    "__ceil" => Op::Ceil,
-                    "__trunc" => Op::Trunc,
-                    "__nearest" => Op::Nearest,
-                    "__fmin" => Op::Min,
-                    "__fmax" => Op::Max,
-                    "__copysign" => Op::Copysign,
-                    _ => return None,
-                };
-                Intrinsic::Op(op, ty_arg())
-            }
-        })
     }
 
     fn intrinsic_call(&mut self, kind: Intrinsic, args: Vec<Operand>, ty: Ty) -> Operand {
