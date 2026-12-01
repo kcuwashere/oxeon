@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Functions as values: a function, method, trait method or tuple constructor goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Shape::area)`, `map(Some)`). `fn` pointers (`fn(i32) -> i32`) hold functions and closures that capture nothing, in variables, struct fields and `Vec`s, and compare with `==`. Rust's errors for a function with the wrong signature (`E0593`, `E0631`).
 - Float constants: `f64::MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN` (and `f32`'s), and `std::f32::consts` / `std::f64::consts` (`PI`, `TAU`, `E`, ...).
 - A `Formatter` knows its placeholder's spec (`width`, `precision`, `fill`, `align`, `alternate`, `sign_plus`), and `f.pad(text)` pads and cuts text as it says, so `{:>8}` works on your own types that use it.
 - `Iterator::copied` and `cloned`.

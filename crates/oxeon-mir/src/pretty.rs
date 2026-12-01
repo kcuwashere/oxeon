@@ -116,6 +116,7 @@ fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
         Rvalue::Discriminant(place) => format!("discriminant({})", place_str(place)),
         Rvalue::Duplicate(place) => format!("duplicate {}", place_str(place)),
         Rvalue::StrLit(text) => format!("{text:?}"),
+        Rvalue::FnPointer(f) => format!("{} as fn pointer", f.display(res)),
         Rvalue::MakeDyn {
             value,
             ty,
@@ -193,6 +194,21 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 Some(b) => format!("{call} -> bb{}", b.0),
                 None => format!("{call} -> unreachable"),
             }
+        }
+        Terminator::CallPointer {
+            func,
+            args,
+            dest,
+            target,
+        } => {
+            let args: Vec<String> = args.iter().map(|a| operand_str(a, res)).collect();
+            format!(
+                "{} = (*{})({}) -> bb{}",
+                place_str(dest),
+                operand_str(func, res),
+                args.join(", "),
+                target.0
+            )
         }
         Terminator::HostCall {
             func,

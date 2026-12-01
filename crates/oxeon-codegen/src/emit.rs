@@ -156,6 +156,7 @@ pub(crate) fn function<'r>(
     }
     for (local, param) in body.args().zip(params) {
         e.reprs[local.index()] = match param {
+            ParamRepr::None => Repr::None,
             ParamRepr::Value(_) => {
                 e.next_local += 1;
                 Repr::Value(e.next_local - 1)
@@ -556,6 +557,15 @@ impl Emitter<'_, '_> {
                 ..
             } => {
                 self.call_dyn(*method, args, dest)?;
+                self.branch(x, *target)?;
+            }
+            Terminator::CallPointer {
+                func,
+                args,
+                dest,
+                target,
+            } => {
+                self.call_pointer(func, args, dest)?;
                 self.branch(x, *target)?;
             }
             Terminator::CallClosure {
@@ -988,6 +998,41 @@ impl Emitter<'_, '_> {
         Ok(())
     }
 
+    /// Calls the function whose table slot is the `fn` pointer `func`.
+    fn call_pointer(&mut self, func: &Operand, args: &[Operand], dest: &Place) -> Result<()> {
+        let mut params = Vec::new();
+        let dest_class = self.class(&self.body.place_ty(dest))?;
+        if let Class::Memory(_) = dest_class {
+            let Access::Memory { base, offset, .. } = self.access(dest)? else {
+                return Err("returns a struct into a place it can't address".to_owned());
+            };
+            self.push_address(base, offset);
+            params.push(ValType::I32);
+        }
+        for a in args {
+            params.push(match self.class(&self.body.operand_ty(a))? {
+                Class::Scalar(s) => s.val_type(),
+                Class::Memory(_) => ValType::I32,
+                Class::None => continue,
+            });
+            self.argument(a)?;
+        }
+        let results = match dest_class {
+            Class::Scalar(s) => vec![s.val_type()],
+            _ => Vec::new(),
+        };
+        self.operand(func)?;
+        let type_index = self.calls.borrow_mut().indirect_type(params, results);
+        self.emit(I::CallIndirect {
+            type_index,
+            table_index: 0,
+        });
+        if let Class::Scalar(s) = dest_class {
+            self.store_result(dest, s)?;
+        }
+        Ok(())
+    }
+
     /// Stores the number a call left on the stack into `dest`.
     fn store_result(&mut self, dest: &Place, s: Scalar) -> Result<()> {
         // Park it while finding where it goes.
@@ -1403,6 +1448,11 @@ impl Emitter<'_, '_> {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Duplicate(place) => self.operand(&Operand::Copy(place.clone())),
             Rvalue::StrLit(_) => Err("uses a string literal as a number".to_owned()),
+            Rvalue::FnPointer(f) => {
+                let slot = self.calls.borrow_mut().fn_pointer(f)?;
+                self.emit(I::I32Const(slot as i32));
+                Ok(())
+            }
             Rvalue::Binary(op, a, b) => {
                 let s = self.operand_scalar(a)?.ok_or("does arithmetic on `()`")?;
                 let rhs = self.operand_scalar(b)?;

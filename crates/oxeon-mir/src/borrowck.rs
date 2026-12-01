@@ -118,7 +118,9 @@ impl Checker<'_> {
     fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-            Ty::FnDef(_) | Ty::Str | Ty::Query(_) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Str | Ty::Query(_) | Ty::Unknown | Ty::Infer(_) => {
+                true
+            }
             // `&mut T` isn't `Copy` in Rust, but passing one reborrows it
             // implicitly; treating it as `Copy` gives the same answers here.
             Ty::Ref(..) => true,
@@ -222,7 +224,7 @@ impl Checker<'_> {
                     Rvalue::Discriminant(place) | Rvalue::Duplicate(place) => {
                         Self::read(place, span, &mut acc)
                     }
-                    Rvalue::StrLit(_) => {}
+                    Rvalue::StrLit(_) | Rvalue::FnPointer(_) => {}
                     Rvalue::MakeDyn { value, .. } => Self::read_operand(value, span, &mut acc),
                 }
                 acc.push(Access {
@@ -251,6 +253,18 @@ impl Checker<'_> {
                         Self::read_operand(first, span, &mut acc);
                     }
                     for a in &args[1.min(args.len())..] {
+                        self.operand_access(a, span, &mut acc);
+                    }
+                    dest = Some(d);
+                }
+                Terminator::CallPointer {
+                    func,
+                    args,
+                    dest: d,
+                    ..
+                } => {
+                    Self::read_operand(func, span, &mut acc);
+                    for a in args {
                         self.operand_access(a, span, &mut acc);
                     }
                     dest = Some(d);

@@ -52,7 +52,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / The language</p>
       <h1>15. Closures and iterators</h1>
       <p class="doc-lede">Anonymous functions that capture their surroundings, and Rust&rsquo;s iterators: adapters, consumers, ranges and for loops.</p>
-      
+      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#closures">Closures</a></li><li><a href="#functions-as-values">Functions as values</a></li><li><a href="#iterators">Iterators</a></li></ul></nav>
       <article class="prose">
 <h2 id="closures">Closures</h2>
 <p>A closure is a function without a name, written <code>|params| body</code>. It can use the variables around it:</p>
@@ -78,6 +78,34 @@
 2</code></pre>
 </figure>
 <p>A closure borrows what it uses (or borrows it mutably, if it changes it, like <code>tick</code>). <code>move |x| ..</code> takes it instead. A function takes a closure through a generic bounded by <code>Fn</code>, <code>FnMut</code> (it may change what it captured) or <code>FnOnce</code> (it may be called once).</p>
+<h2 id="functions-as-values">Functions as values</h2>
+<p>A function&rsquo;s name, without a call, is a value too. It goes wherever a closure would, and a <code>fn</code> pointer type (<code>fn(i32) -&gt; i32</code>) holds any function with that signature, or a closure that captures nothing:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">fn</span> <span class="f">double</span>(x: <span class="t">i32</span>) -&gt; <span class="t">i32</span> {
+    x * <span class="n">2</span>
+}
+
+<span class="k">fn</span> <span class="f">add</span>(a: <span class="t">i32</span>, b: <span class="t">i32</span>) -&gt; <span class="t">i32</span> {
+    a + b
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> highest = <span class="f">vec!</span>[<span class="n">1.5</span>, -<span class="n">3.0</span>, <span class="n">2.0</span>].<span class="f">into_iter</span>().<span class="f">fold</span>(<span class="t">f64</span>::<span class="t">MIN</span>, <span class="t">f64</span>::max);
+    <span class="k">let</span> distances: <span class="t">Vec</span>&lt;<span class="t">i32</span>&gt; = <span class="f">vec!</span>[-<span class="n">1</span>, <span class="n">2</span>, -<span class="n">3</span>].<span class="f">into_iter</span>().<span class="f">map</span>(<span class="t">i32</span>::abs).<span class="f">collect</span>();
+    <span class="f">println!</span>(<span class="s">"{highest} {distances:?} {:?}"</span>, <span class="t">Some</span>(<span class="n">4</span>).<span class="f">map</span>(double));
+
+    <span class="k">let</span> ops: <span class="t">Vec</span>&lt;<span class="k">fn</span>(<span class="t">i32</span>, <span class="t">i32</span>) -&gt; <span class="t">i32</span>&gt; = <span class="f">vec!</span>[add, |a, b| a * b];
+    <span class="k">for</span> op <span class="k">in</span> &amp;ops {
+        <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">op</span>(<span class="n">6</span>, <span class="n">7</span>));
+    }
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>2 [1, 2, 3] Some(8)
+13
+42</code></pre>
+</figure>
+<p>Tuple structs and variants are functions too: <code>.map(Some)</code> makes <code>Option</code>s.</p>
 <h2 id="iterators">Iterators</h2>
 <p>An iterator gives values one at a time, from <code>next()</code>. Anything implementing <code>Iterator</code> gets the rest of the methods:</p>
 <div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
