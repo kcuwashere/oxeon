@@ -1056,10 +1056,21 @@ fn collect_fns<'a>(
         match &item.kind {
             ast::ItemKind::Fn(f) => add_fn(f, prefix.to_owned(), &[], cx, out, generic),
             ast::ItemKind::Impl(i) => {
-                let ast::TyKind::Path(path) = &i.self_ty.kind else {
+                // `impl Concat for &str`: named after the type behind the
+                // reference, marked so it's apart from `impl .. for str`.
+                let (mut self_ty, mut refs) = (&i.self_ty, String::new());
+                while let ast::TyKind::Ref { ty, .. } = &self_ty.kind {
+                    self_ty = ty;
+                    refs.push('&');
+                }
+                let ast::TyKind::Path(path) = &self_ty.kind else {
                     continue;
                 };
-                let Some(type_name) = path.segments.last().map(|s| s.ident.name.clone()) else {
+                let Some(type_name) = path
+                    .segments
+                    .last()
+                    .map(|s| format!("{refs}{}", s.ident.name))
+                else {
                     continue;
                 };
                 let impl_generics: Vec<DefId> = i

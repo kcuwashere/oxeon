@@ -522,6 +522,196 @@ impl<T> Vec<T> {
         }
         Err(lo)
     }
+    /// Where `f` finds what it's looking for in a sorted list (`f` says how
+    /// an element compares with it): `Ok` with its position, or `Err` with
+    /// where it would go.
+    pub fn binary_search_by<F: FnMut(&T) -> std::cmp::Ordering>(&self, mut f: F) -> Result<usize, usize> {
+        let size = __size_of::<T>();
+        let mut lo = 0;
+        let mut hi = self.len;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let e: &T = __ref(self.ptr + mid * size);
+            let o = f(e);
+            if o == std::cmp::Ordering::Equal { return Ok(mid); }
+            if o == std::cmp::Ordering::Less { lo = mid + 1; } else { hi = mid; }
+        }
+        Err(lo)
+    }
+    /// Where an element whose key is `key` is in a list sorted by `f`.
+    pub fn binary_search_by_key<B: Ord, F: FnMut(&T) -> B>(&self, key: &B, mut f: F) -> Result<usize, usize> {
+        self.binary_search_by(|e| f(e).cmp(key))
+    }
+    /// Removes the elements in `range` (`..2`, `1..`, `a..b`, `..`) and
+    /// gives them back as an iterator; the rest close up.
+    pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> iter::IntoIter<T> {
+        let (a, b) = range.positions_in(self.len);
+        let size = __size_of::<T>();
+        let mut out = Vec::with_capacity(b - a);
+        let mut i = a;
+        while i < b { out.push(__read(self.ptr + i * size)); i += 1; }
+        __copy(self.ptr + a * size, self.ptr + b * size, (self.len - b) * size);
+        self.len -= b - a;
+        out.into_iter()
+    }
+    /// Splits the list at `at`: it keeps the elements before, and the rest
+    /// are returned as a new list.
+    pub fn split_off(&mut self, at: usize) -> Vec<T> {
+        if at > self.len { panic!("`at` split index (is {}) should be <= len (is {})", at, self.len); }
+        let size = __size_of::<T>();
+        let mut out = Vec::with_capacity(self.len - at);
+        let mut i = at;
+        while i < self.len { out.push(__read(self.ptr + i * size)); i += 1; }
+        self.len = at;
+        out
+    }
+    /// Makes the list `new_len` long: shorter by dropping the end, or longer
+    /// with clones of `value`.
+    pub fn resize(&mut self, new_len: usize, value: T) where T: Clone {
+        if new_len <= self.len { self.len = new_len; return; }
+        while self.len < new_len { self.push(value.clone()); }
+    }
+    /// Makes the list `new_len` long, with what `f` makes for new elements.
+    pub fn resize_with<F: FnMut() -> T>(&mut self, new_len: usize, mut f: F) {
+        if new_len <= self.len { self.len = new_len; return; }
+        while self.len < new_len { self.push(f()); }
+    }
+    /// Adds clones of a slice's elements at the end.
+    pub fn extend_from_slice(&mut self, other: &[T]) where T: Clone {
+        for x in other.iter() { self.push(x.clone()); }
+    }
+    /// Sets every element to a clone of `value`.
+    pub fn fill(&mut self, value: T) where T: Clone {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len { __write(self.ptr + i * size, value.clone()); i += 1; }
+    }
+    /// Sets every element to what `f` makes.
+    pub fn fill_with<F: FnMut() -> T>(&mut self, mut f: F) {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len { __write(self.ptr + i * size, f()); i += 1; }
+    }
+    /// Reverses the elements from `a` up to `b`.
+    fn reverse_part(&mut self, a: usize, b: usize) {
+        let mut i = a;
+        let mut j = b;
+        while i + 1 < j { self.swap(i, j - 1); i += 1; j -= 1; }
+    }
+    /// Moves the first `mid` elements to the end: `[1, 2, 3, 4]` rotated
+    /// left by 1 is `[2, 3, 4, 1]`.
+    pub fn rotate_left(&mut self, mid: usize) {
+        if mid > self.len { panic!("assertion failed: mid <= self.len()"); }
+        let n = self.len;
+        self.reverse_part(0, mid);
+        self.reverse_part(mid, n);
+        self.reverse_part(0, n);
+    }
+    /// Moves the last `k` elements to the front.
+    pub fn rotate_right(&mut self, k: usize) {
+        if k > self.len { panic!("assertion failed: k <= self.len()"); }
+        let n = self.len;
+        self.rotate_left(n - k);
+    }
+    /// Keeps only the elements for which `f` returns `true`, in order; `f`
+    /// may change them.
+    pub fn retain_mut<F: FnMut(&mut T) -> bool>(&mut self, mut f: F) {
+        let size = __size_of::<T>();
+        let mut kept = 0;
+        let mut i = 0;
+        while i < self.len {
+            if f(__mut(self.ptr + i * size)) {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// The elements `size` at a time, leaving out a last piece that's
+    /// shorter: `[1, 2, 3]` by 2 gives `[1, 2]`.
+    pub fn chunks_exact(&self, size: usize) -> iter::Chunks<T> {
+        if size == 0 { panic!("chunk size must be non-zero"); }
+        iter::Chunks { ptr: self.ptr, len: self.len - self.len % size, size: size, i: 0 }
+    }
+    /// Whether the list begins with the elements of `prefix`.
+    pub fn starts_with(&self, prefix: &[T]) -> bool where T: PartialEq {
+        let n = prefix.len();
+        if n > self.len { return false; }
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < n {
+            let a: &T = __ref(self.ptr + i * size);
+            if *a != prefix[i] { return false; }
+            i += 1;
+        }
+        true
+    }
+    /// Whether the list ends with the elements of `suffix`.
+    pub fn ends_with(&self, suffix: &[T]) -> bool where T: PartialEq {
+        let n = suffix.len();
+        if n > self.len { return false; }
+        let size = __size_of::<T>();
+        let from = self.len - n;
+        let mut i = 0;
+        while i < n {
+            let a: &T = __ref(self.ptr + (from + i) * size);
+            if *a != suffix[i] { return false; }
+            i += 1;
+        }
+        true
+    }
+    /// The list `n` times over.
+    pub fn repeat(&self, n: usize) -> Vec<T> where T: Copy {
+        let mut out = Vec::with_capacity(self.len * n);
+        let size = __size_of::<T>();
+        let mut k = 0;
+        while k < n {
+            let mut i = 0;
+            while i < self.len { out.push(__read(self.ptr + i * size)); i += 1; }
+            k += 1;
+        }
+        out
+    }
+    /// Removes consecutive elements with the same key, keeping the first.
+    pub fn dedup_by_key<K: PartialEq, F: FnMut(&mut T) -> K>(&mut self, mut key: F) {
+        if self.len < 2 { return; }
+        let size = __size_of::<T>();
+        let mut kept = 1;
+        let mut last = key(__mut(self.ptr));
+        let mut i = 1;
+        while i < self.len {
+            let k = key(__mut(self.ptr + i * size));
+            if k != last {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+                last = k;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// The first element and the rest, if there is one.
+    pub fn split_first(&self) -> Option<(&T, &[T])> {
+        if self.len == 0 { return None; }
+        let size = __size_of::<T>();
+        Some((__ref(self.ptr), __slice_from(self.ptr + size, self.len - 1)))
+    }
+    /// The last element and the rest, if there is one.
+    pub fn split_last(&self) -> Option<(&T, &[T])> {
+        if self.len == 0 { return None; }
+        let size = __size_of::<T>();
+        Some((__ref(self.ptr + (self.len - 1) * size), __slice_from(self.ptr, self.len - 1)))
+    }
+    /// Copies `src`'s elements over these; the lengths must be the same.
+    pub fn copy_from_slice(&mut self, src: &[T]) where T: Copy {
+        if src.len() != self.len {
+            panic!("source slice length ({}) does not match destination slice length ({})", src.len(), self.len);
+        }
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < self.len { __write(self.ptr + i * size, src[i]); i += 1; }
+    }
     /// A stable bottom-up merge sort: `less(a, b)` says `a` goes first.
     fn merge_sort<F: FnMut(&T, &T) -> bool>(&mut self, mut less: F) {
         let n = self.len;
@@ -560,6 +750,77 @@ impl<T> Vec<T> {
         __copy(ptr, self.ptr, self.len * __size_of::<T>());
         self.ptr = ptr;
         self.cap = cap;
+    }
+    /// The elements put together: lists into one list (`[[1], [2, 3]]`
+    /// gives `[1, 2, 3]`), text into one `String`.
+    pub fn concat(&self) -> T::Output where T: Concat { T::concat_parts(self) }
+    /// Text put together with `sep` between: `["a", "b"].join(", ")` is
+    /// `"a, b"`.
+    pub fn join(&self, sep: &str) -> String where T: Join { T::join_parts(self, sep) }
+}
+
+/// What `concat` puts together: lists, into a list, and text, into a
+/// `String`.
+pub trait Concat {
+    type Output;
+    fn concat_parts(parts: &Vec<Self>) -> Self::Output;
+}
+
+impl<U: Clone> Concat for Vec<U> {
+    type Output = Vec<U>;
+    fn concat_parts(parts: &Vec<Vec<U>>) -> Vec<U> {
+        let mut out = Vec::new();
+        for p in parts.iter() { out.extend_from_slice(p); }
+        out
+    }
+}
+
+impl Concat for String {
+    type Output = String;
+    fn concat_parts(parts: &Vec<String>) -> String {
+        let mut out = String::new();
+        for p in parts.iter() { out.push_str(p); }
+        out
+    }
+}
+
+impl<'a> Concat for &'a str {
+    type Output = String;
+    fn concat_parts(parts: &Vec<&'a str>) -> String {
+        let mut out = String::new();
+        for p in parts.iter() { out.push_str(p); }
+        out
+    }
+}
+
+/// What `join` puts together with a separator: text.
+pub trait Join {
+    fn join_parts(parts: &Vec<Self>, sep: &str) -> String;
+}
+
+impl Join for String {
+    fn join_parts(parts: &Vec<String>, sep: &str) -> String {
+        let mut out = String::new();
+        let mut first = true;
+        for p in parts.iter() {
+            if !first { out.push_str(sep); }
+            out.push_str(p);
+            first = false;
+        }
+        out
+    }
+}
+
+impl<'a> Join for &'a str {
+    fn join_parts(parts: &Vec<&'a str>, sep: &str) -> String {
+        let mut out = String::new();
+        let mut first = true;
+        for p in parts.iter() {
+            if !first { out.push_str(sep); }
+            out.push_str(p);
+            first = false;
+        }
+        out
     }
 }
 

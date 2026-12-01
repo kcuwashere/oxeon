@@ -1574,25 +1574,28 @@ impl Builder<'_> {
                 let _ = usize_ty;
                 Ok(Operand::Copy(Place::local(arr)))
             }
-            // `a..b` (and `a..=b`) as a value: the prelude's `Range`.
+            // A range as a value: the prelude's `Range`, `RangeInclusive`,
+            // `RangeFrom`, `RangeTo`, `RangeToInclusive` or `RangeFull`.
             ExprKind::Range {
-                start: Some(start),
-                end: Some(end),
+                start,
+                end,
                 inclusive,
             } => {
                 let Ty::Adt(def, _) = ty.clone() else {
                     return Err("uses a range outside a `for` loop".to_owned());
                 };
-                let mut fields = vec![
-                    ("start".to_owned(), self.expr(start)?),
-                    ("end".to_owned(), self.expr(end)?),
-                ];
-                if *inclusive {
+                let mut fields = Vec::new();
+                if let Some(start) = start {
+                    fields.push(("start".to_owned(), self.expr(start)?));
+                }
+                if let Some(end) = end {
+                    fields.push(("end".to_owned(), self.expr(end)?));
+                }
+                if *inclusive && start.is_some() && end.is_some() {
                     fields.push(("exhausted".to_owned(), Self::int_const(Ty::Bool, 0)));
                 }
                 Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Struct(def), fields)))
             }
-            ExprKind::Range { .. } => Err("uses a range outside a `for` loop".to_owned()),
             ExprKind::Let { .. } => Err("uses `let` in a condition".to_owned()),
             ExprKind::Try(inner) => self.try_expr(inner, e.span),
             ExprKind::Await(_) | ExprKind::Async { .. } => Err("uses `async`".to_owned()),
