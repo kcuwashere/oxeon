@@ -5354,16 +5354,31 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let Some(traits) = self.t.trait_bounds.get(g).cloned() else {
                 continue;
             };
-            let Ty::Adt(d, _) = self.deep(&map[g]) else {
+            let ty = self.deep(&map[g]);
+            let Ty::Adt(d, _) = ty else {
                 continue;
             };
             for tr in traits {
-                let implemented = self
-                    .t
-                    .res
-                    .impls
-                    .iter()
-                    .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
+                // `T: fmt::Debug` (`Display`): what `{:?}` (`{}`) prints, the
+                // prelude's types included, though their `fmt` is built in.
+                let fmt_kind = if Some(tr) == self.t.debug_def {
+                    Some(format::Kind::Debug)
+                } else if Some(tr) == self.t.display_def {
+                    Some(format::Kind::Display)
+                } else {
+                    None
+                };
+                let implemented = match fmt_kind {
+                    // (Unsolved parts, an integer literal's type, as they'll
+                    // be settled.)
+                    Some(kind) => self.t.printable(&self.finalize(&ty), kind).is_ok(),
+                    None => self
+                        .t
+                        .res
+                        .impls
+                        .iter()
+                        .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr)),
+                };
                 if !implemented {
                     let ty = self.t.res.def(d).name.clone();
                     let trait_name = self.t.res.def(tr).name.clone();

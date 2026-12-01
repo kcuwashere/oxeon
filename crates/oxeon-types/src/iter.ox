@@ -430,6 +430,21 @@ impl<T: Step> Iterator for RangeInclusive<T> {
 pub mod iter {
     use super::*;
 
+    /// The value of an `Option` (or a `Result`'s `Ok`) as an iterator: none
+    /// or one (`opt.iter()`, `opt.into_iter()`).
+    pub struct OptionIter<T> { pub item: Option<T> }
+    impl<T> Iterator for OptionIter<T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> { self.item.take() }
+    }
+    impl<T> DoubleEndedIterator for OptionIter<T> {
+        type Item = T;
+        fn next_back(&mut self) -> Option<T> { self.item.take() }
+    }
+    impl<T> ExactSizeIterator for OptionIter<T> {
+        fn len(&self) -> usize { if self.item.is_some() { 1 } else { 0 } }
+    }
+
     /// Copies of the values an iterator of references gives:
     /// `v.iter().copied()`. (`T` is what they refer to.)
     pub struct Copied<I, T> { pub iter: I }

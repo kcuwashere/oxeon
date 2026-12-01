@@ -1195,13 +1195,13 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **53 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **68 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
-| `Option` | 1 of 11 |
-| `Result` | 1 of 6 |
-| `Vec` and slices | 7 of 23 |
+| `Option` | 10 of 11 |
+| `Result` | 5 of 6 |
+| `Vec` and slices | 9 of 23 |
 | `str` | 4 of 17 |
 | `String` | 5 of 11 |
 | `char` | 6 of 6 |
@@ -1220,7 +1220,13 @@ What's missing in each area, and the order it comes in, is in the [standard libr
 
 ### Option and Result
 
-`Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`), with `is_some`, `is_none`, `unwrap`, `unwrap_or`, `unwrap_or_else`, `map`, `and_then`, `map_or`, `ok_or`, `ok`, `is_some_and`, `map_err` `unwrap_err` and the `?` operator, which converts errors with the function's error type's `From` impl.
+`Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`) have Rust's methods:
+
+- `Option`: `is_some`, `is_none`, `is_some_and`, `is_none_or`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `map`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `xor`, `filter`, `zip`, `ok_or`, `ok_or_else`, `as_ref`, `as_mut`, `take`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `inspect`, `iter`, `iter_mut`, `into_iter` (and `for x in option`), `flatten`, `copied`, `cloned` and `transpose`.
+- `Result`: `is_ok`, `is_err`, `is_ok_and`, `is_err_and`, `unwrap`, `expect` (`message: {error:?}`, as Rust), `unwrap_err`, `expect_err`, `unwrap_or`, `unwrap_or_else`, `ok`, `err`, `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `as_ref`, `as_mut`, `inspect`, `inspect_err`, `iter`, `into_iter`, `copied`, `cloned` and `transpose`.
+- Not yet: `unwrap_or_default` (it needs `Default` calls).
+
+The `?` operator converts errors with the function's error type's `From` impl.
 
 `From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`.
 
@@ -2242,6 +2248,8 @@ Merged, not yet released:
 
 - Rust's paths for the standard library: `std::vec::Vec`, `std::iter::Map`, `std::ops::Add`, `std::str::FromStr`, `core::option::Option`, `alloc::collections::HashMap` and the rest, from any module. A `std`, `core` or `alloc` path to something Oxeon doesn't have is now an error (E0432, `unresolved import `std::mem::swap``) instead of being accepted and failing later.
 - `use` and structs and enums (with their derives) inside function bodies.
+- `Option` and `Result` have the rest of Rust's methods: `expect`, `filter`, `or`, `xor`, `and`, `zip`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `get_or_insert(_with)`, `is_none_or`, `map_or_else`, `inspect`, `iter`, `into_iter` (and `for x in option`), `copied`, `cloned`, `transpose`; `Result`'s `is_ok_and`, `is_err_and`, `or_else`, `inspect_err` and `expect` (`message: {error:?}`). Only `unwrap_or_default` is missing.
+- The prelude's types meet `Debug` and `Display` bounds: `fn show<T: Debug>(x: T)` takes a `String`, a `Vec` or an `Option`.
 - The standard library page shows how much of Rust's `std` works, from a survey of everyday uses that the test suite checks.
 - A package's settings file is `Oxeon.toml`, as Cargo's is `Cargo.toml`. `oxeon new` and `oxeon init` write it. An `oxeon.toml` (the old name) still works: `oxeon` and the language server warn to rename it, and a folder with both is an error.
 

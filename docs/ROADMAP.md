@@ -234,7 +234,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::panic::catch_unwind` and `std::process::exit`
 - [x] A coverage test of everyday `std` use (158 uses, 53 working in 0.0.10), and its table on the standard library page
 - [x] Rust's paths for the prelude (`std::vec::Vec`, `core::option::Option`, `alloc::collections::HashMap`, ...) from any module and inside function bodies; a `std` path to what Oxeon doesn't have is an error (E0432); structs and enums declared in function bodies
-- [ ] `Option` and `Result`: the rest of their methods (`filter`, `flatten`, `as_ref`, `as_mut`, `take`, `replace`, `zip`, `transpose`, `iter`, `unwrap_or_default`, ...)
+- [x] `Option` and `Result`: the rest of their methods (`expect`, `filter`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `zip`, `transpose`, `iter`, `copied`, ...), but `unwrap_or_default` (with `Default`, below)
 - [ ] Iterators: `flat_map`, `flatten`, `scan`, `reduce`, `partition`, `unzip`, `find_map`, `map_while`, `cycle`, ...; `std::iter`'s constructors; `iter_mut()` as an iterator; ranges' `contains`, `start`, `end`
 - [ ] Numbers: `checked_*`, `saturating_*`, `overflowing_*`, Euclidean division, byte conversions, `from_str_radix`, `total_cmp`, `TryFrom`/`TryInto`
 - [ ] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...

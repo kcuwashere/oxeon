@@ -10,6 +10,8 @@ Merged, not yet released:
 
 - Rust's paths for the standard library: `std::vec::Vec`, `std::iter::Map`, `std::ops::Add`, `std::str::FromStr`, `core::option::Option`, `alloc::collections::HashMap` and the rest, from any module. A `std`, `core` or `alloc` path to something Oxeon doesn't have is now an error (E0432, `unresolved import `std::mem::swap``) instead of being accepted and failing later.
 - `use` and structs and enums (with their derives) inside function bodies.
+- `Option` and `Result` have the rest of Rust's methods: `expect`, `filter`, `or`, `xor`, `and`, `zip`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `get_or_insert(_with)`, `is_none_or`, `map_or_else`, `inspect`, `iter`, `into_iter` (and `for x in option`), `copied`, `cloned`, `transpose`; `Result`'s `is_ok_and`, `is_err_and`, `or_else`, `inspect_err` and `expect` (`message: {error:?}`). Only `unwrap_or_default` is missing.
+- The prelude's types meet `Debug` and `Display` bounds: `fn show<T: Debug>(x: T)` takes a `String`, a `Vec` or an `Option`.
 - The standard library page shows how much of Rust's `std` works, from a survey of everyday uses that the test suite checks.
 - A package's settings file is `Oxeon.toml`, as Cargo's is `Cargo.toml`. `oxeon new` and `oxeon init` write it. An `oxeon.toml` (the old name) still works: `oxeon` and the language server warn to rename it, and a folder with both is an error.
 
