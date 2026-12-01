@@ -14,7 +14,7 @@
 //! function are unknown), traits beyond method lookup, closures (their
 //! bodies are checked, their types are unknown), and the borrow checker.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_syntax::ast::{
@@ -390,7 +390,7 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
         Ty::Assoc(t, decl) => {
             let t = n(t);
             for v in values.iter().filter(|v| v.decl == *decl) {
-                let mut map = HashMap::new();
+                let mut map = HashMap::default();
                 if match_ty(&v.self_ty, &t, &mut map) {
                     return n(&v.value.subst(&map));
                 }
@@ -545,6 +545,10 @@ pub struct TypeckResults {
     pub trait_generics: HashMap<DefId, usize>,
     /// Every impl of a trait.
     pub trait_impls: Vec<TraitImpl>,
+    /// The prelude's functions that were checked, because the program uses
+    /// them: only those can be compiled (the program's own are all
+    /// checked).
+    pub checked_fns: HashSet<DefId>,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -735,9 +739,9 @@ fn check_used_prelude(
     let mut pending = Vec::new();
     collect_pending(&file.items, tables, own_len, &mut pending);
     let res = tables.res;
-    let mut by_def: HashMap<DefId, usize> = HashMap::new();
-    let mut by_owner: HashMap<DefId, Vec<usize>> = HashMap::new();
-    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_def: HashMap<DefId, usize> = HashMap::default();
+    let mut by_owner: HashMap<DefId, Vec<usize>> = HashMap::default();
+    let mut by_name: HashMap<&str, Vec<usize>> = HashMap::default();
     for (i, p) in pending.iter().enumerate() {
         if let Some(d) = tables.named(&p.f.sig.name) {
             by_def.insert(d, i);
@@ -772,11 +776,11 @@ fn check_used_prelude(
         .collect();
     refs.sort_unstable_by_key(|r| r.0);
     let mut done = vec![false; pending.len()];
-    let mut seen_defs: HashSet<DefId> = HashSet::new();
-    let mut seen_owners: HashSet<DefId> = HashSet::new();
+    let mut seen_defs: HashSet<DefId> = HashSet::default();
+    let mut seen_owners: HashSet<DefId> = HashSet::default();
     // Trait methods the program calls, whose impls are checked for each
     // type it has.
-    let mut called: HashSet<&str> = HashSet::new();
+    let mut called: HashSet<&str> = HashSet::default();
     let mut defs = uses.defs;
     let mut owners = uses.owners;
     loop {
@@ -843,6 +847,9 @@ fn check_used_prelude(
         }
         let p = &pending[i];
         let Some(body) = &p.f.body else { continue };
+        if let Some(d) = tables.named(&p.f.sig.name) {
+            out.checked_fns.insert(d);
+        }
         let mut allowed: HashSet<DefId> = p.ctx.generics.iter().copied().collect();
         allowed.extend(tables.generics(&p.f.sig.generics));
         let mut cx = FnCx::new(tables, p.ctx.self_ty.clone(), allowed);
@@ -1004,10 +1011,10 @@ impl<'a> Tables<'a> {
             .enumerate()
             .map(|(i, d)| (d.name_span.start, DefId(i as u32)))
             .collect();
-        let mut methods_of: HashMap<DefId, Vec<DefId>> = HashMap::new();
-        let mut primitives = HashMap::new();
+        let mut methods_of: HashMap<DefId, Vec<DefId>> = HashMap::default();
+        let mut primitives = HashMap::default();
         let mut self_params = std::collections::BTreeMap::new();
-        let mut shorthands = HashMap::new();
+        let mut shorthands = HashMap::default();
         for (i, d) in res.defs.iter().enumerate() {
             let def = DefId(i as u32);
             match d.kind {
@@ -1028,7 +1035,7 @@ impl<'a> Tables<'a> {
                 shorthands.insert(d.name_span.start, def);
             }
         }
-        let mut traits_of: HashMap<DefId, Vec<DefId>> = HashMap::new();
+        let mut traits_of: HashMap<DefId, Vec<DefId>> = HashMap::default();
         for imp in &res.impls {
             if let (Some(ty), Some(tr)) = (imp.self_ty, imp.trait_) {
                 traits_of.entry(ty).or_default().push(tr);
@@ -1042,24 +1049,24 @@ impl<'a> Tables<'a> {
             primitives,
             self_params,
             shorthands,
-            fns: HashMap::new(),
-            adts: HashMap::new(),
-            adt_generics: HashMap::new(),
-            fn_bounds: HashMap::new(),
-            trait_bounds: HashMap::new(),
-            method_where: HashMap::new(),
-            own_bounds: HashSet::new(),
-            self_bounds: HashMap::new(),
-            consts: HashMap::new(),
-            type_aliases: HashMap::new(),
-            const_values: HashMap::new(),
-            assoc_types: HashMap::new(),
+            fns: HashMap::default(),
+            adts: HashMap::default(),
+            adt_generics: HashMap::default(),
+            fn_bounds: HashMap::default(),
+            trait_bounds: HashMap::default(),
+            method_where: HashMap::default(),
+            own_bounds: HashSet::default(),
+            self_bounds: HashMap::default(),
+            consts: HashMap::default(),
+            type_aliases: HashMap::default(),
+            const_values: HashMap::default(),
+            assoc_types: HashMap::default(),
             assoc_values: Vec::new(),
-            assoc_bounds: HashMap::new(),
-            trait_generics: HashMap::new(),
+            assoc_bounds: HashMap::default(),
+            trait_generics: HashMap::default(),
             trait_impls: Vec::new(),
-            copy_params: HashSet::new(),
-            bound_args: HashMap::new(),
+            copy_params: HashSet::default(),
+            bound_args: HashMap::default(),
             all_generics: res
                 .defs
                 .iter()
@@ -2284,8 +2291,8 @@ impl Bodies<'_, '_> {
     fn check_const(&mut self, ty: &ast::Ty, value: Option<&ast::Expr>) {
         let Some(value) = value else { return };
         let self_ty = self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone());
-        let mut cx = FnCx::new(self.tables, self_ty.clone(), HashSet::new());
-        let expected = self.tables.lower(ty, &self_ty, &HashSet::new());
+        let mut cx = FnCx::new(self.tables, self_ty.clone(), HashSet::default());
+        let expected = self.tables.lower(ty, &self_ty, &HashSet::default());
         let actual = cx.expr(value);
         cx.coerce(&actual, &expected, value.span);
         cx.finish(self.out);
@@ -2416,13 +2423,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             self_ty,
             allowed,
             vars: Vec::new(),
-            locals: HashMap::new(),
+            locals: HashMap::default(),
             expr_types: Vec::new(),
             member_refs: Vec::new(),
             call_type_args: Vec::new(),
             operator_methods: Vec::new(),
             fn_returns: Vec::new(),
-            closures: HashMap::new(),
+            closures: HashMap::default(),
             dyn_coercions: Vec::new(),
             deref_coercions: Vec::new(),
             copy_checks: Vec::new(),
@@ -3514,7 +3521,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 out.diagnostics.push(d);
             }
         }
-        let mut reported: HashSet<String> = HashSet::new();
+        let mut reported: HashSet<String> = HashSet::default();
         for (span, k) in &self.key_checks {
             let k = self.finalize(k);
             let name = k.display(self.t.res);
@@ -4976,7 +4983,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             DefKind::Const | DefKind::Static | DefKind::AssocConst => match self.t.consts.get(&def)
             {
-                Some((ty, self_ty)) => self.t.lower(ty, self_ty, &HashSet::new()),
+                Some((ty, self_ty)) => self.t.lower(ty, self_ty, &HashSet::default()),
                 None => Ty::Unknown,
             },
             DefKind::Function | DefKind::Method => Ty::FnDef(def, Vec::new()),
@@ -5664,7 +5671,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             t: self.t,
             span,
             found: Vec::new(),
-            changed: HashSet::new(),
+            changed: HashSet::default(),
         };
         finder.visit_expr(&c.body);
         let captures = finder
@@ -5775,7 +5782,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
         let (owner, map) = self
             .instantiate_owner(def, None)
-            .unwrap_or((info.owner.clone(), HashMap::new()));
+            .unwrap_or((info.owner.clone(), HashMap::default()));
         let declared: Vec<(String, Ty)> = match &info.fields {
             Fields::Named(fs) => fs
                 .iter()
@@ -5789,7 +5796,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             _ => Vec::new(),
         };
         let type_name = self.t.res.def(def).name.clone();
-        let mut given = HashSet::new();
+        let mut given = HashSet::default();
         for f in fields {
             let value_ty = match &f.value {
                 Some(v) => self.expr(v),

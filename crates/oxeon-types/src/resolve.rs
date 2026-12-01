@@ -12,7 +12,7 @@
 //! `std`, other crates). Unknown plain names are therefore *not* errors;
 //! the resolver only reports problems it can be sure about.
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_syntax::ast::*;
@@ -166,43 +166,45 @@ pub struct Resolution {
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
-    uses_by_start: HashMap<u32, Vec<u32>>,
-    defs_by_start: HashMap<u32, Vec<u32>>,
+    /// (start, index), sorted.
+    uses_by_start: Vec<(u32, u32)>,
+    defs_by_start: Vec<(u32, u32)>,
 }
 
 impl Resolution {
     fn index(&mut self) {
-        for (i, r) in self.references.iter().enumerate() {
-            self.uses_by_start
-                .entry(r.span.start)
-                .or_default()
-                .push(i as u32);
-        }
-        for (i, d) in self.defs.iter().enumerate() {
-            self.defs_by_start
-                .entry(d.name_span.start)
-                .or_default()
-                .push(i as u32);
-        }
+        self.uses_by_start = (self.references.iter().enumerate())
+            .map(|(i, r)| (r.span.start, i as u32))
+            .collect();
+        self.uses_by_start.sort_unstable();
+        self.defs_by_start = (self.defs.iter().enumerate())
+            .map(|(i, d)| (d.name_span.start, i as u32))
+            .collect();
+        self.defs_by_start.sort_unstable();
+    }
+
+    /// The indexes in a sorted (start, index) list that start at `offset`.
+    fn starting_at(list: &[(u32, u32)], offset: u32) -> impl Iterator<Item = u32> + '_ {
+        let from = list.partition_point(|&(s, _)| s < offset);
+        list[from..]
+            .iter()
+            .take_while(move |&&(s, _)| s == offset)
+            .map(|&(_, i)| i)
     }
 
     /// What the name starting at `offset` refers to, as resolved: the
     /// shortest reference starting there.
     pub fn use_at(&self, offset: u32) -> Option<DefId> {
-        self.uses_by_start
-            .get(&offset)?
-            .iter()
-            .map(|&i| self.references[i as usize])
+        Self::starting_at(&self.uses_by_start, offset)
+            .map(|i| self.references[i as usize])
             .min_by_key(|r| (r.span.len(), self.def(r.def).kind == DefKind::Field))
             .map(|r| r.def)
     }
 
     /// The definition whose name is `name` at `span`.
     pub fn def_named(&self, name: &str, span: Span) -> Option<DefId> {
-        self.defs_by_start
-            .get(&span.start)?
-            .iter()
-            .map(|&i| DefId(i))
+        Self::starting_at(&self.defs_by_start, span.start)
+            .map(DefId)
             .find(|&d| self.def(d).name_span == span && self.def(d).name == name)
     }
 
@@ -297,28 +299,11 @@ fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
                     collect_derives(items, source, out);
                 }
             }
-            ItemKind::Fn(_) | ItemKind::Impl(_) | ItemKind::Trait(_) => {
-                // Types declared in function bodies.
-                let mut bodies = InBodies { source, out };
-                oxeon_syntax::visit::Visitor::visit_item(&mut bodies, item);
-            }
+            // Types declared in function bodies are recorded as the
+            // bodies are walked (`walk_stmt`).
+            ItemKind::Fn(_) | ItemKind::Impl(_) | ItemKind::Trait(_) => {}
             _ => record_derives(item, source, out),
         }
-    }
-}
-
-/// Finds the structs and enums declared in function bodies.
-struct InBodies<'s, 'o> {
-    source: &'s str,
-    out: &'o mut Resolution,
-}
-
-impl oxeon_syntax::visit::Visitor for InBodies<'_, '_> {
-    fn visit_stmt(&mut self, stmt: &Stmt) {
-        if let StmtKind::Item(item) = &stmt.kind {
-            record_derives(item, self.source, self.out);
-        }
-        oxeon_syntax::visit::walk_stmt(self, stmt);
     }
 }
 
@@ -538,9 +523,9 @@ impl<'a> Resolver<'a> {
             source,
             out: Resolution::default(),
             modules: Vec::new(),
-            module_of_def: HashMap::new(),
-            primitives: HashMap::new(),
-            members: HashMap::new(),
+            module_of_def: HashMap::default(),
+            primitives: HashMap::default(),
+            members: HashMap::default(),
             impls: Vec::new(),
             pending_externs: Vec::new(),
             closed_until: 0,
@@ -548,9 +533,9 @@ impl<'a> Resolver<'a> {
             current_module: 0,
             attached_impls: 0,
             binding_kind: DefKind::Local,
-            ignore_unused: HashSet::new(),
-            macro_words: HashSet::new(),
-            std_modules: HashSet::new(),
+            ignore_unused: HashSet::default(),
+            macro_words: HashSet::default(),
+            std_modules: HashSet::default(),
             probe: None,
             completion: None,
         }
@@ -975,7 +960,8 @@ impl<'a> Resolver<'a> {
         let impls = std::mem::take(&mut self.impls);
         for imp in &impls[self.attached_impls..] {
             let trait_ = imp.item.trait_ref.as_ref().and_then(|t| {
-                match self.resolve_path_in_module(imp.module, t, Ns::Type, &mut HashSet::new()) {
+                match self.resolve_path_in_module(imp.module, t, Ns::Type, &mut HashSet::default())
+                {
                     Res::Def(d) => Some(d),
                     _ => None,
                 }
@@ -991,7 +977,7 @@ impl<'a> Resolver<'a> {
                         imp.module,
                         path,
                         Ns::Type,
-                        &mut HashSet::new(),
+                        &mut HashSet::default(),
                     ) {
                         Res::Def(d) => Some(d),
                         // `impl u32 { .. }` (only the prelude may write
@@ -1224,7 +1210,7 @@ impl<'a> Resolver<'a> {
                             import.global,
                             &import.segments,
                             ns,
-                            &mut HashSet::new(),
+                            &mut HashSet::default(),
                         )
                     })
                     .find(|r| *r != Res::NotFound);
@@ -1270,7 +1256,7 @@ impl<'a> Resolver<'a> {
         let first = segments[0].name.as_str();
         matches!(first, "crate" | "self" | "super")
             || matches!(
-                self.lookup_in_module(module, first, Ns::Type, &mut HashSet::new()),
+                self.lookup_in_module(module, first, Ns::Type, &mut HashSet::default()),
                 Res::Def(_) | Res::Module(_)
             )
             || self.extern_crate(module, first, Ns::Type).is_some()
@@ -1294,7 +1280,7 @@ impl<'a> Resolver<'a> {
                     global,
                     &segments[..=i],
                     ns,
-                    &mut HashSet::new(),
+                    &mut HashSet::default(),
                 )) {
                     refs.push((segments[i].span, def));
                     break;
@@ -1704,6 +1690,8 @@ impl<'a> Resolver<'a> {
                 self.bind_pat(&l.pat, Span::new(stmt.span.start, end));
             }
             StmtKind::Item(item) => {
+                // A struct or enum declared in a body: its derives.
+                record_derives(item, self.source, &mut self.out);
                 let module = self.innermost_module();
                 let frames = std::mem::take(&mut self.frames);
                 let saved = self.current_module;
@@ -2035,13 +2023,13 @@ impl<'a> Resolver<'a> {
                 return Res::Def(def);
             }
             if let Some(m) = frame.module {
-                match self.lookup_in_module(m, name, ns, &mut HashSet::new()) {
+                match self.lookup_in_module(m, name, ns, &mut HashSet::default()) {
                     Res::NotFound => {}
                     found => return found,
                 }
             }
         }
-        match self.lookup_in_module(self.current_module, name, ns, &mut HashSet::new()) {
+        match self.lookup_in_module(self.current_module, name, ns, &mut HashSet::default()) {
             Res::NotFound => self
                 .extern_crate(self.current_module, name, ns)
                 .map(Res::Module)
@@ -2057,7 +2045,7 @@ impl<'a> Resolver<'a> {
         let found = match self.modules[0].names.get(ns, name) {
             Some(def) => Res::Def(def),
             // `Some` and `Ok` are imported at the root.
-            None if rust_prelude => self.lookup_in_module(0, name, ns, &mut HashSet::new()),
+            None if rust_prelude => self.lookup_in_module(0, name, ns, &mut HashSet::default()),
             None => Res::NotFound,
         };
         let from_prelude = match found {
@@ -2127,7 +2115,7 @@ impl<'a> Resolver<'a> {
         };
         for (i, seg) in rest.iter().enumerate() {
             let ns_here = if i + 1 == rest.len() { ns } else { Ns::Type };
-            current = self.step(current, &seg.ident.name, ns_here, &mut HashSet::new());
+            current = self.step(current, &seg.ident.name, ns_here, &mut HashSet::default());
         }
         current
     }
@@ -2193,10 +2181,10 @@ impl<'a> Resolver<'a> {
                     }
                 }
             } else {
-                let res = self.step(current, name, ns_here, &mut HashSet::new());
+                let res = self.step(current, name, ns_here, &mut HashSet::default());
                 let res = if res == Res::NotFound && last && ns == Ns::Type {
                     // `Enum::Variant { .. }` is a value-namespace member.
-                    self.step(current, name, Ns::Value, &mut HashSet::new())
+                    self.step(current, name, Ns::Value, &mut HashSet::default())
                 } else {
                     res
                 };
@@ -2360,7 +2348,7 @@ impl<'a> Resolver<'a> {
         };
         let owner = self.lookup_path(&qualifier, Ns::Type);
         let mut candidates = Vec::new();
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         self.member_names(owner, &mut seen, &mut candidates, 0);
         // Variants live in both namespaces; list each definition once.
         candidates.sort();
@@ -2375,7 +2363,7 @@ impl<'a> Resolver<'a> {
     /// Every name visible at the current point of the walk: locals and
     /// generic parameters (innermost first), block items, then module items.
     fn visible_names(&self) -> Vec<(String, DefId)> {
-        let mut seen = HashSet::new();
+        let mut seen = HashSet::default();
         let mut out = Vec::new();
         for frame in self.frames.iter().rev() {
             Self::names_into(&frame.names, &mut seen, &mut out);
@@ -2419,7 +2407,7 @@ impl<'a> Resolver<'a> {
                     import.global,
                     &import.segments,
                     ns,
-                    &mut HashSet::new(),
+                    &mut HashSet::default(),
                 );
                 if let Some(def) = self.def_of(res)
                     && seen.insert((tag, import.name.clone()))
@@ -2434,7 +2422,7 @@ impl<'a> Resolver<'a> {
                 glob.global,
                 &glob.segments,
                 Ns::Type,
-                &mut HashSet::new(),
+                &mut HashSet::default(),
             );
             self.member_names(res, seen, out, depth + 1);
         }

@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Faster compiles: a small mod compiles in about 6.6 ms again, against 11.5 ms in 0.0.11. Code generation only prepares the prelude's functions the program uses (the type checker checked), the borrow checker's MIR context is reused, the compiler's hash tables use a fast hash, and the resolver indexes names without a map per position.
+
 - `Vec` and slices: `drain` (with any range), `split_off`, `resize`, `resize_with`, `extend_from_slice`, `fill`, `fill_with`, `rotate_left`, `rotate_right`, `retain_mut`, `dedup_by_key`, `chunks_exact`, `starts_with`, `ends_with`, `repeat`, `split_first`, `split_last`, `copy_from_slice`, `binary_search_by` and `_by_key`, and `concat` and `join` (`["a", "b"].join(", ")`).
 - Ranges are values however they're written: `..2`, `1..`, `..=2` and `..` are `std::ops`' `RangeTo`, `RangeFrom`, `RangeToInclusive` and `RangeFull`, and `RangeBounds<usize>` takes any of them (`fn f<R: RangeBounds<usize>>(r: R)`).
 - Trait impls for references to the prelude's types (`impl Shout for &str`), with method calls on them.

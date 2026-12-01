@@ -11,6 +11,7 @@ homepage = "https://oxeon.dev"
 authors = ["The Oxeon Project Developers"]
 
 [workspace.dependencies]
+foldhash = "0.2"
 # Internal crates
 oxeon-diagnostics = { path = "crates/oxeon-diagnostics", version = "0.0.11" }
 oxeon-syntax = { path = "crates/oxeon-syntax", version = "0.0.11" }

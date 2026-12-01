@@ -12,7 +12,7 @@
 //! Using it otherwise is an error (E0658), and so is enabling a feature
 //! nothing declares (E0635).
 
-use std::collections::{HashMap, HashSet};
+use crate::fast::{HashMap, HashSet};
 
 use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_syntax::ast::{Attribute, Item, ItemKind, SourceFile};
@@ -56,7 +56,7 @@ pub fn check(
 ) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     // The unstable items, by where their names are.
-    let mut marked: HashMap<Span, Unstable> = HashMap::new();
+    let mut marked: HashMap<Span, Unstable> = HashMap::default();
     collect_unstable(&file.items, source, own_len, &mut marked, &mut out);
     let unstable: HashMap<DefId, &Unstable> = res
         .defs
@@ -72,7 +72,7 @@ pub fn check(
     }
 
     // What's enabled.
-    let mut enabled: HashSet<String> = HashSet::new();
+    let mut enabled: HashSet<String> = HashSet::default();
     let unknown = |name: &str, span: Span, from: &str, out: &mut Vec<Diagnostic>| {
         let mut d =
             Diagnostic::error(format!("unknown feature `{name}`{from}"), span).with_code("E0635");
@@ -126,7 +126,7 @@ pub fn check(
                 .iter()
                 .map(|(&span, &def)| (span, def)),
         );
-    let mut seen = HashSet::new();
+    let mut seen = HashSet::default();
     for (span, def) in uses {
         if span.start >= own_len || !seen.insert(span) {
             continue;
@@ -302,7 +302,7 @@ fn attr_words(source: &str, span: Span) -> Vec<(String, Span)> {
 /// The `key = "value"` pairs in `#[unstable(feature = "x", reason = "..")]`.
 fn attr_args(source: &str, span: Span) -> HashMap<String, String> {
     let text = source.get(span.range()).unwrap_or("");
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     let mut rest = text;
     while let Some(eq) = rest.find('=') {
         let key = rest[..eq]
