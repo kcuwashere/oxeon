@@ -48,7 +48,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Modules</p>
       <h1>Modules</h1>
       <p class="doc-lede">Modules, visibility, use imports and file modules in Oxeon.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Inline <code>mod</code> blocks, <code>mod util;</code> (loading <code>util.ox</code>), <code>pub</code>, <code>pub(crate)</code> and <code>use</code> (with renames, nested lists and globs) work today. Float methods such as <code>max</code> work too. Not yet: <code>std</code> paths such as <code>HashMap</code>, which <code>uses</code> needs.</p></div>
+      <div class="status status-works"><span class="pill pill-done">Works today</span><p>Inline <code>mod</code> blocks, <code>mod util;</code> (loading <code>util.ox</code>), <code>pub</code>, <code>pub(crate)</code> and <code>use</code> (with renames, nested lists and globs) work today. Float methods such as <code>max</code> and <code>std::collections::HashMap</code> work too.</p></div>
       <article class="prose">
 <p>Modules group items and control visibility. Items are private to their module unless marked <code>pub</code>; <code>pub(crate)</code> makes an item visible to the whole mod and no further.</p>
 <p><code>use</code> brings names into scope. It accepts nested lists (<code>{self, apply as apply_damage}</code>), renames with <code>as</code>, and globs (<code>*</code>). <code>pub use</code> re-exports a name from another module.</p>

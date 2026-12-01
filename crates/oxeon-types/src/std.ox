@@ -1,3 +1,10 @@
+/// A value's hash, computed by code generation from its fields (as `==`
+/// compares them): for `HashMap`'s keys.
+pub fn __hash<T>(value: &T) -> u64 { panic!() }
+/// Whether a key equals one being looked up, which may be a borrowed form
+/// of it (a `&str` for a `String` key).
+pub fn __key_eq<K, Q>(key: &K, query: &Q) -> bool { panic!() }
+
 /// Rust's `std` paths for what the prelude provides, so code says
 /// `use std::fmt;` and `std::cmp::Ordering` as in Rust. Paths it doesn't
 /// have (`std::collections::HashMap`) stay names of another crate.
@@ -48,6 +55,511 @@ pub mod std {
         /// you want.
         pub trait Debug {
             fn fmt(&self, f: &mut Formatter) -> Result;
+        }
+    }
+
+    /// `HashMap` and `HashSet`.
+    pub mod collections {
+        /// A map from keys to values, found by the keys' hashes: keys are
+        /// numbers, text, `bool`, `char`, tuples, `Option`s, `Vec`s or
+        /// types that derive `Hash` and `PartialEq`. The order of its
+        /// entries is unspecified, as in Rust.
+        pub struct HashMap<K, V> {
+            /// Each slot: 0 empty, 1 holding an entry, 2 emptied by `remove`.
+            states: crate::Vec<u8>,
+            /// The address of `cap` keys, and of `cap` values.
+            keys: usize,
+            values: usize,
+            cap: usize,
+            len: usize,
+            /// Slots that aren't empty (holding an entry, or emptied).
+            used: usize,
+        }
+
+        impl<K, V> HashMap<K, V> {
+            /// An empty map.
+            pub fn new() -> HashMap<K, V> {
+                HashMap { states: crate::Vec::new(), keys: 0, values: 0, cap: 0, len: 0, used: 0 }
+            }
+            /// An empty map with room for `capacity` entries before it grows.
+            pub fn with_capacity(capacity: usize) -> HashMap<K, V> {
+                let mut map = HashMap::new();
+                if capacity > 0 {
+                    let mut cap = 8;
+                    while cap * 3 < capacity * 4 {
+                        cap = cap * 2;
+                    }
+                    map.resize(cap);
+                }
+                map
+            }
+            /// How many entries it has.
+            pub fn len(&self) -> usize {
+                self.len
+            }
+            /// Whether it has no entries.
+            pub fn is_empty(&self) -> bool {
+                self.len == 0
+            }
+            /// How many entries it can hold before it grows.
+            pub fn capacity(&self) -> usize {
+                self.cap * 3 / 4
+            }
+            /// Removes every entry.
+            pub fn clear(&mut self) {
+                let mut i = 0;
+                while i < self.cap {
+                    self.states[i] = 0;
+                    i += 1;
+                }
+                self.len = 0;
+                self.used = 0;
+            }
+            /// Adds an entry; if the key was there, its old value.
+            pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+                match self.find(&key) {
+                    Some(i) => {
+                        let at = self.values + i * crate::__size_of::<V>();
+                        let old: V = crate::__read(at);
+                        crate::__write(at, value);
+                        Some(old)
+                    }
+                    None => {
+                        self.insert_absent(key, value);
+                        None
+                    }
+                }
+            }
+            /// The value for `key`.
+            pub fn get<Q>(&self, key: &Q) -> Option<&V> {
+                match self.find(key) {
+                    Some(i) => Some(crate::__ref(self.values + i * crate::__size_of::<V>())),
+                    None => None,
+                }
+            }
+            /// The value for `key`, to change.
+            pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V> {
+                match self.find(key) {
+                    Some(i) => Some(crate::__mut(self.values + i * crate::__size_of::<V>())),
+                    None => None,
+                }
+            }
+            /// The key and value stored for `key`.
+            pub fn get_key_value<Q>(&self, key: &Q) -> Option<(&K, &V)> {
+                match self.find(key) {
+                    Some(i) => Some((
+                        crate::__ref(self.keys + i * crate::__size_of::<K>()),
+                        crate::__ref(self.values + i * crate::__size_of::<V>()),
+                    )),
+                    None => None,
+                }
+            }
+            /// Whether it has an entry for `key`.
+            pub fn contains_key<Q>(&self, key: &Q) -> bool {
+                self.find(key).is_some()
+            }
+            /// Removes the entry for `key`; its value, if there was one.
+            pub fn remove<Q>(&mut self, key: &Q) -> Option<V> {
+                match self.find(key) {
+                    Some(i) => {
+                        self.states[i] = 2;
+                        self.len -= 1;
+                        Some(crate::__read(self.values + i * crate::__size_of::<V>()))
+                    }
+                    None => None,
+                }
+            }
+            /// The entry for `key`, to fill in or change:
+            /// `*map.entry(word).or_insert(0) += 1`.
+            pub fn entry(&mut self, key: K) -> Entry<K, V> {
+                Entry { map: self, key: key }
+            }
+            /// Keeps only the entries for which `keep` says `true`.
+            pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut keep: F) {
+                let mut i = 0;
+                while i < self.cap {
+                    if self.states[i] == 1 {
+                        let k: &K = crate::__ref(self.keys + i * crate::__size_of::<K>());
+                        let v: &mut V = crate::__mut(self.values + i * crate::__size_of::<V>());
+                        if !keep(k, v) {
+                            self.states[i] = 2;
+                            self.len -= 1;
+                        }
+                    }
+                    i += 1;
+                }
+            }
+            /// The entries, as `(&key, &value)`.
+            pub fn iter(&self) -> Iter<K, V> {
+                Iter { map: self, i: 0 }
+            }
+            /// The entries, as `(&key, &mut value)`.
+            pub fn iter_mut(&mut self) -> IterMut<K, V> {
+                IterMut { states: self.states.clone(), keys: self.keys, values: self.values, i: 0 }
+            }
+            /// The keys.
+            pub fn keys(&self) -> Keys<K, V> {
+                Keys { map: self, i: 0 }
+            }
+            /// The values.
+            pub fn values(&self) -> Values<K, V> {
+                Values { map: self, i: 0 }
+            }
+            /// The values, to change.
+            pub fn values_mut(&mut self) -> ValuesMut<K, V> {
+                ValuesMut { states: self.states.clone(), values: self.values, i: 0 }
+            }
+            /// The entries themselves, as `(key, value)`.
+            pub fn into_iter(self) -> IntoIter<K, V> {
+                IntoIter { map: self, i: 0 }
+            }
+
+            /// The slot holding `key`'s entry.
+            fn find<Q>(&self, key: &Q) -> Option<usize> {
+                if self.cap == 0 {
+                    return None;
+                }
+                let mask = self.cap - 1;
+                let mut i = (crate::__hash(key) as usize) & mask;
+                let mut probes = 0;
+                while probes < self.cap {
+                    let state = self.states[i];
+                    if state == 0 {
+                        return None;
+                    }
+                    if state == 1 {
+                        let k: &K = crate::__ref(self.keys + i * crate::__size_of::<K>());
+                        if crate::__key_eq(k, key) {
+                            return Some(i);
+                        }
+                    }
+                    i = (i + 1) & mask;
+                    probes += 1;
+                }
+                None
+            }
+            /// Adds an entry whose key isn't there; the slot it's in.
+            fn insert_absent(&mut self, key: K, value: V) -> usize {
+                if (self.used + 1) * 4 > self.cap * 3 {
+                    let cap = if self.cap == 0 {
+                        8
+                    } else if (self.len + 1) * 2 > self.cap {
+                        self.cap * 2
+                    } else {
+                        self.cap
+                    };
+                    self.resize(cap);
+                }
+                let mask = self.cap - 1;
+                let mut i = (crate::__hash(&key) as usize) & mask;
+                while self.states[i] == 1 {
+                    i = (i + 1) & mask;
+                }
+                if self.states[i] == 0 {
+                    self.used += 1;
+                }
+                self.states[i] = 1;
+                crate::__write(self.keys + i * crate::__size_of::<K>(), key);
+                crate::__write(self.values + i * crate::__size_of::<V>(), value);
+                self.len += 1;
+                i
+            }
+            /// Moves the entries to `cap` new slots.
+            fn resize(&mut self, cap: usize) {
+                let old_states = self.states.clone();
+                let (old_keys, old_values, old_cap) = (self.keys, self.values, self.cap);
+                self.states = crate::Vec::with_capacity(cap);
+                let mut i = 0;
+                while i < cap {
+                    self.states.push(0);
+                    i += 1;
+                }
+                self.keys = crate::__alloc(crate::__array_bytes::<K>(cap), crate::__align_of::<K>());
+                self.values = crate::__alloc(crate::__array_bytes::<V>(cap), crate::__align_of::<V>());
+                self.cap = cap;
+                self.len = 0;
+                self.used = 0;
+                let mut j = 0;
+                while j < old_cap {
+                    if old_states[j] == 1 {
+                        let k: K = crate::__read(old_keys + j * crate::__size_of::<K>());
+                        let v: V = crate::__read(old_values + j * crate::__size_of::<V>());
+                        self.insert_absent(k, v);
+                    }
+                    j += 1;
+                }
+            }
+        }
+
+        /// An entry of a map, there or not: `map.entry(key)`.
+        pub struct Entry<'a, K, V> {
+            map: &'a mut HashMap<K, V>,
+            key: K,
+        }
+
+        impl<'a, K, V> Entry<'a, K, V> {
+            /// The value, after adding `default` if there was none.
+            pub fn or_insert(self, default: V) -> &'a mut V {
+                let map = self.map;
+                let i = match map.find(&self.key) {
+                    Some(i) => i,
+                    None => map.insert_absent(self.key, default),
+                };
+                crate::__mut(map.values + i * crate::__size_of::<V>())
+            }
+            /// The value, after adding what `make` gives if there was none.
+            pub fn or_insert_with<F: FnOnce() -> V>(self, make: F) -> &'a mut V {
+                let map = self.map;
+                let i = match map.find(&self.key) {
+                    Some(i) => i,
+                    None => map.insert_absent(self.key, make()),
+                };
+                crate::__mut(map.values + i * crate::__size_of::<V>())
+            }
+            /// Changes the value with `f`, if there is one.
+            pub fn and_modify<F: FnOnce(&mut V)>(self, f: F) -> Entry<'a, K, V> {
+                if let Some(i) = self.map.find(&self.key) {
+                    f(crate::__mut(self.map.values + i * crate::__size_of::<V>()));
+                }
+                self
+            }
+            /// The entry's key.
+            pub fn key(&self) -> &K {
+                &self.key
+            }
+        }
+
+        /// A map's entries, as `(&key, &value)`: `map.iter()`, `for (k, v) in &map`.
+        pub struct Iter<'a, K, V> {
+            map: &'a HashMap<K, V>,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for Iter<'a, K, V> {
+            type Item = (&'a K, &'a V);
+            fn next(&mut self) -> Option<(&'a K, &'a V)> {
+                while self.i < self.map.cap {
+                    let i = self.i;
+                    self.i += 1;
+                    if self.map.states[i] == 1 {
+                        return Some((
+                            crate::__ref(self.map.keys + i * crate::__size_of::<K>()),
+                            crate::__ref(self.map.values + i * crate::__size_of::<V>()),
+                        ));
+                    }
+                }
+                None
+            }
+        }
+
+        /// A map's entries, as `(&key, &mut value)`: `for (k, v) in &mut map`.
+        pub struct IterMut<'a, K, V> {
+            states: crate::Vec<u8>,
+            keys: usize,
+            values: usize,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for IterMut<'a, K, V> {
+            type Item = (&'a K, &'a mut V);
+            fn next(&mut self) -> Option<(&'a K, &'a mut V)> {
+                while self.i < self.states.len() {
+                    let i = self.i;
+                    self.i += 1;
+                    if self.states[i] == 1 {
+                        return Some((
+                            crate::__ref(self.keys + i * crate::__size_of::<K>()),
+                            crate::__mut(self.values + i * crate::__size_of::<V>()),
+                        ));
+                    }
+                }
+                None
+            }
+        }
+
+        /// A map's keys: `map.keys()`.
+        pub struct Keys<'a, K, V> {
+            map: &'a HashMap<K, V>,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for Keys<'a, K, V> {
+            type Item = &'a K;
+            fn next(&mut self) -> Option<&'a K> {
+                while self.i < self.map.cap {
+                    let i = self.i;
+                    self.i += 1;
+                    if self.map.states[i] == 1 {
+                        return Some(crate::__ref(self.map.keys + i * crate::__size_of::<K>()));
+                    }
+                }
+                None
+            }
+        }
+
+        /// A map's values: `map.values()`.
+        pub struct Values<'a, K, V> {
+            map: &'a HashMap<K, V>,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for Values<'a, K, V> {
+            type Item = &'a V;
+            fn next(&mut self) -> Option<&'a V> {
+                while self.i < self.map.cap {
+                    let i = self.i;
+                    self.i += 1;
+                    if self.map.states[i] == 1 {
+                        return Some(crate::__ref(self.map.values + i * crate::__size_of::<V>()));
+                    }
+                }
+                None
+            }
+        }
+
+        /// A map's values, to change: `map.values_mut()`.
+        pub struct ValuesMut<'a, K, V> {
+            states: crate::Vec<u8>,
+            values: usize,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for ValuesMut<'a, K, V> {
+            type Item = &'a mut V;
+            fn next(&mut self) -> Option<&'a mut V> {
+                while self.i < self.states.len() {
+                    let i = self.i;
+                    self.i += 1;
+                    if self.states[i] == 1 {
+                        return Some(crate::__mut(self.values + i * crate::__size_of::<V>()));
+                    }
+                }
+                None
+            }
+        }
+
+        /// A map's entries themselves: `map.into_iter()`, `for (k, v) in map`.
+        pub struct IntoIter<K, V> {
+            map: HashMap<K, V>,
+            i: usize,
+        }
+
+        impl<K, V> crate::Iterator for IntoIter<K, V> {
+            type Item = (K, V);
+            fn next(&mut self) -> Option<(K, V)> {
+                while self.i < self.map.cap {
+                    let i = self.i;
+                    self.i += 1;
+                    if self.map.states[i] == 1 {
+                        return Some((
+                            crate::__read(self.map.keys + i * crate::__size_of::<K>()),
+                            crate::__read(self.map.values + i * crate::__size_of::<V>()),
+                        ));
+                    }
+                }
+                None
+            }
+        }
+
+        impl<K: super::fmt::Debug, V: super::fmt::Debug> super::fmt::Debug for HashMap<K, V> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("{")?;
+                let mut first = true;
+                for (k, v) in self.iter() {
+                    if !first {
+                        f.write_str(", ")?;
+                    }
+                    first = false;
+                    write!(f, "{:?}: {:?}", k, v)?;
+                }
+                f.write_str("}")
+            }
+        }
+
+        /// A set of values, found by their hashes (see `HashMap`).
+        pub struct HashSet<T> {
+            map: HashMap<T, bool>,
+        }
+
+        impl<T> HashSet<T> {
+            /// An empty set.
+            pub fn new() -> HashSet<T> {
+                HashSet { map: HashMap::new() }
+            }
+            /// An empty set with room for `capacity` values before it grows.
+            pub fn with_capacity(capacity: usize) -> HashSet<T> {
+                HashSet { map: HashMap::with_capacity(capacity) }
+            }
+            /// How many values it has.
+            pub fn len(&self) -> usize {
+                self.map.len()
+            }
+            /// Whether it has no values.
+            pub fn is_empty(&self) -> bool {
+                self.map.is_empty()
+            }
+            /// Adds `value`; whether it wasn't there.
+            pub fn insert(&mut self, value: T) -> bool {
+                if self.map.contains_key(&value) {
+                    return false;
+                }
+                self.map.insert(value, true);
+                true
+            }
+            /// Whether `value` is in it.
+            pub fn contains<Q>(&self, value: &Q) -> bool {
+                self.map.contains_key(value)
+            }
+            /// Removes `value`; whether it was there.
+            pub fn remove<Q>(&mut self, value: &Q) -> bool {
+                self.map.remove(value).is_some()
+            }
+            /// Removes every value.
+            pub fn clear(&mut self) {
+                self.map.clear();
+            }
+            /// Keeps only the values for which `keep` says `true`.
+            pub fn retain<F: FnMut(&T) -> bool>(&mut self, mut keep: F) {
+                self.map.retain(|k: &T, _v: &mut bool| keep(k));
+            }
+            /// The values.
+            pub fn iter(&self) -> Keys<T, bool> {
+                self.map.keys()
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for HashSet<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("{")?;
+                let mut first = true;
+                for v in self.iter() {
+                    if !first {
+                        f.write_str(", ")?;
+                    }
+                    first = false;
+                    write!(f, "{:?}", v)?;
+                }
+                f.write_str("}")
+            }
+        }
+
+        // For the compiler: hashes of the values it takes apart.
+
+        /// `h` with `x` mixed in.
+        pub fn hash_mix(h: u64, x: u64) -> u64 {
+            let mut z = (h ^ x).wrapping_add(0x9E37_79B9_7F4A_7C15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            z ^ (z >> 31)
+        }
+
+        /// The hash of text (FNV-1a over its bytes, then mixed).
+        pub fn hash_str(s: &str) -> u64 {
+            let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+            for b in s.bytes() {
+                h = (h ^ (b as u64)).wrapping_mul(0x0000_0100_0000_01b3);
+            }
+            hash_mix(h, s.len() as u64)
         }
     }
 

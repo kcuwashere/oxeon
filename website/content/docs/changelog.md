@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `HashMap` and `HashSet` (`std::collections`): `insert`, `get`, `get_mut`, `contains_key`, `remove`, `entry(..).or_insert(..)`, `retain`, `iter`, `keys`, `values` and more, `{:?}`, and lookups of `String` keys by `&str`. Keys hash by their fields; `#[derive(Hash)]` makes your own types keys, and a key that can't hash (a float, a struct without the derive) is an error.
+- `for x in &v` over any type with `iter()` (and `&mut v` with `iter_mut()`, `v` with `into_iter()`), as Rust's `IntoIterator` does.
 - `From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()`, with several impls per type chosen by the argument's type; `?` converts errors with the function's error type's `From`, as in Rust. Rust's lossless number conversions (`i64::from(x)`, `let f: f64 = x.into();`), `String`'s, and `std::convert`. `Result::unwrap_err` and `expect_err`.
 - Fixed: a value printed with your own `fmt` (`impl Display` or `impl Debug`) after an `Option`, an enum or a `Vec` in the same message garbled the message.
 - `impl fmt::Display` and `impl fmt::Debug` for your own types: `{}`, `{:?}`, `format!` and `to_string()` use your `fmt`, which writes with `write!`, `writeln!` or `f.write_str`. `T: fmt::Display` bounds work in generic code.

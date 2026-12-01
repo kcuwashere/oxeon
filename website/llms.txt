@@ -47,7 +47,7 @@ These docs describe Oxeon 0.0.9 (the `oxeon` crates) and the VS Code extension 0
 - [Ownership and borrowing](https://oxeon.dev/examples/ownership/): Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules. Status: works today.
 - [Closures and iterators](https://oxeon.dev/examples/closures-iterators/): Closures, move closures, Fn bounds and iterator chains in Oxeon. Status: partly works today.
 - [Error handling](https://oxeon.dev/examples/error-handling/): Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod. Status: partly works today.
-- [Modules](https://oxeon.dev/examples/modules/): Modules, visibility, use imports and file modules in Oxeon. Status: partly works today.
+- [Modules](https://oxeon.dev/examples/modules/): Modules, visibility, use imports and file modules in Oxeon. Status: works today.
 - [Compile-time evaluation](https://oxeon.dev/examples/const-eval/): const, static, const fn, const blocks and const generics in Oxeon. Status: works today.
 - [Async and await](https://oxeon.dev/examples/async/): async functions, .await on host operations and background tasks in Oxeon mods, driven by the game's executor. Status: planned.
 - [Bevy ECS in a mod](https://oxeon.dev/examples/ecs/): Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game. Status: works today.

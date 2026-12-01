@@ -73,7 +73,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The prelude's `Iterator` with its adapters (`map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable`) and consumers (`count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `sum`/`product` through `Sum<A>`/`Product<A>`, `collect` into a `Vec`); ranges as values and iterators, with `rev`; `Vec::iter` and `into_iter`
 - [x] `impl fmt::Display` and `fmt::Debug` (`write!`, `writeln!`, `to_string`), `impl PartialEq`/`PartialOrd`/`Ord` by hand for `==` and `<`, `std::cmp::Ordering` with `cmp`, `partial_cmp`, `sort_by` and `max_by`; `std::fmt` and `std::cmp` paths; type aliases
 - [x] `From` and `Into` (several impls per type, chosen by argument type; `x.into()` from the target type), `?` converting errors with `From`, Rust's lossless number conversions
-- [ ] `HashMap` and `HashSet`
+- [x] `HashMap` and `HashSet` (open addressing, written in Oxeon), keys hashed by their fields (`#[derive(Hash)]`), `for x in &v` through `iter()`/`iter_mut()`/`into_iter()`
 - [ ] `assert!`, `assert_eq!` and `assert_ne!`
 - [ ] Float constants (`f64::MAX`, `MIN`, `EPSILON`, `INFINITY`, `NAN`) and a `Formatter`'s width and precision (`f.width()`, `f.pad(..)`)
 - [ ] `cloned`/`copied`, `rev` beyond ranges, `IntoIterator` for other types, `collect` into other collections
@@ -200,7 +200,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 > Rust's `std` with Rust's paths; the operating system for programs, behind capabilities; mods stay sandboxed ([STD.md](STD.md)).
 
 - [ ] The prelude as `core`, `alloc` and `std` modules with Rust's paths, so `use std::...` resolves
-- [ ] `alloc`: `HashMap` (M3), `HashSet`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`
+- [ ] `alloc`: `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`
 - [ ] Pure `std`: `Duration`, `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
 - [ ] WASI for programs (`wasmtime-wasi`), with capabilities scoped in `[sandbox]` (`fs`, `env`, `net`, `clock`, `stdin`, `args`, `process`) and checked when a module loads
 - [ ] Mods refused the OS layer by the compiler, the runtime and the plugin
