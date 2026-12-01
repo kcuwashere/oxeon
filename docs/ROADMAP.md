@@ -267,8 +267,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Intrinsics (`#[intrinsic]`) declared in the library, in place of the compiler's matches on `__` names
 - [x] `check.rs` and `build.rs` split into modules by construct; MIR passes behind a pass list
 - [x] The standard library's source as `.ox` files in `library/core`, `alloc`, `std` and `bevy`, its generated code checked in; `prelude.rs` only puts it together
-- [ ] The library's parts as packages (`Oxeon.toml`, `core::` and `alloc::` paths) that programs compile against like a dependency
+- [x] The library a crate of its own: its names and a program's are apart, and a program's items shadow the library's, as Rust's prelude
 - [ ] The library resolved and checked once per process, then cached on disk
+- [ ] `core`, `alloc`, `std` and `bevy` as crates of their own (`Oxeon.toml` each), with Bevy's types and the game's bindings in `bevy`
 - [ ] `oxeon-host`: one table of host imports, their signatures and capabilities, for code generation, both runtimes and `oxeon inspect`
 - [ ] Targets (`Mod`, `Program`), and `oxeon-ecs` holding mods' ECS rules
 - [ ] `oxeon-resolve` and `oxeon-fmt` as their own crates

@@ -103,3 +103,20 @@ fn what_std_does_not_have_is_an_error() {
         .is_ok()
     );
 }
+
+/// The library is a crate of its own: a program's items may take its names
+/// (as in Rust, where they shadow the prelude's), and the library keeps
+/// using its own.
+#[test]
+fn a_program_shadows_the_library() {
+    let src = "struct String { n: i32 }\n\
+               fn drop(n: i32) -> i32 { n * 2 }\n\
+               fn main() {\n\
+                   let s = String { n: 3 };\n\
+                   let d = drop(s.n);\n\
+                   let v: Vec<i32> = vec![1, 2];\n\
+                   let t = std::string::String::from(\"ab\");\n\
+                   println!(\"{} {} {}\", d, v.len(), t.len());\n\
+               }\n";
+    assert_eq!(run(src), "6 2 2\n");
+}

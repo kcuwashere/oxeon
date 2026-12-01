@@ -143,7 +143,7 @@ fn features_in_crate_roots() {
         panic!("compiled");
     };
     // Paths compared as paths: the loader joins with Windows' `\` there.
-    assert_eq!(errors.len(), 1);
+    assert_eq!(errors.len(), 1, "{errors:?}");
     let (file, d) = program.map.locate(&errors[0]);
     assert_eq!(file.path, Path::new("app/src/inner.ox"));
     assert_eq!(

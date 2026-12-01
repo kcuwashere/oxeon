@@ -833,6 +833,9 @@ struct Resolver<'a> {
     /// error. A mod's game provides names the file can't see, so there
     /// they're allowed.
     closed_until: u32,
+    /// The standard library's root (`#[oxeon_library] mod`): a crate of its
+    /// own, whose root items every module sees, as Rust's prelude.
+    library: Option<ModId>,
     /// Primitive types with methods, by name.
     primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
@@ -901,6 +904,7 @@ impl<'a> Resolver<'a> {
             impls: Vec::new(),
             pending_externs: Vec::new(),
             closed_until: 0,
+            library: None,
             frames: Vec::new(),
             current_module: 0,
             attached_impls: 0,
@@ -1003,18 +1007,6 @@ impl<'a> Resolver<'a> {
         };
         if let Some(&previous) = map.get(&d.name) {
             let p = &defs[previous.0 as usize];
-            // The prelude's `Drop` trait gives way to anything else named
-            // `Drop` (a game's raindrop component), as Rust's prelude names
-            // do; it's still `std::ops::Drop`.
-            let prelude_drop =
-                |x: &Def| x.kind == DefKind::Trait && x.name == "Drop" && x.parent.is_none();
-            if prelude_drop(p) && !prelude_drop(d) {
-                map.insert(d.name.clone(), def);
-                return;
-            }
-            if prelude_drop(d) && !prelude_drop(p) {
-                return;
-            }
             let what = if d.kind == DefKind::Field {
                 "field"
             } else {
@@ -1170,11 +1162,20 @@ impl<'a> Resolver<'a> {
                 let def = self.new_def(DefKind::Module, &m.name, decl, doc, parent);
                 self.declare_in_module(module, Ns::Type, def);
                 let in_std = (KNOWN_EXTERNAL.contains(&m.name.name.as_str())
-                    && self.modules[module].parent.is_none())
+                    && (self.modules[module].parent.is_none() || self.library == Some(module)))
                     || self.std_modules.contains(&module);
                 let child = self.new_module(Some(def), Some(module), m.items.is_none());
                 if in_std {
                     self.std_modules.insert(child);
+                }
+                if item.attrs.iter().any(|a| {
+                    a.path
+                        .segments
+                        .last()
+                        .is_some_and(|s| s.ident.name == LIBRARY_ATTR)
+                }) {
+                    self.modules[child].crate_root = child;
+                    self.library = Some(child);
                 }
                 for attr in &item.attrs {
                     let name = attr.path.segments.last().map(|s| s.ident.name.as_str());
@@ -1504,8 +1505,10 @@ impl<'a> Resolver<'a> {
                         // `std`, `core` and `alloc` (and Rust's prelude) from
                         // any module, a block's included, as Rust's extern
                         // prelude.
+                        // With the library a crate of its own, any of its
+                        // root items.
                         Res::NotFound
-                            if KNOWN_EXTERNAL.contains(&name)
+                            if (KNOWN_EXTERNAL.contains(&name) || self.library.is_some())
                                 && self.lookup_prelude(name, ns_here) != Res::NotFound =>
                         {
                             self.lookup_prelude(name, ns_here)
@@ -1644,6 +1647,12 @@ impl<'a> Resolver<'a> {
                 Res::Def(_) | Res::Module(_)
             )
             || self.extern_crate(module, first, Ns::Type).is_some()
+            // Into the library (`std::mem`), which is in the file too.
+            || (self.library.is_some()
+                && matches!(
+                    self.lookup_prelude(first, Ns::Type),
+                    Res::Def(_) | Res::Module(_)
+                ))
             || (self.closed_at(segments[0].span) && !KNOWN_EXTERNAL.contains(&first))
     }
 
@@ -2425,6 +2434,13 @@ impl<'a> Resolver<'a> {
     /// An item of the prelude (after the program, at the root), which
     /// every module of a package sees, as in Rust.
     fn lookup_prelude(&self, name: &str, ns: Ns) -> Res {
+        // The library's root items, from any module.
+        if let Some(library) = self.library {
+            let found = self.lookup_in_module(library, name, ns, &mut HashSet::default());
+            if found != Res::NotFound {
+                return self.as_module(found);
+            }
+        }
         let rust_prelude = KNOWN_EXTERNAL.contains(&name) || RUST_PRELUDE.contains(&name);
         let found = match self.modules[0].names.get(ns, name) {
             Some(def) => Res::Def(def),
@@ -2460,7 +2476,9 @@ impl<'a> Resolver<'a> {
             return Some(m);
         }
         if BUILTIN_CRATES.contains(&name)
-            && let Some(def) = self.modules[0].names.get(Ns::Type, name)
+            && let Some(def) = self.modules[self.library.unwrap_or(0)]
+                .names
+                .get(Ns::Type, name)
         {
             return self.module_of_def.get(&def).copied();
         }
@@ -2621,6 +2639,9 @@ impl<'a> Resolver<'a> {
             }
         }
         candidates.extend(pick(&self.modules[self.current_module].names));
+        if let Some(library) = self.library {
+            candidates.extend(pick(&self.modules[library].names));
+        }
         candidates.extend(RUST_PRELUDE.iter().map(|n| n.to_string()));
         candidates.retain(|c| !c.starts_with("__oxeon"));
         let (what, code) = match ns {
@@ -2756,6 +2777,11 @@ impl<'a> Resolver<'a> {
             }
         }
         self.module_names(self.current_module, &mut seen, &mut out, 0);
+        // The library's, which every module sees.
+        if let Some(library) = self.library {
+            self.module_names(library, &mut seen, &mut out, 0);
+        }
+        out.retain(|(name, _)| !name.starts_with("__oxeon"));
         out.sort();
         out.dedup();
         out
@@ -2982,6 +3008,9 @@ mod tests;
 const EXTERN_ATTR: &str = "oxeon_extern";
 /// The attribute on a dependency's root module, listing its dependencies.
 const CRATE_ATTR: &str = "oxeon_crate";
+/// The attribute on the standard library's root module (see
+/// `prelude::core_prelude`).
+const LIBRARY_ATTR: &str = "oxeon_library";
 
 /// Crates in the prelude, which every module sees by name.
 const BUILTIN_CRATES: &[&str] = &["rand"];

@@ -81,6 +81,7 @@ crates/
 ### The standard library as source
 
 - **The source is in `crates/oxeon-types/library/{core,alloc,std,bevy}`** (done), as `.ox` files that `prelude.rs` puts together.
+- **The library is a crate of its own** (done): `core_prelude()` wraps it in `#[oxeon_library] mod`, its own crate root. A program sees its root items as Rust's prelude (its own items shadow them), and the library never sees the program's, so it can be resolved without it.
 - **`library/core`, `alloc`, `std` and `bevy` become packages** (`Oxeon.toml` each), in Oxeon. The compiler depends on them the way a program depends on a package: `core` and `alloc` always, `std` for programs, `bevy` for mods (with the game's bindings).
 - **Generated code becomes ordinary code** (done).
   - Integer methods for twelve types, `TryFrom` for 132 pairs and glam's vectors were generated in Rust at run time.
