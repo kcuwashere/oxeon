@@ -571,7 +571,9 @@ def read_docs() -> list[dict]:
     pages = []
     for group in index["group"]:
         for slug in group["pages"]:
-            text = (CONTENT / "docs" / f"{slug}.md").read_text()
+            # The contribution guide is the repository's, which GitHub shows.
+            source = ROOT / "CONTRIBUTING.md" if slug == "contributing" else CONTENT / "docs" / f"{slug}.md"
+            text = source.read_text()
             title = re.match(r"# (.*)", text).group(1)
             description = re.search(r"^> (.*)$", text, re.M).group(1)
             body = re.sub(r"^> .*\n", "", text.split("\n", 1)[1], count=1, flags=re.M).strip()
@@ -1004,7 +1006,7 @@ def main() -> int:
             + [("/book/", last_changed("website/content/book.toml", "website/content/book"))]
             + [(f"/book/{c['slug']}/", last_changed(f"website/content/book/{c['slug']}.md")) for c in book]
             + [("/docs/latest/", last_changed("website/content/docs.toml", "website/content/docs"))]
-            + [(f"/docs/latest/{d['slug']}/", last_changed(f"website/content/docs/{d['slug']}.md")) for d in docs]
+            + [(f"/docs/latest/{d['slug']}/", last_changed("CONTRIBUTING.md" if d["slug"] == "contributing" else f"website/content/docs/{d['slug']}.md")) for d in docs]
             + [
                 ("/" + str(p.parent.relative_to(SITE)) + "/", last_changed(str(p.parent.relative_to(ROOT))))
                 for v in doc_versions(current) if v != current

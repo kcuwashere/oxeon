@@ -4,10 +4,10 @@ name: Release sync
 # See docs/RELEASING.md.
 on:
   pull_request:
-    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", "scripts/build-website.py", "scripts/minify-website.py", "docs/ROADMAP.md", "playground/web/index.html", "examples/syntax/**", "crates/oxeon/examples/**", "crates/oxeon/tests/mods/**", ".github/workflows/release-sync.yml"]
+    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", "scripts/build-website.py", "scripts/minify-website.py", "docs/ROADMAP.md", "CONTRIBUTING.md", "playground/web/index.html", "examples/syntax/**", "crates/oxeon/examples/**", "crates/oxeon/tests/mods/**", ".github/workflows/release-sync.yml"]
   push:
     branches: [main]
-    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", "scripts/build-website.py", "scripts/minify-website.py", "docs/ROADMAP.md", "playground/web/index.html", "examples/syntax/**", "crates/oxeon/examples/**", "crates/oxeon/tests/mods/**", ".github/workflows/release-sync.yml"]
+    paths: ["Cargo.toml", "editors/vscode/package.json", "website/**", "scripts/check-website-versions.py", "scripts/build-website.py", "scripts/minify-website.py", "docs/ROADMAP.md", "CONTRIBUTING.md", "playground/web/index.html", "examples/syntax/**", "crates/oxeon/examples/**", "crates/oxeon/tests/mods/**", ".github/workflows/release-sync.yml"]
 
 jobs:
   website-versions:
