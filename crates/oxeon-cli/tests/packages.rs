@@ -297,3 +297,62 @@ fn experimental_features_are_checked() {
     let at = ["src", "main.ox:1:12"].join(std::path::MAIN_SEPARATOR_STR);
     assert!(err.contains(&at), "{err}");
 }
+
+/// A program ends as a Rust program does: `main` returning `Err` prints
+/// `Error: ` and its `Debug` text with status 1, and
+/// `std::process::exit(code)` exits with that code, with `oxeon run` and
+/// as an executable.
+#[test]
+fn programs_exit_as_rust_programs_do() {
+    let d = fresh("exit");
+    let status = |args: &[&str], exe: Option<&Path>| {
+        let mut command = match exe {
+            Some(exe) => Command::new(exe),
+            None => Command::new(env!("CARGO_BIN_EXE_oxeon")),
+        };
+        let out = command
+            .current_dir(&*d)
+            .args(args)
+            .output()
+            .expect("it runs");
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    write(
+        &d.join("fails.ox"),
+        "fn main() -> Result<(), String> {\n    println!(\"start\");\n    let n = 3;\n    if n > 2 {\n        return Err(format!(\"{n} is too big\"));\n    }\n    Ok(())\n}\n",
+    );
+    let (code, out, err) = status(&["run", "fails.ox"], None);
+    assert_eq!(code, Some(1), "{err}");
+    assert_eq!(out, "start\n");
+    assert_eq!(err, "Error: \"3 is too big\"\n");
+    write(
+        &d.join("exits.ox"),
+        "fn main() {\n    println!(\"before\");\n    std::process::exit(7);\n}\n",
+    );
+    let (code, out, _) = status(&["run", "exits.ox"], None);
+    assert_eq!((code, out.as_str()), (Some(7), "before\n"));
+
+    // Built, the same.
+    write(&d.join("app/oxeon.toml"), "[package]\nname = \"app\"\n");
+    write(
+        &d.join("app/src/main.ox"),
+        "fn main() -> Result<(), String> {\n    if 2 > 1 {\n        std::process::exit(4);\n    }\n    Err(\"no\".to_string())\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d.join("app"), &["build"]);
+    assert!(ok, "{err}");
+    let exe = d.join(format!("app/target/app{}", std::env::consts::EXE_SUFFIX));
+    let (code, _, _) = status(&[], Some(&exe));
+    assert_eq!(code, Some(4));
+    write(
+        &d.join("app/src/main.ox"),
+        "fn main() -> Result<(), String> {\n    Err(\"no\".to_string())\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d.join("app"), &["build"]);
+    assert!(ok, "{err}");
+    let (code, _, err) = status(&[], Some(&exe));
+    assert_eq!((code, err.as_str()), (Some(1), "Error: \"no\"\n"));
+}

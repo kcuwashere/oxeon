@@ -370,10 +370,7 @@ pub fn run(
     }
     match crate::run(&compiled, "main", &[], config, sandbox.stats, frames) {
         Ok(_) => ExitCode::SUCCESS,
-        Err(message) => {
-            eprintln!("error: {message}");
-            ExitCode::FAILURE
-        }
+        Err(stop) => stop.report("error: ", 1),
     }
 }
 

@@ -44,15 +44,16 @@ pub fn build(
 }
 
 /// Lowers a system that returns `Result<(), E>` (`ret`) as one that returns
-/// nothing: an `Err` is reported to the host with its `Display` text
-/// (a [`format::Level::Failure`] message), after what the system did,
-/// which stays, as in Bevy.
+/// nothing: an `Err` is reported to the host with its `Display` text (its
+/// `Debug` text with `debug`, as a program's `main` gives it), as a
+/// [`format::Level::Failure`] message.
 pub fn build_fallible_system(
     cx: &Context,
     body: &ast::Block,
     params: &[(DefId, Ty)],
     ret: Ty,
     subst: &HashMap<DefId, Ty>,
+    debug: bool,
 ) -> Result<Body> {
     let Ty::Adt(result_def, args) = &ret else {
         return Err("returns something other than a `Result`".to_owned());
@@ -110,7 +111,15 @@ pub fn build_fallible_system(
         ty: err_ty.clone(),
     });
     let mut out = LogArgs::default();
-    b.log_value(error, &err_ty, &format::Spec::default(), 0, &mut out)?;
+    let spec = format::Spec {
+        kind: if debug {
+            format::Kind::Debug
+        } else {
+            format::Spec::default().kind
+        },
+        ..format::Spec::default()
+    };
+    b.log_value(error, &err_ty, &spec, 0, &mut out)?;
     let site = format::Site {
         level: format::Level::Failure,
         pieces: out.pieces,
@@ -2039,6 +2048,7 @@ impl Builder<'_> {
             "__alloc" => Intrinsic::Alloc,
             "__random" => Intrinsic::Random,
             "__catch" => Intrinsic::Catch(ty_arg()),
+            "__exit" => Intrinsic::Exit,
             "__size_of" => Intrinsic::SizeOf(ty_arg()),
             "__align_of" => Intrinsic::AlignOf(ty_arg()),
             "__array_bytes" => Intrinsic::ArrayBytes(ty_arg()),

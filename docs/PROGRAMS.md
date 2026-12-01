@@ -5,7 +5,7 @@ How Oxeon packages become real programs: command-line tools and small games that
 ## Where things stand
 
 - **`oxeon build`** writes an executable: a copy of the `oxeon` binary with the compiled program, its log sites and its `[sandbox]` appended (`crates/oxeon-cli/src/standalone.rs`). It runs `main` and exits with status 101 if the program fails, as a Rust program that panics does.
-- **Output comes at the end.** The executable prints what `main` logged after `main` returns. `oxeon run` streams it as it's printed; the executable doesn't.
+- **Output streams, and programs end as Rust's do** (done): the executable prints as the program prints, and `main` returning `Err` or `std::process::exit(code)` gives the status Rust would.
 - **One call to `main`.** `oxeon run --frames` / `--fps` call a function frame after frame, each with fresh fuel and heap, but an executable can't.
 - **One fuel budget and one arena.** `main` gets one call's fuel (10 million by default) and a bump heap that's only freed when the call ends. A program that runs for long runs out of one or the other.
 - **It's big.** The executable carries the whole `oxeon` command, compiler included (about 28 MB), and compiles the module with Wasmtime each time it starts.

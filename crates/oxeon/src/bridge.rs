@@ -654,6 +654,12 @@ pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), Cal
 /// Why a call failed: its panic's message (`panicked at mods/x.ox:3:5:
 /// ..`), if it panicked, or the trap.
 fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -> CallFailure {
+    if let Some(code) = HostCall::exit_in(calls) {
+        return CallFailure {
+            kind: ModFailureKind::Host,
+            message: format!("a mod can't end the game: it called `std::process::exit({code})`"),
+        };
+    }
     let panic = HostCall::panic_in(calls)
         .and_then(|(site, args)| Some(((m.log_sites).get(site as usize)?, args)));
     if let Some((site, args)) = panic {
@@ -781,7 +787,7 @@ fn apply_commands(
             HostCall::InitResource { .. } | HostCall::InsertResource { .. } => {}
             // Only a failed call panics or runs out of memory, and its
             // commands aren't applied.
-            HostCall::Panic { .. } | HostCall::OutOfMemory { .. } => {}
+            HostCall::Panic { .. } | HostCall::OutOfMemory { .. } | HostCall::Exit { .. } => {}
             HostCall::Log { site, mut args } => {
                 // Entities spawned by this system, by their real ids.
                 let entity = oxeon_compiler::format::ArgKind::Entity.code();

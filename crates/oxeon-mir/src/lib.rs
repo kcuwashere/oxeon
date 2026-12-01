@@ -408,6 +408,8 @@ pub enum Intrinsic {
     Alloc,
     /// `__random()`: 64 random bits from the host (`oxeon.random`).
     Random,
+    /// `__exit(code)`: ends the program (`oxeon.exit`), then traps.
+    Exit,
     /// `__catch(f)`: calls the closure `f` (of this type) through the host
     /// (`oxeon.catch`), which catches a panic in it: `false` if it panicked.
     Catch(Ty),

@@ -484,6 +484,8 @@ pub fn __alloc(size: usize, align: usize) -> usize { panic!() }
 pub fn __random() -> u64 { panic!() }
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 pub fn __catch<F: FnOnce()>(f: F) -> bool { panic!() }
+/// Ends the program with `code` (`std::process::exit`); the call traps.
+pub fn __exit(code: i32) { panic!() }
 pub fn __size_of<T>() -> usize { panic!() }
 pub fn __align_of<T>() -> usize { panic!() }
 /// The size of `count` values of `T`; too many to address traps.
