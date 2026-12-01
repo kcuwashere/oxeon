@@ -94,3 +94,32 @@ fn bounds_on_associated_types() {
                fn main() { println!(\"{} {} {}\", names(vec![1, 2].into_iter()), shown(vec![7].into_iter()), show(&Sq(3))); }\n";
     assert_eq!(run(src), "#1#2 [7] 9\n");
 }
+
+/// `x.into()` through a bound in generic code: each instance calls the
+/// target's `from` for its type, a program's own `From` impls included.
+#[test]
+fn conversions_through_bounds() {
+    let src = "fn widen<T: Into<i64>>(x: T) -> i64 { x.into() }\n\
+               fn total<I: Iterator>(it: I) -> i64 where I::Item: Into<i64> {\n\
+                   let mut t = 0i64; for x in it { t += x.into(); } t }\n\
+               struct C(i32);\n\
+               impl From<C> for i64 { fn from(c: C) -> i64 { c.0 as i64 * 10 } }\n\
+               fn main() { println!(\"{} {} {} {}\", widen(3i32), widen(2u8), widen(C(4)), total(vec![1i32, 2, 3].into_iter())); }\n";
+    assert_eq!(run(src), "3 2 40 6\n");
+}
+
+#[test]
+fn a_conversion_needs_its_bound() {
+    assert_eq!(
+        errors("fn h<T>(x: T) -> i64 { x.into() }\nfn main() {}\n"),
+        ["the trait `From<T>` isn't implemented for `i64`"]
+    );
+    assert_eq!(
+        errors(
+            "fn f<T: Into<i64>>(x: T) -> i64 { x.into() }\n\
+             struct C(i32);\n\
+             fn main() { f(C(1)); }\n"
+        ),
+        ["the trait `Into` isn't implemented for `C`"]
+    );
+}

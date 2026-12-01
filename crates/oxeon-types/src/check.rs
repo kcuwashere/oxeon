@@ -457,6 +457,10 @@ pub struct TypeckResults {
     /// `x.into()`, by the call's span: the target type's `from` (with its
     /// type arguments), or `None` when `x` already has the target type.
     pub into_calls: HashMap<Span, Option<(DefId, Vec<Ty>)>>,
+    /// `x.into()` in generic code, where `x`'s type is a parameter
+    /// (`T: Into<i64>`): the target's `from` functions, with the type each
+    /// takes, for each instance to pick from once `T` is known.
+    pub generic_into: HashMap<Span, Vec<(DefId, Ty)>>,
     /// `x?` whose error the function's error type is made `From`, by the
     /// `?` expression's span: that `from`, and its type arguments.
     pub try_conversions: HashMap<Span, (DefId, Vec<Ty>)>,

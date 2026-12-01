@@ -405,6 +405,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
                         self.t.method(tr, &method.name)
                     }
+                    // `x.into()` on `T: Into<i64>`: a conversion, picked for
+                    // each instance (below).
+                    Ty::Param(_) | Ty::Assoc(..) if method.name == "into" && args.is_empty() => {
+                        None
+                    }
                     // `s.area()` on `T: Shape`, or on `I::Item` bounded by
                     // `Shape`: the bound's method.
                     Ty::Param(_) | Ty::Assoc(..) => self
@@ -479,6 +484,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         && self.t.string_def.is_some() =>
                     {
                         let target = self.fresh(VarKind::General);
+                        // `T: Into<i64>` says what it becomes.
+                        if let Ty::Param(g) = &base
+                            && let Some(into) = self
+                                .t
+                                .bounds_of(&base)
+                                .into_iter()
+                                .find(|tr| self.t.res.def(*tr).name == "Into")
+                            && let Some([to]) =
+                                self.t.bound_args.get(&(*g, into)).map(Vec::as_slice)
+                        {
+                            let to = self.lower(to);
+                            self.unify(&target, &to);
+                        }
                         self.into_checks
                             .push((e.span, recv.clone(), target.clone()));
                         target

@@ -38,7 +38,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `mod name;` loading other files (`name.ox` or `name/mod.ox`, as in Rust), with diagnostics pointing into the file they're about (`oxeon_compiler::sources`)
 - [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
 - [x] Type checking: supertraits (`trait B: A`, their methods through bounds and default methods, E0277 for a missing supertrait impl), bounds on associated types (in the trait and in `where`), `<T as Trait>::Item`
-- [ ] Conversions through bounds in generic code (`T: Into<i64>`, then `x.into()`): checked, not compiled yet
+- [x] Conversions through bounds in generic code (`T: Into<i64>`, then `x.into()`), and `impl From<C> for i64` satisfying `C: Into<i64>`
 - [ ] Resolving names from host bindings and `std`
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
 - [x] Type checking: generic structs, enums and functions are instantiated at each use

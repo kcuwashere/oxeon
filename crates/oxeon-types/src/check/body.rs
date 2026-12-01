@@ -369,6 +369,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 u.defs.push(def);
             }
         }
+        // Any of the target's `from`s may be the one, once `T` is known.
+        for (_, src, target) in &self.into_checks {
+            u.defs.extend(
+                self.generic_from(src, target)
+                    .into_iter()
+                    .flatten()
+                    .map(|(d, _)| d),
+            );
+        }
         let mut walk_types: Vec<Ty> = self
             .expr_types
             .iter()
@@ -626,7 +635,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
             out.diagnostics.push(d);
         }
         for (span, src, target) in &self.into_checks {
+            // `T: Into<i64>` vouches for it; each instance picks its `from`.
+            let bounded = {
+                let src = self.finalize(src);
+                self.generic_from(&src, target).is_some()
+                    && self
+                        .t
+                        .bounds_of(&src)
+                        .iter()
+                        .any(|tr| self.t.res.def(*tr).name == "Into")
+            };
             match self.conversion(src, target) {
+                Some(Err(())) if bounded => {}
                 // (An unknown type, from outside the program, isn't one.)
                 None if matches!(self.deep(target), Ty::Infer(_)) => {
                     out.diagnostics.push(
@@ -730,6 +750,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
         for (span, src, target) in &self.into_checks {
             if let Some(Ok(conv)) = self.conversion(src, target) {
                 out.into_calls.insert(*span, conv);
+            } else if let Some(from) = self.generic_from(src, target) {
+                out.generic_into.insert(*span, from);
             }
         }
         for (span, src, target, _) in &self.try_into_checks {
