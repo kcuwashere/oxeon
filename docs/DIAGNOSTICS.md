@@ -140,7 +140,7 @@ Notes that can't be followed are removed: an operator note only suggests impleme
 3. Labels for mismatched types, argument counts and the three borrow errors (done: the annotation, return type, parameter, field and first branch; the function's definition; where a value is borrowed or moved, and where a borrow is used later).
 4. The error type, and one error per span.
 5. Parser: missing `;`, unclosed and mismatched delimiters, recovery.
-6. Fixes for the common conversions, `mut`, `.clone()`, match arms and struct fields; removing advice that can't be followed.
+6. Fixes for the common conversions, `mut`, `.clone()`, match arms and struct fields; removing advice that can't be followed (done, each fix tested by compiling what it makes).
 7. Unknown methods on the prelude's types as errors; strict lone files when bindings are found.
 8. E0618, `overflowing_literals`, E0317.
 9. `oxeon explain`, the error index, and the language server's related information and links.

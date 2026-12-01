@@ -20,6 +20,8 @@ pub(super) struct PatCheck {
     /// Each arm's pattern, and whether it has a guard.
     pub arms: Vec<(ast::Pat, bool)>,
     pub is_let: bool,
+    /// Where arms for what's missing go: after the last arm.
+    pub insert_at: Option<u32>,
 }
 
 /// How a value is built.
@@ -119,6 +121,17 @@ impl FnCx<'_, '_> {
             )
             .with_code("E0004")
             .with_help("add an arm for each missing pattern, or a catch-all arm `_ => ..`")
+        };
+        // The arms, to fill in.
+        let diagnostic = match check.insert_at {
+            Some(at) if !check.is_let && missing.len() <= 8 => {
+                let arms: String = missing
+                    .iter()
+                    .map(|w| format!(", {} => todo!()", self.render(&w[0])))
+                    .collect();
+                diagnostic.with_fix("Add the missing arms", Span::new(at, at), arms)
+            }
+            _ => diagnostic,
         };
         out.diagnostics.push(diagnostic);
     }

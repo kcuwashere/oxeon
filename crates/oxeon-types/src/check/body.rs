@@ -263,6 +263,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ret: Ty::Unknown,
             ret_span: None,
             cause: None,
+            simple: HashSet::default(),
+            int_literals: HashSet::default(),
             loops: Vec::new(),
             diverges: false,
         }
@@ -425,6 +427,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             ty: declared.clone(),
                             arms: vec![(l.pat.clone(), false)],
                             is_let: true,
+                            insert_at: None,
                         });
                     }
                 }

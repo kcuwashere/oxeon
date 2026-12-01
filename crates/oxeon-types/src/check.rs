@@ -1027,6 +1027,11 @@ struct FnCx<'t, 'a> {
     ret: Ty,
     /// The return type as written, for a label at it.
     ret_span: Option<Span>,
+    /// Expressions a fix can put a suffix after or a prefix before without
+    /// changing what they mean (`x`, `f(y)`, `s.len()`, `"a"`), and those
+    /// that are integer literals without a suffix (`2`).
+    simple: HashSet<Span>,
+    int_literals: HashSet<Span>,
     /// What set the type a value is being compared with: a label at it
     /// for a mismatch (the return type, a `let`'s annotation, a parameter).
     cause: Option<(Span, String)>,
