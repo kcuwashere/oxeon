@@ -336,6 +336,17 @@ impl<T> Vec<T> {
     pub fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) {
         self.merge_sort(|a: &T, b: &T| f(a) < f(b));
     }
+    /// The elements' hash, for `HashMap` keys (code generation's).
+    pub fn hash_elements(&self) -> u64 {
+        let mut h = self.len as u64;
+        let mut i = 0;
+        while i < self.len {
+            let e: &T = __ref(self.ptr + i * __size_of::<T>());
+            h = std::collections::hash_mix(h, __hash(e));
+            i += 1;
+        }
+        h
+    }
     /// Sorts the elements as `compare` orders them, keeping equal ones in
     /// order: `v.sort_by(|a, b| b.cmp(a))` sorts largest first.
     pub fn sort_by<F: FnMut(&T, &T) -> std::cmp::Ordering>(&mut self, mut compare: F) {

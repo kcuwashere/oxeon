@@ -774,6 +774,18 @@ impl Builder<'_> {
                             Ty::Int(IntTy::Usize),
                         )));
                     }
+                    // A `HashMap` key's hash, from its fields.
+                    (None, "__hash") => {
+                        let (place, ty) = self.arg_place(&args[0])?;
+                        return self.hash_place(place, &ty);
+                    }
+                    // A key equal to the one looked up (a `String` to a
+                    // `&str`, too).
+                    (None, "__key_eq") => {
+                        let (a, at) = self.arg_place(&args[0])?;
+                        let (b, bt) = self.arg_place(&args[1])?;
+                        return self.key_eq(a, &at, b, &bt);
+                    }
                     (None, "__str_from" | "__slice_from" | "__slice_from_mut") => {
                         let ptr = self.expr(&args[0])?;
                         let len = self.expr(&args[1])?;
@@ -1039,6 +1051,9 @@ impl Builder<'_> {
                 ) =>
                 {
                     self.for_range(label.as_ref(), pat, iter, body)
+                }
+                None if self.types.for_iter_methods.contains_key(&iter.span) => {
+                    self.for_into_iter(label.as_ref(), pat, iter, body)
                 }
                 None if self.vec_elem(&self.ty(iter)?).is_some() => {
                     self.for_vec(label.as_ref(), pat, iter, body)
@@ -2848,6 +2863,181 @@ impl Builder<'_> {
             })
     }
 
+    /// The value a `&T` argument points at: its place and `T` (for text,
+    /// the `&str` itself).
+    fn arg_place(&mut self, arg: &ast::Expr) -> Result<(Place, Ty)> {
+        let ty = self.ty(arg)?;
+        let value = self.expr(arg)?;
+        let r = self.temp_of(ty.clone(), value);
+        match ty {
+            Ty::Ref(_, inner) if matches!(*inner, Ty::Str) => {
+                Ok((Place::local(r), Ty::Ref(false, inner)))
+            }
+            Ty::Ref(_, inner) => {
+                let mut p = Place::local(r);
+                p.projection.push(Projection::Deref);
+                Ok((p, *inner))
+            }
+            other => Ok((Place::local(r), other)),
+        }
+    }
+
+    /// A function of the prelude's `std::collections` (hashing).
+    fn collections_fn(&self, name: &str) -> Result<DefId> {
+        self.res
+            .defs
+            .iter()
+            .rposition(|d| {
+                d.kind == DefKind::Function
+                    && d.name == name
+                    && d.parent
+                        .is_some_and(|p| self.res.def(p).name == "collections")
+            })
+            .map(|i| DefId(i as u32))
+            .ok_or_else(|| format!("uses `std::collections::{name}`, which is missing"))
+    }
+
+    /// The hash of the value of type `ty` in `place`, as `#[derive(Hash)]`
+    /// would make it: its fields', mixed (and an enum's variant).
+    fn hash_place(&mut self, place: Place, ty: &Ty) -> Result<Operand> {
+        let u64_ty = Ty::Int(IntTy::U64);
+        let mix = self.collections_fn("hash_mix")?;
+        let mix_in = |b: &mut Self, h: Operand, x: Operand| {
+            b.call_with(mix, Vec::new(), vec![h, x], u64_ty.clone())
+        };
+        match ty {
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => {
+                let hash_str = self.collections_fn("hash_str")?;
+                Ok(self.call_with(hash_str, Vec::new(), vec![Operand::Copy(place)], u64_ty))
+            }
+            Ty::Adt(d, _) if Some(*d) == oxeon_types::prelude_struct(self.res, "String") => {
+                let r = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(ty.clone())),
+                    Rvalue::Ref(false, place),
+                );
+                let text = self.as_str(r)?;
+                let hash_str = self.collections_fn("hash_str")?;
+                Ok(self.call_with(hash_str, Vec::new(), vec![text], u64_ty))
+            }
+            Ty::Int(_) | Ty::Bool | Ty::Char => {
+                let x = self.rvalue_temp(
+                    u64_ty.clone(),
+                    Rvalue::Cast(Operand::Copy(place), u64_ty.clone()),
+                );
+                Ok(mix_in(self, Self::int_const(u64_ty.clone(), 0), x))
+            }
+            Ty::Unit => Ok(Self::int_const(u64_ty, 0)),
+            Ty::Float(_) => Err("hashes a float, which has no `Hash` (as in Rust)".to_owned()),
+            Ty::Ref(_, inner) | Ty::Box(inner) => {
+                let mut p = place;
+                p.projection.push(Projection::Deref);
+                self.hash_place(p, inner)
+            }
+            Ty::Adt(d, _) if self.res.def(*d).name == "Vec" => {
+                self.vec_call("hash_elements", place, None, ty, u64_ty)
+            }
+            Ty::Adt(d, _) if self.adts.enums.contains_key(d) => {
+                let variants = self.variants_of(ty).ok_or("hashes an unknown enum")?;
+                let u32_ty = Ty::Int(IntTy::U32);
+                let tag = self.rvalue_temp(u32_ty, Rvalue::Discriminant(place.clone()));
+                let tag64 =
+                    self.rvalue_temp(u64_ty.clone(), Rvalue::Cast(tag.clone(), u64_ty.clone()));
+                let h = self.temp(u64_ty.clone());
+                let start = mix_in(self, Self::int_const(u64_ty.clone(), 0), tag64);
+                self.assign(Place::local(h), Rvalue::Use(start));
+                let join = self.new_block();
+                let blocks: Vec<BasicBlock> = variants.iter().map(|_| self.new_block()).collect();
+                self.terminate(Terminator::SwitchInt {
+                    discr: tag,
+                    targets: blocks
+                        .iter()
+                        .enumerate()
+                        .map(|(i, bb)| (i as u128, *bb))
+                        .collect(),
+                    otherwise: join,
+                });
+                for ((v, fields), bb) in variants.into_iter().zip(blocks) {
+                    self.current = bb;
+                    for (name, t) in fields {
+                        let mut f = place.clone();
+                        f.projection.push(Projection::Downcast(v));
+                        let f = Self::field_place(&f, &name, t.clone());
+                        let fh = self.hash_place(f, &t)?;
+                        let next = mix_in(self, Operand::Copy(Place::local(h)), fh);
+                        self.assign(Place::local(h), Rvalue::Use(next));
+                    }
+                    self.goto(join);
+                }
+                self.current = join;
+                Ok(Operand::Copy(Place::local(h)))
+            }
+            Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) => {
+                let mut h = Self::int_const(u64_ty.clone(), 0);
+                for (f, t) in self.fields_of(&place, ty)? {
+                    let fh = self.hash_place(f, &t)?;
+                    h = mix_in(self, h, fh);
+                }
+                Ok(h)
+            }
+            other => Err(format!(
+                "hashes a value of type `{}`",
+                other.display(self.res)
+            )),
+        }
+    }
+
+    /// Whether a map's key (of type `at`) equals the one looked up (of type
+    /// `bt`): the same type, or text (`String` and `&str`).
+    fn key_eq(&mut self, a: Place, at: &Ty, b: Place, bt: &Ty) -> Result<Operand> {
+        if at == bt {
+            return self.eq_places(a, b, at);
+        }
+        // `map.get(&10)` for `u32` keys: the literal is an `i32` (Rust infers
+        // `u32`); integers compare by value.
+        if let (Ty::Int(_), Ty::Int(_)) = (at, bt) {
+            let u64_ty = Ty::Int(IntTy::U64);
+            let x = self.rvalue_temp(
+                u64_ty.clone(),
+                Rvalue::Cast(Operand::Copy(a), u64_ty.clone()),
+            );
+            let y = self.rvalue_temp(u64_ty.clone(), Rvalue::Cast(Operand::Copy(b), u64_ty));
+            return Ok(self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Eq, x, y)));
+        }
+        let text = |s: &mut Self, place: Place, ty: &Ty| -> Result<Place> {
+            let mut place = place;
+            let mut ty = ty.clone();
+            loop {
+                match ty {
+                    Ty::Ref(_, inner) if matches!(*inner, Ty::Str) => return Ok(place),
+                    Ty::Ref(_, inner) => {
+                        place.projection.push(Projection::Deref);
+                        ty = *inner;
+                    }
+                    Ty::Adt(d, _) if Some(d) == oxeon_types::prelude_struct(s.res, "String") => {
+                        let r = s.rvalue_temp(
+                            Ty::Ref(false, Box::new(ty.clone())),
+                            Rvalue::Ref(false, place),
+                        );
+                        let t = s.as_str(r)?;
+                        let Operand::Copy(p) = t else {
+                            unreachable!("calls give places")
+                        };
+                        return Ok(p);
+                    }
+                    other => {
+                        return Err(format!(
+                            "looks up a key of type `{}` by a different type",
+                            other.display(s.res)
+                        ));
+                    }
+                }
+            }
+        };
+        let a = text(self, a, at)?;
+        let b = text(self, b, bt)?;
+        self.eq_places(a, b, &Ty::Ref(false, Box::new(Ty::Str)))
+    }
+
     /// The prelude's `std::{module}::{name}`.
     fn std_item(&self, module: &str, name: &str, kind: DefKind) -> Result<DefId> {
         oxeon_types::std_item(self.res, module, name, kind)
@@ -4145,7 +4335,11 @@ impl Builder<'_> {
     }
 
     fn iterator_of(&self, iter: &ast::Expr) -> Option<(DefId, Ty, Ty)> {
-        let iter_ty = self.ty(iter).ok()?;
+        self.iterator_of_ty(self.ty(iter).ok()?)
+    }
+
+    /// [`Builder::iterator_of`], for a value of type `iter_ty`.
+    fn iterator_of_ty(&self, iter_ty: Ty) -> Option<(DefId, Ty, Ty)> {
         let (owner, args) = match &iter_ty {
             Ty::Adt(owner, args) => (*owner, args.clone()),
             Ty::Ref(_, inner) => match &**inner {
@@ -4199,10 +4393,46 @@ impl Builder<'_> {
         iter: &ast::Expr,
         body: &ast::Block,
     ) -> Result<Operand> {
-        let (next, iter_ty, elem) = self
+        let found = self
             .iterator_of(iter)
             .ok_or_else(|| "uses a `for` loop over a type that isn't an iterator".to_owned())?;
         let value = self.expr(iter)?;
+        self.for_iterator_value(label, pat, value, found, body)
+    }
+
+    /// `for x in v` over a `v` that isn't an iterator itself: the iterator
+    /// its `iter()`, `iter_mut()` or `into_iter()` gives, as Rust's
+    /// `IntoIterator` does (`for (k, v) in &map`).
+    fn for_into_iter(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        iter: &ast::Expr,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let (method, type_args, ret) = self.types.for_iter_methods[&iter.span].clone();
+        let type_args: Vec<Ty> = type_args
+            .iter()
+            .map(|t| self.types.normalize(&t.subst(&self.subst)))
+            .collect();
+        let ret = self.types.normalize(&ret.subst(&self.subst));
+        let receiver = self.expr(iter)?;
+        let value = self.call_with(method, type_args, vec![receiver], ret.clone());
+        let found = self
+            .iterator_of_ty(ret)
+            .ok_or_else(|| "uses a `for` loop over a type that isn't an iterator".to_owned())?;
+        self.for_iterator_value(label, pat, value, found, body)
+    }
+
+    /// The loop over the iterator `value`: `next()` until `None`.
+    fn for_iterator_value(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        value: Operand,
+        (next, iter_ty, elem): (DefId, Ty, Ty),
+        body: &ast::Block,
+    ) -> Result<Operand> {
         let iterator = self.temp(iter_ty.clone());
         self.assign(Place::local(iterator), Rvalue::Use(value));
 

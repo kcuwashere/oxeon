@@ -472,6 +472,10 @@ pub struct TypeckResults {
     /// call's span: the impl's `from` that takes `x`'s type. Its type
     /// arguments are in [`TypeckResults::call_type_args`].
     pub call_overrides: HashMap<Span, DefId>,
+    /// `for x in &map` over a type that isn't an iterator, by the loop
+    /// expression's span: the `iter` (or `iter_mut`, `into_iter`) method
+    /// that gives one, its type arguments, and its iterator's type.
+    pub for_iter_methods: HashMap<Span, (DefId, Vec<Ty>, Ty)>,
     /// `x.into()`, by the call's span: the target type's `from` (with its
     /// type arguments), or `None` when `x` already has the target type.
     pub into_calls: HashMap<Span, Option<(DefId, Vec<Ty>)>>,
@@ -687,6 +691,8 @@ fn check_used_prelude(
         "sign_of_ordering",
         "sign_of_partial_ordering",
         "partial_ordering_holds",
+        "hash_mix",
+        "hash_str",
     ] {
         queue.extend(by_name.get(name).into_iter().flatten().copied());
     }
@@ -2184,6 +2190,10 @@ struct FnCx<'t, 'a> {
     display_strings: Vec<Span>,
     builtin_cmps: Vec<(Span, bool)>,
     call_overrides: Vec<(Span, DefId)>,
+    for_iter_methods: Vec<(Span, DefId, Vec<Ty>, Ty)>,
+    /// A `HashMap`'s or `HashSet`'s key type, used at this method call: it
+    /// must be `Hash` and `PartialEq`.
+    key_checks: Vec<(Span, Ty)>,
     /// `x.into()`: the call, `x`'s type and the target type, which the rest
     /// of the function decides.
     into_checks: Vec<(Span, Ty, Ty)>,
@@ -2239,6 +2249,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             display_strings: Vec::new(),
             builtin_cmps: Vec::new(),
             call_overrides: Vec::new(),
+            for_iter_methods: Vec::new(),
+            key_checks: Vec::new(),
             into_checks: Vec::new(),
             try_checks: Vec::new(),
             cmp_checks: Vec::new(),
@@ -2684,6 +2696,34 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// Whether a value of type `arg` could be passed where `param` is
     /// expected, without inferring anything (to choose between impls such
     /// as `Mul<f32>` and `Mul<Vec3>`).
+    /// The items of the iterator a struct's method `name` (`iter`,
+    /// `iter_mut`, `into_iter`) gives, for a `for` loop over it; records
+    /// the method for the loop at `span`.
+    fn loop_item_by_method(&mut self, ty: &Ty, name: &str, span: Span) -> Option<Ty> {
+        let Ty::Adt(d, args) = self.deep(ty) else {
+            return None;
+        };
+        if Some(d) == self.t.vec_def {
+            return None;
+        }
+        let m = self.t.method(d, name)?;
+        let (_, ret, _, generics) = self.t.signature(m)?;
+        // (The impl's parameters, `impl<K, V> HashMap<K, V>`, in the
+        // type's order.)
+        if generics.len() != args.len() {
+            return None;
+        }
+        let map: HashMap<DefId, Ty> = generics.iter().copied().zip(args.iter().cloned()).collect();
+        let ret = self.t.normalize(&ret.subst(&map));
+        let item = self.iterator_item(&ret)?;
+        let type_args = generics
+            .iter()
+            .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
+            .collect();
+        self.for_iter_methods.push((span, m, type_args, ret));
+        Some(item)
+    }
+
     /// The `from` functions of a type (or primitive): its `From` impls.
     fn conversion_fns(&self, owner: DefId) -> Vec<(DefId, Ty)> {
         self.t
@@ -2847,6 +2887,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
         u.defs.extend(self.member_refs.iter().map(|r| r.def));
         u.defs.extend(self.operator_methods.iter().map(|(_, d)| *d));
         u.defs.extend(self.call_overrides.iter().map(|(_, d)| *d));
+        u.defs
+            .extend(self.for_iter_methods.iter().map(|(_, d, ..)| *d));
         for (_, src, target) in self.into_checks.iter().chain(&self.try_checks) {
             if let Some(Ok(Some((def, _)))) = self.conversion(src, target) {
                 u.defs.push(def);
@@ -2991,6 +3033,34 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 out.diagnostics.push(d);
             }
         }
+        let mut reported: HashSet<String> = HashSet::new();
+        for (span, k) in &self.key_checks {
+            let k = self.finalize(k);
+            let name = k.display(self.t.res);
+            let missing = if !self.hashable(&k) {
+                "Hash"
+            } else if !self.comparable(&k, false) {
+                "PartialEq"
+            } else {
+                continue;
+            };
+            if !reported.insert(name.clone()) {
+                continue;
+            }
+            let mut d = Diagnostic::error(
+                format!(
+                    "the trait `{missing}` isn't implemented for `{name}`, so it can't be a key"
+                ),
+                *span,
+            )
+            .with_code("E0277");
+            d = match (&k, missing) {
+                (Ty::Float(_), _) => d.with_help("floats aren't `Hash` (NaN isn't equal to itself): use integers, or the float's `to_bits()`"),
+                (Ty::Adt(..), _) => d.with_help("add `#[derive(PartialEq, Eq, Hash)]` to the type"),
+                _ => d,
+            };
+            out.diagnostics.push(d);
+        }
         for (span, src, target) in &self.into_checks {
             match self.conversion(src, target) {
                 // (An unknown type, from outside the program, isn't one.)
@@ -3083,6 +3153,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.builtin_cmps.extend(self.builtin_cmps.iter().copied());
         out.call_overrides
             .extend(self.call_overrides.iter().copied());
+        for (span, def, args, ret) in &self.for_iter_methods {
+            out.for_iter_methods.insert(
+                *span,
+                (
+                    *def,
+                    args.iter().map(|t| self.finalize(t)).collect(),
+                    self.finalize(ret),
+                ),
+            );
+        }
         for (span, src, target) in &self.into_checks {
             if let Some(Ok(conv)) = self.conversion(src, target) {
                 out.into_calls.insert(*span, conv);
@@ -3137,6 +3217,28 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Ty::Assoc(..) => true,
                 t => self.comparable(&t, ordered),
             },
+            _ => false,
+        }
+    }
+
+    /// Whether a value of `ty` can be a `HashMap` key: what `__hash` takes
+    /// apart (numbers but floats, text, `bool`, `char`, tuples, arrays,
+    /// `Option`, `Result`, `Vec`, and types that derive `Hash`).
+    fn hashable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit | Ty::Never => true,
+            Ty::Param(_) | Ty::Unknown => true,
+            Ty::Infer(v) => self.vars[*v as usize].0 != VarKind::Float,
+            Ty::Float(_) => false,
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => self.hashable(t),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.hashable(t)),
+            Ty::Adt(d, args) => {
+                let def = self.t.res.def(*d);
+                let built_in = def.parent.is_none()
+                    && matches!(def.name.as_str(), "String" | "Vec" | "Option" | "Result");
+                (built_in || self.t.res.hash_types.contains(d))
+                    && args.iter().all(|t| self.hashable(t))
+            }
             _ => false,
         }
     }
@@ -3678,6 +3780,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 };
                 match found {
                     Some(m) => {
+                        // A map's or set's keys must hash and compare.
+                        if let Ty::Adt(d, targs) = &base
+                            && matches!(self.t.res.def(*d).name.as_str(), "HashMap" | "HashSet")
+                            && self
+                                .t
+                                .res
+                                .def(*d)
+                                .parent
+                                .is_some_and(|p| self.t.res.def(p).name == "collections")
+                            && let Some(k) = targs.first()
+                        {
+                            self.key_checks.push((method.span, k.clone()));
+                        }
                         self.member_refs.push(Reference {
                             span: method.span,
                             def: m,
@@ -4062,14 +4177,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let Ty::Adt(_, a) = *t else { unreachable!() };
                         Ty::Ref(m, Box::new(a[0].clone()))
                     }
+                    // `for (k, v) in &map`: the iterator its `iter()` (or
+                    // `iter_mut()`) gives, as Rust's `IntoIterator` does.
+                    Ty::Ref(m, t)
+                        if self.iterator_item(&t).is_none()
+                            && let Some(item) = self.loop_item_by_method(
+                                &t,
+                                if m { "iter_mut" } else { "iter" },
+                                iter.span,
+                            ) =>
+                    {
+                        item
+                    }
                     Ty::Ref(m, t) => match *t {
                         Ty::Array(e, _) | Ty::Slice(e) => Ty::Ref(m, e),
                         // `for x in &mut counter` where `Counter: Iterator`.
                         inner if m => self.iterator_item(&inner).unwrap_or(Ty::Unknown),
                         _ => Ty::Unknown,
                     },
-                    // `for x in counter`: any iterator.
-                    other => self.iterator_item(&other).unwrap_or(Ty::Unknown),
+                    // `for x in counter`: any iterator, or what
+                    // `into_iter()` gives.
+                    other => self.iterator_item(&other).unwrap_or_else(|| {
+                        self.loop_item_by_method(&other, "into_iter", iter.span)
+                            .unwrap_or(Ty::Unknown)
+                    }),
                 };
                 self.pat(pat, &elem, None);
                 self.in_loop(label.as_ref(), false, |cx| {

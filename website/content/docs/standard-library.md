@@ -29,6 +29,12 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 `Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search`, `as_slice`, `to_vec`, `split_at`, `windows` and `chunks` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
+## HashMap and HashSet
+
+`std::collections::HashMap<K, V>`: `new`, `with_capacity`, `insert` (the old value, if any), `get`, `get_mut`, `get_key_value`, `contains_key`, `remove`, `entry(key)` with `or_insert`, `or_insert_with` and `and_modify`, `len`, `is_empty`, `capacity`, `clear`, `retain`, `iter`, `iter_mut`, `keys`, `values`, `values_mut`, `into_iter`, `for (k, v) in &map` (and `&mut map`, `map`), and `{:?}`. `HashSet<T>`: `new`, `with_capacity`, `insert` (whether it was new), `contains`, `remove`, `len`, `is_empty`, `clear`, `retain`, `iter` and `{:?}`.
+
+Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `Result`, `Vec`, and types that derive `PartialEq`, `Eq` and `Hash`; a key type without them is an error (E0277). A `HashMap<String, V>` is looked up with a `&str` as well. Entries are kept in open-addressed slots, and their order is unspecified.
+
 ## Text
 
 `&str` (string literals, and borrowed text) and `String` (owned text), as UTF-8:

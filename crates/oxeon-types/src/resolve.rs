@@ -150,6 +150,8 @@ pub struct Resolution {
     /// The structs and enums that derive `PartialEq` (or `Eq`): `==` and
     /// `!=` compare them field by field.
     pub eq_types: std::collections::HashSet<DefId>,
+    /// Types that derive `Hash`: `HashMap` keys.
+    pub hash_types: std::collections::HashSet<DefId>,
     /// The structs and enums that derive `PartialOrd` (or `Ord`): `<` and
     /// friends compare them field by field, and variants in order.
     pub ord_types: std::collections::HashSet<DefId>,
@@ -323,6 +325,7 @@ fn collect_derives(items: &[Item], source: &str, out: &mut Resolution) {
         for (derive, set) in [
             ("Copy", &mut out.copy_types),
             ("Debug", &mut out.debug_types),
+            ("Hash", &mut out.hash_types),
             ("Default", &mut out.default_types),
             ("Resource", &mut out.resource_types),
             ("Reflect", &mut out.reflect_types),

@@ -1,6 +1,6 @@
 # Collections
 
-> Vec for lists that grow, arrays for a fixed number of values, and Box for values on the heap.
+> Vec for lists that grow, arrays for a fixed number of values, HashMap and HashSet for finding values by key, and Box for values on the heap.
 
 ## Vec
 
@@ -146,6 +146,48 @@ fn main() {
 
 `[x; N]` makes `N` copies of `x`, so `x` must be `Copy`, and `N` must be a number or a constant. Arrays have `Vec`'s reading methods (`len`, `iter`, `contains`, `binary_search`, ...) and `sort`, `sort_by_key`, `reverse` and `swap`. `to_vec()` copies an array into a `Vec`, for everything else.
 
+## HashMap and HashSet
+
+`HashMap<K, V>` maps keys to values, and `HashSet<T>` holds values without repeats; both find them by hash, from `std::collections`. Keys can be numbers (not floats), text, `bool`, `char`, tuples, `Option`s, `Vec`s, or your own types that derive `PartialEq`, `Eq` and `Hash`:
+
+```oxeon,program
+use std::collections::{HashMap, HashSet};
+
+fn main() {
+    let text = "the cat saw the dog and the cat ran";
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for word in text.split_whitespace() {
+        *counts.entry(String::from(word)).or_insert(0) += 1;
+    }
+    println!("{:?} {:?}", counts.get("the"), counts.get("cow"));
+
+    let mut words: Vec<(&String, &u32)> = counts.iter().collect();
+    words.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+    for (word, n) in &words[..2] {
+        println!("{word}: {n}");
+    }
+
+    let mut seen = HashSet::new();
+    for n in [4, 1, 4, 2, 1] {
+        if !seen.insert(n) {
+            println!("{n} again");
+        }
+    }
+    println!("{} different", seen.len());
+}
+```
+
+```text,output
+Some(3) None
+the: 3
+cat: 2
+4 again
+1 again
+3 different
+```
+
+A map has `insert` (giving back the old value), `get`, `get_mut`, `contains_key`, `remove`, `entry(key).or_insert(..)`, `len`, `retain`, and `iter`, `keys` and `values`; `for (key, value) in &map` visits every entry. A `HashMap<String, _>` is looked up with a `&str` too. The order of the entries is unspecified, as in Rust: sort them when the order matters.
+
 ## Box
 
 `Box<T>` puts a value on the heap, and owns it. It's what makes recursive types possible, and lists of different types behind a trait (see [Generics and traits](/book/generics-and-traits/)):
@@ -175,4 +217,4 @@ fn main() {
 
 Memory comes from an arena that's freed when the call into the program ends: when `main` returns, or after each system a mod runs. A mod keeps lasting state in components and resources, not in a `Vec`.
 
-`HashMap` and the rest of Rust's collections are planned.
+`BTreeMap`, `VecDeque` and the rest of Rust's collections are planned.
