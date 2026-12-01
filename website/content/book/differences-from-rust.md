@@ -22,7 +22,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ## Printing
 
-- **`{}` and `{:?}` work as in Rust**, with `impl fmt::Display` and `impl fmt::Debug` (or `#[derive(Debug)]`) for your own types. A `Formatter` has `write_str` and `write!`, but not yet width and precision (`f.width()`, `f.pad(..)`), so `{:>10}` doesn't pad your own types' text.
+- **`{}` and `{:?}` work as in Rust**, with `impl fmt::Display` and `impl fmt::Debug` (or `#[derive(Debug)]`) for your own types. As in Rust, `{:>10}` pads your own type's text only if its `fmt` uses `f.pad(..)` (or reads `f.width()`).
 
 ## Patterns and matching
 

@@ -8,6 +8,9 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Float constants: `f64::MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN` (and `f32`'s), and `std::f32::consts` / `std::f64::consts` (`PI`, `TAU`, `E`, ...).
+- A `Formatter` knows its placeholder's spec (`width`, `precision`, `fill`, `align`, `alternate`, `sign_plus`), and `f.pad(text)` pads and cuts text as it says, so `{:>8}` works on your own types that use it.
+- `Iterator::copied` and `cloned`.
 - `assert!`, `assert_eq!` and `assert_ne!` (and the `debug_` forms), with Rust's messages: `assertion failed: x > 1`, or `assertion `left == right` failed` with both values as `{:?}`, and your own message after it.
 - A `String` compares with text: `name == "bob"`, `"a" < name`, `assert_eq!(name, "bob")`.
 - `HashMap` and `HashSet` (`std::collections`): `insert`, `get`, `get_mut`, `contains_key`, `remove`, `entry(..).or_insert(..)`, `retain`, `iter`, `keys`, `values` and more, `{:?}`, and lookups of `String` keys by `&str`. Keys hash by their fields; `#[derive(Hash)]` makes your own types keys, and a key that can't hash (a float, a struct without the derive) is an error.
