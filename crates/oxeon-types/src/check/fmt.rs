@@ -139,15 +139,15 @@ impl<'a> Tables<'a> {
                     .try_for_each(|t| self.printable(t, format::Kind::Debug))
             }
             // `T: fmt::Display` (or `fmt::Debug`).
-            Ty::Param(g)
-                if self.trait_bounds.get(g).is_some_and(|bounds| {
+            Ty::Param(_) | Ty::Assoc(..)
+                if {
                     let want = if kind == format::Kind::Debug {
                         self.debug_def
                     } else {
                         self.display_def
                     };
-                    want.is_some_and(|w| bounds.contains(&w))
-                }) =>
+                    want.is_some_and(|w| self.bounds_of(ty).contains(&w))
+                } =>
             {
                 Ok(())
             }

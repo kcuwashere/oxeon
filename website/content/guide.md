@@ -147,7 +147,7 @@ When the compiler can't compile a function yet, it skips it with a note that say
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
+- Traits: blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - The rest of `std`, such as `HashMap`
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)

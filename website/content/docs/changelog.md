@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Supertraits: `trait Greeter: Named`, with `Named`'s methods through a `T: Greeter` bound and in `Greeter`'s default methods, and an error for an impl of `Greeter` without one of `Named`. `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust.
+- Bounds on associated types, in their trait (`type Unit: Display;`) and in `where` clauses (`where I::Item: Named`), and `<I as Iterator>::Item`.
 - Faster compiles: the standard library is resolved and type-checked once per process instead of with every program (each of its functions the first time a program uses it), so a small program compiles more than three times as fast (2.2 ms instead of 8 ms in one measurement). The first compile in a process is no slower.
 - A program's own items may have the names of the standard library's (`String`, `drop`, `Range`, ...): they shadow the library's, as Rust's prelude names are shadowed, where they used to be an error. The library is now a crate of its own.
 - The compiler finds what it needs in the standard library by `#[lang = ".."]` attributes on the library's items, and its built-in functions by `#[intrinsic]` declarations, not by their names. A program can't take one over: marking its own item with a lang item the library has is an error.

@@ -6,6 +6,14 @@ impl<'a> Tables<'a> {
     /// Records a method's `where Self: Trait` bounds.
     pub(super) fn record_self_bounds(&mut self, def: DefId, generics: &ast::Generics) {
         for w in &generics.where_clause {
+            // `where I::Item: Named` (or `<I as Iterator>::Item: Named`).
+            if let ast::WherePredicate::Bound { ty, bounds, .. } = w
+                && let Some((g, name, named)) = self.projection_of(ty)
+            {
+                let traits = self.bound_traits(bounds);
+                self.pending_proj.push((g, name, named, traits));
+                continue;
+            }
             if let ast::WherePredicate::Bound { ty, bounds, .. } = w
                 && let TyKind::Path(path) = &ty.kind
                 && let [seg] = path.segments.as_slice()
@@ -25,6 +33,40 @@ impl<'a> Tables<'a> {
 
     /// Records the bounds of generic parameters (inline, and in `where`):
     /// traits, `Fn(..) -> ..`, and associated types they fix.
+    /// `I::Item` or `<I as Iterator>::Item` for a generic parameter `I`:
+    /// the parameter, the associated type's name, and the trait if named.
+    fn projection_of(&self, ty: &ast::Ty) -> Option<(DefId, String, Option<DefId>)> {
+        let param = |path: &ast::Path| {
+            let [seg] = path.segments.as_slice() else {
+                return None;
+            };
+            let g = self.res.use_at(seg.ident.span.start)?;
+            (self.res.def(g).kind == DefKind::GenericParam).then_some(g)
+        };
+        match &ty.kind {
+            TyKind::Path(path) => {
+                let [first, second] = path.segments.as_slice() else {
+                    return None;
+                };
+                let g = self.res.use_at(first.ident.span.start)?;
+                (self.res.def(g).kind == DefKind::GenericParam)
+                    .then(|| (g, second.ident.name.clone(), None))
+            }
+            TyKind::QualifiedPath {
+                self_ty,
+                trait_ref: Some(tr),
+                rest,
+            } if rest.len() == 1 => {
+                let TyKind::Path(p) = &self_ty.kind else {
+                    return None;
+                };
+                let tr = self.path_def(tr)?;
+                Some((param(p)?, rest[0].ident.name.clone(), Some(tr)))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn record_fn_bounds(&mut self, generics: &ast::Generics, method: Option<DefId>) {
         let mut pairs: Vec<(DefId, &[ast::GenericBound])> = Vec::new();
         let mut own: Vec<DefId> = Vec::new();
