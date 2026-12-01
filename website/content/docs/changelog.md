@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Text: `str`'s searches take a pattern, as Rust's `Pattern` (a `char`, a `&str` or a `&String`): `split`, `find`, `contains`, `starts_with`, `ends_with` and `replace`, and the new `rfind`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `strip_prefix`, `strip_suffix`, `trim_matches` (and `_start_`/`_end_`), `matches`, `match_indices` and `replacen`. Also `char_indices`, `is_char_boundary`, `as_bytes`, `get(range)` and `eq_ignore_ascii_case`; `String`'s `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes` and `from_utf8`; and `write!` into a `String` (`fmt::Write`). Fixed: `lines()` gave an empty last line for text ending in `\n`, and kept a `\r` before it.
+
 - `Vec` and slices: `drain` (with any range), `split_off`, `resize`, `resize_with`, `extend_from_slice`, `fill`, `fill_with`, `rotate_left`, `rotate_right`, `retain_mut`, `dedup_by_key`, `chunks_exact`, `starts_with`, `ends_with`, `repeat`, `split_first`, `split_last`, `copy_from_slice`, `binary_search_by` and `_by_key`, and `concat` and `join` (`["a", "b"].join(", ")`).
 - Ranges are values however they're written: `..2`, `1..`, `..=2` and `..` are `std::ops`' `RangeTo`, `RangeFrom`, `RangeToInclusive` and `RangeFull`, and `RangeBounds<usize>` takes any of them (`fn f<R: RangeBounds<usize>>(r: R)`).
 - Trait impls for references to the prelude's types (`impl Shout for &str`), with method calls on them.

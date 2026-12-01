@@ -1195,15 +1195,15 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **106 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **125 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 10 of 11 |
 | `Result` | 5 of 6 |
 | `Vec` and slices | 22 of 23 |
-| `str` | 4 of 17 |
-| `String` | 5 of 11 |
+| `str` | 17 of 17 |
+| `String` | 11 of 11 |
 | `char` | 6 of 6 |
 | Numbers | 19 of 19 |
 | Iterators | 19 of 25 |
@@ -1271,8 +1271,8 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 `&str` (string literals, and borrowed text) and `String` (owned text), as UTF-8:
 
-- `String`: `new`, `with_capacity`, `from`, `as_str`, `push_str`, `push`, `pop`, `len` (in bytes), `is_empty`, `capacity`, `clear`, `truncate`, `clone`; `+` and `+=` add a `&str`. A `&String` passes as a `&str`, and a `String` has `str`'s methods.
-- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split` (by a `char`), `split_whitespace`, `lines`, `find`, `contains`, `starts_with`, `ends_with`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `replace`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`: `Empty`, `InvalidDigit`, `PosOverflow`, `NegOverflow`), floats (`ParseFloatError`) and `bool`.
+- `String`: `new`, `with_capacity`, `from`, `as_str`, `push_str`, `push`, `pop`, `len` (in bytes), `is_empty`, `capacity`, `clear`, `truncate`, `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes`, `from_utf8` (with Rust's `FromUtf8Error` and `Utf8Error`), `clone`; `+` and `+=` add a `&str`, and `write!(s, ..)` writes into it (`use std::fmt::Write`; `write_str` and `write_char` too). A `&String` passes as a `&str`, and a `String` has `str`'s methods.
+- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `split_whitespace`, `lines`, `find`, `rfind`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `trim_matches`, `trim_start_matches`, `trim_end_matches`, `matches`, `match_indices`, `replace` and `replacen` (each with a pattern: a `char`, a `&str` or a `&String`, as Rust's `Pattern`; closures aren't patterns yet), `char_indices`, `is_char_boundary`, `as_bytes`, `get(a..b)` (`None` off the text or inside a character), `eq_ignore_ascii_case`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`: `Empty`, `InvalidDigit`, `PosOverflow`, `NegOverflow`), floats (`ParseFloatError`) and `bool`.
 - `char`: `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`, `is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_whitespace`, `is_ascii_punctuation`, `is_ascii`, `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` (these know ASCII so far), `to_ascii_uppercase`, `to_ascii_lowercase`, `to_digit`, `len_utf8`, `char::from_digit`, `char::from_u32`.
 - `format!("..", ..)` gives a `String`, filled in as `println!` prints (the host formats it). Numbers, `bool` and `char` have `to_string()`.
 
@@ -2264,6 +2264,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 ### Unreleased
 
 Merged, not yet released:
+
+- Text: `str`'s searches take a pattern, as Rust's `Pattern` (a `char`, a `&str` or a `&String`): `split`, `find`, `contains`, `starts_with`, `ends_with` and `replace`, and the new `rfind`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `strip_prefix`, `strip_suffix`, `trim_matches` (and `_start_`/`_end_`), `matches`, `match_indices` and `replacen`. Also `char_indices`, `is_char_boundary`, `as_bytes`, `get(range)` and `eq_ignore_ascii_case`; `String`'s `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes` and `from_utf8`; and `write!` into a `String` (`fmt::Write`). Fixed: `lines()` gave an empty last line for text ending in `\n`, and kept a `\r` before it.
 
 - `Vec` and slices: `drain` (with any range), `split_off`, `resize`, `resize_with`, `extend_from_slice`, `fill`, `fill_with`, `rotate_left`, `rotate_right`, `retain_mut`, `dedup_by_key`, `chunks_exact`, `starts_with`, `ends_with`, `repeat`, `split_first`, `split_last`, `copy_from_slice`, `binary_search_by` and `_by_key`, and `concat` and `join` (`["a", "b"].join(", ")`).
 - Ranges are values however they're written: `..2`, `1..`, `..=2` and `..` are `std::ops`' `RangeTo`, `RangeFrom`, `RangeToInclusive` and `RangeFull`, and `RangeBounds<usize>` takes any of them (`fn f<R: RangeBounds<usize>>(r: R)`).
