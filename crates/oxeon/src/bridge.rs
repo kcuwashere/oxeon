@@ -13,13 +13,14 @@ use bevy_reflect::tuple_struct::DynamicTupleStruct;
 use bevy_reflect::{PartialReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry};
 use bevy_time::Time;
 use oxeon_compiler::{Layout, SystemInfo, SystemParam};
-use oxeon_runtime::{HostCall, ModInstance, PROVISIONAL, Value};
+use oxeon_runtime::{HostCall, ModInstance, PROVISIONAL, RuntimeError, Value};
 
 use crate::ModLog;
 use crate::bindings::OxeonBindings;
 use crate::components::{
     ComponentRef, insert_bytes, mod_resource, read_bytes, set_mod_resource, write_bytes,
 };
+use crate::failures::{CallFailure, ModFailureKind};
 use crate::messages::{Cursor, MessageFnsMap, ModMessages};
 
 /// A compiled, running mod.
@@ -44,8 +45,10 @@ pub(crate) struct LoadedMod {
     pub messages_seen: HashMap<(String, usize), u64>,
     /// Startup systems have run.
     pub started: bool,
-    /// Disabled after a failure (a trap, running out of fuel, ...).
-    pub failed: bool,
+    /// Disabled after a failure (see [`crate::ModFailurePolicy`]).
+    pub disabled: bool,
+    /// Its failures so far, and the systems they disabled.
+    pub failures: crate::failures::FailureCounts,
 }
 
 /// One column of a query row.
@@ -98,7 +101,7 @@ pub(crate) fn run_system(
     bindings: &OxeonBindings,
     m: &mut LoadedMod,
     system: &SystemInfo,
-) -> Result<(), String> {
+) -> Result<(), CallFailure> {
     let registry = world.resource::<AppTypeRegistry>().clone();
     let registry = registry.read();
     // The data goes where the module says (after its stack); pointers
@@ -435,7 +438,7 @@ pub(crate) fn run_system(
             }
             ComponentRef::Mod { id, .. } => {
                 if !write_bytes(world, wb.entity, *id, &bytes) {
-                    return Err("a component disappeared".to_owned());
+                    return Err("a component disappeared".into());
                 }
             }
         }
@@ -448,7 +451,7 @@ pub(crate) fn run_system(
 
 /// Runs the mod's `plugin` function, which adds its resources (its
 /// `add_systems` calls were read from the source when it compiled).
-pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), String> {
+pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), CallFailure> {
     let instance = &mut m.instance;
     instance.refuel().map_err(|e| e.to_string())?;
     instance.take_host_calls();
@@ -489,13 +492,25 @@ pub(crate) fn run_plugin(world: &mut World, m: &mut LoadedMod) -> Result<(), Str
 
 /// Why a call failed: its panic's message (`panicked at mods/x.ox:3:5:
 /// ..`), if it panicked, or the trap.
-fn failure(m: &LoadedMod, error: &oxeon_runtime::RuntimeError, calls: &[HostCall]) -> String {
-    HostCall::panic_in(calls)
-        .and_then(|(site, args)| Some(((m.log_sites).get(site as usize)?, args)))
-        .map_or_else(
-            || error.to_string(),
-            |(site, args)| oxeon_compiler::format::render(&site.pieces, args),
-        )
+fn failure(m: &LoadedMod, error: &RuntimeError, calls: &[HostCall]) -> CallFailure {
+    let panic = HostCall::panic_in(calls)
+        .and_then(|(site, args)| Some(((m.log_sites).get(site as usize)?, args)));
+    if let Some((site, args)) = panic {
+        return CallFailure {
+            kind: ModFailureKind::Panic,
+            message: oxeon_compiler::format::render(&site.pieces, args),
+        };
+    }
+    let kind = match error {
+        RuntimeError::OutOfFuel => ModFailureKind::OutOfFuel,
+        RuntimeError::OutOfMemory(_) => ModFailureKind::OutOfMemory,
+        RuntimeError::Trap(_) => ModFailureKind::Trap,
+        _ => ModFailureKind::Host,
+    };
+    CallFailure {
+        kind,
+        message: error.to_string(),
+    }
 }
 
 /// Applies a system's commands in order, after it returned. Entities it
@@ -603,8 +618,9 @@ fn apply_commands(
             }
             // Only `plugin` adds resources: systems have no `App`.
             HostCall::InitResource { .. } | HostCall::InsertResource { .. } => {}
-            // Only a failed call panics, and its commands aren't applied.
-            HostCall::Panic { .. } => {}
+            // Only a failed call panics or runs out of memory, and its
+            // commands aren't applied.
+            HostCall::Panic { .. } | HostCall::OutOfMemory { .. } => {}
             HostCall::Log { site, mut args } => {
                 // Entities spawned by this system, by their real ids.
                 let entity = oxeon_compiler::format::ArgKind::Entity.code();
@@ -951,7 +967,8 @@ fn spawn(mut commands: Commands) {
             cursors: HashMap::new(),
             messages_seen: HashMap::new(),
             started: false,
-            failed: false,
+            disabled: false,
+            failures: Default::default(),
         }
     }
 

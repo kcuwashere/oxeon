@@ -48,7 +48,10 @@ impl Runtime {
         let state = HostState {
             limits: wasmtime::StoreLimitsBuilder::new()
                 .memory_size(self.config.max_memory_bytes)
-                .trap_on_grow_failure(true)
+                // Growing past the limit fails (`memory.grow` gives -1), as
+                // in WebAssembly: Oxeon's allocator then tells the host
+                // (`out_of_memory`) before it traps.
+                .trap_on_grow_failure(false)
                 .build(),
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
@@ -119,8 +122,11 @@ impl ModInstance {
         if let Err(e) = func.call(&mut self.store, &args, &mut results) {
             let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
                 || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
+            let out_of_memory = HostCall::out_of_memory_in(&self.store.data().calls);
             return Err(if out_of_fuel {
                 RuntimeError::OutOfFuel
+            } else if let Some(bytes) = out_of_memory {
+                RuntimeError::OutOfMemory(bytes)
             } else {
                 // The trap itself, without Wasmtime's backtrace.
                 let raw = match e.downcast_ref::<Trap>() {
@@ -411,6 +417,16 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             let state = caller.data_mut();
             let args = std::mem::take(&mut state.log_args);
             state.calls.push(HostCall::Panic { site, args });
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "out_of_memory",
+        |mut caller: Caller<'_, HostState>, bytes: u32| {
+            caller
+                .data_mut()
+                .calls
+                .push(HostCall::OutOfMemory { bytes });
         },
     )?;
     linker.func_wrap(

@@ -479,20 +479,20 @@ fn mods_load_from_source_text_and_report() {
     app.update();
     assert_eq!(health(&app, e), kept + 100.0);
 
-    // One that runs forever: disabled, with the reason.
+    // One that runs forever: reported, with the reason.
     load_source(
         &mut app,
         "fn heal(mut q: Query<&mut Health>) { loop {} }\n\
          pub fn plugin(app: &mut App) { app.add_systems(Update, heal); }",
     );
     let mut seen = next_reports(&mut app);
-    if !seen.iter().any(|r| matches!(r, ModReport::Disabled { .. })) {
+    if !seen.iter().any(|r| matches!(r, ModReport::Failed(_))) {
         seen.extend(next_reports(&mut app));
     }
     assert!(
-        seen.iter()
-            .any(|r| matches!(r, ModReport::Disabled { system, error, .. }
-            if system == "heal" && error.contains("fuel"))),
+        seen.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.system == "heal" && f.kind == ModFailureKind::OutOfFuel
+                && f.error.contains("fuel"))),
         "{seen:?}"
     );
 
@@ -556,7 +556,7 @@ fn mods_log_messages() {
     assert!(
         matches!(
             &reports[..],
-            [ModReport::Loaded { .. }, ModReport::Disabled { .. }]
+            [ModReport::Loaded { .. }, ModReport::Failed(_)]
         ),
         "{reports:?}"
     );
@@ -707,7 +707,10 @@ fn mod_resources_must_be_added_first() {
     );
     let reports = next_reports(&mut app);
     match &reports[..] {
-        [ModReport::Loaded { .. }, ModReport::Disabled { error, .. }] => {
+        [
+            ModReport::Loaded { .. },
+            ModReport::Failed(ModFailure { error, .. }),
+        ] => {
             assert!(error.contains("app.init_resource::<Lost>()"), "{error}")
         }
         r => panic!("{r:?}"),
@@ -1229,9 +1232,15 @@ fn a_panicking_mod_says_why_and_where() {
     match &reports[..] {
         [
             ModReport::Loaded { name, .. },
-            ModReport::Disabled { system, error, .. },
+            ModReport::Failed(ModFailure {
+                system,
+                error,
+                kind,
+                ..
+            }),
         ] => {
             assert_eq!(system, "pick");
+            assert_eq!(*kind, ModFailureKind::Panic);
             assert_eq!(
                 error,
                 &format!(
@@ -1277,4 +1286,144 @@ fn mods_use_text() {
         logs[0].1 == "hp 2.5;hp 7.0; 14" || logs[0].1 == "hp 7.0;hp 2.5; 14",
         "{logs:?}"
     );
+}
+
+/// The failures reported in the next `frames` frames: system, failures in a
+/// row, and what was done.
+fn failures(app: &mut App, frames: usize) -> Vec<(String, u32, FailureAction)> {
+    let mut out = Vec::new();
+    for _ in 0..frames {
+        app.update();
+        let reports: Vec<ModReport> = app
+            .world_mut()
+            .resource_mut::<bevy_ecs::message::Messages<ModReport>>()
+            .drain()
+            .collect();
+        for r in reports {
+            if let ModReport::Failed(f) = r {
+                out.push((f.system, f.in_a_row, f.action));
+            }
+        }
+    }
+    out
+}
+
+const FLAKY: &str = r#"
+fn heal(mut q: Query<&mut Health>) {
+    for mut h in &mut q {
+        h.0 += 1.0;
+    }
+}
+fn flaky(q: Query<&Health>) {
+    for h in &q {
+        if h.0 < 3.0 {
+            panic!("low: {}", h.0);
+        }
+    }
+}
+fn broken(q: Query<&Health>) {
+    let v: Vec<f32> = Vec::new();
+    info!("{}", v[0]);
+}
+pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, flaky, broken)); }
+"#;
+
+/// By default, a failed call is skipped, and a system failing 3 times in a
+/// row is disabled; the mod's other systems keep running.
+#[test]
+fn failing_systems_are_skipped_then_disabled() {
+    use FailureAction::*;
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(0.0)).id();
+    load_source(&mut app, FLAKY);
+    let seen = failures(&mut app, 8);
+    let of = |name: &str| -> Vec<(u32, FailureAction)> {
+        seen.iter()
+            .filter(|(s, ..)| s == name)
+            .map(|(_, n, a)| (*n, *a))
+            .collect()
+    };
+    // `flaky` fails twice, then works.
+    assert_eq!(of("flaky"), [(1, Skip), (2, Skip)], "{seen:?}");
+    assert_eq!(of("broken"), [(1, Skip), (2, Skip), (3, DisableSystem)]);
+    let before = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), before + 1.0);
+}
+
+/// The game's policy decides; `EnableMod` runs a disabled mod again.
+#[test]
+fn the_game_chooses_what_a_failure_does() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(10.0)).id();
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
+    load_source(&mut app, FLAKY);
+    let seen = failures(&mut app, 4);
+    assert_eq!(
+        seen,
+        [("broken".to_owned(), 1, FailureAction::DisableMod)],
+        "{seen:?}"
+    );
+    // Stopped: `heal` doesn't run either.
+    let stopped = health(&app, e);
+    failures(&mut app, 2);
+    assert_eq!(health(&app, e), stopped);
+
+    // Enabled again, with a policy of the game's own: panics stop only
+    // the system.
+    app.insert_resource(ModFailurePolicy::Custom(std::sync::Arc::new(
+        |f: &ModFailure| match f.kind {
+            ModFailureKind::Panic => FailureAction::DisableSystem,
+            _ => FailureAction::DisableMod,
+        },
+    )));
+    app.world_mut().write_message(EnableMod {
+        name: "playground/heal.ox".to_owned(),
+        system: None,
+    });
+    let seen = failures(&mut app, 3);
+    assert_eq!(
+        seen,
+        [("broken".to_owned(), 1, FailureAction::DisableSystem)],
+        "{seen:?}"
+    );
+    assert_eq!(health(&app, e), stopped + 3.0);
+}
+
+/// `RestartMod` runs a mod's `Startup` systems again.
+#[test]
+fn restarting_a_mod_runs_its_startup_again() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "fn start(mut s: ResMut<Score>) { s.added += 1; }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Startup, start); }",
+    );
+    next_reports(&mut app);
+    assert_eq!(app.world().resource::<Score>().added, 1);
+    app.world_mut().write_message(RestartMod {
+        name: "playground/heal.ox".to_owned(),
+    });
+    app.update();
+    assert_eq!(app.world().resource::<Score>().added, 2);
+}
+
+/// Allocating more than the mod may have is its own kind of failure, with
+/// Rust's message.
+#[test]
+fn running_out_of_memory_is_reported() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "fn grow(q: Query<&Health>) { let v: Vec<u8> = vec![0; 100000000]; info!(\"{}\", v.len()); }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, grow); }",
+    );
+    let reports = next_reports(&mut app);
+    match &reports[..] {
+        [ModReport::Loaded { .. }, ModReport::Failed(f)] => {
+            assert_eq!(f.kind, ModFailureKind::OutOfMemory, "{f:?}");
+            assert_eq!(f.error, "memory allocation of 100000000 bytes failed");
+        }
+        r => panic!("{r:?}"),
+    }
 }

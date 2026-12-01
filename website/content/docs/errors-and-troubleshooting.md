@@ -39,7 +39,12 @@ The function uses something that type-checks but that code generation doesn't su
 | `stack overflow: the calls go too deep` | Recursion that doesn't stop |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
-A failure disables the mod (`ModReport::Disabled` says which system and why); edit and reload it to run it again.
+Each failure is reported with `ModReport::Failed` (which system, what kind of failure, and why). By default the call is skipped, and a system that fails 3 times in a row is disabled while the rest of the mod keeps running; the game can choose otherwise (see [The sandbox](/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again, or the game can send `EnableMod`.
+
+| Error | Cause |
+|---|---|
+| `memory allocation of 100000000 bytes failed` | The mod asked for more memory than it may have (`RuntimeConfig::max_memory_bytes`, 64 MiB by default) |
+| `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call (`RuntimeConfig::fuel_per_instance`) |
 
 ## Problems in the game's bindings
 

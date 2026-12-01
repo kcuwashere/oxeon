@@ -453,6 +453,8 @@ pub fn generate(
             "log_arg" => (vec![ValType::I32, ValType::I64], vec![]),
             // site index
             "log" | "panic" => (vec![ValType::I32], vec![]),
+            // the allocation's size
+            "out_of_memory" => (vec![ValType::I32], vec![]),
             // site index; the text's address and length
             "format" => (vec![ValType::I32], vec![ValType::I64]),
             "log_save" | "log_restore" => (vec![], vec![]),

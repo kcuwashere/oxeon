@@ -59,7 +59,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 }
 ```
 
-`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or disabled after a failure.
+`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or a system that failed (why, and what the game's `ModFailurePolicy` did about it).
 
 ## Hot reload
 

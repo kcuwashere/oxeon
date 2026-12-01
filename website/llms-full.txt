@@ -381,7 +381,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 }
 ```
 
-`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or disabled after a failure.
+`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or a system that failed (why, and what the game's `ModFailurePolicy` did about it).
 
 ### Hot reload
 
@@ -1712,7 +1712,23 @@ A mod's only imports are the host functions listed in [WebAssembly compilation](
 
 ### When a mod fails
 
-A trap (a `panic!`, an out-of-range index, division by zero), running out of fuel or a host request that doesn't make sense disables that mod. The call that failed writes nothing back, its commands are dropped, and the game keeps running. `ModReport::Disabled` says which system failed and why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`); logs from before the failure are still shown.
+A call fails when it traps (a `panic!`, an out-of-range index, division by zero), runs out of fuel or memory, or asks the host for something that doesn't make sense. The call that failed writes nothing back and its commands are dropped, so the game is as it was before the call; logs from before the failure are still shown. The game keeps running.
+
+What happens next is the game's choice, with the `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`, or changed as the game runs):
+
+- `DisableSystemAfter(n)`, the default with 3: a failed call is skipped and the system runs again next frame; a system that fails `n` times in a row is disabled, and the mod's other systems keep running. A system that panics on the same data, or never finishes, stops after a few frames; one that failed once goes on.
+- `Always(action)`: the same action every time: `FailureAction::Skip`, `DisableSystem` or `DisableMod`.
+- `Custom(handler)`: the game decides each time, from the failure: the mod, the system, the kind, how many times in a row it failed.
+
+```rust
+app.insert_resource(ModFailurePolicy::Custom(Arc::new(|f: &ModFailure| match f.kind {
+    ModFailureKind::OutOfFuel => FailureAction::DisableMod,
+    _ if f.in_a_row >= 10 => FailureAction::DisableSystem,
+    _ => FailureAction::Skip,
+})));
+```
+
+Each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `OutOfFuel`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), how many times in a row and in all it has failed, and what was done. A failed `plugin` means nothing of the mod can run: skipped, it runs again next frame; otherwise the mod stops. The `EnableMod` message runs a disabled mod, or one of its systems, again; `RestartMod` also runs its `plugin` and `Startup` systems again. Reloading a mod starts its failure counts over.
 
 ### Determinism
 
@@ -1939,7 +1955,12 @@ The function uses something that type-checks but that code generation doesn't su
 | `stack overflow: the calls go too deep` | Recursion that doesn't stop |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
-A failure disables the mod (`ModReport::Disabled` says which system and why); edit and reload it to run it again.
+Each failure is reported with `ModReport::Failed` (which system, what kind of failure, and why). By default the call is skipped, and a system that fails 3 times in a row is disabled while the rest of the mod keeps running; the game can choose otherwise (see [The sandbox](https://oxeon.dev/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again, or the game can send `EnableMod`.
+
+| Error | Cause |
+|---|---|
+| `memory allocation of 100000000 bytes failed` | The mod asked for more memory than it may have (`RuntimeConfig::max_memory_bytes`, 64 MiB by default) |
+| `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call (`RuntimeConfig::fuel_per_instance`) |
 
 ### Problems in the game's bindings
 
@@ -2115,6 +2136,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Mods recover from failures, as the game chooses. A failed call (a panic, running out of fuel or memory, a trap) changes nothing, as before, but no longer has to stop the whole mod: the `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`) skips the call, disables the system or disables the mod, or a function of the game's decides. By default, a failed call is skipped and a system that fails 3 times in a row is disabled, while the mod's other systems keep running. **Breaking:** `ModReport::Disabled` is now `ModReport::Failed(ModFailure)`, sent for every failure with its kind (`Panic`, `OutOfFuel`, `OutOfMemory`, `Trap`, `Host`), how many times in a row it failed, and the action taken. The `EnableMod` and `RestartMod` messages run a disabled mod, or one system, again.
+- Running out of memory says so, in Rust's words (`memory allocation of 100000000 bytes failed`), instead of "the program panicked"; `RuntimeError::OutOfMemory`.
 - Faster compiles: the prelude is parsed once and kept for the compiles after it (a game's other mods, hot reloads, the playground), taking a small mod's compile from about 10 ms to 6.5 ms.
 - `rev()` on any iterator that gives values from both ends: `v.iter().rev()`, `into_iter().rev()`, `s.chars().rev()`, `bytes()`, the adapters `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain`, `enumerate`, `zip`, `take`, `skip` and `rev` of those, and your own types that implement `DoubleEndedIterator` (`next_back`). `rev()` on one that can't (`take_while`, your own iterator without `next_back`) is Rust's E0277.
 - `ExactSizeIterator`: `len()` on ranges, a `Vec`'s iterators and the adapters that keep a known length.
@@ -4885,7 +4908,7 @@ error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the i
 
 - With `oxeon run`, the error is printed and the command exits with status 1.
 - A standalone executable from `oxeon build` prints the error and exits with status 101, as a Rust program that panics does.
-- A mod is disabled, and the game keeps running. The system call that failed changes nothing in the game, and the game gets a report saying why.
+- In a game, the system call that failed changes nothing, and the game keeps running. The game gets a report saying why, and decides what happens next: by default the call is skipped, and a system that keeps failing (3 times in a row) is stopped while the rest of the mod runs on.
 
 ### Random numbers and determinism
 
@@ -4915,7 +4938,7 @@ A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabi
 
 - A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.
 - Fuel and a memory cap bound what a run can use.
-- A failing program stops by itself. A failing mod is disabled, and the game goes on.
+- A failing program stops by itself. A failing mod's call changes nothing, and the game decides whether the mod goes on.
 - `[sandbox]` in `oxeon.toml` sets all of this for a package.
 
 ## 18. Experimental features

@@ -244,8 +244,11 @@ impl ModInstance {
         let result = match result {
             Ok(r) => r,
             Err(e) => {
+                let out_of_memory = HostCall::out_of_memory_in(&self.state.borrow().calls);
                 return Err(if self.fuel_left().is_some_and(|f| f < 0) {
                     RuntimeError::OutOfFuel
+                } else if let Some(bytes) = out_of_memory {
+                    RuntimeError::OutOfMemory(bytes)
                 } else {
                     RuntimeError::Trap(crate::trap_message(&message(&e)))
                 });
@@ -582,6 +585,14 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             let mut state = s.borrow_mut();
             let args = std::mem::take(&mut state.log_args);
             state.calls.push(HostCall::Panic { site, args });
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "out_of_memory",
+        Closure::<dyn FnMut(u32)>::new(move |bytes| {
+            s.borrow_mut().calls.push(HostCall::OutOfMemory { bytes });
         })
         .into_js_value(),
     );

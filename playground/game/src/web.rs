@@ -12,15 +12,16 @@
 //!
 //! Events: `{"type": "bindings", "text": ..}` once, then for each mod
 //! `{"type": "loaded", "name", "systems"}`, `{"type": "compile_failed",
-//! "name", "errors", "kept_previous"}` or `{"type": "disabled", "name",
-//! "system", "error"}`, and `{"type": "log", "name", "level", "text"}` for
+//! "name", "errors", "kept_previous"}` or `{"type": "failed", "name",
+//! "system", "error", "in_a_row", "action"}` (`action` is `skip`,
+//! `disable_system` or `disable_mod`), and `{"type": "log", "name", "level", "text"}` for
 //! each message a mod logs (`level` is `trace`, `debug`, `info`, `warn`,
 //! `error`, `print` or `eprint`).
 
 use std::cell::RefCell;
 
 use bevy::prelude::*;
-use oxeon::{LoadModSource, ModLog, ModReport, OxeonBindings, UnloadMod};
+use oxeon::{FailureAction, LoadModSource, ModLog, ModReport, OxeonBindings, UnloadMod};
 use serde_json::json;
 use wasm_bindgen::prelude::*;
 
@@ -163,11 +164,15 @@ fn send_reports(mut reports: MessageReader<ModReport>) {
             } => json!({
                 "type": "compile_failed", "name": name, "errors": errors, "kept_previous": kept_previous,
             }),
-            ModReport::Disabled {
-                name,
-                system,
-                error,
-            } => json!({"type": "disabled", "name": name, "system": system, "error": error}),
+            ModReport::Failed(f) => json!({
+                "type": "failed", "name": f.name, "system": f.system, "error": f.error,
+                "in_a_row": f.in_a_row,
+                "action": match f.action {
+                    FailureAction::Skip => "skip",
+                    FailureAction::DisableSystem => "disable_system",
+                    FailureAction::DisableMod => "disable_mod",
+                },
+            }),
         });
     }
 }
