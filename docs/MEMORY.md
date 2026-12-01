@@ -1,0 +1,100 @@
+# Memory: plan
+
+How Oxeon comes to free memory and run destructors as Rust does: drop elaboration in MIR, `Drop` impls, and an allocator that frees, for programs that run for a long time. Mods keep the per-call arena. This is a plan; the roadmap tracks it in M2 (drop elaboration), M7 (the allocator) and M8 (`Rc`, `RefCell`).
+
+## Where things stand
+
+- **Memory comes from a per-call arena.**
+  - `__alloc(size, align)` (MIR's `Intrinsic::Alloc`) bumps the `oxeon_heap` global.
+  - The host resets that global before each call, so everything a call allocates is freed together when it returns.
+  - `Vec` and `String` grow by allocating a bigger buffer and copying; the old one stays until the call ends.
+- **Nothing is ever dropped.**
+  - MIR has one kind of statement, an assignment. It doesn't say where a value stops being used, or that it's destroyed.
+  - `impl Drop for T` type-checks (the name is accepted) but its `drop` never runs.
+- **Why it's been fine.** A mod system's call is short, and its data lives in components and resources, not in the heap. A program's `main` is one call, and the arena is freed when it returns.
+- **Where it isn't fine:**
+  - A program that runs for long (a loop in `main`, a server, a frame loop with `[run]`) grows until it runs out of memory.
+  - `Rc`, `RefCell`'s guards, `MutexGuard`, files and anything with a destructor can't work: they depend on `drop` running at the right time.
+  - Threads (THREADS.md) share memory that lives longer than any call.
+
+## Goals
+
+1. **Rust's drop semantics.** A value is dropped when it goes out of scope, in reverse order of declaration. Fields are dropped after the value's own `drop`, in declaration order. A moved-from value isn't dropped, and `std::mem::drop(x)` drops early. Code that relies on when `drop` runs behaves as in Rust.
+2. **Nothing for values that don't need it.** Numbers, `bool`, `char`, references, and structs, enums and tuples made only of those need no drop code. Most mod code compiles exactly as today.
+3. **Mods keep the arena.** It's the fastest allocator there is, and a call can't leak past its end. For mods, freeing is a no-op, except that `drop` impls run.
+4. **Programs get a freeing allocator** when they run long. Memory is reused, so a loop that allocates and drops doesn't grow.
+5. **Deterministic.** No garbage collector and no background work: drop runs exactly where Rust would run it.
+
+## 1. Drop elaboration in MIR
+
+- **What needs dropping.** A type needs drop if:
+  - it has an `impl Drop`;
+  - it owns memory (`Box<T>`, `Vec<T>`, `String`, `HashMap`, ...; the prelude's types say so through their own `Drop` impls);
+  - or any of its fields or variants' fields needs drop.
+  This is computed once per type, like layouts.
+- **Where drops go.** MIR gains a `Drop(place)` statement, inserted when building MIR:
+  - **Scope ends:** at the end of a block, for its variables in reverse order, and on every way out of it (`return`, `break`, `continue`, `?`).
+  - **Temporaries:** at the end of the statement that made them, as Rust does. Those in a `let`'s initializer live as long as the variable when it borrows them.
+  - **Assignments:** `x = y` drops `x`'s old value first, unless `x` is uninitialized.
+  - **Partial moves:** after `let a = s.field;`, only the fields of `s` that weren't moved are dropped.
+- **Drop flags.**
+  - A variable that's moved on only some paths (`if c { consume(x) }`) gets a flag, set when it's initialized and cleared when it's moved.
+  - The drop at the end of the scope checks the flag.
+  - The borrow checker already works out, at each point, which places may be moved. Elaboration uses the same dataflow, so a flag is only added where a place is maybe-moved, not everywhere.
+- **Panics.** Oxeon panics don't unwind, so drops don't run on a panic (as Rust with `panic = "abort"`). For mods, the arena frees everything anyway.
+  - `catch_unwind` already restores the stack. Values in the frames it skips aren't dropped, which is a documented difference from Rust.
+  - Unwinding with landing pads may come later; it isn't needed for memory.
+
+## 2. `Drop` impls
+
+- **`impl Drop for T`'s `drop(&mut self)`** runs where elaboration puts `Drop(place)`, then the fields' drops run.
+- **Rust's errors:**
+  - calling `x.drop()` directly is E0040, with the fix `drop(x)`;
+  - a type that's both `Copy` and `Drop` is E0184;
+  - a `Drop` impl for a type with fewer generic bounds than the type itself is E0367.
+- **`std::mem::drop(x)`** is an ordinary function in the prelude (`fn drop<T>(_x: T) {}`): moving `x` into it ends its scope there. `std::mem::forget(x)` moves it without dropping it.
+- **Mods' systems.** A mod's own component and resource types don't run `drop` when the game removes them: the game holds their bytes, not Oxeon values. That's documented. A `Drop` impl on such a type is a warning.
+
+## 3. Memory the prelude's types own
+
+- **`Box`, `Vec`, `String` and `HashMap` implement `Drop`:** dropping one frees its buffer through a new intrinsic, `__free(ptr, size, align)`. `Vec<T>`'s drop also drops its elements when `T` needs drop.
+- **`Vec` and `String` free the old buffer when they grow.**
+- **Under the arena, `__free` is a no-op,** except when the block being freed is the last one allocated: then the arena's top moves back. That cheaply reclaims the common "grow, then grow again" pattern even in mods.
+
+## 4. A freeing allocator for programs
+
+- **Which allocator.** It's chosen per module when it's compiled. Mods, and programs that make one call (`oxeon run` without `--frames`, an executable without `[run]`), use the arena. Long-running programs, those with `[run]` frame loops or `fuel = "unlimited"` (PROGRAMS.md), use the free-list allocator.
+- **What it is.** Written in Oxeon, in the prelude, so it's tested like any other code:
+  - size classes (16, 32, 64, ... bytes) with a free list each, for small blocks;
+  - a first-fit list with coalescing, for larger ones;
+  - growing memory with `memory.grow`, which never shrinks, as in Rust's `wasm32` targets.
+- **The sandbox.** The memory limit still applies. Running out ends the call with `OutOfMemory`, as today.
+- **Threads** need it to be thread-safe: a lock first, then per-thread caches (THREADS.md step 3).
+- **Checking it.**
+  - Tests compile programs with an allocation counter (a debug build of the allocator) and assert that a loop which allocates and drops stays flat.
+  - A leak check on exit, in tests, reports blocks still allocated.
+
+## 5. What it unlocks
+
+- **`Rc<T>` and `Weak<T>`,** with reference counts and `Drop`; `Cell<T>` and `RefCell<T>` (whose `Ref`/`RefMut` guards release the borrow in `drop`).
+- **Long-running programs:** PROGRAMS.md's `[run]` frame loops and `fuel = "unlimited"`.
+- **Threads' `Arc`, `Mutex` and `MutexGuard`** (THREADS.md).
+- **Files and other OS handles** that close on drop (STD.md, WASI).
+
+## Costs
+
+- **Code size and speed.** Drop calls are only inserted for types that need drop, so arithmetic-heavy code, the common case for mods, doesn't change. Code that uses `Vec` and `String` gains a call where each goes out of scope. Under the arena, that call is cheap.
+- **Compile time.** Elaboration is one more pass over MIR, with the borrow checker's move dataflow reused. It only runs on functions that are compiled.
+
+## Order
+
+1. **Elaboration, with nothing to drop yet:** `needs_drop`, the `Drop(place)` statement, scope ends, temporaries, assignments and drop flags. Tested by checking where drops land in MIR (`oxeon_mir::pretty`), against what rustc does for the same code.
+2. **`Drop` impls run:** user `drop`, field drops, `std::mem::drop` and `forget`; E0040, E0184, E0367.
+3. **`__free` and the prelude's types' `Drop`:** freeing under the arena (no-op, or moving its top back), and `Vec`/`String` freeing old buffers when they grow.
+4. **The free-list allocator** for long-running programs, chosen per module; allocation-count and leak tests.
+5. **`Rc`, `Weak`, `Cell`, `RefCell`** (STD.md step 10), then PROGRAMS.md's long-running programs, then threads.
+
+## Open questions
+
+- Whether `catch_unwind` should run the drops of the frames it skips, as Rust does. That needs landing pads in code generation: more code at every call that can panic.
+- Whether mods should ever use the free-list allocator, for a mod that builds large temporary structures in one call. The arena with "free the last block" may be enough; measure first.
