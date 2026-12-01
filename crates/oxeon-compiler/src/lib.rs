@@ -258,7 +258,6 @@ fn compile_own(
     options: &Options,
     locate: &dyn Fn(u32) -> String,
 ) -> Result<Compiled, Vec<Diagnostic>> {
-    let text = format!("{source}\n{}{prelude}", core_prelude());
     let end = source.len() as u32;
     let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {
         diagnostics
@@ -282,7 +281,7 @@ fn compile_own(
             })
             .collect()
     };
-    match compile_text(&text, source.len(), options) {
+    match compile_parts(source, prelude, options) {
         Ok(mut compiled) => {
             compiled.warnings = remap(compiled.warnings);
             locate_panics(&mut compiled.log_sites, end, locate);
@@ -418,28 +417,136 @@ fn collect_fns<'a>(items: &'a [ast::Item], prefix: &str, out: &mut Vec<(String, 
 }
 
 /// Compiles `source`, whose first `own_len` bytes are the mod's own code.
-fn compile_text(
+/// The preludes (the core one, then the host's), parsed as if they came
+/// at `base` in the program's text.
+struct PreludeParse {
+    base: usize,
+    host: String,
+    /// Lent out (`None`) while a compile uses them.
+    items: Option<Vec<ast::Item>>,
+    diagnostics: Vec<Diagnostic>,
+}
+
+/// How many placements of the preludes are kept parsed: a game's host
+/// prelude doesn't change, and `base` only takes a few values.
+const PRELUDE_PARSES: usize = 8;
+
+/// The parsed preludes, most recently used last.
+static PRELUDES: std::sync::Mutex<Vec<PreludeParse>> = std::sync::Mutex::new(Vec::new());
+
+/// Where the preludes start in a program's text: past the program, at a
+/// power of two, so that programs of similar sizes share one parse.
+fn prelude_base(source_len: usize) -> usize {
+    (source_len + 1).next_power_of_two().max(4096)
+}
+
+/// The preludes' items parsed at `base`, and their diagnostics: from the
+/// cache when they're there (parsing them is most of a small program's
+/// compile), to be given back with [`return_preludes`].
+fn take_preludes(base: usize, host: &str) -> (Vec<ast::Item>, Vec<Diagnostic>) {
+    {
+        let mut cache = PRELUDES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(i) = cache
+            .iter()
+            .position(|p| p.base == base && p.host == host && p.items.is_some())
+        {
+            let mut entry = cache.remove(i);
+            let items = entry.items.take().unwrap_or_default();
+            let diagnostics = entry.diagnostics.clone();
+            cache.push(entry);
+            return (items, diagnostics);
+        }
+    }
+    // Spaces up to `base` put the spans where they are after the program.
+    let text = format!("{}{}{host}", " ".repeat(base), core_prelude());
+    let parsed = oxeon_syntax::parse(&text);
+    (parsed.file.items, parsed.diagnostics)
+}
+
+/// Gives the preludes' items back to the cache after a compile.
+fn return_preludes(base: usize, host: &str, items: Vec<ast::Item>, diagnostics: Vec<Diagnostic>) {
+    let mut cache = PRELUDES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = cache
+        .iter_mut()
+        .find(|p| p.base == base && p.host == host && p.items.is_none())
+    {
+        entry.items = Some(items);
+        return;
+    }
+    if cache.iter().any(|p| p.base == base && p.host == host) {
+        // Another compile parsed them too, and gave them back first.
+        return;
+    }
+    if cache.len() >= PRELUDE_PARSES {
+        // The least recently used one that isn't lent out.
+        if let Some(i) = cache.iter().position(|p| p.items.is_some()) {
+            cache.remove(i);
+        } else {
+            return;
+        }
+    }
+    cache.push(PreludeParse {
+        base,
+        host: host.to_owned(),
+        items: Some(items),
+        diagnostics,
+    });
+}
+
+/// Parses `source` and puts the preludes after it, then compiles that.
+fn compile_parts(
+    source: &str,
+    prelude: &str,
+    options: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let base = prelude_base(source.len());
+    let (prelude_items, prelude_diagnostics) = take_preludes(base, prelude);
+    let parsed = oxeon_syntax::parse(source);
+    let own_items = parsed.file.items.len();
+    let mut diagnostics = parsed.diagnostics;
+    diagnostics.extend(prelude_diagnostics.iter().cloned());
+    // The program's items, then the preludes'.
+    let mut items = prelude_items;
+    items.splice(0..0, parsed.file.items);
+    let file = ast::SourceFile {
+        attrs: parsed.file.attrs,
+        items,
+    };
+    // Resolve names only once the file parses; errors in a half-parsed file
+    // would mostly be follow-on noise.
+    let result = if diagnostics.is_empty() {
+        let mut text = String::with_capacity(base + core_prelude().len() + prelude.len());
+        text.push_str(source);
+        text.push('\n');
+        text.extend(std::iter::repeat_n(' ', base - source.len() - 1));
+        text.push_str(core_prelude());
+        text.push_str(prelude);
+        compile_file(&file, &text, source.len(), options)
+    } else {
+        Err(diagnostics
+            .into_iter()
+            .filter(|d| d.severity == Severity::Error)
+            .collect())
+    };
+    let mut items = file.items;
+    items.drain(..own_items);
+    return_preludes(base, prelude, items, prelude_diagnostics);
+    result
+}
+
+fn compile_file(
+    file: &ast::SourceFile,
     source: &str,
     own_len: usize,
     options: &Options,
 ) -> Result<Compiled, Vec<Diagnostic>> {
-    let parsed = oxeon_syntax::parse(source);
-    let diagnostics = parsed.diagnostics;
-    // Resolve names only once the file parses; errors in a half-parsed file
-    // would mostly be follow-on noise.
-    if !diagnostics.is_empty() {
-        return Err(diagnostics
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect());
-    }
-    let resolution = oxeon_types::resolve(&parsed.file, source);
-    let types = oxeon_types::check_with(&parsed.file, &resolution, Some(own_len as u32));
+    let resolution = oxeon_types::resolve(file, source);
+    let types = oxeon_types::check_with(file, &resolution, Some(own_len as u32));
     let mut diagnostics = resolution.diagnostics.clone();
-    primitive_impls(&parsed.file.items, own_len, &mut diagnostics);
+    primitive_impls(&file.items, own_len, &mut diagnostics);
     diagnostics.extend(types.diagnostics.iter().cloned());
     diagnostics.extend(oxeon_types::features::check(
-        &parsed.file,
+        file,
         source,
         &resolution,
         &types,
@@ -453,15 +560,15 @@ fn compile_text(
         return Err(errors);
     }
     // Ownership and borrowing, as in Rust.
-    let cx = oxeon_mir::Context::new(&parsed.file, &resolution, &types);
-    let borrow_errors = oxeon_mir::borrowck_file(&cx, &parsed.file, own_len);
+    let cx = oxeon_mir::Context::new(file, &resolution, &types);
+    let borrow_errors = oxeon_mir::borrowck_file(&cx, file, own_len);
     if !borrow_errors.is_empty() {
         return Err(borrow_errors);
     }
-    let output = oxeon_codegen::generate(&parsed.file, &resolution, &types, own_len);
+    let output = oxeon_codegen::generate(file, &resolution, &types, own_len);
     let mut declared = Vec::new();
     declared_types(
-        &parsed.file.items,
+        &file.items,
         source,
         own_len,
         "",
@@ -488,6 +595,44 @@ mod tests {
     // runtime's web backend: `wasm-bindgen-test`.
     #[cfg(target_arch = "wasm32")]
     use wasm_bindgen_test::wasm_bindgen_test as test;
+
+    /// Compiles from a cached parse of the preludes give the same module
+    /// as the first, whatever the program's size, host prelude or thread.
+    #[test]
+    fn the_parsed_preludes_are_reused() {
+        let host = "pub struct Score { pub v: i32 }\n";
+        let small = "pub fn f() -> i32 { let v = vec![1, 2]; v.iter().sum() }".to_owned();
+        // Past 4096 bytes, the preludes go at another place.
+        let big = format!("{small}\n{}", "// padding\n".repeat(600));
+        let uses_host = "pub fn g(s: Score) -> i32 { s.v }".to_owned();
+        let cases = [
+            (small.clone(), ""),
+            (big, ""),
+            (small, host),
+            (uses_host.clone(), host),
+        ];
+        let compile = |(src, prelude): &(String, &str)| {
+            super::compile_with_prelude(src, prelude)
+                .unwrap_or_else(|e| panic!("{e:#?}"))
+                .wasm
+        };
+        let first: Vec<Vec<u8>> = cases.iter().map(compile).collect();
+        for _ in 0..2 {
+            for (case, wasm) in cases.iter().zip(&first) {
+                assert!(compile(case) == *wasm);
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| {
+                    for (case, wasm) in cases.iter().zip(&first) {
+                        assert!(compile(case) == *wasm);
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn lex_errors_fail_compilation() {

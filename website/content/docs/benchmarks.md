@@ -14,22 +14,22 @@ How long compiling a mod takes, with the Bevy prelude, as a game compiles it whe
 
 | Source | Lines | Time |
 |---|---|---|
-| `docs/poison.ox` | 46 | 9.51 ms |
-| `docs/regen.ox` | 16 | 9.30 ms |
-| `docs/spawner.ox` | 26 | 9.41 ms |
-| `mods/broken.ox` | 5 | 9.04 ms |
-| `mods/changes.ox` | 28 | 9.35 ms |
-| `mods/commands.ox` | 27 | 9.52 ms |
-| `mods/messages.ox` | 36 | 9.47 ms |
-| `mods/option.ox` | 16 | 9.86 ms |
-| `mods/poison.ox` | 28 | 9.30 ms |
-| `mods/regen.ox` | 17 | 9.15 ms |
-| `mods/spin.ox` | 12 | 9.17 ms |
-| `mods/tiers.ox` | 34 | 9.23 ms |
-| `mods/lists.ox` | 40 | 9.59 ms |
-| `mods/regen.ox` | 10 | 9.30 ms |
+| `docs/poison.ox` | 46 | 6.67 ms |
+| `docs/regen.ox` | 16 | 6.49 ms |
+| `docs/spawner.ox` | 26 | 6.70 ms |
+| `mods/broken.ox` | 5 | 6.41 ms |
+| `mods/changes.ox` | 28 | 6.51 ms |
+| `mods/commands.ox` | 27 | 6.57 ms |
+| `mods/messages.ox` | 36 | 6.46 ms |
+| `mods/option.ox` | 16 | 6.52 ms |
+| `mods/poison.ox` | 28 | 6.57 ms |
+| `mods/regen.ox` | 17 | 6.66 ms |
+| `mods/spin.ox` | 12 | 6.66 ms |
+| `mods/tiers.ox` | 34 | 6.68 ms |
+| `mods/lists.ox` | 40 | 6.77 ms |
+| `mods/regen.ox` | 10 | 6.47 ms |
 
-Compiling takes about 9 ms whatever the mod's size: most of it is the prelude, which is parsed and resolved again for every mod. Of a small program's 10 ms, parsing the prelude takes about 3.5 ms, resolving names 3 ms, and type checking under 2 ms (the prelude's functions are only type-checked when the program uses them). The prelude has grown a lot (text, the math library, `std::fmt`, `std::cmp`, `From`, `HashMap` and `HashSet`, all written in Oxeon), so caching the parsed and resolved prelude across compiles is the next step; since the time hardly depends on the mod, most of it would go. Even now, compiling is fast enough to recompile on every keystroke, which is what the [playground](/play/) does.
+Compiling takes about 6.5 ms whatever the mod's size (these times are from just after 0.0.9). The prelude is parsed once and kept: a game parses it with its first mod, and every compile after that (another mod, or the same one changed) starts from the parsed prelude; that took a small mod from about 10 ms to 6.5 ms. What's left is mostly the prelude too: resolving its names takes about 4 ms, and type checking under 2 ms (the prelude's functions are only type-checked when the program uses them). Resolving the prelude once as well is the next step. Even now, compiling is fast enough to recompile on every keystroke, which is what the [playground](/play/) does.
 
 ## Running
 

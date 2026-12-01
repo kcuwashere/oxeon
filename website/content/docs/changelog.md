@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Faster compiles: the prelude is parsed once and kept for the compiles after it (a game's other mods, hot reloads, the playground), taking a small mod's compile from about 10 ms to 6.5 ms.
 - `rev()` on any iterator that gives values from both ends: `v.iter().rev()`, `into_iter().rev()`, `s.chars().rev()`, `bytes()`, the adapters `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain`, `enumerate`, `zip`, `take`, `skip` and `rev` of those, and your own types that implement `DoubleEndedIterator` (`next_back`). `rev()` on one that can't (`take_while`, your own iterator without `next_back`) is Rust's E0277.
 - `ExactSizeIterator`: `len()` on ranges, a `Vec`'s iterators and the adapters that keep a known length.
 - `collect()` into `Option<Vec<T>>` (`None` at the first `None`) and `Result<Vec<T>, E>` (the first `Err`), or `Option`/`Result` of any other `FromIterator`: `collect::<Result<Vec<_>, _>>()?`.
