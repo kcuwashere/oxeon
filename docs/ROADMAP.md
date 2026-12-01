@@ -175,3 +175,31 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The extension is published to the VS Code Marketplace and Open VSX by a release workflow
 - [ ] Test runner
 - [ ] Deterministic execution profile
+
+## M7: Threads
+
+> Mod systems in parallel under Bevy's scheduler, and `std::thread` for programs ([THREADS.md](THREADS.md)).
+
+- [ ] Mod systems as real Bevy systems (M4), so Bevy runs them in parallel with the game's and each other's
+- [ ] A pool of instances per mod, so two systems of one mod run at once
+- [ ] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
+- [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena
+- [ ] `Send` and `Sync` in the type checker
+- [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
+- [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability
+- [ ] Parallel queries in mods (`par_iter`)
+- [ ] Threads in the browser (Web Workers, cross-origin isolation)
+
+## M8: Standard library
+
+> Rust's `std` with Rust's paths; the operating system for programs, behind capabilities; mods stay sandboxed ([STD.md](STD.md)).
+
+- [ ] The prelude as `core`, `alloc` and `std` modules with Rust's paths, so `use std::...` resolves
+- [ ] `alloc`: `HashMap` (M3), `HashSet`, `BTreeMap`, `VecDeque`, `BinaryHeap`, `Rc`
+- [ ] Pure `std`: `Duration`, `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
+- [ ] WASI for programs (`wasmtime-wasi`), with capabilities scoped in `[sandbox]` (`fs`, `env`, `net`, `clock`, `stdin`, `args`, `process`) and checked when a module loads
+- [ ] Mods refused the OS layer by the compiler, the runtime and the plugin
+- [ ] `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}`, `std::process::exit`
+- [ ] `std::fs`
+- [ ] `std::net` and `std::process::Command`
+- [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)

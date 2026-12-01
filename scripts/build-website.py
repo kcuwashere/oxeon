@@ -378,8 +378,10 @@ def roadmap_html() -> str:
     for m in roadmap_milestones():
         total = m["done"] + len(m["todo"])
         cls = "done" if not m["todo"] else "planned" if not m["done"] else "current"
-        progress = f"all {total} done" if not m["todo"] else f"{m['done']} of {total} done"
-        detail = f"{inline(m['summary'].rstrip('.'))}. {progress.capitalize()}"
+        progress = f"all {total} done" if not m["todo"] else f"{total} items planned" if not m["done"] else f"{m['done']} of {total} done"
+        # Links to the plans next to the roadmap.
+        summary = re.sub(r"\]\(([A-Z]+\.md)\)", rf"]({REPO}/blob/main/docs/\1)", m["summary"].rstrip("."))
+        detail = f"{inline(summary)}. {progress.capitalize()}"
         if m["todo"]:
             # The first open item, up to its details in parentheses.
             nxt = re.split(r" \(", m["todo"][0], maxsplit=1)[0]
