@@ -75,6 +75,92 @@ impl<T> Option<T> {
     pub fn is_some_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Some(v) => f(v), None => false } }
     /// This, or `f()` if this is `None`.
     pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> { match self { Some(v) => Some(v), None => f() } }
+    /// The value; stops the program with `message` if this is `None`.
+    pub fn expect(self, message: &str) -> T { match self { Some(v) => v, None => panic!("{}", message) } }
+    /// `f(value)`, or `default()` if this is `None`.
+    pub fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U { match self { Some(v) => f(v), None => default() } }
+    /// Whether this is `None`, or `f(value)` holds.
+    pub fn is_none_or<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Some(v) => f(v), None => true } }
+    /// This, if it's `Some` and `predicate(&value)` holds; else `None`.
+    pub fn filter<P: FnOnce(&T) -> bool>(self, predicate: P) -> Option<T> {
+        match self { Some(v) => if predicate(&v) { Some(v) } else { None }, None => None }
+    }
+    /// This, or `other` if this is `None`.
+    pub fn or(self, other: Option<T>) -> Option<T> { match self { Some(v) => Some(v), None => other } }
+    /// The one that's `Some`, if exactly one is.
+    pub fn xor(self, other: Option<T>) -> Option<T> {
+        match self { Some(v) => match other { Some(_) => None, None => Some(v) }, None => other }
+    }
+    /// `other`, if this is `Some`; else `None`.
+    pub fn and<U>(self, other: Option<U>) -> Option<U> { match self { Some(_) => other, None => None } }
+    /// Both values, if both are `Some`.
+    pub fn zip<U>(self, other: Option<U>) -> Option<(T, U)> {
+        match self { Some(a) => match other { Some(b) => Some((a, b)), None => None }, None => None }
+    }
+    /// A reference to the value, if any.
+    pub fn as_ref(&self) -> Option<&T> { match self { Some(v) => Some(v), None => None } }
+    /// A mutable reference to the value, if any.
+    pub fn as_mut(&mut self) -> Option<&mut T> { match self { Some(v) => Some(v), None => None } }
+    /// Puts `value` in, giving back the old value.
+    pub fn replace(&mut self, value: T) -> Option<T> {
+        let old = self.take();
+        *self = Some(value);
+        old
+    }
+    /// Puts `value` in, and gives a reference to it.
+    pub fn insert(&mut self, value: T) -> &mut T {
+        *self = Some(value);
+        match self { Some(v) => v, None => unreachable!() }
+    }
+    /// The value, putting `value` in first if this is `None`.
+    pub fn get_or_insert(&mut self, value: T) -> &mut T {
+        if self.is_none() {
+            *self = Some(value);
+        }
+        match self { Some(v) => v, None => unreachable!() }
+    }
+    /// The value, putting `f()` in first if this is `None`.
+    pub fn get_or_insert_with<F: FnOnce() -> T>(&mut self, f: F) -> &mut T {
+        if self.is_none() {
+            *self = Some(f());
+        }
+        match self { Some(v) => v, None => unreachable!() }
+    }
+    /// Calls `f` with a reference to the value, if any, and gives this back.
+    pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Option<T> {
+        if let Some(v) = &self {
+            f(v);
+        }
+        self
+    }
+    /// An iterator over a reference to the value: none or one.
+    pub fn iter(&self) -> iter::OptionIter<&T> { iter::OptionIter { item: self.as_ref() } }
+    /// An iterator over a mutable reference to the value: none or one.
+    pub fn iter_mut(&mut self) -> iter::OptionIter<&mut T> { iter::OptionIter { item: self.as_mut() } }
+    /// An iterator over the value: none or one.
+    pub fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self } }
+}
+
+impl<T> Option<Option<T>> {
+    /// The inner `Option`, or `None`.
+    pub fn flatten(self) -> Option<T> { match self { Some(inner) => inner, None => None } }
+}
+
+impl<'a, T: Copy> Option<&'a T> {
+    /// A copy of the value.
+    pub fn copied(self) -> Option<T> { match self { Some(v) => Some(*v), None => None } }
+}
+
+impl<'a, T: Clone> Option<&'a T> {
+    /// A clone of the value.
+    pub fn cloned(self) -> Option<T> { match self { Some(v) => Some(v.clone()), None => None } }
+}
+
+impl<T, E> Option<Result<T, E>> {
+    /// `Ok(Some(value))`, `Err(error)`, or `Ok(None)`.
+    pub fn transpose(self) -> Result<Option<T>, E> {
+        match self { Some(Ok(v)) => Ok(Some(v)), Some(Err(e)) => Err(e), None => Ok(None) }
+    }
 }
 
 impl<T, E> Result<T, E> {
@@ -102,6 +188,66 @@ impl<T, E> Result<T, E> {
     pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, f: F) -> Result<U, E> { match self { Ok(v) => f(v), Err(e) => Err(e) } }
     /// The value, or `f(error)`.
     pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T { match self { Ok(v) => v, Err(e) => f(e) } }
+    /// Whether this is `Ok` and `f(value)` holds.
+    pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Ok(v) => f(v), Err(_) => false } }
+    /// Whether this is `Err` and `f(error)` holds.
+    pub fn is_err_and<F: FnOnce(E) -> bool>(self, f: F) -> bool { match self { Ok(_) => false, Err(e) => f(e) } }
+    /// References to the value or the error.
+    pub fn as_ref(&self) -> Result<&T, &E> { match self { Ok(v) => Ok(v), Err(e) => Err(e) } }
+    /// Mutable references to the value or the error.
+    pub fn as_mut(&mut self) -> Result<&mut T, &mut E> { match self { Ok(v) => Ok(v), Err(e) => Err(e) } }
+    /// `f(value)`, or `default` if this is `Err`.
+    pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Ok(v) => f(v), Err(_) => default } }
+    /// `f(value)`, or `default(error)`.
+    pub fn map_or_else<U, D: FnOnce(E) -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U { match self { Ok(v) => f(v), Err(e) => default(e) } }
+    /// `other`, if this is `Ok`; else this error.
+    pub fn and<U>(self, other: Result<U, E>) -> Result<U, E> { match self { Ok(_) => other, Err(e) => Err(e) } }
+    /// This, or `other` if this is `Err`.
+    pub fn or<G>(self, other: Result<T, G>) -> Result<T, G> { match self { Ok(v) => Ok(v), Err(_) => other } }
+    /// This, or `f(error)` if this is `Err`.
+    pub fn or_else<G, F: FnOnce(E) -> Result<T, G>>(self, f: F) -> Result<T, G> { match self { Ok(v) => Ok(v), Err(e) => f(e) } }
+    /// Calls `f` with a reference to the value, if any, and gives this back.
+    pub fn inspect<F: FnOnce(&T)>(self, f: F) -> Result<T, E> {
+        if let Ok(v) = &self {
+            f(v);
+        }
+        self
+    }
+    /// Calls `f` with a reference to the error, if any, and gives this back.
+    pub fn inspect_err<F: FnOnce(&E)>(self, f: F) -> Result<T, E> {
+        if let Err(e) = &self {
+            f(e);
+        }
+        self
+    }
+    /// An iterator over a reference to the value: none or one.
+    pub fn iter(&self) -> iter::OptionIter<&T> { iter::OptionIter { item: self.as_ref().ok() } }
+    /// An iterator over the value: none or one.
+    pub fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self.ok() } }
+}
+
+
+impl<T, E: crate::std::fmt::Debug> Result<T, E> {
+    /// The value; stops the program with `message: {error:?}` if this is
+    /// `Err`, as Rust says it.
+    pub fn expect(self, message: &str) -> T { match self { Ok(v) => v, Err(e) => panic!("{}: {:?}", message, e) } }
+}
+
+impl<'a, T: Copy, E> Result<&'a T, E> {
+    /// A copy of the value.
+    pub fn copied(self) -> Result<T, E> { match self { Ok(v) => Ok(*v), Err(e) => Err(e) } }
+}
+
+impl<'a, T: Clone, E> Result<&'a T, E> {
+    /// A clone of the value.
+    pub fn cloned(self) -> Result<T, E> { match self { Ok(v) => Ok(v.clone()), Err(e) => Err(e) } }
+}
+
+impl<T, E> Result<Option<T>, E> {
+    /// `Some(Ok(value))`, `Some(Err(error))`, or `None`.
+    pub fn transpose(self) -> Option<Result<T, E>> {
+        match self { Ok(Some(v)) => Some(Ok(v)), Ok(None) => None, Err(e) => Some(Err(e)) }
+    }
 }
 
 /// A list that grows (Rust's `Vec`). Its memory lasts for the system call

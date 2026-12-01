@@ -4,22 +4,22 @@
 # `tests/std_coverage.rs` checks each status; the standard library page
 # shows the table (scripts/build-website.py).
 option	missing		let o = Some(3); let _ = o.map(|x| x + 1).unwrap_or_default();
-option	missing		let o = Some(3); let _ = o.filter(|x| *x > 1).is_none();
-option	missing		let mut o = Some(3); let _ = o.take(); let _ = o.replace(4);
-option	missing		let o = Some(3); let _ = o.xor(None::<i32>).or(Some(1)).zip(Some(2));
-option	missing		let o: Option<Option<i32>> = Some(Some(1)); let _ = o.flatten();
-option	missing		let o = Some(3); let _ = o.as_ref().copied();
-option	missing		let mut o = Some(3); if let Some(x) = o.as_mut() { *x += 1; }
-option	missing		let mut o: Option<i32> = None; let _ = o.get_or_insert(5);
+option	ok		let o = Some(3); let _ = o.filter(|x| *x > 1).is_none();
+option	ok		let mut o = Some(3); let _ = o.take(); let _ = o.replace(4);
+option	ok		let o = Some(3); let _ = o.xor(None::<i32>).or(Some(1)).zip(Some(2));
+option	ok		let o: Option<Option<i32>> = Some(Some(1)); let _ = o.flatten();
+option	ok		let o = Some(3); let _ = o.as_ref().copied();
+option	ok		let mut o = Some(3); if let Some(x) = o.as_mut() { *x += 1; }
+option	ok		let mut o: Option<i32> = None; let _ = o.get_or_insert(5);
 option	ok		let o = Some(3); let _ = o.ok_or("e").and_then(|x| Ok::<i32, &str>(x));
-option	missing		let o = Some(3); let _ = o.iter().count();
-option	missing		let o = Some(3); let _ = o.is_some_and(|x| x > 2) && o.is_none_or(|x| x > 0);
+option	ok		let o = Some(3); let _ = o.iter().count();
+option	ok		let o = Some(3); let _ = o.is_some_and(|x| x > 2) && o.is_none_or(|x| x > 0);
 result	ok		let r: Result<i32, String> = Ok(1); let _ = r.map_err(|e| e.len()).unwrap_or_else(|_| 0);
-result	missing		let r: Result<i32, String> = Ok(1); let _ = r.as_ref().ok();
-result	missing		let r: Result<i32, String> = Ok(1); let _ = r.is_ok_and(|x| *x > 0);
+result	ok		let r: Result<i32, String> = Ok(1); let _ = r.as_ref().ok();
+result	ok		let r: Result<i32, String> = Ok(1); let _ = r.is_ok_and(|x| x > 0);
 result	missing		let r: Result<i32, String> = Ok(1); let _ = r.unwrap_or_default();
-result	missing		let r: Result<Option<i32>, String> = Ok(Some(1)); let _ = r.transpose();
-result	missing		let r: Result<i32, String> = Ok(1); let _ = r.iter().count();
+result	ok		let r: Result<Option<i32>, String> = Ok(Some(1)); let _ = r.transpose();
+result	ok		let r: Result<i32, String> = Ok(1); let _ = r.iter().count();
 vec	ok		let mut v = vec![3, 1, 2]; v.sort(); v.dedup(); let _ = v.contains(&1);
 vec	missing		let mut v = vec![1, 2, 3]; let _: Vec<i32> = v.drain(..2).collect();
 vec	missing		let mut v = vec![1, 2, 3]; let _ = v.split_off(1);
@@ -30,13 +30,13 @@ vec	missing		let mut v = vec![1, 2, 3]; v.extend_from_slice(&[4, 5]);
 vec	missing		let mut v = vec![1, 2, 3]; v.rotate_left(1);
 vec	missing		let mut v = vec![1, 2, 3]; v.fill(0);
 vec	ok		let v = vec![1, 2, 3]; let _ = v.iter().rev().skip(1).collect::<Vec<_>>();
-vec	missing		let v = vec![1, 2, 3]; let _ = v.first().zip(v.last());
+vec	ok		let v = vec![1, 2, 3]; let _ = v.first().zip(v.last());
 vec	missing		let mut v = vec![1, 2, 3]; v.retain_mut(|x| { *x += 1; *x > 2 });
 vec	missing		let v = vec![1, 2, 3]; let _ = v.chunks_exact(2).count();
 vec	ok		let v = vec![1, 2, 3]; let _ = v.iter().position(|&x| x == 2);
 vec	ok		let mut v = vec![3, 1, 2]; v.sort_by(|a, b| b.cmp(a)); v.reverse();
 vec	missing		let v = vec![1, 2, 3]; let _ = v.starts_with(&[1]);
-vec	missing		let v = vec![1, 2, 3]; let _ = v.iter().max().copied();
+vec	ok		let v = vec![1, 2, 3]; let _ = v.iter().max().copied();
 vec	missing		let mut v = vec![1, 2, 3]; let _ = v.iter_mut().for_each(|x| *x *= 2);
 vec	ok		let v: Vec<i32> = Vec::with_capacity(4); let _ = v.is_empty();
 vec	missing		let v = vec![1, 2, 3]; let _ = v.repeat(2);

@@ -153,7 +153,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - Rust's paths for everything in the prelude, as re-exports (as Rust's prelude is), so new APIs land where Rust has them;
    - `use std::...` resolves for all of it, and inside function bodies too;
    - a path to what `std` doesn't have is an error.
-3. **`Option` and `Result`:** the rest of their methods.
+3. **`Option` and `Result`:** the rest of their methods (done, but `unwrap_or_default`, which comes with `Default` in step 9).
 4. **Iterators:**
    - the missing adapters and consumers, and `std::iter`'s constructors;
    - `iter_mut()` as an iterator for `Vec` and slices;
