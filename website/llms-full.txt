@@ -1500,7 +1500,7 @@ A system can also take no parameters at all.
 
 ### Systems that fail
 
-A system can return `Result<(), E>`, as in Bevy, and use `?`. An `Err` is a failure the mod chose, with its own message: the game gets the error's `Display` text in a `ModReport::Failed` (kind `ModFailureKind::Error`). As for any failure, the call changes nothing: unlike in Bevy, what the system did before the `Err` is undone, so a system can't leave its work half done. What happens next is the game's [failure policy](https://oxeon.dev/docs/latest/sandbox/#when-a-mod-fails): by default, the mod is disabled (not the game panicking, as for a panic). A system that wants to keep part of its work returns `Ok` and logs the problem.
+A system can return `Result<(), E>`, as in Bevy, and use `?`. An `Err` is a failure the mod chose, with its own message: the game gets the error's `Display` text in a `ModReport::Failed` (kind `ModFailureKind::Error`). As for any failure, the call changes nothing: unlike in Bevy, what the system did before the `Err` is undone, so a system can't leave its work half done. What happens next is the game's [failure policy](https://oxeon.dev/docs/latest/sandbox/#when-a-mod-fails): by default, the mod is disabled (not the game panicking, as for a panic), and it doesn't run again until it's reloaded. A system that wants to keep part of its work returns `Ok` and logs the problem.
 
 ```rust
 use std::fmt;
@@ -1753,24 +1753,39 @@ A call fails when it panics (`panic!`, `unwrap` on `None`, an out-of-range index
 
 **A failure ends the mod's frame.** None of the mod's later systems run until the next frame: they may count on what the failed one didn't do.
 
-**What happens next is the game's choice**, with the `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`, or changed as the game runs):
+**What failed never runs again.** There are no retries: a mod or system that failed stays stopped until the mod is reloaded (a new version starts fresh).
 
-- `Strict`, the default: a panic (or a trap Rust panics on too, like dividing by zero) **panics the game**, with the mod's message, as a panic in one of its own Bevy systems would; any other failure disables the mod. Nothing a mod does goes on after it failed, and a panic doesn't go unnoticed.
-- `Always(action)`: the same action every time: `FailureAction::Panic`, `DisableMod`, `DisableSystem` (the mod's other systems run on) or `Skip` (it all runs again next frame). A game that must keep running whatever mods do, or an editor, uses `Always(DisableMod)`.
-- `DisableSystemAfter(n)`: skips failed calls, and disables a system that fails `n` times in a row, for mods whose systems don't depend on each other.
-- `Custom(handler)`: the game decides each time, from the failure: the mod, the system, the kind, how many times in a row it failed.
+**What happens is the game's choice**, with the `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`, or changed as the game runs):
+
+- `Strict`, the default: a panic (or a trap Rust panics on too, like dividing by zero) **panics the game**, as a panic in one of its own Bevy systems would; any other failure disables the mod.
+- `Always(action)`: the same action every time: `FailureAction::Panic`, `DisableMod`, or `DisableSystem` (that system never runs again; from the next frame the mod's others run on). A game that must keep running whatever mods do, or an editor, uses `Always(DisableMod)`.
+- `Custom(handler)`: the game decides each time, from the failure: the mod, the system, the kind.
 
 ```rust
 app.insert_resource(ModFailurePolicy::Custom(Arc::new(|f: &ModFailure| match f.kind {
     ModFailureKind::Panic => FailureAction::Panic,
-    ModFailureKind::Error if f.in_a_row < 3 => FailureAction::Skip,
     _ => FailureAction::DisableMod,
 })));
 ```
 
-Unless the game panics, each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), how many times in a row and in all it has failed, and what was done. Every failure is logged at the error level too; one that repeats every frame is summed up once a second. The `ModStatus` resource says at any time how each mod is doing: running or not, its disabled systems, its failures and the latest one.
+### A mod's panic in the game
 
-A failed `plugin` means nothing of the mod can run: skipped, it runs again next frame; otherwise the mod stops. The `EnableMod` message runs a disabled mod, or one of its systems, again; `RestartMod` also runs its `plugin` and `Startup` systems again. Reloading a mod starts its failure counts over.
+A mod's panic carried into the game is a real Rust panic, whose payload is a `ModPanic` (the mod, the system, the message). The game handles it as any other panic: `std::panic::catch_unwind` around the code that runs the mods gets it back, and a panic hook sees it.
+
+```rust
+let result = std::panic::catch_unwind(AssertUnwindSafe(|| app.update()));
+if let Err(payload) = result
+    && let Some(panic) = payload.downcast_ref::<ModPanic>()
+{
+    eprintln!("{} failed: {}", panic.failure.name, panic.failure.error);
+}
+```
+
+`OxeonPlugin` adds a panic hook that prints it as `thread 'main' panicked: mod mods/regen.ox: `regen` failed: panicked at mods/regen.ox:12:9: ..` (the standard hook only prints text), and passes other panics on to the hook that was there before.
+
+### Reports and status
+
+Unless the game panics, each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), and what was done; it's logged at the error level too. The `ModStatus` resource says at any time how each mod is doing: running or not, its disabled systems, and its failures. A failed `plugin` means nothing of the mod can run: the mod stops (or the game panics).
 
 What a mod did in earlier frames stays when it stops: the game can't know which of it belonged together. `ModStatus` and the reports are there for the game to decide what to do about it.
 
@@ -1999,7 +2014,7 @@ The function uses something that type-checks but that code generation doesn't su
 | `stack overflow: the calls go too deep` | Recursion that doesn't stop |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
-A failed call changes nothing. By default, a mod's panic panics the game with the mod's message (as a panic in the game's own systems would), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](https://oxeon.dev/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again, or the game can send `EnableMod`.
+A failed call changes nothing, and what failed never runs again. By default, a mod's panic panics the game (a `ModPanic` the game can catch), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](https://oxeon.dev/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again.
 
 | Error | Cause |
 |---|---|
@@ -2180,7 +2195,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
-- What happens when a mod fails is the game's choice, and a failure never leaves the game half-changed. A failed call (a panic, an `Err`, running out of fuel or memory, a request the game can't carry out) changes nothing: everything it does is checked before any of it is applied. A failure also ends the mod's frame, so its later systems don't run on top of it. The `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`) decides what comes next: by default (`Strict`) a mod's panic **panics the game** with the mod's message, as a panic in its own Bevy systems would, and any other failure disables the mod; `Always(Skip | DisableSystem | DisableMod | Panic)`, `DisableSystemAfter(n)` and `Custom(handler)` choose otherwise. **Breaking:** `ModReport::Disabled` is now `ModReport::Failed(ModFailure)`, with the failure's kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, `Host`), how many times in a row it failed, and the action taken. The `ModStatus` resource says how each mod is doing; `EnableMod` and `RestartMod` run a disabled mod again. Every failure is logged; one that repeats is summed up once a second.
+- What happens when a mod fails is the game's choice, and a failure never leaves the game half-changed. A failed call (a panic, an `Err`, running out of fuel or memory, a request the game can't carry out) changes nothing: everything it does is checked before any of it is applied. A failure also ends the mod's frame, so its later systems don't run on top of it, and what failed never runs again (no retries). The `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`) decides: by default (`Strict`) a mod's panic **panics the game**, as a panic in its own Bevy systems would, with a `ModPanic` payload the game can catch with `catch_unwind` or see in a panic hook; any other failure disables the mod. `Always(Panic | DisableMod | DisableSystem)` and `Custom(handler)` choose otherwise. **Breaking:** `ModReport::Disabled` is now `ModReport::Failed(ModFailure)`, with the failure's kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, `Host`) and the action taken. The `ModStatus` resource says how each mod is doing. Every failure is logged.
 - Systems can return `Result<(), E>` and use `?`. An `Err` is reported to the game (`ModReport::Failed`, kind `Error`, with the error's `Display` text) and, like any failure, changes nothing: unlike in Bevy, what the system did before it is undone. A system without parameters that returns a `Result` can still be called from the mod's own code.
 - Running out of memory says so, in Rust's words (`memory allocation of 100000000 bytes failed`), instead of "the program panicked"; `RuntimeError::OutOfMemory`.
 - Faster compiles: the prelude is parsed once and kept for the compiles after it (a game's other mods, hot reloads, the playground), taking a small mod's compile from about 10 ms to 6.5 ms.

@@ -39,7 +39,7 @@ The function uses something that type-checks but that code generation doesn't su
 | `stack overflow: the calls go too deep` | Recursion that doesn't stop |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
-A failed call changes nothing. By default, a mod's panic panics the game with the mod's message (as a panic in the game's own systems would), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again, or the game can send `EnableMod`.
+A failed call changes nothing, and what failed never runs again. By default, a mod's panic panics the game (a `ModPanic` the game can catch), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again.
 
 | Error | Cause |
 |---|---|

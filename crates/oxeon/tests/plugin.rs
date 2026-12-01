@@ -1292,9 +1292,9 @@ fn mods_use_text() {
     );
 }
 
-/// The failures reported in the next `frames` frames: system, failures in a
-/// row, and what was done.
-fn failures(app: &mut App, frames: usize) -> Vec<(String, u32, FailureAction)> {
+/// The failures reported in the next `frames` frames: system, and what was
+/// done.
+fn failures(app: &mut App, frames: usize) -> Vec<(String, FailureAction)> {
     let mut out = Vec::new();
     for _ in 0..frames {
         app.update();
@@ -1305,7 +1305,7 @@ fn failures(app: &mut App, frames: usize) -> Vec<(String, u32, FailureAction)> {
             .collect();
         for r in reports {
             if let ModReport::Failed(f) = r {
-                out.push((f.system, f.in_a_row, f.action));
+                out.push((f.system, f.action));
             }
         }
     }
@@ -1332,53 +1332,29 @@ fn broken(q: Query<&Health>) {
 pub fn plugin(app: &mut App) { app.add_systems(Update, (heal, flaky, broken)); }
 "#;
 
-/// With `DisableSystemAfter(3)`, a failed call is skipped, and a system
-/// failing 3 times in a row is disabled; the mod's other systems keep
-/// running. A failure ends the mod's frame: `broken` only runs once
-/// `flaky`, before it, stops failing.
+/// By default, a mod's panic panics the game, with the mod's panic as the
+/// payload: the game catches it as any other.
 #[test]
-fn failing_systems_are_skipped_then_disabled() {
-    use FailureAction::*;
-    let mut app = game("tests");
-    let e = app.world_mut().spawn(Health(0.0)).id();
-    app.insert_resource(ModFailurePolicy::DisableSystemAfter(3));
-    load_source(&mut app, FLAKY);
-    let seen = failures(&mut app, 8);
-    let of = |name: &str| -> Vec<(u32, FailureAction)> {
-        seen.iter()
-            .filter(|(s, ..)| s == name)
-            .map(|(_, n, a)| (*n, *a))
-            .collect()
-    };
-    // `flaky` fails twice, then works.
-    assert_eq!(of("flaky"), [(1, Skip), (2, Skip)], "{seen:?}");
-    assert_eq!(of("broken"), [(1, Skip), (2, Skip), (3, DisableSystem)]);
-    let before = health(&app, e);
-    app.update();
-    assert_eq!(health(&app, e), before + 1.0);
-    let status = app.world().resource::<ModStatus>();
-    let health = status.get("playground/heal.ox").expect("loaded");
-    assert!(health.running);
-    assert_eq!(health.disabled_systems, ["broken"]);
-    assert_eq!(health.failures, 5);
-    assert!(!status.all_healthy());
-}
-
-/// By default, a mod's panic panics the game, with the mod's message, as a
-/// panic in a Bevy system does.
-#[test]
-#[should_panic(
-    expected = "mod playground/heal.ox: `flaky` failed: panicked at playground/heal.ox:10:13: low: 1"
-)]
-fn by_default_a_mod_panic_panics_the_game() {
+fn the_game_catches_a_mod_panic() {
     let mut app = game("tests");
     app.world_mut().spawn(Health(0.0));
     load_source(&mut app, FLAKY);
-    failures(&mut app, 3);
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        failures(&mut app, 3);
+    }));
+    let payload = caught.expect_err("the game panicked");
+    let panic = payload.downcast_ref::<ModPanic>().expect("a `ModPanic`");
+    assert_eq!(panic.failure.system, "flaky");
+    assert_eq!(panic.failure.kind, ModFailureKind::Panic);
+    assert_eq!(panic.failure.action, FailureAction::Panic);
+    assert_eq!(
+        panic.to_string(),
+        "mod playground/heal.ox: `flaky` failed: panicked at playground/heal.ox:10:13: low: 1"
+    );
 }
 
-/// By default, a failure other than a panic stops the mod; so does any
-/// failure with `Always(DisableMod)`. `ModStatus` says so.
+/// By default, a failure other than a panic stops the mod; `ModStatus`
+/// says so.
 #[test]
 fn by_default_an_error_stops_the_mod() {
     let mut app = game("tests");
@@ -1388,12 +1364,13 @@ fn by_default_an_error_stops_the_mod() {
          pub fn plugin(app: &mut App) { app.add_systems(Update, fail); }",
     );
     let seen = failures(&mut app, 3);
-    assert_eq!(seen, [("fail".to_owned(), 1, FailureAction::DisableMod)]);
-    let health = app.world().resource::<ModStatus>();
-    assert!(!health.get("playground/heal.ox").expect("loaded").running);
+    assert_eq!(seen, [("fail".to_owned(), FailureAction::DisableMod)]);
+    let status = app.world().resource::<ModStatus>();
+    assert!(!status.get("playground/heal.ox").expect("loaded").running);
 }
 
-/// With `Always(DisableMod)`, a mod stops at its first failure.
+/// With `Always(DisableMod)`, a mod stops at its first failure, and never
+/// runs again.
 #[test]
 fn a_failing_mod_stops() {
     let mut app = game("tests");
@@ -1401,7 +1378,7 @@ fn a_failing_mod_stops() {
     app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
     load_source(&mut app, FLAKY);
     let seen = failures(&mut app, 3);
-    assert_eq!(seen, [("flaky".to_owned(), 1, FailureAction::DisableMod)]);
+    assert_eq!(seen, [("flaky".to_owned(), FailureAction::DisableMod)]);
     let stopped = health(&app, e);
     failures(&mut app, 2);
     assert_eq!(health(&app, e), stopped);
@@ -1409,9 +1386,62 @@ fn a_failing_mod_stops() {
     let health = status.get("playground/heal.ox").expect("loaded");
     assert!(!health.running);
     assert_eq!(
-        health.last_failure.as_ref().map(|f| f.error.as_str()),
+        health.failures.last().map(|f| f.error.as_str()),
         Some("panicked at playground/heal.ox:10:13: low: 1")
     );
+}
+
+/// With `Always(DisableSystem)`, a system that failed never runs again,
+/// and from the next frame the mod's others run on.
+#[test]
+fn a_disabled_system_never_runs_again() {
+    use FailureAction::DisableSystem;
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(0.0)).id();
+    app.insert_resource(ModFailurePolicy::Always(DisableSystem));
+    load_source(&mut app, FLAKY);
+    let seen = failures(&mut app, 6);
+    assert_eq!(
+        seen,
+        [
+            ("flaky".to_owned(), DisableSystem),
+            ("broken".to_owned(), DisableSystem)
+        ]
+    );
+    let before = health(&app, e);
+    app.update();
+    assert_eq!(health(&app, e), before + 1.0);
+    let status = app.world().resource::<ModStatus>();
+    let health = status.get("playground/heal.ox").expect("loaded");
+    assert!(health.running);
+    assert_eq!(health.disabled_systems, ["broken", "flaky"]);
+    assert_eq!(health.failures.len(), 2);
+    assert!(!status.all_healthy());
+}
+
+/// The game's own policy decides, from the failure.
+#[test]
+fn a_custom_policy_decides() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(0.0)).id();
+    app.insert_resource(ModFailurePolicy::Custom(std::sync::Arc::new(
+        |f: &ModFailure| match f.system.as_str() {
+            "flaky" => FailureAction::DisableSystem,
+            _ => FailureAction::DisableMod,
+        },
+    )));
+    load_source(&mut app, FLAKY);
+    let seen = failures(&mut app, 4);
+    assert_eq!(
+        seen,
+        [
+            ("flaky".to_owned(), FailureAction::DisableSystem),
+            ("broken".to_owned(), FailureAction::DisableMod)
+        ]
+    );
+    let stopped = health(&app, e);
+    failures(&mut app, 2);
+    assert_eq!(health(&app, e), stopped);
 }
 
 /// A call that fails changes nothing: neither what it wrote before failing
@@ -1419,7 +1449,6 @@ fn a_failing_mod_stops() {
 #[test]
 fn a_failed_call_changes_nothing() {
     let mut app = game("tests");
-    // The mod stops, and the game goes on.
     app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
     let e = app.world_mut().spawn(Health(3.0)).id();
     load_source(
@@ -1436,63 +1465,6 @@ fn a_failed_call_changes_nothing() {
     assert_eq!(health(&app, e), 3.0);
     let count = app.world_mut().query::<&Health>().iter(app.world()).count();
     assert_eq!(count, 1, "the spawn was dropped");
-}
-
-/// The game's policy decides; `EnableMod` runs a disabled mod again.
-#[test]
-fn the_game_chooses_what_a_failure_does() {
-    let mut app = game("tests");
-    let e = app.world_mut().spawn(Health(10.0)).id();
-    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
-    load_source(&mut app, FLAKY);
-    let seen = failures(&mut app, 4);
-    assert_eq!(
-        seen,
-        [("broken".to_owned(), 1, FailureAction::DisableMod)],
-        "{seen:?}"
-    );
-    // Stopped: `heal` doesn't run either.
-    let stopped = health(&app, e);
-    failures(&mut app, 2);
-    assert_eq!(health(&app, e), stopped);
-
-    // Enabled again, with a policy of the game's own: panics stop only
-    // the system.
-    app.insert_resource(ModFailurePolicy::Custom(std::sync::Arc::new(
-        |f: &ModFailure| match f.kind {
-            ModFailureKind::Panic => FailureAction::DisableSystem,
-            _ => FailureAction::DisableMod,
-        },
-    )));
-    app.world_mut().write_message(EnableMod {
-        name: "playground/heal.ox".to_owned(),
-        system: None,
-    });
-    let seen = failures(&mut app, 3);
-    assert_eq!(
-        seen,
-        [("broken".to_owned(), 1, FailureAction::DisableSystem)],
-        "{seen:?}"
-    );
-    assert_eq!(health(&app, e), stopped + 3.0);
-}
-
-/// `RestartMod` runs a mod's `Startup` systems again.
-#[test]
-fn restarting_a_mod_runs_its_startup_again() {
-    let mut app = game("tests");
-    load_source(
-        &mut app,
-        "fn start(mut s: ResMut<Score>) { s.added += 1; }\n\
-         pub fn plugin(app: &mut App) { app.add_systems(Startup, start); }",
-    );
-    next_reports(&mut app);
-    assert_eq!(app.world().resource::<Score>().added, 1);
-    app.world_mut().write_message(RestartMod {
-        name: "playground/heal.ox".to_owned(),
-    });
-    app.update();
-    assert_eq!(app.world().resource::<Score>().added, 2);
 }
 
 /// Allocating more than the mod may have is its own kind of failure, with
@@ -1523,7 +1495,7 @@ fn systems_return_errors() {
     let mut app = game("tests");
     let fine = app.world_mut().spawn(Health(5.0)).id();
     let low = app.world_mut().spawn(Health(0.0)).id();
-    app.insert_resource(ModFailurePolicy::Always(FailureAction::Skip));
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
     load_source(
         &mut app,
         r#"
@@ -1566,7 +1538,7 @@ fn systems_return_errors() {
 #[test]
 fn result_systems_can_be_called() {
     let mut app = game("tests");
-    app.insert_resource(ModFailurePolicy::Always(FailureAction::Skip));
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
     load_source(
         &mut app,
         r#"
@@ -1600,6 +1572,4 @@ fn result_systems_can_be_called() {
         logs.iter().any(|(_, t)| t == "tick said: 1 left"),
         "{logs:?}"
     );
-    let seen = failures(&mut app, 1);
-    assert_eq!(seen, [("tick".to_owned(), 2, FailureAction::Skip)]);
 }
