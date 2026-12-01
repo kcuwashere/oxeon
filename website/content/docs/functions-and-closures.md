@@ -84,7 +84,7 @@ Generic functions take closures through `Fn`, `FnMut` and `FnOnce` bounds; each 
 
 ## Functions as values
 
-A function named without a call is a value: it goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Some)`, `map(Shape::area)`), and is called directly, like a closure. A `fn` pointer (`fn(i32) -> i32`) holds any function with that signature, or a closure that captures nothing; it can be stored in structs and `Vec`s, returned, compared with `==`, and called through a reference (`op(1, 2)` for an `op: &fn(i32, i32) -> i32`).
+A function named without a call is a value: it goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Some)`, `map(Shape::area)`, `map(ToString::to_string)`, `map(String::from)`), and is called directly, like a closure. A `fn` pointer (`fn(i32) -> i32`) holds any function with that signature, or a closure that captures nothing; it can be stored in structs and `Vec`s, returned, compared with `==`, and called through a reference (`op(1, 2)` for an `op: &fn(i32, i32) -> i32`).
 
 ```oxeon
 fn add(a: i32, b: i32) -> i32 { a + b }
@@ -98,4 +98,4 @@ pub fn pick(big: bool) -> i32 {
 
 ## Not yet
 
-Returning closures (`impl Fn`) and the built-in traits' methods as values (`map(ToString::to_string)`, `map(Clone::clone)`, `map(String::from)`; write `map(|x| x.to_string())`) are planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).
+Returning closures (`impl Fn`) is planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).

@@ -78,7 +78,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Float constants (`f64::MAX`, `EPSILON`, `INFINITY`, `NAN`, ...) and `std::f32::consts`/`std::f64::consts`; a `Formatter`'s spec (`width`, `precision`, `fill`, `align`, `alternate`) and `pad`; `Iterator::copied` and `cloned`
 - [x] Functions as values: `fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Some)`, `fn` pointers
 - [x] Trait methods as values: `map(Shape::area)`, `fn` pointers to them
-- [ ] `ToString::to_string`, `Clone::clone`, `String::from` and `Into::into` as values (the compiler's own traits)
+- [x] `ToString::to_string`, `Clone::clone`, `String::from` and `Into::into` as values (the compiler's own traits)
 - [ ] `rev` beyond ranges, `collect` into other collections
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit

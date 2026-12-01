@@ -66,6 +66,82 @@ fn assign_op(kind: TokenKind) -> Option<BinaryOp> {
     })
 }
 
+/// `ToString::to_string`, `Clone::clone`, `Into::into`, `ToOwned::to_owned`
+/// or `String::from` (any `T::from`) used as a value, not called: the
+/// closure that calls it, `|value| value.to_string()` or
+/// `|value| String::from(value)`. What these call is decided by the
+/// argument's type (an impl of the compiler's own traits, `#[derive(Clone)]`,
+/// the `From` impl for it), so the call has to be written out.
+///
+/// The parts get spans inside the path's, each different, because later
+/// stages key their tables by span.
+fn eta_expand(path: &Path) -> Option<Closure> {
+    let [first, .., last] = path.segments.as_slice() else {
+        return None;
+    };
+    let method_form = matches!(
+        last.ident.name.as_str(),
+        "to_string" | "clone" | "into" | "to_owned"
+    );
+    if !method_form && last.ident.name != "from" {
+        return None;
+    }
+    let (s, e) = (path.span.start, path.span.end);
+    let name = "value";
+    let ident = |at: u32| Ident {
+        name: name.to_owned(),
+        span: Span::new(at, at + 1),
+    };
+    let param = ClosureParam {
+        pat: Pat {
+            kind: PatKind::Ident {
+                by_ref: false,
+                mutability: Mutability::Not,
+                name: ident(s),
+                sub: None,
+            },
+            span: Span::new(s, s + 1),
+        },
+        ty: None,
+        span: Span::new(s, s + 1),
+    };
+    let use_of = |at: u32| {
+        expr(
+            ExprKind::Path(Path {
+                global: false,
+                segments: vec![PathSegment {
+                    ident: ident(at),
+                    args: None,
+                }],
+                span: Span::new(at, at + 1),
+            }),
+            Span::new(at, at + 1),
+        )
+    };
+    let body = if method_form {
+        ExprKind::MethodCall {
+            receiver: Box::new(use_of(last.ident.span.start)),
+            method: last.ident.clone(),
+            turbofish: None,
+            args: Vec::new(),
+        }
+    } else {
+        // Inside the first segment, or just after it: no name there.
+        let at = first.ident.span.start + 1;
+        ExprKind::Call {
+            func: Box::new(expr(ExprKind::Path(path.clone()), Span::new(at, e))),
+            args: vec![use_of(at)],
+        }
+    };
+    Some(Closure {
+        is_move: false,
+        is_async: false,
+        params: vec![param],
+        ret: None,
+        body: Box::new(expr(body, Span::new(s, e - 1))),
+    })
+}
+
 fn expr(kind: ExprKind, span: Span) -> Expr {
     Expr {
         attrs: Vec::new(),
@@ -627,6 +703,10 @@ impl Parser<'_> {
                     })
                 } else if self.at(T::OpenBrace) && !r.no_struct {
                     self.struct_expr(path)?
+                } else if !self.at(T::OpenParen)
+                    && let Some(closure) = eta_expand(&path)
+                {
+                    ExprKind::Closure(closure)
                 } else {
                     ExprKind::Path(path)
                 }

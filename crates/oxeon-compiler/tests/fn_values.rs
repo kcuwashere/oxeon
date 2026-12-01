@@ -128,6 +128,29 @@ fn main() {
 }
 
 #[test]
+fn the_compilers_own_traits() {
+    let out = run(r#"
+#[derive(Clone, Debug)]
+struct P(i32);
+fn main() {
+    let ps = vec![P(1), P(2)];
+    let copies: Vec<P> = ps.iter().map(Clone::clone).collect();
+    let texts: Vec<String> = vec![1, 2].iter().map(ToString::to_string).collect();
+    let owned: Vec<String> = vec!["a", "b"].into_iter().map(String::from).collect();
+    let more: Vec<String> = vec!["c"].into_iter().map(str::to_owned).collect();
+    let wide: Vec<i64> = vec![1_i32, 2].into_iter().map(Into::into).collect();
+    let wider: Vec<i64> = vec![3_i32].into_iter().map(i64::from).collect();
+    let f: fn(&str) -> String = String::from;
+    println!("{copies:?} {texts:?} {owned:?} {more:?} {wide:?} {wider:?} {}", f("ptr"));
+}
+"#);
+    assert_eq!(
+        out,
+        "[P(1), P(2)] [\"1\", \"2\"] [\"a\", \"b\"] [\"c\"] [1, 2] [3] ptr\n"
+    );
+}
+
+#[test]
 fn mismatched_functions() {
     let errs = errors(
         r#"
