@@ -35,7 +35,6 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No `Drop`.** Values are freed, but no code runs when they are.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
-- **`?` doesn't convert errors with `From`.** The error types must match.
 
 ## Functions and closures
 

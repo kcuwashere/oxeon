@@ -6,7 +6,9 @@ Oxeon has no `std`: a mod gets a small built-in prelude, written mostly in Oxeon
 
 ## Option and Result
 
-`Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`), with `is_some`, `is_none`, `unwrap`, `unwrap_or`, `unwrap_or_else`, `map`, `and_then`, `map_or`, `ok_or`, `ok`, `is_some_and`, `map_err` and the `?` operator. `?` doesn't convert errors with `From` yet: both sides need the same error type.
+`Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`), with `is_some`, `is_none`, `unwrap`, `unwrap_or`, `unwrap_or_else`, `map`, `and_then`, `map_or`, `ok_or`, `ok`, `is_some_and`, `map_err` `unwrap_err` and the `?` operator, which converts errors with the function's error type's `From` impl.
+
+`From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`.
 
 ```oxeon
 fn half(n: i32) -> Result<i32, u32> {

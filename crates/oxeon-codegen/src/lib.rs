@@ -442,6 +442,7 @@ pub fn generate(
             "log" | "panic" => (vec![ValType::I32], vec![]),
             // site index; the text's address and length
             "format" => (vec![ValType::I32], vec![ValType::I64]),
+            "log_save" | "log_restore" => (vec![], vec![]),
             _ => unreachable!("emit only imports these"),
         };
         let t = type_of(params, results, &mut type_section);

@@ -120,4 +120,44 @@ fn main() {
 not a digit: x
 ```
 
-It works on `Option` too, in a function that returns an `Option`. The error types must be the same for now: Rust's conversion of errors with `From` is planned.
+It works on `Option` too, in a function that returns an `Option`.
+
+When the errors have different types, `?` converts them with `From`, as in Rust. A program's own error type usually wraps the errors of what it calls, with an `impl From` for each:
+
+```oxeon,program
+use std::num::ParseIntError;
+
+#[derive(Debug)]
+enum AppError {
+    BadNumber(ParseIntError),
+    TooBig(u32),
+}
+
+impl From<ParseIntError> for AppError {
+    fn from(e: ParseIntError) -> Self {
+        AppError::BadNumber(e)
+    }
+}
+
+fn parse_level(s: &str) -> Result<u32, AppError> {
+    let n: u32 = s.parse()?; // a `ParseIntError` becomes an `AppError`
+    if n > 99 {
+        return Err(AppError::TooBig(n));
+    }
+    Ok(n)
+}
+
+fn main() {
+    println!("{:?}", parse_level("42"));
+    println!("{:?}", parse_level("500"));
+    println!("{}", parse_level("x").is_err());
+}
+```
+
+```text,output
+Ok(42)
+Err(TooBig(500))
+true
+```
+
+The same `From` impls give `.into()`: `let e: AppError = parse_error.into();`. Numbers convert the same way where no value can be lost, like `i64::from(x)` for an `i32` and `let big: f64 = small.into();` for an `f32`.

@@ -468,6 +468,16 @@ pub struct TypeckResults {
     /// without such a method of its own (numbers, text, types that derive
     /// `Ord` or `PartialOrd`), by the call's span: compared as `<` compares.
     pub builtin_cmps: HashMap<Span, bool>,
+    /// Calls of `T::from(x)` for a type with several `From` impls, by the
+    /// call's span: the impl's `from` that takes `x`'s type. Its type
+    /// arguments are in [`TypeckResults::call_type_args`].
+    pub call_overrides: HashMap<Span, DefId>,
+    /// `x.into()`, by the call's span: the target type's `from` (with its
+    /// type arguments), or `None` when `x` already has the target type.
+    pub into_calls: HashMap<Span, Option<(DefId, Vec<Ty>)>>,
+    /// `x?` whose error the function's error type is made `From`, by the
+    /// `?` expression's span: that `from`, and its type arguments.
+    pub try_conversions: HashMap<Span, (DefId, Vec<Ty>)>,
     /// Method calls on arrays (`a.len()`, `a.sort()`), by the call's span:
     /// `Vec`'s method, called on a copy of the array as a `Vec` (and, for
     /// `sort`, `reverse` and `swap`, copied back). `a.to_vec()` is in it too,
@@ -2173,6 +2183,13 @@ struct FnCx<'t, 'a> {
     clones: Vec<Span>,
     display_strings: Vec<Span>,
     builtin_cmps: Vec<(Span, bool)>,
+    call_overrides: Vec<(Span, DefId)>,
+    /// `x.into()`: the call, `x`'s type and the target type, which the rest
+    /// of the function decides.
+    into_checks: Vec<(Span, Ty, Ty)>,
+    /// `x?` with a different error type than the function's: the `?`, the
+    /// error type, and the function's.
+    try_checks: Vec<(Span, Ty, Ty)>,
     /// `a.cmp(&b)`: the type must be comparable (`Ord` unless `partial`).
     cmp_checks: Vec<(Span, Ty, bool)>,
     array_methods: Vec<Span>,
@@ -2221,6 +2238,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             clone_checks: Vec::new(),
             display_strings: Vec::new(),
             builtin_cmps: Vec::new(),
+            call_overrides: Vec::new(),
+            into_checks: Vec::new(),
+            try_checks: Vec::new(),
             cmp_checks: Vec::new(),
             clones: Vec::new(),
             array_methods: Vec::new(),
@@ -2664,6 +2684,77 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// Whether a value of type `arg` could be passed where `param` is
     /// expected, without inferring anything (to choose between impls such
     /// as `Mul<f32>` and `Mul<Vec3>`).
+    /// The `from` functions of a type (or primitive): its `From` impls.
+    fn conversion_fns(&self, owner: DefId) -> Vec<(DefId, Ty)> {
+        self.t
+            .methods_of
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .filter(|d| {
+                let def = self.t.res.def(**d);
+                def.kind == DefKind::Method && def.name == "from"
+            })
+            .filter_map(|d| Some((*d, self.t.signature(*d)?.0.first()?.clone())))
+            .collect()
+    }
+
+    /// Which of the type's `from` functions takes `arg`: the one for exactly
+    /// its type, then (for a number literal) `i32`'s or `f64`'s, as Rust
+    /// defaults them.
+    fn select_from(&self, owner: DefId, arg: &Ty) -> Option<DefId> {
+        let candidates = self.conversion_fns(owner);
+        let arg = self.deep(arg);
+        let scalar = |t: &Ty| matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char);
+        candidates
+            .iter()
+            .find(|(_, p)| *p == arg)
+            .or_else(|| match arg {
+                Ty::Infer(v) => {
+                    let default = match self.vars[v as usize].0 {
+                        VarKind::Int => Ty::Int(IntTy::I32),
+                        VarKind::Float => Ty::Float(FloatTy::F64),
+                        VarKind::General => return None,
+                    };
+                    candidates.iter().find(|(_, p)| *p == default)
+                }
+                _ => None,
+            })
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find(|(_, p)| !(scalar(&arg) && scalar(p)) && self.could_pass(&arg, p))
+            })
+            .map(|(d, _)| *d)
+    }
+
+    /// How a `src` becomes a `target`, for `x.into()` and `?`: `Ok(None)`
+    /// if it already is one, `Ok(Some(..))` through the target's `from`,
+    /// `Err(())` if there's no `From`; `None` while a type isn't known.
+    #[allow(clippy::type_complexity)]
+    fn conversion(&self, src: &Ty, target: &Ty) -> Option<Result<Option<(DefId, Vec<Ty>)>, ()>> {
+        let (src, target) = (self.finalize(src), self.finalize(target));
+        if !target.is_known() || !src.is_known() {
+            return None;
+        }
+        if src == target {
+            return Some(Ok(None));
+        }
+        let owner = match &target {
+            Ty::Adt(d, _) => Some(*d),
+            t => self.t.primitive(t),
+        };
+        let Some(def) = owner.and_then(|o| self.select_from(o, &src)) else {
+            return Some(Err(()));
+        };
+        let generics = self.t.signature(def).map(|s| s.3).unwrap_or_default();
+        let type_args = match &target {
+            Ty::Adt(_, args) if args.len() == generics.len() => args.clone(),
+            _ => Vec::new(),
+        };
+        Some(Ok(Some((def, type_args))))
+    }
+
     fn could_pass(&self, arg: &Ty, param: &Ty) -> bool {
         match (self.shallow(arg), param) {
             (_, Ty::Param(_) | Ty::Unknown) | (Ty::Unknown, _) => true,
@@ -2755,6 +2846,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let mut u = Uses::default();
         u.defs.extend(self.member_refs.iter().map(|r| r.def));
         u.defs.extend(self.operator_methods.iter().map(|(_, d)| *d));
+        u.defs.extend(self.call_overrides.iter().map(|(_, d)| *d));
+        for (_, src, target) in self.into_checks.iter().chain(&self.try_checks) {
+            if let Some(Ok(Some((def, _)))) = self.conversion(src, target) {
+                u.defs.push(def);
+            }
+        }
         let mut walk_types: Vec<Ty> = self
             .expr_types
             .iter()
@@ -2894,6 +2991,75 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 out.diagnostics.push(d);
             }
         }
+        for (span, src, target) in &self.into_checks {
+            match self.conversion(src, target) {
+                // (An unknown type, from outside the program, isn't one.)
+                None if matches!(self.deep(target), Ty::Infer(_)) => {
+                    out.diagnostics.push(
+                        Diagnostic::error(
+                            "type annotations needed: what `into()` makes isn't known",
+                            *span,
+                        )
+                        .with_code("E0282")
+                        .with_help("say the type: `let x: Target = value.into();`"),
+                    );
+                }
+                Some(Err(())) => {
+                    let (src, target) = (self.finalize(src), self.finalize(target));
+                    out.diagnostics.push(
+                        Diagnostic::error(
+                            format!(
+                                "the trait `From<{}>` isn't implemented for `{}`",
+                                src.display(self.t.res),
+                                target.display(self.t.res)
+                            ),
+                            *span,
+                        )
+                        .with_code("E0277")
+                        .with_help(format!(
+                            "`into()` needs `impl From<{}> for {}`",
+                            src.display(self.t.res),
+                            target.display(self.t.res)
+                        )),
+                    );
+                }
+                _ => {}
+            }
+        }
+        for (span, e1, e2) in &self.try_checks {
+            if self.conversion(e1, e2).is_none() {
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        "type annotations needed: the error type of `?` isn't known",
+                        *span,
+                    )
+                    .with_code("E0282"),
+                );
+            }
+            if let Some(Err(())) = self.conversion(e1, e2) {
+                let (e1, e2) = (self.finalize(e1), self.finalize(e2));
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "`?` couldn't convert the error to `{}`",
+                            e2.display(self.t.res)
+                        ),
+                        *span,
+                    )
+                    .with_code("E0277")
+                    .with_note(format!(
+                        "the trait `From<{}>` isn't implemented for `{}`",
+                        e1.display(self.t.res),
+                        e2.display(self.t.res)
+                    ))
+                    .with_help(format!(
+                        "add `impl From<{}> for {}`, or convert the error with `map_err`",
+                        e1.display(self.t.res),
+                        e2.display(self.t.res)
+                    )),
+                );
+            }
+        }
         for (span, ty) in &self.clone_checks {
             let ty = self.finalize(ty);
             if !self.cloneable(&ty) {
@@ -2915,6 +3081,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.display_strings
             .extend(self.display_strings.iter().copied());
         out.builtin_cmps.extend(self.builtin_cmps.iter().copied());
+        out.call_overrides
+            .extend(self.call_overrides.iter().copied());
+        for (span, src, target) in &self.into_checks {
+            if let Some(Ok(conv)) = self.conversion(src, target) {
+                out.into_calls.insert(*span, conv);
+            }
+        }
+        for (span, e1, e2) in &self.try_checks {
+            if let Some(Ok(Some(conv))) = self.conversion(e1, e2) {
+                out.try_conversions.insert(*span, conv);
+            }
+        }
         out.array_methods.extend(self.array_methods.iter().copied());
         out.string_derefs.extend(self.string_derefs.iter().copied());
         out.string_methods
@@ -3249,6 +3427,34 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     _ => Vec::new(),
                 };
                 match self.shallow(&callee) {
+                    // `i64::from(x)`, `AppError::from(e)`: the type's `From`
+                    // impl for `x`'s type.
+                    Ty::FnDef(def)
+                        if args.len() == 1
+                            && self.t.res.def(def).name == "from"
+                            && self.t.res.def(def).kind == DefKind::Method
+                            && self
+                                .t
+                                .res
+                                .def(def)
+                                .parent
+                                .is_some_and(|o| self.conversion_fns(o).len() > 1) =>
+                    {
+                        let owner = self.t.res.def(def).parent.expect("checked");
+                        let arg = self.expr(&args[0]);
+                        let chosen = self.select_from(owner, &arg).unwrap_or(def);
+                        let Some((params, ret, _, generics)) = self.t.signature(chosen) else {
+                            return Ty::Unknown;
+                        };
+                        let map = self.instantiate(&generics);
+                        if let Some(p) = params.first() {
+                            self.coerce(&arg, &p.subst(&map), args[0].span);
+                        }
+                        self.call_type_args
+                            .push((e.span, generics.iter().map(|g| map[g].clone()).collect()));
+                        self.call_overrides.push((e.span, chosen));
+                        ret.subst(&map)
+                    }
                     Ty::FnDef(def) => {
                         self.explicit_type_args = explicit;
                         self.call(def, args, None, e.span)
@@ -3506,6 +3712,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.t
                             .string_def
                             .map_or(Ty::Unknown, |d| Ty::Adt(d, Vec::new()))
+                    }
+                    // `x.into()`: the target type's `From`, once the rest of
+                    // the function says what the target is.
+                    None if method.name == "into"
+                        && args.is_empty()
+                        && self.t.string_def.is_some() =>
+                    {
+                        let target = self.fresh(VarKind::General);
+                        self.into_checks
+                            .push((e.span, recv.clone(), target.clone()));
+                        target
                     }
                     // `a.cmp(&b)` and `a.partial_cmp(&b)`: as `<` compares.
                     None if matches!(method.name.as_str(), "cmp" | "partial_cmp")
@@ -4055,10 +4272,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let ret = self.deep(&self.ret.clone());
         match &ret {
             Ty::Adt(r, rargs) if r == d => {
-                // `Result<_, E>`: the error types must match.
+                // `Result<_, E>`: the same error type, or one the function's
+                // error type has a `From` for (`?` converts it).
                 if let (Some(e1), Some(e2)) = (args.get(1), rargs.get(1)) {
-                    let (e1, e2) = (e1.clone(), e2.clone());
-                    if !self.unify(&e2, &e1) {
+                    let (e1, e2) = (self.deep(e1), self.deep(e2));
+                    // (An error type still being worked out, like `parse()`'s
+                    // `F::Err`, is decided later; a plain unknown is this
+                    // function's.)
+                    if !matches!(e1, Ty::Infer(_)) && e2.is_known() && e1 != e2 {
+                        self.try_checks.push((span, e1, e2));
+                    } else if !self.unify(&e2, &e1) {
                         self.mismatch(&e2, &e1, span);
                     }
                 }

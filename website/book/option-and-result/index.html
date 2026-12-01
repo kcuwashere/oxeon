@@ -156,7 +156,43 @@ empty
 <pre><code>9
 not a digit: x</code></pre>
 </figure>
-<p>It works on <code>Option</code> too, in a function that returns an <code>Option</code>. The error types must be the same for now: Rust&rsquo;s conversion of errors with <code>From</code> is planned.</p>
+<p>It works on <code>Option</code> too, in a function that returns an <code>Option</code>.</p>
+<p>When the errors have different types, <code>?</code> converts them with <code>From</code>, as in Rust. A program&rsquo;s own error type usually wraps the errors of what it calls, with an <code>impl From</code> for each:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">use</span> std::num::<span class="t">ParseIntError</span>;
+
+<span class="a">#[derive(Debug)]</span>
+<span class="k">enum</span> <span class="t">AppError</span> {
+    <span class="t">BadNumber</span>(<span class="t">ParseIntError</span>),
+    <span class="t">TooBig</span>(<span class="t">u32</span>),
+}
+
+<span class="k">impl</span> <span class="t">From</span>&lt;<span class="t">ParseIntError</span>&gt; <span class="k">for</span> <span class="t">AppError</span> {
+    <span class="k">fn</span> <span class="f">from</span>(e: <span class="t">ParseIntError</span>) -&gt; <span class="k">Self</span> {
+        <span class="t">AppError</span>::<span class="t">BadNumber</span>(e)
+    }
+}
+
+<span class="k">fn</span> <span class="f">parse_level</span>(s: &amp;<span class="t">str</span>) -&gt; <span class="t">Result</span>&lt;<span class="t">u32</span>, <span class="t">AppError</span>&gt; {
+    <span class="k">let</span> n: <span class="t">u32</span> = s.<span class="f">parse</span>()?; <span class="c">// a `ParseIntError` becomes an `AppError`</span>
+    <span class="k">if</span> n &gt; <span class="n">99</span> {
+        <span class="k">return</span> <span class="t">Err</span>(<span class="t">AppError</span>::<span class="t">TooBig</span>(n));
+    }
+    <span class="t">Ok</span>(n)
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="f">println!</span>(<span class="s">"{:?}"</span>, <span class="f">parse_level</span>(<span class="s">"42"</span>));
+    <span class="f">println!</span>(<span class="s">"{:?}"</span>, <span class="f">parse_level</span>(<span class="s">"500"</span>));
+    <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">parse_level</span>(<span class="s">"x"</span>).<span class="f">is_err</span>());
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>Ok(42)
+Err(TooBig(500))
+true</code></pre>
+</figure>
+<p>The same <code>From</code> impls give <code>.into()</code>: <code>let e: AppError = parse_error.into();</code>. Numbers convert the same way where no value can be lost, like <code>i64::from(x)</code> for an <code>i32</code> and <code>let big: f64 = small.into();</code> for an <code>f32</code>.</p>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/enums-and-match/">&larr; 10. Enums and match</a><a href="/book/collections/">12. Collections &rarr;</a></nav>
       </div>

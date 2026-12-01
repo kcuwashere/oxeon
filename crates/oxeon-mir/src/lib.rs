@@ -458,6 +458,11 @@ pub enum HostFn {
     /// (args: the value): for an enum's `{:?}`, which sends what it holds
     /// only in the branch for its variant.
     LogArg(oxeon_syntax::format::ArgKind),
+    /// Sets aside the arguments sent so far for a message, while your
+    /// `fmt` (`impl Display`) formats a value of it with messages of its
+    /// own; `LogRestore` brings them back.
+    LogSave,
+    LogRestore,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

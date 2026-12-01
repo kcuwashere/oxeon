@@ -171,7 +171,7 @@ title = "Error handling"
 file = "examples/syntax/07_error_handling.ox"
 summary = "Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod."
 status = "partial"
-works = "`Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. Not yet: `.into()` (`From` and `Into`, used in `parse_speed`, so `double_speed`, which calls it, doesn't compile either) and `assert!` (`invariant`). `?` doesn't convert errors with `From` yet, so both sides need the same error type."
+works = "`Option`, `Result`, their methods, `?` and `panic!` compile today. Closures work with them too, as in `ok_or_else` and `map_err`. `&str`, `String` and `parse` work too. `.into()` and `?` converting errors with `From` work too. Not yet: `assert!` (`invariant`)."
 body = '''
 Errors are values, as in Rust. A function that can fail returns `Result<T, E>`, and a value that may be missing is an `Option<T>`. Both are ordinary generic enums, defined in Oxeon in a small prelude that's compiled with every mod.
 

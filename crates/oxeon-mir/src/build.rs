@@ -745,8 +745,13 @@ impl Builder<'_> {
                         .find(|r| r.span == last.ident.span)
                         .map(|r| r.def)
                 };
+                // `i64::from(x)`: the `From` impl the checker picked for `x`.
                 let def = self
-                    .path_def(path)
+                    .types
+                    .call_overrides
+                    .get(&e.span)
+                    .copied()
+                    .or_else(|| self.path_def(path))
                     .or_else(assoc)
                     .ok_or("calls a function that isn't defined in this file")?;
                 if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
@@ -839,6 +844,22 @@ impl Builder<'_> {
                 ..
             } if self.types.array_methods.contains(&e.span) => {
                 self.array_method(receiver, method, args, ty, e.span)
+            }
+            // `x.into()`: the target's `from`, or `x` itself.
+            ExprKind::MethodCall { receiver, .. }
+                if self.types.into_calls.contains_key(&e.span) =>
+            {
+                let value = self.expr(receiver)?;
+                match self.types.into_calls[&e.span].clone() {
+                    None => Ok(value),
+                    Some((from, type_args)) => {
+                        let type_args = type_args
+                            .iter()
+                            .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                            .collect();
+                        Ok(self.call_with(from, type_args, vec![value], ty))
+                    }
+                }
             }
             // `p.to_string()` with `impl fmt::Display for P`.
             ExprKind::MethodCall { receiver, .. }
@@ -1317,7 +1338,7 @@ impl Builder<'_> {
             }
             ExprKind::Range { .. } => Err("uses a range outside a `for` loop".to_owned()),
             ExprKind::Let { .. } => Err("uses `let` in a condition".to_owned()),
-            ExprKind::Try(inner) => self.try_expr(inner),
+            ExprKind::Try(inner) => self.try_expr(inner, e.span),
             ExprKind::Await(_) | ExprKind::Async { .. } => Err("uses `async`".to_owned()),
         }
     }
@@ -1440,7 +1461,7 @@ impl Builder<'_> {
 
     /// `value?` on an `Option` or `Result`: the success value, or an early
     /// return of `None` / `Err(e)`.
-    fn try_expr(&mut self, inner: &ast::Expr) -> Result<Operand> {
+    fn try_expr(&mut self, inner: &ast::Expr, span: oxeon_diagnostics::Span) -> Result<Operand> {
         let inner_ty = self.ty(inner)?;
         let Ty::Adt(d, args) = &inner_ty else {
             return Err("uses `?` on something that isn't an `Option` or `Result`".to_owned());
@@ -1483,7 +1504,25 @@ impl Builder<'_> {
                 name: "0".to_owned(),
                 ty: err_ty.clone(),
             });
-            fields.push(("0".to_owned(), Operand::Copy(e)));
+            // `?` converts the error with the function's error type's `From`.
+            let error = match self.types.try_conversions.get(&span).cloned() {
+                Some((from, type_args)) => {
+                    let type_args = type_args
+                        .iter()
+                        .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                        .collect();
+                    let ret = self.locals[Local::RETURN.index()].ty.clone();
+                    let Ty::Adt(_, rargs) = ret else {
+                        return Err(
+                            "uses `?` in a function that doesn't return a `Result`".to_owned()
+                        );
+                    };
+                    let target = rargs.get(1).cloned().unwrap_or(Ty::Unknown);
+                    self.call_with(from, type_args, vec![Operand::Copy(e)], target)
+                }
+                None => Operand::Copy(e),
+            };
+            fields.push(("0".to_owned(), error));
         }
         self.assign(
             Place::local(Local::RETURN),
@@ -2919,7 +2958,11 @@ impl Builder<'_> {
             .get(&fmt)
             .cloned()
             .unwrap_or(Ty::Unknown);
+        // Its own `write!`s are messages of their own: what the message being
+        // formatted has sent so far waits meanwhile.
+        self.host_call(HostFn::LogSave, Vec::new(), Ty::Unit);
         self.call_with(fmt, type_args, vec![v_ref, f_ref], result_ty);
+        self.host_call(HostFn::LogRestore, Vec::new(), Ty::Unit);
         let into_text = self.method_of(formatter, "into_text")?;
         let string_def = oxeon_types::prelude_struct(self.res, "String")
             .ok_or("uses `String`, which is missing")?;

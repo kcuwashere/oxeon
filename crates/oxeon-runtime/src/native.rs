@@ -192,6 +192,7 @@ impl ModInstance {
         let state = self.store.data_mut();
         state.next_provisional = 0;
         state.log_args.clear();
+        state.saved_log_args.clear();
         std::mem::take(&mut state.calls)
     }
 
@@ -240,6 +241,9 @@ pub struct HostState {
     log_args: Vec<(u32, u64)>,
     /// Where logged messages go as they're logged, if not into `calls`.
     log_sink: Option<crate::LogSink>,
+    /// Arguments set aside by `log_save` while a message formats a value
+    /// with messages of its own (your `fmt`); `log_restore` brings them back.
+    saved_log_args: Vec<Vec<(u32, u64)>>,
     rng: Option<crate::Rng>,
     limits: wasmtime::StoreLimits,
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
@@ -373,6 +377,19 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             memory.data_mut(&mut caller)[ptr as usize..end as usize].copy_from_slice(bytes);
             heap.set(&mut caller, Val::I32(end as i32))?;
             Ok((ptr as u64 | (bytes.len() as u64) << 32) as i64)
+        },
+    )?;
+    linker.func_wrap("oxeon", "log_save", |mut caller: Caller<'_, HostState>| {
+        let state = caller.data_mut();
+        let args = std::mem::take(&mut state.log_args);
+        state.saved_log_args.push(args);
+    })?;
+    linker.func_wrap(
+        "oxeon",
+        "log_restore",
+        |mut caller: Caller<'_, HostState>| {
+            let state = caller.data_mut();
+            state.log_args = state.saved_log_args.pop().unwrap_or_default();
         },
     )?;
     linker.func_wrap(

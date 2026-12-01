@@ -4,12 +4,28 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// A fresh, empty folder.
-fn fresh(name: &str) -> PathBuf {
+/// A fresh, empty folder, removed when the test is done (built
+/// executables make each one large).
+fn fresh(name: &str) -> Fresh {
     let dir = std::env::temp_dir().join(format!("oxeon-packages-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    Fresh(dir)
+}
+
+struct Fresh(PathBuf);
+
+impl std::ops::Deref for Fresh {
+    type Target = PathBuf;
+    fn deref(&self) -> &PathBuf {
+        &self.0
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
 }
 
 /// Runs `oxeon ARGS` in `dir`: success, stdout, stderr.
@@ -83,7 +99,7 @@ fn init_keeps_existing_code() {
 
 /// A workspace: `app` (a program using `shapes`), `shapes` (a library with
 /// a module), and `tool` (another program).
-fn workspace(name: &str) -> PathBuf {
+fn workspace(name: &str) -> Fresh {
     let d = fresh(name);
     write(
         &d.join("oxeon.toml"),
