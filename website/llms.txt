@@ -41,15 +41,15 @@ These docs describe Oxeon 0.0.9 (the `oxeon` crates) and the VS Code extension 0
 - [Mods that run today](https://oxeon.dev/examples/mods/): Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error. Status: works today.
 - [Basics](https://oxeon.dev/examples/basics/): Bindings, functions, literals, control flow, loops and labels in Oxeon, a Rust-like language for Bevy mods. Status: partly works today.
 - [Structs and enums](https://oxeon.dev/examples/structs-enums/): Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon. Status: partly works today.
-- [Pattern matching](https://oxeon.dev/examples/pattern-matching/): match, guards, @ bindings, ranges, slice patterns, if let and let-else in Oxeon. Status: partly works today.
+- [Pattern matching](https://oxeon.dev/examples/pattern-matching/): match, guards, @ bindings, ranges, slice patterns, if let and let-else in Oxeon. Status: works today.
 - [Traits and generics](https://oxeon.dev/examples/traits-generics/): Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon. Status: partly works today.
-- [Ownership and borrowing](https://oxeon.dev/examples/ownership/): Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules. Status: partly works today.
+- [Ownership and borrowing](https://oxeon.dev/examples/ownership/): Moves, borrows, lifetimes and Drop in Oxeon, which follows Rust's ownership rules. Status: works today.
 - [Closures and iterators](https://oxeon.dev/examples/closures-iterators/): Closures, move closures, Fn bounds and iterator chains in Oxeon. Status: partly works today.
 - [Error handling](https://oxeon.dev/examples/error-handling/): Result, Option, the ? operator, custom error enums and panics in Oxeon, where a panic stops only the mod. Status: partly works today.
 - [Modules](https://oxeon.dev/examples/modules/): Modules, visibility, use imports and file modules in Oxeon. Status: partly works today.
-- [Compile-time evaluation](https://oxeon.dev/examples/const-eval/): const, static, const fn, const blocks and const generics in Oxeon. Status: partly works today.
+- [Compile-time evaluation](https://oxeon.dev/examples/const-eval/): const, static, const fn, const blocks and const generics in Oxeon. Status: works today.
 - [Async and await](https://oxeon.dev/examples/async/): async functions, .await on host operations and background tasks in Oxeon mods, driven by the game's executor. Status: planned.
-- [Bevy ECS in a mod](https://oxeon.dev/examples/ecs/): Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game. Status: partly works today.
+- [Bevy ECS in a mod](https://oxeon.dev/examples/ecs/): Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game. Status: works today.
 - [Reflection](https://oxeon.dev/examples/reflection/): Field access by name and runtime trait queries through bevy_reflect in an Oxeon mod. Status: planned.
 - [Macros](https://oxeon.dev/examples/macros/): macro_rules! and procedural macros that run sandboxed at compile time in Oxeon. Status: planned.
 - [WebAssembly instructions](https://oxeon.dev/examples/wasm-instructions/): WebAssembly instructions in Oxeon through Rust's primitive methods (count_ones, sqrt, rotate_left, to_bits) and core::arch::wasm32. Status: partly works today.

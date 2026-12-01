@@ -48,13 +48,13 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Mods that run today</p>
       <h1>Mods that run today</h1>
       <p class="doc-lede">Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error.</p>
-      <div class="status status-works"><span class="pill pill-done">Works today</span><p>Every mod on this page runs in Bevy today. They&rsquo;re the mods Oxeon&rsquo;s own test suite runs (<code>crates/oxeon/tests/plugin.rs</code>), and the regen mod is the <code>cargo run -p oxeon --example regen</code> demo.</p></div>
+      <div class="status status-works"><span class="pill pill-done">Works today</span><p>Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (<code>cargo run -p oxeon --example commands</code>), and Oxeon&rsquo;s tests run them all.</p></div>
       <article class="prose">
-<p>In these mods, <code>Health</code>, <code>Regen</code>, <code>Score</code>, <code>Hit</code>, <code>Scored</code> and <code>Time</code> are types from the game. The game makes components and resources available with <code>app.expose_to_mods::&lt;T&gt;()</code>, and message types with <code>app.expose_message_to_mods::&lt;M&gt;()</code>. In the demo game, <code>Health</code> has <code>current</code> and <code>max</code> fields; in the test game it&rsquo;s a tuple struct, <code>Health(f32)</code>, so those mods write <code>hp.0</code>.</p>
-<h2 id="regen-rs-the-game">regen.rs: the game</h2>
-<p>The Rust side of the demo: a headless Bevy app that declares <code>Health</code> and <code>Regen</code>, exposes them to mods with <code>expose_to_mods</code>, spawns three units, and loads <code>regen.ox</code> by spawning <code>OxeonMod</code> with an asset handle. In a game with a window, <code>DefaultPlugins</code> replaces the headless plugins. The test game behind the other mods is set up the same way (<code>game()</code> in <code>crates/oxeon/tests/plugin.rs</code>).</p>
+<p>Each mod comes with the game it runs in: the <strong>Oxeon</strong> tab is the mod, and the <strong>Rust</strong> tab is the Bevy app that loads it. In each game, <code>Health</code>, <code>Regen</code>, <code>Score</code>, <code>Hit</code> and <code>Scored</code> are the game&rsquo;s own types. It makes components and resources available to mods with <code>app.expose_to_mods::&lt;T&gt;()</code>, and message types with <code>app.expose_message_to_mods::&lt;M&gt;()</code>, then loads the mod by spawning <code>OxeonMod</code> with an asset handle. These games are headless and print what happens; in a game with a window, <code>DefaultPlugins</code> replaces their plugins.</p>
 <h2 id="regen-ox-the-demo">regen.ox: the demo</h2>
 <p>Heals every entity that has both <code>Health</code> and <code>Regen</code>, scaled by the frame time and capped at <code>max</code>. The query only matches entities with both components, so the demo&rsquo;s statue, which has no <code>Regen</code>, isn&rsquo;t touched. With <code>--features hot-reload</code>, changing the mod while the demo runs takes effect within a frame.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-regen" id="tabs-regen-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-regen" id="tabs-regen-1"><div class="tab-bar"><label for="tabs-regen-0">Oxeon</label><label for="tabs-regen-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
 <figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/regen.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/regen.ox</span></div>
 <pre><code><span class="c">// Regenerates health over time. `Health`, `Regen` and `Time` come from the</span>
 <span class="c">// game; edit the rate and run the demo again (or use `--features hot-reload`</span>
@@ -75,233 +75,8 @@
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/regen.ox">crates/oxeon/examples/assets/mods/regen.ox on GitHub</a></p>
-<h2 id="commands-ox-spawning-and-despawning">commands.ox: spawning and despawning</h2>
-<p><code>Commands</code> spawns entities, from one component or a tuple, and <code>.insert(..)</code> adds components to them. Queries take filters such as <code>Without&lt;Regen&gt;</code>, and <code>Entity</code> in a query gives each entity&rsquo;s ID, which <code>commands.entity(entity).despawn()</code> uses. Commands are applied after the system returns, as in Bevy.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/commands.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/commands.ox</span></div>
-<pre><code><span class="c">// Spawns, damages and despawns entities: `Commands`, query filters and</span>
-<span class="c">// `Entity`.</span>
-<span class="k">fn</span> <span class="f">spawn_wave</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>) {
-    commands.<span class="f">spawn</span>((<span class="t">Health</span>(<span class="n">3.0</span>), <span class="t">Regen</span> { per_sec: <span class="n">0.0</span> }));
-    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">1.0</span>)).<span class="f">insert</span>(<span class="t">Regen</span> { per_sec: <span class="n">5.0</span> });
-    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">2.0</span>));
-}
-
-<span class="c">// Everything that doesn't regenerate loses health.</span>
-<span class="k">fn</span> <span class="f">poison</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>, <span class="t">Without</span>&lt;<span class="t">Regen</span>&gt;&gt;) {
-    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
-        hp.<span class="n">0</span> -= <span class="n">1.0</span>;
-    }
-}
-
-<span class="k">fn</span> <span class="f">reap</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, q: <span class="t">Query</span>&lt;(<span class="t">Entity</span>, &amp;<span class="t">Health</span>)&gt;) {
-    <span class="k">for</span> (entity, hp) <span class="k">in</span> &amp;q {
-        <span class="k">if</span> hp.<span class="n">0</span> &lt;= <span class="n">0.0</span> {
-            commands.<span class="f">entity</span>(entity).<span class="f">despawn</span>();
-        }
-    }
-}
-
-<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Startup</span>, spawn_wave);
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (poison, reap));
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/commands.ox">crates/oxeon/tests/mods/commands.ox on GitHub</a></p>
-<h2 id="changes-ox-resources-and-change-detection">changes.ox: resources and change detection</h2>
-<p><code>ResMut&lt;Score&gt;</code> changes a game resource, and <code>Res&lt;Score&gt;</code> reads one. <code>Changed&lt;Health&gt;</code> and <code>Added&lt;Health&gt;</code> filters match only entities whose component changed or was added since the system last ran. Oxeon only writes back values that actually changed, so a system that takes <code>&amp;mut Health</code> without changing it doesn&rsquo;t trigger <code>Changed</code>.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/changes.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/changes.ox</span></div>
-<pre><code><span class="c">// Counts changes into a game resource: `ResMut&lt;T&gt;` and `Changed` / `Added`.</span>
-<span class="k">fn</span> <span class="f">touch</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>, <span class="t">With</span>&lt;<span class="t">Regen</span>&gt;&gt;) {
-    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
-        hp.<span class="n">0</span> += <span class="n">1.0</span>;
-    }
-}
-
-<span class="k">fn</span> <span class="f">count_changed</span>(<span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;, q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>, <span class="t">Changed</span>&lt;<span class="t">Health</span>&gt;&gt;) {
-    <span class="k">for</span> _hp <span class="k">in</span> &amp;q {
-        score.changed += <span class="n">1</span>;
-    }
-}
-
-<span class="k">fn</span> <span class="f">count_added</span>(<span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;, q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>, <span class="t">Added</span>&lt;<span class="t">Health</span>&gt;&gt;) {
-    <span class="k">for</span> _hp <span class="k">in</span> &amp;q {
-        score.added += <span class="n">1</span>;
-    }
-}
-
-<span class="k">fn</span> <span class="f">read_only</span>(score: <span class="t">Res</span>&lt;<span class="t">Score</span>&gt;, <span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Regen</span>&gt;) {
-    <span class="k">for</span> <span class="k">mut</span> r <span class="k">in</span> &amp;<span class="k">mut</span> q {
-        r.per_sec = score.added <span class="k">as</span> <span class="t">f32</span>;
-    }
-}
-
-<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (touch, count_changed, count_added, read_only));
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/changes.ox">crates/oxeon/tests/mods/changes.ox on GitHub</a></p>
-<h2 id="messages-ox-messages">messages.ox: messages</h2>
-<p><code>MessageReader&lt;Hit&gt;</code> reads the game&rsquo;s messages, and <code>MessageWriter&lt;Scored&gt;</code> sends one back. <code>Killed</code> is a message type the mod declares itself, to pass kills from one of its systems to another. Mods that declare the same message type the same way share it.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/messages.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/messages.ox</span></div>
-<pre><code><span class="c">// Reads the game's `Hit` messages, and tells another system about kills</span>
-<span class="c">// with a message type of its own; that one reports back to the game.</span>
-<span class="k">struct</span> <span class="t">Killed</span> {
-    points: <span class="t">u32</span>,
-}
-
-<span class="k">fn</span> <span class="f">take_hits</span>(
-    <span class="k">mut</span> hits: <span class="t">MessageReader</span>&lt;<span class="t">Hit</span>&gt;,
-    <span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;,
-    <span class="k">mut</span> killed: <span class="t">MessageWriter</span>&lt;<span class="t">Killed</span>&gt;,
-) {
-    <span class="k">for</span> hit <span class="k">in</span> hits.<span class="f">read</span>() {
-        <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
-            <span class="k">let</span> was_alive = hp.<span class="n">0</span> &gt; <span class="n">0.0</span>;
-            hp.<span class="n">0</span> -= hit.damage;
-            <span class="k">if</span> was_alive &amp;&amp; hp.<span class="n">0</span> &lt;= <span class="n">0.0</span> {
-                killed.<span class="f">write</span>(<span class="t">Killed</span> { points: <span class="n">10</span> });
-            }
-        }
-    }
-}
-
-<span class="k">fn</span> <span class="f">score</span>(
-    <span class="k">mut</span> kills: <span class="t">MessageReader</span>&lt;<span class="t">Killed</span>&gt;,
-    <span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;,
-    <span class="k">mut</span> out: <span class="t">MessageWriter</span>&lt;<span class="t">Scored</span>&gt;,
-) {
-    <span class="k">for</span> kill <span class="k">in</span> kills.<span class="f">read</span>() {
-        score.added += kill.points;
-        out.<span class="f">write</span>(<span class="t">Scored</span> { total: score.added });
-    }
-}
-
-<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (take_hits, score));
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/messages.ox">crates/oxeon/tests/mods/messages.ox on GitHub</a></p>
-<h2 id="poison-ox-a-component-the-mod-defines">poison.ox: a component the mod defines</h2>
-<p><code>Poisoned</code> is declared in the mod with <code>#[derive(Component)]</code>. Oxeon registers it as a dynamic Bevy component named after the mod, so it lives in the game&rsquo;s world like any other component, can be inserted with <code>Commands</code> and queried, and survives a hot reload as long as its fields don&rsquo;t change. The query in <code>infect</code> combines filters in a tuple: <code>(With&lt;Health&gt;, Without&lt;Poisoned&gt;)</code>.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/poison.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/poison.ox</span></div>
-<pre><code><span class="c">// A component the mod defines itself, stored in the game's world.</span>
-<span class="a">#[derive(Component)]</span>
-<span class="k">struct</span> <span class="t">Poisoned</span> {
-    per_frame: <span class="t">f32</span>,
-    frames: <span class="t">u32</span>,
-}
-
-<span class="k">fn</span> <span class="f">infect</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, q: <span class="t">Query</span>&lt;<span class="t">Entity</span>, (<span class="t">With</span>&lt;<span class="t">Health</span>&gt;, <span class="t">Without</span>&lt;<span class="t">Poisoned</span>&gt;)&gt;) {
-    <span class="k">for</span> entity <span class="k">in</span> &amp;q {
-        commands.<span class="f">entity</span>(entity).<span class="f">insert</span>(<span class="t">Poisoned</span> {
-            per_frame: <span class="n">1.0</span>,
-            frames: <span class="n">3</span>,
-        });
-    }
-}
-
-<span class="k">fn</span> <span class="f">tick</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;(&amp;<span class="k">mut</span> <span class="t">Health</span>, &amp;<span class="k">mut</span> <span class="t">Poisoned</span>)&gt;) {
-    <span class="k">for</span> (<span class="k">mut</span> hp, <span class="k">mut</span> poison) <span class="k">in</span> &amp;<span class="k">mut</span> q {
-        <span class="k">if</span> poison.frames &gt; <span class="n">0</span> {
-            hp.<span class="n">0</span> -= poison.per_frame;
-            poison.frames -= <span class="n">1</span>;
-        }
-    }
-}
-
-<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (infect, tick));
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/poison.ox">crates/oxeon/tests/mods/poison.ox on GitHub</a></p>
-<h2 id="tiers-ox-enums-and-match-in-a-system">tiers.ox: enums and match in a system</h2>
-<p><code>tier</code> returns an enum whose variants carry data, and the system matches on it. Enums live in the mod&rsquo;s linear memory, and the compiler passes them between functions by value.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/tiers.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/tiers.ox</span></div>
-<pre><code><span class="c">// Heals by health tier: an enum and `match` inside a mod system.</span>
-<span class="k">enum</span> <span class="t">Tier</span> {
-    <span class="t">Low</span>,
-    <span class="t">Mid</span>(<span class="t">f32</span>),
-    <span class="t">High</span> { cap: <span class="t">f32</span> },
-}
-
-<span class="k">fn</span> <span class="f">tier</span>(hp: <span class="t">f32</span>) -&gt; <span class="t">Tier</span> {
-    <span class="k">if</span> hp &lt; <span class="n">5.0</span> {
-        <span class="t">Tier</span>::<span class="t">Low</span>
-    } <span class="k">else</span> <span class="k">if</span> hp &lt; <span class="n">50.0</span> {
-        <span class="t">Tier</span>::<span class="t">Mid</span>(<span class="n">2.0</span>)
-    } <span class="k">else</span> {
-        <span class="t">Tier</span>::<span class="t">High</span> { cap: <span class="n">100.0</span> }
-    }
-}
-
-<span class="k">fn</span> <span class="f">heal</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
-    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
-        <span class="k">match</span> <span class="f">tier</span>(hp.<span class="n">0</span>) {
-            <span class="t">Tier</span>::<span class="t">Low</span> =&gt; hp.<span class="n">0</span> = <span class="n">5.0</span>,
-            <span class="t">Tier</span>::<span class="t">Mid</span>(factor) =&gt; hp.<span class="n">0</span> *= factor,
-            <span class="t">Tier</span>::<span class="t">High</span> { cap } =&gt; {
-                <span class="k">if</span> hp.<span class="n">0</span> &gt; cap {
-                    hp.<span class="n">0</span> = cap;
-                }
-            }
-        }
-    }
-}
-
-<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, heal);
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/tiers.ox">crates/oxeon/tests/mods/tiers.ox on GitHub</a></p>
-<h2 id="option-ox-option-and-a-closure">option.ox: Option and a closure</h2>
-<p><code>Option</code> and its methods, such as <code>map</code> and <code>unwrap_or</code>, come with the language. They&rsquo;re written in Oxeon in a small prelude that&rsquo;s compiled with every mod. The closure passed to <code>map</code> captures <code>scale</code> by value.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/option.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/option.ox</span></div>
-<pre><code><span class="c">// Tops health up to 10 using `Option`, its methods and a closure, which come</span>
-<span class="c">// with the language.</span>
-<span class="k">fn</span> <span class="f">missing</span>(hp: <span class="t">f32</span>) -&gt; <span class="t">Option</span>&lt;<span class="t">f32</span>&gt; {
-    <span class="k">if</span> hp &lt; <span class="n">10.0</span> { <span class="t">Some</span>(<span class="n">10.0</span> - hp) } <span class="k">else</span> { <span class="t">None</span> }
-}
-
-<span class="k">fn</span> <span class="f">top_up</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
-    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
-        <span class="k">let</span> scale = <span class="n">1.0</span>;
-        hp.<span class="n">0</span> += <span class="f">missing</span>(hp.<span class="n">0</span>).<span class="f">map</span>(|amount| amount * scale).<span class="f">unwrap_or</span>(<span class="n">0.0</span>);
-    }
-}
-
-<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, top_up);
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/option.ox">crates/oxeon/tests/mods/option.ox on GitHub</a></p>
-<h2 id="spin-ox-a-mod-that-never-returns">spin.ox: a mod that never returns</h2>
-<p>The <code>loop</code> never exits. Each call into a mod gets a fuel budget, so this one runs out of fuel and traps. Oxeon disables the mod and writes nothing back from the failed call, and the game keeps running.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/spin.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/spin.ox</span></div>
-<pre><code><span class="c">// Never returns, so it runs out of fuel.</span>
-<span class="k">fn</span> <span class="f">spin</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
-    <span class="k">loop</span> {
-        <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
-            hp.<span class="n">0</span> += <span class="n">1.0</span>;
-        }
-    }
-}
-
-<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, spin);
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/spin.ox">crates/oxeon/tests/mods/spin.ox on GitHub</a></p>
-<h2 id="broken-ox-a-type-error">broken.ox: a type error</h2>
-<p><code>hp.0 += true</code> adds a <code>bool</code> to an <code>f32</code>. The compiler rejects the mod with a rustc-style error that points at the expression, and the mod never runs. During hot reload, a version with errors leaves the previous version running.</p>
-<figure class="code-window code-small" aria-label="crates/oxeon/tests/mods/broken.ox"><div class="code-bar"><span class="code-file">crates/oxeon/tests/mods/broken.ox</span></div>
-<pre><code><span class="k">fn</span> <span class="f">broken</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
-    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
-        hp.<span class="n">0</span> += <span class="k">true</span>;
-    }
-}</code></pre>
-</figure>
-<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/tests/mods/broken.ox">crates/oxeon/tests/mods/broken.ox on GitHub</a></p>
-<h2 id="regen-rs">regen.rs</h2>
+</div>
+<div class="tab-panel tab-panel-1">
 <figure class="code-window code-small" aria-label="crates/oxeon/examples/regen.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/regen.rs</span></div>
 <pre><code><span class="c">//! A headless game whose health regeneration is written as an Oxeon mod</span>
 <span class="c">//! (`examples/assets/mods/regen.ox`).</span>
@@ -414,6 +189,934 @@
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/regen.rs">crates/oxeon/examples/regen.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="commands-ox-spawning-and-despawning">commands.ox: spawning and despawning</h2>
+<p><code>Commands</code> spawns entities, from one component or a tuple, and <code>.insert(..)</code> adds components to them. Queries take filters such as <code>Without&lt;Regen&gt;</code>, and <code>Entity</code> in a query gives each entity&rsquo;s ID, which <code>commands.entity(entity).despawn()</code> uses. Commands are applied after the system returns, as in Bevy.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-commands" id="tabs-commands-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-commands" id="tabs-commands-1"><div class="tab-bar"><label for="tabs-commands-0">Oxeon</label><label for="tabs-commands-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/commands.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/commands.ox</span></div>
+<pre><code><span class="c">// Spawns, damages and despawns entities: `Commands`, query filters and</span>
+<span class="c">// `Entity`.</span>
+<span class="k">fn</span> <span class="f">spawn_wave</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>) {
+    commands.<span class="f">spawn</span>((<span class="t">Health</span>(<span class="n">3.0</span>), <span class="t">Regen</span> { per_sec: <span class="n">0.0</span> }));
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">1.0</span>)).<span class="f">insert</span>(<span class="t">Regen</span> { per_sec: <span class="n">5.0</span> });
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">2.0</span>));
+}
+
+<span class="c">// Everything that doesn't regenerate loses health.</span>
+<span class="k">fn</span> <span class="f">poison</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>, <span class="t">Without</span>&lt;<span class="t">Regen</span>&gt;&gt;) {
+    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        hp.<span class="n">0</span> -= <span class="n">1.0</span>;
+    }
+}
+
+<span class="k">fn</span> <span class="f">reap</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, q: <span class="t">Query</span>&lt;(<span class="t">Entity</span>, &amp;<span class="t">Health</span>)&gt;) {
+    <span class="k">for</span> (entity, hp) <span class="k">in</span> &amp;q {
+        <span class="k">if</span> hp.<span class="n">0</span> &lt;= <span class="n">0.0</span> {
+            commands.<span class="f">entity</span>(entity).<span class="f">despawn</span>();
+        }
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Startup</span>, spawn_wave);
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (poison, reap));
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/commands.ox">crates/oxeon/examples/assets/mods/commands.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/commands.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/commands.rs</span></div>
+<pre><code><span class="c">//! The game the `commands.ox` mod runs in: its mod spawns a wave of entities, poisons the ones that don't regenerate, and despawns the dead.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example commands</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Regen</span> {
+    per_sec: <span class="t">f32</span>,
+}
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/commands.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then everyone's health for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="k">let</span> <span class="k">mut</span> hps: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = q.<span class="f">iter</span>().<span class="f">map</span>(|hp| hp.<span class="n">0</span>).<span class="f">collect</span>();
+    hps.<span class="f">sort_by</span>(<span class="t">f32</span>::total_cmp);
+    <span class="f">println!</span>(<span class="s">"frame {n}: health {hps:?}"</span>);
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Regen</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/commands.rs">crates/oxeon/examples/commands.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="changes-ox-resources-and-change-detection">changes.ox: resources and change detection</h2>
+<p><code>ResMut&lt;Score&gt;</code> changes a game resource, and <code>Res&lt;Score&gt;</code> reads one. <code>Changed&lt;Health&gt;</code> and <code>Added&lt;Health&gt;</code> filters match only entities whose component changed or was added since the system last ran. Oxeon only writes back values that actually changed, so a system that takes <code>&amp;mut Health</code> without changing it doesn&rsquo;t trigger <code>Changed</code>.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-changes" id="tabs-changes-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-changes" id="tabs-changes-1"><div class="tab-bar"><label for="tabs-changes-0">Oxeon</label><label for="tabs-changes-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/changes.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/changes.ox</span></div>
+<pre><code><span class="c">// Counts changes into a game resource: `ResMut&lt;T&gt;` and `Changed` / `Added`.</span>
+<span class="k">fn</span> <span class="f">touch</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>, <span class="t">With</span>&lt;<span class="t">Regen</span>&gt;&gt;) {
+    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        hp.<span class="n">0</span> += <span class="n">1.0</span>;
+    }
+}
+
+<span class="k">fn</span> <span class="f">count_changed</span>(<span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;, q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>, <span class="t">Changed</span>&lt;<span class="t">Health</span>&gt;&gt;) {
+    <span class="k">for</span> _hp <span class="k">in</span> &amp;q {
+        score.changed += <span class="n">1</span>;
+    }
+}
+
+<span class="k">fn</span> <span class="f">count_added</span>(<span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;, q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>, <span class="t">Added</span>&lt;<span class="t">Health</span>&gt;&gt;) {
+    <span class="k">for</span> _hp <span class="k">in</span> &amp;q {
+        score.added += <span class="n">1</span>;
+    }
+}
+
+<span class="k">fn</span> <span class="f">read_only</span>(score: <span class="t">Res</span>&lt;<span class="t">Score</span>&gt;, <span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Regen</span>&gt;) {
+    <span class="k">for</span> <span class="k">mut</span> r <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        r.per_sec = score.added <span class="k">as</span> <span class="t">f32</span>;
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (touch, count_changed, count_added, read_only));
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/changes.ox">crates/oxeon/examples/assets/mods/changes.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/changes.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/changes.rs</span></div>
+<pre><code><span class="c">//! The game the `changes.ox` mod runs in: its mod counts changed and added `Health` components in the game's `Score` resource.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example changes</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Regen</span> {
+    per_sec: <span class="t">f32</span>,
+}
+
+<span class="a">#[derive(Resource, Reflect, Default, Debug)]</span>
+<span class="a">#[reflect(Resource)]</span>
+<span class="k">struct</span> <span class="t">Score</span> {
+    changed: <span class="t">u32</span>,
+    added: <span class="t">u32</span>,
+}
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>((<span class="t">Health</span>(<span class="n">10.0</span>), <span class="t">Regen</span> { per_sec: <span class="n">0.0</span> }));
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">5.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/changes.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then the score for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    score: <span class="t">Res</span>&lt;<span class="t">Score</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="f">println!</span>(<span class="s">"frame {n}: {:?}"</span>, *score);
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Regen</span>&gt;()
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Score</span>&gt;()
+        .<span class="f">init_resource</span>::&lt;<span class="t">Score</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/changes.rs">crates/oxeon/examples/changes.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="messages-ox-messages">messages.ox: messages</h2>
+<p><code>MessageReader&lt;Hit&gt;</code> reads the game&rsquo;s messages, and <code>MessageWriter&lt;Scored&gt;</code> sends one back. <code>Killed</code> is a message type the mod declares itself, to pass kills from one of its systems to another. Mods that declare the same message type the same way share it.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-messages" id="tabs-messages-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-messages" id="tabs-messages-1"><div class="tab-bar"><label for="tabs-messages-0">Oxeon</label><label for="tabs-messages-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/messages.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/messages.ox</span></div>
+<pre><code><span class="c">// Reads the game's `Hit` messages, and tells another system about kills</span>
+<span class="c">// with a message type of its own; that one reports back to the game.</span>
+<span class="k">struct</span> <span class="t">Killed</span> {
+    points: <span class="t">u32</span>,
+}
+
+<span class="k">fn</span> <span class="f">take_hits</span>(
+    <span class="k">mut</span> hits: <span class="t">MessageReader</span>&lt;<span class="t">Hit</span>&gt;,
+    <span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;,
+    <span class="k">mut</span> killed: <span class="t">MessageWriter</span>&lt;<span class="t">Killed</span>&gt;,
+) {
+    <span class="k">for</span> hit <span class="k">in</span> hits.<span class="f">read</span>() {
+        <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
+            <span class="k">let</span> was_alive = hp.<span class="n">0</span> &gt; <span class="n">0.0</span>;
+            hp.<span class="n">0</span> -= hit.damage;
+            <span class="k">if</span> was_alive &amp;&amp; hp.<span class="n">0</span> &lt;= <span class="n">0.0</span> {
+                killed.<span class="f">write</span>(<span class="t">Killed</span> { points: <span class="n">10</span> });
+            }
+        }
+    }
+}
+
+<span class="k">fn</span> <span class="f">score</span>(
+    <span class="k">mut</span> kills: <span class="t">MessageReader</span>&lt;<span class="t">Killed</span>&gt;,
+    <span class="k">mut</span> score: <span class="t">ResMut</span>&lt;<span class="t">Score</span>&gt;,
+    <span class="k">mut</span> out: <span class="t">MessageWriter</span>&lt;<span class="t">Scored</span>&gt;,
+) {
+    <span class="k">for</span> kill <span class="k">in</span> kills.<span class="f">read</span>() {
+        score.added += kill.points;
+        out.<span class="f">write</span>(<span class="t">Scored</span> { total: score.added });
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (take_hits, score));
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/messages.ox">crates/oxeon/examples/assets/mods/messages.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/messages.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/messages.rs</span></div>
+<pre><code><span class="c">//! The game the `messages.ox` mod runs in: the game sends a `Hit` every frame; its mod applies them, and reports kills back with a `Scored` message.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example messages</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>, <span class="t">Update</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="a">#[derive(Resource, Reflect, Default, Debug)]</span>
+<span class="a">#[reflect(Resource)]</span>
+<span class="k">struct</span> <span class="t">Score</span> {
+    changed: <span class="t">u32</span>,
+    added: <span class="t">u32</span>,
+}
+
+<span class="a">#[derive(Message, Reflect, Clone)]</span>
+<span class="k">struct</span> <span class="t">Hit</span> {
+    damage: <span class="t">f32</span>,
+}
+
+<span class="a">#[derive(Message, Reflect, Clone, Debug)]</span>
+<span class="k">struct</span> <span class="t">Scored</span> {
+    total: <span class="t">u32</span>,
+}
+
+<span class="c">/// Every frame, something gets hit.</span>
+<span class="k">fn</span> <span class="f">attack</span>(<span class="k">mut</span> hits: <span class="t">MessageWriter</span>&lt;<span class="t">Hit</span>&gt;) {
+    hits.<span class="f">write</span>(<span class="t">Hit</span> { damage: <span class="n">5.0</span> });
+}
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">12.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">4.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/messages.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then everyone's health and the mod's `Scored` messages for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    <span class="k">mut</span> scored: <span class="t">MessageReader</span>&lt;<span class="t">Scored</span>&gt;,
+    q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="k">let</span> <span class="k">mut</span> hps: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = q.<span class="f">iter</span>().<span class="f">map</span>(|hp| hp.<span class="n">0</span>).<span class="f">collect</span>();
+    hps.<span class="f">sort_by</span>(<span class="t">f32</span>::total_cmp);
+    <span class="f">println!</span>(<span class="s">"frame {n}: health {hps:?}"</span>);
+    <span class="k">for</span> s <span class="k">in</span> scored.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"  {s:?}"</span>);
+    }
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">init_resource</span>::&lt;<span class="t">Score</span>&gt;()
+        .<span class="f">add_message</span>::&lt;<span class="t">Hit</span>&gt;()
+        .<span class="f">add_message</span>::&lt;<span class="t">Scored</span>&gt;()
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Score</span>&gt;()
+        .<span class="f">expose_message_to_mods</span>::&lt;<span class="t">Hit</span>&gt;()
+        .<span class="f">expose_message_to_mods</span>::&lt;<span class="t">Scored</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Update</span>, attack)
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/messages.rs">crates/oxeon/examples/messages.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="poison-ox-a-component-the-mod-defines">poison.ox: a component the mod defines</h2>
+<p><code>Poisoned</code> is declared in the mod with <code>#[derive(Component)]</code>. Oxeon registers it as a dynamic Bevy component named after the mod, so it lives in the game&rsquo;s world like any other component, can be inserted with <code>Commands</code> and queried, and survives a hot reload as long as its fields don&rsquo;t change. The query in <code>infect</code> combines filters in a tuple: <code>(With&lt;Health&gt;, Without&lt;Poisoned&gt;)</code>.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-poison" id="tabs-poison-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-poison" id="tabs-poison-1"><div class="tab-bar"><label for="tabs-poison-0">Oxeon</label><label for="tabs-poison-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/poison.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/poison.ox</span></div>
+<pre><code><span class="c">// A component the mod defines itself, stored in the game's world.</span>
+<span class="a">#[derive(Component)]</span>
+<span class="k">struct</span> <span class="t">Poisoned</span> {
+    per_frame: <span class="t">f32</span>,
+    frames: <span class="t">u32</span>,
+}
+
+<span class="k">fn</span> <span class="f">infect</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, q: <span class="t">Query</span>&lt;<span class="t">Entity</span>, (<span class="t">With</span>&lt;<span class="t">Health</span>&gt;, <span class="t">Without</span>&lt;<span class="t">Poisoned</span>&gt;)&gt;) {
+    <span class="k">for</span> entity <span class="k">in</span> &amp;q {
+        commands.<span class="f">entity</span>(entity).<span class="f">insert</span>(<span class="t">Poisoned</span> {
+            per_frame: <span class="n">1.0</span>,
+            frames: <span class="n">3</span>,
+        });
+    }
+}
+
+<span class="k">fn</span> <span class="f">tick</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;(&amp;<span class="k">mut</span> <span class="t">Health</span>, &amp;<span class="k">mut</span> <span class="t">Poisoned</span>)&gt;) {
+    <span class="k">for</span> (<span class="k">mut</span> hp, <span class="k">mut</span> poison) <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        <span class="k">if</span> poison.frames &gt; <span class="n">0</span> {
+            hp.<span class="n">0</span> -= poison.per_frame;
+            poison.frames -= <span class="n">1</span>;
+        }
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (infect, tick));
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/poison.ox">crates/oxeon/examples/assets/mods/poison.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/poison.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/poison.rs</span></div>
+<pre><code><span class="c">//! The game the `poison.ox` mod runs in: its mod poisons every entity with a component of its own, `Poisoned`, stored in the game's world.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example poison</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">10.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">2.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/poison.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then everyone's health for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="k">let</span> <span class="k">mut</span> hps: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = q.<span class="f">iter</span>().<span class="f">map</span>(|hp| hp.<span class="n">0</span>).<span class="f">collect</span>();
+    hps.<span class="f">sort_by</span>(<span class="t">f32</span>::total_cmp);
+    <span class="f">println!</span>(<span class="s">"frame {n}: health {hps:?}"</span>);
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/poison.rs">crates/oxeon/examples/poison.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="tiers-ox-enums-and-match-in-a-system">tiers.ox: enums and match in a system</h2>
+<p><code>tier</code> returns an enum whose variants carry data, and the system matches on it. Enums live in the mod&rsquo;s linear memory, and the compiler passes them between functions by value.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-tiers" id="tabs-tiers-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-tiers" id="tabs-tiers-1"><div class="tab-bar"><label for="tabs-tiers-0">Oxeon</label><label for="tabs-tiers-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/tiers.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/tiers.ox</span></div>
+<pre><code><span class="c">// Heals by health tier: an enum and `match` inside a mod system.</span>
+<span class="k">enum</span> <span class="t">Tier</span> {
+    <span class="t">Low</span>,
+    <span class="t">Mid</span>(<span class="t">f32</span>),
+    <span class="t">High</span> { cap: <span class="t">f32</span> },
+}
+
+<span class="k">fn</span> <span class="f">tier</span>(hp: <span class="t">f32</span>) -&gt; <span class="t">Tier</span> {
+    <span class="k">if</span> hp &lt; <span class="n">5.0</span> {
+        <span class="t">Tier</span>::<span class="t">Low</span>
+    } <span class="k">else</span> <span class="k">if</span> hp &lt; <span class="n">50.0</span> {
+        <span class="t">Tier</span>::<span class="t">Mid</span>(<span class="n">2.0</span>)
+    } <span class="k">else</span> {
+        <span class="t">Tier</span>::<span class="t">High</span> { cap: <span class="n">100.0</span> }
+    }
+}
+
+<span class="k">fn</span> <span class="f">heal</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
+    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        <span class="k">match</span> <span class="f">tier</span>(hp.<span class="n">0</span>) {
+            <span class="t">Tier</span>::<span class="t">Low</span> =&gt; hp.<span class="n">0</span> = <span class="n">5.0</span>,
+            <span class="t">Tier</span>::<span class="t">Mid</span>(factor) =&gt; hp.<span class="n">0</span> *= factor,
+            <span class="t">Tier</span>::<span class="t">High</span> { cap } =&gt; {
+                <span class="k">if</span> hp.<span class="n">0</span> &gt; cap {
+                    hp.<span class="n">0</span> = cap;
+                }
+            }
+        }
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, heal);
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/tiers.ox">crates/oxeon/examples/assets/mods/tiers.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/tiers.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/tiers.rs</span></div>
+<pre><code><span class="c">//! The game the `tiers.ox` mod runs in: its mod heals by health tier, with an enum and `match`.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example tiers</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">2.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">20.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">150.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/tiers.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then everyone's health for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="k">let</span> <span class="k">mut</span> hps: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = q.<span class="f">iter</span>().<span class="f">map</span>(|hp| hp.<span class="n">0</span>).<span class="f">collect</span>();
+    hps.<span class="f">sort_by</span>(<span class="t">f32</span>::total_cmp);
+    <span class="f">println!</span>(<span class="s">"frame {n}: health {hps:?}"</span>);
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/tiers.rs">crates/oxeon/examples/tiers.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="option-ox-option-and-a-closure">option.ox: Option and a closure</h2>
+<p><code>Option</code> and its methods, such as <code>map</code> and <code>unwrap_or</code>, come with the language. They&rsquo;re written in Oxeon in a small prelude that&rsquo;s compiled with every mod. The closure passed to <code>map</code> captures <code>scale</code> by value.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-option" id="tabs-option-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-option" id="tabs-option-1"><div class="tab-bar"><label for="tabs-option-0">Oxeon</label><label for="tabs-option-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/option.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/option.ox</span></div>
+<pre><code><span class="c">// Tops health up to 10 using `Option`, its methods and a closure, which come</span>
+<span class="c">// with the language.</span>
+<span class="k">fn</span> <span class="f">missing</span>(hp: <span class="t">f32</span>) -&gt; <span class="t">Option</span>&lt;<span class="t">f32</span>&gt; {
+    <span class="k">if</span> hp &lt; <span class="n">10.0</span> { <span class="t">Some</span>(<span class="n">10.0</span> - hp) } <span class="k">else</span> { <span class="t">None</span> }
+}
+
+<span class="k">fn</span> <span class="f">top_up</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
+    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        <span class="k">let</span> scale = <span class="n">1.0</span>;
+        hp.<span class="n">0</span> += <span class="f">missing</span>(hp.<span class="n">0</span>).<span class="f">map</span>(|amount| amount * scale).<span class="f">unwrap_or</span>(<span class="n">0.0</span>);
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, top_up);
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/option.ox">crates/oxeon/examples/assets/mods/option.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/option.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/option.rs</span></div>
+<pre><code><span class="c">//! The game the `option.ox` mod runs in: its mod tops health up to 10 with `Option` and a closure.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example option</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">3.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">12.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/option.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then everyone's health for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="k">let</span> <span class="k">mut</span> hps: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = q.<span class="f">iter</span>().<span class="f">map</span>(|hp| hp.<span class="n">0</span>).<span class="f">collect</span>();
+    hps.<span class="f">sort_by</span>(<span class="t">f32</span>::total_cmp);
+    <span class="f">println!</span>(<span class="s">"frame {n}: health {hps:?}"</span>);
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/option.rs">crates/oxeon/examples/option.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="spin-ox-a-mod-that-never-returns">spin.ox: a mod that never returns</h2>
+<p>The <code>loop</code> never exits. Each call into a mod gets a fuel budget, so this one runs out of fuel and traps. Oxeon disables the mod and writes nothing back from the failed call, and the game keeps running.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-spin" id="tabs-spin-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-spin" id="tabs-spin-1"><div class="tab-bar"><label for="tabs-spin-0">Oxeon</label><label for="tabs-spin-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/spin.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/spin.ox</span></div>
+<pre><code><span class="c">// Never returns, so it runs out of fuel.</span>
+<span class="k">fn</span> <span class="f">spin</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
+    <span class="k">loop</span> {
+        <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
+            hp.<span class="n">0</span> += <span class="n">1.0</span>;
+        }
+    }
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, spin);
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/spin.ox">crates/oxeon/examples/assets/mods/spin.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/spin.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/spin.rs</span></div>
+<pre><code><span class="c">//! The game the `spin.ox` mod runs in: its mod loops forever, so it runs out of fuel and is disabled; the game goes on.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example spin</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">1.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/spin.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then everyone's health for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="k">let</span> <span class="k">mut</span> hps: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = q.<span class="f">iter</span>().<span class="f">map</span>(|hp| hp.<span class="n">0</span>).<span class="f">collect</span>();
+    hps.<span class="f">sort_by</span>(<span class="t">f32</span>::total_cmp);
+    <span class="f">println!</span>(<span class="s">"frame {n}: health {hps:?}"</span>);
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/spin.rs">crates/oxeon/examples/spin.rs on GitHub</a></p>
+</div>
+</div>
+<h2 id="broken-ox-a-type-error">broken.ox: a type error</h2>
+<p><code>hp.0 += true</code> adds a <code>bool</code> to an <code>f32</code>. The compiler rejects the mod with a rustc-style error that points at the expression, and the mod never runs. During hot reload, a version with errors leaves the previous version running.</p>
+<div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-broken" id="tabs-broken-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-broken" id="tabs-broken-1"><div class="tab-bar"><label for="tabs-broken-0">Oxeon</label><label for="tabs-broken-1">Rust</label></div>
+<div class="tab-panel tab-panel-0">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/assets/mods/broken.ox"><div class="code-bar"><span class="code-file">crates/oxeon/examples/assets/mods/broken.ox</span></div>
+<pre><code><span class="k">fn</span> <span class="f">broken</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) {
+    <span class="k">for</span> <span class="k">mut</span> hp <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        hp.<span class="n">0</span> += <span class="k">true</span>;
+    }
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/broken.ox">crates/oxeon/examples/assets/mods/broken.ox on GitHub</a></p>
+</div>
+<div class="tab-panel tab-panel-1">
+<figure class="code-window code-small" aria-label="crates/oxeon/examples/broken.rs"><div class="code-bar"><span class="code-file">crates/oxeon/examples/broken.rs</span></div>
+<pre><code><span class="c">//! The game the `broken.ox` mod runs in: its mod has a type error, so it doesn't load; the report says why.</span>
+<span class="c">//!</span>
+<span class="c">//! ```sh</span>
+<span class="c">//! cargo run -p oxeon --example broken</span>
+<span class="c">//! ```</span>
+
+<span class="k">use</span> std::time::<span class="t">Duration</span>;
+
+<span class="k">use</span> bevy_app::{<span class="t">App</span>, <span class="t">AppExit</span>, <span class="t">PostUpdate</span>, <span class="t">ScheduleRunnerPlugin</span>, <span class="t">Startup</span>, <span class="t">TaskPoolPlugin</span>};
+<span class="k">use</span> bevy_asset::{<span class="t">AssetPlugin</span>, <span class="t">AssetServer</span>};
+<span class="k">use</span> bevy_ecs::prelude::*;
+<span class="k">use</span> bevy_reflect::<span class="t">Reflect</span>;
+<span class="k">use</span> bevy_time::<span class="t">TimePlugin</span>;
+<span class="k">use</span> oxeon::prelude::*;
+
+<span class="c">/// The game's health component. Mods see it as `Health(f32)`.</span>
+<span class="a">#[derive(Component, Reflect)]</span>
+<span class="a">#[reflect(Component)]</span>
+<span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+    commands.<span class="f">spawn</span>(<span class="t">Health</span>(<span class="n">1.0</span>));
+    commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"mods/broken.ox"</span>)));
+}
+
+<span class="c">/// Prints what happened to the mod, then everyone's health for a few frames.</span>
+<span class="k">fn</span> <span class="f">report</span>(
+    <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
+    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    q: <span class="t">Query</span>&lt;&amp;<span class="t">Health</span>&gt;,
+    <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
+) {
+    <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
+        <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
+        <span class="k">match</span> report {
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="c">// It didn't compile, or it stopped.</span>
+            _ =&gt; {
+                exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+            }
+        }
+    }
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+        <span class="k">return</span>;
+    };
+    *n += <span class="n">1</span>;
+    <span class="k">let</span> <span class="k">mut</span> hps: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = q.<span class="f">iter</span>().<span class="f">map</span>(|hp| hp.<span class="n">0</span>).<span class="f">collect</span>();
+    hps.<span class="f">sort_by</span>(<span class="t">f32</span>::total_cmp);
+    <span class="f">println!</span>(<span class="s">"frame {n}: health {hps:?}"</span>);
+    <span class="k">if</span> *n == <span class="n">3</span> {
+        exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
+    <span class="t">App</span>::<span class="f">new</span>()
+        .<span class="f">add_plugins</span>((
+            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+            <span class="t">TimePlugin</span>,
+            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+            <span class="t">AssetPlugin</span> {
+                file_path: <span class="s">"examples/assets"</span>.<span class="f">into</span>(),
+                ..<span class="t">Default</span>::<span class="f">default</span>()
+            },
+            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+        ))
+        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
+        .<span class="f">run</span>()
+}</code></pre>
+</figure>
+<p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/broken.rs">crates/oxeon/examples/broken.rs on GitHub</a></p>
+</div>
+</div>
+
       </article>
       <nav class="pager-links" aria-label="More examples"><a href="/examples/">&larr; All examples</a><a href="/examples/basics/">Basics &rarr;</a></nav>
     </div>

@@ -38,7 +38,7 @@ visitor ──https──▶ Cloudflare (oxeon.dev, proxied) ──Origin Rule: 
 
 ## Docs pages and AI tools
 
-The guide and the examples are written once, in `content/`, and `scripts/build-website.py` turns them into HTML pages and into `llms.txt` and `llms-full.txt` ([llms.txt](https://llmstxt.org): plain-text summaries that AI assistants and coding tools read). After changing `content/`, an example `.ox` file or a mod in `crates/oxeon/tests/mods/`, run:
+The guide and the examples are written once, in `content/`, and `scripts/build-website.py` turns them into HTML pages and into `llms.txt` and `llms-full.txt` ([llms.txt](https://llmstxt.org): plain-text summaries that AI assistants and coding tools read). After changing `content/`, an example `.ox` file, a mod in `crates/oxeon/examples/assets/mods/` or the game it runs in (`crates/oxeon/examples/<name>.rs`), or `docs/ROADMAP.md` (the home page's roadmap), run:
 
 ```sh
 python3 scripts/build-website.py

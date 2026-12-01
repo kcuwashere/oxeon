@@ -450,6 +450,36 @@ def example_files(ex: dict) -> list[str]:
     return [ex["file"], *ex.get("extra_files", [])]
 
 
+MOD_ASSETS = "crates/oxeon/examples/assets/mods"
+
+
+def game_of(ex: dict, f: str) -> str | None:
+    """The Rust game a mod runs in (a Cargo example of the `oxeon` crate):
+    `examples/<name>.rs` for a mod in its assets, or the example's `game`."""
+    if ex.get("game") and f == ex.get("file"):
+        return ex["game"]
+    p = pathlib.PurePosixPath(f)
+    if str(p.parent) != MOD_ASSETS:
+        return None
+    game = f"crates/oxeon/examples/{p.stem}.rs"
+    if not (ROOT / game).is_file():
+        raise SystemExit(f"{f} has no game to run in: add {game}")
+    return game
+
+
+def code_tabs(name: str, tabs: list[tuple[str, str]]) -> str:
+    """Code windows under tabs (`(label, html)` each), switched without
+    scripts: a radio button per tab."""
+    group = f"tabs-{slugify(name)}"
+    radios = "".join(
+        f'<input type="radio" class="tab-radio tab-radio-{i}" name="{group}" id="{group}-{i}"{" checked" if i == 0 else ""}>'
+        for i in range(len(tabs))
+    )
+    labels = "".join(f'<label for="{group}-{i}">{html.escape(label)}</label>' for i, (label, _) in enumerate(tabs))
+    panels = "\n".join(f'<div class="tab-panel tab-panel-{i}">\n{body}\n</div>' for i, (_, body) in enumerate(tabs))
+    return f'<div class="code-tabs">{radios}<div class="tab-bar">{labels}</div>\n{panels}\n</div>'
+
+
 def status_block(ex: dict) -> str:
     cls, label = STATUS[ex["status"]]
     works, _ = markdown(ex["works"])
@@ -459,9 +489,17 @@ def status_block(ex: dict) -> str:
 def build_example(ex: dict, prev: dict | None, nxt: dict | None) -> str:
     files = example_files(ex)
 
-    def window(f: str) -> str:
+    def one(f: str) -> str:
         link = f'<p class="source-link"><a href="{SOURCE}/{f}">{html.escape(f)} on GitHub</a></p>'
-        return f"{code_window((ROOT / f).read_text(), 'oxeon', f)}\n{link}"
+        lang = "rust" if f.endswith(".rs") else "oxeon"
+        return f"{code_window((ROOT / f).read_text(), lang, f)}\n{link}"
+
+    def window(f: str) -> str:
+        # A mod, with the game it runs in.
+        game = game_of(ex, f)
+        if game:
+            return code_tabs(pathlib.Path(f).stem, [("Oxeon", one(f)), ("Rust", one(game))])
+        return one(f)
 
     sections = re.split(r"(?m)^(?=## )", ex["body"].strip())
     parts, placed = [], set()
@@ -857,6 +895,9 @@ def build_llms_full(guide: str, examples: list[dict], docs: list[dict] | None = 
         ]
         for f in example_files(ex):
             parts += [f"### {f}", "", "```rust", (ROOT / f).read_text().rstrip("\n"), "```", ""]
+            game = game_of(ex, f)
+            if game:
+                parts += [f"### {game} (the game it runs in)", "", "```rust", (ROOT / game).read_text().rstrip("\n"), "```", ""]
     return "\n".join(parts)
 
 
@@ -949,7 +990,7 @@ def main() -> int:
                 ("/play/", last_changed("playground")),
             ]
             + [
-                (f"/examples/{e['slug']}/", last_changed("website/content/examples.toml", *example_files(e)))
+                (f"/examples/{e['slug']}/", last_changed("website/content/examples.toml", *example_files(e), *filter(None, (game_of(e, f) for f in example_files(e)))))
                 for e in examples
             ]
             + [("/book/", last_changed("website/content/book.toml", "website/content/book"))]

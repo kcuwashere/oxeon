@@ -235,3 +235,19 @@ fn allowed(name: &str) -> u64 {
         0
     }
 }
+
+/// A mod's `use bevy::prelude::*;` (a crate the compiler doesn't know)
+/// didn't hide `f64` from the prelude's own `f64::kernel_cos(..)` calls, so
+/// `cos` and `sin` weren't compiled in such mods.
+#[test]
+fn an_unknown_glob_import_does_not_hide_the_primitive_types() {
+    let source = "use bevy::prelude::*;\npub fn f(t: f32) -> f32 { t.cos() + t.sin() + (t as f64).cos() as f32 }\n";
+    let compiled = oxeon_compiler::compile_with_prelude(source, oxeon_compiler::bevy_prelude())
+        .expect("compiles");
+    let notes: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(notes.is_empty(), "{notes:#?}");
+}

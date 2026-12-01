@@ -136,7 +136,7 @@ fn mod_systems_change_game_components() {
 
 #[test]
 fn a_mod_that_never_returns_is_disabled() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let entity = app.world_mut().spawn(Health(1.0)).id();
     load(&mut app, "mods/spin.ox");
     // The failed call never wrote back, and the game keeps running.
@@ -149,7 +149,7 @@ fn a_mod_that_never_returns_is_disabled() {
 
 #[test]
 fn a_mod_with_errors_does_not_run() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let entity = app.world_mut().spawn(Health(1.0)).id();
     load(&mut app, "mods/broken.ox");
     app.update();
@@ -158,7 +158,7 @@ fn a_mod_with_errors_does_not_run() {
 
 #[test]
 fn mods_use_enums_and_match() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let weak = app.world_mut().spawn(Health(1.0)).id();
     let strong = app.world_mut().spawn(Health(200.0)).id();
     load(&mut app, "mods/tiers.ox");
@@ -182,7 +182,7 @@ fn mods_use_enums_and_match() {
 
 #[test]
 fn mods_use_option_from_the_prelude() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let low = app.world_mut().spawn(Health(3.0)).id();
     let high = app.world_mut().spawn(Health(50.0)).id();
     load(&mut app, "mods/option.ox");
@@ -193,7 +193,7 @@ fn mods_use_option_from_the_prelude() {
 
 #[test]
 fn mods_spawn_filter_and_despawn() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let doomed = app.world_mut().spawn(Health(4.0)).id();
     let protected = app
         .world_mut()
@@ -220,7 +220,7 @@ fn mods_spawn_filter_and_despawn() {
 
 #[test]
 fn mods_use_resources_and_change_filters() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let ticking = app
         .world_mut()
         .spawn((Health(1.0), Regen { per_sec: 0.0 }))
@@ -253,7 +253,7 @@ fn mods_use_resources_and_change_filters() {
 
 #[test]
 fn mods_define_their_own_components() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let entity = app.world_mut().spawn(Health(10.0)).id();
     load(&mut app, "mods/poison.ox");
     for _ in 0..6 {
@@ -353,7 +353,7 @@ fn transform_bindings_declare_its_field_types() {
 
 #[test]
 fn mods_read_and_send_messages() {
-    let mut app = game("tests");
+    let mut app = game("examples/assets");
     let target = app.world_mut().spawn(Health(5.0)).id();
     load(&mut app, "mods/messages.ox");
     assert_eq!(health(&app, target), 5.0, "no hits yet");

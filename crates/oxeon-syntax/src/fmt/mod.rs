@@ -1057,6 +1057,7 @@ mod corpus {
             "examples",
             "playground/templates",
             "crates/oxeon/tests/mods",
+            "crates/oxeon/examples/assets/mods",
             "editors/vscode",
         ] {
             collect(&std::path::Path::new(root).join(dir), &mut files);

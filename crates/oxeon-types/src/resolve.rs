@@ -574,7 +574,10 @@ impl<'a> Resolver<'a> {
     /// type.
     fn or_primitive(&self, name: &str, more: bool, res: Res) -> Res {
         match self.primitives.get(name) {
-            Some(&def) if more && res == Res::NotFound => Res::Def(def),
+            // A glob import from a crate that isn't known (`use
+            // bevy::prelude::*;` in a mod) might hold anything: it doesn't
+            // hide the primitive types, which the prelude's code names too.
+            Some(&def) if more && matches!(res, Res::NotFound | Res::External) => Res::Def(def),
             _ => self.as_module(res),
         }
     }

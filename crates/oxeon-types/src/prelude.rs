@@ -1296,6 +1296,8 @@ impl MulAssign for Quat { fn mul_assign(&mut self, rhs: Quat) { *self = self.mul
 pub const TRANSFORM_METHODS: &str = r#"impl Transform {
     /// No translation or rotation, and a scale of 1.
     pub const IDENTITY: Transform = Transform { translation: Vec3::ZERO, rotation: Quat::IDENTITY, scale: Vec3::ONE };
+    /// `Transform::IDENTITY`, as Bevy's `Default` gives.
+    pub fn default() -> Transform { Transform::IDENTITY }
     /// At this position.
     pub fn from_xyz(x: f32, y: f32, z: f32) -> Transform { Transform::from_translation(Vec3::new(x, y, z)) }
     /// At this position.

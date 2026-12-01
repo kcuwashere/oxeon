@@ -48,7 +48,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Compile-time evaluation</p>
       <h1>Compile-time evaluation</h1>
       <p class="doc-lede">const, static, const fn, const blocks and const generics in Oxeon.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Every function here compiles today, including <code>const fn</code> and constants that call it. <code>oxeon run 09_const_eval.ox inline_const</code> prints 832040. Not yet: compile-time evaluation beyond what Rust&rsquo;s <code>const fn</code> does.</p></div>
+      <div class="status status-works"><span class="pill pill-done">Works today</span><p>Every function here compiles today, including <code>const fn</code> and constants that call it. <code>oxeon run 09_const_eval.ox inline_const</code> prints 832040. Not yet: compile-time evaluation beyond what Rust&rsquo;s <code>const fn</code> does.</p></div>
       <article class="prose">
 <p><code>const</code> items are values known at compile time, and <code>static</code> items have a fixed address. A <code>const fn</code> can be called in constant expressions, such as <code>FIB_20</code>.</p>
 <p>A block in a <code>const</code> can compute a lookup table, like <code>SQUARES</code>. <code>const { ... }</code> inside a function forces an expression to be evaluated at compile time.</p>
