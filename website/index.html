@@ -61,7 +61,7 @@
     <section class="hero">
       <div class="wrap hero-inner">
         <div class="hero-copy">
-          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.10</span></p>
+          <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.11</span></p>
           <h1>Rust-like mods<br>for <span class="grad">Bevy games</span></h1>
           <p class="lede">
             Oxeon is a scripting language with Rust&rsquo;s syntax and ownership model.
@@ -108,11 +108,11 @@
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">Limits and capabilities work</span></div>
-            <p>Each mod runs in its own WebAssembly instance with fuel and memory limits. The game chooses what mods may use (logging, commands, messages, resources, random numbers). A failed call changes nothing, and the game decides what a failure does: by default a mod&rsquo;s panic stops the game as a panic in its own code would, or the game disables the mod and keeps running. Standalone programs built with <code>oxeon build</code> run in the same sandbox.</p>
+            <p>Each mod runs in WebAssembly instances of its own, with fuel limits per call and per frame and memory limits. The game chooses what mods may use (logging, commands, messages, resources, random numbers). A failed call changes nothing, and the game decides what a failure does: by default a mod&rsquo;s panic stops the game as a panic in its own code would, or the game disables the mod and keeps running. Standalone programs built with <code>oxeon build</code> run in the same sandbox.</p>
           </li>
           <li class="feature">
-            <div class="feature-head"><h3>Bevy-native</h3><span class="pill pill-wip">Mods run in Bevy</span></div>
-            <p>Mods use Bevy&rsquo;s own ECS and reflection. Bindings come from the game&rsquo;s type registry, so mods see its real components and resources, fully type-checked.</p>
+            <div class="feature-head"><h3>Bevy-native</h3><span class="pill pill-wip">Mods run in parallel</span></div>
+            <p>Mods use Bevy&rsquo;s own ECS and reflection, and their systems are Bevy systems: the scheduler runs them in parallel with the game&rsquo;s wherever their data doesn&rsquo;t conflict. Bindings come from the game&rsquo;s type registry, so mods see its real components and resources, fully type-checked.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Hot reload</h3><span class="pill pill-wip">Reload keeps data</span></div>
@@ -120,7 +120,7 @@
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Fast to compile, fast to run</h3><span class="pill pill-wip">In progress</span></div>
-            <p>Oxeon compiles to WebAssembly, and Wasmtime turns it into native code. Compile time and runtime speed get equal priority. A mod compiles in a few milliseconds.</p>
+            <p>Oxeon compiles to WebAssembly, and Wasmtime turns it into native code. Compile time and runtime speed get equal priority. A mod compiles in about ten milliseconds.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Editor support</h3><span class="pill pill-wip">In progress</span></div>
@@ -156,7 +156,7 @@
           <div class="editor-card">
             <h3>Editor support</h3>
             <p>
-              The Oxeon extension for VS Code (<span data-version="vscode">v0.0.10</span>, preview) brings highlighting,
+              The Oxeon extension for VS Code (<span data-version="vscode">v0.0.11</span>, preview) brings highlighting,
               type errors as you type, go to definition, completion, rename, hover with types and docs,
               inlay hints, quick fixes, and rustfmt-style formatting on save. Builds for Linux, Windows and macOS include the
               language server, so there&rsquo;s nothing else to install.

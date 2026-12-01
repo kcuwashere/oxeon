@@ -4,9 +4,7 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-## Unreleased
-
-Merged, not yet released:
+## 0.0.11 (VS Code extension 0.0.11)
 
 - **Mod systems are Bevy systems** (**breaking**). Each is built at runtime with the data its parameters use as its access, so Bevy runs it in parallel with every system whose data it doesn't conflict with: the game's, other mods', and its own mod's. They follow Bevy's rules for order: systems with no order between them may run in either order, where before they ran in the order they were added. A mod whose systems depend on each other orders them with `.chain()`, `before` or `after`. Their commands and messages are applied at the next sync point, all together, as Bevy applies commands; writes to components and resources take effect when the system returns; a failed call still changes nothing. Mod systems can be in `PreUpdate`, `PostUpdate`, `FixedUpdate` and `Last` too, and are in the `ModSystems` set, which a game orders against its own systems. `Startup` systems run when the mod loads. Each mod keeps a pool of instances, so two of its systems can run at once. `ModStatus` is up to date as soon as a failure happens, even after a mod's panic stopped the frame: its `get` and `iter` return copies (`ModHealth`) instead of references.
 - Mod systems are faster: a system moving 1,000 entities takes about 160 µs a frame, against 480 µs in 0.0.10. Changed fields are written straight into the game's components, and nothing is copied per row. Compiling is slower: 11.5 ms for a small mod against 6.6 ms in 0.0.10, because this release's standard library additions made the prelude half as big again. Resolving the prelude once is next.
