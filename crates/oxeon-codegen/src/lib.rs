@@ -765,6 +765,30 @@ pub fn generate(
             );
         }
     }
+    // The order the host runs them in: `add_systems`'s.
+    match system_order(&file.items) {
+        Some(Ok(order)) => {
+            systems.sort_by_key(|s| {
+                order
+                    .iter()
+                    .position(|n| *n == s.name)
+                    .unwrap_or(usize::MAX)
+            });
+        }
+        Some(Err((cycle, span))) => {
+            notes.push(
+                Diagnostic::warning(
+                    format!(
+                        "the systems' order has a cycle (`{}`): they run in the order they're added",
+                        cycle.join("`, `")
+                    ),
+                    span,
+                )
+                .with_code("system_order_cycle"),
+            );
+        }
+        None => {}
+    }
     notes.sort_by_key(|d| d.span.start);
 
     let functions = compiled
@@ -1409,6 +1433,128 @@ fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMap<String, S
     let mut v = AddSystems(HashMap::new());
     v.visit_block(plugin);
     Some(v.0)
+}
+
+/// The order a mod's systems run in, from its `plugin` function's
+/// `add_systems` calls, as Bevy orders them: `(a, b).chain()` runs `a`
+/// before `b`, `a.before(b)` and `a.after(b)` likewise. Where nothing
+/// orders two systems, they run in the order they're added (Bevy leaves it
+/// open; the host runs systems one at a time, so it's this). `Err` with the
+/// systems in a cycle, and the `plugin` function's name; `None` without a
+/// `plugin`.
+#[allow(clippy::type_complexity)]
+fn system_order(
+    items: &[ast::Item],
+) -> Option<std::result::Result<Vec<String>, (Vec<String>, oxeon_diagnostics::Span)>> {
+    use oxeon_syntax::visit::{self, Visitor};
+    let plugin = items.iter().find_map(|i| match &i.kind {
+        ast::ItemKind::Fn(f) if f.sig.name.name == "plugin" => Some(f),
+        _ => None,
+    })?;
+    #[derive(Default)]
+    struct Order {
+        /// Each system, in the order it's added.
+        added: Vec<String>,
+        /// (first, then).
+        edges: Vec<(String, String)>,
+    }
+    impl Order {
+        /// The systems in `e`, recording how its methods order them.
+        fn group(&mut self, e: &ast::Expr) -> Vec<String> {
+            match &e.kind {
+                ExprKind::Path(p) => {
+                    let name = p.segments.last().map(|s| s.ident.name.clone());
+                    if let Some(name) = &name
+                        && !self.added.contains(name)
+                    {
+                        self.added.push(name.clone());
+                    }
+                    name.into_iter().collect()
+                }
+                ExprKind::Paren(e) => self.group(e),
+                ExprKind::Tuple(es) => es.iter().flat_map(|e| self.group(e)).collect(),
+                ExprKind::MethodCall {
+                    receiver,
+                    method,
+                    args,
+                    ..
+                } => match method.name.as_str() {
+                    "chain" => {
+                        let parts: Vec<Vec<String>> = match &receiver.kind {
+                            ExprKind::Tuple(es) => es.iter().map(|e| self.group(e)).collect(),
+                            _ => vec![self.group(receiver)],
+                        };
+                        for pair in parts.windows(2) {
+                            for a in &pair[0] {
+                                for b in &pair[1] {
+                                    self.edges.push((a.clone(), b.clone()));
+                                }
+                            }
+                        }
+                        parts.concat()
+                    }
+                    "before" | "after" => {
+                        let group = self.group(receiver);
+                        let mut others = Vec::new();
+                        for a in args {
+                            names_in(a, &mut others);
+                        }
+                        for g in &group {
+                            for o in &others {
+                                let edge = if method.name == "before" {
+                                    (g.clone(), o.clone())
+                                } else {
+                                    (o.clone(), g.clone())
+                                };
+                                self.edges.push(edge);
+                            }
+                        }
+                        group
+                    }
+                    // `run_if`, `in_set`, ...: the systems are the receiver.
+                    _ => self.group(receiver),
+                },
+                _ => Vec::new(),
+            }
+        }
+    }
+    fn names_in(e: &ast::Expr, out: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Path(p) => out.extend(p.segments.last().map(|s| s.ident.name.clone())),
+            ExprKind::Tuple(es) => es.iter().for_each(|e| names_in(e, out)),
+            ExprKind::Paren(e) => names_in(e, out),
+            _ => {}
+        }
+    }
+    impl Visitor for Order {
+        fn visit_expr(&mut self, e: &ast::Expr) {
+            if let ExprKind::MethodCall { method, args, .. } = &e.kind
+                && method.name == "add_systems"
+                && let [_, systems] = args.as_slice()
+            {
+                self.group(systems);
+            }
+            visit::walk_expr(self, e);
+        }
+    }
+    let mut order = Order::default();
+    order.visit_block(plugin.body.as_ref()?);
+    // Kahn's algorithm, taking the earliest added of those ready.
+    let mut left = order.added.clone();
+    let mut sorted = Vec::new();
+    while !left.is_empty() {
+        let ready = left.iter().position(|s| {
+            !order
+                .edges
+                .iter()
+                .any(|(a, b)| b == s && a != s && left.contains(a))
+        });
+        match ready {
+            Some(i) => sorted.push(left.remove(i)),
+            None => return Some(Err((left, plugin.sig.name.span))),
+        }
+    }
+    Some(Ok(sorted))
 }
 
 /// Notes for functions skipped before compiling (methods, generics, ...).
