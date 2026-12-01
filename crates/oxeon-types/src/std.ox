@@ -754,6 +754,50 @@ pub mod std {
         }
     }
 
+    // Rust's paths for the prelude's types and traits, which are defined at
+    // its root (and are in scope everywhere, as Rust's prelude is).
+
+    /// `Option`.
+    pub mod option {
+        pub use crate::Option;
+    }
+    /// `Result`.
+    pub mod result {
+        pub use crate::Result;
+    }
+    /// `Vec`, and the iterator `into_iter` gives.
+    pub mod vec {
+        pub use crate::Vec;
+        pub use crate::iter::IntoIter;
+    }
+    /// `String`.
+    pub mod string {
+        pub use crate::String;
+    }
+    /// `Box`.
+    pub mod boxed {
+        pub use crate::Box;
+    }
+    /// The iterator traits, and the adapters their methods return.
+    pub mod iter {
+        pub use crate::{DoubleEndedIterator, ExactSizeIterator, FromIterator, Iterator, Product, Sum};
+        pub use crate::iter::*;
+    }
+    /// The operator traits, and ranges.
+    pub mod ops {
+        pub use crate::{Add, AddAssign, Sub, SubAssign, Mul, MulAssign, Div, DivAssign, Rem, RemAssign};
+        pub use crate::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign};
+        pub use crate::{Shl, ShlAssign, Shr, ShrAssign, Neg, Not, Range, RangeInclusive};
+    }
+    /// Text: `FromStr` (what `parse` uses).
+    pub mod str {
+        pub use crate::{FromStr, ParseBoolError};
+    }
+    /// Numbers' parsing errors.
+    pub mod num {
+        pub use crate::{ParseFloatError, ParseIntError};
+    }
+
     /// Conversions: `From` and `Into` (also in the prelude).
     pub mod convert {
         pub use crate::From;
@@ -925,4 +969,14 @@ pub mod std {
             }
         }
     }
+}
+
+/// Rust's `core` paths: the parts of `std` that don't allocate.
+pub mod core {
+    pub use crate::std::{any, cmp, convert, f32, f64, fmt, iter, num, ops, option, panic, result, str};
+}
+
+/// Rust's `alloc` paths: the parts of `std` that allocate.
+pub mod alloc {
+    pub use crate::std::{boxed, collections, fmt, string, vec};
 }

@@ -1191,7 +1191,7 @@ Page: https://oxeon.dev/docs/latest/standard-library/
 
 What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy's math types, random numbers and logging.
 
-Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust's names and some of its paths (`std::collections`, `std::fmt`, `std::cmp`, `std::panic`, ...); a mod also gets the types the game exposes. Everything here is available in every mod without a `use`.
+Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust's names and paths: `std::vec::Vec`, `std::collections::HashMap`, `std::iter::Iterator`, `core::option::Option`, `alloc::string::String` and the rest, from any module. A path to something it doesn't have yet is an error (E0432). A mod also gets the types the game exposes. Everything here is available in every mod without a `use`.
 
 ### How much of Rust's std
 
@@ -2240,6 +2240,9 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Rust's paths for the standard library: `std::vec::Vec`, `std::iter::Map`, `std::ops::Add`, `std::str::FromStr`, `core::option::Option`, `alloc::collections::HashMap` and the rest, from any module. A `std`, `core` or `alloc` path to something Oxeon doesn't have is now an error (E0432, `unresolved import `std::mem::swap``) instead of being accepted and failing later.
+- `use` and structs and enums (with their derives) inside function bodies.
+- The standard library page shows how much of Rust's `std` works, from a survey of everyday uses that the test suite checks.
 - A package's settings file is `Oxeon.toml`, as Cargo's is `Cargo.toml`. `oxeon new` and `oxeon init` write it. An `oxeon.toml` (the old name) still works: `oxeon` and the language server warn to rename it, and a folder with both is an error.
 
 ### 0.0.10 (VS Code extension 0.0.10)

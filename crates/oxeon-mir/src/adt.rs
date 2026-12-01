@@ -62,6 +62,11 @@ impl AdtTable {
                         self.collect(items, res);
                     }
                 }
+                // Types declared in function bodies.
+                ast::ItemKind::Fn(_) | ast::ItemKind::Impl(_) | ast::ItemKind::Trait(_) => {
+                    let mut bodies = InBodies { table: self, res };
+                    oxeon_syntax::visit::Visitor::visit_item(&mut bodies, item);
+                }
                 _ => {}
             }
         }
@@ -198,5 +203,22 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
             })
             .map_or(Ty::Unknown, Ty::Dyn),
         _ => Ty::Unknown,
+    }
+}
+
+/// Collects the structs and enums declared in function bodies.
+struct InBodies<'t, 'r> {
+    table: &'t mut AdtTable,
+    res: &'r Resolution,
+}
+
+impl oxeon_syntax::visit::Visitor for InBodies<'_, '_> {
+    fn visit_stmt(&mut self, stmt: &ast::Stmt) {
+        if let ast::StmtKind::Item(item) = &stmt.kind
+            && matches!(item.kind, ast::ItemKind::Struct(_) | ast::ItemKind::Enum(_))
+        {
+            self.table.collect(std::slice::from_ref(&**item), self.res);
+        }
+        oxeon_syntax::visit::walk_stmt(self, stmt);
     }
 }
