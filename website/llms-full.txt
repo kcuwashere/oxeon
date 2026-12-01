@@ -152,7 +152,6 @@ These parts of the design are planned. Code that uses them parses and gets edito
 
 - Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
-- `Drop`
 - The rest of `std`, such as `HashMap`
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
 - Sandbox: per-mod capabilities
@@ -1001,13 +1000,40 @@ The borrow checker reports, with the place in the code:
 
 `Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside.
 
+### Drop
+
+`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
+
+```rust
+struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let _a = Noisy("a");
+    let b = Noisy("b");
+    drop(b);          // drop b
+    println!("end");  // end, then drop a
+}
+```
+
+Different from Rust, for now:
+
+- A value partly moved out of (`let n = s.name;`) counts as moved: its other fields aren't dropped.
+- A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
+- `Vec`, `String`, `HashMap` and the other collections don't drop their elements yet. That comes with freeing their memory (see the [memory plan](https://github.com/kcuwashere/oxeon/blob/main/docs/MEMORY.md)).
+
 ### In systems
 
 `&mut` query items and `ResMut` follow the same rules: a system gets the data it asked for, and the host writes back only what it took as `&mut` (and only values that changed).
 
 ### Not yet
 
-Lifetime annotations in signatures (`fn f<'a>(x: &'a T) -> &'a T`) are planned; until then, references returned from functions or stored in structs are checked conservatively. `Drop` is planned.
+Lifetime annotations in signatures (`fn f<'a>(x: &'a T) -> &'a T`) are planned; until then, references returned from functions or stored in structs are checked conservatively.
 
 ## Traits and generics
 
@@ -2265,9 +2291,10 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `Drop`: `impl Drop for T` runs where Rust runs it: at the end of a value's scope (in reverse order, then its fields'), not after it's moved (drop flags decide for a value moved on some paths only), when it's reassigned, at `break`, `continue`, `return` and `?`, and for temporaries at the end of their statement; through `Box`, enums and tuples, recursive types included. `drop(x)`, `std::mem::forget`, `std::ptr::drop_in_place` and `std::ops::Drop`. Not yet: dropping the rest of a partly moved value, drops on a panic, and collections dropping their elements.
+- Fixed: `ref x` and `ref mut x` in patterns bound a copy of the value instead of a reference to it.
 - Text: `str`'s searches take a pattern, as Rust's `Pattern` (a `char`, a `&str` or a `&String`): `split`, `find`, `contains`, `starts_with`, `ends_with` and `replace`, and the new `rfind`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `strip_prefix`, `strip_suffix`, `trim_matches` (and `_start_`/`_end_`), `matches`, `match_indices` and `replacen`. Also `char_indices`, `is_char_boundary`, `as_bytes`, `get(range)` and `eq_ignore_ascii_case`; `String`'s `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes` and `from_utf8`; and `write!` into a `String` (`fmt::Write`). Fixed: `lines()` gave an empty last line for text ending in `\n`, and kept a `\r` before it.
 - Faster compiles: a small mod compiles in about 6.6 ms again, against 11.5 ms in 0.0.11. Code generation only prepares the prelude's functions the program uses (the type checker checked), the borrow checker's MIR context is reused, the compiler's hash tables use a fast hash, and the resolver indexes names without a map per position.
-
 - `Vec` and slices: `drain` (with any range), `split_off`, `resize`, `resize_with`, `extend_from_slice`, `fill`, `fill_with`, `rotate_left`, `rotate_right`, `retain_mut`, `dedup_by_key`, `chunks_exact`, `starts_with`, `ends_with`, `repeat`, `split_first`, `split_last`, `copy_from_slice`, `binary_search_by` and `_by_key`, and `concat` and `join` (`["a", "b"].join(", ")`).
 - Ranges are values however they're written: `..2`, `1..`, `..=2` and `..` are `std::ops`' `RangeTo`, `RangeFrom`, `RangeToInclusive` and `RangeFull`, and `RangeBounds<usize>` takes any of them (`fn f<R: RangeBounds<usize>>(r: R)`).
 - Trait impls for references to the prelude's types (`impl Shout for &str`), with method calls on them.
@@ -5628,7 +5655,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
-- **No `Drop`.** Values are freed, but no code runs when they are.
+- **`Drop` runs as in Rust, with gaps.** A partly moved value's other fields aren't dropped, a panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
 
@@ -7096,7 +7123,7 @@ impl<T: Named> Greeter for T {}
 
 Page: https://oxeon.dev/examples/ownership/
 
-Status: Works today. The borrow checker enforces these rules today: moves, `Copy` types, `&` and `&mut`, and conflicting borrows, with non-lexical lifetimes. The functions here compile, `String`s and slices of text (`&self.src[self.pos..]`) included. Lifetimes in signatures are accepted but not checked yet, and `Drop` isn't supported.
+Status: Works today. The borrow checker enforces these rules today: moves, `Copy` types, `&` and `&mut`, and conflicting borrows, with non-lexical lifetimes. The functions here compile, `String`s and slices of text (`&self.src[self.pos..]`) included. Lifetimes in signatures are accepted but not checked yet. `Drop` runs where Rust runs it.
 
 Oxeon follows Rust's ownership model, checked at compile time. Passing a `String` by value moves it: after `let b = a;`, using `a` is an error. `&T` borrows a value to read it, and `&mut T` borrows it exclusively to change it.
 

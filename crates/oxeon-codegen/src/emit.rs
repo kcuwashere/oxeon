@@ -540,6 +540,9 @@ impl Emitter<'_, '_> {
                 self.emit(I::Return);
             }
             Terminator::Unreachable => self.emit(I::Unreachable),
+            Terminator::Drop { .. } => {
+                return Err("has a drop that wasn't elaborated".to_owned());
+            }
             Terminator::Intrinsic {
                 kind,
                 args,

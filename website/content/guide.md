@@ -149,7 +149,6 @@ These parts of the design are planned. Code that uses them parses and gets edito
 
 - Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
-- `Drop`
 - The rest of `std`, such as `HashMap`
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
 - Sandbox: per-mod capabilities

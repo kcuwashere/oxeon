@@ -49,7 +49,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
 - [ ] Lifetimes in signatures (references returned or stored across functions are checked conservatively)
-- [ ] Drop elaboration: `Drop(place)` in MIR at scope ends, temporaries and assignments, with drop flags; `Drop` impls run, and `std::mem::drop` and `forget` ([MEMORY.md](MEMORY.md))
+- [x] Drop elaboration: `Drop` in MIR at scope ends, `break`/`continue`/`return`/`?`, temporaries and reassignments, with drop flags; `Drop` impls run (then fields'), through `Box` and enums; `drop`, `mem::forget`, `ptr::drop_in_place` ([MEMORY.md](MEMORY.md))
+- [ ] Drops: the rest of a partly moved value, and Rust's errors for `Drop` (E0040 calling `drop` directly, E0184 `Copy` and `Drop`, E0367)
 - [ ] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))
 - [ ] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed); an error type so follow-on errors aren't reported
 - [ ] Diagnostics: fixes for the common mistakes (`.to_string()`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed

@@ -285,6 +285,9 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
                 target.0
             )
         }
+        Terminator::Drop { place, target } => {
+            format!("drop({}) -> bb{}", place_str(place), target.0)
+        }
         Terminator::Return => "return".to_owned(),
         Terminator::Unreachable => "unreachable".to_owned(),
     }

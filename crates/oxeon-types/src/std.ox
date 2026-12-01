@@ -807,6 +807,17 @@ pub mod std {
         pub use crate::{Add, AddAssign, Sub, SubAssign, Mul, MulAssign, Div, DivAssign, Rem, RemAssign};
         pub use crate::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign};
         pub use crate::{Shl, ShlAssign, Shr, ShrAssign, Neg, Not, Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, RangeBounds};
+        pub use crate::Drop;
+    }
+    /// Values' memory: `drop` and `forget`.
+    pub mod mem {
+        pub use crate::drop;
+        /// Takes `t` without dropping it: its `drop` never runs.
+        pub fn forget<T>(t: T) { crate::__forget(t); }
+    }
+    /// `drop_in_place`, what a value going out of scope calls.
+    pub mod ptr {
+        pub use crate::drop_in_place;
     }
     /// Text: `FromStr` (what `parse` uses).
     pub mod str {

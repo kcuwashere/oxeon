@@ -19,6 +19,7 @@
 pub mod adt;
 pub mod borrowck;
 pub mod build;
+pub mod drops;
 mod pretty;
 
 pub use adt::AdtTable;
@@ -545,6 +546,15 @@ pub enum Terminator {
         dest: Place,
         target: BasicBlock,
     },
+    /// Drops the value in `place` (a local) if it holds one, then goes on
+    /// to `target`. Lowering puts one where a value goes out of scope; drop
+    /// elaboration ([`drops::elaborate`]) turns each into a check of the
+    /// value's drop flag and a call of `drop_in_place`, before code
+    /// generation.
+    Drop {
+        place: Place,
+        target: BasicBlock,
+    },
     /// Returns the value in `_0`.
     Return,
     Unreachable,
@@ -569,9 +579,27 @@ impl Terminator {
             | Terminator::CallDyn { target, .. } => {
                 vec![*target]
             }
+            Terminator::Drop { target, .. } => vec![*target],
             Terminator::Return | Terminator::Unreachable => Vec::new(),
         }
     }
+}
+
+/// The type of a place in a function with these locals, following its
+/// projections.
+pub fn place_ty_in(locals: &[LocalDecl], place: &Place) -> Ty {
+    let mut ty = locals[place.local.index()].ty.clone();
+    for p in &place.projection {
+        ty = match p {
+            Projection::Deref => match ty {
+                Ty::Ref(_, inner) | Ty::Box(inner) => *inner,
+                _ => Ty::Unknown,
+            },
+            Projection::Field { ty, .. } => ty.clone(),
+            Projection::Downcast(_) => ty,
+        };
+    }
+    ty
 }
 
 impl Body {
@@ -581,18 +609,7 @@ impl Body {
 
     /// The type of a place, following its projections.
     pub fn place_ty(&self, place: &Place) -> Ty {
-        let mut ty = self.local_ty(place.local).clone();
-        for p in &place.projection {
-            ty = match p {
-                Projection::Deref => match ty {
-                    Ty::Ref(_, inner) | Ty::Box(inner) => *inner,
-                    _ => Ty::Unknown,
-                },
-                Projection::Field { ty, .. } => ty.clone(),
-                Projection::Downcast(_) => ty,
-            };
-        }
-        ty
+        place_ty_in(&self.locals, place)
     }
 
     pub fn operand_ty(&self, op: &Operand) -> Ty {

@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Language</p>
       <h1>Ownership and borrowing</h1>
       <p class="doc-lede">Oxeon follows Rust&rsquo;s ownership rules: moves, Copy types, shared and mutable borrows, checked by a borrow checker with non-lexical lifetimes.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#moves-and-copies">Moves and copies</a></li><li><a href="#borrowing">Borrowing</a></li><li><a href="#box">Box</a></li><li><a href="#in-systems">In systems</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#moves-and-copies">Moves and copies</a></li><li><a href="#borrowing">Borrowing</a></li><li><a href="#box">Box</a></li><li><a href="#drop">Drop</a></li><li><a href="#in-systems">In systems</a></li><li><a href="#not-yet">Not yet</a></li></ul></nav>
       <article class="prose">
 <p>Oxeon has Rust&rsquo;s ownership model, checked by a borrow checker as you type. Code that the borrow checker accepts in Rust behaves the same way in Oxeon.</p>
 <h2 id="moves-and-copies">Moves and copies</h2>
@@ -108,10 +108,30 @@
 <ul><li>using a value after it moved;</li><li>assigning twice to a variable that isn&rsquo;t <code>mut</code> (with a quick fix that adds <code>mut</code>);</li><li>changing something through a <code>&amp;</code> reference;</li><li>a mutable borrow while another borrow is still used;</li><li>returning a reference to a local variable.</li></ul>
 <h2 id="box">Box</h2>
 <p><code>Box&lt;T&gt;</code> owns a value on the heap, and <code>Box&lt;dyn Trait&gt;</code> owns a value of any type that implements the trait. A box moves like a value; <code>*b</code> reaches what&rsquo;s inside.</p>
+<h2 id="drop">Drop</h2>
+<p><code>impl Drop for T</code> runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields&rsquo; drops in order. A value that&rsquo;s moved isn&rsquo;t dropped where it was, only where it ends up; one moved on some paths only is dropped only if it&rsquo;s still there. Assigning to a variable (or a field) drops its old value first. <code>break</code>, <code>continue</code>, <code>return</code> and <code>?</code> drop what&rsquo;s in the scopes they leave, and a temporary is dropped at the end of its statement. <code>drop(x)</code> drops a value early, and <code>std::mem::forget(x)</code> never drops it.</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">struct</span> <span class="t">Noisy</span>(&amp;<span class="a">'static</span> <span class="t">str</span>);
+
+<span class="k">impl</span> <span class="t">Drop</span> <span class="k">for</span> <span class="t">Noisy</span> {
+    <span class="k">fn</span> <span class="f">drop</span>(&amp;<span class="k">mut</span> <span class="k">self</span>) {
+        <span class="f">println!</span>(<span class="s">"drop {}"</span>, <span class="k">self</span>.<span class="n">0</span>);
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> _a = <span class="t">Noisy</span>(<span class="s">"a"</span>);
+    <span class="k">let</span> b = <span class="t">Noisy</span>(<span class="s">"b"</span>);
+    <span class="f">drop</span>(b);          <span class="c">// drop b</span>
+    <span class="f">println!</span>(<span class="s">"end"</span>);  <span class="c">// end, then drop a</span>
+}</code></pre>
+</figure>
+<p>Different from Rust, for now:</p>
+<ul><li>A value partly moved out of (<code>let n = s.name;</code>) counts as moved: its other fields aren&rsquo;t dropped.</li><li>A panic doesn&rsquo;t unwind, so drops don&rsquo;t run then (as Rust with <code>panic = "abort"</code>).</li><li><code>Vec</code>, <code>String</code>, <code>HashMap</code> and the other collections don&rsquo;t drop their elements yet. That comes with freeing their memory (see the <a href="https://github.com/kcuwashere/oxeon/blob/main/docs/MEMORY.md">memory plan</a>).</li></ul>
 <h2 id="in-systems">In systems</h2>
 <p><code>&amp;mut</code> query items and <code>ResMut</code> follow the same rules: a system gets the data it asked for, and the host writes back only what it took as <code>&amp;mut</code> (and only values that changed).</p>
 <h2 id="not-yet">Not yet</h2>
-<p>Lifetime annotations in signatures (<code>fn f&lt;'a&gt;(x: &amp;'a T) -&gt; &amp;'a T</code>) are planned; until then, references returned from functions or stored in structs are checked conservatively. <code>Drop</code> is planned.</p>
+<p>Lifetime annotations in signatures (<code>fn f&lt;'a&gt;(x: &amp;'a T) -&gt; &amp;'a T</code>) are planned; until then, references returned from functions or stored in structs are checked conservatively.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/structs-and-enums/">&larr; Structs and enums</a><a href="/docs/latest/traits-and-generics/">Traits and generics &rarr;</a></nav>
       </div>

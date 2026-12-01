@@ -631,6 +631,18 @@ impl<'a> Resolver<'a> {
         };
         if let Some(&previous) = map.get(&d.name) {
             let p = &defs[previous.0 as usize];
+            // The prelude's `Drop` trait gives way to anything else named
+            // `Drop` (a game's raindrop component), as Rust's prelude names
+            // do; it's still `std::ops::Drop`.
+            let prelude_drop =
+                |x: &Def| x.kind == DefKind::Trait && x.name == "Drop" && x.parent.is_none();
+            if prelude_drop(p) && !prelude_drop(d) {
+                map.insert(d.name.clone(), def);
+                return;
+            }
+            if prelude_drop(d) && !prelude_drop(p) {
+                return;
+            }
             let what = if d.kind == DefKind::Field {
                 "field"
             } else {
@@ -2609,7 +2621,6 @@ const RUST_PRELUDE: &[&str] = &[
     "Sized",
     "Sync",
     "Unpin",
-    "Drop",
     "Fn",
     "FnMut",
     "FnOnce",

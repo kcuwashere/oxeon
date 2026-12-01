@@ -765,6 +765,8 @@ fn check_used_prelude(
         "partial_ordering_holds",
         "hash_mix",
         "hash_str",
+        // What a value going out of scope calls.
+        "drop_in_place",
     ] {
         queue.extend(by_name.get(name).into_iter().flatten().copied());
     }
@@ -5981,13 +5983,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         match &pat.kind {
             PatKind::Wild | PatKind::Rest | PatKind::MacroCall(_) => {}
-            PatKind::Ident { name, sub, .. } => {
+            PatKind::Ident {
+                name,
+                sub,
+                by_ref: explicit_ref,
+                mutability,
+            } => {
                 if let Some(def) = self.t.named(name)
                     && matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param)
                 {
-                    let ty = match by_ref {
-                        Some(m) => Ty::Ref(m, Box::new(expected.clone())),
-                        None => expected.clone(),
+                    // `ref x` and `ref mut x` borrow what they match, as in
+                    // Rust; otherwise the default binding mode decides.
+                    let ty = if *explicit_ref {
+                        Ty::Ref(
+                            *mutability == ast::Mutability::Mut,
+                            Box::new(expected.clone()),
+                        )
+                    } else {
+                        match by_ref {
+                            Some(m) => Ty::Ref(m, Box::new(expected.clone())),
+                            None => expected.clone(),
+                        }
                     };
                     self.locals.insert(def, ty);
                 }

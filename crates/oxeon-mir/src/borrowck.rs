@@ -289,7 +289,9 @@ impl Checker<'_> {
                     dest = Some(d);
                 }
                 Terminator::Return => Self::read(&Place::local(Local::RETURN), span, &mut acc),
-                Terminator::Goto(_) | Terminator::Unreachable => {}
+                // Whether a value is still there to drop is the drop flag's
+                // business, after borrow checking.
+                Terminator::Goto(_) | Terminator::Drop { .. } | Terminator::Unreachable => {}
             }
             if let Some(d) = dest {
                 acc.push(Access {

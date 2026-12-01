@@ -73,10 +73,37 @@ The borrow checker reports, with the place in the code:
 
 `Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside.
 
+## Drop
+
+`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
+
+```oxeon
+struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn main() {
+    let _a = Noisy("a");
+    let b = Noisy("b");
+    drop(b);          // drop b
+    println!("end");  // end, then drop a
+}
+```
+
+Different from Rust, for now:
+
+- A value partly moved out of (`let n = s.name;`) counts as moved: its other fields aren't dropped.
+- A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
+- `Vec`, `String`, `HashMap` and the other collections don't drop their elements yet. That comes with freeing their memory (see the [memory plan](https://github.com/kcuwashere/oxeon/blob/main/docs/MEMORY.md)).
+
 ## In systems
 
 `&mut` query items and `ResMut` follow the same rules: a system gets the data it asked for, and the host writes back only what it took as `&mut` (and only values that changed).
 
 ## Not yet
 
-Lifetime annotations in signatures (`fn f<'a>(x: &'a T) -> &'a T`) are planned; until then, references returned from functions or stored in structs are checked conservatively. `Drop` is planned.
+Lifetime annotations in signatures (`fn f<'a>(x: &'a T) -> &'a T`) are planned; until then, references returned from functions or stored in structs are checked conservatively.
