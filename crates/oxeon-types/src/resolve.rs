@@ -514,6 +514,14 @@ pub struct LibraryResolution {
     std_modules: HashSet<ModId>,
 }
 
+impl LibraryResolution {
+    /// The library's own resolution, without a program: its definitions
+    /// are numbered as in every program resolved on top of it.
+    pub fn resolution(&self) -> &Resolution {
+        &self.out
+    }
+}
+
 /// Resolves the library: `items` are its `#[oxeon_library]` module (and
 /// nothing else), at the place in `source` they'll have in every program
 /// resolved on top of it.

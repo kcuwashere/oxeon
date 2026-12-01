@@ -539,14 +539,10 @@ fn compile_parts(
     result
 }
 
-/// The library resolved at `base` (its module is `item`, in `text`): from
-/// the cache when it's there, since resolving it is most of what's left of
-/// a small program's compile once parsing is cached.
-fn library_at(
-    base: usize,
-    item: &[ast::Item],
-    text: &str,
-) -> Option<std::sync::Arc<oxeon_types::LibraryResolution>> {
+/// The library at `base` (its module is `item`, in `text`), resolved and
+/// with its signatures collected: from the cache when it's there, since
+/// that's most of a small program's compile once parsing is cached.
+fn library_at(base: usize, item: &[ast::Item], text: &str) -> Option<std::sync::Arc<Library>> {
     let is_library = item.first().is_some_and(|i| {
         i.attrs.iter().any(|a| {
             a.path
@@ -567,7 +563,9 @@ fn library_at(
             return Some(library);
         }
     }
-    let library = std::sync::Arc::new(oxeon_types::resolve_library(item, text));
+    let names = oxeon_types::resolve_library(item, text);
+    let signatures = oxeon_types::check_library(item, names.resolution());
+    let library = std::sync::Arc::new(Library { names, signatures });
     let mut cache = LIBRARIES.lock().unwrap_or_else(|e| e.into_inner());
     if !cache.iter().any(|(b, _)| *b == base) {
         if cache.len() >= PRELUDE_PARSES {
@@ -578,8 +576,15 @@ fn library_at(
     Some(library)
 }
 
-/// The library resolved at each `base`, most recently used last.
-type LibraryCache = Vec<(usize, std::sync::Arc<oxeon_types::LibraryResolution>)>;
+/// The library, resolved and with its signatures collected, once for
+/// each place it's put.
+struct Library {
+    names: oxeon_types::LibraryResolution,
+    signatures: oxeon_types::CheckedLibrary,
+}
+
+/// The library at each `base`, most recently used last.
+type LibraryCache = Vec<(usize, std::sync::Arc<Library>)>;
 static LIBRARIES: std::sync::Mutex<LibraryCache> = std::sync::Mutex::new(Vec::new());
 
 fn compile_file(
@@ -587,13 +592,18 @@ fn compile_file(
     source: &str,
     own_len: usize,
     options: &Options,
-    library: Option<&oxeon_types::LibraryResolution>,
+    library: Option<&Library>,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let resolution = match library {
-        Some(library) => oxeon_types::resolve_on(library, &file.items, source),
+        Some(library) => oxeon_types::resolve_on(&library.names, &file.items, source),
         None => oxeon_types::resolve(file, source),
     };
-    let types = oxeon_types::check_with(file, &resolution, Some(own_len as u32));
+    let types = match library {
+        Some(library) => {
+            oxeon_types::check_on(&library.signatures, file, &resolution, Some(own_len as u32))
+        }
+        None => oxeon_types::check_with(file, &resolution, Some(own_len as u32)),
+    };
     let mut diagnostics = resolution.diagnostics.clone();
     primitive_impls(&file.items, own_len, &mut diagnostics);
     diagnostics.extend(types.diagnostics.iter().cloned());
