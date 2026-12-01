@@ -69,6 +69,31 @@
   <url><loc>https://oxeon.dev/docs/latest/practical-examples/</loc><lastmod>2026-11-30</lastmod></url>
   <url><loc>https://oxeon.dev/docs/latest/changelog/</loc><lastmod>2026-12-01</lastmod></url>
   <url><loc>https://oxeon.dev/docs/latest/contributing/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/benchmarks/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/capabilities/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/changelog/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/compiler-architecture/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/contributing/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/ecs-components/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/ecs-systems/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/errors-and-troubleshooting/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/experimental-features/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/functions-and-closures/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/installation/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/introduction/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/ownership-and-borrowing/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/packages/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/practical-examples/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/queries-and-resources/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/reflection/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/sandbox/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/standard-library/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/structs-and-enums/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/syntax/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/traits-and-generics/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/variables-and-types/</loc><lastmod>2026-12-01</lastmod></url>
+  <url><loc>https://oxeon.dev/docs/0.0.10/webassembly/</loc><lastmod>2026-12-01</lastmod></url>
   <url><loc>https://oxeon.dev/docs/0.0.9/benchmarks/</loc><lastmod>2026-12-01</lastmod></url>
   <url><loc>https://oxeon.dev/docs/0.0.9/capabilities/</loc><lastmod>2026-12-01</lastmod></url>
   <url><loc>https://oxeon.dev/docs/0.0.9/changelog/</loc><lastmod>2026-12-01</lastmod></url>

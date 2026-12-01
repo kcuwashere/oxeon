@@ -1,7 +1,7 @@
 # Oxeon documentation
 
 Source: https://oxeon.dev/ . This file is generated from the pages of oxeon.dev, for AI tools and offline reading.
-Version: Oxeon 0.0.10 (the `oxeon` crates), VS Code extension 0.0.10. Repository: https://github.com/kcuwashere/oxeon
+Version: Oxeon 0.0.11 (the `oxeon` crates), VS Code extension 0.0.11. Repository: https://github.com/kcuwashere/oxeon
 
 Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
 
@@ -204,7 +204,7 @@ The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lex
 
 **Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.
 
-# Documentation (Oxeon 0.0.10)
+# Documentation (Oxeon 0.0.11)
 
 ## Introduction to Oxeon
 
@@ -273,7 +273,7 @@ Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` 
 
 ```sh
 cargo add bevy@0.20
-cargo add oxeon@0.0.10
+cargo add oxeon@0.0.11
 ```
 
 Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
@@ -385,7 +385,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 ### Hot reload
 
-Enable the `hot-reload` feature (`cargo add oxeon@0.0.10 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.11 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
 ### Give editors the game's types
 
@@ -1799,7 +1799,8 @@ Each mod runs in its own WebAssembly instance, with its own linear memory: a Was
 | Fuel per call | 10,000,000 | `RuntimeConfig::fuel_per_instance` |
 | Fuel per mod per frame | 100,000,000 | `OxeonPlugin::fuel_per_frame` (`None` for no limit) |
 | Time per call | none | `RuntimeConfig::call_time_limit` (native only) |
-| Memory per mod | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
+| Memory per instance | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
+| Instances per mod | 4 | `OxeonPlugin::instances_per_mod`: a mod's systems that run at the same time each use an instance, so a mod may use this many times the memory limit; one more call waits for an instance to be free |
 | Log arguments per message | 1,024 | fixed |
 
 A mod in an infinite loop runs out of fuel instead of freezing the game. All of a mod's calls in a frame share its fuel for the frame as well, so a mod with many systems can't take more of a frame than one with few: a call that finds it used up runs out of fuel, with a message saying it was the frame's. (Since a mod's systems can run at the same time, which call that is can change from frame to frame.)
@@ -1888,7 +1889,7 @@ Everything a mod can reach is listed here. It has no file system, network or oth
 
 ### Runtime configuration
 
-`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.10`):
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.11`):
 
 ```rust
 use oxeon_runtime::RuntimeConfig;
@@ -2269,8 +2270,11 @@ Merged, not yet released:
 - Trait impls for references to the prelude's types (`impl Shout for &str`), with method calls on them.
 - Fixed: a method's `where` bound on its impl's parameter (`fn concat(&self) where T: Concat`) was required by calls of the impl's other methods too.
 
+### 0.0.11 (VS Code extension 0.0.11)
+
 - **Mod systems are Bevy systems** (**breaking**). Each is built at runtime with the data its parameters use as its access, so Bevy runs it in parallel with every system whose data it doesn't conflict with: the game's, other mods', and its own mod's. They follow Bevy's rules for order: systems with no order between them may run in either order, where before they ran in the order they were added. A mod whose systems depend on each other orders them with `.chain()`, `before` or `after`. Their commands and messages are applied at the next sync point, all together, as Bevy applies commands; writes to components and resources take effect when the system returns; a failed call still changes nothing. Mod systems can be in `PreUpdate`, `PostUpdate`, `FixedUpdate` and `Last` too, and are in the `ModSystems` set, which a game orders against its own systems. `Startup` systems run when the mod loads. Each mod keeps a pool of instances, so two of its systems can run at once. `ModStatus` is up to date as soon as a failure happens, even after a mod's panic stopped the frame: its `get` and `iter` return copies (`ModHealth`) instead of references.
 - Mod systems are faster: a system moving 1,000 entities takes about 160 µs a frame, against 480 µs in 0.0.10. Changed fields are written straight into the game's components, and nothing is copied per row. Compiling is slower: 11.5 ms for a small mod against 6.6 ms in 0.0.10, because this release's standard library additions made the prelude half as big again. Resolving the prelude once is next.
+- `OxeonPlugin::instances_per_mod` (4 by default) caps how many instances a mod has for its systems that run at the same time, and so its memory: each instance may use up to `max_memory_bytes`. A call that finds them all busy waits for one.
 - A fuel budget per mod per frame: all of a mod's calls in a frame share `OxeonPlugin::fuel_per_frame` (100 million by default, ten calls' worth; `None` for no limit), on top of each call's own budget. A call that finds it used up runs out of fuel, with a message saying it was the frame's.
 - `RuntimeConfig::call_time_limit`: a call that runs longer stops, however it spends its fuel (through Wasmtime's epoch interruption, checked about every 10 ms), and fails as the new `ModFailureKind::TimedOut` (`RuntimeError::TimedOut`). Off by default; native only. `ModInstance::refuel_with` gives a call less than its full budget.
 - A warning for two systems of a mod that use the same component, resource or message, one of them changing it, with no order between them (``a` and `b` may run in either order: both use `Health` (`a` changes it)``), with the fix. Queries that can't match the same entities (`With<T>` and `Without<T>`) don't count, nor do `Startup` systems, which run one at a time.

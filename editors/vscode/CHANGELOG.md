@@ -1,7 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.0.11 (preview)
 
+What 0.0.11's compiler knows, as you type.
+
+- Rust's paths for the standard library (`std::collections::HashMap`, `std::iter::Map`, `core::option::Option`, ...), and an error for a `std` path to something Oxeon doesn't have (E0432). `use`, structs and enums inside function bodies.
+- `Option` and `Result`: the rest of Rust's methods (`filter`, `zip`, `flatten`, `as_ref`, `get_or_insert_with`, `transpose`, `expect`, ...).
+- Iterators: `flat_map`, `flatten`, `scan`, `map_while`, `fuse`, `reduce`, `find_map`, `partition`, `is_sorted`, `std::iter::{once, empty, repeat, from_fn, successors}`, and `iter_mut()`.
+- Numbers: `checked_*`, `saturating_*`, `overflowing_*`, `from_str_radix`, byte conversions, `total_cmp`, `mul_add`, and `TryFrom`/`TryInto`.
+- A warning for two systems of a mod that use the same data with no order between them, now that mod systems run in parallel.
 - A package's settings file is `Oxeon.toml`, as Cargo's is `Cargo.toml`. The extension starts in a folder with one, checks it as you type, and still does both for an `oxeon.toml` (the old name), with a warning to rename it.
 
 ## 0.0.10 (preview)
