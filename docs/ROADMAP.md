@@ -222,7 +222,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A warning for two systems of a mod whose data conflicts and that have no order between them
 - [x] A mod system's cost per row back to 0.0.10's: changed fields are written in place, and nothing is cloned per row (now about 3× faster than 0.0.10)
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
-- [ ] A freeing allocator for programs (after drop elaboration); mods keep the per-call arena
+- [ ] A freeing allocator for long-running programs, after drop elaboration: `__free`, the prelude's types freeing their memory, and a free-list allocator chosen per module; mods keep the per-call arena ([MEMORY.md](MEMORY.md))
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks
