@@ -45,6 +45,8 @@
       <nav aria-label="Main">
         <ul>
           <li class="nav-wide"><a href="#features">Features</a></li>
+          <li><a href="/docs/latest/">Docs</a></li>
+          <li><a href="/book/">Book</a></li>
           <li><a href="/learn/">Learn</a></li>
           <li><a href="/examples/">Examples</a></li>
           <li><a href="/play/">Playground</a></li>
@@ -148,7 +150,7 @@
           <h2>Get started</h2>
           <p class="section-lede">Add the plugin to your Bevy app, then drop <code>.ox</code> files into your assets folder.</p>
           <p class="note">
-            Oxeon is in early development. Mods run today, with a first slice of the language: numbers, structs, enums, <code>match</code>, generics, closures, <code>Option</code> and <code>Result</code> with <code>?</code>, and methods. Their systems use your resources, messages and <code>Query</code>s with filters, <code>Commands</code>, and components and resources of their own, and they can log with <code>info!</code> and use <code>rand</code>. Traits, strings and collections come next.
+            Oxeon is in early development. Mods run today, with most of the language: structs, enums, <code>match</code>, generics, traits and <code>dyn Trait</code>, closures and iterators, <code>Option</code> and <code>Result</code> with <code>?</code>, <code>Vec</code>, arrays, slices and strings. Their systems use your resources, messages and <code>Query</code>s with filters, <code>Commands</code>, and components and resources of their own, and they can log with <code>info!</code> and use <code>rand</code>. The <a href="#roadmap">roadmap</a> shows what comes next.
             The <a href="/learn/#what-works-today">guide</a> lists exactly what works, and the <a href="/examples/mods/">examples</a> show mods that run today.
           </p>
           <div class="editor-card">
@@ -201,13 +203,13 @@
         <h2>Roadmap</h2>
         <p class="section-lede">Oxeon is built in the open. Here&rsquo;s where it stands.</p>
         <ol class="roadmap">
-          <li class="done"><strong>Foundations</strong><span>Workspace, lexer, sandboxed runtime, Bevy asset loading</span></li>
-          <li class="done"><strong>Parser</strong><span>The full Rust subset, with error recovery</span></li>
-          <li class="done"><strong>Editor tooling</strong><span>Language server and VS Code extension, packages and standalone programs with the <code>oxeon</code> command</span></li>
-          <li class="current"><strong>Semantics</strong><span>Name resolution, type checking with generics, closures and traits, associated types, exhaustiveness, MIR and the borrow checker done; lifetimes in signatures and supertraits next</span></li>
-          <li class="current"><strong>Code generation</strong><span>Structs, enums, <code>match</code>, generics, closures, traits and <code>dyn Trait</code>, <code>Option</code>, <code>Result</code>, <code>Vec</code>, <code>Box</code>, iterators, strings and <code>format!</code>, arrays and operators on your own types compile; slices and <code>HashMap</code> next</span></li>
-          <li class="current"><strong>Bevy bridge</strong><span>Mods run in Bevy with generated bindings, <code>Commands</code>, resources, messages, their own components and resources, logging and the game&rsquo;s <code>Transform</code>; a browser runtime for web builds; more schedules and parallel systems next</span></li>
-          <li class="current"><strong>Mod features</strong><span>Hot reload that keeps mods&rsquo; data, and saving it, done; async and sandboxed macros next</span></li>
+          <li class="done"><strong>Scaffold</strong><span>Workspace, lexer, sandboxed runtime, Bevy asset loading. All 8 done</span></li>
+          <li class="done"><strong>Parser</strong><span>The full Rust subset, with error recovery. All 9 done</span></li>
+          <li class="current"><strong>Semantics</strong><span>Name resolution, type checking, exhaustiveness, MIR and the borrow checker. 13 of 17 done; next: type checking: supertraits, bounds on associated types, <code>&lt;T as Trait&gt;::Item</code>, <code>std</code></span></li>
+          <li class="current"><strong>Codegen</strong><span>WebAssembly from MIR: the language, the prelude and the standard types. 36 of 48 done; next: <code>impl Display</code> for your own types, your own <code>impl PartialEq</code> and <code>PartialOrd</code>, and <code>Ordering</code></span></li>
+          <li class="current"><strong>Bevy bridge</strong><span>Mods as Bevy systems: queries, <code>Commands</code>, resources, messages, capabilities. 14 of 17 done; next: mod systems as real Bevy systems in any schedule, with access derived from parameter types</span></li>
+          <li class="current"><strong>Mod features</strong><span>Hot reload, saving, mod-defined types, async and sandboxed macros. 9 of 13 done; next: <code>async</code>/<code>.await</code> with a <code>bevy_tasks</code> adapter</span></li>
+          <li class="current"><strong>Tooling</strong><span>The <code>oxeon</code> command, packages, the language server, the VS Code extension, the book and the playground. 21 of 26 done; next: programs&rsquo; command-line arguments, and terminal input</span></li>
         </ol>
         <p class="roadmap-more"><a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">Full roadmap on GitHub &rarr;</a></p>
       </div>
