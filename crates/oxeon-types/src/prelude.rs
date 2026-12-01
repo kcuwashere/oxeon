@@ -15,6 +15,7 @@ mod generate;
 /// unchanged).
 pub fn core_prelude() -> &'static str {
     concat!(
+        "#[oxeon_library]\npub mod __oxeon_lib {\n",
         include_str!("../library/core/types.ox"),
         include_str!("../library/core/num.gen.ox"),
         include_str!("../library/core/libm.ox"),
@@ -27,6 +28,7 @@ pub fn core_prelude() -> &'static str {
         include_str!("../library/core/convert.ox"),
         include_str!("../library/core/convert_num.gen.ox"),
         include_str!("../library/std/std.ox"),
+        "}\n",
     )
 }
 
