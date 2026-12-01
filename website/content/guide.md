@@ -152,7 +152,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - `Drop`
 - The rest of `std`, such as `HashMap`
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
-- Sandbox: per-mod capabilities and a fuel budget per frame
+- Sandbox: per-mod capabilities
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work
 - Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed

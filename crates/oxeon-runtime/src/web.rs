@@ -292,11 +292,22 @@ impl ModInstance {
     /// Restores the full fuel budget, e.g. before each system call, so one
     /// call can't use up the budget of the next.
     pub fn refuel(&mut self) -> Result<(), RuntimeError> {
+        self.refuel_with(self.fuel)
+    }
+
+    /// Gives the next call `fuel` (at most the full budget).
+    pub fn refuel_with(&mut self, fuel: u64) -> Result<(), RuntimeError> {
+        let fuel = fuel.min(self.fuel);
         let global = self.global(FUEL_GLOBAL).ok_or_else(|| {
             RuntimeError::Instantiate(format!("the module has no `{FUEL_GLOBAL}`"))
         })?;
-        global.set_value(&JsValue::from(self.fuel.min(i64::MAX as u64) as i64));
+        global.set_value(&JsValue::from(fuel.min(i64::MAX as u64) as i64));
         Ok(())
+    }
+
+    /// The full budget [`ModInstance::refuel`] gives.
+    pub fn fuel_budget(&self) -> u64 {
+        self.fuel
     }
 
     /// Writes into the module's exported memory, growing it if needed.

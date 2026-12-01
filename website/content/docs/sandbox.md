@@ -13,10 +13,16 @@ Each mod runs in its own WebAssembly instance, with its own linear memory: a Was
 | Limit | Default | Set with |
 |---|---|---|
 | Fuel per call | 10,000,000 | `RuntimeConfig::fuel_per_instance` |
+| Fuel per mod per frame | 100,000,000 | `OxeonPlugin::fuel_per_frame` (`None` for no limit) |
+| Time per call | none | `RuntimeConfig::call_time_limit` (native only) |
 | Memory per mod | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
 | Log arguments per message | 1,024 | fixed |
 
-A mod in an infinite loop runs out of fuel instead of freezing the game. Growing memory past the cap traps.
+A mod in an infinite loop runs out of fuel instead of freezing the game. All of a mod's calls in a frame share its fuel for the frame as well, so a mod with many systems can't take more of a frame than one with few: a call that finds it used up runs out of fuel, with a message saying it was the frame's. (Since a mod's systems can run at the same time, which call that is can change from frame to frame.)
+
+Fuel counts instructions, not time. A call can still be slow while it spends little fuel, say in large copies of memory. A game that needs a hard bound sets `call_time_limit`: a call that runs longer stops (checked about every 10 ms) and fails as `TimedOut`. It's off by default because checking the time costs compiled code a little speed. Browsers can't interrupt WebAssembly, so it only applies natively.
+
+Growing memory past the cap traps.
 
 ## No ambient access
 
@@ -64,7 +70,7 @@ if let Err(payload) = result
 
 ### Reports and status
 
-Unless the game panics, each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), and what was done; it's logged at the error level too. The `ModStatus` resource says at any time how each mod is doing: running or not, its disabled systems, and its failures. A failed `plugin` means nothing of the mod can run: the mod stops (or the game panics).
+Unless the game panics, each failure is sent as `ModReport::Failed`, with the system, the kind (`Panic`, `Error`, `OutOfFuel`, `TimedOut`, `OutOfMemory`, `Trap`, or `Host` for a request the game couldn't carry out), why, with a panic's message and place as Rust gives them (`panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5`), and what was done; it's logged at the error level too. The `ModStatus` resource says at any time how each mod is doing: running or not, its disabled systems, and its failures. A failed `plugin` means nothing of the mod can run: the mod stops (or the game panics).
 
 What a mod did in earlier frames stays when it stops: the game can't know which of it belonged together. `ModStatus` and the reports are there for the game to decide what to do about it.
 

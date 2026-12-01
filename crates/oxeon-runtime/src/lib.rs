@@ -41,6 +41,9 @@ pub enum RuntimeError {
     Trap(String),
     #[error("the mod ran out of fuel (it ran too long)")]
     OutOfFuel,
+    /// The call ran longer than [`RuntimeConfig::call_time_limit`].
+    #[error("the call took longer than its time limit ({0:?})")]
+    TimedOut(std::time::Duration),
     /// Its memory couldn't grow to fit an allocation of this many bytes:
     /// the runtime's memory limit, or WebAssembly's 4 GiB.
     #[error("memory allocation of {0} bytes failed")]
@@ -70,6 +73,13 @@ pub struct RuntimeConfig {
     /// What mods may do. A module that uses something denied is refused
     /// when it's loaded, with an error saying what.
     pub capabilities: Capabilities,
+    /// The longest a call may run, however it spends its fuel (waiting on
+    /// the host, slow memory, ...), checked about every 10 ms: a call that
+    /// runs longer stops with [`RuntimeError::TimedOut`]. Native only (a
+    /// browser can't interrupt WebAssembly). `None`, the default, leaves it
+    /// to fuel; with a limit, compiled code checks the time as it runs,
+    /// which costs a little speed.
+    pub call_time_limit: Option<std::time::Duration>,
 }
 
 impl Default for RuntimeConfig {
@@ -80,6 +90,7 @@ impl Default for RuntimeConfig {
             max_memory_bytes: 64 << 20,
             random_seed: None,
             capabilities: Capabilities::default(),
+            call_time_limit: None,
         }
     }
 }
@@ -483,6 +494,56 @@ mod tests {
         let module = module(&rt, r#"(func (export "answer") (result i32) i32.const 42)"#);
         let mut instance = rt.instantiate(&module).unwrap();
         assert_eq!(instance.call_i32("answer").unwrap(), 42);
+    }
+
+    /// A call that runs past its time limit stops, however much fuel it has
+    /// left; the next call gets the whole limit again.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_call_stops_at_its_time_limit() {
+        let limit = std::time::Duration::from_millis(50);
+        let rt = Runtime::new(RuntimeConfig {
+            fuel_per_instance: u64::MAX / 64,
+            call_time_limit: Some(limit),
+            ..Default::default()
+        })
+        .unwrap();
+        let module = module(
+            &rt,
+            &format!(
+                r#"(func (export "spin") (result i32) (loop $l {CHARGE} (br $l)) i32.const 0)
+                   (func (export "answer") (result i32) i32.const 42)"#
+            ),
+        );
+        let mut instance = rt.instantiate(&module).unwrap();
+        for _ in 0..2 {
+            instance.refuel().unwrap();
+            let start = std::time::Instant::now();
+            assert!(matches!(
+                instance.call_i32("spin"),
+                Err(RuntimeError::TimedOut(l)) if l == limit
+            ));
+            let took = start.elapsed();
+            assert!(took >= limit && took < limit * 20, "{took:?}");
+        }
+        assert_eq!(instance.call_i32("answer").unwrap(), 42);
+    }
+
+    /// `refuel_with` gives a call less than its budget, never more.
+    #[test]
+    fn a_call_can_get_less_fuel() {
+        let rt = Runtime::new(RuntimeConfig {
+            fuel_per_instance: 10_000,
+            ..Default::default()
+        })
+        .unwrap();
+        let module = module(&rt, r#"(func (export "answer") (result i32) i32.const 42)"#);
+        let mut instance = rt.instantiate(&module).unwrap();
+        instance.refuel_with(300).unwrap();
+        assert_eq!(instance.remaining_fuel(), 300);
+        instance.refuel_with(u64::MAX).unwrap();
+        assert_eq!(instance.remaining_fuel(), 10_000);
+        assert_eq!(instance.fuel_budget(), 10_000);
     }
 
     #[test]

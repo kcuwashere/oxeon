@@ -78,7 +78,7 @@ The compiler and runtime don't depend on Bevy. That keeps compiler builds fast, 
 
 ## Sandbox
 
-- **Fuel:** each instance gets a fuel budget. A per-frame budget comes later, possibly using epoch interruption. Running out traps that instance only.
+- **Fuel:** each call gets a fuel budget, and all of a mod's calls in a frame share a budget for the frame. A game can add a wall-clock limit per call (Wasmtime's epoch interruption). Running out traps that call only.
 - **Host calls:** commands go through functions the module imports from `oxeon` (`spawn`, `insert`, `despawn`), and a module imports only the ones it uses. They only record what was asked; the host copies component bytes at the call (the mod's stack may be reused) and applies the commands after the system returns, through reflection. Spawned entities have provisional ids (top bit set) until then.
 - **Capabilities:** a mod gets no imports by default. Access to resources, messages, assets, time and randomness is granted per mod.
 - **Determinism:** designed in from the start, built when a game needs it. That means no ambient time or randomness, canonical NaNs (on by default), and single-threaded execution in a future deterministic mode.
@@ -97,6 +97,5 @@ Dual-licensed MIT OR Apache-2.0, the same as Rust and Bevy. More permissive lice
 
 ## Open questions
 
-- Where the per-frame fuel budget is enforced (per system, or per mod). [THREADS.md](THREADS.md) proposes both: per call, and per mod per frame.
 - How mod packages and dependencies are described: a manifest format and a registry.
 - Whether to use the Wasmtime Winch baseline compiler for faster startup, and whether it can be tiered with Cranelift.

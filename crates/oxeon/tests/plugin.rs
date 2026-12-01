@@ -563,7 +563,8 @@ fn mods_log_messages() {
         "{reports:?}"
     );
     let mut logs = drain_logs(&mut app);
-    logs.sort_by_key(|(level, _)| *level as u8);
+    // (A query visits entities in no promised order, as in Bevy.)
+    logs.sort_by(|(a, x), (b, y)| (*a as u8, x).cmp(&(*b as u8, y)));
     assert_eq!(
         logs,
         [
@@ -1804,5 +1805,106 @@ fn unordered_systems_that_conflict_get_a_warning() {
             "both use the resource `Count` (`add` changes it), `Killed` messages (`add` changes it)"
         ),
         "{w:#?}"
+    );
+}
+
+/// A game with its own Oxeon settings.
+fn game_with(plugin: OxeonPlugin) -> App {
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        AssetPlugin::default(),
+        plugin,
+    ))
+    .expose_to_mods::<Health>()
+    .insert_resource(ModFailurePolicy::Always(FailureAction::DisableSystem));
+    app.finish();
+    app.cleanup();
+    app
+}
+
+/// All of a mod's calls in a frame share `fuel_per_frame`: a call that
+/// finds it used up runs out of fuel, saying why; the next frame has it
+/// all again.
+#[test]
+fn a_mods_calls_share_the_frames_fuel() {
+    const BURN: &str = r#"
+        fn burn(q: Query<&Health>) {
+            let mut n: u64 = 0;
+            for i in 0..100u64 { n = n + i; }
+            info!("{}", n);
+        }
+        fn again(q: Query<&Health>) {
+            let mut n: u64 = 0;
+            for i in 0..100u64 { n = n + i; }
+            info!("{}", n);
+        }
+        pub fn plugin(app: &mut App) { app.add_systems(Update, (burn, again).chain()); }
+    "#;
+    // Each call alone (about 2,200) fits; the two together don't.
+    let mut app = game_with(OxeonPlugin {
+        fuel_per_frame: Some(3_500),
+        ..Default::default()
+    });
+    load_source(&mut app, BURN);
+    let failed: Vec<ModFailure> = next_reports(&mut app)
+        .into_iter()
+        .filter_map(|r| match r {
+            ModReport::Failed(f) => Some(f),
+            _ => None,
+        })
+        .collect();
+    let used = failed
+        .iter()
+        .map(|f| (f.system.as_str(), f.kind))
+        .collect::<Vec<_>>();
+    assert_eq!(used, [("again", ModFailureKind::OutOfFuel)], "{failed:?}");
+    assert!(
+        failed[0]
+            .error
+            .contains("the mod used up its fuel for this frame (3500"),
+        "{failed:?}"
+    );
+    // The next frame, `burn` gets the frame's fuel again.
+    drain_logs(&mut app);
+    app.update();
+    assert_eq!(drain_logs(&mut app).len(), 1);
+    // Without a frame budget, both run.
+    let mut app = game_with(OxeonPlugin {
+        fuel_per_frame: None,
+        ..Default::default()
+    });
+    load_source(&mut app, BURN);
+    let reports = next_reports(&mut app);
+    assert!(
+        !reports.iter().any(|r| matches!(r, ModReport::Failed(_))),
+        "{reports:?}"
+    );
+}
+
+/// A call that runs past `call_time_limit` fails as `TimedOut`, however
+/// much fuel it had.
+#[test]
+fn a_call_that_takes_too_long_times_out() {
+    let mut app = game_with(OxeonPlugin {
+        runtime: oxeon_runtime::RuntimeConfig {
+            fuel_per_instance: u64::MAX / 64,
+            call_time_limit: Some(Duration::from_millis(50)),
+            ..Default::default()
+        },
+        fuel_per_frame: None,
+        ..Default::default()
+    });
+    load_source(
+        &mut app,
+        "fn spin() { loop {} }\npub fn plugin(app: &mut App) { app.add_systems(Update, spin); }",
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        reports.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.kind == ModFailureKind::TimedOut
+                && f.error == "the call took longer than its time limit (50ms)")),
+        "{reports:?}"
     );
 }
