@@ -565,7 +565,12 @@ fn library_at(base: usize, item: &[ast::Item], text: &str) -> Option<std::sync::
     }
     let names = oxeon_types::resolve_library(item, text);
     let signatures = oxeon_types::check_library(item, names.resolution());
-    let library = std::sync::Arc::new(Library { names, signatures });
+    let parts = oxeon_mir::library_parts(item, names.resolution());
+    let library = std::sync::Arc::new(Library {
+        names,
+        signatures,
+        parts,
+    });
     let mut cache = LIBRARIES.lock().unwrap_or_else(|e| e.into_inner());
     if !cache.iter().any(|(b, _)| *b == base) {
         if cache.len() >= PRELUDE_PARSES {
@@ -576,11 +581,14 @@ fn library_at(base: usize, item: &[ast::Item], text: &str) -> Option<std::sync::
     Some(library)
 }
 
-/// The library, resolved and with its signatures collected, once for
-/// each place it's put.
+/// The library, resolved and with its signatures and MIR parts collected,
+/// once for each place it's put.
 struct Library {
     names: oxeon_types::LibraryResolution,
+    /// Its signatures, and its function bodies as programs use them.
     signatures: oxeon_types::CheckedLibrary,
+    /// Its structs' and enums' fields, and its closures, for MIR.
+    parts: oxeon_mir::LibraryParts,
 }
 
 /// The library at each `base`, most recently used last.
@@ -622,7 +630,12 @@ fn compile_file(
         return Err(errors);
     }
     // Ownership and borrowing, as in Rust.
-    let cx = oxeon_mir::Context::new(file, &resolution, &types);
+    let cx = match library {
+        Some(library) => {
+            oxeon_mir::Context::with_library(file, &resolution, &types, &library.parts)
+        }
+        None => oxeon_mir::Context::new(file, &resolution, &types),
+    };
     let borrow_errors = oxeon_mir::borrowck_file(&cx, file, own_len);
     if !borrow_errors.is_empty() {
         return Err(borrow_errors);

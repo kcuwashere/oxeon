@@ -67,6 +67,14 @@ fn summary(res: &Resolution) -> Vec<String> {
     out
 }
 
+/// The library, resolved, checked and with its MIR parts, as the compiler
+/// keeps it.
+struct Library {
+    names: oxeon_types::LibraryResolution,
+    checked: oxeon_types::CheckedLibrary,
+    parts: oxeon_mir::LibraryParts,
+}
+
 /// Resolves `program` with `host` after the library both ways, and compares.
 fn same_both_ways(program: &str, host: &str) {
     let base = (program.len() + 1).next_power_of_two().max(4096);
@@ -90,14 +98,36 @@ fn same_both_ways(program: &str, host: &str) {
             })
         })
         .expect("the library's module");
-    let library = resolve_library(&parsed.file.items[at..=at], &text);
-    let on_top = resolve_on(&library, &parsed.file.items, &text);
-    // Checked with the library's signatures collected once, or not.
+    // One library for each place it's put, shared by the programs put
+    // there (in this test thread), as the compiler shares it: its bodies,
+    // checked for one program, are reused for the next.
+    thread_local! {
+        static LIBRARIES: std::cell::RefCell<std::collections::HashMap<usize, std::rc::Rc<Library>>> =
+            Default::default();
+    }
+    let shared = LIBRARIES.with(|l| {
+        l.borrow_mut()
+            .entry(base)
+            .or_insert_with(|| {
+                let library = resolve_library(&parsed.file.items[at..=at], &text);
+                let checked = check_library(&parsed.file.items[at..=at], library.resolution());
+                let parts =
+                    oxeon_mir::library_parts(&parsed.file.items[at..=at], library.resolution());
+                std::rc::Rc::new(Library {
+                    names: library,
+                    checked,
+                    parts,
+                })
+            })
+            .clone()
+    });
+    let (library, checked, parts) = (&shared.names, &shared.checked, &shared.parts);
+    let on_top = resolve_on(library, &parsed.file.items, &text);
+    // Checked with the library's signatures and bodies kept, or not.
     let own = Some(program.len() as u32);
-    let checked = check_library(&parsed.file.items[at..=at], library.resolution());
     let (with, on) = (
         check_with(&parsed.file, &on_top, own),
-        check_on(&checked, &parsed.file, &on_top, own),
+        check_on(checked, &parsed.file, &on_top, own),
     );
     let diff = differences(&with, &on);
     assert!(
@@ -105,6 +135,16 @@ fn same_both_ways(program: &str, host: &str) {
         "checked differently: {:#?}",
         &diff[..diff.len().min(20)]
     );
+    // And MIR's context, with the library's parts collected once or not.
+    let fresh = oxeon_mir::Context::new(&parsed.file, &on_top, &on);
+    let kept = oxeon_mir::Context::with_library(&parsed.file, &on_top, &on, parts);
+    assert_eq!(fresh.adts.structs, kept.adts.structs);
+    assert_eq!(fresh.adts.enums, kept.adts.enums);
+    assert_eq!(fresh.adts.variants, kept.adts.variants);
+    assert_eq!(fresh.adts.generics, kept.adts.generics);
+    for id in on.closures.keys() {
+        assert_eq!(fresh.closure(*id), kept.closure(*id), "closure {id}");
+    }
     let (a, b) = (summary(&together), summary(&on_top));
     if a != b {
         let only_a: Vec<_> = a.iter().filter(|x| !b.contains(x)).take(10).collect();

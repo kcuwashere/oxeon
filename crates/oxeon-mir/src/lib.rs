@@ -38,9 +38,12 @@ pub struct Context<'a> {
     /// The values of the file's constants, inlined where they're used.
     pub consts: HashMap<DefId, &'a ast::Expr>,
     pub adts: AdtTable,
-    /// Every closure expression, by the start of its span (its id, as in
-    /// `Ty::Closure`).
+    /// The program's closure expressions, by the start of their span (their
+    /// id, as in `Ty::Closure`); the library's are in `library`
+    /// ([`Context::closure`] finds either).
     pub closures: HashMap<u32, ast::Closure>,
+    /// The library's parts, collected once ([`Context::with_library`]).
+    pub library: Option<&'a LibraryParts>,
     /// Each trait's methods in declaration order: a `dyn` method table's
     /// slots.
     pub traits: HashMap<DefId, Vec<DefId>>,
@@ -57,11 +60,76 @@ impl<'a> Context<'a> {
             types,
             consts: collect_consts(&file.items, res),
             adts: AdtTable::new(&file.items, res),
-            closures: collect_closures(file),
+            closures: collect_closures(&file.items),
+            library: None,
             traits: collect_traits(&file.items, res),
             self_refs: collect_self_refs(&file.items, res),
         }
     }
+
+    /// The context for `file`, whose library module's structs, enums and
+    /// closures are taken from `library` instead of collected again.
+    pub fn with_library(
+        file: &'a ast::SourceFile,
+        res: &'a Resolution,
+        types: &'a TypeckResults,
+        library: &'a LibraryParts,
+    ) -> Self {
+        let (before, after) = match file.items.iter().position(is_library) {
+            Some(i) => (&file.items[..i], &file.items[i + 1..]),
+            None => (&file.items[..], &[][..]),
+        };
+        let mut adts = AdtTable::default();
+        adts.collect(before, res);
+        adts.collect(after, res);
+        adts.extend(&library.adts);
+        let mut closures = collect_closures(before);
+        closures.extend(collect_closures(after));
+        Context {
+            res,
+            types,
+            consts: collect_consts(&file.items, res),
+            adts,
+            closures,
+            library: Some(library),
+            traits: collect_traits(&file.items, res),
+            self_refs: collect_self_refs(&file.items, res),
+        }
+    }
+
+    /// The closure expression `id` (the start of its span).
+    pub fn closure(&self, id: u32) -> Option<&ast::Closure> {
+        self.closures
+            .get(&id)
+            .or_else(|| self.library?.closures.get(&id))
+    }
+}
+
+/// The library's structs, enums and closures, collected once for every
+/// program put with it ([`Context::with_library`]).
+pub struct LibraryParts {
+    adts: AdtTable,
+    closures: HashMap<u32, ast::Closure>,
+}
+
+/// Collects the library's parts: `items` are its module, resolved as
+/// `res` (the library's own resolution, whose definitions are numbered as
+/// in every program's).
+pub fn library_parts(items: &[ast::Item], res: &Resolution) -> LibraryParts {
+    LibraryParts {
+        adts: AdtTable::new(items, res),
+        closures: collect_closures(items),
+    }
+}
+
+/// The standard library's module (`#[oxeon_library]`).
+fn is_library(item: &ast::Item) -> bool {
+    item.attrs.iter().any(|a| {
+        a.path
+            .segments
+            .last()
+            .is_some_and(|s| s.ident.name == "oxeon_library")
+    })
 }
 
 /// Borrow-checks every function and closure in the file's first `own_len`
@@ -187,7 +255,7 @@ fn collect_traits(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Vec<D
 }
 
 /// The closure expressions in a file (copied out of the syntax tree).
-fn collect_closures(file: &ast::SourceFile) -> HashMap<u32, ast::Closure> {
+fn collect_closures(items: &[ast::Item]) -> HashMap<u32, ast::Closure> {
     use oxeon_syntax::visit::{self, Visitor};
     struct Find(HashMap<u32, ast::Closure>);
     impl Visitor for Find {
@@ -199,7 +267,9 @@ fn collect_closures(file: &ast::SourceFile) -> HashMap<u32, ast::Closure> {
         }
     }
     let mut find = Find(HashMap::default());
-    find.visit_file(file);
+    for item in items {
+        find.visit_item(item);
+    }
     find.0
 }
 

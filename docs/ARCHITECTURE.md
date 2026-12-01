@@ -88,7 +88,7 @@ crates/
   - They're now `library/**/*.gen.ox`, made by `crates/oxeon-types/src/prelude/generate.rs`, checked in, and checked for being current by a test (`scripts/gen-library.sh` rewrites them).
   - Generics take over where Oxeon can express them (macros, once there are `macro_rules!`).
 - **Compiled once.**
-  - The library is parsed, resolved and type-checked once per process and kept. (Parsing and resolving are done: `resolve_library` resolves it on its own, and `resolve_on` resolves a program on top of a copy, giving the same results as resolving both together, which a test checks. Its signatures are collected once too: `check_library`, then `check_on`, which a test checks gives what `check_with` does. What's left is checking the library's bodies a program uses, still done with each program.)
+  - The library is parsed, resolved and type-checked once per process and kept. (Parsing and resolving are done: `resolve_library` resolves it on its own, and `resolve_on` resolves a program on top of a copy, giving the same results as resolving both together, which a test checks. Its signatures are collected once too: `check_library`, then `check_on`, which a test checks gives what `check_with` does. Its function bodies are checked once each, the first time a program uses one, against the library's own tables, so no program's items can change how they check; and MIR's context takes the library's structs and closures from the same cache. A small program's compile is down from 8 ms to about 2.2 ms.)
   - A program compiles against the library's results, not its source: about 3 ms of a mod's 6.6 ms today is resolving the prelude again.
   - Later, the results are stored on disk with the compiler's version, so `oxeon` starts warm.
 
