@@ -760,6 +760,49 @@ pub mod std {
         pub use crate::Into;
     }
 
+    /// Values of any type: `Any`, what a caught panic's payload is.
+    pub mod any {
+        /// A value of some type, as Rust's `Any`: here, a caught panic's
+        /// payload (`Box<dyn Any + Send>`). Downcasting it isn't there yet.
+        pub trait Any {}
+    }
+
+    /// Panics: `catch_unwind` catches one in the program itself.
+    pub mod panic {
+        use super::any::Any;
+
+        /// A caught panic's payload. (Its message was logged, as Rust
+        /// prints it.)
+        struct Payload;
+        impl Any for Payload {}
+
+        /// Calls `f`: `Ok` of what it returns, or `Err` if it panicked. As
+        /// in Rust, what `f` did before it panicked stays, and the panic's
+        /// message is still logged. Running out of fuel or memory, or a
+        /// stack overflow, isn't a panic: it stops the whole call, as such
+        /// failures abort a Rust program.
+        pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, Box<dyn Any + Send>> {
+            let mut out = None;
+            if crate::__catch(|| out = Some(f())) {
+                if let Some(value) = out {
+                    return Ok(value);
+                }
+            }
+            let payload: Box<dyn Any + Send> = Box::new(Payload);
+            Err(payload)
+        }
+
+        /// Says a value may be used after a panic: `catch_unwind(AssertUnwindSafe(|| ..))`.
+        /// Oxeon doesn't check `UnwindSafe`, so `AssertUnwindSafe(f)` is
+        /// just `f`.
+        pub struct AssertUnwindSafe<T>(pub T);
+
+        /// Panics again with a caught panic's payload.
+        pub fn resume_unwind(_payload: Box<dyn Any + Send>) -> ! {
+            panic!("a caught panic, resumed")
+        }
+    }
+
     /// Comparing: `Ordering`, what `cmp` and `partial_cmp` return.
     pub mod cmp {
         /// How one value compares with another.

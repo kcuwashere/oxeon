@@ -1573,3 +1573,42 @@ fn result_systems_can_be_called() {
         "{logs:?}"
     );
 }
+
+/// A mod that catches its own panic (`std::panic::catch_unwind`) goes on:
+/// even under the default policy, the game doesn't panic. The panic's
+/// message is still logged, as Rust prints it.
+#[test]
+fn a_mod_catches_its_own_panic() {
+    let mut app = game("tests");
+    let e = app.world_mut().spawn(Health(1.0)).id();
+    load_source(
+        &mut app,
+        r#"
+        use std::panic;
+
+        fn heal(mut q: Query<&mut Health>) {
+            for mut h in &mut q {
+                let first = panic::catch_unwind(|| {
+                    let v: Vec<f32> = Vec::new();
+                    v[0]
+                });
+                h.0 += first.unwrap_or(10.0);
+            }
+        }
+
+        pub fn plugin(app: &mut App) { app.add_systems(Update, heal); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        matches!(&reports[..], [ModReport::Loaded { .. }]),
+        "{reports:?}"
+    );
+    assert_eq!(health(&app, e), 11.0);
+    let logs = drain_logs(&mut app);
+    assert!(
+        logs.iter().any(|(level, text)| *level == LogLevel::Panic
+            && text.ends_with("index out of bounds: the len is 0 but the index is 0")),
+        "{logs:?}"
+    );
+}

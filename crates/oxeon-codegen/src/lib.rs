@@ -482,6 +482,8 @@ pub fn generate(
             "log" | "panic" => (vec![ValType::I32], vec![]),
             // the allocation's size
             "out_of_memory" => (vec![ValType::I32], vec![]),
+            // table slot, environment; whether it returned (not panicked)
+            "catch" => (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
             // site index; the text's address and length
             "format" => (vec![ValType::I32], vec![ValType::I64]),
             "log_save" | "log_restore" => (vec![], vec![]),
@@ -508,6 +510,24 @@ pub fn generate(
             export_section.export(&c.export_name, ExportKind::Func, i as u32 + n_imports);
         }
         code_section.function(&body.finish(n_imports, &indirect));
+    }
+    // What `oxeon.catch` calls: the closure in a table slot, with its
+    // environment.
+    if imports.contains(&"catch") {
+        let type_index = type_of(vec![ValType::I32, ValType::I32], vec![], &mut type_section);
+        func_section.function(type_index);
+        let index = compiled.len() as u32 + n_imports;
+        export_section.export("oxeon_call", ExportKind::Func, index);
+        let body_type = type_of(vec![ValType::I32], vec![], &mut type_section);
+        let mut f = wasm_encoder::Function::new([]);
+        f.instruction(&wasm_encoder::Instruction::LocalGet(1));
+        f.instruction(&wasm_encoder::Instruction::LocalGet(0));
+        f.instruction(&wasm_encoder::Instruction::CallIndirect {
+            type_index: body_type,
+            table_index: 0,
+        });
+        f.instruction(&wasm_encoder::Instruction::End);
+        code_section.function(&f);
     }
     // The stack takes the first page, growing down from its end; string
     // literals come after it, then the host's data. The host grows memory
@@ -1625,13 +1645,18 @@ impl Instances<'_> {
                 ));
             }
         };
-        Ok(match self.table.iter().position(|&f| f == index) {
+        Ok(self.table_slot(index))
+    }
+
+    /// The function table's slot for the function with this index.
+    fn table_slot(&mut self, index: u32) -> u32 {
+        match self.table.iter().position(|&f| f == index) {
             Some(slot) => slot as u32,
             None => {
                 self.table.push(index);
                 self.table.len() as u32 - 1
             }
-        })
+        }
     }
 
     /// A provisional type index for an indirect call's signature.

@@ -1312,6 +1312,15 @@ let jitter = rand::random_range(-0.5..0.5f32);
 let coin = rand::random_bool(0.5);
 ```
 
+### Panics
+
+`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, and the panic's message is still logged. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. `resume_unwind(payload)` panics again. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`.
+
+```rust
+let v: Vec<f32> = Vec::new();
+let first = std::panic::catch_unwind(|| v[0]).unwrap_or(0.0);
+```
+
 ### Logging
 
 `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision, fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.
@@ -1695,7 +1704,8 @@ Every mod compiles to a WebAssembly module. The compiler is written in Rust, has
 - One exported function for each `pub` function and each system, and a `plugin` function.
 - An exported `memory`, at most 64 MiB, and a heap that's reset after each call.
 - An exported `oxeon_fuel` counter (see below).
-- Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, and random numbers. Nothing else: no files, no network, no clock.
+- Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, random numbers, a panic's message, a failed allocation's size, and `catch` for `catch_unwind`. Nothing else: no files, no network, no clock.
+- For a module that uses `catch_unwind`, an exported `oxeon_call`: the host's `catch` calls the closure back through it (with its table slot and environment), and catches a trap in it that's a panic.
 
 The prelude (Option, Vec, the math functions, ...) is compiled in, but only the parts the mod uses.
 
@@ -1748,6 +1758,8 @@ A mod's only imports are the host functions listed in [WebAssembly compilation](
 ### When a mod fails
 
 A call fails when it panics (`panic!`, `unwrap` on `None`, an out-of-range index, dividing by zero), returns `Err` (see [ECS systems](https://oxeon.dev/docs/latest/ecs-systems/#systems-that-fail)), runs out of fuel or memory, or asks the game for something it can't do.
+
+A mod can catch a panic itself with `std::panic::catch_unwind`, as in Rust: then the call doesn't fail (see the [Standard library](https://oxeon.dev/docs/latest/standard-library/#panics)). Everything below is about failures that reach the host.
 
 **A failed call changes nothing.** What it wrote is dropped, and so are its commands and messages; only what it logged is shown. Everything a call does is checked before any of it is applied, so a call can't fail halfway through being applied either.
 
@@ -2196,6 +2208,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 Merged, not yet released:
 
 - What happens when a mod fails is the game's choice, and a failure never leaves the game half-changed. A failed call (a panic, an `Err`, running out of fuel or memory, a request the game can't carry out) changes nothing: everything it does is checked before any of it is applied. A failure also ends the mod's frame, so its later systems don't run on top of it, and what failed never runs again (no retries). The `ModFailurePolicy` resource (`OxeonPlugin { failure_policy, .. }`) decides: by default (`Strict`) a mod's panic **panics the game**, as a panic in its own Bevy systems would, with a `ModPanic` payload the game can catch with `catch_unwind` or see in a panic hook; any other failure disables the mod. `Always(Panic | DisableMod | DisableSystem)` and `Custom(handler)` choose otherwise. **Breaking:** `ModReport::Disabled` is now `ModReport::Failed(ModFailure)`, with the failure's kind (`Panic`, `Error`, `OutOfFuel`, `OutOfMemory`, `Trap`, `Host`) and the action taken. The `ModStatus` resource says how each mod is doing. Every failure is logged.
+- `std::panic::catch_unwind`: a program or mod catches a panic in a closure, as in Rust (`Ok` of what it returns, or `Err` with a `Box<dyn Any + Send>`), and goes on; the panic's message is still logged. Running out of fuel or memory isn't caught. `resume_unwind` and `AssertUnwindSafe` too.
 - Systems can return `Result<(), E>` and use `?`. An `Err` is reported to the game (`ModReport::Failed`, kind `Error`, with the error's `Display` text) and, like any failure, changes nothing: unlike in Bevy, what the system did before it is undone. A system without parameters that returns a `Result` can still be called from the mod's own code.
 - Running out of memory says so, in Rust's words (`memory allocation of 100000000 bytes failed`), instead of "the program panicked"; `RuntimeError::OutOfMemory`.
 - Faster compiles: the prelude is parsed once and kept for the compiles after it (a game's other mods, hot reloads, the playground), taking a small mod's compile from about 10 ms to 6.5 ms.
@@ -5514,6 +5527,10 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No returning closures.**
 - **No `macro_rules!`**, `async` or `.await`.
 - **No `static` items.** `const` works.
+
+### Panics
+
+`std::panic::catch_unwind` works (see the [Standard library](https://oxeon.dev/docs/latest/standard-library/#panics)). Its payload is a `Box<dyn Any + Send>` that can't be downcast yet (`payload.downcast_ref::<&str>()`): the panic's message is logged instead. `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
 
 ### Lifetimes
 

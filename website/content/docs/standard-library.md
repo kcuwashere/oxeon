@@ -125,6 +125,15 @@ let jitter = rand::random_range(-0.5..0.5f32);
 let coin = rand::random_bool(0.5);
 ```
 
+## Panics
+
+`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, and the panic's message is still logged. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. `resume_unwind(payload)` panics again. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`.
+
+```oxeon,fragment
+let v: Vec<f32> = Vec::new();
+let first = std::panic::catch_unwind(|| v[0]).unwrap_or(0.0);
+```
+
 ## Logging
 
 `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision, fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.
