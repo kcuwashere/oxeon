@@ -169,7 +169,7 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
                             _ => Vec::new(),
                         };
                         match args.as_slice() {
-                            [t] if Some(def) == oxeon_types::prelude_struct(res, "Box") => {
+                            [t] if Some(def) == res.lang(oxeon_types::LangItem::Box) => {
                                 Ty::Box(Box::new(t.clone()))
                             }
                             _ => Ty::Adt(def, args),

@@ -23,7 +23,7 @@ use oxeon_syntax::ast::{
 use oxeon_syntax::format;
 use oxeon_syntax::visit::{self, Visitor};
 
-use crate::resolve::{DefId, DefKind, Reference, Resolution};
+use crate::resolve::{DefId, DefKind, LangItem, Reference, Resolution};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum IntTy {
@@ -328,7 +328,7 @@ impl Visitor for Captures<'_, '_> {
 /// Whether `ty` is Bevy's `Entity` (from the host bindings), which queries
 /// yield by value rather than by reference.
 pub fn is_entity(ty: &Ty, res: &Resolution) -> bool {
-    matches!(ty, Ty::Adt(d, _) if res.def(*d).name == "Entity")
+    matches!(ty, Ty::Adt(d, _) if res.lang(LangItem::Entity) == Some(*d))
 }
 
 /// A closure's parameter and return types, and the variables it captures
@@ -757,18 +757,20 @@ fn check_used_prelude(
     let mut queue: Vec<usize> = Vec::new();
     // Comparisons with `Ordering`, which code generation calls for `cmp`,
     // `partial_cmp` and impls of `PartialOrd`, even in generic code.
-    for name in [
-        "ordering_from_sign",
-        "partial_ordering_from_sign",
-        "sign_of_ordering",
-        "sign_of_partial_ordering",
-        "partial_ordering_holds",
-        "hash_mix",
-        "hash_str",
+    for item in [
+        LangItem::OrderingFromSign,
+        LangItem::PartialOrderingFromSign,
+        LangItem::SignOfOrdering,
+        LangItem::SignOfPartialOrdering,
+        LangItem::PartialOrderingHolds,
+        LangItem::HashMix,
+        LangItem::HashStr,
         // What a value going out of scope calls.
-        "drop_in_place",
+        LangItem::DropInPlace,
     ] {
-        queue.extend(by_name.get(name).into_iter().flatten().copied());
+        if let Some(def) = res.lang(item) {
+            queue.extend(by_def.get(&def).copied());
+        }
     }
     // The resolver's references, by where they start: what each body names.
     let mut refs: Vec<(u32, DefId)> = res
@@ -795,8 +797,11 @@ fn check_used_prelude(
             }
             let def = res.def(d);
             // `rand::random_range(..)` becomes a call of `rand::sample_between`.
-            if def.name == "random_range" {
-                queue.extend(by_name.get("sample_between").into_iter().flatten().copied());
+            if res.lang(LangItem::RandomRange) == Some(d)
+                && let Some(sample) = res.lang(LangItem::SampleBetween)
+                && let Some(&i) = by_def.get(&sample)
+            {
+                queue.push(i);
             }
             match def.kind {
                 DefKind::Struct | DefKind::Enum => owners.push(d),
@@ -1076,24 +1081,24 @@ impl<'a> Tables<'a> {
                 .filter(|(_, d)| d.kind == DefKind::GenericParam)
                 .map(|(i, _)| DefId(i as u32))
                 .collect(),
-            vec_def: prelude_struct(res, "Vec"),
-            string_def: prelude_struct(res, "String"),
-            box_def: prelude_struct(res, "Box"),
-            display_def: std_item(res, "fmt", "Display", DefKind::Trait),
-            debug_def: std_item(res, "fmt", "Debug", DefKind::Trait),
-            fmt_error_def: std_item(res, "fmt", "Error", DefKind::Struct),
-            ordering_def: std_item(res, "cmp", "Ordering", DefKind::Enum),
+            vec_def: res.lang(LangItem::Vec),
+            string_def: res.lang(LangItem::String),
+            box_def: res.lang(LangItem::Box),
+            display_def: res.lang(LangItem::Display),
+            debug_def: res.lang(LangItem::Debug),
+            fmt_error_def: res.lang(LangItem::FmtError),
+            ordering_def: res.lang(LangItem::Ordering),
         }
     }
 
-    /// The prelude's `Option`.
+    /// The library's `Option`.
     fn option_def(&self) -> Option<DefId> {
-        prelude_enum(self.res, "Option")
+        self.res.lang(LangItem::Option)
     }
 
-    /// The prelude's `Result`.
+    /// The library's `Result`.
     fn result_def(&self) -> Option<DefId> {
-        prelude_enum(self.res, "Result")
+        self.res.lang(LangItem::Result)
     }
 
     fn named(&self, ident: &ast::Ident) -> Option<DefId> {
@@ -1241,44 +1246,44 @@ impl<'a> Tables<'a> {
 
     /// The prelude's `Range` (or `RangeInclusive`).
     fn range_def(&self, inclusive: bool) -> Option<DefId> {
-        prelude_struct(self.res, if inclusive { "RangeInclusive" } else { "Range" })
+        self.res.lang(if inclusive {
+            LangItem::RangeInclusive
+        } else {
+            LangItem::Range
+        })
     }
 
     /// The prelude's range struct for a range written with or without a
     /// start and an end: `Range`, `RangeFrom`, `RangeTo`, ...
     fn range_struct(&self, start: bool, end: bool, inclusive: bool) -> Option<DefId> {
-        let name = match (start, end, inclusive) {
-            (true, true, false) => "Range",
-            (true, true, true) => "RangeInclusive",
-            (true, false, _) => "RangeFrom",
-            (false, true, false) => "RangeTo",
-            (false, true, true) => "RangeToInclusive",
-            (false, false, _) => "RangeFull",
+        let item = match (start, end, inclusive) {
+            (true, true, false) => LangItem::Range,
+            (true, true, true) => LangItem::RangeInclusive,
+            (true, false, _) => LangItem::RangeFrom,
+            (false, true, false) => LangItem::RangeTo,
+            (false, true, true) => LangItem::RangeToInclusive,
+            (false, false, _) => LangItem::RangeFull,
         };
-        prelude_struct(self.res, name)
+        self.res.lang(item)
     }
 
     /// Whether `d` is one of the prelude's range structs.
     fn is_range_struct(&self, d: DefId) -> bool {
         [
-            "Range",
-            "RangeInclusive",
-            "RangeFrom",
-            "RangeTo",
-            "RangeToInclusive",
-            "RangeFull",
+            LangItem::Range,
+            LangItem::RangeInclusive,
+            LangItem::RangeFrom,
+            LangItem::RangeTo,
+            LangItem::RangeToInclusive,
+            LangItem::RangeFull,
         ]
         .iter()
-        .any(|n| prelude_struct(self.res, n) == Some(d))
+        .any(|l| self.res.lang(*l) == Some(d))
     }
 
     /// The prelude's `Iterator` trait.
     fn iterator_trait(&self) -> Option<DefId> {
-        self.res
-            .defs
-            .iter()
-            .rposition(|d| d.kind == DefKind::Trait && d.name == "Iterator")
-            .map(|i| DefId(i as u32))
+        self.res.lang(LangItem::Iterator)
     }
 
     /// The associated type `name` that trait `tr` declares.
@@ -1682,11 +1687,11 @@ impl<'a> Tables<'a> {
             }
             Ty::Array(t, _) | Ty::Slice(t) => self.printable(t, format::Kind::Debug),
             Ty::Adt(..) if is_entity(ty, self.res) => scalar(format::ArgKind::Entity),
-            Ty::Adt(d, _) if Some(*d) == prelude_struct(self.res, "String") => {
+            Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::String) => {
                 scalar(format::ArgKind::Str)
             }
             // A list: its elements, `[1, 2, 3]`.
-            Ty::Adt(d, args) if Some(*d) == prelude_struct(self.res, "Vec") => {
+            Ty::Adt(d, args) if Some(*d) == self.res.lang(LangItem::Vec) => {
                 if kind != format::Kind::Debug {
                     return Err(NotPrintable::Trait(ty.display(self.res), kind));
                 }
@@ -1891,17 +1896,18 @@ impl Collect<'_, '_> {
     }
 }
 
-/// `Self` for an impl block: the implementing type, if it's in the file,
-/// with the impl's generic parameters (`impl<T> Wrapper<T>`).
-/// A struct the prelude defines. The prelude comes after the file, so it's
-/// the last top-level struct with that name.
 /// Whether `def` is one of the prelude's glam types (`Vec2`, `Vec3`,
 /// `Vec4`, `Quat`), which print like glam's: `[1, 2, 3]` with `{}`,
 /// `Vec3(1.0, 2.0, 3.0)` with `{:?}`.
 pub fn is_glam(res: &Resolution, def: DefId) -> bool {
-    ["Vec2", "Vec3", "Vec4", "Quat"]
-        .iter()
-        .any(|name| res.def(def).name == *name && prelude_struct(res, name) == Some(def))
+    [
+        LangItem::Vec2,
+        LangItem::Vec3,
+        LangItem::Vec4,
+        LangItem::Quat,
+    ]
+    .iter()
+    .any(|l| res.lang(*l) == Some(def))
 }
 
 /// How a logging macro sends a value of this type to the host, if it's a
@@ -1967,23 +1973,6 @@ impl NotPrintable {
     }
 }
 
-/// The prelude's `std::{module}::{name}`.
-pub fn std_item(res: &Resolution, module: &str, name: &str, kind: DefKind) -> Option<DefId> {
-    res.defs
-        .iter()
-        .rposition(|d| {
-            d.kind == kind
-                && d.name == name
-                && d.parent.is_some_and(|p| {
-                    let m = res.def(p);
-                    m.kind == DefKind::Module
-                        && m.name == module
-                        && m.parent.is_some_and(|s| res.def(s).name == "std")
-                })
-        })
-        .map(|i| DefId(i as u32))
-}
-
 /// The `fmt` method of the type's `impl fmt::Display` (or `impl
 /// fmt::Debug`), if it has one.
 pub fn fmt_method(impls: &[TraitImpl], trait_: Option<DefId>, ty: &Ty) -> Option<DefId> {
@@ -1993,20 +1982,6 @@ pub fn fmt_method(impls: &[TraitImpl], trait_: Option<DefId>, ty: &Ty) -> Option
         .iter()
         .filter(|i| i.trait_ == trait_ && matches!(&i.self_ty, Ty::Adt(o, _) if o == d))
         .find_map(|i| i.methods.iter().find(|(n, _)| n == "fmt").map(|(_, m)| *m))
-}
-
-fn prelude_enum(res: &Resolution, name: &str) -> Option<DefId> {
-    res.defs
-        .iter()
-        .rposition(|d| d.kind == DefKind::Enum && d.parent.is_none() && d.name == name)
-        .map(|i| DefId(i as u32))
-}
-
-pub fn prelude_struct(res: &Resolution, name: &str) -> Option<DefId> {
-    res.defs
-        .iter()
-        .rposition(|d| d.kind == DefKind::Struct && d.parent.is_none() && d.name == name)
-        .map(|i| DefId(i as u32))
 }
 
 fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
@@ -3729,9 +3704,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => self.hashable(t),
             Ty::Tuple(ts) => ts.iter().all(|t| self.hashable(t)),
             Ty::Adt(d, args) => {
-                let def = self.t.res.def(*d);
-                let built_in = def.parent.is_none()
-                    && matches!(def.name.as_str(), "String" | "Vec" | "Option" | "Result");
+                let built_in = [
+                    LangItem::String,
+                    LangItem::Vec,
+                    LangItem::Option,
+                    LangItem::Result,
+                ]
+                .iter()
+                .any(|l| self.t.res.lang(*l) == Some(*d));
                 (built_in || self.t.res.hash_types.contains(d))
                     && args.iter().all(|t| self.hashable(t))
             }
@@ -4343,13 +4323,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Some(m) => {
                         // A map's or set's keys must hash and compare.
                         if let Ty::Adt(d, targs) = &base
-                            && matches!(self.t.res.def(*d).name.as_str(), "HashMap" | "HashSet")
-                            && self
-                                .t
-                                .res
-                                .def(*d)
-                                .parent
-                                .is_some_and(|p| self.t.res.def(p).name == "collections")
+                            && [LangItem::HashMap, LangItem::HashSet]
+                                .iter()
+                                .any(|l| self.t.res.lang(*l) == Some(*d))
                             && let Some(k) = targs.first()
                         {
                             self.key_checks.push((method.span, k.clone()));
@@ -4570,7 +4546,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         targs[1].clone()
                     }
                     // `v[i]` on a `Vec<T>`.
-                    Ty::Adt(d, targs) if self.t.res.def(d).name == "Vec" && !targs.is_empty() => {
+                    Ty::Adt(d, targs) if Some(d) == self.t.vec_def && !targs.is_empty() => {
                         if let Ty::Infer(v) = self.shallow(&idx)
                             && self.vars[v as usize].0 == VarKind::Int
                         {
@@ -4793,7 +4769,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Ty::Range(t) | Ty::Array(t, _) => *t,
                     // `for x in &v` / `&mut v` on a `Vec<T>`: references to
                     // its elements.
-                    Ty::Ref(m, t) if matches!(&*t, Ty::Adt(d, a) if self.t.res.def(*d).name == "Vec" && !a.is_empty()) =>
+                    Ty::Ref(m, t) if matches!(&*t, Ty::Adt(d, a) if Some(*d) == self.t.vec_def && !a.is_empty()) =>
                     {
                         let Ty::Adt(_, a) = *t else { unreachable!() };
                         Ty::Ref(m, Box::new(a[0].clone()))
@@ -5029,8 +5005,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let Ty::Adt(d, args) = &value else {
             return Ty::Unknown;
         };
+        // (Its name, for messages.)
         let name = self.t.res.def(*d).name.as_str();
-        if !matches!(name, "Option" | "Result") || args.is_empty() {
+        let is_option = Some(*d) == self.t.option_def();
+        if !(is_option || Some(*d) == self.t.result_def()) || args.is_empty() {
             return Ty::Unknown;
         }
         let ret = self.deep(&self.ret.clone());
@@ -5139,7 +5117,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         let d = self.t.res.def(def);
         if let (Some(parent), Some(r)) = (d.parent, generics.last())
-            && self.t.res.def(parent).name == "App"
+            && self.t.res.lang(LangItem::App) == Some(parent)
             && matches!(d.name.as_str(), "init_resource" | "insert_resource")
         {
             let at = args.first().map_or(span, |a| a.span);
@@ -5256,8 +5234,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// The prelude's `HashMap`.
     fn is_hash_map(&self, d: DefId) -> bool {
-        let def = self.t.res.def(d);
-        def.name == "HashMap" && def.kind == DefKind::Struct
+        Some(d) == self.t.res.lang(LangItem::HashMap)
     }
 
     /// `map[&key] = value`, which Rust refuses: a map's `Index` gives

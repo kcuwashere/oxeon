@@ -309,8 +309,8 @@ fn bevy_system_parameters() {
 }
 
 const OPTION: &str = "\n\
-    enum Option<T> { None, Some(T) }\n\
-    enum Result<T, E> { Ok(T), Err(E) }\n\
+    #[lang = \"option\"] enum Option<T> { #[lang = \"none\"] None, #[lang = \"some\"] Some(T) }\n\
+    #[lang = \"result\"] enum Result<T, E> { #[lang = \"ok\"] Ok(T), #[lang = \"err\"] Err(E) }\n\
     use Option::{None, Some};\n\
     use Result::{Ok, Err};\n";
 

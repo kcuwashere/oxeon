@@ -131,6 +131,115 @@ pub struct Reference {
     pub def: DefId,
 }
 
+/// A library item the compiler relies on: the library marks it with
+/// `#[lang = "name"]`, and the compiler asks for it by this, never by the
+/// item's own name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum LangItem {
+    Option,
+    Some,
+    None,
+    Result,
+    Ok,
+    Err,
+    Vec,
+    String,
+    Box,
+    HashMap,
+    HashSet,
+    Ordering,
+    Formatter,
+    FmtError,
+    Debug,
+    Display,
+    Iterator,
+    Range,
+    RangeInclusive,
+    RangeFrom,
+    RangeTo,
+    RangeToInclusive,
+    RangeFull,
+    Drop,
+    DropMethod,
+    DropInPlace,
+    SampleBetween,
+    RandomRange,
+    Vec2,
+    Vec3,
+    Vec4,
+    Quat,
+    Entity,
+    OrderingFromSign,
+    PartialOrderingFromSign,
+    SignOfOrdering,
+    SignOfPartialOrdering,
+    PartialOrderingHolds,
+    HashMix,
+    HashStr,
+    App,
+}
+
+impl LangItem {
+    /// Each lang item and the name the library gives it in `#[lang = ".."]`.
+    pub const ALL: &[(&'static str, LangItem)] = &[
+        ("option", LangItem::Option),
+        ("some", LangItem::Some),
+        ("none", LangItem::None),
+        ("result", LangItem::Result),
+        ("ok", LangItem::Ok),
+        ("err", LangItem::Err),
+        ("vec", LangItem::Vec),
+        ("string", LangItem::String),
+        ("box", LangItem::Box),
+        ("hash_map", LangItem::HashMap),
+        ("hash_set", LangItem::HashSet),
+        ("ordering", LangItem::Ordering),
+        ("formatter", LangItem::Formatter),
+        ("fmt_error", LangItem::FmtError),
+        ("debug", LangItem::Debug),
+        ("display", LangItem::Display),
+        ("iterator", LangItem::Iterator),
+        ("range", LangItem::Range),
+        ("range_inclusive", LangItem::RangeInclusive),
+        ("range_from", LangItem::RangeFrom),
+        ("range_to", LangItem::RangeTo),
+        ("range_to_inclusive", LangItem::RangeToInclusive),
+        ("range_full", LangItem::RangeFull),
+        ("drop", LangItem::Drop),
+        ("drop_method", LangItem::DropMethod),
+        ("drop_in_place", LangItem::DropInPlace),
+        ("sample_between", LangItem::SampleBetween),
+        ("random_range", LangItem::RandomRange),
+        ("vec2", LangItem::Vec2),
+        ("vec3", LangItem::Vec3),
+        ("vec4", LangItem::Vec4),
+        ("quat", LangItem::Quat),
+        ("entity", LangItem::Entity),
+        ("ordering_from_sign", LangItem::OrderingFromSign),
+        (
+            "partial_ordering_from_sign",
+            LangItem::PartialOrderingFromSign,
+        ),
+        ("sign_of_ordering", LangItem::SignOfOrdering),
+        ("sign_of_partial_ordering", LangItem::SignOfPartialOrdering),
+        ("partial_ordering_holds", LangItem::PartialOrderingHolds),
+        ("hash_mix", LangItem::HashMix),
+        ("hash_str", LangItem::HashStr),
+        ("app", LangItem::App),
+    ];
+
+    pub fn from_name(name: &str) -> Option<LangItem> {
+        Self::ALL.iter().find(|(n, _)| *n == name).map(|(_, l)| *l)
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(_, l)| *l == self)
+            .map_or("?", |(n, _)| n)
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Resolution {
     pub defs: Vec<Def>,
@@ -163,6 +272,8 @@ pub struct Resolution {
     /// The structs and enums that derive `Reflect`: they have Bevy's
     /// reflection methods, which Oxeon doesn't model yet.
     pub reflect_types: std::collections::HashSet<DefId>,
+    /// The library's lang items (`#[lang = ".."]`).
+    pub lang_items: std::collections::HashMap<LangItem, DefId>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -284,9 +395,103 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.walk_items(&file.items, root);
     r.report_unused();
     collect_derives(&file.items, source, &mut r.out);
-    r.out.diagnostics.sort_by_key(|d| d.span.start);
     r.out.index();
+    collect_lang_items(&file.items, &mut r.out);
+    r.out.diagnostics.sort_by_key(|d| d.span.start);
     (r.out, r.completion)
+}
+
+/// The `#[lang = ".."]` among an item's attributes.
+fn lang_attr(attrs: &[Attribute]) -> Option<(String, Span)> {
+    attrs.iter().find_map(|a| {
+        let name = a.path.segments.last()?.ident.name.as_str();
+        if name != "lang" {
+            return None;
+        }
+        match &a.args {
+            AttrArgs::Eq(e) => match &e.kind {
+                ExprKind::Lit(l) => Some((l.text.trim_matches('"').to_owned(), a.span)),
+                _ => None,
+            },
+            _ => None,
+        }
+    })
+}
+
+/// Records the library's lang items: each `#[lang = ".."]` on an item, a
+/// variant or an associated function, by the definition it marks.
+fn collect_lang_items(items: &[Item], out: &mut Resolution) {
+    let mut found: Vec<(String, Span, &Ident)> = Vec::new();
+    fn walk<'i>(items: &'i [Item], found: &mut Vec<(String, Span, &'i Ident)>) {
+        for item in items {
+            let name = match &item.kind {
+                ItemKind::Struct(s) => Some(&s.name),
+                ItemKind::Enum(e) => {
+                    for v in &e.variants {
+                        if let Some((l, span)) = lang_attr(&v.attrs) {
+                            found.push((l, span, &v.name));
+                        }
+                    }
+                    Some(&e.name)
+                }
+                ItemKind::Trait(t) => {
+                    for a in &t.items {
+                        if let AssocItemKind::Fn(f) = &a.kind
+                            && let Some((l, span)) = lang_attr(&a.attrs)
+                        {
+                            found.push((l, span, &f.sig.name));
+                        }
+                    }
+                    Some(&t.name)
+                }
+                ItemKind::Fn(f) => Some(&f.sig.name),
+                ItemKind::Mod(m) => {
+                    if let Some(items) = &m.items {
+                        walk(items, found);
+                    }
+                    None
+                }
+                _ => None,
+            };
+            if let Some(name) = name
+                && let Some((l, span)) = lang_attr(&item.attrs)
+            {
+                found.push((l, span, name));
+            }
+        }
+    }
+    walk(items, &mut found);
+    // The library comes after the program, so its definitions are taken
+    // first and a program that marks its own item is the one reported.
+    for (lang, span, name) in found.into_iter().rev() {
+        let Some(item) = LangItem::from_name(&lang) else {
+            out.diagnostics.push(Diagnostic::error(
+                format!("`{lang}` isn't a lang item"),
+                span,
+            ));
+            continue;
+        };
+        let Some(def) = out.def_named(&name.name, name.span) else {
+            continue;
+        };
+        if let Some(&previous) = out.lang_items.get(&item) {
+            if previous != def {
+                out.diagnostics.push(Diagnostic::error(
+                    format!("the lang item `{lang}` is defined more than once"),
+                    span,
+                ));
+            }
+            continue;
+        }
+        out.lang_items.insert(item, def);
+    }
+}
+
+impl Resolution {
+    /// The library's lang item `item`, if the library has it.
+    pub fn lang(&self, item: LangItem) -> Option<DefId> {
+        self.lang_items.get(&item).copied()
+    }
 }
 
 /// Records the structs and enums that derive `Copy`, `Debug`, `Default`

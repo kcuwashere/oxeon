@@ -19,7 +19,7 @@
 
 use oxeon_types::check::{Ty, TypeckResults};
 use oxeon_types::fast::{HashMap, HashSet};
-use oxeon_types::resolve::{DefId, DefKind, Resolution};
+use oxeon_types::resolve::{DefId, LangItem, Resolution};
 
 use crate::adt::AdtTable;
 use crate::{
@@ -27,31 +27,19 @@ use crate::{
     Projection, Rvalue, Statement, StatementInfo, StatementKind, Terminator,
 };
 
-/// The prelude's `Drop` trait.
+/// The library's `Drop` trait.
 fn drop_trait(res: &Resolution) -> Option<DefId> {
-    res.defs
-        .iter()
-        .rposition(|d| d.kind == DefKind::Trait && d.parent.is_none() && d.name == "Drop")
-        .map(|i| DefId(i as u32))
+    res.lang(LangItem::Drop)
 }
 
-/// The prelude's `drop_in_place`.
+/// The library's `drop_in_place`.
 pub(crate) fn drop_in_place(res: &Resolution) -> Option<DefId> {
-    res.defs
-        .iter()
-        .rposition(|d| {
-            d.kind == DefKind::Function && d.parent.is_none() && d.name == "drop_in_place"
-        })
-        .map(|i| DefId(i as u32))
+    res.lang(LangItem::DropInPlace)
 }
 
 /// `Drop::drop`, the trait's method.
 pub(crate) fn drop_method(res: &Resolution) -> Option<DefId> {
-    let tr = drop_trait(res)?;
-    res.defs
-        .iter()
-        .position(|d| d.parent == Some(tr) && d.name == "drop")
-        .map(|i| DefId(i as u32))
+    res.lang(LangItem::DropMethod)
 }
 
 /// Whether the type has an `impl Drop`.

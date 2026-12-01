@@ -488,3 +488,25 @@ fn completion_after_path() {
     let c = complete("struct Health;\nfn f(h: $) {}");
     assert!(c.in_type_position);
 }
+
+/// `#[lang = ".."]` marks the items the compiler relies on; the library's
+/// (after the program) is the one kept.
+#[test]
+fn lang_items() {
+    let f = fixture(
+        "#[lang = \"option\"] struct Mine;\n\
+         #[lang = \"nothing\"] struct Other;\n\
+         #[lang = \"option\"] enum Option<T> { #[lang = \"none\"] None, #[lang = \"some\"] Some(T) }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "the lang item `option` is defined more than once",
+            "`nothing` isn't a lang item",
+        ]
+    );
+    let option = f.res.lang(LangItem::Option).unwrap();
+    assert_eq!(f.res.def(option).name, "Option");
+    let some = f.res.lang(LangItem::Some).unwrap();
+    assert_eq!(f.res.def(some).name, "Some");
+}

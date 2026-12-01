@@ -1,6 +1,7 @@
 /// A sequence of values, one at a time, as Rust's `Iterator`. Implement
 /// `next`; the other methods come with it. `for x in iterator` loops over
 /// any of them.
+#[lang = "iterator"]
 pub trait Iterator {
     /// The type of the values.
     type Item;
@@ -474,21 +475,27 @@ pub trait Step {
 }
 
 /// `start..end`: from `start`, up to but not including `end`.
+#[lang = "range"]
 pub struct Range<Idx> { pub start: Idx, pub end: Idx }
 
 /// `start..=end`: from `start` to `end`, both included.
+#[lang = "range_inclusive"]
 pub struct RangeInclusive<Idx> { pub start: Idx, pub end: Idx, pub exhausted: bool }
 
 /// `start..`: from `start` on.
+#[lang = "range_from"]
 pub struct RangeFrom<Idx> { pub start: Idx }
 
 /// `..end`: up to but not including `end`.
+#[lang = "range_to"]
 pub struct RangeTo<Idx> { pub end: Idx }
 
 /// `..=end`: up to `end`, included.
+#[lang = "range_to_inclusive"]
 pub struct RangeToInclusive<Idx> { pub end: Idx }
 
 /// `..`: everything.
+#[lang = "range_full"]
 pub struct RangeFull;
 
 /// A range of positions in a list of `len` elements, as `drain` and the

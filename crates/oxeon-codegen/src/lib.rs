@@ -1409,7 +1409,7 @@ fn candidate<'a>(
     let is_system = system_params && !f.sig.params.is_empty() && ret == RetRepr::None;
     // `-> Result<(), E>`: compiled again as a system ([`Callee::System`]).
     let returns_result = matches!(&ret_ty, Ty::Adt(d, args)
-        if res.def(*d).name == "Result" && args.first() == Some(&Ty::Unit));
+        if res.lang(oxeon_types::LangItem::Result) == Some(*d) && args.first() == Some(&Ty::Unit));
     let fallible_system =
         (system_params && returns_result && subst.is_empty()).then(|| system.clone());
     Ok(Candidate {
