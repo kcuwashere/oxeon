@@ -1,0 +1,247 @@
+//! `impl fmt::Display` and `fmt::Debug` (with `write!`), `impl PartialEq`,
+//! `PartialOrd` and `Ord` by hand, `Ordering` with `cmp`, `partial_cmp`
+//! and `sort_by`, `max_by` and the like, type aliases, and Rust's prelude in
+//! nested modules.
+
+use oxeon_compiler::format::render;
+use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
+
+/// What `main` prints, and why it failed if it did.
+fn run(src: &str) -> String {
+    let compiled = match oxeon_compiler::compile(src) {
+        Ok(c) => c,
+        Err(e) => panic!("{e:#?}"),
+    };
+    let notes: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(notes.is_empty(), "{notes:#?}");
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call("main", &[]);
+    let calls = instance.take_host_calls();
+    let mut out = String::new();
+    for call in &calls {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[*site as usize].pieces, args));
+        }
+    }
+    if result.is_err() {
+        let (site, args) = HostCall::panic_in(&calls).expect("a panic");
+        out.push_str(&render(&compiled.log_sites[site as usize].pieces, args));
+    }
+    out
+}
+
+fn errors(src: &str) -> Vec<String> {
+    oxeon_compiler::compile(src)
+        .err()
+        .expect("an error")
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+#[test]
+fn display_debug_and_ordering() {
+    let out = run(r#"
+use std::cmp::Ordering;
+use std::fmt;
+
+enum Suit { Hearts, Spades }
+
+impl fmt::Display for Suit {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            Suit::Hearts => f.write_str("♥"),
+            Suit::Spades => write!(f, "♠"),
+        }
+    }
+}
+
+struct Card { rank: u8, suit: Suit }
+
+impl fmt::Display for Card {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}{}", self.rank, self.suit)
+    }
+}
+
+impl fmt::Debug for Card {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        writeln!(f, "Card <{}>", self.rank)?;
+        write!(f, "end")
+    }
+}
+
+struct Wrap<T> { inner: T }
+
+impl<T: fmt::Display> fmt::Display for Wrap<T> {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "[{}]", self.inner)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Player { name: String, score: u32 }
+
+impl PartialOrd for Player {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> { Some(self.cmp(other)) }
+}
+
+impl Ord for Player {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other.score.cmp(&self.score).then_with(|| self.name.cmp(&other.name))
+    }
+}
+
+#[derive(Debug, PartialEq, PartialOrd, Clone, Copy)]
+struct P2 { x: i32, y: i32 }
+
+fn show<T: fmt::Display>(x: T) -> String { format!("<{}>", x) }
+
+pub fn main() {
+    let c = Card { rank: 7, suit: Suit::Hearts };
+    println!("{} {} {:?}", c, Suit::Spades, c);
+    println!("{} {}", Wrap { inner: Wrap { inner: 5 } }, Wrap { inner: c });
+    println!("{} {}", show(Suit::Hearts), Suit::Spades.to_string().len());
+    let mut players = vec![
+        Player { name: String::from("bo"), score: 3 },
+        Player { name: String::from("al"), score: 3 },
+        Player { name: String::from("cy"), score: 9 },
+    ];
+    players.sort();
+    let names: Vec<&str> = players.iter().map(|p| p.name.as_str()).collect();
+    println!("{:?} {}", names, players[0] < players[1]);
+    println!("{:?} {:?}", 2.5_f64.partial_cmp(&1.0), "b".cmp("a"));
+    println!("{:?} {:?}", (1, "x").cmp(&(1, "y")), P2 { x: 1, y: 2 }.partial_cmp(&P2 { x: 1, y: 1 }));
+    let mut words = vec!["pear", "fig", "apple"];
+    words.sort_by(|a, b| a.len().cmp(&b.len()).then(a.cmp(b)));
+    println!("{:?} {}", words, std::cmp::min(4, 2));
+    let mut ps = vec![P2 { x: 2, y: 0 }, P2 { x: 1, y: 5 }];
+    ps.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    println!("{:?} {:?}", ps, Ordering::Greater.cmp(&Ordering::Less));
+}
+"#);
+    assert_eq!(
+        out,
+        "7\u{2665} \u{2660} Card <7>\nend\n[[5]] [7\u{2665}]\n<\u{2665}> 3\n[\"cy\", \"al\", \"bo\"] true\nSome(Greater) Greater\nLess Some(Greater)\n[\"fig\", \"pear\", \"apple\"] 2\n[P2 { x: 1, y: 5 }, P2 { x: 2, y: 0 }] Greater\n"
+    );
+}
+
+#[test]
+fn partial_eq_and_partial_ord_by_hand() {
+    let out = run(r#"
+        use std::cmp::Ordering;
+
+        struct Version { major: u32, minor: u32 }
+
+        // Equal when the major versions are.
+        impl PartialEq for Version {
+            fn eq(&self, other: &Version) -> bool {
+                self.major == other.major
+            }
+        }
+
+        impl PartialOrd for Version {
+            fn partial_cmp(&self, other: &Version) -> Option<Ordering> {
+                if self.minor == 99 || other.minor == 99 {
+                    return None;
+                }
+                Some(self.major.cmp(&other.major))
+            }
+        }
+
+        fn largest<T: PartialOrd>(items: &[T]) -> &T {
+            let mut best = &items[0];
+            for x in items {
+                if x > best {
+                    best = x;
+                }
+            }
+            best
+        }
+
+        pub fn main() {
+            let a = Version { major: 1, minor: 0 };
+            let b = Version { major: 1, minor: 5 };
+            let c = Version { major: 2, minor: 0 };
+            let odd = Version { major: 3, minor: 99 };
+            println!("{} {} {} {}", a == b, a != c, a < c, a <= b);
+            println!("{} {} {}", odd < a, odd > a, odd == odd);
+            let v = vec![a, c, b];
+            println!("{} {}", largest(&v).major, v.contains(&Version { major: 2, minor: 7 }));
+        }
+    "#);
+    assert_eq!(out, "true true true true\nfalse false true\n2 true\n");
+}
+
+#[test]
+fn max_by_and_min_by() {
+    let out = run(r#"
+#[derive(Debug)]
+struct T { name: &'static str, age: u32 }
+pub fn main() {
+    let v = vec![T { name: "a", age: 30 }, T { name: "b", age: 20 }, T { name: "c", age: 30 }];
+    let oldest = v.iter().max_by_key(|t| t.age).unwrap();
+    let youngest = v.iter().min_by_key(|t| t.age).unwrap();
+    let longest = v.iter().max_by(|a, b| a.name.cmp(b.name)).unwrap();
+    let first = v.iter().min_by(|a, b| a.age.cmp(&b.age)).unwrap();
+    println!("{} {} {} {}", oldest.name, youngest.name, longest.name, first.name);
+    let xs = [2.5, -1.0, 7.25];
+    let best = xs.iter().max_by(|a, b| a.partial_cmp(b).unwrap()).unwrap();
+    println!("{best}");
+}
+"#);
+    assert_eq!(out, "c b c b\n7.25\n");
+}
+
+#[test]
+fn type_aliases_and_the_prelude_in_modules() {
+    let out = run(r#"
+        type Grid = Vec<Vec<u8>>;
+        type Res<T> = Result<T, String>;
+
+        mod parse {
+            pub fn digit(c: char) -> Option<u32> {
+                if c.is_ascii_digit() { Some(c as u32 - '0' as u32) } else { None }
+            }
+            pub fn check(ok: bool) -> Result<(), String> {
+                if ok { Ok(()) } else { Err(String::from("no")) }
+            }
+        }
+
+        fn first(g: &Grid) -> Res<u8> {
+            match g.first().and_then(|row| row.first()) {
+                Some(x) => Ok(*x),
+                None => Err(String::from("empty")),
+            }
+        }
+
+        pub fn main() {
+            let g: Grid = vec![vec![7, 8], vec![9]];
+            println!("{:?} {:?}", first(&g), first(&Vec::new()));
+            println!("{:?} {:?} {:?}", parse::digit('4'), parse::digit('x'), parse::check(false));
+        }
+    "#);
+    assert_eq!(out, "Ok(7) Err(\"empty\")\nSome(4) None Err(\"no\")\n");
+}
+
+#[test]
+fn comparing_without_the_traits_is_an_error() {
+    assert_eq!(
+        errors("pub fn f() { let _ = 1.5_f32.cmp(&2.0); }"),
+        ["`f32` doesn't implement `Ord`"]
+    );
+    assert_eq!(
+        errors("struct S { a: i32 }\npub fn f(s: S) { let _ = s.cmp(&s); }"),
+        ["no method named `cmp` found for `S`: it doesn't implement `Ord`"]
+    );
+    assert_eq!(
+        errors("struct S { a: i32 }\npub fn f(s: S) { println!(\"{}\", s); }"),
+        ["`S` doesn't implement `Display`"]
+    );
+}

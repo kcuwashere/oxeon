@@ -461,6 +461,13 @@ pub struct TypeckResults {
     /// (numbers, tuples, and types that derive `Clone`), by the call's
     /// span. The call's type is the clone's.
     pub clones: HashSet<Span>,
+    /// `x.to_string()` on a type with an `impl fmt::Display`, by the call's
+    /// span: its `fmt`, into a `String`.
+    pub display_strings: HashSet<Span>,
+    /// `a.cmp(&b)` (`false`) and `a.partial_cmp(&b)` (`true`) for a type
+    /// without such a method of its own (numbers, text, types that derive
+    /// `Ord` or `PartialOrd`), by the call's span: compared as `<` compares.
+    pub builtin_cmps: HashMap<Span, bool>,
     /// Method calls on arrays (`a.len()`, `a.sort()`), by the call's span:
     /// `Vec`'s method, called on a copy of the array as a `Vec` (and, for
     /// `sort`, `reverse` and `swap`, copied back). `a.to_vec()` is in it too,
@@ -661,6 +668,18 @@ fn check_used_prelude(
             .push(i);
     }
     let str_owner = tables.primitive(&Ty::Str);
+    let mut queue: Vec<usize> = Vec::new();
+    // Comparisons with `Ordering`, which code generation calls for `cmp`,
+    // `partial_cmp` and impls of `PartialOrd`, even in generic code.
+    for name in [
+        "ordering_from_sign",
+        "partial_ordering_from_sign",
+        "sign_of_ordering",
+        "sign_of_partial_ordering",
+        "partial_ordering_holds",
+    ] {
+        queue.extend(by_name.get(name).into_iter().flatten().copied());
+    }
     // The resolver's references, by where they start: what each body names.
     let mut refs: Vec<(u32, DefId)> = res
         .references
@@ -673,7 +692,6 @@ fn check_used_prelude(
     let mut seen_owners: HashSet<DefId> = HashSet::new();
     let mut defs = uses.defs;
     let mut owners = uses.owners;
-    let mut queue: Vec<usize> = Vec::new();
     loop {
         for d in defs.drain(..) {
             if !seen_defs.insert(d) {
@@ -819,6 +837,8 @@ struct Tables<'a> {
     /// The traits (defined in the file) each generic parameter is bounded by.
     trait_bounds: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
+    /// `type Name<T> = ..;`: what it stands for, and its generic parameters.
+    type_aliases: HashMap<DefId, (ast::Ty, Vec<DefId>)>,
     /// The constants that are whole numbers the compiler can work out
     /// (`const SIZE: usize = 4 * 4;`), for array lengths.
     const_values: HashMap<DefId, u64>,
@@ -829,6 +849,12 @@ struct Tables<'a> {
     string_def: Option<DefId>,
     /// The prelude's `Box`, which is [`Ty::Box`].
     box_def: Option<DefId>,
+    /// `std::fmt`'s `Display`, `Debug` and `Error`, and
+    /// `std::cmp::Ordering`, from the prelude.
+    pub display_def: Option<DefId>,
+    pub debug_def: Option<DefId>,
+    pub fmt_error_def: Option<DefId>,
+    pub ordering_def: Option<DefId>,
     /// Associated types an impl defines (`type Output = Vec3;`), with the
     /// impl's `Self` and generic parameters.
     assoc_types: HashMap<DefId, (ast::Ty, Ty, HashSet<DefId>)>,
@@ -913,6 +939,7 @@ impl<'a> Tables<'a> {
             fn_bounds: HashMap::new(),
             trait_bounds: HashMap::new(),
             consts: HashMap::new(),
+            type_aliases: HashMap::new(),
             const_values: HashMap::new(),
             assoc_types: HashMap::new(),
             assoc_values: Vec::new(),
@@ -931,7 +958,21 @@ impl<'a> Tables<'a> {
             vec_def: prelude_struct(res, "Vec"),
             string_def: prelude_struct(res, "String"),
             box_def: prelude_struct(res, "Box"),
+            display_def: std_item(res, "fmt", "Display", DefKind::Trait),
+            debug_def: std_item(res, "fmt", "Debug", DefKind::Trait),
+            fmt_error_def: std_item(res, "fmt", "Error", DefKind::Struct),
+            ordering_def: std_item(res, "cmp", "Ordering", DefKind::Enum),
         }
+    }
+
+    /// The prelude's `Option`.
+    fn option_def(&self) -> Option<DefId> {
+        prelude_enum(self.res, "Option")
+    }
+
+    /// The prelude's `Result`.
+    fn result_def(&self) -> Option<DefId> {
+        prelude_enum(self.res, "Result")
     }
 
     fn named(&self, ident: &ast::Ident) -> Option<DefId> {
@@ -1202,6 +1243,34 @@ impl<'a> Tables<'a> {
                             }
                         }
                         DefKind::GenericParam if allowed.contains(&d) => Ty::Param(d),
+                        // `type Res<T> = Result<T, Error>;`: what it stands
+                        // for, with the given arguments.
+                        DefKind::TypeAlias => match self.type_aliases.get(&d) {
+                            Some((ty, generics)) => {
+                                let own: HashSet<DefId> = generics.iter().copied().collect();
+                                let target = self.lower(ty, self_ty, &own);
+                                let given: Vec<Ty> =
+                                    match path.segments.last().and_then(|s| s.args.as_ref()) {
+                                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                            .iter()
+                                            .filter_map(|a| match a {
+                                                ast::GenericArg::Type(t) => {
+                                                    Some(self.lower(t, self_ty, allowed))
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect(),
+                                        _ => Vec::new(),
+                                    };
+                                let map: HashMap<DefId, Ty> = generics
+                                    .iter()
+                                    .copied()
+                                    .zip(given.into_iter().chain(std::iter::repeat(Ty::Unknown)))
+                                    .collect();
+                                target.subst(&map)
+                            }
+                            None => Ty::Unknown,
+                        },
                         // `Self::Output` in an impl that says `type Output = Vec3;`.
                         DefKind::AssocType => match self.assoc_types.get(&d) {
                             Some((ty, self_ty, allowed)) => self.lower(ty, self_ty, allowed),
@@ -1434,6 +1503,34 @@ impl<'a> Tables<'a> {
                 args.iter()
                     .try_for_each(|t| self.printable(t, format::Kind::Debug))
             }
+            // `T: fmt::Display` (or `fmt::Debug`).
+            Ty::Param(g)
+                if self.trait_bounds.get(g).is_some_and(|bounds| {
+                    let want = if kind == format::Kind::Debug {
+                        self.debug_def
+                    } else {
+                        self.display_def
+                    };
+                    want.is_some_and(|w| bounds.contains(&w))
+                }) =>
+            {
+                Ok(())
+            }
+            // `impl fmt::Display` (or `fmt::Debug`): its `fmt` writes it.
+            Ty::Adt(..)
+                if fmt_method(
+                    &self.trait_impls,
+                    if kind == format::Kind::Debug {
+                        self.debug_def
+                    } else {
+                        self.display_def
+                    },
+                    ty,
+                )
+                .is_some() =>
+            {
+                Ok(())
+            }
             Ty::Adt(d, args) => {
                 let glam = is_glam(self.res, *d);
                 let traits_ok = match kind {
@@ -1663,7 +1760,7 @@ impl NotPrintable {
                         {
                             ""
                         } else {
-                            ", after adding `#[derive(Debug)]` to it"
+                            ", after adding `#[derive(Debug)]` to it, or implement `fmt::Display` for it"
                         }
                     )),
                     format::Kind::Debug => {
@@ -1677,6 +1774,41 @@ impl NotPrintable {
             }
         }
     }
+}
+
+/// The prelude's `std::{module}::{name}`.
+pub fn std_item(res: &Resolution, module: &str, name: &str, kind: DefKind) -> Option<DefId> {
+    res.defs
+        .iter()
+        .rposition(|d| {
+            d.kind == kind
+                && d.name == name
+                && d.parent.is_some_and(|p| {
+                    let m = res.def(p);
+                    m.kind == DefKind::Module
+                        && m.name == module
+                        && m.parent.is_some_and(|s| res.def(s).name == "std")
+                })
+        })
+        .map(|i| DefId(i as u32))
+}
+
+/// The `fmt` method of the type's `impl fmt::Display` (or `impl
+/// fmt::Debug`), if it has one.
+pub fn fmt_method(impls: &[TraitImpl], trait_: Option<DefId>, ty: &Ty) -> Option<DefId> {
+    let trait_ = trait_?;
+    let Ty::Adt(d, _) = ty else { return None };
+    impls
+        .iter()
+        .filter(|i| i.trait_ == trait_ && matches!(&i.self_ty, Ty::Adt(o, _) if o == d))
+        .find_map(|i| i.methods.iter().find(|(n, _)| n == "fmt").map(|(_, m)| *m))
+}
+
+fn prelude_enum(res: &Resolution, name: &str) -> Option<DefId> {
+    res.defs
+        .iter()
+        .rposition(|d| d.kind == DefKind::Enum && d.parent.is_none() && d.name == name)
+        .map(|i| DefId(i as u32))
 }
 
 pub fn prelude_struct(res: &Resolution, name: &str) -> Option<DefId> {
@@ -1737,6 +1869,12 @@ impl Visitor for Collect<'_, '_> {
                             );
                         }
                     }
+                }
+            }
+            ast::ItemKind::TypeAlias(t) => {
+                if let (Some(def), Some(ty)) = (self.tables.named(&t.name), &t.ty) {
+                    let generics = self.tables.generics(&t.generics);
+                    self.tables.type_aliases.insert(def, (ty.clone(), generics));
                 }
             }
             ast::ItemKind::Const(c) => {
@@ -2033,6 +2171,10 @@ struct FnCx<'t, 'a> {
     /// cloneable once known.
     clone_checks: Vec<(Span, Ty)>,
     clones: Vec<Span>,
+    display_strings: Vec<Span>,
+    builtin_cmps: Vec<(Span, bool)>,
+    /// `a.cmp(&b)`: the type must be comparable (`Ord` unless `partial`).
+    cmp_checks: Vec<(Span, Ty, bool)>,
     array_methods: Vec<Span>,
     string_derefs: Vec<Span>,
     string_methods: Vec<Span>,
@@ -2077,6 +2219,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             resource_checks: Vec::new(),
             compare_checks: Vec::new(),
             clone_checks: Vec::new(),
+            display_strings: Vec::new(),
+            builtin_cmps: Vec::new(),
+            cmp_checks: Vec::new(),
             clones: Vec::new(),
             array_methods: Vec::new(),
             string_derefs: Vec::new(),
@@ -2449,6 +2594,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             // `panic!` and friends don't return; `format!` makes a `String`.
             return match f.level {
                 format::Level::Panic => Ty::Never,
+                // `write!(f, ..)`: `fmt::Result`.
+                format::Level::Write => match (self.t.result_def(), self.t.fmt_error_def) {
+                    (Some(result), Some(error)) => {
+                        Ty::Adt(result, vec![Ty::Unit, Ty::Adt(error, Vec::new())])
+                    }
+                    _ => Ty::Unknown,
+                },
                 format::Level::Format => self
                     .t
                     .string_def
@@ -2714,6 +2866,34 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 out.diagnostics.push(d);
             }
         }
+        for (span, ty, partial) in &self.cmp_checks {
+            let ty = self.finalize(ty);
+            let name = if *partial { "partial_cmp" } else { "cmp" };
+            if !*partial && matches!(ty, Ty::Float(_)) {
+                out.diagnostics.push(
+                    Diagnostic::error(
+                        format!("`{}` doesn't implement `Ord`", ty.display(self.t.res)),
+                        *span,
+                    )
+                    .with_code("E0277")
+                    .with_help("floats compare with `partial_cmp` (`NaN` compares with nothing), or `total_cmp`"),
+                );
+            } else if !self.comparable(&ty, true) {
+                let mut d = Diagnostic::error(
+                    format!(
+                        "no method named `{name}` found for `{}`: it doesn't implement `{}`",
+                        ty.display(self.t.res),
+                        if *partial { "PartialOrd" } else { "Ord" }
+                    ),
+                    *span,
+                )
+                .with_code("E0599");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help("add `#[derive(PartialEq, PartialOrd)]` to the type to compare its values field by field, or implement `PartialOrd` yourself");
+                }
+                out.diagnostics.push(d);
+            }
+        }
         for (span, ty) in &self.clone_checks {
             let ty = self.finalize(ty);
             if !self.cloneable(&ty) {
@@ -2732,6 +2912,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         out.clones.extend(self.clones.iter().copied());
+        out.display_strings
+            .extend(self.display_strings.iter().copied());
+        out.builtin_cmps.extend(self.builtin_cmps.iter().copied());
         out.array_methods.extend(self.array_methods.iter().copied());
         out.string_derefs.extend(self.string_derefs.iter().copied());
         out.string_methods
@@ -2753,6 +2936,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.comparable(t, ordered)
             }
             Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t, ordered)),
+            // `impl PartialEq` / `impl PartialOrd` (or `Ord`) by hand.
+            Ty::Adt(d, _)
+                if if ordered {
+                    self.t.method(*d, "partial_cmp").is_some() || self.t.method(*d, "cmp").is_some()
+                } else {
+                    self.t.method(*d, "eq").is_some()
+                } =>
+            {
+                true
+            }
             Ty::Adt(d, args) => {
                 let derived = Some(*d) == self.t.vec_def
                     || if ordered {
@@ -3303,6 +3496,38 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.clone_checks.push((method.span, base.clone()));
                         self.clones.push(e.span);
                         base
+                    }
+                    // `p.to_string()` with `impl fmt::Display for P`.
+                    None if method.name == "to_string"
+                        && args.is_empty()
+                        && fmt_method(&self.t.trait_impls, self.t.display_def, &base).is_some() =>
+                    {
+                        self.display_strings.push(e.span);
+                        self.t
+                            .string_def
+                            .map_or(Ty::Unknown, |d| Ty::Adt(d, Vec::new()))
+                    }
+                    // `a.cmp(&b)` and `a.partial_cmp(&b)`: as `<` compares.
+                    None if matches!(method.name.as_str(), "cmp" | "partial_cmp")
+                        && args.len() == 1
+                        && self.t.ordering_def.is_some() =>
+                    {
+                        let partial = method.name == "partial_cmp";
+                        // `x.cmp(&y)`; on a reference (`a.cmp(b)` with
+                        // `a: &T`), one of the same type, as in Rust.
+                        let want = match self.shallow(&recv) {
+                            Ty::Ref(_, inner) => Ty::Ref(false, inner),
+                            _ => Ty::Ref(false, Box::new(base.clone())),
+                        };
+                        let t = self.expr(&args[0]);
+                        self.coerce(&t, &want, args[0].span);
+                        self.builtin_cmps.push((e.span, partial));
+                        self.cmp_checks.push((method.span, base.clone(), partial));
+                        let ordering = Ty::Adt(self.t.ordering_def.expect("checked"), Vec::new());
+                        match (partial, self.t.option_def()) {
+                            (true, Some(option)) => Ty::Adt(option, vec![ordering]),
+                            _ => ordering,
+                        }
                     }
                     None => {
                         // `let x = 2.0; x.cos()`: the number's type isn't

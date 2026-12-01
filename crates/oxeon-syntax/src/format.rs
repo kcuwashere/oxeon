@@ -26,6 +26,10 @@ pub enum Level {
     Panic,
     /// `format!`: the text, as a `String` for the program.
     Format,
+    /// `write!(f, ..)` and `writeln!(f, ..)`: the text, written to `f` (a
+    /// `Formatter`). The destination is the macro's last argument. It's
+    /// compiled as a `format!`, so no host sees this level.
+    Write,
 }
 
 impl Level {
@@ -41,6 +45,7 @@ impl Level {
             "eprintln" | "eprint" => Level::EPrint,
             "panic" | "unreachable" | "todo" | "unimplemented" => Level::Panic,
             "format" => Level::Format,
+            "write" | "writeln" => Level::Write,
             _ => return None,
         })
     }
@@ -56,6 +61,7 @@ impl Level {
             Level::EPrint => "eprint",
             Level::Panic => "panic",
             Level::Format => "format",
+            Level::Write => "write",
         }
     }
 }

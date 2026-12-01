@@ -646,9 +646,15 @@ impl Parser<'_> {
         let name = path.segments.last().map(|s| s.ident.name.as_str());
         if let Some(level) = name.and_then(crate::format::Level::of_macro) {
             let (pos, prev_end) = (self.pos, self.prev_end);
-            let args = self.format_args(level);
+            let mut args = self.format_args(level);
             self.pos = pos;
             self.prev_end = prev_end;
+            // `writeln!` ends the line.
+            if name == Some("writeln")
+                && let Some(MacroArgs::Format(f)) = &mut args
+            {
+                f.pieces.push(FormatPiece::Text("\n".to_owned()));
+            }
             return args;
         }
         if path.as_ident().is_none_or(|i| i.name != "vec") {
@@ -700,11 +706,23 @@ impl Parser<'_> {
             _ => return None,
         };
         self.bump();
+        // `write!(f, ..)`: where to, first.
+        let dest = if level == format::Level::Write {
+            let dest = self.expr()?;
+            if !self.eat(T::Comma) {
+                let span = self.current_span();
+                self.error("`write!` needs a format string after where it writes", span);
+                return None;
+            }
+            Some(dest)
+        } else {
+            None
+        };
         if self.eat(close) {
             return Some(MacroArgs::Format(Box::new(FormatArgs {
                 level,
                 pieces: Vec::new(),
-                args: Vec::new(),
+                args: dest.into_iter().collect(),
             })));
         }
         if !self.at(T::Str) {
@@ -832,6 +850,9 @@ impl Parser<'_> {
                 );
             }
         }
+        // The destination of `write!` goes last, after the arguments the
+        // pieces refer to.
+        args.extend(dest);
         ok.then(|| {
             MacroArgs::Format(Box::new(FormatArgs {
                 level,

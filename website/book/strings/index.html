@@ -182,7 +182,7 @@ not a u8: PosOverflow</code></pre>
 <pre><code>7</code></pre>
 </figure>
 <h2 id="summary">Summary</h2>
-<ul><li><code>&amp;str</code> is borrowed text: string literals, and parts of other text. <code>String</code> owns text and grows.</li><li><code>format!</code> builds a <code>String</code> the way <code>println!</code> prints. <code>to_string()</code> and <code>parse()</code> convert to and from text.</li><li><code>&amp;s[1..3]</code> is part of the text, by byte position; cutting inside a character panics.</li><li>Not yet: <code>impl Display</code> for your own types.</li></ul>
+<ul><li><code>&amp;str</code> is borrowed text: string literals, and parts of other text. <code>String</code> owns text and grows.</li><li><code>format!</code> builds a <code>String</code> the way <code>println!</code> prints. <code>to_string()</code> and <code>parse()</code> convert to and from text.</li><li><code>&amp;s[1..3]</code> is part of the text, by byte position; cutting inside a character panics.</li><li>Your own types print with <code>{}</code> and have <code>to_string()</code> once they implement <code>fmt::Display</code> (see <a href="/book/generics-and-traits/#printing-your-own-types">Generics and traits</a>).</li></ul>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/collections/">&larr; 12. Collections</a><a href="/book/generics-and-traits/">14. Generics and traits &rarr;</a></nav>
       </div>

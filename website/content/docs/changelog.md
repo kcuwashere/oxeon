@@ -8,6 +8,12 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `impl fmt::Display` and `impl fmt::Debug` for your own types: `{}`, `{:?}`, `format!` and `to_string()` use your `fmt`, which writes with `write!`, `writeln!` or `f.write_str`. `T: fmt::Display` bounds work in generic code.
+- `impl PartialEq`, `PartialOrd` and `Ord` by hand: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` your `partial_cmp` (also inside `sort`, `contains` and generic code).
+- `std::cmp::Ordering`, with `reverse`, `then`, `then_with` and `is_lt` and friends; `cmp` and `partial_cmp` on numbers, text, tuples, `Vec`s and comparable types; `std::cmp::max` and `min`; `sort_by`, `sort_unstable_by` and `sort_unstable_by_key`; `Iterator::max_by`, `min_by`, `max_by_key` and `min_by_key`.
+- `std::fmt` and `std::cmp` paths resolve (`use std::fmt;`, `fmt::Formatter`); other `std` paths stay another crate's names.
+- Type aliases (`type Grid = Vec<Vec<u8>>;`, `type Res<T> = Result<T, String>;`).
+- Fixed: in a single file (and in mods), `Option`, `Some`, `Ok`, `Vec` and the rest of Rust's prelude weren't known inside `mod` blocks.
 - The book's programs run in the page: Run compiles and runs one in the browser, in the same sandbox as `oxeon run`, and the code can be edited first.
 - Every mod on the [examples](/examples/) page comes with the Bevy game it runs in, in a Rust tab next to the mod: a Cargo example (`cargo run -p oxeon --example commands`) that the tests run.
 - Fixed: in a mod with `use bevy::prelude::*;`, `sin`, `cos` and other float methods weren't compiled (the glob import of a crate the compiler doesn't know hid `f64` from the prelude's own code).

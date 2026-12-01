@@ -25,6 +25,7 @@ pub fn core_prelude() -> &'static str {
         text.push_str(&number_iter_impls("f64", "0.0", "1.0", false));
         text.push_str(TEXT_PRELUDE);
         text.push_str(&text_impls());
+        text.push_str(STD);
         text
     })
 }
@@ -328,6 +329,19 @@ impl<T> Vec<T> {
     /// Sorts the elements by the key `f` gives each, smallest first.
     pub fn sort_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) {
         self.merge_sort(|a: &T, b: &T| f(a) < f(b));
+    }
+    /// Sorts the elements as `compare` orders them, keeping equal ones in
+    /// order: `v.sort_by(|a, b| b.cmp(a))` sorts largest first.
+    pub fn sort_by<F: FnMut(&T, &T) -> std::cmp::Ordering>(&mut self, mut compare: F) {
+        self.merge_sort(|a: &T, b: &T| compare(a, b) == std::cmp::Ordering::Less);
+    }
+    /// Sorts the elements as `compare` orders them (as `sort_by`).
+    pub fn sort_unstable_by<F: FnMut(&T, &T) -> std::cmp::Ordering>(&mut self, compare: F) {
+        self.sort_by(compare);
+    }
+    /// Sorts the elements by the key `f` gives each (as `sort_by_key`).
+    pub fn sort_unstable_by_key<K: Ord, F: FnMut(&T) -> K>(&mut self, f: F) {
+        self.sort_by_key(f);
     }
     /// Where `x` is in this sorted list: `Ok(index)` if it's there, or
     /// `Err(index)` where it would go.
@@ -656,6 +670,8 @@ const ITERATORS: &str = include_str!("iter.ox");
 
 /// `String`, `str`'s methods and their iterators.
 const TEXT_PRELUDE: &str = include_str!("text.ox");
+/// `std::fmt` and `std::cmp`, at Rust's paths.
+const STD: &str = include_str!("std.ox");
 
 /// `to_string` for numbers, `bool` and `char`, and `parse` for integers.
 fn text_impls() -> String {

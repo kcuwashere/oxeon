@@ -16,13 +16,13 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ## Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `sort_by`, `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
 - **No `HashMap`, `HashSet` or other collections** besides `Vec`.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
 ## Printing
 
-- **`{}` needs a type the host knows how to show**: numbers, `bool`, `char`, text and the math types. `impl Display` for your own types isn't used yet; `{:?}` works with `#[derive(Debug)]` on structs and enums, and for `Option`, `Result`, tuples, arrays, `Vec`s, text and `Entity`.
+- **`{}` and `{:?}` work as in Rust**, with `impl fmt::Display` and `impl fmt::Debug` (or `#[derive(Debug)]`) for your own types. A `Formatter` has `write_str` and `write!`, but not yet width and precision (`f.width()`, `f.pad(..)`), so `{:>10}` doesn't pad your own types' text.
 
 ## Patterns and matching
 
@@ -33,7 +33,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **No `Drop`.** Values are freed, but no code runs when they are.
-- **`PartialEq`, `PartialOrd` and `Clone` come from `#[derive(..)]`, not from impls you write.** `impl PartialEq for T` isn't used by `==` yet, and there's no `Ordering` or `cmp` (so no `sort_by`).
+- **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
 - **`?` doesn't convert errors with `From`.** The error types must match.
 
@@ -59,4 +59,4 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ## Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `sort_by` (it needs `Ordering`), `drain`, `split_off`, and `join`.
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `drain`, `split_off`, and `join`.
