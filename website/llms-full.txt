@@ -1189,7 +1189,32 @@ Page: https://oxeon.dev/docs/latest/standard-library/
 
 What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy's math types, random numbers and logging.
 
-Oxeon has no `std`: a mod gets a small built-in prelude, written mostly in Oxeon itself, plus the types the game exposes. Everything here is available in every mod without a `use`.
+Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust's names and some of its paths (`std::collections`, `std::fmt`, `std::cmp`, `std::panic`, ...); a mod also gets the types the game exposes. Everything here is available in every mod without a `use`.
+
+### How much of Rust's std
+
+Of 158 everyday uses of Rust's standard library, **53 work** today. The test suite checks each one, so this table is always current:
+
+| Area | Works |
+|---|---|
+| `Option` | 1 of 11 |
+| `Result` | 1 of 6 |
+| `Vec` and slices | 7 of 23 |
+| `str` | 4 of 17 |
+| `String` | 5 of 11 |
+| `char` | 6 of 6 |
+| Numbers | 6 of 19 |
+| Iterators | 9 of 25 |
+| Collections | 2 of 9 |
+| `std::mem` | 0 of 4 |
+| `std::cmp` | 4 of 5 |
+| `Rc`, `Cell`, `RefCell`, `Arc` | 1 of 5 |
+| `Default` and other traits | 3 of 9 |
+| `std::time` | 0 of 1 |
+| Formatting | 3 of 4 |
+| Ranges | 1 of 3 |
+
+What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
 
 ### Option and Result
 

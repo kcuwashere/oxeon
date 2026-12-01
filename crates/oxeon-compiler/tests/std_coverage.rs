@@ -1,0 +1,89 @@
+//! How much of Rust's standard library Oxeon has, as everyday uses of it
+//! (`std_survey.tsv`, from docs/STD.md): each one marked `ok` must compile
+//! and run, and each one marked `missing` must not, so the table on the
+//! standard library page (generated from the file) is never out of date.
+//! When a change makes a `missing` use work, mark it `ok`.
+
+use oxeon_runtime::{Runtime, RuntimeConfig};
+
+/// One use: its area, whether it works, the items it needs at the top of
+/// the file, and the body of `main`.
+struct Use<'a> {
+    line: usize,
+    area: &'a str,
+    ok: bool,
+    items: &'a str,
+    body: &'a str,
+}
+
+fn survey() -> Vec<Use<'static>> {
+    include_str!("std_survey.tsv")
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| !l.is_empty() && !l.starts_with('#'))
+        .map(|(i, l)| {
+            let fields: Vec<&str> = l.split('\t').collect();
+            let [area, status, items, body] = fields[..] else {
+                panic!("std_survey.tsv:{}: expected 4 tab-separated fields", i + 1);
+            };
+            assert!(
+                matches!(status, "ok" | "missing"),
+                "std_survey.tsv:{}: status `{status}`",
+                i + 1
+            );
+            Use {
+                line: i + 1,
+                area,
+                ok: status == "ok",
+                items,
+                body,
+            }
+        })
+        .collect()
+}
+
+/// Whether the use compiles with nothing left out, and its `main` runs.
+fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
+    let source = format!("{}\nfn main() {{\n    {}\n}}\n", u.items, u.body);
+    let compiled = oxeon_compiler::compile(&source).map_err(|errors| {
+        errors
+            .first()
+            .map_or_else(String::new, |e| e.message.clone())
+    })?;
+    if let Some(note) = compiled
+        .warnings
+        .iter()
+        .find(|w| w.severity == oxeon_diagnostics::Severity::Note)
+    {
+        return Err(note.message.clone());
+    }
+    let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
+    let mut instance = runtime.instantiate(&module).map_err(|e| e.to_string())?;
+    instance
+        .call("main", &[])
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+#[test]
+fn the_survey_says_what_works() {
+    let runtime = Runtime::new(RuntimeConfig::default()).unwrap();
+    let survey = survey();
+    let mut wrong = Vec::new();
+    for u in &survey {
+        match (u.ok, works(&runtime, u)) {
+            (true, Err(why)) => wrong.push(format!(
+                "std_survey.tsv:{} ({}) is marked ok but fails: {why}\n    {}",
+                u.line, u.area, u.body
+            )),
+            (false, Ok(())) => wrong.push(format!(
+                "std_survey.tsv:{} ({}) works now: mark it `ok`\n    {}",
+                u.line, u.area, u.body
+            )),
+            _ => {}
+        }
+    }
+    assert!(wrong.is_empty(), "\n{}\n", wrong.join("\n"));
+    let ok = survey.iter().filter(|u| u.ok).count();
+    eprintln!("std coverage: {ok} of {} uses work", survey.len());
+}
