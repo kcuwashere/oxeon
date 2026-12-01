@@ -632,7 +632,7 @@ impl Collect<'_, '_> {
                 is_async: f.sig.is_async,
                 generics,
             };
-            self.tables.fns.insert(def, info);
+            self.tables.fns.insert(def, std::sync::Arc::new(info));
         }
     }
 }

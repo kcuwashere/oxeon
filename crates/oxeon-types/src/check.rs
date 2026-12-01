@@ -410,7 +410,7 @@ pub enum SliceFrom {
 }
 
 /// What the checker learned about a file.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq)]
 pub struct TypeckResults {
     /// The type of each expression, by span.
     pub expr_types: HashMap<Span, Ty>,
@@ -523,6 +523,12 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
         ctx: Vec::new(),
     };
     collect.visit_file(file);
+    check_bodies(file, &tables, own_len)
+}
+
+/// Checks the bodies of `file` with its signatures in `tables`: the
+/// program's, then the library's it uses.
+fn check_bodies(file: &ast::SourceFile, tables: &Tables, own_len: Option<u32>) -> TypeckResults {
     let mut out = TypeckResults {
         assoc_values: tables.assoc_values.clone(),
         trait_generics: tables.trait_generics.clone(),
@@ -531,7 +537,7 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
         ..TypeckResults::default()
     };
     let mut bodies = Bodies {
-        tables: &tables,
+        tables,
         out: &mut out,
         ctx: Vec::new(),
         own_len,
@@ -540,10 +546,148 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
     bodies.visit_file(file);
     if let Some(own_len) = own_len {
         let uses = std::mem::take(&mut bodies.uses);
-        check_used_prelude(file, &tables, &mut out, own_len, uses);
+        check_used_prelude(file, tables, &mut out, own_len, uses);
     }
     out.diagnostics.sort_by_key(|d| d.span.start);
     out
+}
+
+/// The library's signatures, collected once ([`check_library`]): programs
+/// are checked on top of them ([`check_on`]) instead of collecting them
+/// again each time. What the library's bodies need is still checked with
+/// each program, lazily.
+#[derive(Clone, Default)]
+pub struct CheckedLibrary {
+    fns: HashMap<DefId, std::sync::Arc<FnInfo>>,
+    adts: HashMap<DefId, AdtInfo>,
+    adt_generics: HashMap<DefId, Vec<DefId>>,
+    fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
+    trait_bounds: HashMap<DefId, Vec<DefId>>,
+    method_where: HashMap<(DefId, DefId), Vec<DefId>>,
+    own_bounds: HashSet<(DefId, DefId)>,
+    self_bounds: HashMap<DefId, Vec<DefId>>,
+    consts: HashMap<DefId, (ast::Ty, Ty)>,
+    type_aliases: HashMap<DefId, (ast::Ty, Vec<DefId>)>,
+    const_values: HashMap<DefId, u64>,
+    assoc_types: HashMap<DefId, (ast::Ty, Ty, HashSet<DefId>)>,
+    assoc_values: Vec<AssocValue>,
+    assoc_bounds: HashMap<(DefId, DefId), ast::Ty>,
+    trait_generics: HashMap<DefId, usize>,
+    trait_impls: Vec<TraitImpl>,
+    copy_params: HashSet<DefId>,
+    bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
+}
+
+/// Collects the signatures of the library's module (`items`), resolved as
+/// `res` (the library's own resolution: its definitions are the same in
+/// every program resolved on top of it).
+pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
+    let mut tables = Tables::new(res);
+    adt_generics(items, &mut tables);
+    let mut collect = Collect {
+        tables: &mut tables,
+        ctx: Vec::new(),
+    };
+    for item in items {
+        collect.visit_item(item);
+    }
+    CheckedLibrary {
+        fns: tables.fns.clone(),
+        adts: tables.adts.clone(),
+        adt_generics: tables.adt_generics.clone(),
+        fn_bounds: tables.fn_bounds.clone(),
+        trait_bounds: tables.trait_bounds.clone(),
+        method_where: tables.method_where.clone(),
+        own_bounds: tables.own_bounds.clone(),
+        self_bounds: tables.self_bounds.clone(),
+        consts: tables.consts.clone(),
+        type_aliases: tables.type_aliases.clone(),
+        const_values: tables.const_values.clone(),
+        assoc_types: tables.assoc_types.clone(),
+        assoc_values: tables.assoc_values.clone(),
+        assoc_bounds: tables.assoc_bounds.clone(),
+        trait_generics: tables.trait_generics.clone(),
+        trait_impls: tables.trait_impls.clone(),
+        copy_params: tables.copy_params.clone(),
+        bound_args: tables.bound_args.clone(),
+    }
+}
+
+impl Tables<'_> {
+    /// Adds the library's signatures, in the order they'd be collected
+    /// together: after the program's, before the game's bindings.
+    fn add_library(&mut self, lib: &CheckedLibrary) {
+        self.fns
+            .extend(lib.fns.iter().map(|(k, v)| (*k, v.clone())));
+        self.adts
+            .extend(lib.adts.iter().map(|(k, v)| (*k, v.clone())));
+        self.fn_bounds
+            .extend(lib.fn_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.trait_bounds
+            .extend(lib.trait_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.method_where
+            .extend(lib.method_where.iter().map(|(k, v)| (*k, v.clone())));
+        self.own_bounds.extend(lib.own_bounds.iter().cloned());
+        self.self_bounds
+            .extend(lib.self_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.consts
+            .extend(lib.consts.iter().map(|(k, v)| (*k, v.clone())));
+        self.type_aliases
+            .extend(lib.type_aliases.iter().map(|(k, v)| (*k, v.clone())));
+        self.const_values
+            .extend(lib.const_values.iter().map(|(k, v)| (*k, *v)));
+        self.assoc_types
+            .extend(lib.assoc_types.iter().map(|(k, v)| (*k, v.clone())));
+        self.assoc_values.extend(lib.assoc_values.iter().cloned());
+        self.assoc_bounds
+            .extend(lib.assoc_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.trait_generics
+            .extend(lib.trait_generics.iter().map(|(k, v)| (*k, *v)));
+        self.trait_impls.extend(lib.trait_impls.iter().cloned());
+        self.copy_params.extend(lib.copy_params.iter().cloned());
+        self.bound_args
+            .extend(lib.bound_args.iter().map(|(k, v)| (*k, v.clone())));
+    }
+}
+
+/// Checks `file` (a program with the library's module among its items),
+/// resolved as `res` on top of the library ([`crate::resolve_on`]), with the
+/// library's signatures from `library`: the same as [`check_with`].
+pub fn check_on(
+    library: &CheckedLibrary,
+    file: &ast::SourceFile,
+    res: &Resolution,
+    own_len: Option<u32>,
+) -> TypeckResults {
+    let is_library = |item: &ast::Item| {
+        item.attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == "oxeon_library")
+        })
+    };
+    // The program's items, and the game's bindings after the library.
+    let (before, after) = match file.items.iter().position(is_library) {
+        Some(i) => (&file.items[..i], &file.items[i + 1..]),
+        None => (&file.items[..], &[][..]),
+    };
+    let mut tables = Tables::new(res);
+    tables.adt_generics = library.adt_generics.clone();
+    adt_generics(before, &mut tables);
+    adt_generics(after, &mut tables);
+    let mut collect = Collect {
+        tables: &mut tables,
+        ctx: Vec::new(),
+    };
+    for item in before {
+        collect.visit_item(item);
+    }
+    collect.tables.add_library(library);
+    for item in after {
+        collect.visit_item(item);
+    }
+    check_bodies(file, &tables, own_len)
 }
 
 // ---------------------------------------------------------------------------
@@ -589,7 +733,7 @@ struct Tables<'a> {
     res: &'a Resolution,
     /// Definitions by the start of their name.
     def_named: HashMap<u32, DefId>,
-    fns: HashMap<DefId, FnInfo>,
+    fns: HashMap<DefId, std::sync::Arc<FnInfo>>,
     adts: HashMap<DefId, AdtInfo>,
     /// The generic parameters of each struct and enum.
     adt_generics: HashMap<DefId, Vec<DefId>>,

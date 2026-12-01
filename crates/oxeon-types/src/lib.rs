@@ -16,8 +16,8 @@ pub mod prelude;
 pub mod resolve;
 
 pub use check::{
-    AssocValue, FloatTy, IntTy, SliceFrom, TraitImpl, Ty, TypeckResults, arg_kind, check,
-    check_with, fmt_method, is_entity, is_glam,
+    AssocValue, CheckedLibrary, FloatTy, IntTy, SliceFrom, TraitImpl, Ty, TypeckResults, arg_kind,
+    check, check_library, check_on, check_with, fmt_method, is_entity, is_glam,
 };
 pub use resolve::{
     Completion, Def, DefId, DefKind, ImplInfo, IntrinsicFn, LangItem, LibraryResolution, ParamInfo,
