@@ -680,6 +680,30 @@ pub(crate) fn write_fields(
     Ok(())
 }
 
+/// Checks the values in bytes laid out as `layout` that a type's own rules
+/// limit (a `char` must be a Unicode scalar value), so [`read_fields`] with
+/// them can't fail on a value.
+pub(crate) fn check_values(
+    layout: &Layout,
+    layouts: &HashMap<String, Layout>,
+    bytes: &[u8],
+) -> Result<(), String> {
+    for f in &layout.fields {
+        let o = f.offset as usize;
+        if let Some(inner) = layouts.get(&f.ty) {
+            let sub = bytes
+                .get(o..o + inner.size as usize)
+                .ok_or("a component is cut short")?;
+            check_values(inner, layouts, sub)?;
+        } else if f.ty == "char" {
+            let b = bytes.get(o..o + 4).ok_or("a component is cut short")?;
+            let x = u32::from_le_bytes(b.try_into().expect("4 bytes"));
+            char::from_u32(x).ok_or("invalid char")?;
+        }
+    }
+    Ok(())
+}
+
 /// Updates a component's fields from the mod's memory.
 pub(crate) fn read_fields(
     value: &mut dyn PartialReflect,
@@ -857,6 +881,44 @@ fn spawn(mut commands: Commands) {
         };
         let checked = check_commands(&TypeRegistry::default(), &m, &good);
         assert_eq!(checked, Ok(()));
+    }
+
+    /// A changed component is written in place only once its values are
+    /// known to be valid: a `char` that isn't one is refused first.
+    #[test]
+    fn values_are_checked_before_writing() {
+        let field = |name: &str, ty: &str, offset| oxeon_compiler::FieldLayout {
+            name: name.to_owned(),
+            ty: ty.to_owned(),
+            offset,
+        };
+        let inner = Layout {
+            name: "Inner".to_owned(),
+            size: 4,
+            align: 4,
+            fields: vec![field("c", "char", 0)],
+        };
+        let outer = Layout {
+            name: "Outer".to_owned(),
+            size: 8,
+            align: 4,
+            fields: vec![field("n", "u32", 0), field("inner", "Inner", 4)],
+        };
+        let layouts = HashMap::from([("Inner".to_owned(), inner)]);
+        let bytes = |c: u32| [7u32.to_le_bytes(), c.to_le_bytes()].concat();
+        assert_eq!(check_values(&outer, &layouts, &bytes('x' as u32)), Ok(()));
+        assert_eq!(
+            check_values(&outer, &layouts, &bytes(0xD800)),
+            Err("invalid char".to_owned())
+        );
+        assert_eq!(
+            check_values(&outer, &layouts, &bytes(0x11_0000)),
+            Err("invalid char".to_owned())
+        );
+        assert!(
+            check_values(&outer, &layouts, &[0; 6]).is_err(),
+            "cut short"
+        );
     }
 
     #[test]
