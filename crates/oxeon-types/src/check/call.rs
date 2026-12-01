@@ -1,0 +1,359 @@
+//! Calls and paths to functions.
+
+use super::*;
+
+impl<'t, 'a> FnCx<'t, 'a> {
+    /// Checks a call. `receiver` is the receiver's type for method calls.
+    pub(super) fn call(
+        &mut self,
+        def: DefId,
+        args: &[ast::Expr],
+        receiver: Option<&Ty>,
+        span: Span,
+    ) -> Ty {
+        // Explicit type arguments (`f::<T>`), and `Self` for `T::f(..)`,
+        // are for this call only.
+        let explicit = std::mem::take(&mut self.explicit_type_args);
+        let explicit_self = self.explicit_self.take();
+        let explicit_trait_args = std::mem::take(&mut self.explicit_trait_args);
+        let raw_params = self.t.signature(def).map(|s| s.0).unwrap_or_default();
+        let is_method = receiver.is_some();
+        let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
+            for a in args {
+                self.expr(a);
+            }
+            return Ty::Unknown;
+        };
+        // Each call has its own type arguments; `f::<T>` gives the last ones.
+        let map = self.instantiate(&generics);
+        if let (Some(st), Some(first)) = (explicit_self, generics.first())
+            && self.t.res.def(*first).kind == DefKind::Trait
+        {
+            let v = map[first].clone();
+            self.unify(&v, &st);
+            // Then the trait's own parameters.
+            for (g, t) in generics[1..].iter().zip(&explicit_trait_args) {
+                let v = map[g].clone();
+                self.unify(&v, t);
+            }
+        }
+        // The function's own parameters, in order (after the impl's).
+        let own_count = self
+            .t
+            .fns
+            .get(&def)
+            .map_or(generics.len(), |i| self.t.generics(&i.sig.generics).len());
+        // `it.collect::<Vec<_>>()`: the prelude's `collect` has no type
+        // parameter of its own (it makes a `Vec`); the turbofish names that.
+        let names_result = own_count == 0
+            && explicit.len() == 1
+            && self.t.res.def(def).name == "collect"
+            && self.t.res.def(def).parent == self.t.iterator_trait();
+        if explicit.len() <= own_count {
+            let own = &generics[generics.len() - own_count..];
+            for (g, t) in own.iter().zip(&explicit) {
+                let v = map[g].clone();
+                self.unify(&v, t);
+            }
+        }
+        if !generics.is_empty() {
+            let args = generics.iter().map(|g| map[g].clone()).collect();
+            self.call_type_args.push((span, args));
+        }
+        let d = self.t.res.def(def);
+        if let (Some(parent), Some(r)) = (d.parent, generics.last())
+            && self.t.res.lang(LangItem::App) == Some(parent)
+            && matches!(d.name.as_str(), "init_resource" | "insert_resource")
+        {
+            let at = args.first().map_or(span, |a| a.span);
+            let init = d.name == "init_resource";
+            self.resource_checks.push((at, map[r].clone(), init));
+        }
+        let params: Vec<Ty> = params.iter().map(|p| p.subst(&map)).collect();
+        let ret = ret.subst(&map);
+        if names_result {
+            self.unify(&ret, &explicit[0]);
+        }
+        // A method call's receiver is the `self` argument; matching it
+        // decides the impl's type arguments (`Wrapper<i32>`).
+        if let (Some(recv), true) = (receiver, has_self) {
+            let recv = self.deep(recv).strip_refs().clone();
+            let self_param = params[0].strip_refs().clone();
+            self.unify(&self_param, &recv);
+        }
+        let params = if is_method && has_self {
+            &params[1..]
+        } else {
+            &params[..]
+        };
+        if params.len() != args.len() {
+            let n = params.len();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "this {} takes {n} argument{} but {} {} supplied",
+                        if is_method { "method" } else { "function" },
+                        if n == 1 { "" } else { "s" },
+                        args.len(),
+                        if args.len() == 1 { "was" } else { "were" }
+                    ),
+                    span,
+                )
+                .with_code("wrong_argument_count"),
+            );
+        }
+        // Parameters whose type is a generic with an `Fn` bound: a closure
+        // argument gets the bound's signature.
+        let skip = usize::from(is_method && has_self);
+        let bound_of = |cx: &mut Self, i: usize| -> Option<(Vec<Ty>, Ty)> {
+            let Ty::Param(g) = raw_params.get(i + skip)? else {
+                return None;
+            };
+            let (inputs, output) = cx.t.fn_bounds.get(g)?.clone();
+            let info = cx.t.fns.get(&def)?;
+            let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+            let self_ty = info.self_ty.clone();
+            let params = inputs
+                .iter()
+                .map(|t| cx.t.lower(t, &self_ty, &allowed).subst(&map))
+                .collect();
+            let ret = output
+                .as_ref()
+                .map_or(Ty::Unit, |t| cx.t.lower(t, &self_ty, &allowed).subst(&map));
+            Some((params, ret))
+        };
+        for (i, arg) in args.iter().enumerate() {
+            let bound = bound_of(self, i);
+            // Only a closure written right there takes the expected
+            // signature, not one nested inside the argument.
+            if matches!(arg.kind, ExprKind::Closure(_)) {
+                self.expected_closure = bound.clone();
+            }
+            if let Some(p) = params.get(i) {
+                self.expected = Some(p.clone());
+            }
+            let t = self.expr(arg);
+            self.expected_closure = None;
+            if let Some(p) = params.get(i) {
+                self.coerce(&t, p, arg.span);
+            }
+            // The closure's signature decides the bound's types (`U` in
+            // `map<U, F: FnOnce(T) -> U>`).
+            if let (Some((bparams, bret)), Ty::Closure(id, _)) = (&bound, self.deep(&t))
+                && let Some(info) = self.closures.get(&id).cloned()
+            {
+                for (a, b) in info.params.iter().zip(bparams) {
+                    self.unify(a, b);
+                }
+                self.unify(&info.ret, bret);
+            }
+            // So does a function's, or a function pointer's: `map(i32::abs)`.
+            if let Some((bparams, bret)) = &bound {
+                let f = self.deep(&t);
+                let sig = match &f {
+                    Ty::FnPtr(ps, r) => Some((ps.clone(), (**r).clone())),
+                    Ty::FnDef(..) => self.fn_like_signature(&f),
+                    _ => None,
+                };
+                if let Some((fparams, fret)) = sig {
+                    self.fn_bound(&f, &fparams, &fret, bparams, bret, arg.span);
+                }
+            }
+        }
+        self.infer_from_impls(def, &generics, &map);
+        if generics
+            .iter()
+            .any(|g| !self.bounds_for(def, *g).is_empty())
+        {
+            self.bounded_calls.push(BoundedCall {
+                def,
+                generics: generics.clone(),
+                map: map.clone(),
+                span,
+            });
+        }
+        self.check_trait_bounds(def, &generics, &map, span);
+        self.check_self_bounds(def, &generics, &map, span);
+        ret
+    }
+
+    /// A call of a closure or `Fn`-bounded value with this signature.
+    pub(super) fn call_with(
+        &mut self,
+        params: &[Ty],
+        ret: Ty,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> Ty {
+        if params.len() != args.len() {
+            let n = params.len();
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "this closure takes {n} argument{} but {} {} supplied",
+                        if n == 1 { "" } else { "s" },
+                        args.len(),
+                        if args.len() == 1 { "was" } else { "were" }
+                    ),
+                    span,
+                )
+                .with_code("wrong_argument_count"),
+            );
+        }
+        for (i, arg) in args.iter().enumerate() {
+            let t = self.expr(arg);
+            if let Some(p) = params.get(i) {
+                self.coerce(&t, p, arg.span);
+            }
+        }
+        ret
+    }
+
+    pub(super) fn path_value(&mut self, path: &ast::Path) -> Ty {
+        // `u8::MAX`, `i32::MIN`: the type's limits.
+        if let [ty, name] = path.segments.as_slice()
+            && matches!(name.ident.name.as_str(), "MAX" | "MIN")
+            && let Some(int) = IntTy::from_name(&ty.ident.name)
+        {
+            return Ty::Int(int);
+        }
+        let Some(def) = self.t.path_def(path) else {
+            return Ty::Unknown;
+        };
+        let d = self.t.res.def(def);
+        match d.kind {
+            DefKind::Local | DefKind::Param => {
+                self.locals.get(&def).cloned().unwrap_or(Ty::Unknown)
+            }
+            DefKind::Const | DefKind::Static | DefKind::AssocConst => match self.t.consts.get(&def)
+            {
+                Some((ty, self_ty)) => self.t.lower(ty, self_ty, &HashSet::default()),
+                None => Ty::Unknown,
+            },
+            DefKind::Function | DefKind::Method => Ty::FnDef(def, Vec::new()),
+            DefKind::Struct | DefKind::Variant => match self.t.adts.get(&def).map(|a| &a.fields) {
+                Some(Fields::Tuple(_)) => Ty::FnDef(def, Vec::new()),
+                Some(_) => {
+                    let Some((owner, _)) = self.instantiate_owner(def, None) else {
+                        return Ty::Unknown;
+                    };
+                    // `None::<u8>` (or `Option::<u8>::None`): the type
+                    // arguments written.
+                    let written = path.segments.iter().rev().find_map(|s| match &s.args {
+                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => Some(args),
+                        _ => None,
+                    });
+                    if let (Some(written), Ty::Adt(_, targs)) = (written, &owner) {
+                        let tys: Vec<Ty> = written
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                _ => None,
+                            })
+                            .collect();
+                        for (t, w) in targs.clone().iter().zip(&tys) {
+                            self.unify(t, w);
+                        }
+                    }
+                    owner
+                }
+                None => Ty::Unknown,
+            },
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// A function named as a value (not called): its type, with fresh
+    /// variables for its generic arguments, which its uses decide.
+    pub(super) fn fn_item_value(&mut self, def: DefId) -> Ty {
+        let generics = self
+            .t
+            .signature(def)
+            .map(|(_, _, _, g)| g)
+            .unwrap_or_default();
+        let map = self.instantiate(&generics);
+        Ty::FnDef(def, generics.iter().map(|g| map[g].clone()).collect())
+    }
+
+    /// `T::name` where `T` is a generic parameter: the method `name` of one
+    /// of `T`'s trait bounds, and `T`. Records the method's use.
+    pub(super) fn param_assoc_fn(&mut self, path: &ast::Path) -> Option<(DefId, Ty)> {
+        let [param, name] = path.segments.as_slice() else {
+            return None;
+        };
+        let g = self.t.res.use_at(param.ident.span.start)?;
+        if self.t.res.def(g).kind != DefKind::GenericParam {
+            return None;
+        }
+        let (tr, m) = self
+            .t
+            .trait_bounds
+            .get(&g)?
+            .iter()
+            .find_map(|tr| Some((*tr, self.t.method(*tr, &name.ident.name)?)))?;
+        self.member_refs.push(Reference {
+            span: name.ident.span,
+            def: m,
+        });
+        // `S: Sum<Self::Item>`: the trait's arguments for this call.
+        self.explicit_trait_args = self
+            .t
+            .bound_args
+            .get(&(g, tr))
+            .map(|ts| ts.iter().map(|t| self.lower(t)).collect())
+            .unwrap_or_default();
+        Some((m, Ty::Param(g)))
+    }
+
+    /// The items of `ty` if it's an iterator: its `Iterator::Item`, for a
+    /// type implementing the prelude's `Iterator` or a parameter bounded by
+    /// it.
+    pub(super) fn iterator_item(&self, ty: &Ty) -> Option<Ty> {
+        let tr = self.t.iterator_trait()?;
+        let decl = self.t.trait_assoc(tr, "Item")?;
+        let implements = match ty {
+            Ty::Adt(d, _) => self
+                .t
+                .res
+                .impls
+                .iter()
+                .any(|i| i.self_ty == Some(*d) && i.trait_ == Some(tr)),
+            Ty::Param(g) => self.t.trait_bounds.get(g).is_some_and(|b| b.contains(&tr)),
+            _ => false,
+        };
+        // `deep`, not `finalize`: `for i in 0..n` keeps `i`'s integer type
+        // open, for later uses (`v[i]`: `usize`) to decide, as in Rust.
+        implements.then(|| self.deep(&Ty::Assoc(Box::new(ty.clone()), decl)))
+    }
+
+    /// Whether a value of type `arg` could be passed where `param` is
+    /// expected, without inferring anything (to choose between impls such
+    /// as `Mul<f32>` and `Mul<Vec3>`).
+    /// The items of the iterator a struct's method `name` (`iter`,
+    /// `iter_mut`, `into_iter`) gives, for a `for` loop over it; records
+    /// the method for the loop at `span`.
+    pub(super) fn loop_item_by_method(&mut self, ty: &Ty, name: &str, span: Span) -> Option<Ty> {
+        let Ty::Adt(d, args) = self.deep(ty) else {
+            return None;
+        };
+        if Some(d) == self.t.vec_def {
+            return None;
+        }
+        let m = self.t.method(d, name)?;
+        let (_, ret, _, generics) = self.t.signature(m)?;
+        // (The impl's parameters, `impl<K, V> HashMap<K, V>`, in the
+        // type's order.)
+        if generics.len() != args.len() {
+            return None;
+        }
+        let map: HashMap<DefId, Ty> = generics.iter().copied().zip(args.iter().cloned()).collect();
+        let ret = self.t.normalize(&ret.subst(&map));
+        let item = self.iterator_item(&ret)?;
+        let type_args = generics
+            .iter()
+            .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
+            .collect();
+        self.for_iter_methods.push((span, m, type_args, ret));
+        Some(item)
+    }
+}

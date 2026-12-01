@@ -1,0 +1,999 @@
+//! Expressions.
+
+use super::*;
+
+impl<'t, 'a> FnCx<'t, 'a> {
+    pub(super) fn expr(&mut self, e: &ast::Expr) -> Ty {
+        let expected = self.expected.take();
+        // `vec![..]` where a `Vec<Box<dyn Trait>>` is expected: each element
+        // is expected to be a `Box<dyn Trait>`.
+        self.vec_elements = match expected.as_ref().map(|t| self.shallow(t)) {
+            Some(Ty::Adt(d, args)) if Some(d) == self.t.vec_def && args.len() == 1 => {
+                Some(args[0].clone()).filter(|t| self.is_coercion_target(t))
+            }
+            _ => None,
+        };
+        // A closure where a `fn` pointer is expected takes its signature.
+        if matches!(e.kind, ExprKind::Closure(_))
+            && let Some(Ty::FnPtr(ps, r)) = expected.as_ref().map(|t| self.shallow(t))
+        {
+            self.expected_closure = Some((ps, *r));
+        }
+        self.branches = expected.filter(|t| self.is_coercion_target(t));
+        let ty = self.expr_inner(e);
+        self.expr_types.push((e.span, ty.clone()));
+        ty
+    }
+
+    /// `expr` with an expected type (see [`FnCx::expected`]).
+    pub(super) fn expr_expecting(&mut self, e: &ast::Expr, expected: &Ty) -> Ty {
+        self.expected = Some(expected.clone());
+        self.expr(e)
+    }
+
+    pub(super) fn expr_inner(&mut self, e: &ast::Expr) -> Ty {
+        let branches = self.branches.take();
+        match &e.kind {
+            ExprKind::Lit(lit) => self.lit(lit),
+            ExprKind::Path(path) => {
+                let callee = std::mem::take(&mut self.callee_path);
+                let ty = self.path_value(path);
+                match ty {
+                    Ty::FnDef(def, _) if !callee => self.fn_item_value(def),
+                    ty => ty,
+                }
+            }
+            ExprKind::Paren(inner) => match &branches {
+                Some(t) => self.expr_expecting(inner, t),
+                None => self.expr(inner),
+            },
+            ExprKind::Unary { op, expr } => {
+                let t = self.expr(expr);
+                match op {
+                    UnaryOp::Deref => match self.shallow(&t) {
+                        Ty::Ref(_, inner) | Ty::Box(inner) => *inner,
+                        _ => Ty::Unknown,
+                    },
+                    UnaryOp::Neg | UnaryOp::Not if self.has_operator_impls(&t, &Ty::Unit) => {
+                        let (name, symbol) = if *op == UnaryOp::Neg {
+                            ("neg", "-")
+                        } else {
+                            ("not", "!")
+                        };
+                        self.operator(name, symbol, &[(t, expr.span)], e.span)
+                    }
+                    UnaryOp::Not => {
+                        let t = self.shallow(&t);
+                        if matches!(t, Ty::Ref(..)) {
+                            Ty::Unknown
+                        } else {
+                            t
+                        }
+                    }
+                    UnaryOp::Neg => self.shallow(&t).strip_refs().clone(),
+                }
+            }
+            ExprKind::Ref { mutability, expr } => {
+                Ty::Ref(*mutability == Mutability::Mut, Box::new(self.expr(expr)))
+            }
+            ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e.span),
+            ExprKind::Assign { lhs, rhs } => {
+                let l = self.expr(lhs);
+                self.map_index_write(lhs);
+                let r = self.expr(rhs);
+                self.coerce(&r, &l, rhs.span);
+                Ty::Unit
+            }
+            ExprKind::AssignOp { op, lhs, rhs } => {
+                let l = self.expr(lhs);
+                self.map_index_write(lhs);
+                let r = self.expr(rhs);
+                if self.has_operator_impls(&l, &r) {
+                    // `a += b` is `AddAssign::add_assign(&mut a, b)`.
+                    let name = operator_name(*op)
+                        .map(|n| format!("{n}_assign"))
+                        .unwrap_or_default();
+                    let symbol = format!("{}=", op.symbol());
+                    let target = Ty::Ref(true, Box::new(l));
+                    self.operator(&name, &symbol, &[(target, lhs.span), (r, rhs.span)], e.span);
+                    return Ty::Unit;
+                }
+                if !matches!(op, BinaryOp::Shl | BinaryOp::Shr) {
+                    let (l, r) = (
+                        self.shallow(&l).strip_refs().clone(),
+                        self.shallow(&r).strip_refs().clone(),
+                    );
+                    if !self.unify(&l, &r) {
+                        self.mismatch(&l, &r, rhs.span);
+                    }
+                }
+                Ty::Unit
+            }
+            ExprKind::Cast { expr, ty } => {
+                let t = self.expr(expr);
+                let target = self.lower(ty);
+                // `add as fn(i32, i32) -> i32`
+                if matches!(target, Ty::FnPtr(..)) {
+                    self.coerce(&t, &target, expr.span);
+                }
+                target
+            }
+            ExprKind::Call { func, args } => {
+                // `T::make(..)` on a generic parameter: its bound's method,
+                // with `T` as `Self`.
+                if let ExprKind::Path(p) = &func.kind
+                    && let Some((m, self_ty)) = self.param_assoc_fn(p)
+                {
+                    self.expr_types.push((func.span, Ty::FnDef(m, Vec::new())));
+                    self.explicit_self = Some(self_ty);
+                    return self.call(m, args, None, e.span);
+                }
+                self.callee_path = matches!(func.kind, ExprKind::Path(_));
+                let callee = self.expr(func);
+                self.callee_path = false;
+                // `f::<T>(..)`: explicit type arguments.
+                let explicit: Vec<Ty> = match &func.kind {
+                    ExprKind::Path(p) => match p.segments.last().and_then(|s| s.args.as_ref()) {
+                        Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) => targs
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    },
+                    _ => Vec::new(),
+                };
+                // `f(x)` for an `f: &fn(i32) -> i32` calls what it points to.
+                let mut callee = self.shallow(&callee);
+                while let Ty::Ref(_, inner) = &callee
+                    && matches!(
+                        self.shallow(inner),
+                        Ty::FnPtr(..) | Ty::FnDef(..) | Ty::Ref(..)
+                    )
+                {
+                    callee = self.shallow(inner);
+                }
+                match callee {
+                    // `i64::from(x)`, `AppError::from(e)`: the type's `From`
+                    // impl for `x`'s type.
+                    Ty::FnDef(def, _)
+                        if args.len() == 1
+                            && matches!(self.t.res.def(def).name.as_str(), "from" | "try_from")
+                            && self.t.res.def(def).kind == DefKind::Method
+                            && self.t.res.def(def).parent.is_some_and(|o| {
+                                self.conversion_fns(o, &self.t.res.def(def).name).len() > 1
+                            }) =>
+                    {
+                        let owner = self.t.res.def(def).parent.expect("checked");
+                        let name = self.t.res.def(def).name.clone();
+                        let arg = self.expr(&args[0]);
+                        let chosen = self.select_from(owner, &arg, &name).unwrap_or(def);
+                        let Some((params, ret, _, generics)) = self.t.signature(chosen) else {
+                            return Ty::Unknown;
+                        };
+                        let map = self.instantiate(&generics);
+                        if let Some(p) = params.first() {
+                            self.coerce(&arg, &p.subst(&map), args[0].span);
+                        }
+                        self.call_type_args
+                            .push((e.span, generics.iter().map(|g| map[g].clone()).collect()));
+                        self.call_overrides.push((e.span, chosen));
+                        ret.subst(&map)
+                    }
+                    Ty::FnDef(def, fargs) if fargs.is_empty() => {
+                        self.explicit_type_args = explicit;
+                        self.call(def, args, None, e.span)
+                    }
+                    // A generic function stored in a variable: its own
+                    // type arguments.
+                    f @ Ty::FnDef(..) => match self.fn_like_signature(&f) {
+                        Some((params, ret)) => self.call_with(&params, ret, args, e.span),
+                        None => {
+                            for a in args {
+                                self.expr(a);
+                            }
+                            Ty::Unknown
+                        }
+                    },
+                    Ty::FnPtr(params, ret) => self.call_with(&params, *ret, args, e.span),
+                    Ty::Closure(id, _) => {
+                        let (params, ret) = match self.closures.get(&id) {
+                            Some(info) => (info.params.clone(), info.ret.clone()),
+                            None => (Vec::new(), Ty::Unknown),
+                        };
+                        self.call_with(&params, ret, args, e.span)
+                    }
+                    Ty::Param(g) if self.t.fn_bounds.contains_key(&g) => {
+                        let (inputs, output) = self.t.fn_bounds[&g].clone();
+                        let params: Vec<Ty> = inputs.iter().map(|t| self.lower(t)).collect();
+                        let ret = output.as_ref().map_or(Ty::Unit, |t| self.lower(t));
+                        self.call_with(&params, ret, args, e.span)
+                    }
+                    _ => {
+                        // `Vec3::neww(..)`: a type without that function.
+                        if let ExprKind::Path(p) = &func.kind
+                            && let [.., ty_seg, name] = p.segments.as_slice()
+                            && self.t.res.use_at(name.ident.span.start).is_none()
+                            && let Some(owner) = self.t.res.use_at(ty_seg.ident.span.start)
+                            && matches!(
+                                self.t.res.def(owner).kind,
+                                DefKind::Struct | DefKind::Enum | DefKind::Primitive
+                            )
+                        {
+                            let ty = &self.t.res.def(owner).name;
+                            let mut d = Diagnostic::error(
+                                format!(
+                                    "no function or associated item named `{}` found for `{ty}`",
+                                    name.ident.name
+                                ),
+                                name.ident.span,
+                            )
+                            .with_code("E0599");
+                            let names = self.t.method_names(owner);
+                            if let Some(similar) = similar(&name.ident.name, names) {
+                                d = d.with_help(format!("there is an associated function with a similar name: `{similar}`"));
+                            }
+                            self.diagnostics.push(d);
+                        }
+                        for a in args {
+                            self.expr(a);
+                        }
+                        Ty::Unknown
+                    }
+                }
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                turbofish,
+            } => {
+                let recv = self.expr(receiver);
+                // `42.to_string()`, `1.5.clone()`: Rust's are trait methods, so
+                // an unsuffixed number gets its default type (`i32`, `f64`)
+                // rather than being ambiguous.
+                if matches!(method.name.as_str(), "to_string" | "clone")
+                    && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
+                {
+                    match self.vars[v as usize].0 {
+                        VarKind::Int => {
+                            self.unify(&Ty::Infer(v), &Ty::Int(IntTy::I32));
+                        }
+                        VarKind::Float => {
+                            self.unify(&Ty::Infer(v), &Ty::Float(FloatTy::F64));
+                        }
+                        VarKind::General => {}
+                    }
+                }
+                let base = self.deep(&recv).strip_refs().clone();
+                // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` /
+                // `&mut q`, and so does `reader.read()` on a message reader.
+                if let Ty::Query(_) = base
+                    && matches!(method.name.as_str(), "iter" | "iter_mut" | "read")
+                    && args.is_empty()
+                {
+                    return Ty::Ref(method.name == "iter_mut", Box::new(base));
+                }
+                // Methods on arrays and slices: `Vec`'s, on a `Vec` that
+                // points at their elements.
+                if let Ty::Array(elem, _) | Ty::Slice(elem) = &base {
+                    let elem = (**elem).clone();
+                    let vec = self.t.vec_def.map(|v| Ty::Adt(v, vec![elem.clone()]));
+                    if method.name == "to_vec" && args.is_empty() {
+                        self.array_methods.push(e.span);
+                        return vec.unwrap_or(Ty::Unknown);
+                    }
+                    let name = method.name.as_str();
+                    let allowed = matches!(
+                        name,
+                        "len"
+                            | "is_empty"
+                            | "iter"
+                            | "iter_mut"
+                            | "contains"
+                            | "first"
+                            | "last"
+                            | "first_mut"
+                            | "last_mut"
+                            | "get"
+                            | "get_mut"
+                            | "binary_search"
+                            | "sort"
+                            | "sort_unstable"
+                            | "sort_by_key"
+                            | "reverse"
+                            | "swap"
+                            | "split_at"
+                            | "windows"
+                            | "chunks"
+                    );
+                    // Changing the elements of a `&[T]`.
+                    let changes = matches!(
+                        name,
+                        "iter_mut"
+                            | "first_mut"
+                            | "last_mut"
+                            | "get_mut"
+                            | "sort"
+                            | "sort_unstable"
+                            | "sort_by_key"
+                            | "reverse"
+                            | "swap"
+                    );
+                    if changes
+                        && matches!(base, Ty::Slice(_))
+                        && matches!(self.deep(&recv), Ty::Ref(false, _))
+                    {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                format!(
+                                    "cannot borrow the elements of a `&{}` as mutable",
+                                    base.display(self.t.res)
+                                ),
+                                receiver.span,
+                            )
+                            .with_code("E0596")
+                            .with_help(format!("`{name}` changes the elements: take a `&mut [T]`")),
+                        );
+                    }
+                    if let (true, Some(vec_ty), Some(v)) = (allowed, vec, self.t.vec_def)
+                        && let Some(m) = self.t.method(v, name)
+                    {
+                        self.array_methods.push(e.span);
+                        self.member_refs.push(Reference {
+                            span: method.span,
+                            def: m,
+                        });
+                        let recv = Ty::Ref(true, Box::new(vec_ty));
+                        return self.call(m, args, Some(&recv), e.span);
+                    }
+                    // Without the prelude (some tests) there's no `Vec`.
+                    if name != "clone" && self.t.vec_def.is_some() {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                format!(
+                                    "no method named `{name}` found for `{}`",
+                                    base.display(self.t.res)
+                                ),
+                                method.span,
+                            )
+                            .with_code("E0599")
+                            .with_help("arrays and slices have `len`, `iter`, `contains`, `sort`, `reverse`, `swap`, `windows` and the like; `to_vec()` gives a `Vec` with all its methods"),
+                        );
+                        for a in args {
+                            self.expr(a);
+                        }
+                        return Ty::Unknown;
+                    }
+                }
+                // `str`'s methods on a `String`: on its text.
+                if let Ty::Adt(d, _) = base
+                    && Some(d) == self.t.string_def
+                    && self.t.method(d, &method.name).is_none()
+                    && let Some(m) = self
+                        .t
+                        .primitive(&Ty::Str)
+                        .and_then(|p| self.t.method(p, &method.name))
+                {
+                    self.string_methods.push(e.span);
+                    self.member_refs.push(Reference {
+                        span: method.span,
+                        def: m,
+                    });
+                    if let Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) = turbofish {
+                        self.explicit_type_args = targs
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                _ => None,
+                            })
+                            .collect();
+                    }
+                    let recv = Ty::Ref(false, Box::new(Ty::Str));
+                    return self.call(m, args, Some(&recv), e.span);
+                }
+                let found = match base {
+                    Ty::Adt(d, _) => self.t.method(d, &method.name),
+                    Ty::Dyn(tr) => self.t.method(tr, &method.name),
+                    // `x.count_ones()`: the prelude's `impl u32 { .. }`.
+                    Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => self
+                        .t
+                        .primitive(&base)
+                        .and_then(|p| self.t.method(p, &method.name)),
+                    Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
+                        self.t.method(tr, &method.name)
+                    }
+                    // `s.area()` on `T: Shape`: the bound's method.
+                    Ty::Param(g) => self
+                        .t
+                        .trait_bounds
+                        .get(&g)
+                        .into_iter()
+                        .flatten()
+                        .find_map(|tr| self.t.method(*tr, &method.name)),
+                    _ => None,
+                };
+                match found {
+                    Some(m) => {
+                        // A map's or set's keys must hash and compare.
+                        if let Ty::Adt(d, targs) = &base
+                            && [LangItem::HashMap, LangItem::HashSet]
+                                .iter()
+                                .any(|l| self.t.res.lang(*l) == Some(*d))
+                            && let Some(k) = targs.first()
+                        {
+                            self.key_checks.push((method.span, k.clone()));
+                        }
+                        self.member_refs.push(Reference {
+                            span: method.span,
+                            def: m,
+                        });
+                        // `x.f::<T>(..)`: explicit type arguments.
+                        if let Some(ast::GenericArgs::AngleBracketed { args: targs, .. }) =
+                            turbofish
+                        {
+                            self.explicit_type_args = targs
+                                .iter()
+                                .filter_map(|a| match a {
+                                    ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                    _ => None,
+                                })
+                                .collect();
+                        }
+                        let ret = self.call(m, args, Some(&recv), e.span);
+                        // `it.copied()`, `it.cloned()`: of what the iterator's
+                        // references point at.
+                        if matches!(method.name.as_str(), "copied" | "cloned")
+                            && let Ty::Adt(_, targs) = self.shallow(&ret)
+                            && let Some(t) = targs.get(1)
+                            && let Some(Ty::Ref(_, inner)) =
+                                self.iterator_item(&base).map(|i| self.deep(&i))
+                        {
+                            let t = t.clone();
+                            self.unify(&t, &inner);
+                        }
+                        ret
+                    }
+                    // `x.clone()`: a copy, as `#[derive(Clone)]` makes (and
+                    // Rust's numbers and tuples have).
+                    None if method.name == "clone" && args.is_empty() => {
+                        self.clone_checks.push((method.span, base.clone()));
+                        self.clones.push(e.span);
+                        base
+                    }
+                    // `p.to_string()` with `impl fmt::Display for P`.
+                    None if method.name == "to_string"
+                        && args.is_empty()
+                        && fmt_method(&self.t.trait_impls, self.t.display_def, &base).is_some() =>
+                    {
+                        self.display_strings.push(e.span);
+                        self.t
+                            .string_def
+                            .map_or(Ty::Unknown, |d| Ty::Adt(d, Vec::new()))
+                    }
+                    // `x.into()`: the target type's `From`, once the rest of
+                    // the function says what the target is.
+                    None if method.name == "into"
+                        && args.is_empty()
+                        && self.t.string_def.is_some() =>
+                    {
+                        let target = self.fresh(VarKind::General);
+                        self.into_checks
+                            .push((e.span, recv.clone(), target.clone()));
+                        target
+                    }
+                    // `x.try_into()`: the target type's `TryFrom`, once the
+                    // rest of the function says what the target is; the
+                    // error type is that impl's.
+                    None if method.name == "try_into"
+                        && args.is_empty()
+                        && let Some(result) = self.t.result_def() =>
+                    {
+                        let target = self.fresh(VarKind::General);
+                        let error = self.fresh(VarKind::General);
+                        self.try_into_checks.push((
+                            e.span,
+                            recv.clone(),
+                            target.clone(),
+                            error.clone(),
+                        ));
+                        Ty::Adt(result, vec![target, error])
+                    }
+                    // `a.cmp(&b)` and `a.partial_cmp(&b)`: as `<` compares.
+                    None if matches!(method.name.as_str(), "cmp" | "partial_cmp")
+                        && args.len() == 1
+                        && self.t.ordering_def.is_some() =>
+                    {
+                        let partial = method.name == "partial_cmp";
+                        // `x.cmp(&y)`; on a reference (`a.cmp(b)` with
+                        // `a: &T`), one of the same type, as in Rust.
+                        let want = match self.shallow(&recv) {
+                            Ty::Ref(_, inner) => Ty::Ref(false, inner),
+                            _ => Ty::Ref(false, Box::new(base.clone())),
+                        };
+                        let t = self.expr(&args[0]);
+                        self.coerce(&t, &want, args[0].span);
+                        self.builtin_cmps.push((e.span, partial));
+                        self.cmp_checks.push((method.span, base.clone(), partial));
+                        let ordering = Ty::Adt(self.t.ordering_def.expect("checked"), Vec::new());
+                        match (partial, self.t.option_def()) {
+                            (true, Some(option)) => Ty::Adt(option, vec![ordering]),
+                            _ => ordering,
+                        }
+                    }
+                    None => {
+                        // `let x = 2.0; x.cos()`: the number's type isn't
+                        // known yet, so neither is its method (as in Rust).
+                        if let Ty::Infer(v) = base
+                            && matches!(self.vars[v as usize].0, VarKind::Int | VarKind::Float)
+                        {
+                            let (what, example) = if self.vars[v as usize].0 == VarKind::Float {
+                                ("{float}", "`2.0_f32`, or `let x: f32`")
+                            } else {
+                                ("{integer}", "`2_u32`, or `let x: u32`")
+                            };
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!(
+                                        "can't call method `{}` on ambiguous numeric type `{what}`",
+                                        method.name
+                                    ),
+                                    method.span,
+                                )
+                                .with_code("E0689")
+                                .with_help(format!("give the number a type: {example}")),
+                            );
+                        }
+                        // A method the type doesn't have (`t.rotate_zz()`),
+                        // as in Rust: otherwise the function would quietly
+                        // not compile.
+                        let owner = match &base {
+                            // `Reflect`'s methods (`field`, `reflect_ref`, ..)
+                            // aren't modeled yet: no error for those types.
+                            Ty::Adt(d, _) if self.t.res.reflect_types.contains(d) => None,
+                            Ty::Adt(d, _) => Some(*d),
+                            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
+                                self.t.primitive(&base)
+                            }
+                            _ => None,
+                        };
+                        if let Some(owner) = owner {
+                            let ty = base.display(self.t.res);
+                            let mut d = Diagnostic::error(
+                                format!("no method named `{}` found for `{ty}`", method.name),
+                                method.span,
+                            )
+                            .with_code("E0599");
+                            if let Some(similar) = similar(&method.name, self.t.method_names(owner))
+                            {
+                                d = d.with_help(format!(
+                                    "there is a method with a similar name: `{similar}`"
+                                ));
+                            }
+                            self.diagnostics.push(d);
+                        }
+                        for a in args {
+                            self.expr(a);
+                        }
+                        Ty::Unknown
+                    }
+                }
+            }
+            ExprKind::Field { expr, name } => {
+                let recv = self.expr(expr);
+                let base = self.deep(&recv).strip_refs().clone();
+                self.field(&base, name)
+            }
+            ExprKind::Index { expr, index } => {
+                let base = self.expr(expr);
+                let idx = self.expr(index);
+                let base = self.deep(&base).strip_refs().clone();
+                let is_range = match self.shallow(&idx) {
+                    Ty::Range(_) => true,
+                    Ty::Adt(d, _) => self.t.is_range_struct(d),
+                    _ => false,
+                };
+                // A range of positions is of `usize`s.
+                if is_range {
+                    match self.shallow(&idx) {
+                        Ty::Range(t) => {
+                            self.unify(&t, &Ty::Int(IntTy::Usize));
+                        }
+                        Ty::Adt(_, args) => {
+                            if let Some(t) = args.first() {
+                                self.unify(t, &Ty::Int(IntTy::Usize));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                match base {
+                    Ty::Array(t, _) | Ty::Slice(t) if is_range => Ty::Slice(t),
+                    // `&v[1..3]`, `&s[..4]`: a slice of a list, or of text.
+                    Ty::Adt(d, targs)
+                        if is_range && Some(d) == self.t.vec_def && !targs.is_empty() =>
+                    {
+                        Ty::Slice(Box::new(targs[0].clone()))
+                    }
+                    Ty::Str if is_range => Ty::Str,
+                    Ty::Adt(d, _) if is_range && Some(d) == self.t.string_def => Ty::Str,
+                    // `map[&key]` on a `HashMap<K, V>`: `*map.get(&key).unwrap()`.
+                    Ty::Adt(d, targs) if self.is_hash_map(d) && targs.len() == 2 => {
+                        let key = self.deep(&idx);
+                        let maybe_ref = match key {
+                            Ty::Ref(..) | Ty::Unknown => true,
+                            Ty::Infer(v) => self.vars[v as usize].0 == VarKind::General,
+                            _ => false,
+                        };
+                        if !maybe_ref {
+                            let map = self.describe(&Ty::Adt(d, targs.clone()));
+                            let key = self.describe(&key);
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!("the type `{map}` can't be indexed by `{key}`"),
+                                    index.span,
+                                )
+                                .with_code("E0277")
+                                .with_help("index a map with a reference to the key: `map[&key]`"),
+                            );
+                        }
+                        targs[1].clone()
+                    }
+                    // `v[i]` on a `Vec<T>`.
+                    Ty::Adt(d, targs) if Some(d) == self.t.vec_def && !targs.is_empty() => {
+                        if let Ty::Infer(v) = self.shallow(&idx)
+                            && self.vars[v as usize].0 == VarKind::Int
+                        {
+                            self.unify(&idx, &Ty::Int(IntTy::Usize));
+                        }
+                        targs[0].clone()
+                    }
+                    Ty::Array(t, _) | Ty::Slice(t) => {
+                        // Integer literals used as indexes are `usize`.
+                        if let Ty::Infer(v) = self.shallow(&idx)
+                            && self.vars[v as usize].0 == VarKind::Int
+                        {
+                            self.unify(&idx, &Ty::Int(IntTy::Usize));
+                        }
+                        *t
+                    }
+                    _ => Ty::Unknown,
+                }
+            }
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let elem = self.fresh(VarKind::General);
+                for part in [start, end].into_iter().flatten() {
+                    let t = self.expr(part);
+                    self.coerce(&t, &elem, part.span);
+                }
+                // The prelude's `Range`, `RangeInclusive` (iterators),
+                // `RangeFrom`, `RangeTo`, `RangeToInclusive` and `RangeFull`.
+                match self
+                    .t
+                    .range_struct(start.is_some(), end.is_some(), *inclusive)
+                {
+                    Some(d) if start.is_none() && end.is_none() => Ty::Adt(d, Vec::new()),
+                    Some(d) => Ty::Adt(d, vec![elem]),
+                    None => Ty::Range(Box::new(elem)),
+                }
+            }
+            ExprKind::Tuple(es) if es.is_empty() => Ty::Unit,
+            ExprKind::Tuple(es) => Ty::Tuple(es.iter().map(|e| self.expr(e)).collect()),
+            ExprKind::Array(es) => {
+                let elem = self.fresh(VarKind::General);
+                for e in es {
+                    let t = self.expr(e);
+                    self.coerce(&t, &elem, e.span);
+                }
+                Ty::Array(Box::new(elem), es.len() as u64)
+            }
+            ExprKind::ArrayRepeat { value, count } => {
+                let t = self.expr(value);
+                let c = self.expr(count);
+                if let Ty::Infer(_) = self.shallow(&c) {
+                    self.unify(&c, &Ty::Int(IntTy::Usize));
+                }
+                // `[x; n]` copies `x`.
+                self.copy_checks.push((value.span, t.clone()));
+                let n = match self.t.const_int(count) {
+                    Some(n) => n,
+                    None => {
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                "an array's length must be a number or a constant",
+                                count.span,
+                            )
+                            .with_code("E0435")
+                            .with_help("for a length known only when the program runs, use `vec![value; n]`"),
+                        );
+                        ARRAY_LEN_UNKNOWN
+                    }
+                };
+                Ty::Array(Box::new(t), n)
+            }
+            ExprKind::Struct { path, fields, base } => {
+                self.struct_lit(path, fields, base.as_deref(), e.span)
+            }
+            ExprKind::Block { label, block } => match label {
+                // A labeled block can `break 'label value`.
+                Some(l) => {
+                    let break_ty = self.fresh(VarKind::General);
+                    self.loops.push(LoopCx {
+                        label: Some(l.name.clone()),
+                        is_loop: true,
+                        break_ty: break_ty.clone(),
+                        broke: false,
+                    });
+                    let t = self.block(block);
+                    self.loops.pop();
+                    self.coerce(&t, &break_ty, block.span);
+                    break_ty
+                }
+                None => {
+                    self.expected = branches.clone();
+                    self.block(block)
+                }
+            },
+            ExprKind::Unsafe(b) | ExprKind::Const(b) => self.block(b),
+            ExprKind::Async { block, .. } => {
+                let saved = std::mem::replace(&mut self.ret, Ty::Unknown);
+                self.block(block);
+                self.ret = saved;
+                Ty::Unknown
+            }
+            ExprKind::If { cond, then, else_ } => {
+                let c = self.expr(cond);
+                self.coerce(&c, &Ty::Bool, cond.span);
+                if let (Some(expected), Some(else_)) = (&branches, else_) {
+                    // Each branch becomes the expected `dyn` pointer.
+                    self.expected = Some(expected.clone());
+                    let then_ty = self.block(then);
+                    let span = then.tail().map_or(then.span, |t| t.span);
+                    self.coerce(&then_ty, expected, span);
+                    let else_ty = self.expr_expecting(else_, expected);
+                    self.coerce(&else_ty, expected, else_.span);
+                    return expected.clone();
+                }
+                let then_ty = self.block(then);
+                match else_ {
+                    Some(else_) => {
+                        let else_ty = self.expr(else_);
+                        let span = else_.span;
+                        // `if c { add } else { mul }`: a `fn` pointer.
+                        if let Some(ptr) = self.fn_lub(&then_ty, &else_ty) {
+                            let then_span = then.tail().map_or(then.span, |t| t.span);
+                            self.coerce(&then_ty, &ptr, then_span);
+                            self.coerce(&else_ty, &ptr, span);
+                            return ptr;
+                        }
+                        // The branch that finishes decides the type.
+                        if matches!(self.shallow(&then_ty), Ty::Never) {
+                            else_ty
+                        } else {
+                            self.coerce(&else_ty, &then_ty, span);
+                            then_ty
+                        }
+                    }
+                    None => {
+                        let span = then.tail().map_or(then.span, |t| t.span);
+                        self.coerce(&then_ty, &Ty::Unit, span);
+                        Ty::Unit
+                    }
+                }
+            }
+            ExprKind::Let { pat, expr } => {
+                let t = self.expr(expr);
+                self.pat(pat, &t, None);
+                Ty::Bool
+            }
+            ExprKind::Match { scrutinee, arms } => {
+                let s = self.expr(scrutinee);
+                // Each arm becomes the expected `dyn` pointer, if there is one.
+                let result = branches
+                    .clone()
+                    .unwrap_or_else(|| self.fresh(VarKind::General));
+                self.pat_checks.push(exhaustive::PatCheck {
+                    span: scrutinee.span,
+                    ty: s.clone(),
+                    arms: arms
+                        .iter()
+                        .map(|a| (a.pat.clone(), a.guard.is_some()))
+                        .collect(),
+                    is_let: false,
+                });
+                for arm in arms {
+                    self.pat(&arm.pat, &s, None);
+                    if let Some(g) = &arm.guard {
+                        let t = self.expr(g);
+                        self.coerce(&t, &Ty::Bool, g.span);
+                    }
+                    self.expected = branches.clone();
+                    let t = self.expr(&arm.body);
+                    self.coerce(&t, &result, arm.body.span);
+                }
+                if arms.is_empty() { Ty::Never } else { result }
+            }
+            ExprKind::While { label, cond, body } => {
+                let c = self.expr(cond);
+                self.coerce(&c, &Ty::Bool, cond.span);
+                self.in_loop(label.as_ref(), false, |cx| {
+                    cx.block(body);
+                });
+                Ty::Unit
+            }
+            ExprKind::Loop { label, body } => {
+                let (broke, ty) = self.in_loop(label.as_ref(), true, |cx| {
+                    cx.block(body);
+                });
+                if broke { ty } else { Ty::Never }
+            }
+            ExprKind::For {
+                label,
+                pat,
+                iter,
+                body,
+            } => {
+                let it = self.expr(iter);
+                let elem = match self.deep(&it) {
+                    // `&mut q` / `q.iter_mut()`: each item borrows its
+                    // components; `&q` / `q.iter()` only reads them.
+                    Ty::Ref(m, q) if matches!(*q, Ty::Query(_)) => {
+                        let Ty::Query(items) = *q else { unreachable!() };
+                        let res = self.t.res;
+                        let mut refs: Vec<Ty> = items
+                            .into_iter()
+                            .map(|(im, t)| {
+                                if is_entity(&t, res) {
+                                    t
+                                } else {
+                                    Ty::Ref(im && m, Box::new(t))
+                                }
+                            })
+                            .collect();
+                        if refs.len() == 1 {
+                            refs.remove(0)
+                        } else {
+                            Ty::Tuple(refs)
+                        }
+                    }
+                    Ty::Range(t) | Ty::Array(t, _) => *t,
+                    // `for x in &v` / `&mut v` on a `Vec<T>`: references to
+                    // its elements.
+                    Ty::Ref(m, t) if matches!(&*t, Ty::Adt(d, a) if Some(*d) == self.t.vec_def && !a.is_empty()) =>
+                    {
+                        let Ty::Adt(_, a) = *t else { unreachable!() };
+                        Ty::Ref(m, Box::new(a[0].clone()))
+                    }
+                    // `for (k, v) in &map`: the iterator its `iter()` (or
+                    // `iter_mut()`) gives, as Rust's `IntoIterator` does.
+                    Ty::Ref(m, t)
+                        if self.iterator_item(&t).is_none()
+                            && let Some(item) = self.loop_item_by_method(
+                                &t,
+                                if m { "iter_mut" } else { "iter" },
+                                iter.span,
+                            ) =>
+                    {
+                        item
+                    }
+                    Ty::Ref(m, t) => match *t {
+                        Ty::Array(e, _) | Ty::Slice(e) => Ty::Ref(m, e),
+                        // `for x in &mut counter` where `Counter: Iterator`.
+                        inner if m => self.iterator_item(&inner).unwrap_or(Ty::Unknown),
+                        _ => Ty::Unknown,
+                    },
+                    // `for x in counter`: any iterator, or what
+                    // `into_iter()` gives.
+                    other => self.iterator_item(&other).unwrap_or_else(|| {
+                        self.loop_item_by_method(&other, "into_iter", iter.span)
+                            .unwrap_or(Ty::Unknown)
+                    }),
+                };
+                self.pat(pat, &elem, None);
+                self.in_loop(label.as_ref(), false, |cx| {
+                    cx.block(body);
+                });
+                Ty::Unit
+            }
+            ExprKind::Break { label, value } => {
+                let t = match value {
+                    Some(v) => self.expr(v),
+                    None => Ty::Unit,
+                };
+                let target = match label {
+                    Some(l) => self
+                        .loops
+                        .iter()
+                        .rposition(|lp| lp.label.as_deref() == Some(l.name.as_str())),
+                    None => self
+                        .loops
+                        .iter()
+                        .rposition(|lp| lp.label.is_none() || lp.is_loop),
+                };
+                if let Some(i) = target {
+                    self.loops[i].broke = true;
+                    if self.loops[i].is_loop {
+                        let break_ty = self.loops[i].break_ty.clone();
+                        self.coerce(
+                            &t,
+                            &break_ty,
+                            value.as_ref().map_or(Span::default(), |v| v.span),
+                        );
+                    }
+                }
+                Ty::Never
+            }
+            ExprKind::Continue { .. } => Ty::Never,
+            ExprKind::Return(value) => {
+                let ret = self.ret.clone();
+                let t = match value {
+                    Some(v) => self.expr_expecting(v, &ret),
+                    None => Ty::Unit,
+                };
+                self.coerce(&t, &ret, value.as_ref().map_or(Span::default(), |v| v.span));
+                Ty::Never
+            }
+            ExprKind::Closure(c) => self.closure(c, e.span),
+            ExprKind::Try(inner) => {
+                let t = self.expr(inner);
+                self.try_expr(&t, e.span)
+            }
+            ExprKind::Await(inner) => {
+                self.expr(inner);
+                Ty::Unknown
+            }
+            ExprKind::MacroCall(m) => self.macro_call(m),
+        }
+    }
+
+    /// Runs `body` inside a loop context; returns whether it broke out, and
+    /// the type of its `break` values.
+    pub(super) fn in_loop(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        is_loop: bool,
+        body: impl FnOnce(&mut Self),
+    ) -> (bool, Ty) {
+        let break_ty = self.fresh(VarKind::General);
+        self.loops.push(LoopCx {
+            label: label.map(|l| l.name.clone()),
+            is_loop,
+            break_ty: break_ty.clone(),
+            broke: false,
+        });
+        let saved = self.diverges;
+        body(self);
+        self.diverges = saved;
+        let lp = self.loops.pop().expect("pushed above");
+        (lp.broke, if lp.broke { lp.break_ty } else { Ty::Unit })
+    }
+
+    pub(super) fn lit(&mut self, lit: &ast::Lit) -> Ty {
+        match lit.kind {
+            LitKind::Int => INT_NAMES
+                .iter()
+                .find(|(_, n)| lit.text.ends_with(n))
+                .map_or_else(|| self.fresh(VarKind::Int), |(t, _)| Ty::Int(*t)),
+            LitKind::Float => {
+                if lit.text.ends_with("f32") {
+                    Ty::Float(FloatTy::F32)
+                } else if lit.text.ends_with("f64") {
+                    Ty::Float(FloatTy::F64)
+                } else {
+                    self.fresh(VarKind::Float)
+                }
+            }
+            LitKind::Bool => Ty::Bool,
+            LitKind::Char => Ty::Char,
+            LitKind::Byte => Ty::Int(IntTy::U8),
+            LitKind::Str => Ty::Ref(false, Box::new(Ty::Str)),
+            LitKind::ByteStr => Ty::Unknown,
+        }
+    }
+}

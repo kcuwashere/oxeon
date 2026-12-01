@@ -1,0 +1,311 @@
+//! Bevy: commands, host calls and queries.
+
+use super::*;
+
+impl Builder<'_> {
+    /// `Commands::spawn`, `EntityCommands::insert`,
+    /// `EntityCommands::despawn`, `MessageWriter::write` and `App`'s
+    /// methods: done by the host, not compiled.
+    pub(super) fn host_method(&self, def: DefId) -> Option<&'static str> {
+        let d = self.res.def(def);
+        let owner = self.res.def(d.parent?).name.as_str();
+        match (owner, d.name.as_str()) {
+            ("Commands", "spawn") => Some("spawn"),
+            ("EntityCommands", "insert") => Some("insert"),
+            ("EntityCommands", "despawn") => Some("despawn"),
+            ("MessageWriter", "write") => Some("write"),
+            ("App", "add_systems" | "add_message") => Some("app"),
+            ("App", "init_resource") => Some("init_resource"),
+            ("App", "insert_resource") => Some("insert_resource"),
+            _ => None,
+        }
+    }
+
+    pub(super) fn host_call(&mut self, func: HostFn, args: Vec<Operand>, ty: Ty) -> Operand {
+        let dest = self.temp(ty);
+        let target = self.new_block();
+        self.terminate(Terminator::HostCall {
+            func,
+            args,
+            dest: Place::local(dest),
+            target,
+        });
+        self.current = target;
+        Operand::Copy(Place::local(dest))
+    }
+
+    /// Asks the host to add each component of `bundle` (one component, or a
+    /// tuple of them) to the entity `bits`.
+    pub(super) fn insert_bundle(&mut self, bits: &Operand, bundle: &ast::Expr) -> Result<()> {
+        let bundle_ty = self.ty(bundle)?;
+        let place = self.place_or_temp(bundle)?;
+        let components: Vec<(Place, Ty)> = match &bundle_ty {
+            Ty::Tuple(ts) => ts
+                .iter()
+                .enumerate()
+                .map(|(i, t)| {
+                    (
+                        Self::field_place(&place, &i.to_string(), t.clone()),
+                        t.clone(),
+                    )
+                })
+                .collect(),
+            t @ Ty::Adt(..) => vec![(place, t.clone())],
+            _ => {
+                return Err("spawns something that isn't a component or a tuple of them".to_owned());
+            }
+        };
+        for (p, t) in components {
+            self.host_call(
+                HostFn::Insert(t),
+                vec![bits.clone(), Operand::Copy(p)],
+                Ty::Unit,
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn host_command(
+        &mut self,
+        host: &str,
+        receiver: &ast::Expr,
+        args: &[ast::Expr],
+        ty: Ty,
+        span: oxeon_diagnostics::Span,
+    ) -> Result<Operand> {
+        let u64_ty = Ty::Int(IntTy::U64);
+        match host {
+            // `App`'s methods return the app, so calls chain.
+            "app" => {
+                // Systems are read from the source, not run here.
+                self.expr(receiver)
+            }
+            "init_resource" => {
+                let app = self.expr(receiver)?;
+                let resource = self
+                    .types
+                    .call_type_args
+                    .get(&span)
+                    .and_then(|a| a.last())
+                    .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                    .ok_or("adds a resource of an unknown type")?;
+                self.host_call(HostFn::InitResource(resource), Vec::new(), Ty::Unit);
+                Ok(app)
+            }
+            "insert_resource" => {
+                let app = self.expr(receiver)?;
+                let value = args.first().ok_or("inserts no resource")?;
+                let ty = self.ty(value)?;
+                let place = self.place_or_temp(value)?;
+                self.host_call(
+                    HostFn::InsertResource(ty),
+                    vec![Operand::Copy(place)],
+                    Ty::Unit,
+                );
+                Ok(app)
+            }
+            "spawn" => {
+                let bundle = args.first().ok_or("spawns nothing")?;
+                let bits = self.host_call(HostFn::Spawn, Vec::new(), u64_ty);
+                self.insert_bundle(&bits, bundle)?;
+                // `EntityCommands { entity: Entity { bits } }`
+                let Ty::Adt(ec_def, _) = ty else {
+                    return Err("spawns with an unusual `EntityCommands`".to_owned());
+                };
+                let entity_ty = self
+                    .adts
+                    .fields_of(ec_def)
+                    .and_then(|f| f.first())
+                    .map(|(_, t)| t.clone())
+                    .ok_or("spawns with an unusual `EntityCommands`")?;
+                let Ty::Adt(entity_def, _) = entity_ty else {
+                    return Err("spawns with an unusual `Entity`".to_owned());
+                };
+                let entity = self.rvalue_temp(
+                    entity_ty,
+                    Rvalue::Aggregate(
+                        AggregateKind::Struct(entity_def),
+                        vec![("bits".to_owned(), bits)],
+                    ),
+                );
+                Ok(self.rvalue_temp(
+                    ty,
+                    Rvalue::Aggregate(
+                        AggregateKind::Struct(ec_def),
+                        vec![("entity".to_owned(), entity)],
+                    ),
+                ))
+            }
+            "insert" | "despawn" => {
+                let receiver_ty = self.ty(receiver)?;
+                let ec = self.place_or_temp(receiver)?;
+                let entity_ty = match &receiver_ty {
+                    Ty::Adt(d, _) => self
+                        .adts
+                        .fields_of(*d)
+                        .and_then(|f| f.first())
+                        .map(|(_, t)| t.clone()),
+                    _ => None,
+                }
+                .ok_or("uses an unusual `EntityCommands`")?;
+                let entity = Self::field_place(&ec, "entity", entity_ty);
+                let bits = Operand::Copy(Self::field_place(&entity, "bits", u64_ty));
+                if host == "despawn" {
+                    self.host_call(HostFn::Despawn, vec![bits], Ty::Unit);
+                    Ok(Operand::unit())
+                } else {
+                    let bundle = args.first().ok_or("inserts nothing")?;
+                    self.insert_bundle(&bits, bundle)?;
+                    Ok(Operand::Copy(ec))
+                }
+            }
+            "write" => {
+                let message = args.first().ok_or("writes no message")?;
+                let ty = self.ty(message)?;
+                let place = self.place_or_temp(message)?;
+                self.host_call(HostFn::Write(ty), vec![Operand::Copy(place)], Ty::Unit);
+                Ok(Operand::unit())
+            }
+            _ => unreachable!("host_method only returns these"),
+        }
+    }
+
+    pub(super) fn frame(&self, label: Option<&ast::Lifetime>) -> Result<usize> {
+        match label {
+            Some(l) => self
+                .loops
+                .iter()
+                .rposition(|f| f.label.as_deref() == Some(l.name.as_str())),
+            None => self.loops.len().checked_sub(1),
+        }
+        .ok_or_else(|| "breaks out of something that isn't a loop".to_owned())
+    }
+
+    /// The query a `for` loop iterates: `&q`, `&mut q`, `q.iter()`, `q.iter_mut()`.
+    pub(super) fn query_of(&self, iter: &ast::Expr) -> Option<Local> {
+        let path = match &iter.kind {
+            ExprKind::Ref { expr, .. } => expr,
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if args.is_empty()
+                && matches!(method.name.as_str(), "iter" | "iter_mut" | "read") =>
+            {
+                receiver
+            }
+            ExprKind::Paren(inner) => return self.query_of(inner),
+            _ => return None,
+        };
+        let ExprKind::Path(p) = &path.kind else {
+            return None;
+        };
+        let local = *self.vars.get(&self.path_def(p)?)?;
+        matches!(self.locals[local.index()].ty, Ty::Query(_)).then_some(local)
+    }
+
+    /// `for (a, b) in &mut q`: visits each row; each binding is a reference
+    /// to that row's component.
+    pub(super) fn for_query(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        pat: &ast::Pat,
+        q: Local,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let Ty::Query(items) = self.locals[q.index()].ty.clone() else {
+            unreachable!("query_of checks the type");
+        };
+        let names: Vec<Option<&ast::Ident>> = match (&pat.kind, items.len()) {
+            (PatKind::Tuple(ps), n) if ps.len() == n && n > 1 => ps
+                .iter()
+                .map(|p| match &p.kind {
+                    PatKind::Ident {
+                        name, sub: None, ..
+                    } => Ok(Some(name)),
+                    PatKind::Wild => Ok(None),
+                    _ => Err("uses a nested pattern in a query loop".to_owned()),
+                })
+                .collect::<Result<_>>()?,
+            (
+                PatKind::Ident {
+                    name, sub: None, ..
+                },
+                1,
+            ) => vec![Some(name)],
+            (PatKind::Wild, n) => vec![None; n],
+            _ => return Err("uses a pattern that doesn't match the query's items".to_owned()),
+        };
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let len = self.rvalue_temp(usize_ty.clone(), Rvalue::QueryLen(q));
+        let i = self.new_local(usize_ty.clone(), None);
+        self.assign(
+            Place::local(i),
+            Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+        );
+        let header = self.new_block();
+        let body_bb = self.new_block();
+        let latch = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+        let more = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, Operand::Copy(Place::local(i)), len),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: more,
+            targets: vec![(0, exit)],
+            otherwise: body_bb,
+        });
+        self.current = body_bb;
+        for (item, name) in names.iter().enumerate() {
+            if let Some(name) = name {
+                let local = self.bind(name)?;
+                let query_item = Rvalue::QueryItem {
+                    query: q,
+                    index: Operand::Copy(Place::local(i)),
+                    item,
+                };
+                if oxeon_types::is_entity(&items[item].1, self.res) {
+                    // `Entity` items are copied out of the row.
+                    let ty = items[item].1.clone();
+                    let r = self.temp(Ty::Ref(false, Box::new(ty)));
+                    self.assign(Place::local(r), query_item);
+                    let mut row = Place::local(r);
+                    row.projection.push(Projection::Deref);
+                    self.assign_as(
+                        Place::local(local),
+                        Rvalue::Use(Operand::Copy(row)),
+                        StatementKind::Binding,
+                    );
+                } else {
+                    self.assign_as(Place::local(local), query_item, StatementKind::Binding);
+                }
+            }
+        }
+        self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
+            label: label.map(|l| l.name.clone()),
+            break_to: exit,
+            continue_to: latch,
+            result: None,
+        });
+        self.block(body)?;
+        self.loops.pop();
+        self.goto(latch);
+        self.current = latch;
+        self.assign(
+            Place::local(i),
+            Rvalue::Binary(
+                BinaryOp::Add,
+                Operand::Copy(Place::local(i)),
+                Self::int_const(usize_ty, 1),
+            ),
+        );
+        self.goto(header);
+        self.current = exit;
+        Ok(Operand::unit())
+    }
+}

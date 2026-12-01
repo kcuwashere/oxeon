@@ -1,0 +1,848 @@
+//! Item signatures: the tables of structs, enums, functions and impls, and the types they're written with.
+
+use super::*;
+
+impl<'a> Tables<'a> {
+    pub(super) fn new(res: &'a Resolution) -> Self {
+        let def_named = res
+            .defs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.name_span.start, DefId(i as u32)))
+            .collect();
+        let mut methods_of: HashMap<DefId, Vec<DefId>> = HashMap::default();
+        let mut primitives = HashMap::default();
+        let mut self_params = std::collections::BTreeMap::new();
+        let mut shorthands = HashMap::default();
+        for (i, d) in res.defs.iter().enumerate() {
+            let def = DefId(i as u32);
+            match d.kind {
+                DefKind::Method | DefKind::Function => {
+                    if let Some(p) = d.parent {
+                        methods_of.entry(p).or_default().push(def);
+                    }
+                }
+                DefKind::Primitive => {
+                    primitives.insert(d.name.clone(), def);
+                }
+                DefKind::Param if d.name == "self" => {
+                    self_params.insert(d.name_span.start, def);
+                }
+                _ => {}
+            }
+            if d.shorthand {
+                shorthands.insert(d.name_span.start, def);
+            }
+        }
+        let mut traits_of: HashMap<DefId, Vec<DefId>> = HashMap::default();
+        for imp in &res.impls {
+            if let (Some(ty), Some(tr)) = (imp.self_ty, imp.trait_) {
+                traits_of.entry(ty).or_default().push(tr);
+            }
+        }
+        Self {
+            res,
+            def_named,
+            methods_of,
+            traits_of,
+            primitives,
+            self_params,
+            shorthands,
+            fns: HashMap::default(),
+            adts: HashMap::default(),
+            adt_generics: HashMap::default(),
+            fn_bounds: HashMap::default(),
+            trait_bounds: HashMap::default(),
+            method_where: HashMap::default(),
+            own_bounds: HashSet::default(),
+            self_bounds: HashMap::default(),
+            consts: HashMap::default(),
+            type_aliases: HashMap::default(),
+            const_values: HashMap::default(),
+            assoc_types: HashMap::default(),
+            assoc_values: Vec::new(),
+            assoc_bounds: HashMap::default(),
+            trait_generics: HashMap::default(),
+            trait_impls: Vec::new(),
+            copy_params: HashSet::default(),
+            bound_args: HashMap::default(),
+            all_generics: res
+                .defs
+                .iter()
+                .enumerate()
+                .filter(|(_, d)| d.kind == DefKind::GenericParam)
+                .map(|(i, _)| DefId(i as u32))
+                .collect(),
+            vec_def: res.lang(LangItem::Vec),
+            string_def: res.lang(LangItem::String),
+            box_def: res.lang(LangItem::Box),
+            display_def: res.lang(LangItem::Display),
+            debug_def: res.lang(LangItem::Debug),
+            fmt_error_def: res.lang(LangItem::FmtError),
+            ordering_def: res.lang(LangItem::Ordering),
+        }
+    }
+
+    /// The library's `Option`.
+    pub(super) fn option_def(&self) -> Option<DefId> {
+        self.res.lang(LangItem::Option)
+    }
+
+    /// The library's `Result`.
+    pub(super) fn result_def(&self) -> Option<DefId> {
+        self.res.lang(LangItem::Result)
+    }
+
+    pub(super) fn named(&self, ident: &ast::Ident) -> Option<DefId> {
+        self.def_named
+            .get(&ident.span.start)
+            .copied()
+            .filter(|d| self.res.def(*d).name == ident.name)
+    }
+
+    /// The value of a whole-number constant expression: literals,
+    /// constants, `+ - * / %` and casts. For array lengths.
+    pub(super) fn const_int(&self, e: &ast::Expr) -> Option<u64> {
+        match &e.kind {
+            ExprKind::Lit(l) if l.kind == ast::LitKind::Int => {
+                oxeon_syntax::lit::parse_int(&l.text).and_then(|v| u64::try_from(v).ok())
+            }
+            ExprKind::Paren(inner) | ExprKind::Cast { expr: inner, .. } => self.const_int(inner),
+            ExprKind::Path(p) => self
+                .path_def(p)
+                .and_then(|d| self.const_values.get(&d).copied()),
+            ExprKind::Binary { op, lhs, rhs } => {
+                let (a, b) = (self.const_int(lhs)?, self.const_int(rhs)?);
+                match op {
+                    BinaryOp::Add => a.checked_add(b),
+                    BinaryOp::Sub => a.checked_sub(b),
+                    BinaryOp::Mul => a.checked_mul(b),
+                    BinaryOp::Div => a.checked_div(b),
+                    BinaryOp::Rem => a.checked_rem(b),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// What a path refers to, from the name resolver.
+    pub(super) fn path_def(&self, path: &ast::Path) -> Option<DefId> {
+        let last = path.segments.last()?;
+        self.res.use_at(last.ident.span.start)
+    }
+
+    /// The prelude's `Range` (or `RangeInclusive`).
+    pub(super) fn range_def(&self, inclusive: bool) -> Option<DefId> {
+        self.res.lang(if inclusive {
+            LangItem::RangeInclusive
+        } else {
+            LangItem::Range
+        })
+    }
+
+    /// The prelude's range struct for a range written with or without a
+    /// start and an end: `Range`, `RangeFrom`, `RangeTo`, ...
+    pub(super) fn range_struct(&self, start: bool, end: bool, inclusive: bool) -> Option<DefId> {
+        let item = match (start, end, inclusive) {
+            (true, true, false) => LangItem::Range,
+            (true, true, true) => LangItem::RangeInclusive,
+            (true, false, _) => LangItem::RangeFrom,
+            (false, true, false) => LangItem::RangeTo,
+            (false, true, true) => LangItem::RangeToInclusive,
+            (false, false, _) => LangItem::RangeFull,
+        };
+        self.res.lang(item)
+    }
+
+    /// Whether `d` is one of the prelude's range structs.
+    pub(super) fn is_range_struct(&self, d: DefId) -> bool {
+        [
+            LangItem::Range,
+            LangItem::RangeInclusive,
+            LangItem::RangeFrom,
+            LangItem::RangeTo,
+            LangItem::RangeToInclusive,
+            LangItem::RangeFull,
+        ]
+        .iter()
+        .any(|l| self.res.lang(*l) == Some(d))
+    }
+
+    /// The prelude's `Iterator` trait.
+    pub(super) fn iterator_trait(&self) -> Option<DefId> {
+        self.res.lang(LangItem::Iterator)
+    }
+
+    /// `ty` with associated types resolved: by an impl, for a known type,
+    /// or by a bound (`I: Iterator<Item = u32>`), for a parameter.
+    pub(super) fn normalize(&self, ty: &Ty) -> Ty {
+        let ty = normalize_with(&self.assoc_values, ty);
+        self.normalize_bounds(&ty)
+    }
+
+    pub(super) fn generics(&self, generics: &ast::Generics) -> Vec<DefId> {
+        generics
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                ast::GenericParam::Type { name, .. } | ast::GenericParam::Const { name, .. } => {
+                    self.named(name)
+                }
+                ast::GenericParam::Lifetime { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Converts a written type. Generic parameters outside `allowed` (seen
+    /// from outside their function) become unknown.
+    pub(super) fn lower(&self, ty: &ast::Ty, self_ty: &Ty, allowed: &HashSet<DefId>) -> Ty {
+        match &ty.kind {
+            TyKind::Path(path) => {
+                if let [seg] = path.segments.as_slice()
+                    && seg.ident.name == "Self"
+                {
+                    return self_ty.clone();
+                }
+                if let [seg] = path.segments.as_slice()
+                    && seg.args.is_none()
+                    && self.path_def(path).is_none()
+                {
+                    let name = seg.ident.name.as_str();
+                    if let Some(i) = IntTy::from_name(name) {
+                        return Ty::Int(i);
+                    }
+                    return match name {
+                        "f32" => Ty::Float(FloatTy::F32),
+                        "f64" => Ty::Float(FloatTy::F64),
+                        "bool" => Ty::Bool,
+                        "char" => Ty::Char,
+                        "str" => Ty::Str,
+                        "Self" => self_ty.clone(),
+                        _ => Ty::Unknown,
+                    };
+                }
+                // `Range<T>` (and `std::ops::Range<T>`, `RangeInclusive<T>`).
+                if self.path_def(path).is_none()
+                    && let Some(last) = path.segments.last()
+                    && matches!(last.ident.name.as_str(), "Range" | "RangeInclusive")
+                    && let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args
+                    && let [ast::GenericArg::Type(t)] = args.as_slice()
+                {
+                    let inclusive = last.ident.name == "RangeInclusive";
+                    let elem = self.lower(t, self_ty, allowed);
+                    return match self.range_def(inclusive) {
+                        Some(d) => Ty::Adt(d, vec![elem]),
+                        None => Ty::Range(Box::new(elem)),
+                    };
+                }
+                if self.path_def(path).is_none()
+                    && let Some(bevy) = self.lower_bevy(path, self_ty, allowed)
+                {
+                    return bevy;
+                }
+                // `I::Item` for a parameter bounded by a trait declaring `Item`.
+                if let [first, second] = path.segments.as_slice()
+                    && let Some(p) = self.res.use_at(first.ident.span.start)
+                    && self.res.def(p).kind == DefKind::GenericParam
+                    && allowed.contains(&p)
+                    && let Some(decl) = self
+                        .trait_bounds
+                        .get(&p)
+                        .into_iter()
+                        .flatten()
+                        .find_map(|tr| self.trait_assoc(*tr, &second.ident.name))
+                {
+                    return self.normalize(&Ty::Assoc(Box::new(Ty::Param(p)), decl));
+                }
+                match self.path_def(path) {
+                    Some(d) => match self.res.def(d).kind {
+                        DefKind::Struct | DefKind::Enum => {
+                            let n = self.adt_generics.get(&d).map_or(0, Vec::len);
+                            let given: Vec<Ty> =
+                                match path.segments.last().and_then(|s| s.args.as_ref()) {
+                                    Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                        .iter()
+                                        .filter_map(|a| match a {
+                                            ast::GenericArg::Type(t) => {
+                                                Some(self.lower(t, self_ty, allowed))
+                                            }
+                                            _ => None,
+                                        })
+                                        .collect(),
+                                    _ => Vec::new(),
+                                };
+                            let args = if given.len() == n {
+                                given
+                            } else {
+                                vec![Ty::Unknown; n]
+                            };
+                            match args.as_slice() {
+                                [t] if Some(d) == self.box_def => Ty::Box(Box::new(t.clone())),
+                                _ => Ty::Adt(d, args),
+                            }
+                        }
+                        DefKind::GenericParam if allowed.contains(&d) => Ty::Param(d),
+                        // `type Res<T> = Result<T, Error>;`: what it stands
+                        // for, with the given arguments.
+                        DefKind::TypeAlias => match self.type_aliases.get(&d) {
+                            Some((ty, generics)) => {
+                                let own: HashSet<DefId> = generics.iter().copied().collect();
+                                let target = self.lower(ty, self_ty, &own);
+                                let given: Vec<Ty> =
+                                    match path.segments.last().and_then(|s| s.args.as_ref()) {
+                                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                            .iter()
+                                            .filter_map(|a| match a {
+                                                ast::GenericArg::Type(t) => {
+                                                    Some(self.lower(t, self_ty, allowed))
+                                                }
+                                                _ => None,
+                                            })
+                                            .collect(),
+                                        _ => Vec::new(),
+                                    };
+                                let map: HashMap<DefId, Ty> = generics
+                                    .iter()
+                                    .copied()
+                                    .zip(given.into_iter().chain(std::iter::repeat(Ty::Unknown)))
+                                    .collect();
+                                target.subst(&map)
+                            }
+                            None => Ty::Unknown,
+                        },
+                        // `Self::Output` in an impl that says `type Output = Vec3;`.
+                        DefKind::AssocType => match self.assoc_types.get(&d) {
+                            Some((ty, self_ty, allowed)) => self.lower(ty, self_ty, allowed),
+                            // `Self::Item` in a trait (or for a type the
+                            // impl's `Self` stands for).
+                            None if self
+                                .res
+                                .def(d)
+                                .parent
+                                .is_some_and(|p| self.res.def(p).kind == DefKind::Trait) =>
+                            {
+                                self.normalize(&Ty::Assoc(Box::new(self_ty.clone()), d))
+                            }
+                            None => Ty::Unknown,
+                        },
+                        _ => Ty::Unknown,
+                    },
+                    None if path.segments.len() == 1 && path.segments[0].ident.name == "Self" => {
+                        self_ty.clone()
+                    }
+                    None => Ty::Unknown,
+                }
+            }
+            TyKind::Ref { mutability, ty, .. } => Ty::Ref(
+                *mutability == Mutability::Mut,
+                Box::new(self.lower(ty, self_ty, allowed)),
+            ),
+            TyKind::Tuple(ts) if ts.is_empty() => Ty::Unit,
+            TyKind::Tuple(ts) => {
+                Ty::Tuple(ts.iter().map(|t| self.lower(t, self_ty, allowed)).collect())
+            }
+            TyKind::Array { elem, len } => Ty::Array(
+                Box::new(self.lower(elem, self_ty, allowed)),
+                self.const_int(len).unwrap_or(ARRAY_LEN_UNKNOWN),
+            ),
+            TyKind::Slice(t) => Ty::Slice(Box::new(self.lower(t, self_ty, allowed))),
+            TyKind::Never => Ty::Never,
+            TyKind::FnPtr { inputs, output, .. } => Ty::FnPtr(
+                inputs
+                    .iter()
+                    .map(|t| self.lower(t, self_ty, allowed))
+                    .collect(),
+                Box::new(
+                    output
+                        .as_ref()
+                        .map_or(Ty::Unit, |t| self.lower(t, self_ty, allowed)),
+                ),
+            ),
+            // `dyn Trait` for a trait in the file.
+            TyKind::DynTrait(bounds) => bounds
+                .iter()
+                .find_map(|b| match b {
+                    ast::GenericBound::Trait { path, .. } => self
+                        .path_def(path)
+                        .filter(|d| self.res.def(*d).kind == DefKind::Trait),
+                    _ => None,
+                })
+                .map_or(Ty::Unknown, Ty::Dyn),
+            _ => Ty::Unknown,
+        }
+    }
+
+    /// Bevy's system parameter types, which the language knows about:
+    /// `Res<T>` and `ResMut<T>` are references to the resource, and
+    /// `Query<D, F>` lists the components each item borrows.
+    pub(super) fn lower_bevy(
+        &self,
+        path: &ast::Path,
+        self_ty: &Ty,
+        allowed: &HashSet<DefId>,
+    ) -> Option<Ty> {
+        let last = path.segments.last()?;
+        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args else {
+            return None;
+        };
+        let first = args.iter().find_map(|a| match a {
+            ast::GenericArg::Type(t) => Some(t),
+            _ => None,
+        })?;
+        match last.ident.name.as_str() {
+            "Res" => Some(Ty::Ref(
+                false,
+                Box::new(self.lower(first, self_ty, allowed)),
+            )),
+            "ResMut" => Some(Ty::Ref(true, Box::new(self.lower(first, self_ty, allowed)))),
+            // A reader is a read-only query over the messages sent since the
+            // system last ran: `for hit in reader.read()`.
+            "MessageReader" => Some(Ty::Query(vec![(
+                false,
+                self.lower(first, self_ty, allowed),
+            )])),
+            "Query" => {
+                let items = match &first.kind {
+                    TyKind::Tuple(ts) => ts.iter().collect(),
+                    _ => vec![first],
+                };
+                Some(Ty::Query(
+                    items
+                        .into_iter()
+                        .map(|t| match &t.kind {
+                            TyKind::Ref { mutability, ty, .. } => (
+                                *mutability == Mutability::Mut,
+                                self.lower(ty, self_ty, allowed),
+                            ),
+                            // `Entity` is yielded by value; it's the only
+                            // non-reference item mods can query so far.
+                            _ => (false, self.lower(t, self_ty, allowed)),
+                        })
+                        .collect(),
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Parameter and return types of something callable. `None` when it
+    /// isn't defined in the file.
+    /// A function's or tuple constructor's parameter types, result type,
+    /// whether it takes `self`, and the generic parameters its types use
+    /// (to be instantiated at each use).
+    pub(super) fn signature(&self, def: DefId) -> Option<(Vec<Ty>, Ty, bool, Vec<DefId>)> {
+        if let Some(info) = self.fns.get(&def) {
+            let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+            let mut params = Vec::new();
+            let has_self = info.sig.self_param.is_some();
+            if let Some(sp) = &info.sig.self_param {
+                params.push(match &sp.kind {
+                    ast::SelfKind::Value(_) => info.self_ty.clone(),
+                    ast::SelfKind::Ref(_, m) => {
+                        Ty::Ref(*m == Mutability::Mut, Box::new(info.self_ty.clone()))
+                    }
+                    ast::SelfKind::Explicit(_, ty) => self.lower(ty, &info.self_ty, &allowed),
+                });
+            }
+            params.extend(
+                info.sig
+                    .params
+                    .iter()
+                    .map(|p| self.lower(&p.ty, &info.self_ty, &allowed)),
+            );
+            let ret = if info.is_async {
+                Ty::Unknown
+            } else {
+                info.sig
+                    .ret
+                    .as_ref()
+                    .map_or(Ty::Unit, |r| self.lower(r, &info.self_ty, &allowed))
+            };
+            return Some((params, ret, has_self, info.generics.clone()));
+        }
+        let adt = self.adts.get(&def)?;
+        let allowed: HashSet<DefId> = adt.generics.iter().copied().collect();
+        match &adt.fields {
+            Fields::Tuple(tys) => Some((
+                tys.iter()
+                    .map(|t| self.lower(t, &adt.owner, &allowed))
+                    .collect(),
+                adt.owner.clone(),
+                false,
+                adt.generics.clone(),
+            )),
+            _ => None,
+        }
+    }
+
+    /// A field's definition and type, in terms of the type's own generic
+    /// parameters.
+    pub(super) fn field(&self, owner: DefId, name: &str) -> Option<(Option<DefId>, Ty)> {
+        let adt = self.adts.get(&owner)?;
+        let none: HashSet<DefId> = adt.generics.iter().copied().collect();
+        match &adt.fields {
+            Fields::Named(fields) => fields
+                .iter()
+                .find(|(n, ..)| n == name)
+                .map(|(_, def, ty)| (*def, self.lower(ty, &adt.owner, &none))),
+            Fields::Tuple(tys) => {
+                let i: usize = name.parse().ok()?;
+                tys.get(i).map(|t| (None, self.lower(t, &adt.owner, &none)))
+            }
+            Fields::Unit => None,
+        }
+    }
+
+    /// The types of a struct's fields, in order, with `args` for its
+    /// generic parameters. `None` for enums.
+    pub(crate) fn struct_fields(&self, def: DefId, args: &[Ty]) -> Option<Vec<Ty>> {
+        if !matches!(self.res.def(def).kind, DefKind::Struct | DefKind::Variant) {
+            return None;
+        }
+        let adt = self.adts.get(&def)?;
+        let none: HashSet<DefId> = adt.generics.iter().copied().collect();
+        let map: HashMap<DefId, Ty> = adt
+            .generics
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        let lower = |t: &ast::Ty| self.lower(t, &adt.owner, &none).subst(&map);
+        Some(match &adt.fields {
+            Fields::Named(fields) => fields.iter().map(|(_, _, t)| lower(t)).collect(),
+            Fields::Tuple(tys) => tys.iter().map(lower).collect(),
+            Fields::Unit => Vec::new(),
+        })
+    }
+
+    /// Why `ty` can't be added as a resource by a mod (with `init_resource`
+    /// if `init`): it must be a struct that derives `Resource`, and
+    /// `Default` for `init_resource`. The span is set by the caller.
+    pub(super) fn resource_problem(&self, ty: &Ty, init: bool) -> Option<Diagnostic> {
+        let at = Span::new(0, 0);
+        let Ty::Adt(d, _) = ty else {
+            return match ty {
+                Ty::Unknown | Ty::Infer(_) => None,
+                _ => Some(
+                    Diagnostic::error(format!("`{}` isn't a resource", ty.display(self.res)), at)
+                        .with_help("resources are structs with `#[derive(Resource)]`"),
+                ),
+            };
+        };
+        let name = &self.res.def(*d).name;
+        if !self.res.resource_types.contains(d) {
+            return Some(
+                Diagnostic::error(format!("`{name}` isn't a resource"), at)
+                    .with_help(format!("add `#[derive(Resource)]` to `{name}`"))
+                    .with_note("a mod adds its own resources; the game adds the game's"),
+            );
+        }
+        if init && !self.res.default_types.contains(d) {
+            return Some(
+                Diagnostic::error(format!("`{name}` doesn't implement `Default`"), at)
+                    .with_help(format!(
+                        "add `#[derive(Default)]` to `{name}`, or give it a starting value with `app.insert_resource({name} {{ .. }})`"
+                    )),
+            );
+        }
+        None
+    }
+
+    /// The definition the prelude's `impl u32 { .. }` gives a primitive type.
+    pub(super) fn primitive(&self, ty: &Ty) -> Option<DefId> {
+        let name = match ty {
+            Ty::Int(i) => i.name(),
+            Ty::Float(FloatTy::F32) => "f32",
+            Ty::Float(FloatTy::F64) => "f64",
+            Ty::Bool => "bool",
+            Ty::Char => "char",
+            Ty::Str => "str",
+            _ => return None,
+        };
+        self.primitives.get(name).copied()
+    }
+
+    /// A method on a type: from its impls, or from traits it implements.
+    /// The names of the methods on `owner`, its own and its traits'.
+    pub(super) fn method_names(&self, owner: DefId) -> Vec<&str> {
+        std::iter::once(owner)
+            .chain(self.traits_of.get(&owner).into_iter().flatten().copied())
+            .flat_map(|p| self.methods_of.get(&p).into_iter().flatten())
+            .map(|d| self.res.def(*d).name.as_str())
+            .collect()
+    }
+
+    pub(super) fn method(&self, owner: DefId, name: &str) -> Option<DefId> {
+        let find = |parent: DefId| {
+            self.methods_of.get(&parent)?.iter().copied().find(|d| {
+                let def = self.res.def(*d);
+                def.kind == DefKind::Method && def.name == name
+            })
+        };
+        find(owner).or_else(|| {
+            self.traits_of
+                .get(&owner)
+                .into_iter()
+                .flatten()
+                .find_map(|tr| find(*tr))
+        })
+    }
+}
+
+impl Collect<'_, '_> {
+    pub(super) fn self_ty(&self) -> Ty {
+        self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone())
+    }
+
+    pub(super) fn fields(&self, data: &ast::VariantData, owner: DefId) -> Fields {
+        match data {
+            ast::VariantData::Named(fields) => Fields::Named(
+                fields
+                    .iter()
+                    .filter_map(|f| {
+                        let name = f.name.as_ref()?;
+                        let def = self
+                            .tables
+                            .named(name)
+                            .filter(|d| self.tables.res.def(*d).parent == Some(owner));
+                        Some((name.name.clone(), def, f.ty.clone()))
+                    })
+                    .collect(),
+            ),
+            ast::VariantData::Tuple(fields) => {
+                Fields::Tuple(fields.iter().map(|f| f.ty.clone()).collect())
+            }
+            ast::VariantData::Unit => Fields::Unit,
+        }
+    }
+
+    pub(super) fn record_fn(&mut self, f: &ast::FnItem) {
+        if let Some(def) = self.tables.named(&f.sig.name) {
+            let mut generics = self
+                .ctx
+                .last()
+                .map_or_else(Vec::new, |c| c.generics.clone());
+            generics.extend(self.tables.generics(&f.sig.generics));
+            self.tables.record_fn_bounds(&f.sig.generics, Some(def));
+            self.tables.record_self_bounds(def, &f.sig.generics);
+            let info = FnInfo {
+                sig: f.sig.clone(),
+                self_ty: self.self_ty(),
+                is_async: f.sig.is_async,
+                generics,
+            };
+            self.tables.fns.insert(def, info);
+        }
+    }
+}
+
+pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
+    let allowed: HashSet<DefId> = tables.generics(&item.generics).into_iter().collect();
+    match tables.lower(&item.self_ty, &Ty::Unknown, &allowed) {
+        t @ (Ty::Adt(..)
+        | Ty::Box(_)
+        | Ty::Int(_)
+        | Ty::Float(_)
+        | Ty::Bool
+        | Ty::Char
+        | Ty::Str) => t,
+        // `impl Concat for &str`: a reference to one of those.
+        Ty::Ref(m, inner)
+            if matches!(
+                *inner,
+                Ty::Adt(..) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str
+            ) =>
+        {
+            Ty::Ref(m, inner)
+        }
+        _ => Ty::Unknown,
+    }
+}
+
+impl Visitor for Collect<'_, '_> {
+    fn visit_item(&mut self, item: &ast::Item) {
+        match &item.kind {
+            ast::ItemKind::Fn(f) => self.record_fn(f),
+            ast::ItemKind::Struct(s) => {
+                if let Some(def) = self.tables.named(&s.name) {
+                    let fields = self.fields(&s.fields, def);
+                    let generics = self.tables.generics(&s.generics);
+                    self.tables.adts.insert(
+                        def,
+                        AdtInfo {
+                            fields,
+                            owner: Ty::Adt(def, generics.iter().map(|g| Ty::Param(*g)).collect()),
+                            generics,
+                        },
+                    );
+                }
+            }
+            ast::ItemKind::Enum(e) => {
+                if let Some(def) = self.tables.named(&e.name) {
+                    let generics = self.tables.generics(&e.generics);
+                    for v in &e.variants {
+                        if let Some(vdef) = self.tables.named(&v.name) {
+                            let fields = self.fields(&v.fields, vdef);
+                            self.tables.adts.insert(
+                                vdef,
+                                AdtInfo {
+                                    fields,
+                                    owner: Ty::Adt(
+                                        def,
+                                        generics.iter().map(|g| Ty::Param(*g)).collect(),
+                                    ),
+                                    generics: generics.clone(),
+                                },
+                            );
+                        }
+                    }
+                }
+            }
+            ast::ItemKind::TypeAlias(t) => {
+                if let (Some(def), Some(ty)) = (self.tables.named(&t.name), &t.ty) {
+                    let generics = self.tables.generics(&t.generics);
+                    self.tables.type_aliases.insert(def, (ty.clone(), generics));
+                }
+            }
+            ast::ItemKind::Const(c) => {
+                if let Some(def) = c.name.as_ref().and_then(|n| self.tables.named(n)) {
+                    self.tables
+                        .consts
+                        .insert(def, (c.ty.clone(), self.self_ty()));
+                    if let Some(v) = c.value.as_ref().and_then(|e| self.tables.const_int(e)) {
+                        self.tables.const_values.insert(def, v);
+                    }
+                }
+            }
+            ast::ItemKind::Static(s) => {
+                if let Some(def) = self.tables.named(&s.name) {
+                    self.tables
+                        .consts
+                        .insert(def, (s.ty.clone(), self.self_ty()));
+                }
+            }
+            ast::ItemKind::Impl(i) => {
+                self.tables.record_fn_bounds(&i.generics, None);
+                let ctx = Ctx {
+                    self_ty: impl_self(self.tables, i),
+                    generics: self.tables.generics(&i.generics),
+                };
+                let trait_def = i
+                    .trait_ref
+                    .as_ref()
+                    .and_then(|t| self.tables.path_def(t))
+                    .filter(|d| self.tables.res.def(*d).kind == DefKind::Trait);
+                if let (Some(tr), Some(tref)) = (trait_def, &i.trait_ref) {
+                    let allowed: HashSet<DefId> = ctx.generics.iter().copied().collect();
+                    let trait_args = match tref.segments.last().and_then(|s| s.args.as_ref()) {
+                        Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => {
+                                    Some(self.tables.lower(t, &ctx.self_ty, &allowed))
+                                }
+                                _ => None,
+                            })
+                            .collect(),
+                        _ => Vec::new(),
+                    };
+                    let methods = i
+                        .items
+                        .iter()
+                        .filter_map(|a| match &a.kind {
+                            ast::AssocItemKind::Fn(f) => {
+                                Some((f.sig.name.name.clone(), self.tables.named(&f.sig.name)?))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    self.tables.trait_impls.push(TraitImpl {
+                        trait_: tr,
+                        trait_args,
+                        self_ty: ctx.self_ty.clone(),
+                        generics: ctx.generics.clone(),
+                        methods,
+                    });
+                }
+                for assoc in &i.items {
+                    if let ast::AssocItemKind::Type {
+                        name, ty: Some(ty), ..
+                    } = &assoc.kind
+                        && let Some(def) = self.tables.named(name)
+                    {
+                        let allowed: HashSet<DefId> = ctx.generics.iter().copied().collect();
+                        if let Some(decl) =
+                            trait_def.and_then(|tr| self.tables.trait_assoc(tr, &name.name))
+                        {
+                            let value = self.tables.lower(ty, &ctx.self_ty, &allowed);
+                            self.tables.assoc_values.push(AssocValue {
+                                decl,
+                                self_ty: ctx.self_ty.clone(),
+                                value,
+                            });
+                        }
+                        self.tables
+                            .assoc_types
+                            .insert(def, (ty.clone(), ctx.self_ty.clone(), allowed));
+                    }
+                }
+                self.ctx.push(ctx);
+                visit::walk_item(self, item);
+                self.ctx.pop();
+                return;
+            }
+            ast::ItemKind::Trait(t) => {
+                let trait_def = self.tables.named(&t.name);
+                let self_ty = trait_def.map_or(Ty::Unknown, Ty::Param);
+                // `Self` is a generic parameter of the trait's methods: each
+                // call says which type it's for (`describe::<Circle>`).
+                let mut generics: Vec<DefId> = trait_def.into_iter().collect();
+                let own = self.tables.generics(&t.generics);
+                if let Some(tr) = trait_def {
+                    self.tables.trait_generics.insert(tr, own.len());
+                }
+                generics.extend(own);
+                self.ctx.push(Ctx { self_ty, generics });
+                visit::walk_item(self, item);
+                self.ctx.pop();
+                return;
+            }
+            _ => {}
+        }
+        visit::walk_item(self, item);
+    }
+
+    fn visit_assoc_item(&mut self, item: &ast::AssocItem) {
+        match &item.kind {
+            ast::AssocItemKind::Fn(f) => self.record_fn(f),
+            ast::AssocItemKind::Const { name, ty, .. } => {
+                if let Some(def) = self.tables.named(name) {
+                    self.tables.consts.insert(def, (ty.clone(), self.self_ty()));
+                }
+            }
+            _ => {}
+        }
+        visit::walk_assoc_item(self, item);
+    }
+}
+
+pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
+    for item in items {
+        let (name, generics) = match &item.kind {
+            ast::ItemKind::Struct(s) => (&s.name, &s.generics),
+            ast::ItemKind::Enum(e) => (&e.name, &e.generics),
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    adt_generics(items, tables);
+                }
+                continue;
+            }
+            _ => continue,
+        };
+        if let Some(def) = tables.named(name) {
+            let g = tables.generics(generics);
+            tables.adt_generics.insert(def, g);
+        }
+    }
+}

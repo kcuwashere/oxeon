@@ -1,0 +1,213 @@
+//! Coercions: references to `dyn`, function items to pointers, and the common type of branches.
+
+use super::*;
+
+impl<'t, 'a> FnCx<'t, 'a> {
+    /// A pointer to `ai` becoming a pointer to `ei`, a `dyn Trait`: checks
+    /// that the type implements the trait and records where it happens.
+    pub(super) fn dyn_coercion(&mut self, ai: &Ty, ei: &Ty, span: Span) -> bool {
+        let Ty::Dyn(tr) = self.shallow(ei) else {
+            unreachable!()
+        };
+        let inner = self.deep(ai);
+        if let Ty::Adt(d, _) = inner {
+            let implemented = self
+                .t
+                .res
+                .impls
+                .iter()
+                .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
+            if !implemented {
+                let ty = self.t.res.def(d).name.clone();
+                let trait_name = self.t.res.def(tr).name.clone();
+                self.diagnostics.push(
+                            Diagnostic::error(
+                                format!("`{ty}` doesn't implement `{trait_name}`, so it can't be used as `dyn {trait_name}`"),
+                                span,
+                            )
+                            .with_code("trait_not_implemented"),
+                        );
+            }
+        }
+        self.dyn_coercions.push((span, inner, tr));
+        true
+    }
+
+    /// Checks that a value of type `actual` can be used where `expected` is
+    /// needed, allowing Rust's simple coercions.
+    pub(super) fn coerce(&mut self, actual: &Ty, expected: &Ty, span: Span) {
+        let (mut a, e) = (self.shallow(actual), self.shallow(expected));
+        // Deref coercion: `&&T` (or `&mut &mut T`) where `&T` (`&mut T`)
+        // is expected, as with `&res` for a `Res<T>`.
+        if let Ty::Ref(m2, ei) = &e
+            && !matches!(
+                self.shallow(ei),
+                Ty::Ref(..) | Ty::Infer(_) | Ty::Unknown | Ty::Dyn(_)
+            )
+        {
+            let mut derefs = 0;
+            // `&Box<T>` where `&T` is expected, too: a box is laid out like
+            // a reference, so it's the same deref.
+            while let Ty::Ref(m1, ai) = &a
+                && let Some((m3, inner)) = match self.shallow(ai) {
+                    Ty::Ref(m3, inner) => Some((m3, inner)),
+                    Ty::Box(inner) => Some((*m1, inner)),
+                    _ => None,
+                }
+                && (!*m2 || (*m1 && m3))
+            {
+                a = Ty::Ref(m3, inner);
+                derefs += 1;
+            }
+            if derefs > 0 {
+                self.deref_coercions.push((span, derefs));
+            }
+        }
+        // `&String` where `&str` is expected: its text.
+        if let (Ty::Ref(m1, ai), Ty::Ref(false, ei)) = (&a, &e)
+            && matches!(self.shallow(ei), Ty::Str)
+            && matches!(self.shallow(ai), Ty::Adt(d, _) if Some(d) == self.t.string_def)
+        {
+            let _ = m1;
+            self.string_derefs.push(span);
+            a = Ty::Ref(false, Box::new(Ty::Str));
+        }
+        // `&Vec<T>` or `&[T; N]` where `&[T]` is expected: a slice of it.
+        if let (Ty::Ref(m1, ai), Ty::Ref(m2, ei)) = (&a, &e)
+            && (*m1 || !*m2)
+            && let Ty::Slice(elem) = self.shallow(ei)
+        {
+            let from = match self.shallow(ai) {
+                Ty::Adt(d, args) if Some(d) == self.t.vec_def && args.len() == 1 => {
+                    self.unify(&args[0], &elem);
+                    Some(SliceFrom::Vec)
+                }
+                Ty::Array(t, n) if n != ARRAY_LEN_UNKNOWN => {
+                    self.unify(&t, &elem);
+                    Some(SliceFrom::Array(n))
+                }
+                _ => None,
+            };
+            if let Some(from) = from {
+                self.slice_coercions.push((span, from));
+                return;
+            }
+        }
+        let ok = match (&a, &e) {
+            // `&T` (or `&mut T`) where `&dyn Trait` is expected, for a type
+            // that implements the trait.
+            (Ty::Ref(m1, ai), Ty::Ref(m2, ei))
+                if (*m1 || !*m2)
+                    && matches!(self.shallow(ei), Ty::Dyn(_))
+                    && !matches!(self.shallow(ai), Ty::Dyn(_)) =>
+            {
+                self.dyn_coercion(ai, ei, span)
+            }
+            // `Box<T>` where `Box<dyn Trait>` is expected.
+            (Ty::Box(ai), Ty::Box(ei))
+                if matches!(self.shallow(ei), Ty::Dyn(_))
+                    && !matches!(self.shallow(ai), Ty::Dyn(_)) =>
+            {
+                self.dyn_coercion(ai, ei, span)
+            }
+            // A function, or a closure that captures nothing, where a
+            // `fn` pointer is expected.
+            (Ty::FnDef(..) | Ty::Closure(..), Ty::FnPtr(ps, r)) => self.fn_pointer(&a, ps, r, span),
+            // `&mut T` where `&T` is expected.
+            (Ty::Ref(true, ai), Ty::Ref(false, ei)) => self.unify(ai, ei),
+            // `&[T; N]` where `&[T]` is expected.
+            (Ty::Ref(_, ai), Ty::Ref(_, ei)) => match (self.shallow(ai), self.shallow(ei)) {
+                (Ty::Array(x, _), Ty::Slice(y)) => self.unify(&x, &y),
+                _ => self.unify(&e, &a),
+            },
+            _ => self.unify(&e, &a),
+        };
+        if !ok {
+            self.mismatch(&e, &a, span);
+        }
+    }
+
+    /// A function item's or closure's parameter and return types, for its
+    /// generic arguments.
+    pub(super) fn fn_like_signature(&self, ty: &Ty) -> Option<(Vec<Ty>, Ty)> {
+        match ty {
+            Ty::FnDef(d, args) => {
+                let (params, ret, _, generics) = self.t.signature(*d)?;
+                let map: HashMap<DefId, Ty> =
+                    generics.iter().copied().zip(args.iter().cloned()).collect();
+                if map.len() != generics.len() {
+                    return None;
+                }
+                Some((
+                    params.iter().map(|t| t.subst(&map)).collect(),
+                    ret.subst(&map),
+                ))
+            }
+            Ty::Closure(id, _) => {
+                let info = self.closures.get(id)?;
+                Some((info.params.clone(), info.ret.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// `f` (a function or a closure) as a `fn(ps) -> r`.
+    pub(super) fn fn_pointer(&mut self, f: &Ty, ps: &[Ty], r: &Ty, span: Span) -> bool {
+        if let Ty::Closure(id, _) = f
+            && self
+                .closures
+                .get(id)
+                .is_some_and(|c| !c.captures.is_empty())
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "closures can only be coerced to `fn` types if they do not capture any variables",
+                    span,
+                )
+                .with_code("E0308"),
+            );
+            return true;
+        }
+        let Some((params, ret)) = self.fn_like_signature(f) else {
+            return true;
+        };
+        let ok = params.len() == ps.len()
+            && params.iter().zip(ps).all(|(a, b)| self.unify(a, b))
+            && self.unify(&ret, r);
+        if ok {
+            self.fn_pointers.push(span);
+        }
+        ok
+    }
+
+    /// `Box<dyn Trait>`, or a reference to a `dyn Trait`.
+    pub(super) fn is_dyn_pointer(&self, ty: &Ty) -> bool {
+        match self.shallow(ty) {
+            Ty::Box(t) | Ty::Ref(_, t) => matches!(self.shallow(&t), Ty::Dyn(_)),
+            _ => false,
+        }
+    }
+
+    /// A type that branches and elements are each coerced to, rather than
+    /// unified with: a `dyn` pointer, or a `fn` pointer.
+    pub(super) fn is_coercion_target(&self, ty: &Ty) -> bool {
+        self.is_dyn_pointer(ty) || matches!(self.shallow(ty), Ty::FnPtr(..))
+    }
+
+    /// Two different functions (or closures) where one type is needed:
+    /// the `fn` pointer both become, as in Rust.
+    pub(super) fn fn_lub(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let (a, b) = (self.deep(a), self.deep(b));
+        let same = match (&a, &b) {
+            (Ty::FnDef(x, _), Ty::FnDef(y, _)) => x == y,
+            (Ty::Closure(x, _), Ty::Closure(y, _)) => x == y,
+            (Ty::FnDef(..) | Ty::Closure(..), Ty::FnDef(..) | Ty::Closure(..)) => false,
+            _ => return None,
+        };
+        if same {
+            return None;
+        }
+        let (params, ret) = self.fn_like_signature(&a)?;
+        Some(Ty::FnPtr(params, Box::new(ret)))
+    }
+}

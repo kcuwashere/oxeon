@@ -1,0 +1,152 @@
+//! Drop scopes: what goes out of scope where, and the drops it needs.
+
+use super::*;
+
+impl Builder<'_> {
+    pub(super) fn drop_cx(&self) -> crate::drops::DropCx<'_> {
+        crate::drops::DropCx {
+            res: self.res,
+            types: self.types,
+            adts: self.adts,
+        }
+    }
+
+    /// Drops `local` (if it holds a value then), continuing after it.
+    pub(super) fn emit_drop(&mut self, local: Local) {
+        let next = self.new_block();
+        self.terminate(Terminator::Drop {
+            place: Place::local(local),
+            target: next,
+        });
+        self.current = next;
+    }
+
+    /// Drops what the scopes from `depth` on hold, innermost first, without
+    /// closing them (for `break`, `continue` and `return`).
+    pub(super) fn drop_scopes_from(&mut self, depth: usize) {
+        let locals: Vec<Local> = self.drop_scopes[depth.min(self.drop_scopes.len())..]
+            .iter()
+            .rev()
+            .flat_map(|scope| scope.iter().rev().copied())
+            .collect();
+        for local in locals {
+            self.emit_drop(local);
+        }
+    }
+
+    /// Closes the innermost scope, dropping what it holds in reverse order.
+    pub(super) fn pop_scope(&mut self) {
+        let scope = self.drop_scopes.pop().unwrap_or_default();
+        for local in scope.into_iter().rev() {
+            self.emit_drop(local);
+        }
+    }
+
+    /// Moves a value out of the scope about to close, into a new local
+    /// (given to the enclosing scope once it's closed), so it isn't dropped
+    /// with the scope.
+    pub(super) fn escape(&mut self, value: Operand) -> (Operand, Option<Local>) {
+        let Operand::Copy(place) = &value else {
+            return (value, None);
+        };
+        let ty = crate::place_ty_in(&self.locals, place);
+        if !self.drop_cx().needs_drop(&ty, true) {
+            return (value, None);
+        }
+        let t = self.new_local_unscoped(ty, None);
+        self.assign(Place::local(t), Rvalue::Use(value));
+        (Operand::Copy(Place::local(t)), Some(t))
+    }
+
+    /// Hands an escaped value to the innermost open scope.
+    pub(super) fn adopt(&mut self, local: Option<Local>) {
+        if let (Some(local), Some(scope)) = (local, self.drop_scopes.last_mut()) {
+            scope.push(local);
+        }
+    }
+
+    /// What dropping the value `to_drop` (a `&mut T`) points to does: its
+    /// `Drop::drop`, then `drop_in_place` on each field that needs it (the
+    /// variant's, for an enum), in order.
+    pub(super) fn drop_glue(&mut self, to_drop: Operand, ty: &Ty) -> Result<Operand> {
+        let Operand::Copy(ptr) = to_drop else {
+            return Err("drops through something that isn't a reference".to_owned());
+        };
+        let mut value = ptr.clone();
+        value.projection.push(Projection::Deref);
+        if let Ty::Adt(d, _) = ty
+            && crate::drops::has_drop_impl(self.res, self.types, *d)
+        {
+            let drop = crate::drops::drop_method(self.res)
+                .ok_or("needs `Drop::drop`, which is missing")?;
+            self.call_with(
+                drop,
+                vec![ty.clone()],
+                vec![Operand::Copy(ptr.clone())],
+                Ty::Unit,
+            );
+        }
+        let drop_in_place = crate::drops::drop_in_place(self.res)
+            .ok_or("needs `drop_in_place`, which is missing")?;
+        // `drop_in_place::<F>(&mut place)` for a part that needs it.
+        let drop_part = |b: &mut Self, place: Place, fty: Ty| {
+            if b.drop_cx().needs_drop(&fty, false) {
+                let r = b.rvalue_temp(
+                    Ty::Ref(true, Box::new(fty.clone())),
+                    Rvalue::Ref(true, place),
+                );
+                b.call_with(drop_in_place, vec![fty], vec![r], Ty::Unit);
+            }
+        };
+        match ty {
+            Ty::Adt(d, args) => {
+                if let Some(variants) = self.adts.enums.get(d).cloned() {
+                    let u32_ty = Ty::Int(IntTy::U32);
+                    let discr = self.rvalue_temp(u32_ty, Rvalue::Discriminant(value.clone()));
+                    let join = self.new_block();
+                    let blocks: Vec<BasicBlock> =
+                        variants.iter().map(|_| self.new_block()).collect();
+                    self.terminate(Terminator::SwitchInt {
+                        discr,
+                        targets: blocks
+                            .iter()
+                            .enumerate()
+                            .map(|(i, bb)| (i as u128, *bb))
+                            .collect(),
+                        otherwise: join,
+                    });
+                    for ((v, _), bb) in variants.iter().zip(blocks) {
+                        self.current = bb;
+                        let mut variant = value.clone();
+                        variant.projection.push(Projection::Downcast(*v));
+                        for (name, fty) in self.adts.fields_in(*v, args).unwrap_or_default() {
+                            drop_part(self, Self::field_place(&variant, &name, fty.clone()), fty);
+                        }
+                        self.goto(join);
+                    }
+                    self.current = join;
+                } else {
+                    for (name, fty) in self.adts.fields_in(*d, args).unwrap_or_default() {
+                        drop_part(self, Self::field_place(&value, &name, fty.clone()), fty);
+                    }
+                }
+            }
+            Ty::Tuple(ts) => {
+                for (i, fty) in ts.iter().enumerate() {
+                    drop_part(
+                        self,
+                        Self::field_place(&value, &i.to_string(), fty.clone()),
+                        fty.clone(),
+                    );
+                }
+            }
+            Ty::Box(inner) => {
+                let mut boxed = value.clone();
+                boxed.projection.push(Projection::Deref);
+                drop_part(self, boxed, (**inner).clone());
+            }
+            _ => {}
+        }
+        Ok(Operand::unit())
+    }
+}

@@ -1,0 +1,579 @@
+//! Trait bounds: recording them, inferring impls, and checking calls against them.
+
+use super::*;
+
+impl<'a> Tables<'a> {
+    /// Records a method's `where Self: Trait` bounds.
+    pub(super) fn record_self_bounds(&mut self, def: DefId, generics: &ast::Generics) {
+        for w in &generics.where_clause {
+            if let ast::WherePredicate::Bound { ty, bounds, .. } = w
+                && let TyKind::Path(path) = &ty.kind
+                && let [seg] = path.segments.as_slice()
+                && seg.ident.name == "Self"
+            {
+                for b in bounds {
+                    if let ast::GenericBound::Trait { path, .. } = b
+                        && let Some(tr) = self.path_def(path)
+                        && self.res.def(tr).kind == DefKind::Trait
+                    {
+                        self.self_bounds.entry(def).or_default().push(tr);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Records the bounds of generic parameters (inline, and in `where`):
+    /// traits, `Fn(..) -> ..`, and associated types they fix.
+    pub(super) fn record_fn_bounds(&mut self, generics: &ast::Generics, method: Option<DefId>) {
+        let mut pairs: Vec<(DefId, &[ast::GenericBound])> = Vec::new();
+        let mut own: Vec<DefId> = Vec::new();
+        for p in &generics.params {
+            if let ast::GenericParam::Type { name, bounds, .. } = p
+                && let Some(def) = self.named(name)
+            {
+                pairs.push((def, bounds));
+                own.push(def);
+            }
+        }
+        for w in &generics.where_clause {
+            if let ast::WherePredicate::Bound { ty, bounds, .. } = w
+                && let TyKind::Path(path) = &ty.kind
+                && let [seg] = path.segments.as_slice()
+                && let Some(def) = self.res.use_at(seg.ident.span.start)
+                && self.res.def(def).kind == DefKind::GenericParam
+            {
+                pairs.push((def, bounds));
+            }
+        }
+        for (def, bounds) in pairs {
+            for b in bounds {
+                let ast::GenericBound::Trait { path, .. } = b else {
+                    continue;
+                };
+                if let Some(tr) = self.path_def(path)
+                    && self.res.def(tr).kind == DefKind::Trait
+                {
+                    let list = self.trait_bounds.entry(def).or_default();
+                    if !list.contains(&tr) {
+                        list.push(tr);
+                    }
+                    match method {
+                        Some(m) if !own.contains(&def) => {
+                            self.method_where.entry((def, tr)).or_default().push(m);
+                        }
+                        _ => {
+                            self.own_bounds.insert((def, tr));
+                        }
+                    }
+                    // `Iterator<Item = u32>`, and `Sum<A>`'s `A`.
+                    if let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+                        path.segments.last().and_then(|s| s.args.as_ref())
+                    {
+                        let types: Vec<ast::Ty> = args
+                            .iter()
+                            .filter_map(|a| match a {
+                                ast::GenericArg::Type(t) => Some(t.clone()),
+                                _ => None,
+                            })
+                            .collect();
+                        if !types.is_empty() {
+                            self.bound_args.insert((def, tr), types);
+                        }
+                        for a in args {
+                            if let ast::GenericArg::Binding { name, ty } = a
+                                && let Some(decl) = self.trait_assoc(tr, &name.name)
+                            {
+                                self.assoc_bounds.insert((def, decl), ty.clone());
+                            }
+                        }
+                    }
+                }
+                let Some(last) = path.segments.last() else {
+                    continue;
+                };
+                if last.ident.name == "Copy" {
+                    self.copy_params.insert(def);
+                }
+                if let (
+                    "Fn" | "FnMut" | "FnOnce",
+                    Some(ast::GenericArgs::Parenthesized { inputs, output, .. }),
+                ) = (last.ident.name.as_str(), &last.args)
+                {
+                    self.fn_bounds
+                        .insert(def, (inputs.clone(), output.as_deref().cloned()));
+                }
+            }
+        }
+    }
+
+    pub(super) fn normalize_bounds(&self, ty: &Ty) -> Ty {
+        let n = |t: &Ty| self.normalize_bounds(t);
+        match ty {
+            Ty::Assoc(t, decl) => {
+                if let Ty::Param(p) = **t
+                    && let Some(bound) = self.assoc_bounds.get(&(p, *decl))
+                {
+                    let lowered = self.lower(bound, &Ty::Unknown, &self.all_generics);
+                    return self.normalize(&lowered);
+                }
+                Ty::Assoc(Box::new(n(t)), *decl)
+            }
+            Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(n).collect()),
+            Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(n).collect()),
+            Ty::Ref(m, t) => Ty::Ref(*m, Box::new(n(t))),
+            Ty::Box(t) => Ty::Box(Box::new(n(t))),
+            Ty::Array(t, len) => Ty::Array(Box::new(n(t)), *len),
+            Ty::Slice(t) => Ty::Slice(Box::new(n(t))),
+            Ty::Range(t) => Ty::Range(Box::new(n(t))),
+            t => t.clone(),
+        }
+    }
+
+    /// The associated type `name` that trait `tr` declares.
+    pub(super) fn trait_assoc(&self, tr: DefId, name: &str) -> Option<DefId> {
+        self.res
+            .defs
+            .iter()
+            .position(|d| d.kind == DefKind::AssocType && d.parent == Some(tr) && d.name == name)
+            .map(|i| DefId(i as u32))
+    }
+}
+
+impl<'t, 'a> FnCx<'t, 'a> {
+    /// A method's `where Self: Trait`, for the type it's called on: `rev()`
+    /// on an iterator that can't give values from the back.
+    pub(super) fn check_self_bounds(
+        &mut self,
+        def: DefId,
+        generics: &[DefId],
+        map: &HashMap<DefId, Ty>,
+        span: Span,
+    ) {
+        let Some(traits) = self.t.self_bounds.get(&def).cloned() else {
+            return;
+        };
+        let Some(Ty::Adt(d, _)) = generics
+            .first()
+            .filter(|g| self.t.res.def(**g).kind == DefKind::Trait)
+            .and_then(|g| map.get(g))
+            .map(|t| self.deep(t))
+        else {
+            return;
+        };
+        for tr in traits {
+            let implemented = self
+                .t
+                .res
+                .impls
+                .iter()
+                .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
+            if !implemented {
+                let res = self.t.res;
+                let (ty, trait_name) = (&res.def(d).name, &res.def(tr).name);
+                let name = &res.def(def).name;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!("the trait `{trait_name}` isn't implemented for `{ty}`"),
+                        span,
+                    )
+                    .with_code("E0277")
+                    .with_note(format!("`{name}` needs `{trait_name}`")),
+                );
+            }
+        }
+    }
+
+    /// A type argument with unsolved parts and a bound only one impl fits:
+    /// the impl decides them, as in Rust. `collect::<Vec<_>>()` on `&i32`s
+    /// is a `Vec<&i32>`, from `impl<T> FromIterator<T> for Vec<T>`.
+    pub(super) fn infer_from_impls(
+        &mut self,
+        def: DefId,
+        generics: &[DefId],
+        map: &HashMap<DefId, Ty>,
+    ) {
+        let Some(info) = self.t.fns.get(&def) else {
+            return;
+        };
+        let (self_ty, allowed): (Ty, HashSet<DefId>) = (
+            info.self_ty.clone(),
+            info.generics.iter().copied().collect(),
+        );
+        for g in generics {
+            let ty = self.deep(&map[g]);
+            let traits = self.bounds_for(def, *g);
+            for tr in traits {
+                let bound_args: Vec<Ty> = self
+                    .t
+                    .bound_args
+                    .get(&(*g, tr))
+                    .map(|ts| {
+                        ts.iter()
+                            .map(|t| self.t.lower(t, &self_ty, &allowed).subst(map))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.infer_impl(&ty, tr, &bound_args, 0);
+            }
+        }
+    }
+
+    /// [`infer_from_impls`](Self::infer_from_impls) for `ty: tr<bound_args>`;
+    /// then the same for the impl's own bounds, so `Option<Vec<_>>` from
+    /// `Option<i32>`s finds `Vec<i32>`.
+    pub(super) fn infer_impl(&mut self, ty: &Ty, tr: DefId, bound_args: &[Ty], depth: u32) {
+        let ty = self.deep(ty);
+        let Ty::Adt(head, _) = &ty else {
+            return;
+        };
+        let fits: Vec<TraitImpl> = self
+            .t
+            .trait_impls
+            .iter()
+            .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
+            .cloned()
+            .collect();
+        let [imp] = fits.as_slice() else {
+            return;
+        };
+        // Something left to decide, on either side.
+        let mut unsolved = false;
+        for t in std::iter::once(&ty).chain(bound_args) {
+            let t = self.deep(t);
+            self.walk_ty(&t, &mut |t| unsolved |= matches!(t, Ty::Infer(_)));
+        }
+        if !unsolved || depth > 4 {
+            return;
+        }
+        let fresh = self.instantiate(&imp.generics);
+        let imp_self = imp.self_ty.subst(&fresh);
+        self.unify(&imp_self, &ty);
+        for (a, b) in imp.trait_args.iter().zip(bound_args) {
+            let a = a.subst(&fresh);
+            let b = self.deep(b);
+            self.unify(&a, &b);
+        }
+        let allowed: HashSet<DefId> = imp.generics.iter().copied().collect();
+        for g in &imp.generics {
+            for inner in self.t.trait_bounds.get(g).cloned().unwrap_or_default() {
+                let args: Vec<Ty> = self
+                    .t
+                    .bound_args
+                    .get(&(*g, inner))
+                    .map(|ts| {
+                        ts.iter()
+                            .map(|t| self.t.lower(t, &imp.self_ty, &allowed).subst(&fresh))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.infer_impl(&fresh[g], inner, &args, depth + 1);
+            }
+        }
+    }
+
+    /// A function passed where an `Fn(bparams) -> bret` is expected: its
+    /// signature has to be the bound's.
+    pub(super) fn fn_bound(
+        &mut self,
+        f: &Ty,
+        fparams: &[Ty],
+        fret: &Ty,
+        bparams: &[Ty],
+        bret: &Ty,
+        span: Span,
+    ) {
+        if fparams.len() != bparams.len() {
+            let plural = |n: usize| if n == 1 { "" } else { "s" };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "function is expected to take {} argument{}, but it takes {} argument{}",
+                        bparams.len(),
+                        plural(bparams.len()),
+                        fparams.len(),
+                        plural(fparams.len()),
+                    ),
+                    span,
+                )
+                .with_code("E0593"),
+            );
+            return;
+        }
+        let params_ok = fparams.iter().zip(bparams).all(|(a, b)| self.unify(a, b));
+        // A wrong parameter is the error; its return type would only add
+        // a confusing second one.
+        let ret_ok = params_ok && self.unify(fret, bret);
+        if !ret_ok {
+            let show = |cx: &Self, ps: &[Ty]| {
+                ps.iter()
+                    .map(|t| cx.describe(t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let name = match f {
+                Ty::FnDef(d, _) => format!("`{}`", self.t.res.def(*d).name),
+                _ => "the function".to_owned(),
+            };
+            self.diagnostics.push(
+                Diagnostic::error("type mismatch in function arguments", span)
+                    .with_code("E0631")
+                    .with_help(format!(
+                        "expected a function taking `({})`, but {name} takes `({})`",
+                        show(self, bparams),
+                        show(self, fparams),
+                    )),
+            );
+        }
+    }
+
+    /// Reports type arguments that don't implement a bound's trait. Only
+    /// the file's own types are checked (others may have impls elsewhere).
+    /// Whether calling `def` needs `g: tr`: not when it's another method's
+    /// `where` bound on the impl's parameter.
+    pub(super) fn bound_applies(&self, def: DefId, g: DefId, tr: DefId) -> bool {
+        self.t.own_bounds.contains(&(g, tr))
+            || self
+                .t
+                .method_where
+                .get(&(g, tr))
+                .is_none_or(|ms| ms.contains(&def))
+    }
+
+    /// The bounds calling `def` needs on `g`.
+    pub(super) fn bounds_for(&self, def: DefId, g: DefId) -> Vec<DefId> {
+        self.t
+            .trait_bounds
+            .get(&g)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|tr| self.bound_applies(def, g, *tr))
+            .collect()
+    }
+
+    pub(super) fn check_trait_bounds(
+        &mut self,
+        def: DefId,
+        generics: &[DefId],
+        map: &HashMap<DefId, Ty>,
+        span: Span,
+    ) {
+        // `I: Iterator<Item = i32>`: the type's `Item` must be `i32`.
+        let fixed: Vec<((DefId, DefId), ast::Ty)> = self
+            .t
+            .assoc_bounds
+            .iter()
+            .filter(|((g, _), _)| generics.contains(g))
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for ((g, decl), bound) in fixed {
+            let ty = self.deep(&map[&g]);
+            if matches!(ty, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown) {
+                continue;
+            }
+            let actual = self.t.normalize(&Ty::Assoc(Box::new(ty.clone()), decl));
+            if matches!(actual, Ty::Assoc(..)) {
+                continue;
+            }
+            // `Self` in a trait method's bound is the trait's parameter.
+            let self_ty = generics
+                .first()
+                .filter(|d| self.t.res.def(**d).kind == DefKind::Trait)
+                .map_or(Ty::Unknown, |d| Ty::Param(*d));
+            let expected = self
+                .t
+                .lower(&bound, &self_ty, &self.t.all_generics)
+                .subst(map);
+            let expected = self.deep(&expected);
+            if !expected.is_known() {
+                continue;
+            }
+            if !self.unify(&actual, &expected) {
+                let res = self.t.res;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!(
+                            "type mismatch resolving `{}::{} == {}`: it's `{}`",
+                            ty.display(res),
+                            res.def(decl).name,
+                            self.deep(&expected).display(res),
+                            actual.display(res)
+                        ),
+                        span,
+                    )
+                    .with_code("E0271"),
+                );
+            }
+        }
+        for g in generics {
+            let Some(traits) = self.t.trait_bounds.get(g).cloned() else {
+                continue;
+            };
+            let ty = self.deep(&map[g]);
+            let Ty::Adt(d, _) = ty else {
+                continue;
+            };
+            for tr in traits {
+                // Another method's `where` bound on the impl's parameter.
+                if !self.bound_applies(def, *g, tr) {
+                    continue;
+                }
+                // `T: fmt::Debug` (`Display`): what `{:?}` (`{}`) prints, the
+                // prelude's types included, though their `fmt` is built in.
+                let fmt_kind = if Some(tr) == self.t.debug_def {
+                    Some(format::Kind::Debug)
+                } else if Some(tr) == self.t.display_def {
+                    Some(format::Kind::Display)
+                } else {
+                    None
+                };
+                let implemented = match fmt_kind {
+                    // (Unsolved parts, an integer literal's type, as they'll
+                    // be settled.)
+                    Some(kind) => self.t.printable(&self.finalize(&ty), kind).is_ok(),
+                    None => self
+                        .t
+                        .res
+                        .impls
+                        .iter()
+                        .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr)),
+                };
+                if !implemented {
+                    let ty = self.t.res.def(d).name.clone();
+                    let trait_name = self.t.res.def(tr).name.clone();
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!("the trait `{trait_name}` isn't implemented for `{ty}`"),
+                            span,
+                        )
+                        .with_code("trait_not_implemented")
+                        .with_help(format!("add `impl {trait_name} for {ty} {{ ... }}`")),
+                    );
+                }
+            }
+        }
+    }
+
+    /// Whether `==` (and, if `ordered`, `<` and friends) can compare values
+    /// of `ty`: numbers, `bool`, `char`, and what's made of them whose types
+    /// derive `PartialEq` (`PartialOrd`).
+    pub(super) fn comparable(&self, ty: &Ty, ordered: bool) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::Str | Ty::FnPtr(..) => true,
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => {
+                self.comparable(t, ordered)
+            }
+            Ty::Tuple(ts) => ts.iter().all(|t| self.comparable(t, ordered)),
+            // `impl PartialEq` / `impl PartialOrd` (or `Ord`) by hand.
+            Ty::Adt(d, _)
+                if if ordered {
+                    self.t.method(*d, "partial_cmp").is_some() || self.t.method(*d, "cmp").is_some()
+                } else {
+                    self.t.method(*d, "eq").is_some()
+                } =>
+            {
+                true
+            }
+            Ty::Adt(d, args) => {
+                let derived = Some(*d) == self.t.vec_def
+                    || if ordered {
+                        self.t.res.ord_types.contains(d)
+                    } else {
+                        self.t.res.eq_types.contains(d)
+                    };
+                derived && args.iter().all(|t| self.comparable(t, ordered))
+            }
+            Ty::Assoc(..) => match self.t.normalize(ty) {
+                Ty::Assoc(..) => true,
+                t => self.comparable(&t, ordered),
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether a value of `ty` can be a `HashMap` key: what `__hash` takes
+    /// apart (numbers but floats, text, `bool`, `char`, tuples, arrays,
+    /// `Option`, `Result`, `Vec`, and types that derive `Hash`).
+    pub(super) fn hashable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit | Ty::Never => true,
+            Ty::Param(_) | Ty::Unknown => true,
+            Ty::Infer(v) => self.vars[*v as usize].0 != VarKind::Float,
+            Ty::Float(_) => false,
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => self.hashable(t),
+            Ty::Tuple(ts) => ts.iter().all(|t| self.hashable(t)),
+            Ty::Adt(d, args) => {
+                let built_in = [
+                    LangItem::String,
+                    LangItem::Vec,
+                    LangItem::Option,
+                    LangItem::Result,
+                ]
+                .iter()
+                .any(|l| self.t.res.lang(*l) == Some(*d));
+                (built_in || self.t.res.hash_types.contains(d))
+                    && args.iter().all(|t| self.hashable(t))
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `x.clone()` can copy a value of `ty` without a `clone`
+    /// method of its own.
+    pub(super) fn cloneable(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::FnDef(..) | Ty::FnPtr(..) => true,
+            Ty::Ref(mutable, _) => !mutable,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.cloneable(t)),
+            Ty::Range(t) | Ty::Array(t, _) => self.cloneable(t),
+            Ty::Adt(d, args) => {
+                self.t.res.clone_types.contains(d) && args.iter().all(|t| self.cloneable(t))
+            }
+            Ty::Assoc(..) => match self.t.normalize(ty) {
+                Ty::Assoc(..) => true,
+                t => self.cloneable(&t),
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether values of `ty` are copied rather than moved. Unlike the borrow
+    /// checker's, `&mut T` isn't: copying one would alias it.
+    pub(super) fn is_copy(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+            Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::Ref(mutable, _) => !mutable,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
+            Ty::Array(t, _) | Ty::Range(t) => self.is_copy(t),
+            Ty::Adt(d, args) => {
+                self.t.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
+            }
+            Ty::Param(p) => self.t.copy_params.contains(p),
+            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Box(_) => false,
+            Ty::Closure(..) => false,
+            // Known once the type is: `vec![x; n]` of an `I::Item`.
+            Ty::Assoc(..) => match self.t.normalize(ty) {
+                Ty::Assoc(..) => false,
+                t => self.is_copy(&t),
+            },
+        }
+    }
+
+    pub(super) fn diagnostics_for_copy(&self, ty: &Ty, span: Span, out: &mut TypeckResults) {
+        out.diagnostics.push(
+            Diagnostic::error(
+                format!(
+                    "`[value; n]` and `vec![value; n]` copy the value, but `{}` isn't `Copy`",
+                    ty.display(self.t.res)
+                ),
+                span,
+            )
+            .with_note("build the list with `push` in a loop instead")
+            .with_code("vec_repeat_not_copy"),
+        );
+    }
+}

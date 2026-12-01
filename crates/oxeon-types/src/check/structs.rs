@@ -1,0 +1,220 @@
+//! Fields, struct literals and map indexing.
+
+use super::*;
+
+impl<'t, 'a> FnCx<'t, 'a> {
+    pub(super) fn field(&mut self, base: &Ty, name: &ast::Ident) -> Ty {
+        match base {
+            Ty::Tuple(ts) => name
+                .name
+                .parse::<usize>()
+                .ok()
+                .and_then(|i| ts.get(i).cloned())
+                .unwrap_or(Ty::Unknown),
+            Ty::Adt(d, args) => match self.t.field(*d, &name.name) {
+                Some((def, ty)) => {
+                    let generics = self
+                        .t
+                        .adts
+                        .get(d)
+                        .map(|a| a.generics.clone())
+                        .unwrap_or_default();
+                    let map: HashMap<DefId, Ty> =
+                        generics.into_iter().zip(args.iter().cloned()).collect();
+                    let ty = ty.subst(&map);
+                    if let Some(def) = def {
+                        self.member_refs.push(Reference {
+                            span: name.span,
+                            def,
+                        });
+                    }
+                    ty
+                }
+                None => {
+                    if let Some(Fields::Named(fields)) = self.t.adts.get(d).map(|a| &a.fields) {
+                        let names: Vec<String> = fields.iter().map(|(n, ..)| n.clone()).collect();
+                        let ty_name = self.t.res.def(*d).name.clone();
+                        let mut diag = Diagnostic::error(
+                            format!("no field `{}` on type `{ty_name}`", name.name),
+                            name.span,
+                        )
+                        .with_code("unknown_field");
+                        if let Some(similar) = crate::resolve::similar_name(&name.name, &names) {
+                            diag = diag
+                                .with_help(format!(
+                                    "a field with a similar name exists: `{similar}`"
+                                ))
+                                .with_fix(format!("Replace with `{similar}`"), name.span, similar);
+                        }
+                        self.diagnostics.push(diag);
+                    }
+                    Ty::Unknown
+                }
+            },
+            _ => Ty::Unknown,
+        }
+    }
+
+    pub(super) fn struct_lit(
+        &mut self,
+        path: &ast::Path,
+        fields: &[ast::FieldInit],
+        base: Option<&ast::Expr>,
+        span: Span,
+    ) -> Ty {
+        let info = self
+            .t
+            .path_def(path)
+            .and_then(|d| self.t.adts.get(&d).map(|a| (d, a.clone())));
+        let Some((def, info)) = info else {
+            for f in fields {
+                if let Some(v) = &f.value {
+                    self.expr(v);
+                }
+            }
+            if let Some(b) = base {
+                self.expr(b);
+            }
+            return Ty::Unknown;
+        };
+        let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+        let (owner, map) = self
+            .instantiate_owner(def, None)
+            .unwrap_or((info.owner.clone(), HashMap::default()));
+        let declared: Vec<(String, Ty)> = match &info.fields {
+            Fields::Named(fs) => fs
+                .iter()
+                .map(|(n, _, t)| {
+                    (
+                        n.clone(),
+                        self.t.lower(t, &info.owner, &allowed).subst(&map),
+                    )
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        let type_name = self.t.res.def(def).name.clone();
+        let mut given = HashSet::default();
+        for f in fields {
+            let value_ty = match &f.value {
+                Some(v) => self.expr(v),
+                // Shorthand `Point { x }`: the variable `x`.
+                None => match self.t.res.def_at(f.name.span.start) {
+                    Some(d)
+                        if matches!(self.t.res.def(d).kind, DefKind::Local | DefKind::Param) =>
+                    {
+                        self.locals.get(&d).cloned().unwrap_or(Ty::Unknown)
+                    }
+                    _ => Ty::Unknown,
+                },
+            };
+            given.insert(f.name.name.clone());
+            match declared.iter().find(|(n, _)| *n == f.name.name) {
+                Some((_, ty)) => {
+                    let ty = ty.clone();
+                    self.coerce(
+                        &value_ty,
+                        &ty,
+                        f.value.as_ref().map_or(f.name.span, |v| v.span),
+                    );
+                }
+                None if matches!(info.fields, Fields::Named(_)) => {
+                    let names: Vec<String> = declared.iter().map(|(n, _)| n.clone()).collect();
+                    let mut diag = Diagnostic::error(
+                        format!("`{type_name}` has no field named `{}`", f.name.name),
+                        f.name.span,
+                    )
+                    .with_code("unknown_field");
+                    if let Some(similar) = crate::resolve::similar_name(&f.name.name, &names) {
+                        diag = diag
+                            .with_help(format!("a field with a similar name exists: `{similar}`"))
+                            .with_fix(format!("Replace with `{similar}`"), f.name.span, similar);
+                    }
+                    self.diagnostics.push(diag);
+                }
+                None => {}
+            }
+        }
+        match base {
+            Some(b) => {
+                let t = self.expr(b);
+                self.coerce(&t, &owner, b.span);
+            }
+            None => {
+                let missing: Vec<String> = declared
+                    .iter()
+                    .filter(|(n, _)| !given.contains(n))
+                    .map(|(n, _)| format!("`{n}`"))
+                    .collect();
+                if !missing.is_empty() {
+                    let list = match missing.as_slice() {
+                        [one] => format!("field {one}"),
+                        [init @ .., last] => format!("fields {} and {last}", init.join(", ")),
+                        [] => unreachable!(),
+                    };
+                    // `name: todo!()` for each, after the last field written.
+                    let filled: Vec<String> = declared
+                        .iter()
+                        .filter(|(n, _)| !given.contains(n))
+                        .map(|(n, _)| format!("{n}: todo!()"))
+                        .collect();
+                    let (at, text) = match fields.last() {
+                        Some(f) => (f.span.end, format!(", {}", filled.join(", "))),
+                        None => (
+                            span.end.saturating_sub(1),
+                            format!(" {} ", filled.join(", ")),
+                        ),
+                    };
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!("missing {list} in initializer of `{type_name}`"),
+                            span,
+                        )
+                        .with_code("missing_fields")
+                        .with_fix(
+                            "Add the missing fields",
+                            Span::new(at, at),
+                            text,
+                        ),
+                    );
+                }
+            }
+        }
+        owner
+    }
+
+    /// The prelude's `HashMap`.
+    pub(super) fn is_hash_map(&self, d: DefId) -> bool {
+        Some(d) == self.t.res.lang(LangItem::HashMap)
+    }
+
+    /// `map[&key] = value`, which Rust refuses: a map's `Index` gives
+    /// only a shared reference.
+    pub(super) fn map_index_write(&mut self, lhs: &ast::Expr) {
+        let ExprKind::Index { expr, .. } = &lhs.kind else {
+            return;
+        };
+        let found = self
+            .expr_types
+            .iter()
+            .rev()
+            .find(|(sp, _)| *sp == expr.span);
+        let Some(base) = found.map(|(_, t)| t.clone()) else {
+            return;
+        };
+        let base = self.deep(&base);
+        if let Ty::Adt(d, _) = base.strip_refs()
+            && self.is_hash_map(*d)
+        {
+            let shown = base.strip_refs().display(self.t.res);
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!("cannot assign to data in an index of `{shown}`"),
+                    lhs.span,
+                )
+                .with_code("E0594")
+                .with_help("use `insert`, or change the value through `get_mut`"),
+            );
+        }
+    }
+}

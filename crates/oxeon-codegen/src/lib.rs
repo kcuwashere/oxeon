@@ -2175,7 +2175,7 @@ fn compile_fn(
     let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
     if let Some(id) = c.closure {
         let mut mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
-        oxeon_mir::drops::elaborate(cx, &mut mir)?;
+        oxeon_mir::passes::lower(cx, &mut mir)?;
         return emit::function(&mir, &reprs, c.ret, lcx, calls);
     }
     let item = c.item.expect("functions have items");
@@ -2193,7 +2193,7 @@ fn compile_fn(
     } else {
         oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?
     };
-    oxeon_mir::drops::elaborate(cx, &mut mir)?;
+    oxeon_mir::passes::lower(cx, &mut mir)?;
     emit::function(&mir, &reprs, c.ret, lcx, calls)
 }
 

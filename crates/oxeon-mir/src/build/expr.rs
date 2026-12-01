@@ -1,0 +1,1281 @@
+//! Blocks, statements and expressions.
+
+use super::*;
+
+impl Builder<'_> {
+    /// Lowers the block's statements and returns its value.
+    pub(super) fn block(&mut self, b: &ast::Block) -> Result<Operand> {
+        let tail = b.tail().map(|e| e.span);
+        let mut value = Operand::unit();
+        self.drop_scopes.push(Vec::new());
+        for stmt in &b.stmts {
+            // Statements made for it (like a `let` binding reading its
+            // value) point at it.
+            let saved = std::mem::replace(&mut self.span, stmt.span);
+            // An expression statement's temporaries are dropped at its end;
+            // a `let`'s live to the end of the block (as Rust extends those
+            // a reference in it holds).
+            let own_scope = !matches!(stmt.kind, StmtKind::Let(_));
+            if own_scope {
+                self.drop_scopes.push(Vec::new());
+            }
+            let r = self.stmt(stmt, tail, &mut value);
+            if own_scope {
+                let (v, escaped) = self.escape(std::mem::replace(&mut value, Operand::unit()));
+                value = v;
+                self.pop_scope();
+                self.adopt(escaped);
+            }
+            self.span = saved;
+            r?;
+        }
+        let (value, escaped) = self.escape(value);
+        self.pop_scope();
+        self.adopt(escaped);
+        Ok(value)
+    }
+
+    pub(super) fn stmt(
+        &mut self,
+        stmt: &ast::Stmt,
+        tail: Option<oxeon_diagnostics::Span>,
+        value: &mut Operand,
+    ) -> Result<()> {
+        {
+            match &stmt.kind {
+                StmtKind::Let(l) => self.let_stmt(l)?,
+                StmtKind::Expr { expr, .. } if Some(expr.span) == tail => {
+                    *value = self.expr(expr)?;
+                }
+                StmtKind::Expr { expr, .. } => {
+                    self.expr(expr)?;
+                }
+                StmtKind::Item(_) | StmtKind::Empty => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn let_stmt(&mut self, l: &ast::LetStmt) -> Result<()> {
+        match &l.pat.kind {
+            PatKind::Ident {
+                name, sub: None, ..
+            } if l.else_block.is_none() => {
+                // The initializer can't see the new variable, so lower it first.
+                let init = match &l.init {
+                    Some(init) => Some(self.expr(init)?),
+                    None => None,
+                };
+                let local = self.bind(name)?;
+                if let Some(init) = init {
+                    // Reading the value happens here: point at it.
+                    if let Some(e) = &l.init {
+                        self.span = e.span;
+                    }
+                    self.assign_as(
+                        Place::local(local),
+                        Rvalue::Use(init),
+                        StatementKind::Binding,
+                    );
+                }
+                Ok(())
+            }
+            PatKind::Wild if l.else_block.is_none() => {
+                if let Some(init) = &l.init {
+                    self.expr(init)?;
+                }
+                Ok(())
+            }
+            _ => {
+                let init = l
+                    .init
+                    .as_ref()
+                    .ok_or("declares a pattern without a value")?;
+                let ty = self.ty(init)?;
+                let place = self.place_or_temp(init)?;
+                // `let PAT = value else { diverge };`: the `else` runs when
+                // the pattern doesn't match. Without `else` the pattern can't
+                // fail (the type checker accepted it).
+                let fail = self.new_block();
+                self.test(&l.pat, place.clone(), ty.clone(), fail)?;
+                let matched = self.current;
+                self.current = fail;
+                if let Some(else_block) = &l.else_block {
+                    self.block(else_block)?;
+                }
+                self.terminate(Terminator::Unreachable);
+                self.current = matched;
+                self.bind_pat(&l.pat, place, ty)
+            }
+        }
+    }
+
+    /// Lowers an expression; where the type checker recorded a coercion to
+    /// `&dyn Trait`, the value becomes a fat pointer.
+    pub(super) fn expr(&mut self, e: &ast::Expr) -> Result<Operand> {
+        // Statements made for this expression point at it.
+        let saved = std::mem::replace(&mut self.span, e.span);
+        let value = self.expr_value(e);
+        self.span = saved;
+        let mut value = value?;
+        // A function, or a closure capturing nothing, as a `fn` pointer.
+        if self.types.fn_pointers.contains(&e.span) {
+            let f = self.ty(e)?;
+            return Ok(self.rvalue_temp(
+                Ty::FnPtr(Vec::new(), Box::new(Ty::Unit)),
+                Rvalue::FnPointer(f),
+            ));
+        }
+        // `&res` passed as `&T`: look through the outer references.
+        if let Some(&n) = self.types.deref_coercions.get(&e.span) {
+            let mut ty = self.ty(e)?;
+            for _ in 0..n {
+                let Ty::Ref(mutable, inner) = ty else {
+                    return Err("looks through something that isn't a reference".to_owned());
+                };
+                let t = self.temp(Ty::Ref(mutable, inner.clone()));
+                self.assign(Place::local(t), Rvalue::Use(value));
+                let mut place = Place::local(t);
+                place.projection.push(Projection::Deref);
+                // `&Box<T>` as `&T`: borrow what the box holds (`&**t`),
+                // rather than copying the box out from behind the reference.
+                if let Ty::Box(held) = *inner {
+                    place.projection.push(Projection::Deref);
+                    let r = self.temp(Ty::Ref(mutable, held.clone()));
+                    self.assign(Place::local(r), Rvalue::Ref(mutable, place));
+                    value = Operand::Copy(Place::local(r));
+                    ty = Ty::Ref(mutable, held);
+                    continue;
+                }
+                value = Operand::Copy(place);
+                ty = *inner;
+            }
+        }
+        // `&String` passed as `&str`: its text.
+        if self.types.string_derefs.contains(&e.span) {
+            value = self.as_str(value)?;
+        }
+        // `&Vec<T>` or `&[T; N]` passed as `&[T]`: its address and length.
+        if let Some(&from) = self.types.slice_coercions.get(&e.span) {
+            let Ty::Ref(m, inner) = self.ty(e)? else {
+                return Err("takes a slice of something that isn't a reference".to_owned());
+            };
+            let r = self.temp(Ty::Ref(m, inner.clone()));
+            self.assign(Place::local(r), Rvalue::Use(value));
+            let usize_ty = Ty::Int(IntTy::Usize);
+            let (ptr, len, elem) = match (from, *inner) {
+                (SliceFrom::Vec, Ty::Adt(_, args)) if args.len() == 1 => {
+                    let mut p = Place::local(r);
+                    p.projection.push(Projection::Deref);
+                    (
+                        Operand::Copy(Self::field_place(&p, "ptr", usize_ty.clone())),
+                        Operand::Copy(Self::field_place(&p, "len", usize_ty)),
+                        args[0].clone(),
+                    )
+                }
+                (SliceFrom::Array(n), Ty::Array(t, _)) => (
+                    Operand::Copy(Place::local(r)),
+                    Self::int_const(usize_ty, n as u128),
+                    *t,
+                ),
+                _ => return Err("takes a slice of something it can't".to_owned()),
+            };
+            value = self.slice_value(ptr, len, elem, m);
+        }
+        let Some((ty, trait_def)) = self.types.dyn_coercions.get(&e.span).cloned() else {
+            return Ok(value);
+        };
+        let ty = self.types.normalize(&ty.subst(&self.subst));
+        // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
+        let dyn_ty = match self.ty(e)? {
+            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def))),
+            _ => Ty::Ref(false, Box::new(Ty::Dyn(trait_def))),
+        };
+        Ok(self.rvalue_temp(
+            dyn_ty,
+            Rvalue::MakeDyn {
+                value,
+                ty,
+                trait_def,
+            },
+        ))
+    }
+
+    pub(super) fn expr_value(&mut self, e: &ast::Expr) -> Result<Operand> {
+        let ty = self.ty(e)?;
+        match &e.kind {
+            ExprKind::Lit(lit) if lit.kind == LitKind::Str => {
+                let text = oxeon_syntax::lit::unescape_str(&lit.text)
+                    .ok_or("uses a string literal it can't read")?;
+                Ok(self.rvalue_temp(ty, Rvalue::StrLit(text)))
+            }
+            ExprKind::Lit(lit) => self.lit(lit, ty),
+            ExprKind::Paren(inner) => self.expr(inner),
+            ExprKind::Path(path) => self.path(path, &ty),
+            ExprKind::Unary {
+                op: UnaryOp::Deref, ..
+            }
+            | ExprKind::Field { .. } => Ok(Operand::Copy(self.place(e)?)),
+            // `-v` on a struct: `Neg::neg(v)`.
+            ExprKind::Unary { expr, .. } if self.types.operator_methods.contains_key(&e.span) => {
+                let def = self.types.operator_methods[&e.span];
+                let v = self.expr(expr)?;
+                Ok(self.call(def, vec![v], ty, e.span))
+            }
+            ExprKind::Unary { op, expr } => {
+                let v = self.expr(expr)?;
+                Ok(self.rvalue_temp(ty, Rvalue::Unary(*op, v)))
+            }
+            // `a + b` on a struct: `Add::add(a, b)`.
+            ExprKind::Binary { lhs, rhs, .. }
+                if self.types.operator_methods.contains_key(&e.span) =>
+            {
+                let def = self.types.operator_methods[&e.span];
+                let a = self.expr(lhs)?;
+                let b = self.expr(rhs)?;
+                Ok(self.call(def, vec![a, b], ty, e.span))
+            }
+            ExprKind::Binary { op, lhs, rhs } => match op {
+                BinaryOp::And | BinaryOp::Or => self.short_circuit(*op, lhs, rhs),
+                // `==` and `<` on structs, enums, tuples and lists: field
+                // by field, as `#[derive(PartialEq, PartialOrd)]` does.
+                BinaryOp::Eq
+                | BinaryOp::Ne
+                | BinaryOp::Lt
+                | BinaryOp::Le
+                | BinaryOp::Gt
+                | BinaryOp::Ge
+                    if !Self::is_scalar(strip_refs(&self.ty(lhs)?)) =>
+                {
+                    self.compare(*op, lhs, rhs)
+                }
+                _ => {
+                    let a = self.scalar_operand(lhs)?;
+                    let b = self.scalar_operand(rhs)?;
+                    Ok(self.rvalue_temp(ty, Rvalue::Binary(*op, a, b)))
+                }
+            },
+            ExprKind::Assign { lhs, rhs } => {
+                let v = self.expr(rhs)?;
+                let place = self.place_for_write(lhs)?;
+                self.assign_as(place, Rvalue::Use(v), StatementKind::User);
+                Ok(Operand::unit())
+            }
+            // `a += b` on a struct: `AddAssign::add_assign(&mut a, b)`.
+            ExprKind::AssignOp { lhs, rhs, .. }
+                if self.types.operator_methods.contains_key(&e.span) =>
+            {
+                let def = self.types.operator_methods[&e.span];
+                let v = self.expr(rhs)?;
+                let place = self.place_for_write(lhs)?;
+                let target = Ty::Ref(true, Box::new(self.ty(lhs)?));
+                let r = self.temp(target);
+                self.assign_as(
+                    Place::local(r),
+                    Rvalue::Ref(true, place),
+                    StatementKind::TwoPhaseBorrow,
+                );
+                self.call(
+                    def,
+                    vec![Operand::Copy(Place::local(r)), v],
+                    Ty::Unit,
+                    e.span,
+                );
+                Ok(Operand::unit())
+            }
+            ExprKind::AssignOp { op, lhs, rhs } => {
+                let v = self.scalar_operand(rhs)?;
+                let place = self.place_for_write(lhs)?;
+                let place_ty = self.ty(lhs)?;
+                let combined = self.rvalue_temp(
+                    place_ty,
+                    Rvalue::Binary(*op, Operand::Copy(place.clone()), v),
+                );
+                self.assign_as(place, Rvalue::Use(combined), StatementKind::User);
+                Ok(Operand::unit())
+            }
+            // `f as fn(..)`: the operand is already the pointer.
+            ExprKind::Cast { expr, .. } if matches!(ty, Ty::FnPtr(..)) => self.expr(expr),
+            ExprKind::Cast { expr, .. } => {
+                let v = self.expr(expr)?;
+                Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
+            }
+            ExprKind::Call { func, args } if matches!(self.ty(func)?, Ty::Closure(..)) => {
+                let Ty::Closure(id, generics) = self.ty(func)? else {
+                    unreachable!("matched above")
+                };
+                let closure = self.place_or_temp(func)?;
+                let mut operands = vec![Operand::Copy(closure)];
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                let dest = self.temp(ty);
+                let target = self.new_block();
+                self.terminate(Terminator::CallClosure {
+                    closure: id,
+                    generics,
+                    args: operands,
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+                Ok(Operand::Copy(Place::local(dest)))
+            }
+            // A call through a `fn` pointer (or a reference to one).
+            ExprKind::Call { func, args }
+                if matches!(strip_refs(&self.ty(func)?), Ty::FnPtr(..)) =>
+            {
+                let mut f = self.expr(func)?;
+                let mut fty = self.ty(func)?;
+                while let Ty::Ref(_, inner) = fty {
+                    let mut place = Place::local(self.temp_of(Ty::Ref(false, inner.clone()), f));
+                    place.projection.push(Projection::Deref);
+                    f = Operand::Copy(place);
+                    fty = *inner;
+                }
+                let mut operands = Vec::new();
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                let dest = self.temp(ty);
+                let target = self.new_block();
+                self.terminate(Terminator::CallPointer {
+                    func: f,
+                    args: operands,
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+                Ok(Operand::Copy(Place::local(dest)))
+            }
+            // A function held in a variable (`f(x)` for an `f: F` that is
+            // `i32::abs`): a direct call of that function.
+            ExprKind::Call { func, args }
+                if matches!(strip_refs(&self.ty(func)?), Ty::FnDef(..))
+                    && !self.names_function(func) =>
+            {
+                let Ty::FnDef(def, type_args) = strip_refs(&self.ty(func)?).clone() else {
+                    unreachable!("matched above")
+                };
+                self.expr(func)?;
+                if let Some(kind) = self.constructor(def) {
+                    let mut fields = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        fields.push((i.to_string(), self.expr(a)?));
+                    }
+                    return Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, fields)));
+                }
+                let args = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(self.call_with(def, type_args, args, ty))
+            }
+            ExprKind::Call { func, args } => {
+                let ExprKind::Path(path) = &func.kind else {
+                    return Err("calls something that isn't a function name".to_owned());
+                };
+                // `T::make(..)` on a generic parameter: the checker found
+                // the bound's method.
+                let assoc = || {
+                    let last = path.segments.last()?;
+                    self.types
+                        .member_refs
+                        .iter()
+                        .find(|r| r.span == last.ident.span)
+                        .map(|r| r.def)
+                };
+                // `i64::from(x)`: the `From` impl the checker picked for `x`.
+                let def = self
+                    .types
+                    .call_overrides
+                    .get(&e.span)
+                    .copied()
+                    .or_else(|| self.path_def(path))
+                    .or_else(assoc)
+                    .ok_or("calls a function that isn't defined in this file")?;
+                if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
+                    return op;
+                }
+                if let Some(intrinsic) = self.res.intrinsic(def) {
+                    return self.call_intrinsic(intrinsic, args, ty, e.span);
+                }
+                if let Some(kind) = self.constructor(def) {
+                    // `Point(1, 2)`, `Shape::Circle(r)`
+                    let mut fields = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        fields.push((i.to_string(), self.expr(a)?));
+                    }
+                    return Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, fields)));
+                }
+                let args = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(self.call(def, args, ty, e.span))
+            }
+            // `str`'s method on a `String`: on its text.
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if self.types.string_methods.contains(&e.span) => {
+                let mut place = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty {
+                    place.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                let r = self.rvalue_temp(Ty::Ref(false, Box::new(rty)), Rvalue::Ref(false, place));
+                let text = self.as_str(r)?;
+                let def = self
+                    .types
+                    .member_refs
+                    .iter()
+                    .find(|r| r.span == method.span)
+                    .map(|r| r.def)
+                    .ok_or("calls a `str` method it can't find")?;
+                let mut ops = vec![text];
+                for a in args {
+                    ops.push(self.expr(a)?);
+                }
+                Ok(self.call(def, ops, ty, e.span))
+            }
+            // A method of an array: `Vec`'s, on a copy of it.
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } if self.types.array_methods.contains(&e.span) => {
+                self.array_method(receiver, method, args, ty, e.span)
+            }
+            // `x.into()`: the target's `from`, or `x` itself.
+            ExprKind::MethodCall { receiver, .. }
+                if self.types.into_calls.contains_key(&e.span) =>
+            {
+                let value = self.expr(receiver)?;
+                match self.types.into_calls[&e.span].clone() {
+                    None => Ok(value),
+                    Some((from, type_args)) => {
+                        let type_args = type_args
+                            .iter()
+                            .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                            .collect();
+                        Ok(self.call_with(from, type_args, vec![value], ty))
+                    }
+                }
+            }
+            // `p.to_string()` with `impl fmt::Display for P`.
+            ExprKind::MethodCall { receiver, .. }
+                if self.types.display_strings.contains(&e.span) =>
+            {
+                let mut place = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty {
+                    place.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                self.fmt_text(&place, &rty, false, &format::Spec::default())?
+                    .ok_or_else(|| "calls `to_string` on a type without `Display`".to_owned())
+            }
+            // `a.cmp(&b)`, `a.partial_cmp(&b)`: as `<` compares.
+            ExprKind::MethodCall { receiver, args, .. }
+                if self.types.builtin_cmps.contains_key(&e.span) =>
+            {
+                let partial = self.types.builtin_cmps[&e.span];
+                let mut a = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty.clone()
+                    && !matches!(*inner, Ty::Str | Ty::Slice(_))
+                {
+                    a.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                // `&b` (or `&&b`, ..): down to the same type as `a`.
+                let other = self.expr(&args[0])?;
+                let mut other_ty = self.ty(&args[0])?;
+                let mut b = Place::local(self.temp_of(other_ty.clone(), other));
+                while other_ty != rty {
+                    let Ty::Ref(_, inner) = other_ty else { break };
+                    b.projection.push(Projection::Deref);
+                    other_ty = *inner;
+                }
+                let c = self.cmp_places(a, b, &rty)?;
+                let helper = self.cmp_helper(if partial {
+                    LangItem::PartialOrderingFromSign
+                } else {
+                    LangItem::OrderingFromSign
+                })?;
+                Ok(self.call_with(helper, Vec::new(), vec![c], ty))
+            }
+            // `x.clone()` of a type without a `clone` method: a copy, as
+            // `#[derive(Clone)]` makes.
+            ExprKind::MethodCall { receiver, .. } if self.types.clones.contains(&e.span) => {
+                let mut place = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while rty != ty {
+                    let Ty::Ref(_, inner) = rty else { break };
+                    place.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                self.clone_place(place, &ty)
+            }
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                let def = self
+                    .types
+                    .member_refs
+                    .iter()
+                    .find(|r| r.span == method.span)
+                    .map(|r| r.def)
+                    .ok_or_else(|| {
+                        format!(
+                            "calls the method `{}`, which isn't defined in this file",
+                            method.name
+                        )
+                    })?;
+                if let Some(host) = self.host_method(def) {
+                    return self.host_command(host, receiver, args, ty, e.span);
+                }
+                // The receiver's references and boxes, outermost first, down
+                // to the value the method is on (or a `dyn Trait`).
+                let receiver_ty = self.ty(receiver)?;
+                let mut layers = Vec::new();
+                let mut target = receiver_ty.clone();
+                while let Ty::Ref(_, inner) | Ty::Box(inner) = &target {
+                    layers.push(target.clone());
+                    target = (**inner).clone();
+                }
+                // `&self`/`&mut self` (with `Some(mutable)`), or `self`.
+                let by_ref = match self.self_ty(def) {
+                    Some(Ty::Ref(m, _)) => Some(m),
+                    _ => None,
+                };
+                // Through exactly one reference: the receiver is that
+                // reference. Otherwise borrow the value behind the layers
+                // (`&**b`), which for a `dyn Trait` is the same fat pointer;
+                // or, for `self`, read it from there.
+                let receiver_op = match (layers.as_slice(), by_ref) {
+                    // `x.f()` with `&self` on a `&T`: the reference itself.
+                    // (With `self`, the value is read from behind it, below.)
+                    ([Ty::Ref(..)], Some(_)) => self.expr(receiver)?,
+                    ([], None) => self.expr(receiver)?,
+                    (_, by_ref) => {
+                        let mut place = self.place_or_temp(receiver)?;
+                        for _ in &layers {
+                            place.projection.push(Projection::Deref);
+                        }
+                        match by_ref {
+                            Some(m) => {
+                                let r = self.temp(Ty::Ref(m, Box::new(target.clone())));
+                                let kind = if m {
+                                    StatementKind::TwoPhaseBorrow
+                                } else {
+                                    StatementKind::Temp
+                                };
+                                self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
+                                Operand::Copy(Place::local(r))
+                            }
+                            None => Operand::Copy(place),
+                        }
+                    }
+                };
+                let mut operands = vec![receiver_op];
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                // A method of a `dyn Trait`: through its method table.
+                if let Ty::Dyn(trait_def) = target {
+                    let method = self
+                        .traits
+                        .get(&trait_def)
+                        .and_then(|ms| ms.iter().position(|m| *m == def))
+                        .ok_or("calls a `dyn` method it can't find")?;
+                    let dest = self.temp(ty);
+                    let target = self.new_block();
+                    self.terminate(Terminator::CallDyn {
+                        trait_def,
+                        method,
+                        args: operands,
+                        dest: Place::local(dest),
+                        target,
+                    });
+                    self.current = target;
+                    return Ok(Operand::Copy(Place::local(dest)));
+                }
+                Ok(self.call(def, operands, ty, e.span))
+            }
+            ExprKind::Block { label: None, block }
+            | ExprKind::Unsafe(block)
+            | ExprKind::Const(block) => self.block(block),
+            ExprKind::If { cond, then, else_ } => {
+                if let ExprKind::Let { pat, expr } = &cond.kind {
+                    return self.if_let(pat, expr, then, else_.as_deref(), ty);
+                }
+                self.if_expr(cond, then, else_.as_deref(), ty)
+            }
+            ExprKind::While { label, cond, body } => {
+                if let ExprKind::Let { pat, expr } = &cond.kind {
+                    return self.while_let(label.as_ref(), pat, expr, body);
+                }
+                self.while_loop(label.as_ref(), cond, body)
+            }
+            ExprKind::Loop { label, body } => self.loop_expr(label.as_ref(), body, ty),
+            ExprKind::For {
+                label,
+                pat,
+                iter,
+                body,
+            } => match self.query_of(iter) {
+                Some(q) => self.for_query(label.as_ref(), pat, q, body),
+                // `for i in a..b`: a counting loop, not `Range::next` calls.
+                None if matches!(
+                    iter.kind,
+                    ExprKind::Range {
+                        start: Some(_),
+                        end: Some(_),
+                        ..
+                    }
+                ) =>
+                {
+                    self.for_range(label.as_ref(), pat, iter, body)
+                }
+                None if self.types.for_iter_methods.contains_key(&iter.span) => {
+                    self.for_into_iter(label.as_ref(), pat, iter, body)
+                }
+                None if self.vec_elem(&self.ty(iter)?).is_some() => {
+                    self.for_vec(label.as_ref(), pat, iter, body)
+                }
+                None if matches!(strip_refs(&self.ty(iter)?), Ty::Array(..)) => {
+                    self.for_array(label.as_ref(), pat, iter, body)
+                }
+                None if matches!(strip_refs(&self.ty(iter)?), Ty::Slice(_)) => {
+                    let mutable = matches!(self.ty(iter)?, Ty::Ref(true, _));
+                    let (ptr, len, elem) = self.seq_parts(iter, mutable)?;
+                    self.for_elements(label.as_ref(), pat, ptr, len, elem, Some(mutable), body)
+                }
+                None if self.iterator_of(iter).is_some() => {
+                    self.for_iterator(label.as_ref(), pat, iter, body)
+                }
+                None => self.for_range(label.as_ref(), pat, iter, body),
+            },
+            ExprKind::Break { label, value } => {
+                let frame = self.frame(label.as_ref())?;
+                if let Some(v) = value {
+                    let v = self.expr(v)?;
+                    if let Some(result) = self.loops[frame].result {
+                        self.assign(Place::local(result), Rvalue::Use(v));
+                    }
+                }
+                let target = self.loops[frame].break_to;
+                let depth = self.loops[frame].depth;
+                self.drop_scopes_from(depth);
+                self.goto(target);
+                self.unreachable_continuation();
+                Ok(Operand::unit())
+            }
+            ExprKind::Continue { label } => {
+                let frame = self.frame(label.as_ref())?;
+                let target = self.loops[frame].continue_to;
+                let depth = self.loops[frame].depth;
+                self.drop_scopes_from(depth);
+                self.goto(target);
+                self.unreachable_continuation();
+                Ok(Operand::unit())
+            }
+            ExprKind::Return(value) => {
+                if let Some(v) = value {
+                    let v = self.expr(v)?;
+                    if has_value(&self.locals[self.ret_local.index()].ty) {
+                        self.assign(Place::local(self.ret_local), Rvalue::Use(v));
+                    }
+                }
+                self.drop_scopes_from(0);
+                self.terminate(Terminator::Return);
+                self.unreachable_continuation();
+                Ok(Operand::unit())
+            }
+            ExprKind::Block { label: Some(_), .. } => Err("uses a labeled block".to_owned()),
+            ExprKind::Struct { path, fields, base } => {
+                if base.is_some() {
+                    return Err("uses `..` in a struct expression".to_owned());
+                }
+                let def = self
+                    .path_def(path)
+                    .ok_or("builds a struct that isn't defined in this file")?;
+                let kind = self
+                    .constructor(def)
+                    .ok_or("builds a struct it can't lay out")?;
+                let mut values = Vec::new();
+                for f in fields {
+                    let v = match &f.value {
+                        Some(v) => self.expr(v)?,
+                        // Shorthand `Point { x }` uses the variable `x`.
+                        None => {
+                            let var = self
+                                .res
+                                .def_at(f.name.span.start)
+                                .and_then(|d| self.vars.get(&d).copied())
+                                .ok_or("uses a shorthand field it can't resolve")?;
+                            Operand::Copy(Place::local(var))
+                        }
+                    };
+                    values.push((f.name.name.clone(), v));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, values)))
+            }
+            ExprKind::Index { .. } => Ok(Operand::Copy(self.place(e)?)),
+            ExprKind::Ref { mutability, expr } => {
+                let m = *mutability == ast::Mutability::Mut;
+                // `&v[a..b]`: a slice.
+                if let ExprKind::Index { expr: base, index } = &expr.kind
+                    && matches!(index.kind, ExprKind::Range { .. })
+                {
+                    let saved = std::mem::replace(&mut self.writing, m);
+                    let r = self.range_slice(base, index, m, ty);
+                    self.writing = saved;
+                    return r;
+                }
+                let saved = std::mem::replace(&mut self.writing, m);
+                let place = self.place_or_temp(expr);
+                self.writing = saved;
+                let place = place?;
+                Ok(self.rvalue_temp(ty, Rvalue::Ref(m, place)))
+            }
+            ExprKind::Match { scrutinee, arms } => self.match_expr(scrutinee, arms, ty),
+            ExprKind::Closure(_) => {
+                let id = e.span.start;
+                let info = self
+                    .types
+                    .closures
+                    .get(&id)
+                    .ok_or("has an untyped closure")?
+                    .clone();
+                let mut fields = Vec::new();
+                for (i, capture) in info.captures.iter().enumerate() {
+                    let place = match (self.vars.get(&capture.def), self.captured.get(&capture.def))
+                    {
+                        (Some(&local), _) => Place::local(local),
+                        (None, Some(place)) => place.clone(),
+                        (None, None) => return Err("captures a variable it can't find".to_owned()),
+                    };
+                    use oxeon_types::check::CaptureMode;
+                    let value = match capture.mode {
+                        CaptureMode::Value => Operand::Copy(place),
+                        mode => {
+                            let m = mode == CaptureMode::Mut;
+                            let ty = self
+                                .types
+                                .normalize(&capture.stored_ty().subst(&self.subst));
+                            self.rvalue_temp(ty, Rvalue::Ref(m, place))
+                        }
+                    };
+                    fields.push((i.to_string(), value));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Closure(id), fields)))
+            }
+            // Panicking stops the program: the host gets the message, then
+            // the call traps.
+            ExprKind::MacroCall(ast::MacroCall {
+                path,
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Panic => {
+                let name = path.segments.last().map_or("", |s| s.ident.name.as_str());
+                let prefix = match name {
+                    "unreachable" => "internal error: entered unreachable code",
+                    "todo" => "not yet implemented",
+                    "unimplemented" => "not implemented",
+                    _ if f.pieces.is_empty() => "explicit panic",
+                    _ => "",
+                };
+                let mut out = LogArgs::default();
+                out.text(prefix);
+                if !prefix.is_empty() && !f.pieces.is_empty() {
+                    out.text(": ");
+                }
+                self.format_pieces(&f.pieces, &f.args, &mut out)?;
+                self.panic(out, e.span);
+                Ok(Operand::unit())
+            }
+            // `assert!(cond, ..)`: panics with the message unless `cond`.
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Assert => {
+                let (cond, args) = f
+                    .args
+                    .split_last()
+                    .ok_or("uses `assert!` without a condition")?;
+                let ok = self.expr(cond)?;
+                let good = self.new_block();
+                let bad = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: ok,
+                    targets: vec![(0, bad)],
+                    otherwise: good,
+                });
+                self.current = bad;
+                let mut out = LogArgs::default();
+                self.format_pieces(&f.pieces, args, &mut out)?;
+                self.panic(out, e.span);
+                self.current = good;
+                Ok(Operand::unit())
+            }
+            // `assert_eq!(a, b, ..)` and `assert_ne!`: compares them once, and
+            // panics with both, as `{:?}`, as Rust does.
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if matches!(f.level, format::Level::AssertEq | format::Level::AssertNe) => {
+                let n = f.args.len();
+                if n < 2 {
+                    return Err("uses `assert_eq!` without two values".to_owned());
+                }
+                let (message_args, operands) = f.args.split_at(n - 2);
+                let mut sides = Vec::new();
+                for side in operands {
+                    let mut place = self.place_or_temp(side)?;
+                    let mut ty = self.ty(side)?;
+                    // Down to a `&str` (text compares through it), or a value.
+                    while let Ty::Ref(_, inner) = ty.clone()
+                        && !matches!(*inner, Ty::Str | Ty::Slice(_))
+                    {
+                        place.projection.push(Projection::Deref);
+                        ty = *inner;
+                    }
+                    sides.push((place, ty));
+                }
+                let (mut a, mut ty) = sides[0].clone();
+                let (mut b, bty) = sides[1].clone();
+                // `assert_eq!(name, "bob")`: a `String` with text.
+                if self.text_pair(&ty, &bty) {
+                    a = self.text_place(a, &ty)?;
+                    b = self.text_place(b, &bty)?;
+                    ty = Ty::Ref(false, Box::new(Ty::Str));
+                }
+                let equal = self.eq_places(a.clone(), b.clone(), &ty)?;
+                let eq = f.level == format::Level::AssertEq;
+                let good = self.new_block();
+                let bad = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: equal,
+                    targets: vec![(u128::from(eq), good)],
+                    otherwise: bad,
+                });
+                self.current = bad;
+                let mut out = LogArgs::default();
+                out.text(if eq {
+                    "assertion `left == right` failed"
+                } else {
+                    "assertion `left != right` failed"
+                });
+                if !f.pieces.is_empty() {
+                    out.text(": ");
+                    self.format_pieces(&f.pieces, message_args, &mut out)?;
+                }
+                let debug = format::Spec {
+                    kind: format::Kind::Debug,
+                    ..format::Spec::default()
+                };
+                out.text("\n  left: ");
+                self.log_value(a, &ty, &debug, 0, &mut out)?;
+                out.text("\n right: ");
+                self.log_value(b, &ty, &debug, 0, &mut out)?;
+                self.panic(out, e.span);
+                self.current = good;
+                Ok(Operand::unit())
+            }
+            // `write!(f, ..)`: the text, as `format!` makes it, written to
+            // the `Formatter` (the macro's last argument).
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Write => {
+                let (dest, args) = f
+                    .args
+                    .split_last()
+                    .ok_or("uses `write!` without a destination")?;
+                let text = self.format_string(&f.pieces, args)?;
+                let string_ty = self.locals[match &text {
+                    Operand::Copy(p) => p.local.index(),
+                    _ => return Err("uses `write!` without `String`".to_owned()),
+                }]
+                .ty
+                .clone();
+                let Operand::Copy(text_place) = text else {
+                    unreachable!("checked above")
+                };
+                let r = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(string_ty)),
+                    Rvalue::Ref(false, text_place),
+                );
+                let s = self.as_str(r)?;
+                let formatter = self.lang(LangItem::Formatter, "fmt::Formatter")?;
+                let dest_ty = self.ty(dest)?;
+                let mut inner = &dest_ty;
+                while let Ty::Ref(_, t) = inner {
+                    inner = t;
+                }
+                let owner = match inner {
+                    Ty::Adt(d, _) => *d,
+                    _ => {
+                        return Err(
+                            "uses `write!` into something that isn't a `fmt::Write`".to_owned()
+                        );
+                    }
+                };
+                if owner == formatter {
+                    let dest = self.expr(dest)?;
+                    let write_str = self.method_of(formatter, "write_str")?;
+                    return Ok(self.call_with(write_str, Vec::new(), vec![dest, s], ty));
+                }
+                // `write!(s, ..)` on a `String`: its `fmt::Write::write_str`,
+                // with `&mut s` as Rust's method call takes it.
+                let dest = if matches!(dest_ty, Ty::Ref(..)) {
+                    self.expr(dest)?
+                } else {
+                    let place = self.place(dest)?;
+                    self.rvalue_temp(
+                        Ty::Ref(true, Box::new(dest_ty.clone())),
+                        Rvalue::Ref(true, place),
+                    )
+                };
+                let write_str = self.method_of(owner, "write_str")?;
+                Ok(self.call_with(write_str, Vec::new(), vec![dest, s], ty))
+            }
+            // `format!`: the host fills in the message and puts the text on
+            // the heap; it becomes a `String`.
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Format => {
+                let mut out = LogArgs::default();
+                self.format_pieces(&f.pieces, &f.args, &mut out)?;
+                let site = format::Site {
+                    level: format::Level::Format,
+                    pieces: out.pieces,
+                    span: None,
+                };
+                let kinds = out.kinds;
+                let bits = self.host_call(
+                    HostFn::Log { site, kinds },
+                    out.operands,
+                    Ty::Int(IntTy::U64),
+                );
+                let Ty::Adt(string_def, _) = &ty else {
+                    return Err("uses `format!` without `String`".to_owned());
+                };
+                let from = self.method_of(*string_def, "from_host_text")?;
+                Ok(self.call_with(from, Vec::new(), vec![bits], ty))
+            }
+            ExprKind::MacroCall(ast::MacroCall {
+                path,
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) => {
+                // `println!` ends its line; `print!` doesn't.
+                let name = path.segments.last().map_or("", |s| s.ident.name.as_str());
+                let line = matches!(name, "println" | "eprintln");
+                self.log_macro(f.level, &f.pieces, &f.args, line)
+            }
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(args), ..
+            }) => self.vec_macro(e, args),
+            ExprKind::MacroCall(m) => Err(format!(
+                "calls the macro `{}!`",
+                m.path.segments.last().map_or("", |s| s.ident.name.as_str())
+            )),
+            ExprKind::Tuple(es) if !es.is_empty() => {
+                let mut fields = Vec::new();
+                for (i, e) in es.iter().enumerate() {
+                    fields.push((i.to_string(), self.expr(e)?));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Tuple, fields)))
+            }
+            ExprKind::Tuple(_) => Ok(Operand::unit()),
+            // `[a, b, c]`: laid out like a tuple.
+            ExprKind::Array(es) => {
+                let mut fields = Vec::new();
+                for (i, e) in es.iter().enumerate() {
+                    fields.push((i.to_string(), self.expr(e)?));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Tuple, fields)))
+            }
+            // `[x; n]`: `n` copies of `x`.
+            ExprKind::ArrayRepeat { value, .. } => {
+                let Ty::Array(elem, n) = ty.clone() else {
+                    return Err("builds an array of an unknown type".to_owned());
+                };
+                let n = Self::array_len(n)?;
+                let v = self.expr(value)?;
+                let x = self.temp((*elem).clone());
+                self.assign(Place::local(x), Rvalue::Use(v));
+                if n <= 16 {
+                    let fields = (0..n)
+                        .map(|i| (i.to_string(), Operand::Copy(Place::local(x))))
+                        .collect();
+                    return Ok(
+                        self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Tuple, fields))
+                    );
+                }
+                // A loop storing `x` in each element.
+                let arr = self.temp(ty.clone());
+                let usize_ty = Ty::Int(IntTy::Usize);
+                let base = self.rvalue_temp(
+                    Ty::Ref(true, Box::new(ty)),
+                    Rvalue::Ref(true, Place::local(arr)),
+                );
+                self.count_loop(n, |b, i| {
+                    let r = b.intrinsic_call(
+                        Intrinsic::ElementRef((*elem).clone()),
+                        vec![base.clone(), i],
+                        Ty::Ref(true, elem.clone()),
+                    );
+                    let r_local = b.temp(Ty::Ref(true, elem.clone()));
+                    b.assign(Place::local(r_local), Rvalue::Use(r));
+                    let mut target = Place::local(r_local);
+                    target.projection.push(Projection::Deref);
+                    b.assign(target, Rvalue::Use(Operand::Copy(Place::local(x))));
+                    Ok(())
+                })?;
+                let _ = usize_ty;
+                Ok(Operand::Copy(Place::local(arr)))
+            }
+            // A range as a value: the prelude's `Range`, `RangeInclusive`,
+            // `RangeFrom`, `RangeTo`, `RangeToInclusive` or `RangeFull`.
+            ExprKind::Range {
+                start,
+                end,
+                inclusive,
+            } => {
+                let Ty::Adt(def, _) = ty.clone() else {
+                    return Err("uses a range outside a `for` loop".to_owned());
+                };
+                let mut fields = Vec::new();
+                if let Some(start) = start {
+                    fields.push(("start".to_owned(), self.expr(start)?));
+                }
+                if let Some(end) = end {
+                    fields.push(("end".to_owned(), self.expr(end)?));
+                }
+                if *inclusive && start.is_some() && end.is_some() {
+                    fields.push(("exhausted".to_owned(), Self::int_const(Ty::Bool, 0)));
+                }
+                Ok(self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Struct(def), fields)))
+            }
+            ExprKind::Let { .. } => Err("uses `let` in a condition".to_owned()),
+            ExprKind::Try(inner) => self.try_expr(inner, e.span),
+            ExprKind::Await(_) | ExprKind::Async { .. } => Err("uses `async`".to_owned()),
+        }
+    }
+
+    /// Whether a callee names a function (or constructor) itself, rather
+    /// than a variable holding one.
+    pub(super) fn names_function(&self, func: &ast::Expr) -> bool {
+        let ExprKind::Path(path) = &func.kind else {
+            return false;
+        };
+        !matches!(
+            self.path_def(path).map(|d| self.res.def(d).kind),
+            Some(DefKind::Local | DefKind::Param)
+        )
+    }
+
+    pub(super) fn lit(&mut self, lit: &ast::Lit, ty: Ty) -> Result<Operand> {
+        let value = match lit.kind {
+            LitKind::Bool => ConstValue::Int(u128::from(lit.text == "true")),
+            LitKind::Char => ConstValue::Int(u128::from(
+                unescape_char(&lit.text).ok_or("uses a character literal it can't read")? as u32,
+            )),
+            LitKind::Byte => ConstValue::Int(u128::from(
+                unescape_char(lit.text.trim_start_matches('b'))
+                    .ok_or("uses a byte literal it can't read")? as u32,
+            )),
+            LitKind::Int => ConstValue::Int(
+                parse_int(&lit.text).ok_or("uses an integer literal it can't read")?,
+            ),
+            LitKind::Float => {
+                let digits: String = lit
+                    .text
+                    .trim_end_matches("f32")
+                    .trim_end_matches("f64")
+                    .replace('_', "");
+                ConstValue::Float(
+                    digits
+                        .parse()
+                        .map_err(|_| "uses a float literal it can't read")?,
+                )
+            }
+            LitKind::Str | LitKind::ByteStr => return Err("uses a string".to_owned()),
+        };
+        Ok(Operand::Const(Constant { ty, value }))
+    }
+
+    pub(super) fn path(&mut self, path: &ast::Path, ty: &Ty) -> Result<Operand> {
+        if let Some(c) = int_limit(path) {
+            return Ok(Operand::Const(c));
+        }
+        // A function as a value has no runtime value: its type says which
+        // function it is.
+        if let Ty::FnDef(..) = ty
+            && !matches!(
+                self.path_def(path).map(|d| self.res.def(d).kind),
+                Some(DefKind::Local | DefKind::Param)
+            )
+        {
+            return Ok(Operand::Const(Constant {
+                ty: ty.clone(),
+                value: ConstValue::Unit,
+            }));
+        }
+        let def = self
+            .path_def(path)
+            .ok_or("uses a name from outside this file")?;
+        match self.res.def(def).kind {
+            DefKind::Local | DefKind::Param => {
+                if let Some(place) = self.captured.get(&def) {
+                    return Ok(Operand::Copy(place.clone()));
+                }
+                let local = *self
+                    .vars
+                    .get(&def)
+                    .ok_or("uses a variable it can't store")?;
+                Ok(Operand::Copy(Place::local(local)))
+            }
+            DefKind::Const | DefKind::AssocConst => {
+                let value = *self
+                    .consts
+                    .get(&def)
+                    .ok_or("uses a constant without a value")?;
+                if !self.inlining.insert(def) {
+                    return Err("uses a constant that refers to itself".to_owned());
+                }
+                let result = self.expr(value);
+                self.inlining.remove(&def);
+                result
+            }
+            DefKind::Struct | DefKind::Variant
+                if self.adts.fields_of(def).is_some_and(|f| f.is_empty()) =>
+            {
+                let kind = self.constructor(def).expect("has fields");
+                Ok(self.rvalue_temp(ty.clone(), Rvalue::Aggregate(kind, Vec::new())))
+            }
+            _ => Err(format!("uses `{}` as a value", self.res.def(def).name)),
+        }
+    }
+
+    /// How to build a value of the struct or variant `def`.
+    pub(super) fn constructor(&self, def: DefId) -> Option<AggregateKind> {
+        if self.adts.structs.contains_key(&def) {
+            return Some(AggregateKind::Struct(def));
+        }
+        let (_, index) = self.adts.variants.get(&def)?;
+        Some(AggregateKind::Variant(def, *index))
+    }
+
+    /// The type of a method's `self` parameter.
+    pub(super) fn self_ty(&self, method: DefId) -> Option<Ty> {
+        // From the signature: `&self`, `&mut self` or `self`.
+        match self.self_refs.get(&method)? {
+            Some(m) => Some(Ty::Ref(*m, Box::new(Ty::Unknown))),
+            None => Some(Ty::Unknown),
+        }
+    }
+
+    pub(super) fn vec_macro(&mut self, e: &ast::Expr, args: &ast::MacroArgs) -> Result<Operand> {
+        let vec_ty = self.ty(e)?;
+        let Ty::Adt(vec_def, targs) = &vec_ty else {
+            return Err("builds a `Vec` without knowing its type".to_owned());
+        };
+        let (vec_def, elem) = (*vec_def, targs[0].clone());
+        let method = |name: &str| {
+            self.res
+                .defs
+                .iter()
+                .position(|d| d.parent == Some(vec_def) && d.name == name)
+                .map(|i| DefId(i as u32))
+                .ok_or_else(|| format!("builds a `Vec`, but `Vec::{name}` is missing"))
+        };
+        let (with_capacity, push) = (method("with_capacity")?, method("push")?);
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let v = self.temp(vec_ty.clone());
+        let push_value = |b: &mut Self, value: Operand| {
+            let r = b.rvalue_temp(
+                Ty::Ref(true, Box::new(vec_ty.clone())),
+                Rvalue::Ref(true, Place::local(v)),
+            );
+            b.call_with(push, vec![elem.clone()], vec![r, value], Ty::Unit);
+        };
+        match args {
+            ast::MacroArgs::List(es) => {
+                let cap = Self::int_const(usize_ty, es.len() as u128);
+                let new =
+                    self.call_with(with_capacity, vec![elem.clone()], vec![cap], vec_ty.clone());
+                self.assign(Place::local(v), Rvalue::Use(new));
+                for e in es {
+                    let value = self.expr(e)?;
+                    push_value(self, value);
+                }
+            }
+            ast::MacroArgs::Format(_) => unreachable!("lowered by `log_macro`"),
+            ast::MacroArgs::Repeat { value, count } => {
+                let value = self.expr(value)?;
+                let x = self.temp(elem.clone());
+                self.assign(Place::local(x), Rvalue::Use(value));
+                let count = self.expr(count)?;
+                let n = self.temp(usize_ty.clone());
+                self.assign(Place::local(n), Rvalue::Use(count));
+                let new = self.call_with(
+                    with_capacity,
+                    vec![elem.clone()],
+                    vec![Operand::Copy(Place::local(n))],
+                    vec_ty.clone(),
+                );
+                self.assign(Place::local(v), Rvalue::Use(new));
+                let i = self.temp(usize_ty.clone());
+                self.assign(
+                    Place::local(i),
+                    Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
+                );
+                let header = self.new_block();
+                let body = self.new_block();
+                let exit = self.new_block();
+                self.goto(header);
+                self.current = header;
+                let more = self.rvalue_temp(
+                    Ty::Bool,
+                    Rvalue::Binary(
+                        BinaryOp::Lt,
+                        Operand::Copy(Place::local(i)),
+                        Operand::Copy(Place::local(n)),
+                    ),
+                );
+                self.terminate(Terminator::SwitchInt {
+                    discr: more,
+                    targets: vec![(0, exit)],
+                    otherwise: body,
+                });
+                self.current = body;
+                push_value(self, Operand::Copy(Place::local(x)));
+                self.assign(
+                    Place::local(i),
+                    Rvalue::Binary(
+                        BinaryOp::Add,
+                        Operand::Copy(Place::local(i)),
+                        Self::int_const(usize_ty, 1),
+                    ),
+                );
+                self.goto(header);
+                self.current = exit;
+            }
+        }
+        Ok(Operand::Copy(Place::local(v)))
+    }
+}
