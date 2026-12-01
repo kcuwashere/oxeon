@@ -27,6 +27,7 @@ pub fn core_prelude() -> &'static str {
         text.push_str(&text_impls());
         text.push_str(CONVERT);
         text.push_str(&primitive_conversions());
+        text.push_str(&integer_try_conversions());
         text.push_str(STD);
         text
     })
@@ -854,6 +855,23 @@ pub trait From<T> {
 pub trait Into<T> {
     fn into(self) -> T;
 }
+/// A conversion that can fail: `u8::try_from(300)` is an `Err`.
+pub trait TryFrom<T> {
+    type Error;
+    fn try_from(value: T) -> Result<Self, Self::Error>;
+}
+/// `x.try_into()`: the other side of `TryFrom`.
+pub trait TryInto<T> {
+    type Error;
+    fn try_into(self) -> Result<T, Self::Error>;
+}
+/// Why an integer didn't fit the type it was converted to: too big
+/// (`PosOverflow`) or too small (`NegOverflow`), as Rust's `Debug` shows.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct TryFromIntError(IntErrorKind);
+/// What was wrong with an integer.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
 "#;
 
 /// Rust's lossless `From` conversions between primitive types (`i64::from(x)`
@@ -896,6 +914,26 @@ fn primitive_conversions() -> String {
     out
 }
 
+/// `TryFrom` between every two integer types, as Rust has it: `Err` when
+/// the value doesn't fit. (`x.try_into()` goes through the target's
+/// `try_from`, as `into` goes through `from`.)
+fn integer_try_conversions() -> String {
+    let mut out = String::new();
+    for (from, _, _) in INTEGERS {
+        for (to, _, _) in INTEGERS {
+            if from == to {
+                continue;
+            }
+            out.push_str(&format!(
+                "impl TryFrom<{from}> for {to} {{ type Error = TryFromIntError; \
+                 fn try_from(v: {from}) -> Result<{to}, TryFromIntError> {{ \
+                 let r = v as {to}; if r as {from} == v && (v < 0) == (r < 0) {{ Ok(r) }} else if v < 0 {{ Err(TryFromIntError(IntErrorKind::NegOverflow)) }} else {{ Err(TryFromIntError(IntErrorKind::PosOverflow)) }} }} }}\n"
+            ));
+        }
+    }
+    out
+}
+
 /// `to_string` for numbers, `bool` and `char`, and `parse` for integers.
 fn text_impls() -> String {
     let mut t = String::new();
@@ -918,11 +956,11 @@ fn text_impls() -> String {
                 "neg = first == 45;",
                 format!(
                     "if neg {{\n\
-                         if v < ({ty}::MIN + d) / 10 {{ return Err(ParseIntError::NegOverflow); }}\n\
-                         v = v * 10 - d;\n\
+                         if v < ({ty}::MIN + d) / r {{ return Err(ParseIntError::NegOverflow); }}\n\
+                         v = v * r - d;\n\
                      }} else {{\n\
-                         if v > ({ty}::MAX - d) / 10 {{ return Err(ParseIntError::PosOverflow); }}\n\
-                         v = v * 10 + d;\n\
+                         if v > ({ty}::MAX - d) / r {{ return Err(ParseIntError::PosOverflow); }}\n\
+                         v = v * r + d;\n\
                      }}"
                 ),
             )
@@ -930,15 +968,22 @@ fn text_impls() -> String {
             (
                 "if first == 45 { return Err(ParseIntError::InvalidDigit); }",
                 format!(
-                    "if v > ({ty}::MAX - d) / 10 {{ return Err(ParseIntError::PosOverflow); }}\n\
-                     v = v * 10 + d;"
+                    "if v > ({ty}::MAX - d) / r {{ return Err(ParseIntError::PosOverflow); }}\n\
+                     v = v * r + d;"
                 ),
             )
         };
         t += &format!(
             "\nimpl FromStr for {ty} {{\n\
              type Err = ParseIntError;\n\
-             fn from_str(s: &str) -> Result<{ty}, ParseIntError> {{\n\
+             fn from_str(s: &str) -> Result<{ty}, ParseIntError> {{ {ty}::from_str_radix(s, 10) }}\n\
+             }}\n\
+             impl {ty} {{\n\
+             /// The number written in `s` in base `radix` (2 to 36; digits past 9 are\n\
+             /// letters, either case), with an optional sign: `{ty}::from_str_radix(\"ff\", 16)`.\n\
+             pub fn from_str_radix(s: &str, radix: u32) -> Result<{ty}, ParseIntError> {{\n\
+                 if radix < 2 || radix > 36 {{ panic!(\"from_str_radix_int: must lie in the range `[2, 36]`\"); }}\n\
+                 let r = radix as {ty};\n\
                  let p = __str_ptr(s);\n\
                  let n = __str_len(s);\n\
                  if n == 0 {{ return Err(ParseIntError::Empty); }}\n\
@@ -953,8 +998,9 @@ fn text_impls() -> String {
                  let mut v: {ty} = 0;\n\
                  while i < n {{\n\
                      let b = text::byte(p + i);\n\
-                     if b < 48 || b > 57 {{ return Err(ParseIntError::InvalidDigit); }}\n\
-                     let d = (b - 48) as {ty};\n\
+                     let digit: u32 = if b >= 48 && b <= 57 {{ (b - 48) as u32 }} else if b >= 97 && b <= 122 {{ (b - 87) as u32 }} else if b >= 65 && b <= 90 {{ (b - 55) as u32 }} else {{ 99 }};\n\
+                     if digit >= radix {{ return Err(ParseIntError::InvalidDigit); }}\n\
+                     let d = digit as {ty};\n\
                      {accumulate}\n\
                      i += 1;\n\
                  }}\n\
@@ -1047,6 +1093,7 @@ fn integer_methods(ty: &str, bits: u32, signed: bool) -> String {
          pub fn is_power_of_two(self) -> bool { self != 0 && (self & (self - 1)) == 0 }\n"
             .to_owned()
     };
+    let checked = checked_methods(ty, bits, signed, &unsigned);
     format!(
         "\nimpl {ty} {{\n\
          /// The number of ones in its binary representation.\n\
@@ -1081,8 +1128,163 @@ fn integer_methods(ty: &str, bits: u32, signed: bool) -> String {
          /// Multiplication that wraps around on overflow.\n\
          pub fn wrapping_mul(self, rhs: {ty}) -> {ty} {{ self * rhs }}\n\
          {signed_methods}\
+         {checked}\
          }}\n"
     )
+}
+
+/// Rust's checked, saturating, overflowing and Euclidean arithmetic, and
+/// byte conversions, for an integer type (`unsigned` is the unsigned type
+/// of its width). Plain arithmetic wraps, so these find overflow from the
+/// wrapped result.
+fn checked_methods(ty: &str, bits: u32, signed: bool, unsigned: &str) -> String {
+    let n = (bits / 8) as usize;
+    let le: Vec<String> = (0..n)
+        .map(|i| format!("(self >> {}) as u8", i * 8))
+        .collect();
+    let be: Vec<String> = (0..n)
+        .rev()
+        .map(|i| format!("(self >> {}) as u8", i * 8))
+        .collect();
+    let from_le: Vec<String> = (0..n)
+        .map(|i| format!("((bytes[{i}] as {unsigned}) << {})", i * 8))
+        .collect();
+    let from_be: Vec<String> = (0..n)
+        .map(|i| format!("((bytes[{}] as {unsigned}) << {})", n - 1 - i, i * 8))
+        .collect();
+    let (le, be, from_le, from_be) = (
+        le.join(", "),
+        be.join(", "),
+        from_le.join(" | "),
+        from_be.join(" | "),
+    );
+    let mut out = format!(
+        "    /// The bytes, least significant first.\n\
+         pub fn to_le_bytes(self) -> [u8; {n}] {{ [{le}] }}\n\
+         /// The bytes, most significant first.\n\
+         pub fn to_be_bytes(self) -> [u8; {n}] {{ [{be}] }}\n\
+         /// The bytes in this machine's order (WebAssembly's: least significant first).\n\
+         pub fn to_ne_bytes(self) -> [u8; {n}] {{ self.to_le_bytes() }}\n\
+         /// The number whose bytes, least significant first, are `bytes`.\n\
+         pub fn from_le_bytes(bytes: [u8; {n}]) -> {ty} {{ ({from_le}) as {ty} }}\n\
+         /// The number whose bytes, most significant first, are `bytes`.\n\
+         pub fn from_be_bytes(bytes: [u8; {n}]) -> {ty} {{ ({from_be}) as {ty} }}\n\
+         /// The number whose bytes, in this machine's order, are `bytes`.\n\
+         pub fn from_ne_bytes(bytes: [u8; {n}]) -> {ty} {{ {ty}::from_le_bytes(bytes) }}\n\
+         /// The sum, or `None` if it overflows.\n\
+         pub fn checked_add(self, rhs: {ty}) -> Option<{ty}> {{ let r = self.wrapping_add(rhs); if {add_over} {{ None }} else {{ Some(r) }} }}\n\
+         /// The difference, or `None` if it overflows.\n\
+         pub fn checked_sub(self, rhs: {ty}) -> Option<{ty}> {{ let r = self.wrapping_sub(rhs); if {sub_over} {{ None }} else {{ Some(r) }} }}\n\
+         /// The product, or `None` if it overflows.\n\
+         pub fn checked_mul(self, rhs: {ty}) -> Option<{ty}> {{\n\
+             if self == 0 || rhs == 0 {{ return Some(0); }}\n\
+             {mul_min}\
+             let r = self.wrapping_mul(rhs);\n\
+             if r / rhs != self {{ None }} else {{ Some(r) }}\n\
+         }}\n\
+         /// The quotient, or `None` for a zero divisor{div_note}.\n\
+         pub fn checked_div(self, rhs: {ty}) -> Option<{ty}> {{ if rhs == 0 {div_min}{{ None }} else {{ Some(self / rhs) }} }}\n\
+         /// The remainder, or `None` for a zero divisor{div_note}.\n\
+         pub fn checked_rem(self, rhs: {ty}) -> Option<{ty}> {{ if rhs == 0 {div_min}{{ None }} else {{ Some(self % rhs) }} }}\n\
+         /// `self` to the power `exp`, or `None` if it overflows.\n\
+         pub fn checked_pow(self, exp: u32) -> Option<{ty}> {{\n\
+             let mut acc: {ty} = 1;\n\
+             let mut i = 0;\n\
+             while i < exp {{ acc = match acc.checked_mul(self) {{ Some(v) => v, None => return None }}; i += 1; }}\n\
+             Some(acc)\n\
+         }}\n\
+         /// The sum, stopping at the type's bounds.\n\
+         pub fn saturating_add(self, rhs: {ty}) -> {ty} {{ match self.checked_add(rhs) {{ Some(v) => v, None => {add_sat} }} }}\n\
+         /// The difference, stopping at the type's bounds.\n\
+         pub fn saturating_sub(self, rhs: {ty}) -> {ty} {{ match self.checked_sub(rhs) {{ Some(v) => v, None => {sub_sat} }} }}\n\
+         /// The product, stopping at the type's bounds.\n\
+         pub fn saturating_mul(self, rhs: {ty}) -> {ty} {{ match self.checked_mul(rhs) {{ Some(v) => v, None => {mul_sat} }} }}\n\
+         /// The wrapped sum, and whether it overflowed.\n\
+         pub fn overflowing_add(self, rhs: {ty}) -> ({ty}, bool) {{ (self.wrapping_add(rhs), self.checked_add(rhs).is_none()) }}\n\
+         /// The wrapped difference, and whether it overflowed.\n\
+         pub fn overflowing_sub(self, rhs: {ty}) -> ({ty}, bool) {{ (self.wrapping_sub(rhs), self.checked_sub(rhs).is_none()) }}\n\
+         /// The wrapped product, and whether it overflowed.\n\
+         pub fn overflowing_mul(self, rhs: {ty}) -> ({ty}, bool) {{ (self.wrapping_mul(rhs), self.checked_mul(rhs).is_none()) }}\n\
+         /// The negation, wrapping around (`MIN` stays `MIN`).\n\
+         pub fn wrapping_neg(self) -> {ty} {{ ({ty}::MIN ^ {ty}::MIN).wrapping_sub(self) }}\n\
+         /// The distance between the two, always positive.\n\
+         pub fn abs_diff(self, other: {ty}) -> {unsigned} {{ if self > other {{ (self as {unsigned}).wrapping_sub(other as {unsigned}) }} else {{ (other as {unsigned}).wrapping_sub(self as {unsigned}) }} }}\n\
+         /// The base-2 logarithm, rounded down. Panics for 0{neg_note}.\n\
+         pub fn ilog2(self) -> u32 {{ if self <= 0 {{ panic!(\"argument of integer logarithm must be positive\"); }} {bits} - 1 - self.leading_zeros() }}\n\
+         /// The base-10 logarithm, rounded down. Panics for 0{neg_note}.\n\
+         pub fn ilog10(self) -> u32 {{ if self <= 0 {{ panic!(\"argument of integer logarithm must be positive\"); }} let mut v = self; let mut n = 0; while v >= 10 {{ v = v / 10; n += 1; }} n }}\n\
+         /// The quotient rounded so that the remainder is never negative.\n\
+         pub fn div_euclid(self, rhs: {ty}) -> {ty} {{ let q = self / rhs; if self % rhs < 0 {{ if rhs > 0 {{ q - 1 }} else {{ q + 1 }} }} else {{ q }} }}\n\
+         /// The remainder, never negative: `(-7i32).rem_euclid(3)` is 2.\n\
+         pub fn rem_euclid(self, rhs: {ty}) -> {ty} {{ let r = self % rhs; if r < 0 {{ if rhs < 0 {{ r.wrapping_sub(rhs) }} else {{ r.wrapping_add(rhs) }} }} else {{ r }} }}\n",
+        add_over = if signed {
+            "((self ^ r) & (rhs ^ r)) < 0"
+        } else {
+            "r < self"
+        },
+        sub_over = if signed {
+            "((self ^ rhs) & (self ^ r)) < 0"
+        } else {
+            "rhs > self"
+        },
+        mul_min = if signed {
+            format!(
+                "if (self == -1 && rhs == {ty}::MIN) || (rhs == -1 && self == {ty}::MIN) {{ return None; }}\n"
+            )
+        } else {
+            String::new()
+        },
+        div_min = if signed {
+            format!("|| (self == {ty}::MIN && rhs == -1) ")
+        } else {
+            String::new()
+        },
+        div_note = if signed { " or for `MIN / -1`" } else { "" },
+        add_sat = if signed {
+            format!("if rhs > 0 {{ {ty}::MAX }} else {{ {ty}::MIN }}")
+        } else {
+            format!("{ty}::MAX")
+        },
+        sub_sat = if signed {
+            format!("if rhs < 0 {{ {ty}::MAX }} else {{ {ty}::MIN }}")
+        } else {
+            "0".to_owned()
+        },
+        mul_sat = if signed {
+            format!("if (self < 0) != (rhs < 0) {{ {ty}::MIN }} else {{ {ty}::MAX }}")
+        } else {
+            format!("{ty}::MAX")
+        },
+        neg_note = if signed { " and negative numbers" } else { "" },
+    );
+    if signed {
+        out += &format!(
+            "    /// The negation, or `None` for `MIN`.\n\
+             pub fn checked_neg(self) -> Option<{ty}> {{ if self == {ty}::MIN {{ None }} else {{ Some(-self) }} }}\n\
+             /// The absolute value, or `None` for `MIN`.\n\
+             pub fn checked_abs(self) -> Option<{ty}> {{ if self == {ty}::MIN {{ None }} else {{ Some(self.abs()) }} }}\n\
+             /// The absolute value, as the unsigned type (so `MIN` fits).\n\
+             pub fn unsigned_abs(self) -> {unsigned} {{ self.wrapping_abs() as {unsigned} }}\n\
+             /// The absolute value, wrapping (`MIN` stays `MIN`).\n\
+             pub fn wrapping_abs(self) -> {ty} {{ if self < 0 {{ self.wrapping_neg() }} else {{ self }} }}\n"
+        );
+    } else {
+        out += &format!(
+            "    /// The negation, or `None` unless it's 0.\n\
+             pub fn checked_neg(self) -> Option<{ty}> {{ if self == 0 {{ Some(0) }} else {{ None }} }}\n\
+             /// The smallest power of two at least `self` (wrapping to 0 past the largest).\n\
+             pub fn next_power_of_two(self) -> {ty} {{ if self <= 1 {{ return 1; }} let s = {bits} - (self - 1).leading_zeros(); if s >= {bits} {{ 0 }} else {{ (1 as {ty}) << s }} }}\n\
+             /// The smallest power of two at least `self`, or `None` if it doesn't fit.\n\
+             pub fn checked_next_power_of_two(self) -> Option<{ty}> {{ let p = self.next_power_of_two(); if p == 0 {{ None }} else {{ Some(p) }} }}\n"
+        );
+    }
+    out += &format!(
+        "    /// `self << n`, with `n` taken modulo the width.\n\
+         pub fn wrapping_shl(self, n: u32) -> {ty} {{ self << (n % {bits}) }}\n\
+         /// `self >> n`, with `n` taken modulo the width.\n\
+         pub fn wrapping_shr(self, n: u32) -> {ty} {{ self >> (n % {bits}) }}\n"
+    );
+    out
 }
 
 /// Rust's methods on a float type. Where WebAssembly's instruction differs
@@ -1158,6 +1360,9 @@ fn float_methods(ty: &str, bits: &str) -> String {
          pub fn is_sign_negative(self) -> bool {{ __copysign(1.0, self) < 0.0 }}\n\
          /// `1.0 / self`.\n\
          pub fn recip(self) -> {ty} {{ 1.0 / self }}\n\
+         /// `self * a + b`, with the product's rounding error kept (WebAssembly has no\n\
+         /// fused multiply-add instruction).\n\
+         pub fn mul_add(self, a: {ty}, b: {ty}) -> {ty} {{ {mul_add} }}\n\
          /// Radians to degrees.\n\
          pub fn to_degrees(self) -> {ty} {{ self * (180.0 / 3.14159265358979323846264338327950288) }}\n\
          /// Degrees to radians.\n\
@@ -1172,7 +1377,28 @@ fn float_methods(ty: &str, bits: &str) -> String {
          pub fn to_bits(self) -> {bits} {{ __reinterpret(self) }}\n\
          /// The float with these bits.\n\
          pub fn from_bits(v: {bits}) -> {ty} {{ __reinterpret(v) }}\n\
-         }}\n"
+         /// IEEE 754's total order: `-NaN < -inf < .. < -0.0 < 0.0 < .. < inf < NaN`,\n\
+         /// so floats can be sorted with `sort_by(|a, b| a.total_cmp(b))`.\n\
+         pub fn total_cmp(&self, other: &{ty}) -> std::cmp::Ordering {{\n\
+             let mut l = self.to_bits() as {signed}; let mut r = other.to_bits() as {signed};\n\
+             l = l ^ ((((l >> {top}) as {bits}) >> 1) as {signed}); r = r ^ ((((r >> {top}) as {bits}) >> 1) as {signed});\n\
+             l.cmp(&r)\n\
+         }}\n\
+         }}\n",
+        mul_add = if ty == "f32" {
+            // Exact in `f64`: the product of two `f32`s fits.
+            "((self as f64) * (a as f64) + (b as f64)) as f32"
+        } else {
+            // Dekker's product and Knuth's sum: the product's rounding
+            // error, then the sum's.
+            "let p = self * a; if !p.is_finite() || !b.is_finite() || p == 0.0 { return p + b; } \
+             let c = 134217729.0; let s1 = self * c; let xh = s1 - (s1 - self); let xl = self - xh; \
+             let s2 = a * c; let yh = s2 - (s2 - a); let yl = a - yh; \
+             let e = ((xh * yh - p) + xh * yl + xl * yh) + xl * yl; \
+             let s = p + b; let bb = s - p; let t = (p - (s - bb)) + (b - bb); s + (t + e)"
+        },
+        signed = if bits == "u32" { "i32" } else { "i64" },
+        top = if bits == "u32" { 31 } else { 63 },
     )
 }
 

@@ -116,6 +116,12 @@ Not yet: `IntoIterator` (so `flat_map` and `flatten` take iterators, not `Vec`s:
 
 Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. They give the same results as Rust's `libm` crate (`exp2` and `cbrt` within 1 ULP of it).
 
+Integers have Rust's checked, saturating, overflowing and wrapping arithmetic (`checked_add` gives `None` on overflow, `saturating_sub` stops at the type's limit, `overflowing_mul` gives the wrapped value and whether it wrapped), `checked_div`, `checked_pow`, `checked_neg` and `checked_abs`, `unsigned_abs`, `abs_diff`, `ilog2` and `ilog10`, `div_euclid` and `rem_euclid`, `next_power_of_two` (and `checked_`), `wrapping_shl` and `wrapping_shr`, and their bytes: `to_le_bytes`, `to_be_bytes`, `to_ne_bytes` and `from_*_bytes`. `i64::from_str_radix("ff", 16)` reads any base from 2 to 36, as `parse` reads base 10. Plain arithmetic wraps on overflow, as in Rust's release builds.
+
+`TryFrom` and `TryInto` convert between any two integer types, with `Err(TryFromIntError)` when the value doesn't fit: `u8::try_from(300)` and `let b: Result<u8, _> = 300.try_into();`. Your own `impl TryFrom<A> for B` works the same way, with its own `Error` type, and `a.try_into()` uses it.
+
+Floats have `total_cmp` (IEEE 754's total order, for `v.sort_by(|a, b| a.total_cmp(b))`) and `mul_add` (`self * a + b`, with the product's rounding error kept, as close as software gets to Rust's single rounding: WebAssembly has no fused multiply-add).
+
 `f32` and `f64` have Rust's constants (`MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN`), and `std::f32::consts` and `std::f64::consts` have `PI`, `TAU`, `E`, `SQRT_2`, `LN_2` and the rest: `use std::f32::consts::PI;`.
 
 ## Bevy's math types

@@ -1195,7 +1195,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **81 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **94 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1205,7 +1205,7 @@ Of 158 everyday uses of Rust's standard library, **81 work** today. The test sui
 | `str` | 4 of 17 |
 | `String` | 5 of 11 |
 | `char` | 6 of 6 |
-| Numbers | 6 of 19 |
+| Numbers | 19 of 19 |
 | Iterators | 19 of 25 |
 | Collections | 2 of 9 |
 | `std::mem` | 0 of 4 |
@@ -1323,6 +1323,12 @@ Not yet: `IntoIterator` (so `flat_map` and `flatten` take iterators, not `Vec`s:
 ### Numbers
 
 Rust's methods on integers and floats, compiled to WebAssembly instructions where there's one (`count_ones`, `sqrt`, `floor`, `min`, `max`, `copysign`, `to_bits`, ...). Float functions WebAssembly lacks are implemented in software after fdlibm: `sin`, `cos`, `tan`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions. They give the same results as Rust's `libm` crate (`exp2` and `cbrt` within 1 ULP of it).
+
+Integers have Rust's checked, saturating, overflowing and wrapping arithmetic (`checked_add` gives `None` on overflow, `saturating_sub` stops at the type's limit, `overflowing_mul` gives the wrapped value and whether it wrapped), `checked_div`, `checked_pow`, `checked_neg` and `checked_abs`, `unsigned_abs`, `abs_diff`, `ilog2` and `ilog10`, `div_euclid` and `rem_euclid`, `next_power_of_two` (and `checked_`), `wrapping_shl` and `wrapping_shr`, and their bytes: `to_le_bytes`, `to_be_bytes`, `to_ne_bytes` and `from_*_bytes`. `i64::from_str_radix("ff", 16)` reads any base from 2 to 36, as `parse` reads base 10. Plain arithmetic wraps on overflow, as in Rust's release builds.
+
+`TryFrom` and `TryInto` convert between any two integer types, with `Err(TryFromIntError)` when the value doesn't fit: `u8::try_from(300)` and `let b: Result<u8, _> = 300.try_into();`. Your own `impl TryFrom<A> for B` works the same way, with its own `Error` type, and `a.try_into()` uses it.
+
+Floats have `total_cmp` (IEEE 754's total order, for `v.sort_by(|a, b| a.total_cmp(b))`) and `mul_add` (`self * a + b`, with the product's rounding error kept, as close as software gets to Rust's single rounding: WebAssembly has no fused multiply-add).
 
 `f32` and `f64` have Rust's constants (`MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN`), and `std::f32::consts` and `std::f64::consts` have `PI`, `TAU`, `E`, `SQRT_2`, `LN_2` and the rest: `use std::f32::consts::PI;`.
 
@@ -2252,6 +2258,7 @@ Merged, not yet released:
 - `use` and structs and enums (with their derives) inside function bodies.
 - `Option` and `Result` have the rest of Rust's methods: `expect`, `filter`, `or`, `xor`, `and`, `zip`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `get_or_insert(_with)`, `is_none_or`, `map_or_else`, `inspect`, `iter`, `into_iter` (and `for x in option`), `copied`, `cloned`, `transpose`; `Result`'s `is_ok_and`, `is_err_and`, `or_else`, `inspect_err` and `expect` (`message: {error:?}`). Only `unwrap_or_default` is missing.
 - Iterators: `flat_map`, `flatten`, `scan`, `map_while`, `fuse`, `reduce`, `find_map`, `partition` and `is_sorted`; `std::iter::{once, empty, repeat, repeat_with, from_fn, successors}`; a `Vec`'s `iter_mut()` is an iterator (`for_each`, `rev`, `len`); ranges' `contains`, `is_empty`, `start` and `end`.
+- Numbers: integers' `checked_*`, `saturating_*`, `overflowing_*` and `wrapping_*` arithmetic, `abs_diff`, `unsigned_abs`, `ilog2`, `ilog10`, `div_euclid`, `rem_euclid`, `next_power_of_two`, `to_le_bytes`/`to_be_bytes`/`to_ne_bytes` and `from_*_bytes`, and `from_str_radix`; floats' `total_cmp` and `mul_add`. `TryFrom` and `TryInto` between every two integer types (`u8::try_from(300)` is `Err(TryFromIntError(PosOverflow))`), and for your own types: `x.try_into()` uses the target's `TryFrom`.
 - Fixed: the borrow checker missed borrows held inside a struct (an iterator from `v.iter()` or `v.iter_mut()`), so `v.push(..)` while one was alive wasn't refused.
 - The prelude's types meet `Debug` and `Display` bounds: `fn show<T: Debug>(x: T)` takes a `String`, a `Vec` or an `Option`.
 - The standard library page shows how much of Rust's `std` works, from a survey of everyday uses that the test suite checks.

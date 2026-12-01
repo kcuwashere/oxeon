@@ -795,13 +795,14 @@ pub mod std {
     }
     /// Numbers' parsing errors.
     pub mod num {
-        pub use crate::{ParseFloatError, ParseIntError};
+        pub use crate::{IntErrorKind, ParseFloatError, ParseIntError, TryFromIntError};
     }
 
     /// Conversions: `From` and `Into` (also in the prelude).
     pub mod convert {
         pub use crate::From;
         pub use crate::Into;
+        pub use crate::{TryFrom, TryInto};
     }
 
     /// Values of any type: `Any`, what a caught panic's payload is.
