@@ -1,0 +1,131 @@
+# Architecture: plan
+
+How Oxeon's implementation becomes modular: each part of the language with one job, a narrow interface, and nothing that knows another part's internals. The standard library is an ordinary library, the compiler finds what it needs in it by declaration rather than by name, and mods and programs are two targets of one compiler. This is a plan; the roadmap tracks it as M9. [DESIGN.md](DESIGN.md) says what Oxeon is; this says how its code is put together.
+
+## Where things stand (December 2026)
+
+The pipeline is split well into crates, and the crates are split by stage:
+
+```text
+syntax → types (resolve, check) → mir (build, borrowck, drops) → codegen → runtime
+```
+
+Inside the crates, three things have grown together that should be apart.
+
+- **Very large modules.**
+  - `oxeon-types/src/check.rs` is 6,199 lines: inference, expressions, patterns, method lookup, coercions, trait impls, formatting checks, conversions, ECS checks and the lazy checking of the prelude, in one `FnCx`.
+  - `oxeon-mir/src/build.rs` is 6,023 lines, with every construct lowered in one `Builder`: expressions, patterns, loops, queries, formatting, intrinsics, drops.
+  - `oxeon-types` (17,834 lines) holds the name resolver, the type checker and the whole standard library.
+- **The standard library is part of the compiler.**
+  - Its source is split between Rust string constants (`prelude.rs`: 2,118 lines, much of it generating integer and float methods in a loop) and `.ox` files (`iter.ox`, `text.ox`, `std.ox`, `libm.ox`), all assembled into one text at run time.
+  - It's parsed, resolved and checked with every program, and can't be read, tested or versioned as a library.
+- **The compiler and the library know each other by name.**
+  - About 90 places look up a library item by its name (`prelude_struct(res, "Range")`, `std_item(.., "fmt", "Formatter")`, `d.name == "drop_in_place"`).
+  - 34 intrinsics are recognized by their `__` names.
+  - A dozen methods are special-cased by name in the checker (`into`, `try_into`, `clone`, `to_string`, `cmp`).
+  - Lists of names (`CALLED_BY_CODEGEN`, `RUST_PRELUDE`, `COMPILER_KNOWN`) say which items the lazy checker must not skip.
+  - Renaming or moving a library item silently breaks the compiler.
+- **Mods' Bevy API is part of the core.** `App`, `Commands`, `Query`, `Transform` and Bevy's math types are in `oxeon-types`' prelude, and the ECS rules (system parameters, queries) are spread through the checker, MIR and code generation. A program that isn't a mod compiles with all of it.
+
+## Principles
+
+1. **One job per module, and a narrow interface.** A module's public items are what other modules need. Its internals can change without touching anything else. No source file over about 1,500 lines.
+2. **Dependencies point one way:** syntax, then semantics, then MIR, then code generation, then runtime. No crate reaches back up, and no crate depends on Bevy but the plugin's.
+3. **The library is a library.** Oxeon's standard library is Oxeon source, in `library/`, compiled as a dependency, like Rust's `core`, `alloc` and `std`. It's tested with `oxeon test` like any package.
+4. **The compiler finds the library by declaration.** What the compiler needs from the library is marked in the library (lang items, intrinsics), never matched by name. Renaming a library item is a library change.
+5. **Targets are configuration.** Mods (Bevy, a host with its own API) and programs (the OS through WASI) are two targets of one compiler. What differs is the libraries linked and the host interface, not code paths throughout the compiler.
+6. **Every boundary is tested at its interface.** Stage outputs (resolved names, types, MIR) have their own tests, so each stage can change without running the whole pipeline to see it.
+
+## The target structure
+
+```text
+library/                 the standard library, in Oxeon
+  core/                  no allocation, no host: Option, Result, iterators, numbers, traits, fmt
+  alloc/                 Box, Vec, String, HashMap, Rc (needs an allocator)
+  std/                   the OS, through the host interface: env, io, fs, net, time, thread, process
+  bevy/                  mods' Bevy API: App, Commands, Query, Res, messages, math types
+crates/
+  oxeon-diagnostics      spans and diagnostics
+  oxeon-syntax           lexer, parser, AST, visitor
+  oxeon-fmt              the formatter (out of oxeon-syntax)
+  oxeon-resolve          name resolution, modules, imports, lang items (out of oxeon-types)
+  oxeon-types            type checking only: inference, traits, method lookup, coercions, patterns
+  oxeon-mir              MIR, its builder, and passes (borrowck, drops, ...) behind a pass list
+  oxeon-codegen          WebAssembly from MIR: layout, the ABI, emission
+  oxeon-ecs              mods' ECS rules: system parameters, queries, schedules (out of types/mir/codegen)
+  oxeon-host             the host interface: every import, its signature and capability, in one table
+  oxeon-compiler         the driver: sessions, targets, the library cache
+  oxeon-runtime          the sandbox: Wasmtime natively, the browser's engine on the web
+  oxeon, oxeon-shim      the Bevy plugin and the native shim (the only crates on Bevy)
+  oxeon-package, -cli, -lsp, -runner   packages, the command, the language server, the book's runner
+```
+
+### Lang items and intrinsics
+
+- **Lang items.** An item the compiler relies on is marked in the library: `#[lang = "option"] enum Option<T>`, `#[lang = "drop_in_place"] fn drop_in_place<T>(..)`, `#[lang = "formatter"] struct Formatter`.
+  - The resolver collects them into a `LangItems` table, and the rest of the compiler asks it (`lang.option`, `lang.drop_in_place`). The ~90 lookups by name become field reads.
+  - A lang item missing from the library is one clear error ("the library has no `drop_in_place` lang item") instead of a feature failing somewhere later.
+- **Intrinsics.** What code generation emits directly is declared in `core`, by signature, without a body:
+
+  ```rust
+  #[intrinsic] fn alloc(size: usize, align: usize) -> usize;
+  #[intrinsic] fn size_of<T>() -> usize;
+  ```
+
+  - An `Intrinsic` enum lists them; the resolver matches declarations to it once, and a missing or extra one is an error.
+  - The `__` naming convention and the 34 name matches go.
+  - Each intrinsic's lowering lives in one module of MIR (`build/intrinsics.rs`), not in the call lowering's match.
+- **Methods the checker special-cases** (`into`, `try_into`, `to_string`, `cmp`) become ordinary trait methods resolved through their traits, with the checker's knowledge in one module (`types/conversions.rs`) keyed by lang items.
+- **What lazy checking must keep** (today's name lists) comes from the lang items and the intrinsics' declarations, not from lists of names.
+
+### The standard library as source
+
+- **`library/core`, `alloc`, `std` and `bevy` are packages** (`Oxeon.toml` each), in Oxeon. The compiler depends on them the way a program depends on a package: `core` and `alloc` always, `std` for programs, `bevy` for mods (with the game's bindings).
+- **Generated code becomes ordinary code.**
+  - Today, integer methods for twelve types and `TryFrom` for 132 pairs are generated in Rust at run time.
+  - They become source made by a generator script (`scripts/gen-library.py`), checked in, and checked for being current (as the website is).
+  - Generics take over where Oxeon can express them (macros, once there are `macro_rules!`).
+- **Compiled once.**
+  - The library is parsed, resolved and type-checked once per process and kept (the prelude cache today keeps only the parse).
+  - A program compiles against the library's results, not its source: about 3 ms of a mod's 6.6 ms today is resolving the prelude again.
+  - Later, the results are stored on disk with the compiler's version, so `oxeon` starts warm.
+
+### Splitting the big modules
+
+Moves first, behaviour unchanged, each its own pull request:
+
+- **`check.rs`:**
+  - `check/infer.rs` (variables, unification);
+  - `check/expr.rs`, `check/pat.rs`, `check/call.rs`, `check/method.rs`;
+  - `check/coerce.rs`, `check/traits.rs` (impls, bounds, the method-`where` rule);
+  - `check/fmt.rs` (format strings), `check/convert.rs` (`From`, `TryFrom`, `?`);
+  - `check/lazy.rs` (checking the library on demand).
+  - `FnCx`'s state is split to match: an inference table, the results being collected, and the function's context.
+- **`build.rs`:**
+  - `build/expr.rs`, `build/place.rs`, `build/pat.rs`, `build/control.rs` (loops, `match`, `?`);
+  - `build/call.rs`, `build/fmt.rs`, `build/intrinsics.rs`, `build/scope.rs` (drop scopes);
+  - `build/ecs.rs` (queries and system parameters, moving to `oxeon-ecs`).
+- **MIR passes behind a list:** borrow checking, drop elaboration and future optimizations (constant folding, dead blocks) run from one pass list, each with its own tests, rather than called from the code generator.
+
+### Targets and the host interface
+
+- **`oxeon-host`** declares every function a module may import from the host (`oxeon.log`, `oxeon.spawn`, `oxeon.write`, WASI's), with its signature, the capability that allows it, and which targets have it. Code generation, the runtime, the browser runtime and `oxeon inspect` all read this one table. Today the list of imports is repeated in four places.
+- **A `Target`** is the libraries a module links and the host interface it can use:
+  - `Target::Mod { bindings }`: `core`, `alloc`, `bevy`, the game's bindings, the per-call arena;
+  - `Target::Program`: `core`, `alloc`, `std`, WASI, the freeing allocator.
+  The compiler takes a target, and nothing else in it asks "is this a mod?".
+- **`oxeon-ecs`** owns mods' ECS rules: which functions are systems, what their parameters mean, query layouts, schedules and ordering. It plugs into the checker and code generation through hooks a target enables. A program compiles without it.
+
+## Order
+
+Each step keeps every test passing and lands on its own.
+
+1. **Lang items and intrinsics:** `#[lang]` and `#[intrinsic]` in the library, the `LangItems` table, and every lookup by name moved to it. The library's source doesn't move yet.
+2. **Split `check.rs` and `build.rs`** into the modules above (moves only), and MIR passes behind a pass list.
+3. **The library as source:** `library/core`, `alloc`, `std`, `bevy`, with the generator script; `prelude.rs` goes.
+4. **Compile the library once:** resolve and check it once per process; then cache it on disk.
+5. **`oxeon-host`:** one table of imports and capabilities, read by code generation, both runtimes and `inspect`.
+6. **Targets:** `Target::Mod` and `Target::Program`; `oxeon-ecs` out of the checker, MIR and code generation.
+7. **Crates:** `oxeon-resolve` and `oxeon-fmt` out of `oxeon-types` and `oxeon-syntax`.
+
+Steps 1 and 2 make the rest safe to do. Step 3 is what [PROGRAMS.md](PROGRAMS.md) needs most: `std` for programs is written as library code, not as compiler code.

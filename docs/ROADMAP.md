@@ -213,6 +213,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
+- [ ] Reference programs (`examples/programs/`: `wc`, `grep`, a to-do list, an HTTP client, a chat server, a service, a terminal game, a Bevy game, a tested library), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md))
+- [ ] Backtraces on panic (function names and lines), and DWARF for debugging
+- [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
+- [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
+
 
 ## M7: Threads
 
@@ -253,3 +258,15 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] `std::fs`
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
+
+## M9: Modular compiler
+
+> The library as Oxeon source, found by the compiler through lang items; mods and programs as two targets; no module over 1,500 lines ([ARCHITECTURE.md](ARCHITECTURE.md)).
+
+- [ ] Lang items (`#[lang = ".."]`) and intrinsics (`#[intrinsic]`) declared in the library; every lookup of a library item by name goes through the `LangItems` table
+- [ ] `check.rs` and `build.rs` split into modules by construct; MIR passes behind a pass list
+- [ ] The standard library as source: `library/core`, `alloc`, `std`, `bevy`, with a generator for repetitive code; `prelude.rs` goes
+- [ ] The library resolved and checked once per process, then cached on disk
+- [ ] `oxeon-host`: one table of host imports, their signatures and capabilities, for code generation, both runtimes and `oxeon inspect`
+- [ ] Targets (`Mod`, `Program`), and `oxeon-ecs` holding mods' ECS rules
+- [ ] `oxeon-resolve` and `oxeon-fmt` as their own crates
