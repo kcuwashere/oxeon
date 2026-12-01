@@ -2038,6 +2038,7 @@ impl Builder<'_> {
         Some(match d.name.as_str() {
             "__alloc" => Intrinsic::Alloc,
             "__random" => Intrinsic::Random,
+            "__catch" => Intrinsic::Catch(ty_arg()),
             "__size_of" => Intrinsic::SizeOf(ty_arg()),
             "__align_of" => Intrinsic::AlignOf(ty_arg()),
             "__array_bytes" => Intrinsic::ArrayBytes(ty_arg()),

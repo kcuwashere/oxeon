@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Language</p>
       <h1>Standard library</h1>
       <p class="doc-lede">What every mod can use without declaring it: Option and Result, Vec and Box, iterators and ranges, number methods and float math, Bevy&rsquo;s math types, random numbers and logging.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#option-and-result">Option and Result</a></li><li><a href="#vec-and-box">Vec and Box</a></li><li><a href="#assertions">Assertions</a></li><li><a href="#hashmap-and-hashset">HashMap and HashSet</a></li><li><a href="#text">Text</a></li><li><a href="#iterators-and-ranges">Iterators and ranges</a></li><li><a href="#numbers">Numbers</a></li><li><a href="#bevy-s-math-types">Bevy&rsquo;s math types</a></li><li><a href="#random-numbers">Random numbers</a></li><li><a href="#logging">Logging</a></li><li><a href="#bevy-types">Bevy types</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#option-and-result">Option and Result</a></li><li><a href="#vec-and-box">Vec and Box</a></li><li><a href="#assertions">Assertions</a></li><li><a href="#hashmap-and-hashset">HashMap and HashSet</a></li><li><a href="#text">Text</a></li><li><a href="#iterators-and-ranges">Iterators and ranges</a></li><li><a href="#numbers">Numbers</a></li><li><a href="#bevy-s-math-types">Bevy&rsquo;s math types</a></li><li><a href="#random-numbers">Random numbers</a></li><li><a href="#panics">Panics</a></li><li><a href="#logging">Logging</a></li><li><a href="#bevy-types">Bevy types</a></li></ul></nav>
       <article class="prose">
 <p>Oxeon has no <code>std</code>: a mod gets a small built-in prelude, written mostly in Oxeon itself, plus the types the game exposes. Everything here is available in every mod without a <code>use</code>.</p>
 <h2 id="option-and-result">Option and Result</h2>
@@ -139,6 +139,12 @@
 <pre><code><span class="k">let</span> die: <span class="t">u8</span> = rand::<span class="f">random_range</span>(<span class="n">1</span>..=<span class="n">6</span>);
 <span class="k">let</span> jitter = rand::<span class="f">random_range</span>(-<span class="n">0.5</span>..<span class="n">0.5f32</span>);
 <span class="k">let</span> coin = rand::<span class="f">random_bool</span>(<span class="n">0.5</span>);</code></pre>
+</figure>
+<h2 id="panics">Panics</h2>
+<p><code>std::panic::catch_unwind(|| ..)</code> runs a closure and catches a panic in it: <code>Ok</code> of what it returns, or <code>Err</code> with the panic&rsquo;s payload, a <code>Box&lt;dyn Any + Send&gt;</code>. As in Rust, what the closure did before it panicked stays, and the panic&rsquo;s message is still logged. Running out of fuel or memory, or a stack overflow, isn&rsquo;t a panic and isn&rsquo;t caught: Rust aborts on those. <code>resume_unwind(payload)</code> panics again. <code>AssertUnwindSafe(|| ..)</code> is accepted, and Oxeon doesn&rsquo;t check <code>UnwindSafe</code>.</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">let</span> v: <span class="t">Vec</span>&lt;<span class="t">f32</span>&gt; = <span class="t">Vec</span>::<span class="f">new</span>();
+<span class="k">let</span> first = std::panic::<span class="f">catch_unwind</span>(|| v[<span class="n">0</span>]).<span class="f">unwrap_or</span>(<span class="n">0.0</span>);</code></pre>
 </figure>
 <h2 id="logging">Logging</h2>
 <p><code>info!</code>, <code>warn!</code>, <code>error!</code>, <code>debug!</code>, <code>trace!</code>, <code>println!</code> and <code>eprintln!</code>, with Rust&rsquo;s format strings: <code>{}</code>, <code>{:?}</code>, <code>{:#?}</code>, captured variables (<code>{score}</code>), positions, names, width, precision, fill and alignment, <code>+</code>, <code>#</code>, <code>0</code>, and <code>x</code>, <code>X</code>, <code>b</code>, <code>o</code>, <code>e</code>, <code>E</code>. Arguments can be numbers, <code>bool</code>, <code>char</code>, <code>Entity</code>, tuples, and structs with <code>#[derive(Debug)]</code>. The game formats the message, and logs it with the mod&rsquo;s name.</p>

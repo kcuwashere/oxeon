@@ -927,6 +927,45 @@ impl Emitter<'_, '_> {
                 self.emit(I::Call(import));
                 self.store_result(dest, Scalar::I64 { signed: false })
             }
+            Intrinsic::Catch(f) => {
+                let Ty::Closure(id, generics) = f else {
+                    return Err("catches a panic in something other than a closure".to_owned());
+                };
+                // The host calls the closure's body through the table (the
+                // module's `oxeon_call`), with its environment.
+                let index = self.calls.borrow_mut().closure(*id, generics)?;
+                let slot = self.calls.borrow_mut().table_slot(index);
+                let import = self.calls.borrow_mut().import("catch");
+                let sp = self.new_local(u32_s);
+                self.emit(I::GlobalGet(SP));
+                self.emit(I::LocalSet(sp));
+                self.emit(I::I32Const(slot as i32));
+                // Its environment: by address, or a 32-bit value.
+                let env = self.class(&self.body.operand_ty(&args[0]))?;
+                let passed = match env {
+                    Class::Memory(_) => true,
+                    Class::Scalar(s) => s.val_type() == ValType::I32,
+                    _ => false,
+                };
+                if !passed {
+                    return Err("catches a panic in a closure it can't pass to the host".to_owned());
+                }
+                self.argument(&args[0])?;
+                self.emit(I::Call(import));
+                // A panic left the stack where it was: back to this frame's.
+                let caught = self.new_local(u32_s);
+                self.emit(I::LocalSet(caught));
+                self.emit(I::LocalGet(sp));
+                self.emit(I::GlobalSet(SP));
+                self.emit(I::LocalGet(caught));
+                self.store_result(
+                    dest,
+                    Scalar::I32 {
+                        signed: false,
+                        bits: 1,
+                    },
+                )
+            }
             Intrinsic::Copy => {
                 for a in args {
                     self.operand(a)?;

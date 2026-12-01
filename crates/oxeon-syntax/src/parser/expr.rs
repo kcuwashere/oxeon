@@ -329,7 +329,20 @@ impl Parser<'_> {
                     e = expr(ExprKind::Try(Box::new(e)), self.span_from(start));
                 }
                 Some(T::OpenParen) => {
-                    let args = self.call_args()?;
+                    let mut args = self.call_args()?;
+                    // `AssertUnwindSafe(f)` (`std::panic`'s) is `f`: Oxeon
+                    // doesn't check `UnwindSafe`, and the wrapper only
+                    // tells Rust's checker so.
+                    if let ExprKind::Path(path) = &e.kind
+                        && path
+                            .segments
+                            .last()
+                            .is_some_and(|s| s.ident.name == "AssertUnwindSafe")
+                        && args.len() == 1
+                    {
+                        e = args.remove(0);
+                        continue;
+                    }
                     e = expr(
                         ExprKind::Call {
                             func: Box::new(e),

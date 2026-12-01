@@ -69,6 +69,7 @@ impl Runtime {
         let instance = WebAssembly::Instance::new(&module.module, &imports)
             .map_err(|e| RuntimeError::Instantiate(message(&e)))?;
         let exports = instance.exports();
+        state.borrow_mut().exports = Some(exports.clone());
         if let Ok(memory) = Reflect::get(&exports, &"memory".into())
             && let Ok(memory) = memory.dyn_into::<WebAssembly::Memory>()
         {
@@ -396,6 +397,8 @@ struct HostState {
     /// A host function's failure (a pointer outside memory, say), reported
     /// as a trap when the call returns.
     error: Option<String>,
+    /// The instance's exports, for `catch` to call back into it.
+    exports: Option<Object>,
 }
 
 impl HostState {
@@ -585,6 +588,64 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             let mut state = s.borrow_mut();
             let args = std::mem::take(&mut state.log_args);
             state.calls.push(HostCall::Panic { site, args });
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "catch",
+        // `Fn`, not `FnMut`: a `catch_unwind` inside another calls it again
+        // while it runs.
+        Closure::<dyn Fn(u32, u32) -> u32>::new(move |slot: u32, env: u32| {
+            let (exports, start, saved) = {
+                let st = s.borrow();
+                (st.exports.clone(), st.calls.len(), st.saved_log_args.len())
+            };
+            let Some(exports) = exports else {
+                wasm_bindgen::throw_str("the mod has no exports")
+            };
+            let Some(call) = Reflect::get(&exports, &"oxeon_call".into())
+                .ok()
+                .and_then(|f| f.dyn_into::<Function>().ok())
+            else {
+                wasm_bindgen::throw_str("the mod has no `oxeon_call`")
+            };
+            // (No borrow of the state while the mod runs: its host calls
+            // borrow it.)
+            let Err(e) = call.call2(&JsValue::NULL, &slot.into(), &env.into()) else {
+                return 1;
+            };
+            let fuel_left = Reflect::get(&exports, &FUEL_GLOBAL.into())
+                .ok()
+                .and_then(|g| g.dyn_into::<WebAssembly::Global>().ok())
+                .and_then(|g| i64::try_from(g.value()).ok());
+            let text = message(&e).to_lowercase();
+            let panic_trap = [
+                "unreachable",
+                "divide by zero",
+                "division by zero",
+                "remainder by zero",
+                "integer overflow",
+                "unrepresentable",
+            ]
+            .iter()
+            .any(|m| text.contains(m));
+            let mut st = s.borrow_mut();
+            if !crate::catchable(
+                panic_trap,
+                fuel_left.is_some_and(|f| f < 0),
+                &st.calls[start..],
+            ) {
+                drop(st);
+                wasm_bindgen::throw_val(e);
+            }
+            st.log_args.clear();
+            st.saved_log_args.truncate(saved);
+            let HostState {
+                calls, log_sink, ..
+            } = &mut *st;
+            crate::log_caught_panic(calls, start, log_sink);
+            0
         })
         .into_js_value(),
     );

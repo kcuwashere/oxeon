@@ -700,6 +700,44 @@ mod tests {
         instance.call(function, args).map_err(|e| e.to_string())
     }
 
+    /// `std::panic::catch_unwind` catches a panic in the program itself:
+    /// the call goes on, with what the closure did before panicking kept.
+    /// Running out of fuel isn't a panic, and isn't caught.
+    #[test]
+    fn panics_are_caught_in_the_program() {
+        use oxeon_runtime::Value::I32;
+        let src = "use std::panic::{self, AssertUnwindSafe};\n\
+                   fn risky(n: i32) -> i32 { if n > 2 { panic!(\"too big: {}\", n); } n * 10 }\n\
+                   fn caught(n: i32) -> i32 { match panic::catch_unwind(|| risky(n)) { Ok(v) => v, Err(_) => -1 } }\n\
+                   fn divides(d: i32) -> i32 { panic::catch_unwind(|| 10 / d).unwrap_or(-2) }\n\
+                   fn nested(n: i32) -> i32 { panic::catch_unwind(|| caught(n) + risky(n)).unwrap_or(-3) }\n\
+                   fn kept(n: i32) -> i32 {\n\
+                       let mut count = 0;\n\
+                       let r = panic::catch_unwind(AssertUnwindSafe(|| { count += 5; risky(n) }));\n\
+                       count + if r.is_err() { 100 } else { 0 }\n\
+                   }\n\
+                   fn pair(n: i32) -> i32 {\n\
+                       let v = vec![1, 2, 3];\n\
+                       match panic::catch_unwind(|| (v[n as usize], v.len())) { Ok((a, b)) => a + b as i32, Err(_) => -4 }\n\
+                   }\n\
+                   fn resumed(n: i32) -> i32 { match panic::catch_unwind(|| risky(n)) { Ok(v) => v, Err(p) => panic::resume_unwind(p) } }\n\
+                   fn forever(n: i32) -> i32 { panic::catch_unwind(|| { let mut i = n; loop { i += 1; } }).unwrap_or(0) }";
+        assert_eq!(run(src, "caught", &[I32(1)]).unwrap(), [I32(10)]);
+        assert_eq!(run(src, "caught", &[I32(5)]).unwrap(), [I32(-1)]);
+        assert_eq!(run(src, "divides", &[I32(0)]).unwrap(), [I32(-2)]);
+        assert_eq!(run(src, "divides", &[I32(5)]).unwrap(), [I32(2)]);
+        assert_eq!(run(src, "nested", &[I32(5)]).unwrap(), [I32(-3)]);
+        assert_eq!(run(src, "nested", &[I32(1)]).unwrap(), [I32(20)]);
+        assert_eq!(run(src, "kept", &[I32(5)]).unwrap(), [I32(105)]);
+        assert_eq!(run(src, "kept", &[I32(1)]).unwrap(), [I32(5)]);
+        assert_eq!(run(src, "pair", &[I32(1)]).unwrap(), [I32(5)]);
+        assert_eq!(run(src, "pair", &[I32(9)]).unwrap(), [I32(-4)]);
+        assert_eq!(run(src, "resumed", &[I32(1)]).unwrap(), [I32(10)]);
+        assert!(run(src, "resumed", &[I32(5)]).is_err());
+        let forever = run(src, "forever", &[I32(0)]).unwrap_err();
+        assert!(forever.contains("fuel"), "{forever}");
+    }
+
     #[test]
     fn option_and_result_methods() {
         use oxeon_runtime::Value::I32;

@@ -288,6 +288,37 @@ impl HostCall {
     }
 }
 
+/// Whether a call that trapped inside `oxeon.catch` (`catch_unwind`) is
+/// caught: a panic (or a trap Rust panics on: dividing by zero, an
+/// overflow) is; running out of fuel or memory, a stack overflow, ...
+/// aren't, as Rust doesn't unwind from them either.
+pub(crate) fn catchable(panic_trap: bool, out_of_fuel: bool, calls: &[HostCall]) -> bool {
+    panic_trap && !out_of_fuel && HostCall::out_of_memory_in(calls).is_none()
+}
+
+/// A caught panic's message (the `HostCall::Panic` at or after `start`)
+/// becomes a log at the panic level, as Rust prints a caught panic.
+pub(crate) fn log_caught_panic(
+    calls: &mut Vec<HostCall>,
+    start: usize,
+    sink: &mut Option<LogSink>,
+) {
+    let Some(i) = calls[start..]
+        .iter()
+        .position(|c| matches!(c, HostCall::Panic { .. }))
+        .map(|i| i + start)
+    else {
+        return;
+    };
+    let HostCall::Panic { site, args } = calls.remove(i) else {
+        unreachable!("found a panic")
+    };
+    match sink {
+        Some(sink) => sink(site, &args),
+        None => calls.insert(i, HostCall::Log { site, args }),
+    }
+}
+
 /// What a trap means, as Rust says it, from the engine's description of it
 /// (Wasmtime's, or a browser's).
 pub(crate) fn trap_message(raw: &str) -> String {

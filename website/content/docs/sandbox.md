@@ -26,6 +26,8 @@ A mod's only imports are the host functions listed in [WebAssembly compilation](
 
 A call fails when it panics (`panic!`, `unwrap` on `None`, an out-of-range index, dividing by zero), returns `Err` (see [ECS systems](/docs/latest/ecs-systems/#systems-that-fail)), runs out of fuel or memory, or asks the game for something it can't do.
 
+A mod can catch a panic itself with `std::panic::catch_unwind`, as in Rust: then the call doesn't fail (see the [Standard library](/docs/latest/standard-library/#panics)). Everything below is about failures that reach the host.
+
 **A failed call changes nothing.** What it wrote is dropped, and so are its commands and messages; only what it logged is shown. Everything a call does is checked before any of it is applied, so a call can't fail halfway through being applied either.
 
 **A failure ends the mod's frame.** None of the mod's later systems run until the next frame: they may count on what the failed one didn't do.

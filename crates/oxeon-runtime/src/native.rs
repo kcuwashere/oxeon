@@ -421,6 +421,48 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     )?;
     linker.func_wrap(
         "oxeon",
+        "catch",
+        |mut caller: Caller<'_, HostState>, slot: u32, env: u32| -> wasmtime::Result<u32> {
+            let call = caller
+                .get_export("oxeon_call")
+                .and_then(|e| e.into_func())
+                .ok_or_else(|| wasmtime::Error::msg("the mod has no `oxeon_call`"))?
+                .typed::<(u32, u32), ()>(&caller)?;
+            let (start, saved) = {
+                let state = caller.data();
+                (state.calls.len(), state.saved_log_args.len())
+            };
+            let Err(e) = call.call(&mut caller, (slot, env)) else {
+                return Ok(1);
+            };
+            let fuel_left = caller
+                .get_export(FUEL_GLOBAL)
+                .and_then(|g| g.into_global())
+                .and_then(|g| g.get(&mut caller).i64());
+            let state = caller.data_mut();
+            let trap = e.downcast_ref::<Trap>();
+            if !crate::catchable(
+                trap.is_some_and(|t| {
+                    matches!(
+                        t,
+                        Trap::UnreachableCodeReached
+                            | Trap::IntegerDivisionByZero
+                            | Trap::IntegerOverflow
+                    )
+                }),
+                trap == Some(&Trap::OutOfFuel) || fuel_left.is_some_and(|f| f < 0),
+                &state.calls[start..],
+            ) {
+                return Err(e);
+            }
+            state.log_args.clear();
+            state.saved_log_args.truncate(saved);
+            crate::log_caught_panic(&mut state.calls, start, &mut state.log_sink);
+            Ok(0)
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
         "out_of_memory",
         |mut caller: Caller<'_, HostState>, bytes: u32| {
             caller

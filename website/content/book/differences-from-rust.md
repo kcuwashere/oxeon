@@ -42,6 +42,10 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No `macro_rules!`**, `async` or `.await`.
 - **No `static` items.** `const` works.
 
+## Panics
+
+`std::panic::catch_unwind` works (see the [Standard library](/docs/latest/standard-library/#panics)). Its payload is a `Box<dyn Any + Send>` that can't be downcast yet (`payload.downcast_ref::<&str>()`): the panic's message is logged instead. `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](/book/the-sandbox/)).
+
 ## Lifetimes
 
 Lifetime annotations (`fn f<'a>(x: &'a T) -> &'a T`) are accepted but not yet used. Without them, references returned from functions or kept in structs are checked conservatively, so some code Rust accepts is refused.

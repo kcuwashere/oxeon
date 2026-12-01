@@ -408,6 +408,9 @@ pub enum Intrinsic {
     Alloc,
     /// `__random()`: 64 random bits from the host (`oxeon.random`).
     Random,
+    /// `__catch(f)`: calls the closure `f` (of this type) through the host
+    /// (`oxeon.catch`), which catches a panic in it: `false` if it panicked.
+    Catch(Ty),
     SizeOf(Ty),
     AlignOf(Ty),
     /// One WebAssembly instruction on values of this type (`u32`, `u64`,
