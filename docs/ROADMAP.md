@@ -74,7 +74,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `impl fmt::Display` and `fmt::Debug` (`write!`, `writeln!`, `to_string`), `impl PartialEq`/`PartialOrd`/`Ord` by hand for `==` and `<`, `std::cmp::Ordering` with `cmp`, `partial_cmp`, `sort_by` and `max_by`; `std::fmt` and `std::cmp` paths; type aliases
 - [x] `From` and `Into` (several impls per type, chosen by argument type; `x.into()` from the target type), `?` converting errors with `From`, Rust's lossless number conversions
 - [x] `HashMap` and `HashSet` (open addressing, written in Oxeon), keys hashed by their fields (`#[derive(Hash)]`), `for x in &v` through `iter()`/`iter_mut()`/`into_iter()`
-- [ ] `assert!`, `assert_eq!` and `assert_ne!`
+- [x] `assert!`, `assert_eq!` and `assert_ne!` with Rust's messages; `String` compared with `&str`
 - [ ] Float constants (`f64::MAX`, `MIN`, `EPSILON`, `INFINITY`, `NAN`) and a `Formatter`'s width and precision (`f.width()`, `f.pad(..)`)
 - [ ] `cloned`/`copied`, `rev` beyond ranges, `IntoIterator` for other types, `collect` into other collections
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked

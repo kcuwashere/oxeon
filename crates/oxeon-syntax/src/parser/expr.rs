@@ -706,23 +706,56 @@ impl Parser<'_> {
             _ => return None,
         };
         self.bump();
-        // `write!(f, ..)`: where to, first.
-        let dest = if level == format::Level::Write {
-            let dest = self.expr()?;
-            if !self.eat(T::Comma) {
+        // `write!(f, ..)`: where to, first; `assert!(cond, ..)` and
+        // `assert_eq!(a, b, ..)`: what's asserted. They go last, after the
+        // message's arguments.
+        let leading = match level {
+            format::Level::Write | format::Level::Assert => 1,
+            format::Level::AssertEq | format::Level::AssertNe => 2,
+            _ => 0,
+        };
+        let mut dest = Vec::new();
+        for _ in 0..leading {
+            dest.push(self.expr()?);
+            if self.eat(T::Comma) {
+                continue;
+            }
+            if self.at(close) && level != format::Level::Write {
+                break;
+            }
+            let span = self.current_span();
+            self.error("expected `,`", span);
+            return None;
+        }
+        if dest.len() < leading {
+            let span = self.current_span();
+            self.error(
+                format!(
+                    "`{}!` needs {leading} arguments before its message",
+                    level.name()
+                ),
+                span,
+            );
+            return None;
+        }
+        if self.eat(close) {
+            if level == format::Level::Write {
                 let span = self.current_span();
                 self.error("`write!` needs a format string after where it writes", span);
                 return None;
             }
-            Some(dest)
-        } else {
-            None
-        };
-        if self.eat(close) {
+            // `assert!(cond)`: `assertion failed: cond`, as Rust says it.
+            let pieces = match (level, dest.first()) {
+                (format::Level::Assert, Some(cond)) => vec![FormatPiece::Text(format!(
+                    "assertion failed: {}",
+                    &self.source[cond.span.start as usize..cond.span.end as usize]
+                ))],
+                _ => Vec::new(),
+            };
             return Some(MacroArgs::Format(Box::new(FormatArgs {
                 level,
-                pieces: Vec::new(),
-                args: dest.into_iter().collect(),
+                pieces,
+                args: dest,
             })));
         }
         if !self.at(T::Str) {

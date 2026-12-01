@@ -2663,6 +2663,36 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.format_checks.push((e.span, ty.clone(), spec.kind));
                 }
             }
+            // `assert!(cond)`: a `bool`. `assert_eq!(a, b)`: values that
+            // compare, and print with `{:?}` when they differ.
+            match f.level {
+                format::Level::Assert => {
+                    if let (Some(e), Some(t)) = (args.last(), tys.last()) {
+                        self.coerce(t, &Ty::Bool, e.span);
+                    }
+                }
+                format::Level::AssertEq | format::Level::AssertNe if args.len() >= 2 => {
+                    let n = args.len();
+                    let (a, b) = (&tys[n - 2], &tys[n - 1]);
+                    let (l, r) = (
+                        self.shallow(a).strip_refs().clone(),
+                        self.shallow(b).strip_refs().clone(),
+                    );
+                    if !self.is_text_pair(&l, &r) && !self.unify(&l, &r) {
+                        self.mismatch(&l, &r, args[n - 1].span);
+                    }
+                    self.compare_checks.push((
+                        args[n - 2].span.to(args[n - 1].span),
+                        l,
+                        BinaryOp::Eq,
+                    ));
+                    self.format_checks
+                        .push((args[n - 2].span, a.clone(), format::Kind::Debug));
+                    self.format_checks
+                        .push((args[n - 1].span, b.clone(), format::Kind::Debug));
+                }
+                _ => {}
+            }
             // `panic!` and friends don't return; `format!` makes a `String`.
             return match f.level {
                 format::Level::Panic => Ty::Never,
@@ -2833,6 +2863,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
             _ => Vec::new(),
         };
         Some(Ok(Some((def, type_args))))
+    }
+
+    /// A `String` and a `str` (either way round), which compare as text.
+    fn is_text_pair(&self, a: &Ty, b: &Ty) -> bool {
+        let string =
+            |t: &Ty| matches!(self.shallow(t), Ty::Adt(d, _) if Some(d) == self.t.string_def);
+        let text = |t: &Ty| matches!(self.shallow(t), Ty::Str);
+        (string(a) && text(b)) || (text(a) && string(b))
     }
 
     fn could_pass(&self, arg: &Ty, param: &Ty) -> bool {
@@ -5048,6 +5086,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 } else {
                     l
                 };
+                // `name == "bob"`: a `String` compares with text.
+                if self.is_text_pair(&l, &r) {
+                    self.compare_checks.push((span, Ty::Str, op));
+                    return Ty::Bool;
+                }
                 if !self.unify(&l, &r) {
                     self.mismatch(&l, &r, rhs.span);
                 }

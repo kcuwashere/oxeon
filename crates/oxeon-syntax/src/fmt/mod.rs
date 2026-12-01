@@ -877,10 +877,10 @@ mod tests {
 
     #[test]
     fn unparsed_macro_bodies_stay_as_written() {
-        // (rustfmt formats `assert!`'s arguments.)
+        // (A macro of the program's own: its arguments are only tokens.)
         check_ours(
-            "macro_rules! m {\n    ($x:expr) => { $x + 1 };\n}\nfn f() { assert!(a  ==  b); }\n",
-            "macro_rules! m {\n    ($x:expr) => { $x + 1 };\n}\nfn f() {\n    assert!(a  ==  b);\n}\n",
+            "macro_rules! m {\n    ($x:expr) => { $x + 1 };\n}\nfn f() { m!(a  ==  b); }\n",
+            "macro_rules! m {\n    ($x:expr) => { $x + 1 };\n}\nfn f() {\n    m!(a  ==  b);\n}\n",
         );
     }
 

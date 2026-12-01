@@ -1205,6 +1205,94 @@ impl Builder<'_> {
                 self.panic(out, e.span);
                 Ok(Operand::unit())
             }
+            // `assert!(cond, ..)`: panics with the message unless `cond`.
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if f.level == format::Level::Assert => {
+                let (cond, args) = f
+                    .args
+                    .split_last()
+                    .ok_or("uses `assert!` without a condition")?;
+                let ok = self.expr(cond)?;
+                let good = self.new_block();
+                let bad = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: ok,
+                    targets: vec![(0, bad)],
+                    otherwise: good,
+                });
+                self.current = bad;
+                let mut out = LogArgs::default();
+                self.format_pieces(&f.pieces, args, &mut out)?;
+                self.panic(out, e.span);
+                self.current = good;
+                Ok(Operand::unit())
+            }
+            // `assert_eq!(a, b, ..)` and `assert_ne!`: compares them once, and
+            // panics with both, as `{:?}`, as Rust does.
+            ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Format(f)),
+                ..
+            }) if matches!(f.level, format::Level::AssertEq | format::Level::AssertNe) => {
+                let n = f.args.len();
+                if n < 2 {
+                    return Err("uses `assert_eq!` without two values".to_owned());
+                }
+                let (message_args, operands) = f.args.split_at(n - 2);
+                let mut sides = Vec::new();
+                for side in operands {
+                    let mut place = self.place_or_temp(side)?;
+                    let mut ty = self.ty(side)?;
+                    // Down to a `&str` (text compares through it), or a value.
+                    while let Ty::Ref(_, inner) = ty.clone()
+                        && !matches!(*inner, Ty::Str | Ty::Slice(_))
+                    {
+                        place.projection.push(Projection::Deref);
+                        ty = *inner;
+                    }
+                    sides.push((place, ty));
+                }
+                let (mut a, mut ty) = sides[0].clone();
+                let (mut b, bty) = sides[1].clone();
+                // `assert_eq!(name, "bob")`: a `String` with text.
+                if self.text_pair(&ty, &bty) {
+                    a = self.text_place(a, &ty)?;
+                    b = self.text_place(b, &bty)?;
+                    ty = Ty::Ref(false, Box::new(Ty::Str));
+                }
+                let equal = self.eq_places(a.clone(), b.clone(), &ty)?;
+                let eq = f.level == format::Level::AssertEq;
+                let good = self.new_block();
+                let bad = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: equal,
+                    targets: vec![(u128::from(eq), good)],
+                    otherwise: bad,
+                });
+                self.current = bad;
+                let mut out = LogArgs::default();
+                out.text(if eq {
+                    "assertion `left == right` failed"
+                } else {
+                    "assertion `left != right` failed"
+                });
+                if !f.pieces.is_empty() {
+                    out.text(": ");
+                    self.format_pieces(&f.pieces, message_args, &mut out)?;
+                }
+                let debug = format::Spec {
+                    kind: format::Kind::Debug,
+                    ..format::Spec::default()
+                };
+                out.text("\n  left: ");
+                self.log_value(a, &ty, &debug, 0, &mut out)?;
+                out.text("\n right: ");
+                self.log_value(b, &ty, &debug, 0, &mut out)?;
+                self.panic(out, e.span);
+                self.current = good;
+                Ok(Operand::unit())
+            }
             // `write!(f, ..)`: the text, as `format!` makes it, written to
             // the `Formatter` (the macro's last argument).
             ExprKind::MacroCall(ast::MacroCall {
@@ -2405,6 +2493,15 @@ impl Builder<'_> {
         };
         let (a, ty) = operand(self, lhs)?;
         let (b, rty) = operand(self, rhs)?;
+        // `name == "bob"`: a `String` with text, as text.
+        let (a, b, ty, rty) = if self.text_pair(&ty, &rty) {
+            let a = self.text_place(a, &ty)?;
+            let b = self.text_place(b, &rty)?;
+            let text = Ty::Ref(false, Box::new(Ty::Str));
+            (a, b, text.clone(), text)
+        } else {
+            (a, b, ty, rty)
+        };
         // The slice's type, if one side was an array made a slice.
         let ty = if matches!(rty, Ty::Ref(_, ref t) if matches!(**t, Ty::Slice(_))) {
             rty
@@ -3003,39 +3100,49 @@ impl Builder<'_> {
             let y = self.rvalue_temp(u64_ty.clone(), Rvalue::Cast(Operand::Copy(b), u64_ty));
             return Ok(self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Eq, x, y)));
         }
-        let text = |s: &mut Self, place: Place, ty: &Ty| -> Result<Place> {
-            let mut place = place;
-            let mut ty = ty.clone();
-            loop {
-                match ty {
-                    Ty::Ref(_, inner) if matches!(*inner, Ty::Str) => return Ok(place),
-                    Ty::Ref(_, inner) => {
-                        place.projection.push(Projection::Deref);
-                        ty = *inner;
-                    }
-                    Ty::Adt(d, _) if Some(d) == oxeon_types::prelude_struct(s.res, "String") => {
-                        let r = s.rvalue_temp(
-                            Ty::Ref(false, Box::new(ty.clone())),
-                            Rvalue::Ref(false, place),
-                        );
-                        let t = s.as_str(r)?;
-                        let Operand::Copy(p) = t else {
-                            unreachable!("calls give places")
-                        };
-                        return Ok(p);
-                    }
-                    other => {
-                        return Err(format!(
-                            "looks up a key of type `{}` by a different type",
-                            other.display(s.res)
-                        ));
-                    }
+        let a = self.text_place(a, at)?;
+        let b = self.text_place(b, bt)?;
+        self.eq_places(a, b, &Ty::Ref(false, Box::new(Ty::Str)))
+    }
+
+    /// A place holding the `&str` of the text of type `ty` in `place` (a
+    /// `String`, or a reference to text).
+    fn text_place(&mut self, place: Place, ty: &Ty) -> Result<Place> {
+        let mut place = place;
+        let mut ty = ty.clone();
+        loop {
+            match ty {
+                Ty::Ref(_, inner) if matches!(*inner, Ty::Str) => return Ok(place),
+                Ty::Ref(_, inner) => {
+                    place.projection.push(Projection::Deref);
+                    ty = *inner;
+                }
+                Ty::Adt(d, _) if Some(d) == oxeon_types::prelude_struct(self.res, "String") => {
+                    let r = self.rvalue_temp(
+                        Ty::Ref(false, Box::new(ty.clone())),
+                        Rvalue::Ref(false, place),
+                    );
+                    let t = self.as_str(r)?;
+                    let Operand::Copy(p) = t else {
+                        unreachable!("calls give places")
+                    };
+                    return Ok(p);
+                }
+                other => {
+                    return Err(format!(
+                        "compares a `{}` with text",
+                        other.display(self.res)
+                    ));
                 }
             }
-        };
-        let a = text(self, a, at)?;
-        let b = text(self, b, bt)?;
-        self.eq_places(a, b, &Ty::Ref(false, Box::new(Ty::Str)))
+        }
+    }
+
+    /// Whether one of two types is a `String` and the other `&str`.
+    fn text_pair(&self, a: &Ty, b: &Ty) -> bool {
+        let string = |t: &Ty| matches!(t, Ty::Adt(d, _) if Some(*d) == oxeon_types::prelude_struct(self.res, "String"));
+        let text = |t: &Ty| matches!(t, Ty::Ref(_, inner) if matches!(**inner, Ty::Str));
+        (string(a) && text(b)) || (text(a) && string(b))
     }
 
     /// The prelude's `std::{module}::{name}`.
