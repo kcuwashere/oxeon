@@ -164,7 +164,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 ## M6: Tooling
 
-> The `oxeon` command, packages, the language server, the VS Code extension, the book and the playground.
+> The `oxeon` command, packages, the language server, the VS Code extension, the book and the playground ([PROGRAMS.md](PROGRAMS.md) for standalone programs).
 
 - [x] Language server (`oxeon-lsp`): parser diagnostics, document outline, folding
 - [x] VS Code extension (`editors/vscode`): highlighting, LSP client
@@ -195,6 +195,13 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Formatter: a method chain after a call whose last argument breaks over lines (`app.insert_resource(S {\n ..\n})\n.add_systems(..)`) is indented, where rustfmt doesn't indent it
 - [ ] Test runner
 - [ ] Deterministic execution profile
+- [ ] Standalone executables stream their output as it's printed; `main` returning `Result` (`Error: ..`, status 1) and `std::process::exit`
+- [ ] `oxeon inspect <executable>`: the program, the version that built it, and its sandbox, without running it
+- [ ] A runner binary without the compiler for `oxeon build`, carrying Wasmtime's ahead-of-time compiled code so programs start without compiling
+- [ ] `include_str!` and `include_bytes!` (files of the package)
+- [ ] Long-running programs: `fuel = "unlimited"` for programs (never mods), and `[run]` frame loops (`function`, `fps`) in executables
+- [ ] `oxeon build --target <triple>`, with each release's runners downloaded and checked against its checksums
+- [ ] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
 
 ## M7: Threads
 
