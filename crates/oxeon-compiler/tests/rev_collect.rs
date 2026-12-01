@@ -1,5 +1,7 @@
 //! `rev` on any iterator that gives values from both ends
-//! (`DoubleEndedIterator`), and `collect` into any `FromIterator`.
+//! (`DoubleEndedIterator`), `len` on one that knows how many it has
+//! (`ExactSizeIterator`), `collect` into any `FromIterator`, and
+//! `map[&key]`.
 
 use oxeon_compiler::format::render;
 use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
@@ -108,4 +110,120 @@ fn main() {
 "#,
     );
     assert_eq!(errs, ["type annotations needed"]);
+}
+
+#[test]
+fn rev_on_adapters() {
+    let out = run(r#"
+fn main() {
+    let v = vec![1, 2, 3, 4, 5, 6];
+    let evens: Vec<i32> = v.iter().filter(|x| **x % 2 == 0).copied().rev().collect();
+    let big: Vec<i32> = v.iter().filter_map(|x| if *x > 3 { Some(x * 10) } else { None }).rev().collect();
+    println!("{evens:?} {big:?}");
+    for (i, x) in v.iter().enumerate().rev().take(2) {
+        print!("{i}:{x} ");
+    }
+    println!();
+    // `zip` drops the longer one's extra values first, as in Rust.
+    let pairs: Vec<(i32, char)> = v.iter().cloned().zip(vec!['a', 'b'].into_iter()).rev().collect();
+    let take: Vec<i32> = (0..10).take(3).rev().collect();
+    let skip: Vec<i32> = (0..10).skip(8).rev().collect();
+    let chain: Vec<i32> = (0..2).chain(5..=6).rev().collect();
+    let twice: Vec<i32> = (0..3).rev().rev().collect();
+    println!("{pairs:?} {take:?} {skip:?} {chain:?} {twice:?}");
+    println!("{} {} {} {}", v.iter().len(), (1..=4).len(), (0..10).skip(3).len(), v.iter().zip(0..2).len());
+}
+"#);
+    assert_eq!(
+        out,
+        "[6, 4, 2] [60, 50, 40]\n5:6 4:5 \n[(2, 'b'), (1, 'a')] [2, 1, 0] [9, 8] [6, 5, 1, 0] [0, 1, 2]\n6 4 7 2\n"
+    );
+}
+
+#[test]
+fn rev_needs_double_ended() {
+    let errs = errors(
+        r#"
+fn main() {
+    let v: Vec<i32> = (1..9).take_while(|x| *x < 3).rev().collect();
+}
+"#,
+    );
+    assert_eq!(
+        errs,
+        ["the trait `DoubleEndedIterator` isn't implemented for `TakeWhile`"]
+    );
+}
+
+#[test]
+fn collect_into_option_and_result() {
+    let out = run(r#"
+fn half(x: i32) -> Result<i32, String> {
+    if x % 2 == 0 { Ok(x / 2) } else { Err(format!("{x} is odd")) }
+}
+
+fn halves(v: &[i32]) -> Result<Vec<i32>, String> {
+    let h = v.iter().map(|x| half(*x)).collect::<Result<Vec<_>, _>>()?;
+    Ok(h)
+}
+
+fn main() {
+    let v = vec![2, 4, 6];
+    let all: Option<Vec<i32>> = v.iter().map(|x| if *x > 0 { Some(*x) } else { None }).collect();
+    let some = v.iter().map(|x| if *x > 3 { Some(*x) } else { None }).collect::<Option<Vec<_>>>();
+    let text: Option<String> = vec![Some('o'), Some('k')].into_iter().collect();
+    println!("{all:?} {some:?} {text:?}");
+    println!("{:?} {:?}", halves(&v), halves(&[2, 3, 5]));
+}
+"#);
+    assert_eq!(
+        out,
+        "Some([2, 4, 6]) None Some(\"ok\")\nOk([1, 2, 3]) Err(\"3 is odd\")\n"
+    );
+}
+
+#[test]
+fn index_a_map() {
+    let out = run(r#"
+use std::collections::HashMap;
+
+fn total(scores: &HashMap<String, i32>, name: &str) -> i32 {
+    scores[name] * 2
+}
+
+fn main() {
+    let mut scores = HashMap::new();
+    scores.insert(String::from("ann"), 3);
+    scores.insert(String::from("bo"), 5);
+    let ann = String::from("ann");
+    println!("{} {} {}", scores[&ann], scores["bo"], total(&scores, "ann"));
+    let mut lists: HashMap<&str, Vec<i32>> = HashMap::new();
+    lists.insert("a", vec![1, 2]);
+    println!("{} {:?}", lists["a"].len(), lists[&"a"]);
+    println!("{}", scores["cy"]);
+}
+"#);
+    assert_eq!(out, "3 5 6\n2 [1, 2]\npanicked: no entry found for key");
+}
+
+#[test]
+fn map_index_errors() {
+    let errs = errors(
+        r#"
+use std::collections::HashMap;
+
+fn main() {
+    let mut m: HashMap<i32, i32> = HashMap::new();
+    let a = m[1];
+    m[&1] = 5;
+}
+"#,
+    );
+    assert_eq!(
+        errs,
+        [
+            "the type `HashMap<i32, i32>` can't be indexed by `{integer}`",
+            "cannot assign to data in an index of `HashMap<i32, i32>`",
+        ]
+    );
 }

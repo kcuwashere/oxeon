@@ -222,6 +222,14 @@ pub mod std {
                     None => None,
                 }
             }
+            /// `map[&key]`: the value for `key`, which must be there (as Rust's
+            /// `Index`).
+            pub fn index<Q>(&self, key: &Q) -> &V {
+                match self.find(key) {
+                    Some(i) => crate::__ref(self.values + i * crate::__size_of::<V>()),
+                    None => panic!("no entry found for key"),
+                }
+            }
             /// The value for `key`, to change.
             pub fn get_mut<Q>(&mut self, key: &Q) -> Option<&mut V> {
                 match self.find(key) {

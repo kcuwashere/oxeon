@@ -703,9 +703,11 @@ fn collect_pending<'f>(
 /// Prelude methods code generation calls on the types a program has,
 /// without the program naming them: `next` for `for` loops, `as_str` for a
 /// `&String` passed as `&str`, `from_host_text` for `format!`, comparisons,
-/// clones, hashes, and a `Formatter`'s for `impl Display`.
+/// clones, hashes, a `Formatter`'s for `impl Display`, and a `HashMap`'s
+/// `index` for `map[&key]`.
 const CALLED_BY_CODEGEN: &[&str] = &[
     "next",
+    "index",
     "as_str",
     "from_host_text",
     "clone",
@@ -932,6 +934,9 @@ struct Tables<'a> {
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
     /// The traits (defined in the file) each generic parameter is bounded by.
     trait_bounds: HashMap<DefId, Vec<DefId>>,
+    /// The traits a method's `where Self: ..` asks of the type it's called
+    /// on (`Iterator::rev` needs `DoubleEndedIterator`).
+    self_bounds: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
     /// `type Name<T> = ..;`: what it stands for, and its generic parameters.
     type_aliases: HashMap<DefId, (ast::Ty, Vec<DefId>)>,
@@ -1034,6 +1039,7 @@ impl<'a> Tables<'a> {
             adt_generics: HashMap::new(),
             fn_bounds: HashMap::new(),
             trait_bounds: HashMap::new(),
+            self_bounds: HashMap::new(),
             consts: HashMap::new(),
             type_aliases: HashMap::new(),
             const_values: HashMap::new(),
@@ -1108,6 +1114,26 @@ impl<'a> Tables<'a> {
     fn path_def(&self, path: &ast::Path) -> Option<DefId> {
         let last = path.segments.last()?;
         self.res.use_at(last.ident.span.start)
+    }
+
+    /// Records a method's `where Self: Trait` bounds.
+    fn record_self_bounds(&mut self, def: DefId, generics: &ast::Generics) {
+        for w in &generics.where_clause {
+            if let ast::WherePredicate::Bound { ty, bounds, .. } = w
+                && let TyKind::Path(path) = &ty.kind
+                && let [seg] = path.segments.as_slice()
+                && seg.ident.name == "Self"
+            {
+                for b in bounds {
+                    if let ast::GenericBound::Trait { path, .. } = b
+                        && let Some(tr) = self.path_def(path)
+                        && self.res.def(tr).kind == DefKind::Trait
+                    {
+                        self.self_bounds.entry(def).or_default().push(tr);
+                    }
+                }
+            }
+        }
     }
 
     /// Records the bounds of generic parameters (inline, and in `where`):
@@ -1796,6 +1822,7 @@ impl Collect<'_, '_> {
                 .map_or_else(Vec::new, |c| c.generics.clone());
             generics.extend(self.tables.generics(&f.sig.generics));
             self.tables.record_fn_bounds(&f.sig.generics);
+            self.tables.record_self_bounds(def, &f.sig.generics);
             let info = FnInfo {
                 sig: f.sig.clone(),
                 self_ty: self.self_ty(),
@@ -3825,12 +3852,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e.span),
             ExprKind::Assign { lhs, rhs } => {
                 let l = self.expr(lhs);
+                self.map_index_write(lhs);
                 let r = self.expr(rhs);
                 self.coerce(&r, &l, rhs.span);
                 Ty::Unit
             }
             ExprKind::AssignOp { op, lhs, rhs } => {
                 let l = self.expr(lhs);
+                self.map_index_write(lhs);
                 let r = self.expr(rhs);
                 if self.has_operator_impls(&l, &r) {
                     // `a += b` is `AddAssign::add_assign(&mut a, b)`.
@@ -4354,6 +4383,28 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     Ty::Str if is_range => Ty::Str,
                     Ty::Adt(d, _) if is_range && Some(d) == self.t.string_def => Ty::Str,
+                    // `map[&key]` on a `HashMap<K, V>`: `*map.get(&key).unwrap()`.
+                    Ty::Adt(d, targs) if self.is_hash_map(d) && targs.len() == 2 => {
+                        let key = self.deep(&idx);
+                        let maybe_ref = match key {
+                            Ty::Ref(..) | Ty::Unknown => true,
+                            Ty::Infer(v) => self.vars[v as usize].0 == VarKind::General,
+                            _ => false,
+                        };
+                        if !maybe_ref {
+                            let map = self.describe(&Ty::Adt(d, targs.clone()));
+                            let key = self.describe(&key);
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!("the type `{map}` can't be indexed by `{key}`"),
+                                    index.span,
+                                )
+                                .with_code("E0277")
+                                .with_help("index a map with a reference to the key: `map[&key]`"),
+                            );
+                        }
+                        targs[1].clone()
+                    }
                     // `v[i]` on a `Vec<T>`.
                     Ty::Adt(d, targs) if self.t.res.def(d).name == "Vec" && !targs.is_empty() => {
                         if let Ty::Infer(v) = self.shallow(&idx)
@@ -5028,7 +5079,87 @@ impl<'t, 'a> FnCx<'t, 'a> {
             });
         }
         self.check_trait_bounds(&generics, &map, span);
+        self.check_self_bounds(def, &generics, &map, span);
         ret
+    }
+
+    /// The prelude's `HashMap`.
+    fn is_hash_map(&self, d: DefId) -> bool {
+        let def = self.t.res.def(d);
+        def.name == "HashMap" && def.kind == DefKind::Struct
+    }
+
+    /// `map[&key] = value`, which Rust refuses: a map's `Index` gives
+    /// only a shared reference.
+    fn map_index_write(&mut self, lhs: &ast::Expr) {
+        let ExprKind::Index { expr, .. } = &lhs.kind else {
+            return;
+        };
+        let found = self
+            .expr_types
+            .iter()
+            .rev()
+            .find(|(sp, _)| *sp == expr.span);
+        let Some(base) = found.map(|(_, t)| t.clone()) else {
+            return;
+        };
+        let base = self.deep(&base);
+        if let Ty::Adt(d, _) = base.strip_refs()
+            && self.is_hash_map(*d)
+        {
+            let shown = base.strip_refs().display(self.t.res);
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!("cannot assign to data in an index of `{shown}`"),
+                    lhs.span,
+                )
+                .with_code("E0594")
+                .with_help("use `insert`, or change the value through `get_mut`"),
+            );
+        }
+    }
+
+    /// A method's `where Self: Trait`, for the type it's called on: `rev()`
+    /// on an iterator that can't give values from the back.
+    fn check_self_bounds(
+        &mut self,
+        def: DefId,
+        generics: &[DefId],
+        map: &HashMap<DefId, Ty>,
+        span: Span,
+    ) {
+        let Some(traits) = self.t.self_bounds.get(&def).cloned() else {
+            return;
+        };
+        let Some(Ty::Adt(d, _)) = generics
+            .first()
+            .filter(|g| self.t.res.def(**g).kind == DefKind::Trait)
+            .and_then(|g| map.get(g))
+            .map(|t| self.deep(t))
+        else {
+            return;
+        };
+        for tr in traits {
+            let implemented = self
+                .t
+                .res
+                .impls
+                .iter()
+                .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
+            if !implemented {
+                let res = self.t.res;
+                let (ty, trait_name) = (&res.def(d).name, &res.def(tr).name);
+                let name = &res.def(def).name;
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        format!("the trait `{trait_name}` isn't implemented for `{ty}`"),
+                        span,
+                    )
+                    .with_code("E0277")
+                    .with_note(format!("`{name}` needs `{trait_name}`")),
+                );
+            }
+        }
     }
 
     /// A type argument with unsolved parts and a bound only one impl fits:
@@ -5044,9 +5175,6 @@ impl<'t, 'a> FnCx<'t, 'a> {
         );
         for g in generics {
             let ty = self.deep(&map[g]);
-            let Ty::Adt(head, _) = &ty else {
-                continue;
-            };
             let traits = self.t.trait_bounds.get(g).cloned().unwrap_or_default();
             for tr in traits {
                 let bound_args: Vec<Ty> = self
@@ -5059,33 +5187,60 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             .collect()
                     })
                     .unwrap_or_default();
-                let fits: Vec<TraitImpl> = self
+                self.infer_impl(&ty, tr, &bound_args, 0);
+            }
+        }
+    }
+
+    /// [`infer_from_impls`](Self::infer_from_impls) for `ty: tr<bound_args>`;
+    /// then the same for the impl's own bounds, so `Option<Vec<_>>` from
+    /// `Option<i32>`s finds `Vec<i32>`.
+    fn infer_impl(&mut self, ty: &Ty, tr: DefId, bound_args: &[Ty], depth: u32) {
+        let ty = self.deep(ty);
+        let Ty::Adt(head, _) = &ty else {
+            return;
+        };
+        let fits: Vec<TraitImpl> = self
+            .t
+            .trait_impls
+            .iter()
+            .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
+            .cloned()
+            .collect();
+        let [imp] = fits.as_slice() else {
+            return;
+        };
+        // Something left to decide, on either side.
+        let mut unsolved = false;
+        for t in std::iter::once(&ty).chain(bound_args) {
+            let t = self.deep(t);
+            self.walk_ty(&t, &mut |t| unsolved |= matches!(t, Ty::Infer(_)));
+        }
+        if !unsolved || depth > 4 {
+            return;
+        }
+        let fresh = self.instantiate(&imp.generics);
+        let imp_self = imp.self_ty.subst(&fresh);
+        self.unify(&imp_self, &ty);
+        for (a, b) in imp.trait_args.iter().zip(bound_args) {
+            let a = a.subst(&fresh);
+            let b = self.deep(b);
+            self.unify(&a, &b);
+        }
+        let allowed: HashSet<DefId> = imp.generics.iter().copied().collect();
+        for g in &imp.generics {
+            for inner in self.t.trait_bounds.get(g).cloned().unwrap_or_default() {
+                let args: Vec<Ty> = self
                     .t
-                    .trait_impls
-                    .iter()
-                    .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
-                    .cloned()
-                    .collect();
-                let [imp] = fits.as_slice() else {
-                    continue;
-                };
-                // Something left to decide, on either side.
-                let mut unsolved = false;
-                for t in std::iter::once(&ty).chain(&bound_args) {
-                    let t = self.deep(t);
-                    self.walk_ty(&t, &mut |t| unsolved |= matches!(t, Ty::Infer(_)));
-                }
-                if !unsolved {
-                    continue;
-                }
-                let fresh = self.instantiate(&imp.generics);
-                let imp_self = imp.self_ty.subst(&fresh);
-                self.unify(&imp_self, &ty);
-                for (a, b) in imp.trait_args.iter().zip(&bound_args) {
-                    let a = a.subst(&fresh);
-                    let b = self.deep(b);
-                    self.unify(&a, &b);
-                }
+                    .bound_args
+                    .get(&(*g, inner))
+                    .map(|ts| {
+                        ts.iter()
+                            .map(|t| self.t.lower(t, &imp.self_ty, &allowed).subst(&fresh))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.infer_impl(&fresh[g], inner, &args, depth + 1);
             }
         }
     }
