@@ -22,13 +22,98 @@ pub mod std {
         /// `f.write_str(..)`.
         pub struct Formatter {
             buf: crate::String,
+            /// The placeholder's: `{:>8.2}` is a width of 8, a precision of
+            /// 2 and right-aligned (none: `usize::MAX`, alignment 0).
+            width: usize,
+            precision: usize,
+            fill: char,
+            align: u8,
+            alternate: bool,
+            plus: bool,
+        }
+
+        /// How `{:<}`, `{:^}` and `{:>}` align text: `f.align()`.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Alignment {
+            Left,
+            Right,
+            Center,
         }
 
         impl Formatter {
-            /// An empty one. The compiler makes one for each value it
-            /// formats with your `fmt`.
+            /// An empty one, for a plain `{}`.
             pub fn new() -> Formatter {
-                Formatter { buf: crate::String::new() }
+                Formatter::with_spec(18446744073709551615, 18446744073709551615, ' ', 0, false, false)
+            }
+            /// An empty one for a placeholder's spec (the compiler makes one
+            /// for each value it formats with your `fmt`).
+            pub fn with_spec(width: usize, precision: usize, fill: char, align: u8, alternate: bool, plus: bool) -> Formatter {
+                Formatter { buf: crate::String::new(), width, precision, fill, align, alternate, plus }
+            }
+            /// The placeholder's width: 8 for `{:8}`.
+            pub fn width(&self) -> Option<usize> {
+                if self.width == 18446744073709551615 { None } else { Some(self.width) }
+            }
+            /// The placeholder's precision: 2 for `{:.2}`.
+            pub fn precision(&self) -> Option<usize> {
+                if self.precision == 18446744073709551615 { None } else { Some(self.precision) }
+            }
+            /// The character padding fills with (a space unless `{:*>8}`).
+            pub fn fill(&self) -> char {
+                self.fill
+            }
+            /// The placeholder's alignment, if it says one.
+            pub fn align(&self) -> Option<Alignment> {
+                match self.align {
+                    1 => Some(Alignment::Left),
+                    2 => Some(Alignment::Center),
+                    3 => Some(Alignment::Right),
+                    _ => None,
+                }
+            }
+            /// Whether it's `{:#}` (or `{:#?}`).
+            pub fn alternate(&self) -> bool {
+                self.alternate
+            }
+            /// Whether it's `{:+}`.
+            pub fn sign_plus(&self) -> bool {
+                self.plus
+            }
+            /// Writes `s` as the placeholder says text is written: cut to
+            /// the precision, then padded to the width (on the right,
+            /// unless aligned otherwise).
+            pub fn pad(&mut self, s: &str) -> Result {
+                let mut count = 0;
+                let mut text = crate::String::new();
+                for c in s.chars() {
+                    if self.precision != 18446744073709551615 && count == self.precision {
+                        break;
+                    }
+                    text.push(c);
+                    count += 1;
+                }
+                let missing = if self.width != 18446744073709551615 && self.width > count {
+                    self.width - count
+                } else {
+                    0
+                };
+                let (before, after) = match self.align {
+                    2 => (missing / 2, missing - missing / 2),
+                    3 => (missing, 0),
+                    _ => (0, missing),
+                };
+                let mut i = 0;
+                while i < before {
+                    self.buf.push(self.fill);
+                    i += 1;
+                }
+                self.buf.push_str(text.as_str());
+                let mut j = 0;
+                while j < after {
+                    self.buf.push(self.fill);
+                    j += 1;
+                }
+                Ok(())
             }
             /// Writes `s`.
             pub fn write_str(&mut self, s: &str) -> Result {
@@ -560,6 +645,82 @@ pub mod std {
                 h = (h ^ (b as u64)).wrapping_mul(0x0000_0100_0000_01b3);
             }
             hash_mix(h, s.len() as u64)
+        }
+    }
+
+    /// `f32`'s constants: `std::f32::consts::PI`.
+    pub mod f32 {
+        pub mod consts {
+            /// π.
+            pub const PI: f32 = 3.14159265358979323846264338327950288_f32;
+            /// τ = 2π, a full turn in radians.
+            pub const TAU: f32 = 6.28318530717958647692528676655900577_f32;
+            /// π/2.
+            pub const FRAC_PI_2: f32 = 1.57079632679489661923132169163975144_f32;
+            /// π/3.
+            pub const FRAC_PI_3: f32 = 1.04719755119659774615421446109316763_f32;
+            /// π/4.
+            pub const FRAC_PI_4: f32 = 0.785398163397448309615660845819875721_f32;
+            /// π/6.
+            pub const FRAC_PI_6: f32 = 0.52359877559829887307710723054658381_f32;
+            /// π/8.
+            pub const FRAC_PI_8: f32 = 0.39269908169872415480783042290993786_f32;
+            /// 1/π.
+            pub const FRAC_1_PI: f32 = 0.318309886183790671537767526745028724_f32;
+            /// 2/π.
+            pub const FRAC_2_PI: f32 = 0.636619772367581343075535053490057448_f32;
+            /// √2.
+            pub const SQRT_2: f32 = 1.41421356237309504880168872420969808_f32;
+            /// 1/√2.
+            pub const FRAC_1_SQRT_2: f32 = 0.707106781186547524400844362104849039_f32;
+            /// e, Euler's number.
+            pub const E: f32 = 2.71828182845904523536028747135266250_f32;
+            /// ln(2).
+            pub const LN_2: f32 = 0.693147180559945309417232121458176568_f32;
+            /// ln(10).
+            pub const LN_10: f32 = 2.30258509299404568401799145468436421_f32;
+            /// log₂(e).
+            pub const LOG2_E: f32 = 1.44269504088896340735992468100189214_f32;
+            /// log₁₀(e).
+            pub const LOG10_E: f32 = 0.434294481903251827651128918916605082_f32;
+        }
+    }
+
+    /// `f64`'s constants: `std::f64::consts::PI`.
+    pub mod f64 {
+        pub mod consts {
+            /// π.
+            pub const PI: f64 = 3.14159265358979323846264338327950288_f64;
+            /// τ = 2π, a full turn in radians.
+            pub const TAU: f64 = 6.28318530717958647692528676655900577_f64;
+            /// π/2.
+            pub const FRAC_PI_2: f64 = 1.57079632679489661923132169163975144_f64;
+            /// π/3.
+            pub const FRAC_PI_3: f64 = 1.04719755119659774615421446109316763_f64;
+            /// π/4.
+            pub const FRAC_PI_4: f64 = 0.785398163397448309615660845819875721_f64;
+            /// π/6.
+            pub const FRAC_PI_6: f64 = 0.52359877559829887307710723054658381_f64;
+            /// π/8.
+            pub const FRAC_PI_8: f64 = 0.39269908169872415480783042290993786_f64;
+            /// 1/π.
+            pub const FRAC_1_PI: f64 = 0.318309886183790671537767526745028724_f64;
+            /// 2/π.
+            pub const FRAC_2_PI: f64 = 0.636619772367581343075535053490057448_f64;
+            /// √2.
+            pub const SQRT_2: f64 = 1.41421356237309504880168872420969808_f64;
+            /// 1/√2.
+            pub const FRAC_1_SQRT_2: f64 = 0.707106781186547524400844362104849039_f64;
+            /// e, Euler's number.
+            pub const E: f64 = 2.71828182845904523536028747135266250_f64;
+            /// ln(2).
+            pub const LN_2: f64 = 0.693147180559945309417232121458176568_f64;
+            /// ln(10).
+            pub const LN_10: f64 = 2.30258509299404568401799145468436421_f64;
+            /// log₂(e).
+            pub const LOG2_E: f64 = 1.44269504088896340735992468100189214_f64;
+            /// log₁₀(e).
+            pub const LOG10_E: f64 = 0.434294481903251827651128918916605082_f64;
         }
     }
 

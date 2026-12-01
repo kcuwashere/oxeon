@@ -75,8 +75,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `From` and `Into` (several impls per type, chosen by argument type; `x.into()` from the target type), `?` converting errors with `From`, Rust's lossless number conversions
 - [x] `HashMap` and `HashSet` (open addressing, written in Oxeon), keys hashed by their fields (`#[derive(Hash)]`), `for x in &v` through `iter()`/`iter_mut()`/`into_iter()`
 - [x] `assert!`, `assert_eq!` and `assert_ne!` with Rust's messages; `String` compared with `&str`
-- [ ] Float constants (`f64::MAX`, `MIN`, `EPSILON`, `INFINITY`, `NAN`) and a `Formatter`'s width and precision (`f.width()`, `f.pad(..)`)
-- [ ] `cloned`/`copied`, `rev` beyond ranges, `IntoIterator` for other types, `collect` into other collections
+- [x] Float constants (`f64::MAX`, `EPSILON`, `INFINITY`, `NAN`, ...) and `std::f32::consts`/`std::f64::consts`; a `Formatter`'s spec (`width`, `precision`, `fill`, `align`, `alternate`) and `pad`; `Iterator::copied` and `cloned`
+- [ ] Functions as values: `fold(f64::MIN, f64::max)`, `map(i32::abs)`, `fn` pointers
+- [ ] `rev` beyond ranges, `collect` into other collections
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
 - [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`

@@ -677,6 +677,7 @@ const CALLED_BY_CODEGEN: &[&str] = &[
     "cmp_str",
     "hash_elements",
     "new",
+    "with_spec",
     "write_str",
     "into_text",
     "fmt",
@@ -3890,7 +3891,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 })
                                 .collect();
                         }
-                        self.call(m, args, Some(&recv), e.span)
+                        let ret = self.call(m, args, Some(&recv), e.span);
+                        // `it.copied()`, `it.cloned()`: of what the iterator's
+                        // references point at.
+                        if matches!(method.name.as_str(), "copied" | "cloned")
+                            && let Ty::Adt(_, targs) = self.shallow(&ret)
+                            && let Some(t) = targs.get(1)
+                            && let Some(Ty::Ref(_, inner)) =
+                                self.iterator_item(&base).map(|i| self.deep(&i))
+                        {
+                            let t = t.clone();
+                            self.unify(&t, &inner);
+                        }
+                        ret
                     }
                     // `x.clone()`: a copy, as `#[derive(Clone)]` makes (and
                     // Rust's numbers and tuples have).

@@ -16,6 +16,16 @@ pub trait Iterator {
     fn map<B, F: FnMut(Self::Item) -> B>(self, f: F) -> iter::Map<Self, F, B> {
         iter::Map { iter: self, f: f }
     }
+    /// Copies of the values, for an iterator of references to `Copy`
+    /// values: `v.iter().copied()`.
+    fn copied<T: Copy>(self) -> iter::Copied<Self, T> {
+        iter::Copied { iter: self }
+    }
+    /// Clones of the values, for an iterator of references:
+    /// `names.iter().cloned()`.
+    fn cloned<T: Clone>(self) -> iter::Cloned<Self, T> {
+        iter::Cloned { iter: self }
+    }
     /// The values `f` keeps.
     fn filter<F: FnMut(&Self::Item) -> bool>(self, f: F) -> iter::Filter<Self, F> {
         iter::Filter { iter: self, f: f }
@@ -329,6 +339,30 @@ impl<T: Step> RangeInclusive<T> {
 pub mod iter {
     use super::*;
 
+    /// Copies of the values an iterator of references gives:
+    /// `v.iter().copied()`. (`T` is what they refer to.)
+    pub struct Copied<I, T> { pub iter: I }
+    impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I, T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            match self.iter.next() {
+                Some(x) => Some(*x),
+                None => None,
+            }
+        }
+    }
+    /// Clones of the values an iterator of references gives:
+    /// `v.iter().cloned()`.
+    pub struct Cloned<I, T> { pub iter: I }
+    impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I, T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            match self.iter.next() {
+                Some(x) => Some(x.clone()),
+                None => None,
+            }
+        }
+    }
     pub struct Map<I, F, B> { pub iter: I, pub f: F }
     impl<I: Iterator, F: FnMut(I::Item) -> B, B> Iterator for Map<I, F, B> {
         type Item = B;

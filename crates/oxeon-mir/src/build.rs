@@ -883,7 +883,7 @@ impl Builder<'_> {
                     place.projection.push(Projection::Deref);
                     rty = *inner;
                 }
-                self.fmt_text(&place, &rty, false)?
+                self.fmt_text(&place, &rty, false, &format::Spec::default())?
                     .ok_or_else(|| "calls `to_string` on a type without `Display`".to_owned())
             }
             // `a.cmp(&b)`, `a.partial_cmp(&b)`: as `<` compares.
@@ -2001,7 +2001,7 @@ impl Builder<'_> {
     ) -> Result<()> {
         // `impl fmt::Display` (or `fmt::Debug`): the text its `fmt` writes.
         if let Ty::Adt(..) = ty
-            && let Some(text) = self.fmt_text(&place, ty, spec.kind == format::Kind::Debug)?
+            && let Some(text) = self.fmt_text(&place, ty, spec.kind == format::Kind::Debug, spec)?
         {
             let Operand::Copy(text) = text else {
                 unreachable!("temps are places")
@@ -3219,7 +3219,13 @@ impl Builder<'_> {
 
     /// The text the type's `impl fmt::Display` (or `fmt::Debug`) writes for
     /// the value in `place`, as a `String`; `None` without such an impl.
-    fn fmt_text(&mut self, place: &Place, ty: &Ty, debug: bool) -> Result<Option<Operand>> {
+    fn fmt_text(
+        &mut self,
+        place: &Place,
+        ty: &Ty,
+        debug: bool,
+        spec: &format::Spec,
+    ) -> Result<Option<Operand>> {
         let trait_ = oxeon_types::std_item(
             self.res,
             "fmt",
@@ -3238,8 +3244,25 @@ impl Builder<'_> {
         let type_args = Self::impl_type_args(imp, ty);
         let formatter = self.std_item("fmt", "Formatter", DefKind::Struct)?;
         let f_ty = Ty::Adt(formatter, Vec::new());
-        let new = self.method_of(formatter, "new")?;
-        let f = self.call_with(new, Vec::new(), Vec::new(), f_ty.clone());
+        // The placeholder's spec, for `f.width()`, `f.pad(..)` and the like.
+        let with_spec = self.method_of(formatter, "with_spec")?;
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let none = u64::MAX as u128;
+        let align = match spec.align {
+            None => 0,
+            Some(format::Align::Left) => 1,
+            Some(format::Align::Center) => 2,
+            Some(format::Align::Right) => 3,
+        };
+        let spec_args = vec![
+            Self::int_const(usize_ty.clone(), spec.width.map_or(none, |w| w as u128)),
+            Self::int_const(usize_ty, spec.precision.map_or(none, |p| p as u128)),
+            Self::int_const(Ty::Char, spec.fill as u128),
+            Self::int_const(Ty::Int(IntTy::U8), align),
+            Self::int_const(Ty::Bool, u128::from(spec.alternate)),
+            Self::int_const(Ty::Bool, u128::from(spec.plus)),
+        ];
+        let f = self.call_with(with_spec, Vec::new(), spec_args, f_ty.clone());
         let f = self.temp_of(f_ty.clone(), f);
         let f_ref = self.rvalue_temp(
             Ty::Ref(true, Box::new(f_ty.clone())),

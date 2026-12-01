@@ -938,8 +938,35 @@ fn integer_methods(ty: &str, bits: u32, signed: bool) -> String {
 /// WebAssembly has no fused multiply-add), and functions that need a math
 /// library (`sin`, `exp`, `powf`, ...).
 fn float_methods(ty: &str, bits: &str) -> String {
+    let (max, min_positive, epsilon) = if ty == "f32" {
+        (
+            "3.40282347e38_f32",
+            "1.17549435e-38_f32",
+            "1.1920929e-7_f32",
+        )
+    } else {
+        (
+            "1.7976931348623157e308_f64",
+            "2.2250738585072014e-308_f64",
+            "2.220446049250313e-16_f64",
+        )
+    };
     format!(
         "\nimpl {ty} {{\n\
+         /// The largest finite value.\n\
+         pub const MAX: {ty} = {max};\n\
+         /// The smallest finite value (the most negative).\n\
+         pub const MIN: {ty} = -{max};\n\
+         /// The smallest positive normal value.\n\
+         pub const MIN_POSITIVE: {ty} = {min_positive};\n\
+         /// The difference between 1.0 and the next larger value.\n\
+         pub const EPSILON: {ty} = {epsilon};\n\
+         /// Infinity (∞).\n\
+         pub const INFINITY: {ty} = 1.0 / 0.0;\n\
+         /// Negative infinity (−∞).\n\
+         pub const NEG_INFINITY: {ty} = -1.0 / 0.0;\n\
+         /// Not a number.\n\
+         pub const NAN: {ty} = 0.0 / 0.0;\n\
          /// The square root. Negative numbers give NaN.\n\
          pub fn sqrt(self) -> {ty} {{ __sqrt(self) }}\n\
          /// The value without its sign.\n\
