@@ -265,6 +265,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             cause: None,
             simple: HashSet::default(),
             int_literals: HashSet::default(),
+            literal_values: Vec::new(),
+            value_wanted: false,
             loops: Vec::new(),
             diverges: false,
         }
@@ -537,6 +539,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     pub(super) fn finish(mut self, out: &mut TypeckResults) {
+        out.diagnostics.extend(self.literal_overflows());
         // `x.try_into()`: now that the target is known, its `try_from` for
         // the receiver says what the error is.
         for (span, src, target, error) in std::mem::take(&mut self.try_into_checks) {
