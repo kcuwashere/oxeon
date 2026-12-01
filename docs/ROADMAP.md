@@ -79,7 +79,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Functions as values: `fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Some)`, `fn` pointers
 - [x] Trait methods as values: `map(Shape::area)`, `fn` pointers to them
 - [x] `ToString::to_string`, `Clone::clone`, `String::from` and `Into::into` as values (the compiler's own traits)
-- [ ] `rev` beyond ranges, `collect` into other collections
+- [x] `rev` beyond ranges (`DoubleEndedIterator`), `collect` into other collections (`FromIterator`: `String`, `HashMap`, `HashSet`)
+- [ ] `rev` on `enumerate`, `zip`, `filter` and the other adapters; `collect` into `Option<Vec<T>>` and `Result<Vec<T>, E>`; `map[key]` indexing
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
 - [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`

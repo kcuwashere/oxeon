@@ -362,7 +362,7 @@ pub fn into_iterated() -> usize {
 }
 
 pub fn collected() -> usize {
-    Counter { n: 1, end: 6 }.filter(|x| x % 2 == 0).collect().len()
+    Counter { n: 1, end: 6 }.filter(|x| x % 2 == 0).collect::<Vec<_>>().len()
 }
 "#;
     assert_eq!(run_source(src, "mapped"), Value::I32(40));

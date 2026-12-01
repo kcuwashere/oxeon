@@ -62,8 +62,8 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 `Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
-- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on ranges.
-- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into a `Vec`: `let v: Vec<i32> = it.collect();` or `it.collect::<Vec<_>>()`).
+- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map` of those.
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`; `let v: Vec<i32> = it.collect();` or `it.collect::<String>()`).
 
 ```oxeon
 struct Countdown {
@@ -96,7 +96,7 @@ pub fn totals() -> u32 {
 }
 ```
 
-`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Not yet: `cloned`/`copied`, `rev` on other iterators, `IntoIterator` for your own types, and `collect` into anything but a `Vec`.
+`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). Not yet: `rev` on other adapters (`enumerate`, `zip`, ...), `IntoIterator` for your own types, and `collect` into `Option<Vec<T>>` or `Result<Vec<T>, E>`.
 
 ## Numbers
 

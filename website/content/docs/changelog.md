@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `rev()` on any iterator that gives values from both ends: `v.iter().rev()`, `into_iter().rev()`, `s.chars().rev()`, `bytes()`, `map(..).rev()`, and your own types that implement `DoubleEndedIterator` (`next_back`).
+- `collect()` into a `String` (from `char`s, `&str`s or `String`s), a `HashMap` (from pairs), a `HashSet`, or your own `FromIterator` type, as well as a `Vec`. `_` in a type is inferred (`Vec<_>`, `collect::<HashMap<_, _>>()`), and `collect()` with nothing saying what it makes is Rust's E0282.
 - Functions as values: a function, method, trait method or tuple constructor goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Shape::area)`, `map(Some)`, `map(ToString::to_string)`, `map(String::from)`, `map(Into::into)`). `fn` pointers (`fn(i32) -> i32`) hold functions and closures that capture nothing, in variables, struct fields and `Vec`s, and compare with `==`. Rust's errors for a function with the wrong signature (`E0593`, `E0631`).
 - Float constants: `f64::MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN` (and `f32`'s), and `std::f32::consts` / `std::f64::consts` (`PI`, `TAU`, `E`, ...).
 - A `Formatter` knows its placeholder's spec (`width`, `precision`, `fill`, `align`, `alternate`, `sign_plus`), and `f.pad(text)` pads and cuts text as it says, so `{:>8}` works on your own types that use it.

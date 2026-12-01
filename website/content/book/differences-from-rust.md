@@ -16,8 +16,8 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ## Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join`, `iter().rev()` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
-- **`Vec`, `HashMap` and `HashSet` are the collections so far**: no `BTreeMap`, `VecDeque` or `BinaryHeap` yet, and `collect()` makes only `Vec`s. A map's `{:?}` and iteration order are unspecified, as in Rust.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
+- **`Vec`, `HashMap` and `HashSet` are the collections so far**: no `BTreeMap`, `VecDeque` or `BinaryHeap` yet. A map's `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
 ## Printing
@@ -50,10 +50,9 @@ Lifetime annotations (`fn f<'a>(x: &'a T) -> &'a T`) are accepted but not yet us
 
 Iterators work as in Rust, with most adapters and consumers (see [Closures and iterators](/book/closures-and-iterators/)). Missing so far:
 
-- `cloned()` and `copied()`, so `v.iter().map(|x| *x)` is the way to get values.
-- `rev()` on anything but ranges.
+- `rev()` on adapters other than `map` (`enumerate`, `zip`, `filter`, ...) and on a map's iterators. It works on ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, `map` of those, and your own types that implement `DoubleEndedIterator`.
 - `IntoIterator` for your own types (implementing `Iterator` is enough for `for`).
-- `collect()` into anything but a `Vec`.
+- `collect()` into `Option<Vec<T>>` or `Result<Vec<T>, E>`; `Vec`, `String`, `HashMap`, `HashSet` and your own `FromIterator` types work.
 
 ## Vec
 
