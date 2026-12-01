@@ -27,6 +27,8 @@ pub(crate) struct MessageFns {
     /// Sends a message built from a reflected value; false if it doesn't
     /// convert.
     pub write: fn(&mut World, &dyn PartialReflect) -> bool,
+    /// Whether `write` would work: the value makes a message.
+    pub check: fn(&dyn PartialReflect) -> bool,
 }
 
 impl MessageFns {
@@ -46,6 +48,7 @@ impl MessageFns {
                     .map(|m| m.into_partial_reflect())
                     .collect()
             },
+            check: |value| M::from_reflect(value).is_some(),
             write: |world, value| match M::from_reflect(value) {
                 Some(message) => {
                     world.write_message(message);

@@ -118,8 +118,11 @@ pub struct ModApi;
 impl Plugin for ModApi {
     fn build(&self, app: &mut App) {
         // Each edit restarts the mod: what the old version spawned goes.
+        // A mod that fails stops, with the reason in the console, but the
+        // page goes on: it's an editor.
         app.add_plugins(OxeonPlugin {
             restart_on_reload: true,
+            failure_policy: oxeon::ModFailurePolicy::Always(oxeon::FailureAction::DisableMod),
             ..default()
         })
         .expose_to_mods::<Transform>()
