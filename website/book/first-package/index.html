@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Your first package · The Oxeon book", "description": "Making a package with oxeon new, running it, and building a standalone executable.", "url": "https://oxeon.dev/book/first-package/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -68,11 +69,11 @@ cd hello</code></pre>
     └── main.ox      the program</code></pre>
 </figure>
 <p><code>src/main.ox</code> is a program that says hello:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"Hello, world!"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>Hello, world!</code></pre>
 </figure>
@@ -101,12 +102,12 @@ version = "0.1.0"
 <p>It runs the program in the same sandbox as <code>oxeon run</code>.</p>
 <h2 id="errors">Errors</h2>
 <p>Change <code>main</code> to have a mistake in it:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> count = <span class="n">3</span>;
     <span class="f">println!</span>(<span class="s">"{}"</span>, cuont);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
 <pre><code>error: cannot find value `cuont` in this scope</code></pre>
 </figure>

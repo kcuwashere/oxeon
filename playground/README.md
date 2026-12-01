@@ -8,6 +8,7 @@ This is its own Cargo workspace, so the main one's builds and CI don't build Bev
 |---|---|
 | `game/` | The game (`oxeon-playground`): `ModApi`, what mods see, and the drawing, input and score display around it. On the web, `game/src/web.rs` is the page's interface |
 | `templates/` | The template mods. `cargo test` runs each one headless against the game's mod API |
+| `runner/` | The book's examples in the browser: the compiler and the browser runtime (`crates/oxeon-runner`) as a WebAssembly module, run in a Web Worker (`web/src/runner-worker.js`). `website/book-run.js` adds the Run buttons, and finds the worker through `/play/runner.json` |
 
 ## What mods see
 

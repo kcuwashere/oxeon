@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Modules and packages · The Oxeon book", "description": "Splitting a program into modules and files, privacy and use, libraries, dependencies and workspaces.", "url": "https://oxeon.dev/book/modules-and-packages/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -56,7 +57,7 @@
 <p>A program that grows past a screen or two is easier to work with in pieces. Oxeon organizes code the way Rust does: functions and types go in <strong>modules</strong>, modules go in <strong>files</strong>, and files make up <strong>packages</strong>.</p>
 <h2 id="modules">Modules</h2>
 <p><code>mod name { .. }</code> declares a module: a named group of items. Inside it, items are private unless they&rsquo;re marked <code>pub</code>. From outside, a path names them: <code>module::item</code>.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">mod</span> geometry {
     <span class="k">pub</span> <span class="k">struct</span> <span class="t">Rect</span> {
         <span class="k">pub</span> width: <span class="t">f32</span>,
@@ -83,14 +84,14 @@
     <span class="k">let</span> r = geometry::<span class="t">Rect</span> { width: <span class="n">3.0</span>, height: <span class="n">4.0</span> };
     <span class="f">println!</span>(<span class="s">"{} {}"</span>, r.<span class="f">area</span>(), r.<span class="f">is_square</span>());
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>12 false</code></pre>
 </figure>
 <p>Calling <code>geometry::close(..)</code> from <code>main</code> would be an error, because <code>close</code> isn&rsquo;t <code>pub</code>. A struct&rsquo;s fields are private on their own too: <code>Rect</code>&rsquo;s are <code>pub</code> so that <code>main</code> can build one.</p>
 <h2 id="use">use</h2>
 <p><code>use</code> brings a name into scope, so it doesn&rsquo;t need its whole path every time:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">mod</span> shapes {
     <span class="k">pub</span> <span class="k">mod</span> circle {
         <span class="k">pub</span> <span class="k">fn</span> <span class="f">area</span>(r: <span class="t">f32</span>) -&gt; <span class="t">f32</span> {
@@ -109,7 +110,7 @@
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">double</span>(circle::<span class="f">area</span>(<span class="n">2.0</span>)));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>24</code></pre>
 </figure>

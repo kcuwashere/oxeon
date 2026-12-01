@@ -73,6 +73,8 @@ const urls = {
   lspWasm: asset(join(dist, "oxeon_playground_lsp_bg.wasm")),
   editorWorker: (await bundle(join(monacoDir, "editor.worker.js"), "editor.worker")).js,
   lspWorker: (await bundle(join(here, "src/lsp-worker.js"), "lsp-worker")).js,
+  runnerWasm: asset(join(dist, "oxeon_playground_runner_bg.wasm")),
+  runnerWorker: (await bundle(join(here, "src/runner-worker.js"), "runner-worker")).js,
   templates: Object.fromEntries(
     readdirSync(templates)
       .filter((f) => f.endsWith(".ox"))
@@ -96,6 +98,9 @@ const html = readFileSync(join(here, "index.html"), "utf8")
   .replace("%SCRIPT%", page.js)
   .replace('  <link rel="stylesheet" href="%STYLE%">\n', styles.map((s) => `  <link rel="stylesheet" href="${s}">\n`).join(""));
 writeFileSync(join(out, "index.html"), html);
+// For the book's pages (website/book-run.js), which run their examples with
+// the runner: where it is. Revalidated like index.html.
+writeFileSync(join(out, "runner.json"), JSON.stringify({ worker: urls.runnerWorker, wasm: urls.runnerWasm }) + "\n");
 // Precompressed copies, which nginx serves (gzip_static) instead of
 // compressing these large files on every request.
 for (const name of readdirSync(assets)) {

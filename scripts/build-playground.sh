@@ -18,9 +18,9 @@ fi
 # without the build machine's directories.
 repo=$(cd .. && pwd)
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$repo=oxeon --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=cargo --remap-path-prefix=${RUSTUP_HOME:-$HOME/.rustup}=rustup"
-cargo build --locked --target wasm32-unknown-unknown --profile web -p oxeon-playground -p oxeon-playground-lsp
+cargo build --locked --target wasm32-unknown-unknown --profile web -p oxeon-playground -p oxeon-playground-lsp -p oxeon-playground-runner
 rm -rf dist
-for crate in oxeon_playground oxeon_playground_lsp; do
+for crate in oxeon_playground oxeon_playground_lsp oxeon_playground_runner; do
   "$wasm_bindgen" --target web --no-typescript --remove-name-section --remove-producers-section \
     --out-dir dist "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/web/$crate.wasm"
   wasm-opt -Oz --all-features "dist/${crate}_bg.wasm" -o "dist/${crate}_bg.wasm"

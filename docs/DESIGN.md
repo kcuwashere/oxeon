@@ -30,6 +30,7 @@ Non-goals for now: being a general-purpose language outside Bevy, self-hosting, 
 | `oxeon-codegen` | WebAssembly from MIR (`wasm-encoder`); structured control flow rebuilt with Ramsey's "Beyond Relooper" algorithm | no |
 | `oxeon-compiler` | Pipeline driver | no |
 | `oxeon-runtime` | Sandbox policy, on Wasmtime natively and the browser's engine on the web | no |
+| `oxeon-runner` | Compiles a program and runs its `main`, as `oxeon run` shows it: the book's tests, and the book's Run buttons in the browser (not published) | no |
 | `oxeon` | Published crate: `OxeonPlugin`, asset loader, ECS bridge | yes |
 | `oxeon-shim` | The mod API implemented natively in Rust | yes |
 | `oxeon-package` | `oxeon.toml`: packages, path dependencies, workspaces | no |

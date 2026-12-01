@@ -1,0 +1,15 @@
+[package]
+name = "oxeon-runner"
+description = "Compiles an Oxeon program and runs its `main`, giving what it printed as `oxeon run` shows it: for the book's tests, and for running the book's examples in the browser."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+# Used by the book's tests and the website; not a library for others.
+publish = false
+
+[dependencies]
+oxeon-compiler.workspace = true
+oxeon-runtime.workspace = true

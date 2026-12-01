@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Variables and types · The Oxeon book", "description": "let and mut, shadowing, constants, the number types, bool and char, tuples, and how types are inferred.", "url": "https://oxeon.dev/book/variables-and-types/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -55,7 +56,7 @@
       <article class="prose">
 <h2 id="variables">Variables</h2>
 <p><code>let</code> gives a value a name. A variable can&rsquo;t change unless it&rsquo;s declared <code>mut</code>:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> lives = <span class="n">3</span>;
     <span class="k">let</span> <span class="k">mut</span> score = <span class="n">0</span>;
@@ -63,43 +64,43 @@
     score += <span class="n">5</span>;
     <span class="f">println!</span>(<span class="s">"{lives} lives, {score} points"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3 lives, 15 points</code></pre>
 </figure>
 <p>Changing <code>lives</code> is an error, because it isn&rsquo;t <code>mut</code>:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> lives = <span class="n">3</span>;
     lives -= <span class="n">1</span>;
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
 <pre><code>error: cannot assign twice to immutable variable `lives`</code></pre>
 </figure>
 <p>A new <code>let</code> with the same name *shadows* the old variable: it&rsquo;s a new variable, which can even have another type.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> speed = <span class="n">2</span>;
     <span class="k">let</span> speed = speed * <span class="n">10</span>;
     <span class="k">let</span> speed = speed <span class="k">as</span> <span class="t">f32</span> / <span class="n">3.0</span>;
     <span class="f">println!</span>(<span class="s">"{speed:.2}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>6.67</code></pre>
 </figure>
 <p><code>{speed:.2}</code> prints the number with two decimals. The format strings are Rust&rsquo;s: <code>{}</code> for a value, <code>{:?}</code> for a debug view, width and precision, and the variable&rsquo;s name inside the braces.</p>
 <h2 id="constants">Constants</h2>
 <p><code>const</code> declares a value that never changes, known when the program compiles. Its type is always written:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">const</span> <span class="t">MAX_LIVES</span>: <span class="t">u32</span> = <span class="n">5</span>;
 <span class="k">const</span> <span class="t">GRAVITY</span>: <span class="t">f32</span> = <span class="n">9.81</span>;
 
 <span class="k">fn</span> <span class="f">main</span>() {
     <span class="f">println!</span>(<span class="s">"{MAX_LIVES} lives, gravity {GRAVITY}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>5 lives, gravity 9.81</code></pre>
 </figure>
@@ -107,7 +108,7 @@
 <div class="table-wrap"><table><thead><tr><th>Integers</th><th>Signed</th><th>Unsigned</th></tr></thead><tbody><tr><td>8 bits</td><td><code>i8</code></td><td><code>u8</code></td></tr><tr><td>16 bits</td><td><code>i16</code></td><td><code>u16</code></td></tr><tr><td>32 bits</td><td><code>i32</code></td><td><code>u32</code></td></tr><tr><td>64 bits</td><td><code>i64</code></td><td><code>u64</code></td></tr><tr><td>pointer-sized</td><td><code>isize</code></td><td><code>usize</code></td></tr></tbody></table></div>
 <p>Floats are <code>f32</code> and <code>f64</code>. A whole number literal is an <code>i32</code> unless something says otherwise, and one with a <code>.</code> is an <code>f64</code>. A suffix picks the type: <code>5u8</code>, <code>2.5f32</code>. <code>_</code> separates digits: <code>1_000_000</code>.</p>
 <p><code>as</code> converts between number types:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> big: <span class="t">u32</span> = <span class="n">300</span>;
     <span class="k">let</span> small = big <span class="k">as</span> <span class="t">u8</span>;
@@ -115,57 +116,57 @@
     <span class="k">let</span> rounded = ratio <span class="k">as</span> <span class="t">i32</span>;
     <span class="f">println!</span>(<span class="s">"{small} {ratio} {rounded}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>44 3.5 3</code></pre>
 </figure>
 <p><code>300 as u8</code> keeps the low 8 bits (300 - 256 = 44); a float becomes an integer by dropping its fraction. Integer arithmetic wraps around when it overflows, so <code>255u8 + 1</code> is 0. Dividing an integer by zero stops the program.</p>
 <p>Numbers have Rust&rsquo;s methods: <code>abs</code>, <code>pow</code>, <code>min</code>, <code>max</code>, <code>clamp</code>, <code>count_ones</code>, <code>sqrt</code>, <code>sin</code>, <code>powf</code>, <code>floor</code>, <code>round</code> and the rest.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> x: <span class="t">f64</span> = <span class="n">2.0</span>;
     <span class="f">println!</span>(<span class="s">"{:.4} {} {}"</span>, x.<span class="f">sqrt</span>(), (-<span class="n">7i32</span>).<span class="f">abs</span>(), <span class="n">3i32</span>.<span class="f">pow</span>(<span class="n">4</span>));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>1.4142 7 81</code></pre>
 </figure>
 <h2 id="bool-and-char">bool and char</h2>
 <p><code>bool</code> is <code>true</code> or <code>false</code>; <code>&amp;&amp;</code>, <code>||</code> and <code>!</code> combine them. <code>char</code> is one Unicode character, in single quotes:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> raining = <span class="k">true</span>;
     <span class="k">let</span> cold = <span class="k">false</span>;
     <span class="k">let</span> grade = <span class="s">'B'</span>;
     <span class="f">println!</span>(<span class="s">"{} {} {grade}"</span>, raining &amp;&amp; !cold, raining || cold);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>true true B</code></pre>
 </figure>
 <h2 id="tuples">Tuples</h2>
 <p>A tuple groups a few values of any types. Its parts are <code>.0</code>, <code>.1</code> and so on, or a <code>let</code> takes it apart:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> point = (<span class="n">3</span>, <span class="n">4.5</span>, <span class="s">'x'</span>);
     <span class="k">let</span> (a, b, c) = point;
     <span class="f">println!</span>(<span class="s">"{} {b} {c} {a}"</span>, point.<span class="n">0</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3 4.5 x 3</code></pre>
 </figure>
 <p><code>()</code>, the empty tuple, is the "unit" value: what a function that returns nothing returns.</p>
 <h2 id="inference">Inference</h2>
 <p>Oxeon works out most types from how values are used, as Rust does, so you only write a type where it matters: function signatures, constants, and where a value could be several types.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> list = <span class="t">Vec</span>::<span class="f">new</span>();
     list.<span class="f">push</span>(<span class="n">1.5</span>);
     <span class="k">let</span> total = list[<span class="n">0</span>] * <span class="n">2.0</span>;
     <span class="f">println!</span>(<span class="s">"{total}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3</code></pre>
 </figure>

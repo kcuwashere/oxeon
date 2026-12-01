@@ -2072,6 +2072,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- The book's programs run in the page: Run compiles and runs one in the browser, in the same sandbox as `oxeon run`, and the code can be edited first.
 - Every mod on the [examples](https://oxeon.dev/examples/) page comes with the Bevy game it runs in, in a Rust tab next to the mod: a Cargo example (`cargo run -p oxeon --example commands`) that the tests run.
 - Fixed: in a mod with `use bevy::prelude::*;`, `sin`, `cos` and other float methods weren't compiled (the glob import of a crate the compiler doesn't know hid `f64` from the prelude's own code).
 - `Transform::default()` in mods.
@@ -2197,7 +2198,7 @@ If you're here to mod a game, the chapters on the language come first, because m
 
 Read the chapters in order, or jump to the one you need. Every program in the book is compiled and run by Oxeon's test suite, and what it prints is checked against what the book shows. So the examples work, and they keep working as Oxeon changes.
 
-Programs look like this, with their output after them:
+Programs look like this, with their output after them. Press **Run** to compile and run one in your browser, in the same sandbox as `oxeon run`. You can change the code first (Ctrl+Enter runs it), and **Reset** brings the book's version back:
 
 ```rust
 fn main() {

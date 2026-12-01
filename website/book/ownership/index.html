@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Ownership and borrowing · The Oxeon book", "description": "Moves, copies, references, mutable references, and the borrow checker's rules.", "url": "https://oxeon.dev/book/ownership/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -56,7 +57,7 @@
 <p>Oxeon manages memory the way Rust does: every value has one owner, and other code *borrows* it through references. The compiler checks the rules, so programs can&rsquo;t use a value after it&rsquo;s been moved away or change something while it&rsquo;s being read.</p>
 <h2 id="moves">Moves</h2>
 <p>Assigning a value or passing it to a function *moves* it: the new owner has it, and the old name can&rsquo;t be used any more.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Ship</span> {
     fuel: <span class="t">u32</span>,
 }
@@ -70,13 +71,13 @@
     <span class="f">launch</span>(ship);
     <span class="f">println!</span>(<span class="s">"{}"</span>, ship.fuel);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
 <pre><code>error: use of moved value `ship`</code></pre>
 </figure>
 <h2 id="copies">Copies</h2>
 <p>Small values that are just bits (numbers, <code>bool</code>, <code>char</code>, and tuples of them) are *copied* instead: both names stay usable. A struct or enum is copied too if it says <code>#[derive(Clone, Copy)]</code>.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="a">#[derive(Clone, Copy)]</span>
 <span class="k">struct</span> <span class="t">Point</span> {
     x: <span class="t">i32</span>,
@@ -90,13 +91,13 @@
     <span class="k">let</span> q = p;
     <span class="f">println!</span>(<span class="s">"{a} {b} {} {}"</span>, p.x, q.y);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>5 5 1 2</code></pre>
 </figure>
 <h2 id="references">References</h2>
 <p><code>&amp;value</code> borrows a value without taking it. The function reads it through the reference, and the owner keeps it:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Ship</span> {
     fuel: <span class="t">u32</span>,
 }
@@ -111,12 +112,12 @@
     <span class="k">let</span> b = <span class="f">fuel_of</span>(&amp;ship);
     <span class="f">println!</span>(<span class="s">"{a} {b} {}"</span>, ship.fuel);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>10 10 10</code></pre>
 </figure>
 <p><code>&amp;mut value</code> borrows it to change it:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Ship</span> {
     fuel: <span class="t">u32</span>,
 }
@@ -131,13 +132,13 @@
     <span class="f">refuel</span>(&amp;<span class="k">mut</span> ship, <span class="n">1</span>);
     <span class="f">println!</span>(<span class="s">"{}"</span>, ship.fuel);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>16</code></pre>
 </figure>
 <h2 id="the-rules">The rules</h2>
 <p>At any moment a value has either any number of <code>&amp;</code> references, or exactly one <code>&amp;mut</code> reference, but not both. That&rsquo;s what makes it safe to change something through a <code>&amp;mut</code>: nothing else is reading it.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> score = <span class="n">10</span>;
     <span class="k">let</span> reader = &amp;score;
@@ -145,12 +146,12 @@
     *writer += <span class="n">1</span>;
     <span class="f">println!</span>(<span class="s">"{}"</span>, *reader);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
 <pre><code>error: cannot borrow `score` as mutable because it is also borrowed</code></pre>
 </figure>
 <p>A borrow lasts only as long as the reference is used, so this is fine: <code>reader</code> isn&rsquo;t used after <code>writer</code> starts.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> <span class="k">mut</span> score = <span class="n">10</span>;
     <span class="k">let</span> reader = &amp;score;
@@ -159,7 +160,7 @@
     *writer += <span class="n">1</span>;
     <span class="f">println!</span>(<span class="s">"{score}"</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>10
 11</code></pre>

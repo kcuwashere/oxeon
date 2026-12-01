@@ -19,6 +19,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">{"@context": "https://schema.org", "@type": "TechArticle", "headline": "Structs · The Oxeon book", "description": "Grouping values in structs, methods and associated functions with impl, and deriving Debug, Clone, Copy, PartialEq, PartialOrd and Default.", "url": "https://oxeon.dev/book/structs/", "about": {"@type": "SoftwareSourceCode", "name": "Oxeon", "url": "https://oxeon.dev/", "codeRepository": "https://github.com/kcuwashere/oxeon"}, "isPartOf": {"@type": "WebSite", "name": "Oxeon", "url": "https://oxeon.dev/"}}</script>
   <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/book-run.js"></script>
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
@@ -54,7 +55,7 @@
       <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#defining-and-using-a-struct">Defining and using a struct</a></li><li><a href="#methods">Methods</a></li><li><a href="#derives">Derives</a></li></ul></nav>
       <article class="prose">
 <h2 id="defining-and-using-a-struct">Defining and using a struct</h2>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Player</span> {
     health: <span class="t">i32</span>,
     speed: <span class="t">f32</span>,
@@ -68,13 +69,13 @@
     <span class="k">let</span> fast = <span class="t">Player</span> { health: <span class="n">50</span>, speed: <span class="n">3.0</span>, alive };
     <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, p.health, fast.speed, fast.alive);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>70 3 true</code></pre>
 </figure>
 <p>When a variable has the same name as a field, it can be written once: <code>Player { health: 50, speed: 3.0, alive }</code> uses the variable <code>alive</code> for the field <code>alive</code>. (Rust&rsquo;s <code>..other</code> to take the remaining fields from another value is planned.)</p>
 <p>Tuple structs have unnamed fields, and unit structs have none:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Meters</span>(<span class="t">f32</span>);
 <span class="k">struct</span> <span class="t">Marker</span>;
 
@@ -83,13 +84,13 @@
     <span class="k">let</span> _m = <span class="t">Marker</span>;
     <span class="f">println!</span>(<span class="s">"{}"</span>, d.<span class="n">0</span> * <span class="n">2.0</span>);
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>25</code></pre>
 </figure>
 <h2 id="methods">Methods</h2>
 <p><code>impl</code> gives a type methods. A method&rsquo;s first parameter is <code>self</code>, <code>&amp;self</code> or <code>&amp;mut self</code>: the value it&rsquo;s called on, taken, borrowed, or borrowed to change.</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">struct</span> <span class="t">Counter</span> {
     count: <span class="t">u32</span>,
 }
@@ -116,7 +117,7 @@
     c.<span class="f">tick</span>();
     <span class="f">println!</span>(<span class="s">"{} {}"</span>, c.count, c.<span class="f">is_even</span>());
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3 false</code></pre>
 </figure>
@@ -124,7 +125,7 @@
 <h2 id="derives">Derives</h2>
 <p><code>#[derive(..)]</code> gives a struct standard behavior:</p>
 <ul><li><code>Debug</code> lets <code>{:?}</code> print it.</li><li><code>Clone</code> gives it <code>.clone()</code>, a copy of the value and everything it holds.</li><li><code>Copy</code> makes it copied rather than moved (see <a href="/book/ownership/">Ownership</a>). A <code>Copy</code> type is <code>Clone</code> too.</li><li><code>PartialEq</code> lets <code>==</code> and <code>!=</code> compare two values, field by field. <code>PartialOrd</code> adds <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code>, which compare the fields in order, the first that differs deciding.</li><li><code>Default</code> lets a mod&rsquo;s resources start at their defaults (<code>app.init_resource::&lt;T&gt;()</code>, in <a href="/book/resources-commands-messages/">Resources, commands and messages</a>).</li></ul>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="a">#[derive(Debug, Clone, Copy)]</span>
 <span class="k">struct</span> <span class="t">Stats</span> {
     attack: <span class="t">u32</span>,
@@ -137,14 +138,14 @@
     <span class="f">println!</span>(<span class="s">"{a:?}"</span>);
     <span class="f">println!</span>(<span class="s">"{:?}"</span>, (b.attack, b.defense));
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>Stats { attack: 5, defense: 2 }
 (5, 2)</code></pre>
 </figure>
 <p><code>{:#?}</code> prints it over several lines, indented.</p>
 <p>Comparing, and cloning a struct that holds a list:</p>
-<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="a">#[derive(Clone, PartialEq, PartialOrd)]</span>
 <span class="k">struct</span> <span class="t">Version</span> {
     major: <span class="t">u32</span>,
@@ -167,7 +168,7 @@
     copy.items.<span class="f">push</span>(<span class="n">12</span>);
     <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, save == copy, save.items.<span class="f">len</span>(), copy.items.<span class="f">len</span>());
 }</code></pre>
-</figure>
+</figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>false true true
 false 2 3</code></pre>

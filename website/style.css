@@ -407,3 +407,28 @@ h2 { font-size: clamp(30px, 4vw, 40px); font-weight: 750; }
   outline: 2px solid var(--violet); outline-offset: 2px;
 }
 .prose .code-tabs .code-window { margin: 0; border-top-left-radius: 0; }
+
+/* ---- Book examples that run in the page (website/book-run.js) ---- */
+
+.runnable { margin: 22px 0 24px; }
+.prose .runnable .code-window { margin: 0; }
+.run-actions { margin-left: auto; display: flex; gap: 8px; }
+.run-btn {
+  font: 600 12.5px var(--font); color: var(--text-dim); cursor: pointer;
+  padding: 4px 12px; border-radius: 999px; border: 1px solid var(--ink-700); background: transparent;
+}
+.run-btn:hover { color: var(--text); border-color: var(--violet); }
+.run-btn:focus-visible { outline: 2px solid var(--violet); outline-offset: 2px; }
+.run-btn.run-primary { color: var(--ink-950); background: var(--grad); border-color: transparent; }
+.run-btn.run-primary:hover { color: var(--ink-950); filter: brightness(1.08); }
+.run-btn:disabled { opacity: 0.6; cursor: progress; }
+.runnable code[contenteditable] { display: block; outline: none; caret-color: var(--teal); }
+.runnable pre:focus-within { box-shadow: inset 0 0 0 1px var(--ink-700); }
+.run-output {
+  margin: 0; padding: 14px 22px; white-space: pre-wrap;
+  font: 14px/1.6 var(--mono); color: var(--text-dim);
+  background: var(--ink-900); border: 1px solid var(--ink-700); border-top: none;
+  border-radius: 0 0 var(--radius) var(--radius);
+}
+.run-output.run-failed { color: #fca5a5; }
+.runnable:has(.run-output:not([hidden])) .code-window { border-bottom-left-radius: 0; border-bottom-right-radius: 0; }
