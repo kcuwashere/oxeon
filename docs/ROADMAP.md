@@ -235,13 +235,14 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A coverage test of everyday `std` use (158 uses, 53 working in 0.0.10), and its table on the standard library page
 - [x] Rust's paths for the prelude (`std::vec::Vec`, `core::option::Option`, `alloc::collections::HashMap`, ...) from any module and inside function bodies; a `std` path to what Oxeon doesn't have is an error (E0432); structs and enums declared in function bodies
 - [x] `Option` and `Result`: the rest of their methods (`expect`, `filter`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `zip`, `transpose`, `iter`, `copied`, ...), but `unwrap_or_default` (with `Default`, below)
-- [ ] Iterators: `flat_map`, `flatten`, `scan`, `reduce`, `partition`, `unzip`, `find_map`, `map_while`, `cycle`, ...; `std::iter`'s constructors; `iter_mut()` as an iterator; ranges' `contains`, `start`, `end`
+- [x] Iterators: `flat_map`, `flatten`, `scan`, `map_while`, `fuse`, `reduce`, `find_map`, `partition`, `is_sorted`; `std::iter`'s constructors; `iter_mut()` as an iterator; ranges' `contains`, `is_empty`, `start`, `end`
 - [ ] Numbers: `checked_*`, `saturating_*`, `overflowing_*`, Euclidean division, byte conversions, `from_str_radix`, `total_cmp`, `TryFrom`/`TryInto`
 - [ ] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...
 - [ ] Text: a `Pattern` trait (`char`, `&str`, closures) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
 - [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
 - [ ] `std::mem` (`swap`, `take`, `replace`), `cmp::Reverse` in sorts, `Default` calls and values, `std::time::Duration`
 - [ ] `Rc`, `Cell`, `RefCell` and `Any::downcast_ref` (after `Drop` and blanket impls, M2)
+- [ ] Iterators: `IntoIterator` (with blanket impls), `unzip`, `cycle`, `eq`/`ne`, `rposition`
 - [ ] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
 - [ ] WASI for programs (`wasmtime-wasi`), with capabilities scoped in `[sandbox]` (`fs`, `env`, `net`, `clock`, `stdin`, `args`, `process`) and checked when a module loads
 - [ ] Mods refused the OS layer by the compiler, the runtime and the plugin

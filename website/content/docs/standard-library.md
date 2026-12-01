@@ -74,8 +74,8 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 `Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
-- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain` and `rev` of those; `enumerate`, `zip`, `take` and `skip` of those that also know their length (`ExactSizeIterator`, with `len()`: ranges, a `Vec`'s iterators, and the adapters of them that keep a known length).
-- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`, and `Option`/`Result` of those from `Option`s/`Result`s, stopping at the first `None` or `Err`; `let v: Vec<i32> = it.collect();` or `it.collect::<Result<Vec<_>, _>>()?`).
+- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), `flat_map` and `flatten` (of iterators), `scan`, `map_while`, `fuse`, and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain` and `rev` of those; `enumerate`, `zip`, `take` and `skip` of those that also know their length (`ExactSizeIterator`, with `len()`: ranges, a `Vec`'s iterators, and the adapters of them that keep a known length).
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `reduce`, `find_map`, `partition` (into two of any `FromIterator`), `is_sorted`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`, and `Option`/`Result` of those from `Option`s/`Result`s, stopping at the first `None` or `Err`; `let v: Vec<i32> = it.collect();` or `it.collect::<Result<Vec<_>, _>>()?`).
 
 ```oxeon
 struct Countdown {
@@ -108,7 +108,9 @@ pub fn totals() -> u32 {
 }
 ```
 
-`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). Not yet: `rev` on `step_by` and `peekable`, and `IntoIterator` for your own types.
+`sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). `std::iter` makes iterators: `once`, `empty`, `repeat`, `repeat_with`, `from_fn` and `successors`. A `Vec`'s `iter_mut()` is an iterator (`v.iter_mut().for_each(|x| *x += 1)`), and ranges have `contains` and `is_empty` (`RangeInclusive` also `start` and `end`).
+
+Not yet: `IntoIterator` (so `flat_map` and `flatten` take iterators, not `Vec`s: `.flat_map(|n| vec![n].into_iter())`), `rev` on `step_by` and `peekable`, `unzip`, `cycle`, `eq`/`ne`, `rposition`, and inferring `iter::empty()`'s item type from what it's chained to.
 
 ## Numbers
 

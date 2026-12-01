@@ -30,11 +30,17 @@ use crate::{
 };
 
 /// Checks a body; returns the errors.
-pub fn check(body: &Body, res: &Resolution, types: &TypeckResults) -> Vec<Diagnostic> {
+pub fn check(
+    body: &Body,
+    res: &Resolution,
+    types: &TypeckResults,
+    adts: &crate::adt::AdtTable,
+) -> Vec<Diagnostic> {
     let cx = Checker {
         body,
         res,
         types,
+        adts,
         errors: Vec::new(),
         reported: HashSet::new(),
     };
@@ -77,6 +83,7 @@ struct Checker<'a> {
     body: &'a Body,
     res: &'a Resolution,
     types: &'a TypeckResults,
+    adts: &'a crate::adt::AdtTable,
     errors: Vec<Diagnostic>,
     /// (message, span) already reported, so loops don't repeat errors.
     reported: HashSet<(String, u32)>,
@@ -687,7 +694,13 @@ impl Checker<'_> {
     fn may_hold_reference(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Ref(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
-            Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().any(|t| self.may_hold_reference(t)),
+            Ty::Tuple(ts) => ts.iter().any(|t| self.may_hold_reference(t)),
+            // Its type arguments, and fields of its own that are references
+            // (`IterMut<'a, T>` holds a `&'a mut Vec<T>`).
+            Ty::Adt(d, ts) => {
+                ts.iter().any(|t| self.may_hold_reference(t))
+                    || self.fields_hold_reference(*d, &mut HashSet::new())
+            }
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => {
                 self.may_hold_reference(t)
             }
@@ -703,6 +716,45 @@ impl Checker<'_> {
                     .any(|cap| self.may_hold_reference(&cap.stored_ty().subst(&map)))
             }),
             Ty::Query(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether a struct's or enum's fields (not its type parameters, which
+    /// [`Self::may_hold_reference`] checks as arguments) hold a reference.
+    fn fields_hold_reference(
+        &self,
+        def: oxeon_types::DefId,
+        seen: &mut HashSet<oxeon_types::DefId>,
+    ) -> bool {
+        if !seen.insert(def) {
+            return false;
+        }
+        let mut fields: Vec<&Ty> = Vec::new();
+        if let Some(list) = self.adts.structs.get(&def) {
+            fields.extend(list.iter().map(|(_, t)| t));
+        }
+        if let Some(variants) = self.adts.enums.get(&def) {
+            fields.extend(
+                variants
+                    .iter()
+                    .flat_map(|(_, list)| list.iter().map(|(_, t)| t)),
+            );
+        }
+        fields
+            .into_iter()
+            .any(|t| self.field_holds_reference(t, seen))
+    }
+
+    fn field_holds_reference(&self, ty: &Ty, seen: &mut HashSet<oxeon_types::DefId>) -> bool {
+        match ty {
+            Ty::Ref(..) | Ty::Dyn(_) => true,
+            Ty::Tuple(ts) => ts.iter().any(|t| self.field_holds_reference(t, seen)),
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Box(t) => self.field_holds_reference(t, seen),
+            Ty::Adt(d, ts) => {
+                ts.iter().any(|t| self.field_holds_reference(t, seen))
+                    || self.fields_hold_reference(*d, seen)
+            }
             _ => false,
         }
     }

@@ -54,8 +54,8 @@ Lifetime annotations (`fn f<'a>(x: &'a T) -> &'a T`) are accepted but not yet us
 
 Iterators work as in Rust, with most adapters and consumers (see [Closures and iterators](/book/closures-and-iterators/)). Missing so far:
 
-- `rev()` on `step_by` and `peekable`. The other adapters have it where Rust does.
-- `IntoIterator` for your own types (implementing `Iterator` is enough for `for`).
+- `IntoIterator`: `for` works on your own iterators and the standard collections, but `flat_map`, `flatten` and `from_iter` take iterators, so a `Vec` needs `.into_iter()` there.
+- `unzip`, `cycle`, `eq`/`ne`, `rposition`, and `rev()` on `step_by` and `peekable`.
 - `DoubleEndedIterator` and `ExactSizeIterator` aren't subtraits of `Iterator` (there are no supertraits yet), so a bound says each one it needs: `I: Iterator + DoubleEndedIterator`.
 
 ## Vec

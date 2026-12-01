@@ -79,6 +79,28 @@ pub trait Iterator {
         iter::Rev { iter: self }
     }
     /// An iterator that can look at its next value with `peek`.
+    /// The values of the iterators `f` gives for each value, one after
+    /// another: `(1..4).flat_map(|n| 0..n)`.
+    fn flat_map<U: Iterator, F: FnMut(Self::Item) -> U>(self, f: F) -> iter::FlatMap<Self, F, U> {
+        iter::FlatMap { iter: self, f, current: None }
+    }
+    /// The values of the iterators this one gives, one after another.
+    fn flatten(self) -> iter::Flatten<Self, Self::Item> {
+        iter::Flatten { iter: self, current: None }
+    }
+    /// A running state: `f(&mut state, value)` gives each value, until it
+    /// gives `None`.
+    fn scan<St, B, F: FnMut(&mut St, Self::Item) -> Option<B>>(self, initial: St, f: F) -> iter::Scan<Self, St, F, B> {
+        iter::Scan { iter: self, state: initial, f, done: false }
+    }
+    /// `f(value)` while it's `Some`: stops at the first `None`.
+    fn map_while<B, F: FnMut(Self::Item) -> Option<B>>(self, f: F) -> iter::MapWhile<Self, F, B> {
+        iter::MapWhile { iter: self, f, done: false }
+    }
+    /// After the first `None`, always `None`.
+    fn fuse(self) -> iter::Fuse<Self> {
+        iter::Fuse { iter: self, done: false }
+    }
     fn peekable(self) -> iter::Peekable<Self, Self::Item> {
         iter::Peekable { iter: self, peeked: None }
     }
@@ -262,6 +284,55 @@ pub trait Iterator {
         }
         best
     }
+    /// The values combined with `f`, from the first: `None` if there are
+    /// none.
+    fn reduce<F: FnMut(Self::Item, Self::Item) -> Self::Item>(mut self, mut f: F) -> Option<Self::Item> {
+        let mut acc = match self.next() {
+            Some(first) => first,
+            None => return None,
+        };
+        while let Some(x) = self.next() {
+            acc = f(acc, x);
+        }
+        Some(acc)
+    }
+    /// The first `Some` that `f` gives.
+    fn find_map<B, F: FnMut(Self::Item) -> Option<B>>(&mut self, mut f: F) -> Option<B> {
+        while let Some(x) = self.next() {
+            if let Some(y) = f(x) {
+                return Some(y);
+            }
+        }
+        None
+    }
+    /// The values `f` holds for, and the others, each gathered into a
+    /// collection: `let (even, odd): (Vec<_>, Vec<_>) = it.partition(|x| x % 2 == 0);`.
+    fn partition<B: FromIterator<Self::Item>, F: FnMut(&Self::Item) -> bool>(mut self, mut f: F) -> (B, B) {
+        let mut yes = Vec::new();
+        let mut no = Vec::new();
+        while let Some(x) = self.next() {
+            if f(&x) {
+                yes.push(x);
+            } else {
+                no.push(x);
+            }
+        }
+        (B::from_iter(yes.into_iter()), B::from_iter(no.into_iter()))
+    }
+    /// Whether each value is at most the next.
+    fn is_sorted(mut self) -> bool {
+        let mut last = match self.next() {
+            Some(x) => x,
+            None => return true,
+        };
+        while let Some(x) = self.next() {
+            if x < last {
+                return false;
+            }
+            last = x;
+        }
+        true
+    }
     /// The values added up: `let total: i32 = it.sum();` or `it.sum::<i32>()`.
     fn sum<S: Sum<Self::Item>>(self) -> S {
         S::sum(self)
@@ -350,6 +421,24 @@ pub trait ExactSizeIterator {
     fn len(&self) -> usize;
 }
 
+impl<T: Step> Range<T> {
+    /// Whether `item` is in the range.
+    pub fn contains(&self, item: &T) -> bool { !item.before(&self.start) && item.before(&self.end) }
+    /// Whether the range has no values.
+    pub fn is_empty(&self) -> bool { !self.start.before(&self.end) }
+}
+
+impl<T: Step> RangeInclusive<T> {
+    /// The first value.
+    pub fn start(&self) -> &T { &self.start }
+    /// The last value.
+    pub fn end(&self) -> &T { &self.end }
+    /// Whether `item` is in the range.
+    pub fn contains(&self, item: &T) -> bool { !item.before(&self.start) && !self.end.before(item) }
+    /// Whether the range has no values.
+    pub fn is_empty(&self) -> bool { self.exhausted || self.end.before(&self.start) }
+}
+
 impl<T: Step> ExactSizeIterator for Range<T> {
     fn len(&self) -> usize { self.start.steps_to(&self.end) }
 }
@@ -429,6 +518,147 @@ impl<T: Step> Iterator for RangeInclusive<T> {
 /// The adapters `Iterator`'s methods return.
 pub mod iter {
     use super::*;
+
+    /// `it.flat_map(f)`.
+    pub struct FlatMap<I, F, U> { pub iter: I, pub f: F, pub current: Option<U> }
+    impl<I: Iterator, U: Iterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, F, U> {
+        type Item = U::Item;
+        fn next(&mut self) -> Option<U::Item> {
+            loop {
+                if let Some(inner) = &mut self.current {
+                    if let Some(x) = inner.next() {
+                        return Some(x);
+                    }
+                }
+                match self.iter.next() {
+                    Some(v) => self.current = Some((self.f)(v)),
+                    None => return None,
+                }
+            }
+        }
+    }
+    /// `it.flatten()`.
+    pub struct Flatten<I, U> { pub iter: I, pub current: Option<U> }
+    impl<I: Iterator<Item = U>, U: Iterator> Iterator for Flatten<I, U> {
+        type Item = U::Item;
+        fn next(&mut self) -> Option<U::Item> {
+            loop {
+                if let Some(inner) = &mut self.current {
+                    if let Some(x) = inner.next() {
+                        return Some(x);
+                    }
+                }
+                match self.iter.next() {
+                    Some(v) => self.current = Some(v),
+                    None => return None,
+                }
+            }
+        }
+    }
+    /// `it.scan(state, f)`.
+    pub struct Scan<I, St, F, B> { pub iter: I, pub state: St, pub f: F, pub done: bool }
+    impl<I: Iterator, St, B, F: FnMut(&mut St, I::Item) -> Option<B>> Iterator for Scan<I, St, F, B> {
+        type Item = B;
+        fn next(&mut self) -> Option<B> {
+            if self.done {
+                return None;
+            }
+            match self.iter.next() {
+                Some(x) => {
+                    let out = (self.f)(&mut self.state, x);
+                    if out.is_none() {
+                        self.done = true;
+                    }
+                    out
+                }
+                None => None,
+            }
+        }
+    }
+    /// `it.map_while(f)`.
+    pub struct MapWhile<I, F, B> { pub iter: I, pub f: F, pub done: bool }
+    impl<I: Iterator, B, F: FnMut(I::Item) -> Option<B>> Iterator for MapWhile<I, F, B> {
+        type Item = B;
+        fn next(&mut self) -> Option<B> {
+            if self.done {
+                return None;
+            }
+            match self.iter.next() {
+                Some(x) => {
+                    let out = (self.f)(x);
+                    if out.is_none() {
+                        self.done = true;
+                    }
+                    out
+                }
+                None => None,
+            }
+        }
+    }
+    /// `it.fuse()`.
+    pub struct Fuse<I> { pub iter: I, pub done: bool }
+    impl<I: Iterator> Iterator for Fuse<I> {
+        type Item = I::Item;
+        fn next(&mut self) -> Option<I::Item> {
+            if self.done {
+                return None;
+            }
+            let out = self.iter.next();
+            if out.is_none() {
+                self.done = true;
+            }
+            out
+        }
+    }
+
+    /// One value: `iter::once(x)`.
+    pub type Once<T> = OptionIter<T>;
+    /// No values: `iter::empty()`.
+    pub type Empty<T> = OptionIter<T>;
+    /// An iterator over `value` alone.
+    pub fn once<T>(value: T) -> Once<T> { OptionIter { item: Some(value) } }
+    /// An iterator over nothing.
+    pub fn empty<T>() -> Empty<T> { OptionIter { item: None } }
+    /// `value`, again and again: `iter::repeat(0).take(3)`.
+    pub struct Repeat<T> { pub value: T }
+    impl<T: Clone> Iterator for Repeat<T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> { Some(self.value.clone()) }
+    }
+    /// An iterator over clones of `value`, forever.
+    pub fn repeat<T: Clone>(value: T) -> Repeat<T> { Repeat { value } }
+    /// `f()`, again and again.
+    pub struct RepeatWith<F, T> { pub f: F }
+    impl<T, F: FnMut() -> T> Iterator for RepeatWith<F, T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> { Some((self.f)()) }
+    }
+    /// An iterator over `f()`, forever.
+    pub fn repeat_with<T, F: FnMut() -> T>(f: F) -> RepeatWith<F, T> { RepeatWith { f } }
+    /// What `f()` gives, until `None`.
+    pub struct FromFn<F, T> { pub f: F }
+    impl<T, F: FnMut() -> Option<T>> Iterator for FromFn<F, T> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> { (self.f)() }
+    }
+    /// An iterator whose `next` is `f`.
+    pub fn from_fn<T, F: FnMut() -> Option<T>>(f: F) -> FromFn<F, T> { FromFn { f } }
+    /// `first`, then each value from the one before, until `None`.
+    pub struct Successors<T, F> { pub next: Option<T>, pub f: F }
+    impl<T, F: FnMut(&T) -> Option<T>> Iterator for Successors<T, F> {
+        type Item = T;
+        fn next(&mut self) -> Option<T> {
+            let current = self.next.take();
+            if let Some(v) = &current {
+                self.next = (self.f)(v);
+            }
+            current
+        }
+    }
+    /// `first`, then `succ(&previous)` while it's `Some`.
+    pub fn successors<T, F: FnMut(&T) -> Option<T>>(first: Option<T>, succ: F) -> Successors<T, F> {
+        Successors { next: first, f: succ }
+    }
 
     /// The value of an `Option` (or a `Result`'s `Ok`) as an iterator: none
     /// or one (`opt.iter()`, `opt.into_iter()`).
@@ -736,6 +966,35 @@ pub mod iter {
             self.end -= 1;
             self.v.get(self.end)
         }
+    }
+
+    /// `v.iter_mut()`: mutable references to a list's elements, from `i` up
+    /// to (not including) `end`. (It holds the list's borrow, so the list
+    /// can't change while it's iterated.)
+    pub struct IterMut<'a, T> { pub v: &'a mut Vec<T>, pub i: usize, pub end: usize }
+    impl<'a, T> Iterator for IterMut<'a, T> {
+        type Item = &'a mut T;
+        fn next(&mut self) -> Option<&'a mut T> {
+            if self.i >= self.end {
+                return None;
+            }
+            let at = self.v.ptr + self.i * __size_of::<T>();
+            self.i += 1;
+            Some(__mut(at))
+        }
+    }
+    impl<'a, T> DoubleEndedIterator for IterMut<'a, T> {
+        type Item = &'a mut T;
+        fn next_back(&mut self) -> Option<&'a mut T> {
+            if self.i >= self.end {
+                return None;
+            }
+            self.end -= 1;
+            Some(__mut(self.v.ptr + self.end * __size_of::<T>()))
+        }
+    }
+    impl<'a, T> ExactSizeIterator for IterMut<'a, T> {
+        fn len(&self) -> usize { self.end - self.i }
     }
 
     /// `v.into_iter()`: a list's elements, moved out of it.

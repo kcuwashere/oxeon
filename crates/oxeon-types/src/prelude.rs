@@ -298,8 +298,9 @@ impl<T> Vec<T> {
     pub fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
     /// The element at `index`, read out (for `IntoIter`).
     fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
-    /// The elements to change, for `for x in v.iter_mut()`.
-    pub fn iter_mut(&mut self) -> &mut Vec<T> { self }
+    /// Mutable references to the elements: `for x in v.iter_mut()`, or
+    /// `v.iter_mut().for_each(|x| *x += 1)`.
+    pub fn iter_mut(&mut self) -> iter::IterMut<T> { let end = self.len; iter::IterMut { v: self, i: 0, end: end } }
     /// The elements, as a slice.
     pub fn as_slice(&self) -> &[T] { __slice_from(self.ptr, self.len) }
     /// The elements, as a slice to change.
