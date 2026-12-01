@@ -125,6 +125,10 @@ pub struct SystemInfo {
     /// `Startup`, ...). `None` if `plugin` doesn't add it.
     pub schedule: Option<String>,
     pub params: Vec<SystemParam>,
+    /// The mod's systems this one runs after, from `chain`, `before` and
+    /// `after` in `plugin`'s `add_systems` calls. Systems with no order
+    /// between them run in either order, or at the same time, as in Bevy.
+    pub after: Vec<String>,
 }
 
 /// One system parameter and how its data is passed (see the module docs).
@@ -743,6 +747,7 @@ pub fn generate(
             name: c.export_name.clone(),
             schedule,
             params: params.clone(),
+            after: Vec::new(),
         });
     }
     // A function `plugin` adds to a schedule that can't run as a system: a
@@ -776,21 +781,29 @@ pub fn generate(
             );
         }
     }
-    // The order the host runs them in: `add_systems`'s.
+    // How `add_systems` orders them: sorted so (with no cycle) a system
+    // comes after those it runs after, and each knows which those are.
     match system_order(&file.items) {
-        Some(Ok(order)) => {
+        Some(Ok((order, edges))) => {
             systems.sort_by_key(|s| {
                 order
                     .iter()
                     .position(|n| *n == s.name)
                     .unwrap_or(usize::MAX)
             });
+            for s in &mut systems {
+                for (first, then) in &edges {
+                    if *then == s.name && *first != s.name && !s.after.contains(first) {
+                        s.after.push(first.clone());
+                    }
+                }
+            }
         }
         Some(Err((cycle, span))) => {
             notes.push(
                 Diagnostic::warning(
                     format!(
-                        "the systems' order has a cycle (`{}`): they run in the order they're added",
+                        "the systems' order has a cycle (`{}`): none of the order is kept, so they run in any order",
                         cycle.join("`, `")
                     ),
                     span,
@@ -1446,17 +1459,21 @@ fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMap<String, S
     Some(v.0)
 }
 
-/// The order a mod's systems run in, from its `plugin` function's
-/// `add_systems` calls, as Bevy orders them: `(a, b).chain()` runs `a`
-/// before `b`, `a.before(b)` and `a.after(b)` likewise. Where nothing
-/// orders two systems, they run in the order they're added (Bevy leaves it
-/// open; the host runs systems one at a time, so it's this). `Err` with the
+/// How a mod's `plugin` function orders its systems, as Bevy orders them:
+/// `(a, b).chain()` runs `a` before `b`, `a.before(b)` and `a.after(b)`
+/// likewise. The systems sorted to fit (the order they're added where
+/// nothing orders them), and the (first, then) pairs. `Err` with the
 /// systems in a cycle, and the `plugin` function's name; `None` without a
 /// `plugin`.
 #[allow(clippy::type_complexity)]
 fn system_order(
     items: &[ast::Item],
-) -> Option<std::result::Result<Vec<String>, (Vec<String>, oxeon_diagnostics::Span)>> {
+) -> Option<
+    std::result::Result<
+        (Vec<String>, Vec<(String, String)>),
+        (Vec<String>, oxeon_diagnostics::Span),
+    >,
+> {
     use oxeon_syntax::visit::{self, Visitor};
     let plugin = items.iter().find_map(|i| match &i.kind {
         ast::ItemKind::Fn(f) if f.sig.name.name == "plugin" => Some(f),
@@ -1565,7 +1582,7 @@ fn system_order(
             None => return Some(Err((left, plugin.sig.name.span))),
         }
     }
-    Some(Ok(sorted))
+    Some(Ok((sorted, order.edges)))
 }
 
 /// Notes for functions skipped before compiling (methods, generics, ...).

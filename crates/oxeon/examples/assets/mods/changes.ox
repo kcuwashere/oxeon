@@ -24,5 +24,5 @@ fn read_only(score: Res<Score>, mut q: Query<&mut Regen>) {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (touch, count_changed, count_added, read_only));
+    app.add_systems(Update, (touch, count_changed, count_added, read_only).chain());
 }

@@ -35,7 +35,11 @@ pub fn plugin(app: &mut App) {
 
 `add_systems` takes one system, a tuple of them, or `(a, b).chain()` to run them in order. `Startup` systems run once each time the mod loads; `Update` systems run every frame.
 
-A mod's systems run one at a time, in the order `add_systems` gives, as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Where nothing orders two systems, they run in the order they're added (Bevy leaves that open). An order with a cycle is a warning, and the systems run in the order they're added.
+A mod's systems are Bevy systems. Bevy runs each one in parallel with every system whose data it doesn't conflict with: the game's, other mods', and the mod's own. Its parameters say what data it uses, as for a Rust system. They're ordered as Bevy orders them: `(a, b).chain()`, `a.before(b)` and `a.after(b)`. Two systems with no order between them may run in either order, or at the same time, so a system that needs to see what another did (including what it spawned or the messages it sent) is ordered after it, usually with `.chain()`. An order with a cycle is a warning, and then none of the order is kept.
+
+Systems can go in `Update`, `PreUpdate`, `PostUpdate`, `Last`, and `FixedUpdate` (with `FixedPreUpdate` and `FixedPostUpdate`). `Startup` systems run when the mod loads, before its first frame. Every mod system is in the `ModSystems` set, so a game can order all mods against its own systems: `app.configure_sets(Update, ModSystems.after(Movement))`.
+
+A system's changes to components and resources take effect when it returns, as a Rust system's do. Its commands and messages are applied at the next sync point, together, as Bevy applies commands. If the call fails, none of it happens.
 
 ## System parameters
 
@@ -90,4 +94,4 @@ Each frame, the plugin copies what a system asks for into the mod's memory, call
 
 ## Not yet
 
-Schedules other than `Startup` and `Update` (a mod that uses one gets a warning), run conditions (`.run_if(..)` is accepted but ignored), system sets (`.in_set(..)` and `configure_sets`, which don't order anything yet), and running mod systems in parallel as real Bevy systems are planned. A mod's systems run one at a time, in order.
+Run conditions (`.run_if(..)` is accepted but ignored) and a mod's own system sets (`.in_set(..)` and `configure_sets`, which don't order anything yet) are planned.

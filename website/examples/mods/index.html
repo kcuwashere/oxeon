@@ -340,7 +340,7 @@
 }
 
 <span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (touch, count_changed, count_added, read_only));
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (touch, count_changed, count_added, read_only).<span class="f">chain</span>());
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/changes.ox">crates/oxeon/examples/assets/mods/changes.ox on GitHub</a></p>
@@ -476,7 +476,7 @@
 }
 
 <span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (take_hits, score));
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (take_hits, score).<span class="f">chain</span>());
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/messages.ox">crates/oxeon/examples/assets/mods/messages.ox on GitHub</a></p>
@@ -623,7 +623,7 @@
 }
 
 <span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
-    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (infect, tick));
+    app.<span class="f">add_systems</span>(<span class="t">Update</span>, (infect, tick).<span class="f">chain</span>());
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/assets/mods/poison.ox">crates/oxeon/examples/assets/mods/poison.ox on GitHub</a></p>

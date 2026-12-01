@@ -213,10 +213,12 @@ impl From<&str> for CallFailure {
 
 /// How each loaded mod is doing, by name: a resource the game can check at
 /// any time (the [`ModReport`](crate::ModReport) messages say when it
-/// changes). Updated every frame, after the mods run.
-#[derive(Resource, Default, Debug, Clone, PartialEq)]
+/// changes). It's up to date the moment a failure is recorded, even while
+/// mod systems run on other threads, and after a mod's panic stopped the
+/// frame.
+#[derive(Resource, Default, Debug, Clone)]
 pub struct ModStatus {
-    mods: std::collections::BTreeMap<String, ModHealth>,
+    mods: Arc<std::sync::Mutex<std::collections::BTreeMap<String, ModHealth>>>,
 }
 
 /// How one mod is doing.
@@ -241,21 +243,35 @@ impl ModHealth {
 impl ModStatus {
     /// The mod named `name` (its asset path, or the name it was loaded
     /// with), if it's loaded.
-    pub fn get(&self, name: &str) -> Option<&ModHealth> {
-        self.mods.get(name)
+    pub fn get(&self, name: &str) -> Option<ModHealth> {
+        self.lock().get(name).cloned()
     }
 
     /// Every loaded mod, by name.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &ModHealth)> {
-        self.mods.iter().map(|(n, h)| (n.as_str(), h))
+    pub fn iter(&self) -> impl Iterator<Item = (String, ModHealth)> + use<> {
+        let mods: Vec<(String, ModHealth)> = self
+            .lock()
+            .iter()
+            .map(|(n, h)| (n.clone(), h.clone()))
+            .collect();
+        mods.into_iter()
     }
 
     /// Every loaded mod runs with all its systems.
     pub fn all_healthy(&self) -> bool {
-        self.mods.values().all(ModHealth::is_healthy)
+        self.lock().values().all(ModHealth::is_healthy)
     }
 
-    pub(crate) fn set(&mut self, mods: std::collections::BTreeMap<String, ModHealth>) {
-        self.mods = mods;
+    fn lock(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<String, ModHealth>> {
+        // A panic while it's held is a bug in Oxeon; the map is still whole.
+        self.mods.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(crate) fn set(&self, name: &str, health: ModHealth) {
+        self.lock().insert(name.to_owned(), health);
+    }
+
+    pub(crate) fn remove(&self, name: &str) {
+        self.lock().remove(name);
     }
 }

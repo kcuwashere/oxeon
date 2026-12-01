@@ -24,5 +24,5 @@ fn tick(mut q: Query<(&mut Health, &mut Poisoned)>) {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (infect, tick));
+    app.add_systems(Update, (infect, tick).chain());
 }

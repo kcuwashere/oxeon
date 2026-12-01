@@ -96,7 +96,7 @@
     app.<span class="f">add_systems</span>(<span class="t">Update</span>, (heal, clamp).<span class="f">chain</span>());
 }</code></pre>
 </figure>
-<p>A tuple registers several systems at once. <code>.chain()</code> runs them in the order written, so <code>clamp</code> always sees what <code>heal</code> did. A mod&rsquo;s systems run one at a time.</p>
+<p>A tuple registers several systems at once. <code>.chain()</code> runs them in the order written, so <code>clamp</code> always sees what <code>heal</code> did. Without it, Bevy may run them in either order, or at the same time when they use different data: mod systems run in parallel, as Rust systems do.</p>
 <h2 id="queries">Queries</h2>
 <p><code>Query&lt;D&gt;</code> gives the entities that have the components <code>D</code> names. <code>D</code> is one component or a tuple of them:</p>
 <div class="table-wrap"><table><thead><tr><th>Query</th><th>Gives, for each matching entity</th></tr></thead><tbody><tr><td><code>Query&lt;&amp;Health&gt;</code></td><td>Its <code>Health</code>, to read</td></tr><tr><td><code>Query&lt;&amp;mut Health&gt;</code></td><td>Its <code>Health</code>, to change</td></tr><tr><td><code>Query&lt;(&amp;mut Health, &amp;Regen)&gt;</code></td><td>Both, for entities that have both</td></tr><tr><td><code>Query&lt;(Entity, &amp;Health)&gt;</code></td><td>Its id too</td></tr></tbody></table></div>

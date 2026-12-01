@@ -32,5 +32,5 @@ fn score(
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (take_hits, score));
+    app.add_systems(Update, (take_hits, score).chain());
 }
