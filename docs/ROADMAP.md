@@ -50,7 +50,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
 - [x] Lifetimes in signatures at calls: a result borrows what its signature's lifetimes (written or elided) say; a borrow can't outlive its variable (E0597); `let x;` initialized by its first assignment, E0381 before
-- [ ] Lifetimes in function bodies: a returned or stored reference must come from what its lifetime names; E0106 for a missing lifetime
+- [x] Lifetimes in function bodies: a result can't borrow a parameter its lifetime doesn't name; borrows stored through `&mut` arguments (`v.push(&s)`); E0106 for a missing lifetime
+- [ ] Lifetime bounds (`'a: 'b`, `T: 'a`) and higher-ranked bounds (`for<'a>`)
 - [x] Drop elaboration: `Drop` in MIR at scope ends, `break`/`continue`/`return`/`?`, temporaries and reassignments, with drop flags; `Drop` impls run (then fields'), through `Box` and enums; `drop`, `mem::forget`, `ptr::drop_in_place` ([MEMORY.md](MEMORY.md))
 - [ ] Drops: the rest of a partly moved value, and Rust's errors for `Drop` (E0040 calling `drop` directly, E0184 `Copy` and `Drop`, E0367)
 - [ ] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))

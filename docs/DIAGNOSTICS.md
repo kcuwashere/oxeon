@@ -71,7 +71,7 @@ A survey of common mistakes (December 2026) found:
   - E0618, calling something that isn't a function;
   - `overflowing_literals`, a deny lint;
   - E0317, `if` without `else` in a value position, as one error;
-  - E0106, a missing lifetime specifier, once lifetimes are checked (M2).
+  - E0106, a missing lifetime specifier (done).
 
 ## 2. Point at the cause
 

@@ -287,7 +287,9 @@ fn borrows_last_until_their_last_use() {
 #[test]
 fn references_stay_valid() {
     assert_eq!(
-        borrow_errors(&format!("{TYPES}fn bad() -> &i32 {{ let x = 1; &x }}")),
+        borrow_errors(&format!(
+            "{TYPES}fn bad(_p: &i32) -> &i32 {{ let x = 1; &x }}"
+        )),
         ["cannot return a reference to `x`, which is local to this function"]
     );
     // Borrowing from a parameter's referent is fine.
