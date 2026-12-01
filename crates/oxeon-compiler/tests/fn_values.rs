@@ -1,5 +1,6 @@
 //! Functions as values: function items passed where an `Fn` is expected
-//! (`fold(f64::MIN, f64::max)`, `map(i32::abs)`), and `fn` pointers.
+//! (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Shape::area)`), and
+//! `fn` pointers.
 
 use oxeon_compiler::format::render;
 use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
@@ -100,6 +101,30 @@ fn main() {
 }
 "#);
     assert_eq!(out, "add 13\nmul 42\n12\n[12, 20, 8]\n7 true\n");
+}
+
+#[test]
+fn trait_methods() {
+    let out = run(r#"
+trait Shape {
+    fn area(&self) -> f64;
+    fn name() -> &'static str;
+}
+struct Square(f64);
+impl Shape for Square {
+    fn area(&self) -> f64 { self.0 * self.0 }
+    fn name() -> &'static str { "square" }
+}
+fn main() {
+    let shapes = vec![Square(2.0), Square(3.0)];
+    let areas: Vec<f64> = shapes.iter().map(Shape::area).collect();
+    let same: Vec<f64> = shapes.iter().map(Square::area).collect();
+    let f: fn(&Square) -> f64 = Shape::area;
+    let name: fn() -> &'static str = Square::name;
+    println!("{areas:?} {same:?} {} {}", f(&Square(4.0)), name());
+}
+"#);
+    assert_eq!(out, "[4.0, 9.0] [4.0, 9.0] 16 square\n");
 }
 
 #[test]

@@ -2722,16 +2722,6 @@ impl<'t, 'a> FnCx<'t, 'a> {
             );
             return true;
         }
-        if let Ty::FnDef(d, _) = f
-            && self
-                .t
-                .res
-                .def(*d)
-                .parent
-                .is_some_and(|p| self.t.res.def(p).kind == DefKind::Trait)
-        {
-            return true;
-        }
         let Some((params, ret)) = self.fn_like_signature(f) else {
             return true;
         };

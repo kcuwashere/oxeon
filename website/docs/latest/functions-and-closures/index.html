@@ -123,7 +123,7 @@
 </figure>
 <p>Generic functions take closures through <code>Fn</code>, <code>FnMut</code> and <code>FnOnce</code> bounds; each closure gets its own compiled copy of the function (monomorphization). <code>Option</code> and <code>Result</code> have closure methods: <code>map</code>, <code>and_then</code>, <code>unwrap_or_else</code>, <code>map_or</code>, <code>is_some_and</code>, <code>map_err</code>.</p>
 <h2 id="functions-as-values">Functions as values</h2>
-<p>A function named without a call is a value: it goes where a closure goes (<code>fold(f64::MIN, f64::max)</code>, <code>map(i32::abs)</code>, <code>map(Some)</code>), and is called directly, like a closure. A <code>fn</code> pointer (<code>fn(i32) -&gt; i32</code>) holds any function with that signature, or a closure that captures nothing; it can be stored in structs and <code>Vec</code>s, returned, compared with <code>==</code>, and called through a reference (<code>op(1, 2)</code> for an <code>op: &amp;fn(i32, i32) -&gt; i32</code>).</p>
+<p>A function named without a call is a value: it goes where a closure goes (<code>fold(f64::MIN, f64::max)</code>, <code>map(i32::abs)</code>, <code>map(Some)</code>, <code>map(Shape::area)</code>), and is called directly, like a closure. A <code>fn</code> pointer (<code>fn(i32) -&gt; i32</code>) holds any function with that signature, or a closure that captures nothing; it can be stored in structs and <code>Vec</code>s, returned, compared with <code>==</code>, and called through a reference (<code>op(1, 2)</code> for an <code>op: &amp;fn(i32, i32) -&gt; i32</code>).</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">fn</span> <span class="f">add</span>(a: <span class="t">i32</span>, b: <span class="t">i32</span>) -&gt; <span class="t">i32</span> { a + b }
 <span class="k">fn</span> <span class="f">mul</span>(a: <span class="t">i32</span>, b: <span class="t">i32</span>) -&gt; <span class="t">i32</span> { a * b }
@@ -134,7 +134,7 @@
 }</code></pre>
 </figure>
 <h2 id="not-yet">Not yet</h2>
-<p>Returning closures (<code>impl Fn</code>) and trait methods as values (<code>map(ToString::to_string)</code>; write <code>map(|x| x.to_string())</code>) are planned. Closures with iterators (<code>.map(|x| x * 2)</code>) are in the <a href="/docs/latest/standard-library/">Standard library</a>.</p>
+<p>Returning closures (<code>impl Fn</code>) and the built-in traits&rsquo; methods as values (<code>map(ToString::to_string)</code>, <code>map(Clone::clone)</code>, <code>map(String::from)</code>; write <code>map(|x| x.to_string())</code>) are planned. Closures with iterators (<code>.map(|x| x * 2)</code>) are in the <a href="/docs/latest/standard-library/">Standard library</a>.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/variables-and-types/">&larr; Variables and types</a><a href="/docs/latest/structs-and-enums/">Structs and enums &rarr;</a></nav>
       </div>

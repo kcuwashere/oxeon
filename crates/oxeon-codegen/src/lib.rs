@@ -1546,14 +1546,6 @@ impl Instances<'_> {
                         d.name
                     ));
                 }
-                if d.parent
-                    .is_some_and(|p| self.res.def(p).kind == DefKind::Trait)
-                {
-                    return Err(format!(
-                        "uses the trait method `{}` as a `fn` pointer",
-                        d.name
-                    ));
-                }
                 self.callee(*def, args)?
             }
             Ty::Closure(id, generics) => {

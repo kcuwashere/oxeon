@@ -1600,23 +1600,12 @@ impl Builder<'_> {
         }
         // A function as a value has no runtime value: its type says which
         // function it is.
-        if let Ty::FnDef(def, _) = ty
+        if let Ty::FnDef(..) = ty
             && !matches!(
                 self.path_def(path).map(|d| self.res.def(d).kind),
                 Some(DefKind::Local | DefKind::Param)
             )
         {
-            if self
-                .res
-                .def(*def)
-                .parent
-                .is_some_and(|p| self.res.def(p).kind == DefKind::Trait)
-            {
-                return Err(format!(
-                    "uses the trait method `{}` as a value",
-                    self.res.def(*def).name
-                ));
-            }
             return Ok(Operand::Const(Constant {
                 ty: ty.clone(),
                 value: ConstValue::Unit,
