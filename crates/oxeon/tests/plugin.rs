@@ -1546,8 +1546,7 @@ fn result_systems_can_be_called() {
             if n > 0 { Err(format!("{n} left")) } else { Ok(()) }
         }
 
-        // (A mod's systems run in the order they're written; a failure
-        // ends the mod's frame, so this one goes first.)
+        // (`plugin` adds this one first; a failure ends the mod's frame.)
         fn calls_tick(q: Query<&Health>) {
             if let Err(e) = tick() {
                 info!("tick said: {e}");
@@ -1610,5 +1609,49 @@ fn a_mod_catches_its_own_panic() {
         logs.iter().any(|(level, text)| *level == LogLevel::Panic
             && text.ends_with("index out of bounds: the len is 0 but the index is 0")),
         "{logs:?}"
+    );
+}
+
+/// A mod's systems run in the order `add_systems` gives: `.chain()`,
+/// `.before` and `.after`, and otherwise the order they're added in, not
+/// the order they're written.
+#[test]
+fn systems_run_in_the_order_they_are_added() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        r#"
+        fn c() { info!("c"); }
+        fn b() { info!("b"); }
+        fn a() { info!("a"); }
+        fn e() { info!("e"); }
+        fn d() { info!("d"); }
+        fn f() { info!("f"); }
+
+        pub fn plugin(app: &mut App) {
+            app.add_systems(Update, (a, b, c).chain());
+            app.add_systems(Update, (f, d.after(e), e));
+        }
+        "#,
+    );
+    next_reports(&mut app);
+    let logs: Vec<String> = drain_logs(&mut app).into_iter().map(|(_, t)| t).collect();
+    assert_eq!(logs, ["a", "b", "c", "f", "e", "d"]);
+}
+
+/// A cycle in the order is a warning, and the systems run in the order
+/// they're added.
+#[test]
+fn a_cycle_in_the_systems_order_is_a_warning() {
+    let source = "fn a() {}\nfn b() {}\n\
+                  pub fn plugin(app: &mut App) { app.add_systems(Update, (a.before(b), b.before(a))); }";
+    let compiled = oxeon_compiler::compile_with_prelude(source, oxeon_compiler::bevy_prelude())
+        .expect("it compiles");
+    assert!(
+        compiled.warnings.iter().any(|w| w
+            .message
+            .contains("the systems' order has a cycle (`a`, `b`)")),
+        "{:?}",
+        compiled.warnings
     );
 }
