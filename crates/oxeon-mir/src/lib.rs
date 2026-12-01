@@ -375,6 +375,9 @@ pub enum Rvalue {
         ty: Ty,
         trait_def: DefId,
     },
+    /// A function (a `Ty::FnDef`) or a closure that captures nothing (a
+    /// `Ty::Closure`) as a `fn` pointer: its index in the function table.
+    FnPointer(Ty),
 }
 
 /// The instructions behind the primitive types' methods.
@@ -485,8 +488,6 @@ pub enum Terminator {
         targets: Vec<(u128, BasicBlock)>,
         otherwise: BasicBlock,
     },
-    /// Calls a function of this file, stores the result in `dest`, then
-    /// continues at `target`. `None` for functions that never return.
     /// Calls method number `method` of `trait_def` through a `&dyn Trait`
     /// (the first argument): the slot `method` of its method table.
     CallDyn {
@@ -514,6 +515,15 @@ pub enum Terminator {
         dest: Place,
         target: BasicBlock,
     },
+    /// Calls the function a `fn` pointer (`func`) points to.
+    CallPointer {
+        func: Operand,
+        args: Vec<Operand>,
+        dest: Place,
+        target: BasicBlock,
+    },
+    /// Calls a function of this file, stores the result in `dest`, then
+    /// continues at `target`. `None` for functions that never return.
     Call {
         func: DefId,
         /// Type arguments, for a generic function or method.
@@ -550,6 +560,7 @@ impl Terminator {
             Terminator::HostCall { target, .. }
             | Terminator::Intrinsic { target, .. }
             | Terminator::CallClosure { target, .. }
+            | Terminator::CallPointer { target, .. }
             | Terminator::CallDyn { target, .. } => {
                 vec![*target]
             }

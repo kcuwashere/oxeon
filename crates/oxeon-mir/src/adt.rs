@@ -134,12 +134,17 @@ pub fn path_def(res: &Resolution, path: &ast::Path) -> Option<DefId> {
 }
 
 /// A written type: primitives, the file's (non-generic) structs and enums,
-/// references, tuples, `()` and `!`. [`Ty::Unknown`] for anything else.
+/// references, tuples, `fn` pointers, `()` and `!`. [`Ty::Unknown`] for
+/// anything else.
 pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
     match &ty.kind {
         ast::TyKind::Tuple(ts) if ts.is_empty() => Ty::Unit,
         ast::TyKind::Tuple(ts) => Ty::Tuple(ts.iter().map(|t| lower_ty(t, res)).collect()),
         ast::TyKind::Never => Ty::Never,
+        ast::TyKind::FnPtr { inputs, output, .. } => Ty::FnPtr(
+            inputs.iter().map(|t| lower_ty(t, res)).collect(),
+            Box::new(output.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res))),
+        ),
         ast::TyKind::Ref { mutability, ty, .. } => Ty::Ref(
             *mutability == ast::Mutability::Mut,
             Box::new(lower_ty(ty, res)),

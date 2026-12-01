@@ -538,6 +538,14 @@ impl Builder<'_> {
         let value = self.expr_value(e);
         self.span = saved;
         let mut value = value?;
+        // A function, or a closure capturing nothing, as a `fn` pointer.
+        if self.types.fn_pointers.contains(&e.span) {
+            let f = self.ty(e)?;
+            return Ok(self.rvalue_temp(
+                Ty::FnPtr(Vec::new(), Box::new(Ty::Unit)),
+                Rvalue::FnPointer(f),
+            ));
+        }
         // `&res` passed as `&T`: look through the outer references.
         if let Some(&n) = self.types.deref_coercions.get(&e.span) {
             let mut ty = self.ty(e)?;
@@ -706,6 +714,8 @@ impl Builder<'_> {
                 self.assign_as(place, Rvalue::Use(combined), StatementKind::User);
                 Ok(Operand::unit())
             }
+            // `f as fn(..)`: the operand is already the pointer.
+            ExprKind::Cast { expr, .. } if matches!(ty, Ty::FnPtr(..)) => self.expr(expr),
             ExprKind::Cast { expr, .. } => {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
@@ -730,6 +740,56 @@ impl Builder<'_> {
                 });
                 self.current = target;
                 Ok(Operand::Copy(Place::local(dest)))
+            }
+            // A call through a `fn` pointer (or a reference to one).
+            ExprKind::Call { func, args }
+                if matches!(strip_refs(&self.ty(func)?), Ty::FnPtr(..)) =>
+            {
+                let mut f = self.expr(func)?;
+                let mut fty = self.ty(func)?;
+                while let Ty::Ref(_, inner) = fty {
+                    let mut place = Place::local(self.temp_of(Ty::Ref(false, inner.clone()), f));
+                    place.projection.push(Projection::Deref);
+                    f = Operand::Copy(place);
+                    fty = *inner;
+                }
+                let mut operands = Vec::new();
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                let dest = self.temp(ty);
+                let target = self.new_block();
+                self.terminate(Terminator::CallPointer {
+                    func: f,
+                    args: operands,
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+                Ok(Operand::Copy(Place::local(dest)))
+            }
+            // A function held in a variable (`f(x)` for an `f: F` that is
+            // `i32::abs`): a direct call of that function.
+            ExprKind::Call { func, args }
+                if matches!(strip_refs(&self.ty(func)?), Ty::FnDef(..))
+                    && !self.names_function(func) =>
+            {
+                let Ty::FnDef(def, type_args) = strip_refs(&self.ty(func)?).clone() else {
+                    unreachable!("matched above")
+                };
+                self.expr(func)?;
+                if let Some(kind) = self.constructor(def) {
+                    let mut fields = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        fields.push((i.to_string(), self.expr(a)?));
+                    }
+                    return Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, fields)));
+                }
+                let args = args
+                    .iter()
+                    .map(|a| self.expr(a))
+                    .collect::<Result<Vec<_>>>()?;
+                Ok(self.call_with(def, type_args, args, ty))
             }
             ExprKind::Call { func, args } => {
                 let ExprKind::Path(path) = &func.kind else {
@@ -1446,6 +1506,18 @@ impl Builder<'_> {
         }
     }
 
+    /// Whether a callee names a function (or constructor) itself, rather
+    /// than a variable holding one.
+    fn names_function(&self, func: &ast::Expr) -> bool {
+        let ExprKind::Path(path) = &func.kind else {
+            return false;
+        };
+        !matches!(
+            self.path_def(path).map(|d| self.res.def(d).kind),
+            Some(DefKind::Local | DefKind::Param)
+        )
+    }
+
     /// A call; `span` is the call expression's (for its type arguments).
     fn call(
         &mut self,
@@ -1525,6 +1597,30 @@ impl Builder<'_> {
     fn path(&mut self, path: &ast::Path, ty: &Ty) -> Result<Operand> {
         if let Some(c) = int_limit(path) {
             return Ok(Operand::Const(c));
+        }
+        // A function as a value has no runtime value: its type says which
+        // function it is.
+        if let Ty::FnDef(def, _) = ty
+            && !matches!(
+                self.path_def(path).map(|d| self.res.def(d).kind),
+                Some(DefKind::Local | DefKind::Param)
+            )
+        {
+            if self
+                .res
+                .def(*def)
+                .parent
+                .is_some_and(|p| self.res.def(p).kind == DefKind::Trait)
+            {
+                return Err(format!(
+                    "uses the trait method `{}` as a value",
+                    self.res.def(*def).name
+                ));
+            }
+            return Ok(Operand::Const(Constant {
+                ty: ty.clone(),
+                value: ConstValue::Unit,
+            }));
         }
         let def = self
             .path_def(path)
@@ -2463,7 +2559,8 @@ impl Builder<'_> {
                 | Ty::Char
                 | Ty::Unit
                 | Ty::Never
-                | Ty::FnDef(_)
+                | Ty::FnDef(..)
+                | Ty::FnPtr(..)
                 | Ty::Unknown
         )
     }

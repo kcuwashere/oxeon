@@ -31,6 +31,39 @@ fn main() {
 
 A closure borrows what it uses (or borrows it mutably, if it changes it, like `tick`). `move |x| ..` takes it instead. A function takes a closure through a generic bounded by `Fn`, `FnMut` (it may change what it captured) or `FnOnce` (it may be called once).
 
+## Functions as values
+
+A function's name, without a call, is a value too. It goes wherever a closure would, and a `fn` pointer type (`fn(i32) -> i32`) holds any function with that signature, or a closure that captures nothing:
+
+```oxeon,program
+fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let highest = vec![1.5, -3.0, 2.0].into_iter().fold(f64::MIN, f64::max);
+    let distances: Vec<i32> = vec![-1, 2, -3].into_iter().map(i32::abs).collect();
+    println!("{highest} {distances:?} {:?}", Some(4).map(double));
+
+    let ops: Vec<fn(i32, i32) -> i32> = vec![add, |a, b| a * b];
+    for op in &ops {
+        println!("{}", op(6, 7));
+    }
+}
+```
+
+```text,output
+2 [1, 2, 3] Some(8)
+13
+42
+```
+
+Tuple structs and variants are functions too: `.map(Some)` makes `Option`s.
+
 ## Iterators
 
 An iterator gives values one at a time, from `next()`. Anything implementing `Iterator` gets the rest of the methods:

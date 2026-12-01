@@ -266,7 +266,13 @@ fn scalar(ty: &Ty, res: &Resolution, layouts: &Layouts) -> Result<Option<Scalar>
         Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Adt(d, _) if layouts.contains_key(d)) => {
             POINTER
         }
-        Ty::Unit | Ty::Never => return Ok(None),
+        // A function item has no runtime value: calling it is a direct call.
+        Ty::Unit | Ty::Never | Ty::FnDef(..) => return Ok(None),
+        // A `fn` pointer: an index into the function table.
+        Ty::FnPtr(..) => Scalar::I32 {
+            signed: false,
+            bits: 32,
+        },
         Ty::Unknown => return Err("uses a type that isn't known yet".to_owned()),
         other => return Err(format!("uses `{}`", other.display(res))),
     }))
@@ -349,6 +355,13 @@ pub fn generate(
             i += 1;
             let candidate = match key.0 {
                 Callee::Closure(id) => closure_candidate(id, &key.1, types, &lcx),
+                Callee::ClosurePointer(id) => {
+                    closure_candidate(id, &key.1, types, &lcx).map(|mut c| {
+                        c.params[0].1 = ParamRepr::None;
+                        c.export_name = format!("{} as fn", c.export_name);
+                        c
+                    })
+                }
                 Callee::Fn(def) => match generic_fns.get(&def) {
                     Some(g) => {
                         let subst: HashMap<DefId, Ty> = g
@@ -593,7 +606,7 @@ pub fn generate(
         let def = match callee {
             Callee::Fn(def) => def,
             // A closure that can't be compiled: its caller's note says so too.
-            Callee::Closure(id) => {
+            Callee::Closure(id) | Callee::ClosurePointer(id) => {
                 notes.push(Diagnostic::note(
                     format!("a closure isn't compiled to WebAssembly yet: it {reason}"),
                     oxeon_diagnostics::Span::new(*id, *id + 1),
@@ -834,6 +847,8 @@ const STACK_TOP: u32 = 65536;
 /// How a parameter arrives.
 #[derive(Clone)]
 enum ParamRepr {
+    /// A value of a zero-sized type (`()`, a function item): nothing.
+    None,
     Value(Scalar),
     /// A struct, enum or tuple: an `i32` pointer to a copy the callee owns.
     Memory,
@@ -884,6 +899,7 @@ impl Candidate<'_> {
         let sret = (self.ret == RetRepr::Memory).then_some(ValType::I32);
         sret.into_iter()
             .chain(self.params.iter().flat_map(|(_, p)| match p {
+                ParamRepr::None => Vec::new(),
                 ParamRepr::Value(s) => vec![s.val_type()],
                 ParamRepr::Memory => vec![ValType::I32],
                 ParamRepr::Query(_) => vec![ValType::I32, ValType::I32],
@@ -1270,7 +1286,7 @@ fn generic_params(res: &Resolution, f: &ast::FnItem) -> Vec<DefId> {
 
 fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
     match lcx.class(ty)? {
-        Class::None => Err("takes a `()` parameter".to_owned()),
+        Class::None => Ok(ParamRepr::None),
         Class::Scalar(s) => Ok(ParamRepr::Value(s)),
         Class::Memory(_) => Ok(ParamRepr::Memory),
     }
@@ -1372,6 +1388,9 @@ enum Callee {
     Fn(DefId),
     /// A closure, by id.
     Closure(u32),
+    /// A closure that captures nothing, called through a `fn` pointer:
+    /// its body without the (empty) environment parameter.
+    ClosurePointer(u32),
 }
 
 /// The functions in the module, in function-index order. Generic functions
@@ -1513,6 +1532,54 @@ impl Instances<'_> {
         self.table.extend(slots);
         self.vtables.insert((trait_def, ty.clone()), base);
         Ok(base)
+    }
+
+    /// The function table slot of a function (`Ty::FnDef`) or a closure
+    /// that captures nothing (`Ty::Closure`), as a `fn` pointer.
+    fn fn_pointer(&mut self, f: &Ty) -> Result<u32> {
+        let index = match f {
+            Ty::FnDef(def, args) => {
+                let d = self.res.def(*def);
+                if matches!(d.kind, DefKind::Struct | DefKind::Variant) {
+                    return Err(format!(
+                        "uses the tuple constructor `{}` as a `fn` pointer",
+                        d.name
+                    ));
+                }
+                if d.parent
+                    .is_some_and(|p| self.res.def(p).kind == DefKind::Trait)
+                {
+                    return Err(format!(
+                        "uses the trait method `{}` as a `fn` pointer",
+                        d.name
+                    ));
+                }
+                self.callee(*def, args)?
+            }
+            Ty::Closure(id, generics) => {
+                let key = (Callee::ClosurePointer(*id), generics.clone());
+                if self.skipped.contains_key(&key) {
+                    return Err("uses a closure that isn't compiled yet".to_owned());
+                }
+                match self.index.get(&key) {
+                    Some(&i) => i,
+                    None => self.add(key),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "uses `{}` as a `fn` pointer",
+                    other.display(self.res)
+                ));
+            }
+        };
+        Ok(match self.table.iter().position(|&f| f == index) {
+            Some(slot) => slot as u32,
+            None => {
+                self.table.push(index);
+                self.table.len() as u32 - 1
+            }
+        })
     }
 
     /// A provisional type index for an indirect call's signature.

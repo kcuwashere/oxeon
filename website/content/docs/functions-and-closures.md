@@ -82,6 +82,20 @@ pub fn closures() -> i32 {
 
 Generic functions take closures through `Fn`, `FnMut` and `FnOnce` bounds; each closure gets its own compiled copy of the function (monomorphization). `Option` and `Result` have closure methods: `map`, `and_then`, `unwrap_or_else`, `map_or`, `is_some_and`, `map_err`.
 
+## Functions as values
+
+A function named without a call is a value: it goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Some)`), and is called directly, like a closure. A `fn` pointer (`fn(i32) -> i32`) holds any function with that signature, or a closure that captures nothing; it can be stored in structs and `Vec`s, returned, compared with `==`, and called through a reference (`op(1, 2)` for an `op: &fn(i32, i32) -> i32`).
+
+```oxeon
+fn add(a: i32, b: i32) -> i32 { a + b }
+fn mul(a: i32, b: i32) -> i32 { a * b }
+
+pub fn pick(big: bool) -> i32 {
+    let op: fn(i32, i32) -> i32 = if big { mul } else { add };
+    op(6, 7)
+}
+```
+
 ## Not yet
 
-Returning closures (`impl Fn`) and function pointers (`fn(i32) -> i32`) as values are planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).
+Returning closures (`impl Fn`) and trait methods as values (`map(ToString::to_string)`; write `map(|x| x.to_string())`) are planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).

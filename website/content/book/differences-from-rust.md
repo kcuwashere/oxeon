@@ -38,7 +38,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ## Functions and closures
 
-- **No function pointers** (`fn(i32) -> i32`) or functions as values. Pass a closure instead.
+- **Trait methods aren't values yet** (`map(ToString::to_string)`). Functions, methods and constructors are (`map(i32::abs)`, `map(Some)`), and so are `fn` pointers; for a trait method, pass a closure (`map(|x| x.to_string())`).
 - **No returning closures.**
 - **No `macro_rules!`**, `async` or `.await`.
 - **No `static` items.** `const` works.

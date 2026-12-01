@@ -98,8 +98,14 @@ pub enum Ty {
     Slice(Box<Ty>),
     /// `a..b` and friends, with their element type.
     Range(Box<Ty>),
-    /// A function, method or tuple constructor, as a value.
-    FnDef(DefId),
+    /// A function, method or tuple constructor, as a value: a type of its
+    /// own, with no runtime value, so calling it is a direct call. Its
+    /// generic arguments are in [`TypeckResults::signature`]'s order
+    /// (empty for a callee, whose arguments are the call's).
+    FnDef(DefId, Vec<Ty>),
+    /// `fn(i32) -> i32`: a pointer to any function with that signature
+    /// (an index into the module's function table).
+    FnPtr(Vec<Ty>, Box<Ty>),
     /// Bevy's `Query<(&mut A, &B)>`: the components each item borrows,
     /// with whether each is mutable.
     Query(Vec<(bool, Ty)>),
@@ -151,6 +157,8 @@ impl Ty {
                 t.is_known()
             }
             Ty::Assoc(t, _) => t.is_known(),
+            Ty::FnDef(_, ts) => ts.iter().all(Ty::is_known),
+            Ty::FnPtr(ps, r) => ps.iter().all(Ty::is_known) && r.is_known(),
             _ => true,
         }
     }
@@ -174,7 +182,14 @@ impl Ty {
                     .join(", ")
             ),
             Ty::Adt(d, _) | Ty::Param(d) => res.def(*d).name.clone(),
-            Ty::FnDef(d) => format!("fn {}", res.def(*d).name),
+            Ty::FnDef(d, _) => format!("fn {}", res.def(*d).name),
+            Ty::FnPtr(ps, r) => {
+                let ps: Vec<String> = ps.iter().map(|t| t.display(res)).collect();
+                match r.as_ref() {
+                    Ty::Unit => format!("fn({})", ps.join(", ")),
+                    r => format!("fn({}) -> {}", ps.join(", "), r.display(res)),
+                }
+            }
             Ty::Tuple(ts) if ts.len() == 1 => format!("({},)", ts[0].display(res)),
             Ty::Tuple(ts) => format!(
                 "({})",
@@ -225,6 +240,11 @@ impl Ty {
             Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, t.subst(map))).collect()),
             Ty::Assoc(t, d) => Ty::Assoc(Box::new(t.subst(map)), *d),
             Ty::Closure(id, args) => Ty::Closure(*id, args.iter().map(|t| t.subst(map)).collect()),
+            Ty::FnDef(d, args) => Ty::FnDef(*d, args.iter().map(|t| t.subst(map)).collect()),
+            Ty::FnPtr(ps, r) => Ty::FnPtr(
+                ps.iter().map(|t| t.subst(map)).collect(),
+                Box::new(r.subst(map)),
+            ),
             t => t.clone(),
         }
     }
@@ -376,6 +396,8 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
         Ty::Slice(t) => Ty::Slice(Box::new(n(t))),
         Ty::Range(t) => Ty::Range(Box::new(n(t))),
         Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, n(t))).collect()),
+        Ty::FnDef(d, args) => Ty::FnDef(*d, args.iter().map(n).collect()),
+        Ty::FnPtr(ps, r) => Ty::FnPtr(ps.iter().map(n).collect(), Box::new(n(r))),
         t => t.clone(),
     }
 }
@@ -401,6 +423,11 @@ pub fn match_ty(pattern: &Ty, ty: &Ty, map: &mut HashMap<DefId, Ty>) -> bool {
         (Ty::Array(x, a), Ty::Array(y, b)) => lengths_match(*a, *b) && match_ty(x, y, map),
         (Ty::Box(x), Ty::Box(y)) | (Ty::Slice(x), Ty::Slice(y)) | (Ty::Range(x), Ty::Range(y)) => {
             match_ty(x, y, map)
+        }
+        (Ty::FnPtr(xs, a), Ty::FnPtr(ys, b)) => {
+            xs.len() == ys.len()
+                && xs.iter().zip(ys).all(|(x, y)| match_ty(x, y, map))
+                && match_ty(a, b, map)
         }
         (a, b) => a == b,
     }
@@ -489,6 +516,9 @@ pub struct TypeckResults {
     pub array_methods: HashSet<Span>,
     /// `&String`s passed as `&str`, by the expression's span: `as_str()`.
     pub string_derefs: HashSet<Span>,
+    /// Functions and closures used as `fn` pointers, by the expression's
+    /// span: the function's index in the table.
+    pub fn_pointers: HashSet<Span>,
     /// `str`'s methods called on a `String` (`s.contains("x")`), by the
     /// call's span: on `s.as_str()`.
     pub string_methods: HashSet<Span>,
@@ -1365,6 +1395,17 @@ impl<'a> Tables<'a> {
             ),
             TyKind::Slice(t) => Ty::Slice(Box::new(self.lower(t, self_ty, allowed))),
             TyKind::Never => Ty::Never,
+            TyKind::FnPtr { inputs, output, .. } => Ty::FnPtr(
+                inputs
+                    .iter()
+                    .map(|t| self.lower(t, self_ty, allowed))
+                    .collect(),
+                Box::new(
+                    output
+                        .as_ref()
+                        .map_or(Ty::Unit, |t| self.lower(t, self_ty, allowed)),
+                ),
+            ),
             // `dyn Trait` for a trait in the file.
             TyKind::DynTrait(bounds) => bounds
                 .iter()
@@ -2245,6 +2286,10 @@ struct FnCx<'t, 'a> {
     cmp_checks: Vec<(Span, Ty, bool)>,
     array_methods: Vec<Span>,
     string_derefs: Vec<Span>,
+    fn_pointers: Vec<Span>,
+    /// Set while checking a call's callee when it's a path: a function
+    /// named there takes the call's type arguments, not its own.
+    callee_path: bool,
     string_methods: Vec<Span>,
     slice_coercions: Vec<(Span, SliceFrom)>,
     /// Explicit type arguments of the call being checked (`f::<T>()`).
@@ -2298,6 +2343,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             clones: Vec::new(),
             array_methods: Vec::new(),
             string_derefs: Vec::new(),
+            fn_pointers: Vec::new(),
+            callee_path: false,
             string_methods: Vec::new(),
             slice_coercions: Vec::new(),
             expected: None,
@@ -2376,6 +2423,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Slice(t) => Ty::Slice(Box::new(self.deep(&t))),
             Ty::Range(t) => Ty::Range(Box::new(self.deep(&t))),
             Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, self.deep(t))).collect()),
+            Ty::FnDef(d, ts) => Ty::FnDef(d, ts.iter().map(|t| self.deep(t)).collect()),
+            Ty::FnPtr(ps, r) => Ty::FnPtr(
+                ps.iter().map(|t| self.deep(t)).collect(),
+                Box::new(self.deep(&r)),
+            ),
             t => t,
         }
     }
@@ -2399,6 +2451,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Ty::Query(items.iter().map(|(m, t)| (*m, self.finalize(t))).collect())
             }
             Ty::Assoc(t, d) => self.t.normalize(&Ty::Assoc(Box::new(self.finalize(&t)), d)),
+            Ty::FnDef(d, ts) => Ty::FnDef(d, ts.iter().map(|t| self.finalize(t)).collect()),
+            Ty::FnPtr(ps, r) => Ty::FnPtr(
+                ps.iter().map(|t| self.finalize(t)).collect(),
+                Box::new(self.finalize(&r)),
+            ),
             t => t,
         }
     }
@@ -2454,7 +2511,25 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .zip(ys.clone().iter())
                         .all(|(a, b)| self.unify(a, b))
             }
-            (Ty::FnDef(x), Ty::FnDef(y)) | (Ty::Param(x), Ty::Param(y)) => x == y,
+            (Ty::Param(x), Ty::Param(y)) => x == y,
+            (Ty::FnDef(x, xs), Ty::FnDef(y, ys)) => {
+                x == y
+                    && xs.len() == ys.len()
+                    && xs
+                        .clone()
+                        .iter()
+                        .zip(ys.clone().iter())
+                        .all(|(a, b)| self.unify(a, b))
+            }
+            (Ty::FnPtr(xs, a), Ty::FnPtr(ys, b)) => {
+                xs.len() == ys.len()
+                    && xs
+                        .clone()
+                        .iter()
+                        .zip(ys.clone().iter())
+                        .all(|(x, y)| self.unify(x, y))
+                    && self.unify(a, b)
+            }
             (Ty::Closure(x, _), Ty::Closure(y, _)) => x == y,
             (Ty::Dyn(x), Ty::Dyn(y)) => x == y,
             (Ty::Assoc(x, d1), Ty::Assoc(y, d2)) => d1 == d2 && self.unify(x, y),
@@ -2589,6 +2664,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
             {
                 self.dyn_coercion(ai, ei, span)
             }
+            // A function, or a closure that captures nothing, where a
+            // `fn` pointer is expected.
+            (Ty::FnDef(..) | Ty::Closure(..), Ty::FnPtr(ps, r)) => self.fn_pointer(&a, ps, r, span),
             // `&mut T` where `&T` is expected.
             (Ty::Ref(true, ai), Ty::Ref(false, ei)) => self.unify(ai, ei),
             // `&[T; N]` where `&[T]` is expected.
@@ -2601,6 +2679,69 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if !ok {
             self.mismatch(&e, &a, span);
         }
+    }
+
+    /// A function item's or closure's parameter and return types, for its
+    /// generic arguments.
+    fn fn_like_signature(&self, ty: &Ty) -> Option<(Vec<Ty>, Ty)> {
+        match ty {
+            Ty::FnDef(d, args) => {
+                let (params, ret, _, generics) = self.t.signature(*d)?;
+                let map: HashMap<DefId, Ty> =
+                    generics.iter().copied().zip(args.iter().cloned()).collect();
+                if map.len() != generics.len() {
+                    return None;
+                }
+                Some((
+                    params.iter().map(|t| t.subst(&map)).collect(),
+                    ret.subst(&map),
+                ))
+            }
+            Ty::Closure(id, _) => {
+                let info = self.closures.get(id)?;
+                Some((info.params.clone(), info.ret.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// `f` (a function or a closure) as a `fn(ps) -> r`.
+    fn fn_pointer(&mut self, f: &Ty, ps: &[Ty], r: &Ty, span: Span) -> bool {
+        if let Ty::Closure(id, _) = f
+            && self
+                .closures
+                .get(id)
+                .is_some_and(|c| !c.captures.is_empty())
+        {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "closures can only be coerced to `fn` types if they do not capture any variables",
+                    span,
+                )
+                .with_code("E0308"),
+            );
+            return true;
+        }
+        if let Ty::FnDef(d, _) = f
+            && self
+                .t
+                .res
+                .def(*d)
+                .parent
+                .is_some_and(|p| self.t.res.def(p).kind == DefKind::Trait)
+        {
+            return true;
+        }
+        let Some((params, ret)) = self.fn_like_signature(f) else {
+            return true;
+        };
+        let ok = params.len() == ps.len()
+            && params.iter().zip(ps).all(|(a, b)| self.unify(a, b))
+            && self.unify(&ret, r);
+        if ok {
+            self.fn_pointers.push(span);
+        }
+        ok
     }
 
     fn mismatch(&mut self, expected: &Ty, actual: &Ty, span: Span) {
@@ -2995,7 +3136,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 Ty::Closure(_, args) => walk_types.extend(args),
                 Ty::Assoc(t, _) => walk_types.push(*t),
-                Ty::FnDef(d) => u.defs.push(d),
+                Ty::FnDef(d, args) => {
+                    u.defs.push(d);
+                    walk_types.extend(args);
+                }
+                Ty::FnPtr(ps, r) => {
+                    walk_types.extend(ps);
+                    walk_types.push(*r);
+                }
                 _ => {}
             }
         }
@@ -3257,6 +3405,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         out.array_methods.extend(self.array_methods.iter().copied());
         out.string_derefs.extend(self.string_derefs.iter().copied());
+        out.fn_pointers.extend(self.fn_pointers.iter().copied());
         out.string_methods
             .extend(self.string_methods.iter().copied());
         out.slice_coercions
@@ -3271,7 +3420,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn comparable(&self, ty: &Ty, ordered: bool) -> bool {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::Str => true,
+            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::Str | Ty::FnPtr(..) => true,
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => {
                 self.comparable(t, ordered)
             }
@@ -3330,7 +3479,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn cloneable(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::FnDef(_) => true,
+            Ty::Param(_) | Ty::Unknown | Ty::Infer(_) | Ty::FnDef(..) | Ty::FnPtr(..) => true,
             Ty::Ref(mutable, _) => !mutable,
             Ty::Tuple(ts) => ts.iter().all(|t| self.cloneable(t)),
             Ty::Range(t) | Ty::Array(t, _) => self.cloneable(t),
@@ -3350,7 +3499,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn is_copy(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-            Ty::FnDef(_) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Unknown | Ty::Infer(_) => true,
             Ty::Ref(mutable, _) => !mutable,
             Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
             Ty::Array(t, _) | Ty::Range(t) => self.is_copy(t),
@@ -3488,11 +3637,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
         // is expected to be a `Box<dyn Trait>`.
         self.vec_elements = match expected.as_ref().map(|t| self.shallow(t)) {
             Some(Ty::Adt(d, args)) if Some(d) == self.t.vec_def && args.len() == 1 => {
-                Some(args[0].clone()).filter(|t| self.is_dyn_pointer(t))
+                Some(args[0].clone()).filter(|t| self.is_coercion_target(t))
             }
             _ => None,
         };
-        self.branches = expected.filter(|t| self.is_dyn_pointer(t));
+        // A closure where a `fn` pointer is expected takes its signature.
+        if matches!(e.kind, ExprKind::Closure(_))
+            && let Some(Ty::FnPtr(ps, r)) = expected.as_ref().map(|t| self.shallow(t))
+        {
+            self.expected_closure = Some((ps, *r));
+        }
+        self.branches = expected.filter(|t| self.is_coercion_target(t));
         let ty = self.expr_inner(e);
         self.expr_types.push((e.span, ty.clone()));
         ty
@@ -3512,11 +3667,41 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// A type that branches and elements are each coerced to, rather than
+    /// unified with: a `dyn` pointer, or a `fn` pointer.
+    fn is_coercion_target(&self, ty: &Ty) -> bool {
+        self.is_dyn_pointer(ty) || matches!(self.shallow(ty), Ty::FnPtr(..))
+    }
+
+    /// Two different functions (or closures) where one type is needed:
+    /// the `fn` pointer both become, as in Rust.
+    fn fn_lub(&self, a: &Ty, b: &Ty) -> Option<Ty> {
+        let (a, b) = (self.deep(a), self.deep(b));
+        let same = match (&a, &b) {
+            (Ty::FnDef(x, _), Ty::FnDef(y, _)) => x == y,
+            (Ty::Closure(x, _), Ty::Closure(y, _)) => x == y,
+            (Ty::FnDef(..) | Ty::Closure(..), Ty::FnDef(..) | Ty::Closure(..)) => false,
+            _ => return None,
+        };
+        if same {
+            return None;
+        }
+        let (params, ret) = self.fn_like_signature(&a)?;
+        Some(Ty::FnPtr(params, Box::new(ret)))
+    }
+
     fn expr_inner(&mut self, e: &ast::Expr) -> Ty {
         let branches = self.branches.take();
         match &e.kind {
             ExprKind::Lit(lit) => self.lit(lit),
-            ExprKind::Path(path) => self.path_value(path),
+            ExprKind::Path(path) => {
+                let callee = std::mem::take(&mut self.callee_path);
+                let ty = self.path_value(path);
+                match ty {
+                    Ty::FnDef(def, _) if !callee => self.fn_item_value(def),
+                    ty => ty,
+                }
+            }
             ExprKind::Paren(inner) => match &branches {
                 Some(t) => self.expr_expecting(inner, t),
                 None => self.expr(inner),
@@ -3582,8 +3767,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Ty::Unit
             }
             ExprKind::Cast { expr, ty } => {
-                self.expr(expr);
-                self.lower(ty)
+                let t = self.expr(expr);
+                let target = self.lower(ty);
+                // `add as fn(i32, i32) -> i32`
+                if matches!(target, Ty::FnPtr(..)) {
+                    self.coerce(&t, &target, expr.span);
+                }
+                target
             }
             ExprKind::Call { func, args } => {
                 // `T::make(..)` on a generic parameter: its bound's method,
@@ -3591,11 +3781,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 if let ExprKind::Path(p) = &func.kind
                     && let Some((m, self_ty)) = self.param_assoc_fn(p)
                 {
-                    self.expr_types.push((func.span, Ty::FnDef(m)));
+                    self.expr_types.push((func.span, Ty::FnDef(m, Vec::new())));
                     self.explicit_self = Some(self_ty);
                     return self.call(m, args, None, e.span);
                 }
+                self.callee_path = matches!(func.kind, ExprKind::Path(_));
                 let callee = self.expr(func);
+                self.callee_path = false;
                 // `f::<T>(..)`: explicit type arguments.
                 let explicit: Vec<Ty> = match &func.kind {
                     ExprKind::Path(p) => match p.segments.last().and_then(|s| s.args.as_ref()) {
@@ -3610,10 +3802,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     },
                     _ => Vec::new(),
                 };
-                match self.shallow(&callee) {
+                // `f(x)` for an `f: &fn(i32) -> i32` calls what it points to.
+                let mut callee = self.shallow(&callee);
+                while let Ty::Ref(_, inner) = &callee
+                    && matches!(
+                        self.shallow(inner),
+                        Ty::FnPtr(..) | Ty::FnDef(..) | Ty::Ref(..)
+                    )
+                {
+                    callee = self.shallow(inner);
+                }
+                match callee {
                     // `i64::from(x)`, `AppError::from(e)`: the type's `From`
                     // impl for `x`'s type.
-                    Ty::FnDef(def)
+                    Ty::FnDef(def, _)
                         if args.len() == 1
                             && self.t.res.def(def).name == "from"
                             && self.t.res.def(def).kind == DefKind::Method
@@ -3639,10 +3841,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.call_overrides.push((e.span, chosen));
                         ret.subst(&map)
                     }
-                    Ty::FnDef(def) => {
+                    Ty::FnDef(def, fargs) if fargs.is_empty() => {
                         self.explicit_type_args = explicit;
                         self.call(def, args, None, e.span)
                     }
+                    // A generic function stored in a variable: its own
+                    // type arguments.
+                    f @ Ty::FnDef(..) => match self.fn_like_signature(&f) {
+                        Some((params, ret)) => self.call_with(&params, ret, args, e.span),
+                        None => {
+                            for a in args {
+                                self.expr(a);
+                            }
+                            Ty::Unknown
+                        }
+                    },
+                    Ty::FnPtr(params, ret) => self.call_with(&params, *ret, args, e.span),
                     Ty::Closure(id, _) => {
                         let (params, ret) = match self.closures.get(&id) {
                             Some(info) => (info.params.clone(), info.ret.clone()),
@@ -4173,6 +4387,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Some(else_) => {
                         let else_ty = self.expr(else_);
                         let span = else_.span;
+                        // `if c { add } else { mul }`: a `fn` pointer.
+                        if let Some(ptr) = self.fn_lub(&then_ty, &else_ty) {
+                            let then_span = then.tail().map_or(then.span, |t| t.span);
+                            self.coerce(&then_ty, &ptr, then_span);
+                            self.coerce(&else_ty, &ptr, span);
+                            return ptr;
+                        }
                         // The branch that finishes decides the type.
                         if matches!(self.shallow(&then_ty), Ty::Never) {
                             else_ty
@@ -4428,6 +4649,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
         Some((m, Ty::Param(g)))
     }
 
+    /// A function named as a value (not called): its type, with fresh
+    /// variables for its generic arguments, which its uses decide.
+    fn fn_item_value(&mut self, def: DefId) -> Ty {
+        let generics = self
+            .t
+            .signature(def)
+            .map(|(_, _, _, g)| g)
+            .unwrap_or_default();
+        let map = self.instantiate(&generics);
+        Ty::FnDef(def, generics.iter().map(|g| map[g].clone()).collect())
+    }
+
     fn path_value(&mut self, path: &ast::Path) -> Ty {
         // `u8::MAX`, `i32::MIN`: the type's limits.
         if let [ty, name] = path.segments.as_slice()
@@ -4449,9 +4682,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Some((ty, self_ty)) => self.t.lower(ty, self_ty, &HashSet::new()),
                 None => Ty::Unknown,
             },
-            DefKind::Function | DefKind::Method => Ty::FnDef(def),
+            DefKind::Function | DefKind::Method => Ty::FnDef(def, Vec::new()),
             DefKind::Struct | DefKind::Variant => match self.t.adts.get(&def).map(|a| &a.fields) {
-                Some(Fields::Tuple(_)) => Ty::FnDef(def),
+                Some(Fields::Tuple(_)) => Ty::FnDef(def, Vec::new()),
                 Some(_) => {
                     let Some((owner, _)) = self.instantiate_owner(def, None) else {
                         return Ty::Unknown;
@@ -4677,17 +4910,84 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             // The closure's signature decides the bound's types (`U` in
             // `map<U, F: FnOnce(T) -> U>`).
-            if let (Some((bparams, bret)), Ty::Closure(id, _)) = (bound, self.deep(&t))
+            if let (Some((bparams, bret)), Ty::Closure(id, _)) = (&bound, self.deep(&t))
                 && let Some(info) = self.closures.get(&id).cloned()
             {
-                for (a, b) in info.params.iter().zip(&bparams) {
+                for (a, b) in info.params.iter().zip(bparams) {
                     self.unify(a, b);
                 }
-                self.unify(&info.ret, &bret);
+                self.unify(&info.ret, bret);
+            }
+            // So does a function's, or a function pointer's: `map(i32::abs)`.
+            if let Some((bparams, bret)) = &bound {
+                let f = self.deep(&t);
+                let sig = match &f {
+                    Ty::FnPtr(ps, r) => Some((ps.clone(), (**r).clone())),
+                    Ty::FnDef(..) => self.fn_like_signature(&f),
+                    _ => None,
+                };
+                if let Some((fparams, fret)) = sig {
+                    self.fn_bound(&f, &fparams, &fret, bparams, bret, arg.span);
+                }
             }
         }
         self.check_trait_bounds(&generics, &map, span);
         ret
+    }
+
+    /// A function passed where an `Fn(bparams) -> bret` is expected: its
+    /// signature has to be the bound's.
+    fn fn_bound(
+        &mut self,
+        f: &Ty,
+        fparams: &[Ty],
+        fret: &Ty,
+        bparams: &[Ty],
+        bret: &Ty,
+        span: Span,
+    ) {
+        if fparams.len() != bparams.len() {
+            let plural = |n: usize| if n == 1 { "" } else { "s" };
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!(
+                        "function is expected to take {} argument{}, but it takes {} argument{}",
+                        bparams.len(),
+                        plural(bparams.len()),
+                        fparams.len(),
+                        plural(fparams.len()),
+                    ),
+                    span,
+                )
+                .with_code("E0593"),
+            );
+            return;
+        }
+        let params_ok = fparams.iter().zip(bparams).all(|(a, b)| self.unify(a, b));
+        // A wrong parameter is the error; its return type would only add
+        // a confusing second one.
+        let ret_ok = params_ok && self.unify(fret, bret);
+        if !ret_ok {
+            let show = |cx: &Self, ps: &[Ty]| {
+                ps.iter()
+                    .map(|t| cx.describe(t))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let name = match f {
+                Ty::FnDef(d, _) => format!("`{}`", self.t.res.def(*d).name),
+                _ => "the function".to_owned(),
+            };
+            self.diagnostics.push(
+                Diagnostic::error("type mismatch in function arguments", span)
+                    .with_code("E0631")
+                    .with_help(format!(
+                        "expected a function taking `({})`, but {name} takes `({})`",
+                        show(self, bparams),
+                        show(self, fparams),
+                    )),
+            );
+        }
     }
 
     /// Reports type arguments that don't implement a bound's trait. Only

@@ -808,9 +808,23 @@ pub fn closures() -> i32 {
 
 Generic functions take closures through `Fn`, `FnMut` and `FnOnce` bounds; each closure gets its own compiled copy of the function (monomorphization). `Option` and `Result` have closure methods: `map`, `and_then`, `unwrap_or_else`, `map_or`, `is_some_and`, `map_err`.
 
+### Functions as values
+
+A function named without a call is a value: it goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Some)`), and is called directly, like a closure. A `fn` pointer (`fn(i32) -> i32`) holds any function with that signature, or a closure that captures nothing; it can be stored in structs and `Vec`s, returned, compared with `==`, and called through a reference (`op(1, 2)` for an `op: &fn(i32, i32) -> i32`).
+
+```rust
+fn add(a: i32, b: i32) -> i32 { a + b }
+fn mul(a: i32, b: i32) -> i32 { a * b }
+
+pub fn pick(big: bool) -> i32 {
+    let op: fn(i32, i32) -> i32 = if big { mul } else { add };
+    op(6, 7)
+}
+```
+
 ### Not yet
 
-Returning closures (`impl Fn`) and function pointers (`fn(i32) -> i32`) as values are planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
+Returning closures (`impl Fn`) and trait methods as values (`map(ToString::to_string)`; write `map(|x| x.to_string())`) are planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
 
 ## Structs and enums
 
@@ -2101,6 +2115,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Functions as values: a function, method or tuple constructor goes where a closure goes (`fold(f64::MIN, f64::max)`, `map(i32::abs)`, `map(Some)`). `fn` pointers (`fn(i32) -> i32`) hold functions and closures that capture nothing, in variables, struct fields and `Vec`s, and compare with `==`. Rust's errors for a function with the wrong signature (`E0593`, `E0631`).
 - Float constants: `f64::MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN` (and `f32`'s), and `std::f32::consts` / `std::f64::consts` (`PI`, `TAU`, `E`, ...).
 - A `Formatter` knows its placeholder's spec (`width`, `precision`, `fill`, `align`, `alternate`, `sign_plus`), and `f.pad(text)` pads and cuts text as it says, so `{:>8}` works on your own types that use it.
 - `Iterator::copied` and `cloned`.
@@ -4496,6 +4511,39 @@ fn main() {
 
 A closure borrows what it uses (or borrows it mutably, if it changes it, like `tick`). `move |x| ..` takes it instead. A function takes a closure through a generic bounded by `Fn`, `FnMut` (it may change what it captured) or `FnOnce` (it may be called once).
 
+### Functions as values
+
+A function's name, without a call, is a value too. It goes wherever a closure would, and a `fn` pointer type (`fn(i32) -> i32`) holds any function with that signature, or a closure that captures nothing:
+
+```rust
+fn double(x: i32) -> i32 {
+    x * 2
+}
+
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    let highest = vec![1.5, -3.0, 2.0].into_iter().fold(f64::MIN, f64::max);
+    let distances: Vec<i32> = vec![-1, 2, -3].into_iter().map(i32::abs).collect();
+    println!("{highest} {distances:?} {:?}", Some(4).map(double));
+
+    let ops: Vec<fn(i32, i32) -> i32> = vec![add, |a, b| a * b];
+    for op in &ops {
+        println!("{}", op(6, 7));
+    }
+}
+```
+
+```text
+2 [1, 2, 3] Some(8)
+13
+42
+```
+
+Tuple structs and variants are functions too: `.map(Some)` makes `Option`s.
+
 ### Iterators
 
 An iterator gives values one at a time, from `next()`. Anything implementing `Iterator` gets the rest of the methods:
@@ -5354,7 +5402,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ### Functions and closures
 
-- **No function pointers** (`fn(i32) -> i32`) or functions as values. Pass a closure instead.
+- **Trait methods aren't values yet** (`map(ToString::to_string)`). Functions, methods and constructors are (`map(i32::abs)`, `map(Some)`), and so are `fn` pointers; for a trait method, pass a closure (`map(|x| x.to_string())`).
 - **No returning closures.**
 - **No `macro_rules!`**, `async` or `.await`.
 - **No `static` items.** `const` works.
