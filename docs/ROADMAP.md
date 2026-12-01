@@ -240,10 +240,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Iterators: `flat_map`, `flatten`, `scan`, `map_while`, `fuse`, `reduce`, `find_map`, `partition`, `is_sorted`; `std::iter`'s constructors; `iter_mut()` as an iterator; ranges' `contains`, `is_empty`, `start`, `end`
 - [x] Numbers: `checked_*`, `saturating_*`, `overflowing_*`, `wrapping_*`, Euclidean division, `abs_diff`, `ilog2`/`ilog10`, `next_power_of_two`, byte conversions, `from_str_radix`, `total_cmp`, `mul_add`, `TryFrom`/`TryInto` between integers and for your own types
 - [x] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...; ranges as values (`..2`, `1..`, `..`)
-- [ ] Text: a `Pattern` trait (`char`, `&str`, closures) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
+- [x] Text: a `Pattern` trait (`char`, `&str`, `&String`) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
 - [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
 - [ ] `std::mem` (`swap`, `take`, `replace`), `cmp::Reverse` in sorts, `Default` calls and values, `std::time::Duration`
 - [ ] `Rc`, `Cell`, `RefCell` and `Any::downcast_ref` (after `Drop` and blanket impls, M2)
+- [ ] Closures as patterns (`s.split(|c: char| c == ',')`), after blanket impls
 - [ ] Iterators: `IntoIterator` (with blanket impls), `unzip`, `cycle`, `eq`/`ne`, `rposition`
 - [ ] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
 - [ ] WASI for programs (`wasmtime-wasi`), with capabilities scoped in `[sandbox]` (`fs`, `env`, `net`, `clock`, `stdin`, `args`, `process`) and checked when a module loads

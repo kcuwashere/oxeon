@@ -131,6 +131,25 @@ pub mod std {
             }
         }
 
+        /// What text can be written into with `write!(w, ..)`: a `String`.
+        pub trait Write {
+            /// Writes `s`.
+            fn write_str(&mut self, s: &str) -> Result;
+            /// Writes `c`.
+            fn write_char(&mut self, c: char) -> Result {
+                let mut t = crate::String::new();
+                t.push(c);
+                self.write_str(t.as_str())
+            }
+        }
+
+        impl Write for crate::String {
+            fn write_str(&mut self, s: &str) -> Result {
+                self.push_str(s);
+                Ok(())
+            }
+        }
+
         /// How a type prints with `{}`, and its `to_string()`.
         pub trait Display {
             fn fmt(&self, f: &mut Formatter) -> Result;
@@ -772,7 +791,7 @@ pub mod std {
     }
     /// `String`.
     pub mod string {
-        pub use crate::String;
+        pub use crate::{FromUtf8Error, String};
     }
     /// `Box`.
     pub mod boxed {
@@ -802,7 +821,11 @@ pub mod std {
     }
     /// Text: `FromStr` (what `parse` uses).
     pub mod str {
-        pub use crate::{FromStr, ParseBoolError};
+        pub use crate::{FromStr, ParseBoolError, Utf8Error};
+        /// `Pattern`, what `str`'s searches take.
+        pub mod pattern {
+            pub use crate::Pattern;
+        }
     }
     /// Numbers' parsing errors.
     pub mod num {

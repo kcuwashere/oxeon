@@ -1601,9 +1601,37 @@ impl Builder<'_> {
                     Rvalue::Ref(false, text_place),
                 );
                 let s = self.as_str(r)?;
-                let dest = self.expr(dest)?;
                 let formatter = self.std_item("fmt", "Formatter", DefKind::Struct)?;
-                let write_str = self.method_of(formatter, "write_str")?;
+                let dest_ty = self.ty(dest)?;
+                let mut inner = &dest_ty;
+                while let Ty::Ref(_, t) = inner {
+                    inner = t;
+                }
+                let owner = match inner {
+                    Ty::Adt(d, _) => *d,
+                    _ => {
+                        return Err(
+                            "uses `write!` into something that isn't a `fmt::Write`".to_owned()
+                        );
+                    }
+                };
+                if owner == formatter {
+                    let dest = self.expr(dest)?;
+                    let write_str = self.method_of(formatter, "write_str")?;
+                    return Ok(self.call_with(write_str, Vec::new(), vec![dest, s], ty));
+                }
+                // `write!(s, ..)` on a `String`: its `fmt::Write::write_str`,
+                // with `&mut s` as Rust's method call takes it.
+                let dest = if matches!(dest_ty, Ty::Ref(..)) {
+                    self.expr(dest)?
+                } else {
+                    let place = self.place(dest)?;
+                    self.rvalue_temp(
+                        Ty::Ref(true, Box::new(dest_ty.clone())),
+                        Rvalue::Ref(true, place),
+                    )
+                };
+                let write_str = self.method_of(owner, "write_str")?;
                 Ok(self.call_with(write_str, Vec::new(), vec![dest, s], ty))
             }
             // `format!`: the host fills in the message and puts the text on
