@@ -6,7 +6,7 @@
 //! through (`return`, `break`, ...), lowering continues in a fresh block
 //! with no predecessors; code generation skips such unreachable blocks.
 
-use std::collections::{HashMap, HashSet};
+use oxeon_types::fast::{HashMap, HashSet};
 
 use oxeon_syntax::ast::{self, BinaryOp, ExprKind, LitKind, PatKind, StmtKind, UnaryOp};
 use oxeon_syntax::format;
@@ -217,7 +217,7 @@ pub fn build_fn(cx: &Context, f: &ast::FnItem) -> Result<Body> {
         params.push((def, ty.clone()));
     }
     let ret = return_type(f, res, types);
-    build(cx, body, &params, ret, &HashMap::new())
+    build(cx, body, &params, ret, &HashMap::default())
 }
 
 /// A function's return type: as written, or as the type checker lowered it
@@ -250,7 +250,7 @@ pub fn collect_consts<'a>(
     items: &'a [ast::Item],
     res: &Resolution,
 ) -> HashMap<DefId, &'a ast::Expr> {
-    let mut out = HashMap::new();
+    let mut out = HashMap::default();
     for item in items {
         match &item.kind {
             ast::ItemKind::Const(c) => {
@@ -358,11 +358,11 @@ impl<'a> Builder<'a> {
             }],
             blocks: vec![PartialBlock::default()],
             current: BasicBlock::ENTRY,
-            vars: HashMap::new(),
+            vars: HashMap::default(),
             loops: Vec::new(),
-            inlining: HashSet::new(),
+            inlining: HashSet::default(),
             env: None,
-            captured: HashMap::new(),
+            captured: HashMap::default(),
             span: Span::default(),
             writing: false,
             ret_local: Local::RETURN,

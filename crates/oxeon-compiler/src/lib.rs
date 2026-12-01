@@ -565,7 +565,7 @@ fn compile_file(
     if !borrow_errors.is_empty() {
         return Err(borrow_errors);
     }
-    let output = oxeon_codegen::generate(file, &resolution, &types, own_len);
+    let output = oxeon_codegen::generate_with(&cx, file, &resolution, &types, own_len);
     let mut declared = Vec::new();
     declared_types(
         &file.items,

@@ -2,7 +2,7 @@
 //! declaration order (a variant's index is its discriminant). Shared by
 //! lowering and by code generation, which lays them out in memory.
 
-use std::collections::HashMap;
+use oxeon_types::fast::HashMap;
 
 use oxeon_syntax::ast;
 use oxeon_types::{DefId, DefKind, FloatTy, IntTy, Resolution, Ty};

@@ -309,7 +309,7 @@ impl FnCx<'_, '_> {
                 .copied()
                 .zip(args.iter().cloned())
                 .collect(),
-            _ => HashMap::new(),
+            _ => HashMap::default(),
         };
         let names = self.field_names(def);
         Some(

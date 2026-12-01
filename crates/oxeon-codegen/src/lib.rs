@@ -43,8 +43,8 @@
 //! Afterwards the host copies back what the system may have changed
 //! (`ResMut`, and `&mut` query components).
 
+use oxeon_types::fast::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 
 mod emit;
 mod layout;
@@ -296,13 +296,25 @@ pub fn generate(
     types: &TypeckResults,
     own_len: usize,
 ) -> Output {
-    let mut layouts = Layouts::new();
-    collect_layouts(&file.items, res, &mut layouts);
     let cx = oxeon_mir::Context::new(file, res, types);
+    generate_with(&cx, file, res, types, own_len)
+}
+
+/// [`generate`], with the MIR context the borrow checker already built.
+pub fn generate_with(
+    cx: &oxeon_mir::Context,
+    file: &ast::SourceFile,
+    res: &Resolution,
+    types: &TypeckResults,
+    own_len: usize,
+) -> Output {
+    let mut layouts = Layouts::default();
+    collect_layouts(&file.items, res, &mut layouts);
     let lcx = LayoutCx::new(res, &cx.adts, &types.closures);
     let fns_cx = FnsCx {
         res,
         types,
+        own_len,
         layouts: &layouts,
         lcx: &lcx,
     };
@@ -311,7 +323,7 @@ pub fn generate(
             .is_none_or(|f| (f.sig.name.span.start as usize) < own_len)
     };
     let mut candidates = Vec::new();
-    let mut generic_fns = HashMap::new();
+    let mut generic_fns = HashMap::default();
     collect_fns(&file.items, "", &fns_cx, &mut candidates, &mut generic_fns);
     let schedules = schedules(&file.items, res);
 
@@ -319,12 +331,12 @@ pub fn generate(
     // (found while compiling, so the list grows). When something fails, drop
     // it (and, on the next round, its callers) and start over, until
     // nothing fails.
-    let mut skipped: HashMap<Key, String> = HashMap::new();
+    let mut skipped: HashMap<Key, String> = HashMap::default();
     let (bodies, compiled, imports, command_components, log_sites, table, indirect_types, strings) = loop {
         let calls = RefCell::new(Instances {
             res,
             keys: Vec::new(),
-            index: HashMap::new(),
+            index: HashMap::default(),
             generic: generic_fns.keys().copied().collect(),
             on_demand: candidates
                 .iter()
@@ -338,11 +350,11 @@ pub fn generate(
             host_layouts: layouts.keys().copied().collect(),
             types,
             traits: &cx.traits,
-            vtables: HashMap::new(),
+            vtables: HashMap::default(),
             table: Vec::new(),
             indirect_types: Vec::new(),
             strings: Vec::new(),
-            string_addrs: HashMap::new(),
+            string_addrs: HashMap::default(),
         });
         for c in candidates.iter().filter(|c| own(c)) {
             let key = (Callee::Fn(c.def), Vec::new());
@@ -427,7 +439,7 @@ pub fn generate(
                         .clone()),
                 },
             };
-            match candidate.and_then(|c| compile_fn(&c, &cx, &lcx, &calls).map(|f| (c, f))) {
+            match candidate.and_then(|c| compile_fn(&c, cx, &lcx, &calls).map(|f| (c, f))) {
                 Ok((c, f)) => {
                     compiled.push(c);
                     bodies.push(f);
@@ -912,7 +924,7 @@ fn host_layout(
     res: &Resolution,
     done: &Layouts,
 ) -> Option<Layout> {
-    let none = Layouts::new();
+    let none = Layouts::default();
     let mut layout = Layout {
         name: name.to_owned(),
         size: 0,
@@ -1147,10 +1159,17 @@ fn add_fn<'a>(
     if f.sig.name.name.starts_with("__") {
         return;
     }
+    // A prelude function the program doesn't use: it has no types to
+    // compile with.
+    if f.sig.name.span.start as usize >= cx.own_len
+        && def_named(cx.res, &f.sig.name).is_none_or(|d| !cx.types.checked_fns.contains(&d))
+    {
+        return;
+    }
     let mut params = impl_generics.to_vec();
     params.extend(generic_params(cx.res, f));
     if params.is_empty() {
-        let none = HashMap::new();
+        let none = HashMap::default();
         if let Ok(c) = candidate(f, &prefix, cx.res, cx.types, cx.layouts, cx.lcx, &none) {
             out.push(c);
         }
@@ -1170,6 +1189,9 @@ fn add_fn<'a>(
 struct FnsCx<'a> {
     res: &'a Resolution,
     types: &'a TypeckResults,
+    /// Where the prelude starts: its functions are only candidates if the
+    /// program uses them (the type checker checked them).
+    own_len: usize,
     layouts: &'a Layouts,
     lcx: &'a LayoutCx<'a>,
 }
@@ -1466,7 +1488,7 @@ fn schedules(items: &[ast::Item], _res: &Resolution) -> Option<HashMap<String, S
             visit::walk_expr(self, e);
         }
     }
-    let mut v = AddSystems(HashMap::new());
+    let mut v = AddSystems(HashMap::default());
     v.visit_block(plugin);
     Some(v.0)
 }
@@ -1777,7 +1799,8 @@ fn unsupported_signatures(
                 if candidates.iter().any(|c| c.def == def) || !f.sig.generics.params.is_empty() {
                     continue;
                 }
-                if let Err(reason) = candidate(f, "", res, types, layouts, lcx, &HashMap::new()) {
+                if let Err(reason) = candidate(f, "", res, types, layouts, lcx, &HashMap::default())
+                {
                     notes.push(Diagnostic::note(
                         format!(
                             "`{}` isn't compiled to WebAssembly yet: it {reason}",
@@ -2047,7 +2070,7 @@ impl Instances<'_> {
             let n = self.types.trait_generics.get(&tr).copied().unwrap_or(0);
             let trait_args = args.get(1..1 + n).unwrap_or(&[]);
             for imp in self.types.trait_impls.iter().filter(|i| i.trait_ == tr) {
-                let mut map = HashMap::new();
+                let mut map = HashMap::default();
                 let matches = oxeon_types::check::match_ty(&imp.self_ty, self_ty, &mut map)
                     && imp.trait_args.len() == trait_args.len()
                     && imp

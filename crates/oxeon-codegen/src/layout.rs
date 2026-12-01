@@ -8,8 +8,8 @@
 //! fields, laid out like a struct starting after the tag; its size fits the
 //! largest variant.
 
+use oxeon_types::fast::{HashMap, HashSet};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use oxeon_mir::AdtTable;
@@ -121,7 +121,7 @@ impl<'a> LayoutCx<'a> {
             Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) | Ty::Array(..) => {
                 Class::Memory(self.layout(ty)?)
             }
-            _ => match scalar(ty, self.res, &HashMap::new())? {
+            _ => match scalar(ty, self.res, &HashMap::default())? {
                 Some(s) => Class::Scalar(s),
                 None => Class::None,
             },

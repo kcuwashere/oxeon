@@ -4834,6 +4834,7 @@ dependencies = [
 name = "oxeon-types"
 version = "0.0.11"
 dependencies = [
+ "foldhash 0.2.0",
  "oxeon-diagnostics",
  "oxeon-syntax",
 ]
