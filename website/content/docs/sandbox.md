@@ -49,7 +49,7 @@ app.insert_resource(ModFailurePolicy::Custom(Arc::new(|f: &ModFailure| match f.k
 
 ### A mod's panic in the game
 
-A mod's panic carried into the game is a real Rust panic, whose payload is a `ModPanic` (the mod, the system, the message). The game handles it as any other panic: `std::panic::catch_unwind` around the code that runs the mods gets it back, and a panic hook sees it.
+A mod's panic carried into the game is a real Rust panic, whose payload is a `ModPanic` (the mod, the system, the message). The game handles it as any other panic: `std::panic::catch_unwind` around the code that runs the mods gets it back, and a panic hook sees it. As after any panic in a Bevy system, the app can't run another frame (Bevy loses the schedule that was running), so catching it is for reporting the failure and saving before the game exits: the world is whole when the panic arrives, and `ModStatus` says which mod failed. A game that must keep running whatever mods do uses `Always(DisableMod)`.
 
 ```rust
 let result = std::panic::catch_unwind(AssertUnwindSafe(|| app.update()));

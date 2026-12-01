@@ -76,7 +76,7 @@
 })));</code></pre>
 </figure>
 <h3 id="a-mod-s-panic-in-the-game">A mod&rsquo;s panic in the game</h3>
-<p>A mod&rsquo;s panic carried into the game is a real Rust panic, whose payload is a <code>ModPanic</code> (the mod, the system, the message). The game handles it as any other panic: <code>std::panic::catch_unwind</code> around the code that runs the mods gets it back, and a panic hook sees it.</p>
+<p>A mod&rsquo;s panic carried into the game is a real Rust panic, whose payload is a <code>ModPanic</code> (the mod, the system, the message). The game handles it as any other panic: <code>std::panic::catch_unwind</code> around the code that runs the mods gets it back, and a panic hook sees it. As after any panic in a Bevy system, the app can&rsquo;t run another frame (Bevy loses the schedule that was running), so catching it is for reporting the failure and saving before the game exits: the world is whole when the panic arrives, and <code>ModStatus</code> says which mod failed. A game that must keep running whatever mods do uses <code>Always(DisableMod)</code>.</p>
 <figure class="code-window code-small" aria-label="Rust"><div class="code-bar"><span class="code-file">Rust</span></div>
 <pre><code><span class="k">let</span> result = std::panic::<span class="f">catch_unwind</span>(<span class="t">AssertUnwindSafe</span>(|| app.<span class="f">update</span>()));
 <span class="k">if</span> <span class="k">let</span> <span class="t">Err</span>(payload) = result

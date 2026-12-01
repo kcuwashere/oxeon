@@ -1351,6 +1351,13 @@ fn the_game_catches_a_mod_panic() {
         panic.to_string(),
         "mod playground/heal.ox: `flaky` failed: panicked at playground/heal.ox:10:13: low: 1"
     );
+    // The world is whole when the panic arrives (the mods' resources are
+    // back), so the game can see what happened, and save, before it exits.
+    // (Bevy can't run another frame after any system panics.)
+    let status = app.world().resource::<ModStatus>();
+    let health = status.get("playground/heal.ox").expect("loaded");
+    assert!(!health.running);
+    assert_eq!(health.failures.len(), 1);
 }
 
 /// By default, a failure other than a panic stops the mod; `ModStatus`

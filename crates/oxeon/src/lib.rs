@@ -624,9 +624,16 @@ fn run_mods(world: &mut World) {
         .get_resource_or_init::<messages::ModMessages>()
         .new_frame();
     let policy = world.get_resource_or_init::<ModFailurePolicy>().clone();
+    // A mod's panic carried into the game: raised once the mods are back in
+    // the world, so a game that catches it can go on.
+    let mut panic = None;
     world.resource_scope(|world, mut mods: Mut<LoadedMods>| {
         let bindings = world.resource::<OxeonBindings>().clone();
         for m in mods.0.values_mut() {
+            if panic.is_some() {
+                // A panic stops the frame there, as in Rust.
+                break;
+            }
             if m.disabled {
                 continue;
             }
@@ -636,7 +643,9 @@ fn run_mods(world: &mut World) {
                 && let Err(e) = bridge::run_plugin(world, m)
             {
                 // Nothing runs without its `plugin`.
-                failed(world, &policy, m, "plugin", e);
+                if let Err(p) = failed(world, &policy, m, "plugin", e) {
+                    panic = Some(p);
+                }
                 m.disabled = true;
                 continue;
             }
@@ -652,11 +661,15 @@ fn run_mods(world: &mut World) {
                 }
                 if let Err(e) = bridge::run_system(world, &bindings, m, &system) {
                     match failed(world, &policy, m, &system.name, e) {
-                        FailureAction::DisableSystem => {
+                        Ok(FailureAction::DisableSystem) => {
                             m.disabled_systems.insert(system.name.clone());
                         }
-                        // (`failed` panicked for `Panic`.)
-                        FailureAction::DisableMod | FailureAction::Panic => m.disabled = true,
+                        Ok(_) => m.disabled = true,
+                        // The mod stops, then the game panics.
+                        Err(p) => {
+                            m.disabled = true;
+                            panic = Some(p);
+                        }
                     }
                     // The mod's later systems may count on what this one
                     // didn't do: none runs until next frame.
@@ -681,17 +694,22 @@ fn run_mods(world: &mut World) {
             .collect();
         world.resource_mut::<ModStatus>().set(status);
     });
+    if let Some(panic) = panic {
+        // As a panic in the game's own system would: the game can catch it,
+        // and see what it was, like any other.
+        std::panic::panic_any(panic);
+    }
 }
 
 /// Asks the policy what to do about a failed call, and reports both; for
-/// [`FailureAction::Panic`], panics.
+/// [`FailureAction::Panic`], the panic to raise.
 fn failed(
     world: &mut World,
     policy: &ModFailurePolicy,
     m: &mut bridge::LoadedMod,
     system: &str,
     e: failures::CallFailure,
-) -> FailureAction {
+) -> Result<FailureAction, ModPanic> {
     let mut failure = ModFailure {
         name: m.path.clone(),
         system: system.to_owned(),
@@ -702,11 +720,9 @@ fn failed(
     failure.action = policy.decide(&failure);
     let (path, error) = (&m.path, &failure.error);
     match failure.action {
-        // As a panic in the game's own system would: the game can catch it,
-        // and see what it was, like any other.
         FailureAction::Panic => {
             m.failures.push(failure.clone());
-            std::panic::panic_any(ModPanic { failure })
+            return Err(ModPanic { failure });
         }
         FailureAction::DisableSystem => {
             bevy_log::error!("{path}: `{system}` failed, so it's disabled: {error}");
@@ -718,5 +734,5 @@ fn failed(
     let action = failure.action;
     m.failures.push(failure.clone());
     world.write_message(ModReport::Failed(failure));
-    action
+    Ok(action)
 }
