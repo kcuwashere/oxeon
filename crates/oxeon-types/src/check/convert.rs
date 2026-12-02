@@ -79,6 +79,35 @@ impl<'t, 'a> FnCx<'t, 'a> {
         Some(Ok(Some((def, type_args))))
     }
 
+    /// For `x.into()` on a value of a generic type (`T: Into<i64>`, or an
+    /// associated type), into a known type: the target's `from`s that take
+    /// a value of a known, non-generic type, one of which each instance
+    /// calls. `None` otherwise.
+    pub(super) fn generic_from(&self, src: &Ty, target: &Ty) -> Option<Vec<(DefId, Ty)>> {
+        let (src, target) = (self.finalize(src), self.finalize(target));
+        fn generic(t: &Ty) -> bool {
+            match t {
+                Ty::Param(_) | Ty::Assoc(..) => true,
+                Ty::Ref(_, t) => generic(t),
+                Ty::Adt(_, args) => args.iter().any(generic),
+                _ => false,
+            }
+        }
+        if !generic(&src) || generic(&target) || !target.is_known() {
+            return None;
+        }
+        let owner = match &target {
+            Ty::Adt(d, _) => *d,
+            t => self.t.primitive(t)?,
+        };
+        let from: Vec<(DefId, Ty)> = self
+            .conversion_fns(owner, "from")
+            .into_iter()
+            .filter(|(_, p)| p.is_known() && !generic(p))
+            .collect();
+        (!from.is_empty()).then_some(from)
+    }
+
     /// The target's `try_from` for a `src`, for `x.try_into()`: `Err(())`
     /// if there's no `TryFrom`; `None` while a type isn't known.
     #[allow(clippy::type_complexity)]

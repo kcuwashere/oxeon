@@ -173,8 +173,9 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `trait Greeter: Named { .. }` makes `Named` a supertrait: a type implementing `Greeter` must implement `Named` too, `Greeter`'s default methods can call `Named`'s (`self.name()`), and a `T: Greeter` bound gives `Named`'s methods and satisfies `T: Named`.
 - An associated type can be bounded in its trait (`type Unit: Copy + fmt::Display;`) or in a `where` clause (`where I::Item: Named`, `where <I as Iterator>::Item: fmt::Display`): values of that type then have the bound's methods and print with `{}`.
 - `<I as Iterator>::Item` names an associated type with the trait spelled out.
+- `x.into()` works through a bound in generic code (`fn widen<T: Into<i64>>(x: T) -> i64 { x.into() }`, or `where I::Item: Into<i64>`): each use calls the target's `from` for its type. A type with `impl From<C> for i64` satisfies `C: Into<i64>`.
 - `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
 
 ## Not yet
 
-Blanket implementations (`impl<T: A> B for T`) and `impl Trait` are planned. A conversion through a bound (`fn f<T: Into<i64>>(x: T) -> i64 { x.into() }`) type-checks but doesn't compile yet.
+Blanket implementations (`impl<T: A> B for T`) and `impl Trait` are planned.

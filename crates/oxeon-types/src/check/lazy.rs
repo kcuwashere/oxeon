@@ -201,6 +201,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
         .extend(part.for_iter_methods.iter().map(|(k, v)| (*k, v.clone())));
     out.into_calls
         .extend(part.into_calls.iter().map(|(k, v)| (*k, v.clone())));
+    out.generic_into
+        .extend(part.generic_into.iter().map(|(k, v)| (*k, v.clone())));
     out.try_conversions
         .extend(part.try_conversions.iter().map(|(k, v)| (*k, v.clone())));
     out.array_methods.extend(part.array_methods.iter().copied());

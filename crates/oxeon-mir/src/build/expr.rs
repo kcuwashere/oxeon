@@ -451,6 +451,28 @@ impl Builder<'_> {
             } if self.types.array_methods.contains(&e.span) => {
                 self.array_method(receiver, method, args, ty, e.span)
             }
+            // `x.into()` in generic code: for this instance's type, the
+            // target's `from` that takes it, or `x` itself.
+            ExprKind::MethodCall { receiver, .. }
+                if self.types.generic_into.contains_key(&e.span) =>
+            {
+                let src = self.ty(receiver)?;
+                let value = self.expr(receiver)?;
+                if src == ty {
+                    return Ok(value);
+                }
+                let from = self.types.generic_into[&e.span]
+                    .iter()
+                    .find(|(_, takes)| *takes == src)
+                    .map(|(d, _)| *d)
+                    .ok_or_else(|| {
+                        format!(
+                            "converts a `{}` with `into()`, which the target has no `From` for",
+                            src.display(self.res)
+                        )
+                    })?;
+                Ok(self.call_with(from, Vec::new(), vec![value], ty))
+            }
             // `x.into()`: the target's `from`, or `x` itself.
             ExprKind::MethodCall { receiver, .. }
                 if self.types.into_calls.contains_key(&e.span) =>

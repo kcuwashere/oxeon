@@ -474,12 +474,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     // (Unsolved parts, an integer literal's type, as they'll
                     // be settled.)
                     Some(kind) => self.t.printable(&self.finalize(&ty), kind).is_ok(),
-                    None => self
-                        .t
-                        .res
-                        .impls
-                        .iter()
-                        .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr)),
+                    None => {
+                        self.t
+                            .res
+                            .impls
+                            .iter()
+                            .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr))
+                            // `C: Into<i64>` from `impl From<C> for i64`, as
+                            // Rust's blanket impl gives.
+                            || (self.t.res.def(tr).name == "Into"
+                                && self.t.trait_impls.iter().any(|i| {
+                                    self.t.res.def(i.trait_).name == "From"
+                                        && matches!(i.trait_args.first(), Some(Ty::Adt(a, _)) if *a == d)
+                                }))
+                    }
                 };
                 if !implemented {
                     let ty = self.t.res.def(d).name.clone();

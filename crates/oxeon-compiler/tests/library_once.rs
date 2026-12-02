@@ -350,6 +350,14 @@ fn differences(a: &oxeon_types::TypeckResults, b: &oxeon_types::TypeckResults) -
             out.push(format!("into_calls: {key:?} only on top"));
         }
     }
+    for (key, v) in &a.generic_into {
+        if b.generic_into.get(key) != Some(v) {
+            out.push(format!("generic_into: {key:?}"));
+        }
+    }
+    if a.generic_into.len() != b.generic_into.len() {
+        out.push("generic_into differ".to_owned());
+    }
     for (key, v) in &a.try_conversions {
         if b.try_conversions.get(key) != Some(v) {
             out.push(format!(
