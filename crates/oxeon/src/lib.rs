@@ -63,6 +63,7 @@ mod messages;
 pub mod reflect;
 pub mod save;
 mod systems;
+mod values;
 
 pub use asset::{OxeonSource, OxeonSourceLoader};
 pub use bindings::OxeonBindings;
@@ -375,6 +376,7 @@ enum Pending {
         id: AssetId<OxeonSource>,
         path: String,
         compiled: Box<oxeon_compiler::Compiled>,
+        layouts: oxeon_compiler::layout::Layouts,
         module: oxeon_runtime::LoadedModule,
     },
     /// A mod was removed.
@@ -632,6 +634,27 @@ fn compile_mods(
                 continue;
             }
         };
+        // Its layouts, checked as the game relies on when it copies values
+        // in and out (a module compiled ahead of time was checked when it
+        // loaded; one compiled here is checked all the same).
+        let layouts = match oxeon_compiler::layout::Layouts::new(
+            compiled
+                .layouts
+                .iter()
+                .chain(compiled.types.iter().map(|t| &t.layout))
+                .cloned(),
+        ) {
+            Ok(layouts) => layouts,
+            Err(e) => {
+                bevy_log::error!("{path}: {e}");
+                reports.write(ModReport::CompileFailed {
+                    name: path.clone(),
+                    errors: vec![e],
+                    kept_previous: mods.0.contains_key(&id),
+                });
+                continue;
+            }
+        };
         bevy_log::info!("loaded {path} ({} system(s))", compiled.systems.len());
         reports.write(ModReport::Loaded {
             name: path.clone(),
@@ -650,6 +673,7 @@ fn compile_mods(
             id,
             path,
             compiled: Box::new(compiled),
+            layouts,
             module,
         });
     }
@@ -685,6 +709,7 @@ fn install_mods(world: &mut World) {
                 id,
                 path,
                 compiled,
+                layouts,
                 module,
             } => {
                 if let Some(old) = world.resource_mut::<LoadedMods>().0.remove(&id) {
@@ -693,7 +718,7 @@ fn install_mods(world: &mut World) {
                         restart_mod(world, &old.m.path);
                     }
                 }
-                let installed = install(world, path, *compiled, module);
+                let installed = install(world, path, *compiled, layouts, module);
                 world.resource_mut::<LoadedMods>().0.insert(id, installed);
             }
         }
@@ -717,17 +742,13 @@ fn install(
     world: &mut World,
     path: String,
     compiled: oxeon_compiler::Compiled,
+    layouts: oxeon_compiler::layout::Layouts,
     module: oxeon_runtime::LoadedModule,
 ) -> Installed {
     let runtime = world.resource::<OxeonRuntime>().0.clone();
     let bindings = world.resource::<OxeonBindings>().clone();
     let registry = world.resource::<AppTypeRegistry>().clone();
-    reflect::register(world, &path, &compiled.types, &compiled.layouts);
-    let layouts: HashMap<String, oxeon_compiler::Layout> = compiled
-        .layouts
-        .iter()
-        .map(|l| (l.name.clone(), l.clone()))
-        .collect();
+    reflect::register(world, &path, &compiled.types, &layouts);
     // What the mod's commands name, resolved now, while the world can
     // register the mod's components.
     let mut components_used = HashMap::new();

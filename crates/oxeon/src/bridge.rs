@@ -9,7 +9,8 @@ use bevy_ecs::prelude::*;
 use bevy_reflect::structs::DynamicStruct;
 use bevy_reflect::tuple_struct::DynamicTupleStruct;
 use bevy_reflect::{PartialReflect, ReflectMut, ReflectRef, TypeInfo, TypeRegistry};
-use oxeon_compiler::{Layout, SystemInfo};
+use oxeon_compiler::SystemInfo;
+use oxeon_compiler::layout::{FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
 use oxeon_runtime::{
     HostCall, LoadedModule, ModInstance, PROVISIONAL, Runtime, RuntimeError, Value,
 };
@@ -34,7 +35,8 @@ pub(crate) struct LoadedMod {
     /// each has its own memory, up to the runtime's limit.
     pub max_instances: usize,
     pub systems: Vec<SystemInfo>,
-    pub layouts: HashMap<String, Layout>,
+    /// Its layouts and the bindings' it uses, checked when it loaded.
+    pub layouts: Layouts,
     /// The component types the mod's commands refer to, by index.
     pub command_components: Vec<String>,
     /// Those of them that are components, resolved when the mod loaded,
@@ -80,6 +82,13 @@ pub(crate) struct Health {
 }
 
 impl LoadedMod {
+    /// The layout named `name`.
+    pub(crate) fn layout(&self, name: &str) -> Result<LayoutRef<'_>, String> {
+        self.layouts
+            .get(name)
+            .ok_or_else(|| format!("no layout for `{name}`"))
+    }
+
     /// The fuel a call in `frame` gets: its full `budget`, or what's left
     /// of the mod's fuel for the frame if that's less. What the call
     /// doesn't use goes back with [`LoadedMod::return_fuel`].
@@ -171,16 +180,27 @@ impl LoadedMod {
 
 /// Checks that a value the mod passed (a component, resource or message)
 /// is as big as its type: the mod gives the length itself.
-pub(crate) fn check_size(name: &str, layout: &Layout, bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() == layout.size as usize {
+pub(crate) fn check_size(name: &str, layout: LayoutRef<'_>, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() == layout.size() {
         Ok(())
     } else {
         Err(format!(
             "the mod passed {} bytes for `{name}`, which has {}",
             bytes.len(),
-            layout.size
+            layout.size()
         ))
     }
+}
+
+/// `bytes`, a value the mod passed, read as `layout`: checked to be its
+/// size (see [`check_size`]).
+pub(crate) fn passed<'a, 'b>(
+    name: &str,
+    layout: LayoutRef<'a>,
+    bytes: &'b mut [u8],
+) -> Result<ViewMut<'a, 'b>, String> {
+    check_size(name, layout, bytes)?;
+    Ok(layout.view_mut(bytes).expect("checked its size"))
 }
 
 pub(crate) fn align(buf: &mut Vec<u8>, to: usize) -> usize {
@@ -210,18 +230,15 @@ pub(crate) fn check_commands(
                     .command_components
                     .get(*component as usize)
                     .ok_or("a command names an unknown component")?;
-                let layout = m
-                    .layouts
-                    .get(name)
-                    .ok_or_else(|| format!("no layout for `{name}`"))?;
-                check_size(name, layout, bytes)?;
+                let layout = m.layout(name)?;
                 let mut bytes = bytes.clone();
-                resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
+                let mut value = passed(name, layout, &mut bytes)?;
+                resolve_entities(&mut value, &spawned);
                 if let ComponentRef::Host { type_id, .. } = m.component(name)? {
                     let registration = registry
                         .get(*type_id)
                         .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                    component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
+                    component_value(registration.type_info(), value.as_view())?;
                 }
             }
             HostCall::Write { ty, bytes } => {
@@ -229,11 +246,9 @@ pub(crate) fn check_commands(
                     .command_components
                     .get(*ty as usize)
                     .ok_or("a message of an unknown type")?;
-                let layout = m
-                    .layouts
-                    .get(name)
-                    .ok_or_else(|| format!("no layout for `{name}`"))?;
-                check_size(name, layout, bytes)?;
+                let layout = m.layout(name)?;
+                let mut bytes = bytes.clone();
+                let mut passed = passed(name, layout, &mut bytes)?;
                 if let Some(fns) = m.message_fns.get(name) {
                     let type_id = *m
                         .message_types
@@ -242,10 +257,8 @@ pub(crate) fn check_commands(
                     let registration = registry
                         .get(type_id)
                         .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                    let mut bytes = bytes.clone();
-                    resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
-                    let value =
-                        component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
+                    resolve_entities(&mut passed, &spawned);
+                    let value = component_value(registration.type_info(), passed.as_view())?;
                     if !(fns.check)(value.as_partial_reflect()) {
                         return Err(format!("couldn't build a `{name}` message"));
                     }
@@ -278,10 +291,7 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
                     .command_components
                     .get(*ty as usize)
                     .ok_or("a resource of an unknown type")?;
-                let layout = m
-                    .layouts
-                    .get(name)
-                    .ok_or_else(|| format!("no layout for `{name}`"))?;
+                let layout = m.layout(name)?;
                 if let HostCall::InsertResource { bytes, .. } = call {
                     check_size(name, layout, bytes)?;
                 }
@@ -289,26 +299,22 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
         }
     }
     for call in calls {
-        let resource = |ty: u32| -> Result<(String, Layout), String> {
+        let resource = |ty: u32| -> Result<(String, LayoutRef<'_>), String> {
             let name = m
                 .command_components
                 .get(ty as usize)
                 .ok_or("a resource of an unknown type")?;
-            let layout = m
-                .layouts
-                .get(name)
-                .ok_or_else(|| format!("no layout for `{name}`"))?;
-            Ok((name.clone(), layout.clone()))
+            Ok((name.clone(), m.layout(name)?))
         };
         match call {
             HostCall::InitResource { ty } if result.is_ok() => {
                 let (name, layout) = resource(ty)?;
-                set_mod_resource(world, &m.path, &name, &layout, None)?;
+                set_mod_resource(world, &m.path, &name, layout, None)?;
             }
             HostCall::InsertResource { ty, bytes } if result.is_ok() => {
                 let (name, layout) = resource(ty)?;
-                check_size(&name, &layout, &bytes)?;
-                set_mod_resource(world, &m.path, &name, &layout, Some(&bytes))?;
+                check_size(&name, layout, &bytes)?;
+                set_mod_resource(world, &m.path, &name, layout, Some(&bytes))?;
             }
             HostCall::Log { site, args } => {
                 if let Some(line) = log_line(m, site, &args) {
@@ -386,12 +392,9 @@ pub(crate) fn apply_commands(
                     .command_components
                     .get(component as usize)
                     .ok_or("a command names an unknown component")?;
-                let layout = m
-                    .layouts
-                    .get(name)
-                    .ok_or_else(|| format!("no layout for `{name}`"))?;
-                check_size(name, layout, &bytes)?;
-                resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
+                let layout = m.layout(name)?;
+                let mut value = passed(name, layout, &mut bytes)?;
+                resolve_entities(&mut value, &spawned);
                 let component = m.component(name)?.clone();
                 // A command for an entity that's gone does nothing, as in Bevy.
                 let Some(e) = resolve(entity, &spawned, world) else {
@@ -404,8 +407,7 @@ pub(crate) fn apply_commands(
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                        let value =
-                            component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
+                        let value = component_value(registration.type_info(), value.as_view())?;
                         reflect.insert(
                             &mut world.entity_mut(e),
                             value.as_partial_reflect(),
@@ -420,12 +422,9 @@ pub(crate) fn apply_commands(
                     .command_components
                     .get(ty as usize)
                     .ok_or("a message of an unknown type")?;
-                let layout = m
-                    .layouts
-                    .get(name)
-                    .ok_or_else(|| format!("no layout for `{name}`"))?;
-                check_size(name, layout, &bytes)?;
-                resolve_entities(&mut bytes, layout, &m.layouts, &spawned);
+                let layout = m.layout(name)?;
+                let mut value = passed(name, layout, &mut bytes)?;
+                resolve_entities(&mut value, &spawned);
                 match m.message_types.get(name) {
                     Some(&type_id) => {
                         let fns = *m
@@ -435,15 +434,14 @@ pub(crate) fn apply_commands(
                         let registration = registry
                             .get(type_id)
                             .ok_or_else(|| format!("`{name}` isn't registered"))?;
-                        let value =
-                            component_value(registration.type_info(), layout, &m.layouts, &bytes)?;
+                        let value = component_value(registration.type_info(), value.as_view())?;
                         if !(fns.write)(world, value.as_partial_reflect()) {
                             return Err(format!("couldn't build a `{name}` message"));
                         }
                     }
                     None => world
                         .get_resource_or_init::<ModMessages>()
-                        .write(ModMessages::key(name, layout), bytes),
+                        .write(ModMessages::key(name, layout.layout()), bytes),
                 }
             }
             HostCall::Despawn(bits) => {
@@ -478,28 +476,23 @@ pub(crate) fn apply_commands(
 
 /// Entities this system spawned, in a value's `Entity` fields, by their
 /// real ids (the mod only knew provisional ones).
-fn resolve_entities(
-    bytes: &mut [u8],
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    spawned: &HashMap<u64, Entity>,
-) {
-    for f in &layout.fields {
-        let at = f.offset as usize;
-        if f.ty == "Entity" {
-            let Some(slot) = bytes.get_mut(at..at + 8) else {
-                continue;
-            };
-            let bits = u64::from_le_bytes(slot.try_into().expect("8 bytes"));
-            if bits & PROVISIONAL != 0
-                && let Some(e) = spawned.get(&bits)
-            {
-                slot.copy_from_slice(&e.to_bits().to_le_bytes());
-            }
-        } else if let Some(inner) = layouts.get(&f.ty)
-            && let Some(slice) = bytes.get_mut(at..at + inner.size as usize)
+fn resolve_entities(value: &mut ViewMut<'_, '_>, spawned: &HashMap<u64, Entity>) {
+    for f in value.layout().fields() {
+        let FieldViewMut::Struct(mut inner) = value.field(f) else {
+            continue;
+        };
+        if f.type_name() != "Entity" {
+            resolve_entities(&mut inner, spawned);
+            continue;
+        }
+        let Some(slot) = inner.bytes().get_mut(..8) else {
+            continue;
+        };
+        let bits = u64::from_le_bytes(slot.try_into().expect("8 bytes"));
+        if bits & PROVISIONAL != 0
+            && let Some(e) = spawned.get(&bits)
         {
-            resolve_entities(slice, inner, layouts, spawned);
+            slot.copy_from_slice(&e.to_bits().to_le_bytes());
         }
     }
 }
@@ -539,97 +532,53 @@ pub(crate) fn log_line(m: &LoadedMod, site: u32, args: &[(u32, u64)]) -> Option<
     })
 }
 
-/// Builds a component from the bytes a mod wrote, laid out as `layout`.
+/// Builds a component from the bytes a mod wrote.
 pub(crate) fn component_value(
     info: &'static TypeInfo,
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    bytes: &[u8],
+    value: View<'_, '_>,
 ) -> Result<Box<dyn PartialReflect>, String> {
-    let field = |f: &oxeon_compiler::FieldLayout| -> Result<Box<dyn PartialReflect>, String> {
-        let o = f.offset as usize;
-        // A struct field (`Vec3` in `Transform`): built the same way.
-        if let Some(inner) = layouts.get(&f.ty) {
-            let nested = match info {
-                TypeInfo::Struct(s) => s.field(&f.name).and_then(|f| f.type_info()),
-                TypeInfo::TupleStruct(s) => f
-                    .name
-                    .parse()
-                    .ok()
-                    .and_then(|i| s.field_at(i))
-                    .and_then(|f| f.type_info()),
-                _ => None,
+    let layout = value.layout();
+    let field = |f, bytes| -> Result<Box<dyn PartialReflect>, String> {
+        match bytes {
+            // A struct field (`Vec3` in `Transform`): built the same way.
+            FieldView::Struct(inner) => {
+                let f: oxeon_compiler::layout::Field<'_> = f;
+                let nested = match info {
+                    TypeInfo::Struct(s) => s.field(f.name()).and_then(|f| f.type_info()),
+                    TypeInfo::TupleStruct(s) => f
+                        .name()
+                        .parse()
+                        .ok()
+                        .and_then(|i| s.field_at(i))
+                        .and_then(|f| f.type_info()),
+                    _ => None,
+                }
+                .ok_or_else(|| {
+                    format!("`{}.{}` has no type information", layout.name(), f.name())
+                })?;
+                component_value(nested, inner)
             }
-            .ok_or_else(|| format!("`{}.{}` has no type information", layout.name, f.name))?;
-            let sub = bytes
-                .get(o..o + inner.size as usize)
-                .ok_or("a component is cut short")?;
-            return component_value(nested, inner, layouts, sub);
+            FieldView::Scalar(s, b) => crate::values::read(s, b),
         }
-        macro_rules! get {
-            ($t:ty) => {{
-                let size = std::mem::size_of::<$t>();
-                let b = bytes.get(o..o + size).ok_or("a component is cut short")?;
-                Box::new(<$t>::from_le_bytes(b.try_into().expect("sized slice")))
-            }};
-        }
-        Ok(match f.ty.as_str() {
-            "f32" => get!(f32),
-            "f64" => get!(f64),
-            "i8" => get!(i8),
-            "i16" => get!(i16),
-            "i32" => get!(i32),
-            "i64" => get!(i64),
-            "u8" => get!(u8),
-            "u16" => get!(u16),
-            "u32" => get!(u32),
-            "u64" => get!(u64),
-            "usize" => Box::new(u32::from_le_bytes(
-                bytes
-                    .get(o..o + 4)
-                    .ok_or("a component is cut short")?
-                    .try_into()
-                    .expect("sized"),
-            ) as usize),
-            "isize" => Box::new(i32::from_le_bytes(
-                bytes
-                    .get(o..o + 4)
-                    .ok_or("a component is cut short")?
-                    .try_into()
-                    .expect("sized"),
-            ) as isize),
-            "bool" => Box::new(*bytes.get(o).ok_or("a component is cut short")? != 0),
-            "char" => Box::new(
-                char::from_u32(u32::from_le_bytes(
-                    bytes
-                        .get(o..o + 4)
-                        .ok_or("a component is cut short")?
-                        .try_into()
-                        .expect("sized"),
-                ))
-                .ok_or("invalid char")?,
-            ),
-            other => return Err(format!("can't build a `{other}` field")),
-        })
     };
     match info {
         TypeInfo::Struct(_) => {
-            let mut value = DynamicStruct::default();
-            for f in &layout.fields {
-                value.insert_boxed(f.name.clone(), field(f)?);
+            let mut built = DynamicStruct::default();
+            for (f, bytes) in value.fields() {
+                built.insert_boxed(f.name().to_owned(), field(f, bytes)?);
             }
-            value.set_represented_type(Some(info));
-            Ok(Box::new(value))
+            built.set_represented_type(Some(info));
+            Ok(Box::new(built))
         }
         TypeInfo::TupleStruct(_) => {
-            let mut value = DynamicTupleStruct::default();
-            for f in &layout.fields {
-                value.insert_boxed(field(f)?);
+            let mut built = DynamicTupleStruct::default();
+            for (f, bytes) in value.fields() {
+                built.insert_boxed(field(f, bytes)?);
             }
-            value.set_represented_type(Some(info));
-            Ok(Box::new(value))
+            built.set_represented_type(Some(info));
+            Ok(Box::new(built))
         }
-        _ => Err(format!("`{}` isn't a struct", layout.name)),
+        _ => Err(format!("`{}` isn't a struct", layout.name())),
     }
 }
 
@@ -656,77 +605,41 @@ fn field_mut<'a>(
 /// (struct fields through their own layouts).
 pub(crate) fn write_fields(
     value: &dyn PartialReflect,
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    out: &mut [u8],
+    out: &mut ViewMut<'_, '_>,
 ) -> Result<(), String> {
-    for f in &layout.fields {
-        let v = field(value, &f.name)
-            .ok_or_else(|| format!("`{}` has no field `{}`", layout.name, f.name))?;
-        let o = f.offset as usize;
-        if let Some(inner) = layouts.get(&f.ty) {
-            write_fields(v, inner, layouts, &mut out[o..o + inner.size as usize])?;
-            continue;
-        }
-        macro_rules! put {
-            ($t:ty) => {{
-                let x = v
-                    .try_downcast_ref::<$t>()
-                    .ok_or_else(|| format!("`{}.{}` isn't a `{}`", layout.name, f.name, f.ty))?;
-                let bytes = x.to_le_bytes();
-                out[o..o + bytes.len()].copy_from_slice(&bytes);
-            }};
-        }
-        match f.ty.as_str() {
-            "f32" => put!(f32),
-            "f64" => put!(f64),
-            "i8" => put!(i8),
-            "i16" => put!(i16),
-            "i32" => put!(i32),
-            "i64" => put!(i64),
-            "u8" => put!(u8),
-            "u16" => put!(u16),
-            "u32" => put!(u32),
-            "u64" => put!(u64),
-            // 32-bit in WebAssembly.
-            "usize" => {
-                let x = v.try_downcast_ref::<usize>().ok_or("not a usize")?;
-                out[o..o + 4].copy_from_slice(&(*x as u32).to_le_bytes());
+    let layout = out.layout();
+    for f in layout.fields() {
+        let v = field(value, f.name())
+            .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
+        match out.field(f) {
+            FieldViewMut::Struct(mut inner) => write_fields(v, &mut inner)?,
+            FieldViewMut::Scalar(s, bytes) => {
+                crate::values::write(s, v, bytes).ok_or_else(|| {
+                    format!(
+                        "`{}.{}` isn't a `{}`",
+                        layout.name(),
+                        f.name(),
+                        f.type_name()
+                    )
+                })?
             }
-            "isize" => {
-                let x = v.try_downcast_ref::<isize>().ok_or("not an isize")?;
-                out[o..o + 4].copy_from_slice(&(*x as i32).to_le_bytes());
-            }
-            "bool" => out[o] = u8::from(*v.try_downcast_ref::<bool>().ok_or("not a bool")?),
-            "char" => {
-                let c = v.try_downcast_ref::<char>().ok_or("not a char")?;
-                out[o..o + 4].copy_from_slice(&(*c as u32).to_le_bytes());
-            }
-            other => return Err(format!("can't copy a `{other}` into a mod")),
         }
     }
     Ok(())
 }
 
-/// Checks the values in bytes laid out as `layout` that a type's own rules
-/// limit (a `char` must be a Unicode scalar value), so [`read_fields`] with
-/// them can't fail on a value.
-pub(crate) fn check_values(
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    bytes: &[u8],
-) -> Result<(), String> {
-    for f in &layout.fields {
-        let o = f.offset as usize;
-        if let Some(inner) = layouts.get(&f.ty) {
-            let sub = bytes
-                .get(o..o + inner.size as usize)
-                .ok_or("a component is cut short")?;
-            check_values(inner, layouts, sub)?;
-        } else if f.ty == "char" {
-            let b = bytes.get(o..o + 4).ok_or("a component is cut short")?;
-            let x = u32::from_le_bytes(b.try_into().expect("4 bytes"));
-            char::from_u32(x).ok_or("invalid char")?;
+/// Checks the values in bytes that a type's own rules limit (a `char` must
+/// be a Unicode scalar value), so [`read_fields`] with them can't fail on a
+/// value.
+pub(crate) fn check_values(value: View<'_, '_>) -> Result<(), String> {
+    for (_, bytes) in value.fields() {
+        match bytes {
+            FieldView::Struct(inner) => check_values(inner)?,
+            FieldView::Scalar(oxeon_compiler::layout::Scalar::Char, b) => {
+                let x = u32::from_le_bytes(b.try_into().expect("4 bytes"));
+                char::from_u32(x).ok_or("invalid char")?;
+            }
+            FieldView::Scalar(..) => {}
         }
     }
     Ok(())
@@ -735,53 +648,22 @@ pub(crate) fn check_values(
 /// Updates a component's fields from the mod's memory.
 pub(crate) fn read_fields(
     value: &mut dyn PartialReflect,
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    bytes: &[u8],
+    from: View<'_, '_>,
 ) -> Result<(), String> {
-    for f in &layout.fields {
-        let name = layout.name.clone();
-        let v = field_mut(value, &f.name)
-            .ok_or_else(|| format!("`{name}` has no field `{}`", f.name))?;
-        let o = f.offset as usize;
-        if let Some(inner) = layouts.get(&f.ty) {
-            read_fields(v, inner, layouts, &bytes[o..o + inner.size as usize])?;
-            continue;
-        }
-        macro_rules! get {
-            ($t:ty) => {{
-                let size = std::mem::size_of::<$t>();
-                let x = <$t>::from_le_bytes(bytes[o..o + size].try_into().expect("sized slice"));
-                *v.try_downcast_mut::<$t>()
-                    .ok_or_else(|| format!("`{name}.{}` isn't a `{}`", f.name, f.ty))? = x;
-            }};
-        }
-        match f.ty.as_str() {
-            "f32" => get!(f32),
-            "f64" => get!(f64),
-            "i8" => get!(i8),
-            "i16" => get!(i16),
-            "i32" => get!(i32),
-            "i64" => get!(i64),
-            "u8" => get!(u8),
-            "u16" => get!(u16),
-            "u32" => get!(u32),
-            "u64" => get!(u64),
-            "usize" => {
-                let x = u32::from_le_bytes(bytes[o..o + 4].try_into().expect("sized slice"));
-                *v.try_downcast_mut::<usize>().ok_or("not a usize")? = x as usize;
-            }
-            "isize" => {
-                let x = i32::from_le_bytes(bytes[o..o + 4].try_into().expect("sized slice"));
-                *v.try_downcast_mut::<isize>().ok_or("not an isize")? = x as isize;
-            }
-            "bool" => *v.try_downcast_mut::<bool>().ok_or("not a bool")? = bytes[o] != 0,
-            "char" => {
-                let x = u32::from_le_bytes(bytes[o..o + 4].try_into().expect("sized slice"));
-                *v.try_downcast_mut::<char>().ok_or("not a char")? =
-                    char::from_u32(x).ok_or("invalid char")?;
-            }
-            other => return Err(format!("can't copy a `{other}` out of a mod")),
+    let layout = from.layout();
+    for (f, bytes) in from.fields() {
+        let v = field_mut(value, f.name())
+            .ok_or_else(|| format!("`{}` has no field `{}`", layout.name(), f.name()))?;
+        match bytes {
+            FieldView::Struct(inner) => read_fields(v, inner)?,
+            FieldView::Scalar(s, b) => crate::values::read_into(s, b, v).map_err(|e| {
+                format!(
+                    "`{}.{}` isn't a `{}`: {e}",
+                    layout.name(),
+                    f.name(),
+                    f.type_name()
+                )
+            })?,
         }
     }
     Ok(())
@@ -791,6 +673,7 @@ pub(crate) fn read_fields(
 mod tests {
     use super::*;
     use crate::components::read_bytes;
+    use oxeon_compiler::Layout;
 
     /// A loaded mod with a component `Pos { x: f32, y: f32 }`, and a
     /// world where it's registered.
@@ -811,11 +694,7 @@ fn spawn(mut commands: Commands) {
         .expect("compiles");
         let runtime = oxeon_runtime::Runtime::new(Default::default()).expect("a runtime");
         let module = runtime.load(&compiled.wasm).expect("loads");
-        let layouts: HashMap<String, Layout> = compiled
-            .layouts
-            .iter()
-            .map(|l| (l.name.clone(), l.clone()))
-            .collect();
+        let layouts = Layouts::new(compiled.layouts.iter().cloned()).expect("valid layouts");
         let mut world = World::new();
         world.init_resource::<crate::ModSpawns>();
         let components = compiled
@@ -963,21 +842,14 @@ fn spawn(mut commands: Commands) {
             align: 4,
             fields: vec![field("n", "u32", 0), field("inner", "Inner", 4)],
         };
-        let layouts = HashMap::from([("Inner".to_owned(), inner)]);
+        let layouts = Layouts::new([inner, outer]).unwrap();
+        let outer = layouts.get("Outer").unwrap();
+        let check = |b: &[u8]| check_values(outer.view(b).unwrap());
         let bytes = |c: u32| [7u32.to_le_bytes(), c.to_le_bytes()].concat();
-        assert_eq!(check_values(&outer, &layouts, &bytes('x' as u32)), Ok(()));
-        assert_eq!(
-            check_values(&outer, &layouts, &bytes(0xD800)),
-            Err("invalid char".to_owned())
-        );
-        assert_eq!(
-            check_values(&outer, &layouts, &bytes(0x11_0000)),
-            Err("invalid char".to_owned())
-        );
-        assert!(
-            check_values(&outer, &layouts, &[0; 6]).is_err(),
-            "cut short"
-        );
+        assert_eq!(check(&bytes('x' as u32)), Ok(()));
+        assert_eq!(check(&bytes(0xD800)), Err("invalid char".to_owned()));
+        assert_eq!(check(&bytes(0x11_0000)), Err("invalid char".to_owned()));
+        assert!(outer.view(&[0; 6]).is_none(), "cut short");
     }
 
     #[test]

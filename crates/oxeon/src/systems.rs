@@ -30,7 +30,8 @@ use bevy_ecs::system::{ParamBuilder, QueryParamBuilder, SystemChangeTick};
 use bevy_ecs::world::{FilteredEntityMut, FilteredEntityRef};
 use bevy_reflect::TypeRegistry;
 use bevy_time::Time;
-use oxeon_compiler::{Layout, SystemInfo, SystemParam};
+use oxeon_compiler::layout::{FieldViewMut, LayoutRef, OwnedLayout, Scalar};
+use oxeon_compiler::{SystemInfo, SystemParam};
 use oxeon_runtime::{HostCall, Value};
 
 use crate::bindings::OxeonBindings;
@@ -84,7 +85,7 @@ enum Column {
     },
     Component {
         component: ComponentRef,
-        layout: Layout,
+        layout: OwnedLayout,
         mutable: bool,
         offset: usize,
     },
@@ -93,7 +94,7 @@ enum Column {
 /// How a system parameter's data is found, worked out when the mod loads.
 enum Param {
     /// `Res<Time>`.
-    Time { layout: Option<Layout> },
+    Time { layout: Option<OwnedLayout> },
     /// A query's rows, or a resource (its entity's one row, passed as a
     /// pointer to the value).
     Rows {
@@ -109,13 +110,13 @@ enum Param {
         query: usize,
         id: ComponentId,
         fns: MessageFns,
-        layout: Layout,
+        layout: OwnedLayout,
         row_size: usize,
     },
     /// Messages mods declare.
     ModMessages {
         key: String,
-        layout: Layout,
+        layout: OwnedLayout,
         row_size: usize,
     },
     /// `Commands` and `MessageWriter`: a pointer the system doesn't use.
@@ -142,7 +143,7 @@ struct WriteBack<'a> {
     entity: Entity,
     component: &'a ComponentRef,
     offset: usize,
-    layout: &'a Layout,
+    layout: LayoutRef<'a>,
 }
 
 /// A checked write, ready to apply.
@@ -152,7 +153,7 @@ enum Write<'a> {
         query: usize,
         entity: Entity,
         reflect: &'a bevy_ecs::reflect::ReflectComponent,
-        layout: &'a Layout,
+        layout: LayoutRef<'a>,
         bytes: Vec<u8>,
     },
     Mod {
@@ -203,17 +204,12 @@ fn plan(
 ) -> (Vec<Param>, Vec<QuerySpec>) {
     let mut params = Vec::new();
     let mut queries: Vec<QuerySpec> = Vec::new();
-    let layout = |ty: &str| {
-        m.layouts
-            .get(ty)
-            .cloned()
-            .ok_or_else(|| format!("no layout for `{ty}`"))
-    };
+    let layout = |ty: &str| m.layout(ty).map(LayoutRef::to_owned);
     for param in &system.params {
         let planned = (|| -> Result<Param, String> {
             Ok(match param {
                 SystemParam::Res { ty, .. } if ty == "Time" => Param::Time {
-                    layout: m.layouts.get("Time").cloned(),
+                    layout: m.layouts.get("Time").map(LayoutRef::to_owned),
                 },
                 SystemParam::Res { ty, mutable } if !bindings.components.contains_key(ty) => {
                     // One the mod declares.
@@ -227,7 +223,7 @@ fn plan(
                     // (`reflect::register`), so this only guards the
                     // copies below against a mismatch that slipped past.
                     let layout = layout(ty)?;
-                    if size != layout.size as usize {
+                    if size != layout.get().size() {
                         return Err(format!(
                             "the resource `{ty}` was added by an earlier version of the mod, with a different layout: add it again in `plugin` (`app.init_resource::<{ty}>()` or `app.insert_resource(..)`)"
                         ));
@@ -274,7 +270,7 @@ fn plan(
                     queries.push(spec);
                     Param::Rows {
                         query: queries.len() - 1,
-                        row_size: layout.size as usize,
+                        row_size: layout.get().size(),
                         columns: vec![Column::Component {
                             component,
                             layout,
@@ -288,6 +284,9 @@ fn plan(
                 }
                 SystemParam::Messages { ty, row_size } => {
                     let layout = layout(ty)?;
+                    if layout.get().size() > *row_size as usize {
+                        return Err(format!("`{ty}`'s messages are larger than their rows"));
+                    }
                     match (m.message_fns.get(ty), bindings.messages.contains_key(ty)) {
                         (Some(fns), true) => {
                             let id = (fns.resource)(world)
@@ -306,7 +305,7 @@ fn plan(
                             }
                         }
                         _ => Param::ModMessages {
-                            key: ModMessages::key(ty, &layout),
+                            key: ModMessages::key(ty, layout.get().layout()),
                             layout,
                             row_size: *row_size as usize,
                         },
@@ -325,6 +324,16 @@ fn plan(
                     let mut columns = Vec::new();
                     for c in components {
                         let offset = c.offset as usize;
+                        // Each column within the row, so copying it can't
+                        // reach past the rows the call's data holds.
+                        let size = if c.ty == "Entity" {
+                            8
+                        } else {
+                            m.layout(&c.ty)?.size()
+                        };
+                        if offset + size > *row_size as usize {
+                            return Err(format!("the query reads `{}` past its rows", c.ty));
+                        }
                         if c.ty == "Entity" {
                             columns.push(Column::Entity { offset });
                             continue;
@@ -459,18 +468,21 @@ impl Call<'_, '_, '_, '_, '_> {
                     })?;
                     let layout = layout
                         .as_ref()
-                        .ok_or_else(|| host("the mod has no `Time` layout".into()))?;
+                        .ok_or_else(|| host("the mod has no `Time` layout".into()))?
+                        .get();
                     let (delta, elapsed) = (time.delta_secs(), time.elapsed_secs());
                     let at = align(&mut buf, 8);
-                    buf.resize(at + layout.size as usize, 0);
-                    for field in &layout.fields {
-                        let value = match field.name.as_str() {
+                    buf.resize(at + layout.size(), 0);
+                    let mut out = layout.view_mut(&mut buf[at..]).expect("sized above");
+                    for field in layout.fields() {
+                        let value = match field.name() {
                             "delta" => delta,
                             "elapsed" => elapsed,
                             _ => 0.0,
                         };
-                        let o = at + field.offset as usize;
-                        buf[o..o + 4].copy_from_slice(&value.to_le_bytes());
+                        if let FieldViewMut::Scalar(Scalar::F32, b) = out.field(field) {
+                            b.copy_from_slice(&value.to_le_bytes());
+                        }
                     }
                     args.push(Value::I32((base + at) as i32));
                 }
@@ -493,7 +505,7 @@ impl Call<'_, '_, '_, '_, '_> {
                         &mut args,
                         base,
                         *row_size,
-                        layout.size as usize,
+                        layout.get().size(),
                         &messages,
                         limit,
                     )
@@ -514,9 +526,10 @@ impl Call<'_, '_, '_, '_, '_> {
                         // SAFETY: `id` is the component id of this message
                         // type's `Messages<M>` resource.
                         for value in unsafe { (fns.read)(ptr, cursor) } {
-                            let mut bytes = vec![0; layout.size as usize];
-                            write_fields(value.as_ref(), layout, &m.layouts, &mut bytes)
-                                .map_err(host)?;
+                            let layout = layout.get();
+                            let mut bytes = vec![0; layout.size()];
+                            let mut out = layout.view_mut(&mut bytes).expect("its size");
+                            write_fields(value.as_ref(), &mut out).map_err(host)?;
                             messages.push(bytes);
                         }
                     }
@@ -525,7 +538,7 @@ impl Call<'_, '_, '_, '_, '_> {
                         &mut args,
                         base,
                         *row_size,
-                        layout.size as usize,
+                        layout.get().size(),
                         &messages,
                         limit,
                     )
@@ -565,7 +578,8 @@ impl Call<'_, '_, '_, '_, '_> {
                             match column {
                                 Column::Entity { offset } => {
                                     let at = rows + i * row_size + offset;
-                                    buf[at..at + 8]
+                                    buf.get_mut(at..at + 8)
+                                        .ok_or_else(|| host("a column past its row".into()))?
                                         .copy_from_slice(&entity.to_bits().to_le_bytes());
                                 }
                                 Column::Component {
@@ -575,26 +589,32 @@ impl Call<'_, '_, '_, '_, '_> {
                                     offset,
                                 } => {
                                     let at = rows + i * row_size + offset;
-                                    let size = layout.size as usize;
+                                    let layout = layout.get();
+                                    let mut out = buf
+                                        .get_mut(at..)
+                                        .and_then(|b| layout.view_mut(b))
+                                        .ok_or_else(|| host("a column past its row".into()))?;
                                     match component {
                                         ComponentRef::Host { reflect, .. } => {
                                             let value = reflect.reflect(*e).ok_or_else(|| {
                                                 host("a component disappeared".into())
                                             })?;
-                                            write_fields(
-                                                value.as_partial_reflect(),
-                                                layout,
-                                                &m.layouts,
-                                                &mut buf[at..at + size],
-                                            )
-                                            .map_err(host)?;
+                                            write_fields(value.as_partial_reflect(), &mut out)
+                                                .map_err(host)?;
                                         }
                                         ComponentRef::Mod { id, size } => {
                                             let bytes =
                                                 mod_bytes(e, *id, *size).ok_or_else(|| {
                                                     host("a component disappeared".into())
                                                 })?;
-                                            buf[at..at + size].copy_from_slice(&bytes);
+                                            out.bytes()
+                                                .get_mut(..*size)
+                                                .ok_or_else(|| {
+                                                    host(
+                                                        "a component larger than its layout".into(),
+                                                    )
+                                                })?
+                                                .copy_from_slice(&bytes);
                                         }
                                     }
                                     if *mutable {
@@ -689,7 +709,7 @@ impl Call<'_, '_, '_, '_, '_> {
                     .map_err(|e| e.to_string())?
             };
             for wb in write_backs {
-                let range = wb.offset..wb.offset + wb.layout.size as usize;
+                let range = wb.offset..wb.offset + wb.layout.size();
                 let bytes = &after[range.clone()];
                 if bytes == &buf[range] {
                     continue;
@@ -699,7 +719,7 @@ impl Call<'_, '_, '_, '_, '_> {
                     ComponentRef::Host { reflect, .. } => {
                         // Its fields were read through this layout when the
                         // call started, so only their values can be wrong.
-                        bridge::check_values(wb.layout, &m.layouts, &bytes)?;
+                        bridge::check_values(wb.layout.view(&bytes).expect("its size"))?;
                         writes.push(Write::Host {
                             query: wb.query,
                             entity: wb.entity,
@@ -714,7 +734,7 @@ impl Call<'_, '_, '_, '_, '_> {
                         if bytes.len() > *size {
                             return Err(format!(
                                 "`{}` is {} bytes in the mod but {size} in the game",
-                                wb.layout.name,
+                                wb.layout.name(),
                                 bytes.len()
                             ));
                         }
@@ -752,9 +772,7 @@ impl Call<'_, '_, '_, '_, '_> {
                         // are valid, so this can't stop halfway.
                         let _ = read_fields(
                             target.as_partial_reflect_mut(),
-                            layout,
-                            &m.layouts,
-                            &bytes,
+                            layout.view(&bytes).expect("its size"),
                         );
                     }
                 }

@@ -1933,7 +1933,7 @@ A game can load a mod as a `.wasm` instead of its source, without compiling it:
 oxeon build mods/regen.ox --bindings assets/oxeon-bindings.ox   # writes mods/regen.wasm
 ```
 
-The plugin loads `.wasm` assets as it loads `.ox` ones (`OxeonMod(assets.load("mods/regen.wasm"))`), with the metadata in the module's `oxeon` section. It refuses a module compiled against other game bindings (recompile it with the current `oxeon-bindings.ox`), one from another version of the format, and one whose metadata doesn't add up (a field or a query column past the end of its row). The sandbox is the same as for a mod compiled from source: fuel, memory and capabilities. A module the game didn't compile skipped the compiler's own checks (the borrow checker, the type checker), so it's only as trustworthy as where it came from: the sandbox keeps it from the game, not from doing something wrong with its own data.
+The plugin loads `.wasm` assets as it loads `.ox` ones (`OxeonMod(assets.load("mods/regen.wasm"))`), with the metadata in the module's `oxeon` section. It refuses a module compiled against other game bindings (recompile it with the current `oxeon-bindings.ox`), one from another version of the format, and one whose metadata doesn't add up: a field or a query column past the end of its row, a field of an unknown type, two different layouts with one name, or a struct that contains itself or nests more than 16 deep. Every mod's layouts, compiled ahead of time or not, are checked that way before the game copies a value by them. The sandbox is the same as for a mod compiled from source: fuel, memory and capabilities. A module the game didn't compile skipped the compiler's own checks (the borrow checker, the type checker), so it's only as trustworthy as where it came from: the sandbox keeps it from the game, not from doing something wrong with its own data.
 
 ### In the browser
 
@@ -2458,6 +2458,13 @@ Page: https://oxeon.dev/docs/latest/changelog/
 What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-runtime, ...) and the VS Code extension.
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
+
+### Unreleased
+
+Merged, not yet released:
+
+- Security: the layouts the game copies values by are checked once, when a mod loads, into a type (`oxeon_compiler::layout::Layouts`) that the code copying values takes, with views of bytes checked to be the right size: none of it can be handed unchecked layouts or bytes. This closes two gaps in the checks of a mod compiled ahead of time: two different layouts with one name (one was checked, the other used, and could contain itself), and layouts nesting wide, which made the game take forever to load the mod. Layouts with a field of an unknown type are refused too.
+- **Breaking:** `ModType::value` takes the mod's `&Layouts` and returns an `Option` (`None` if the bytes are too few), and `ModTypes::layouts` returns `Option<&Layouts>`.
 
 ### 0.0.12 (VS Code extension 0.0.12)
 

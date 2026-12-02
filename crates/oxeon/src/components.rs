@@ -18,6 +18,7 @@ use bevy_ecs::ptr::OwningPtr;
 use bevy_ecs::reflect::ReflectComponent;
 use bevy_reflect::TypeRegistry;
 use oxeon_compiler::Layout;
+use oxeon_compiler::layout::{LayoutRef, Layouts};
 
 use crate::bindings::OxeonBindings;
 
@@ -57,7 +58,7 @@ impl ComponentRef {
         registry: &TypeRegistry,
         bindings: &OxeonBindings,
         mod_path: &str,
-        layouts: &std::collections::HashMap<String, Layout>,
+        layouts: &Layouts,
         name: &str,
     ) -> Result<ComponentRef, String> {
         if let Some(&type_id) = bindings.components.get(name) {
@@ -79,7 +80,7 @@ impl ComponentRef {
         let id = mod_component(world, &qualified, layout)?;
         Ok(ComponentRef::Mod {
             id,
-            size: layout.size as usize,
+            size: layout.size(),
         })
     }
 }
@@ -88,8 +89,9 @@ impl ComponentRef {
 pub(crate) fn mod_component(
     world: &mut World,
     name: &str,
-    layout: &Layout,
+    layout: LayoutRef<'_>,
 ) -> Result<ComponentId, String> {
+    let layout = layout.layout();
     world.init_resource::<ModComponents>();
     if let Some((_, _, id)) = world
         .resource::<ModComponents>()
@@ -269,7 +271,7 @@ pub(crate) fn set_mod_resource(
     world: &mut World,
     mod_path: &str,
     name: &str,
-    layout: &Layout,
+    layout: LayoutRef<'_>,
     bytes: Option<&[u8]>,
 ) -> Result<(), String> {
     let qualified = resource_name(mod_path, name);
@@ -298,13 +300,13 @@ pub(crate) fn set_mod_resource(
         }
         world.resource_mut::<ModResources>().0.remove(i);
     }
-    let zeros = vec![0; layout.size as usize];
+    let zeros = vec![0; layout.size()];
     let entity = world.spawn_empty().id();
     insert_bytes(world, entity, id, bytes.unwrap_or(&zeros));
     world.resource_mut::<ModResources>().0.push(ModResource {
         name: qualified,
         id,
-        size: layout.size as usize,
+        size: layout.size(),
         entity,
     });
     Ok(())
@@ -341,13 +343,19 @@ mod tests {
             name: "T".to_owned(),
             size,
             align,
-            fields: vec![FieldLayout {
-                name: "0".to_owned(),
-                ty: "u8".to_owned(),
-                offset: 0,
-            }],
+            // A byte, if it has room for one.
+            fields: (size > 0)
+                .then(|| FieldLayout {
+                    name: "0".to_owned(),
+                    ty: "u8".to_owned(),
+                    offset: 0,
+                })
+                .into_iter()
+                .collect(),
         };
-        mod_component(world, &format!("test::T{size}x{align}"), &layout).expect("registers")
+        let layouts = Layouts::new([layout]).expect("valid");
+        let layout = layouts.get("T").expect("there");
+        mod_component(world, &format!("test::T{size}x{align}"), layout).expect("registers")
     }
 
     #[test]
