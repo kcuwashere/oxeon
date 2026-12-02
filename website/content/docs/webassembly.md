@@ -22,6 +22,7 @@ Every mod compiles to a WebAssembly module. The compiler is written in Rust, has
 - An exported `oxeon_fuel` counter (see below).
 - Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, random numbers, a panic's message, a failed allocation's size, and `catch` for `catch_unwind`. Nothing else: no files, no network, no clock.
 - For a module that uses `catch_unwind`, an exported `oxeon_call`: the host's `catch` calls the closure back through it (with its table slot and environment), and catches a trap in it that's a panic.
+- A custom section named `oxeon`, from `oxeon build`: what the host needs besides the code (the systems and their queries, the layouts of the types they use, the log messages' text, the mod's types), and a fingerprint of the game bindings it was compiled against.
 
 The prelude (Option, Vec, the math functions, ...) is compiled in, but only the parts the mod uses.
 
@@ -36,6 +37,16 @@ oxeon build math.ox          # writes math.wasm
 oxeon run math.ox fib 10     # compiles, calls `fib(10)` in the sandbox, prints the result and logs
 oxeon mir math.ox            # prints the MIR, for debugging
 ```
+
+## Mods compiled ahead of time
+
+A game can load a mod as a `.wasm` instead of its source, without compiling it:
+
+```sh
+oxeon build mods/regen.ox --bindings assets/oxeon-bindings.ox   # writes mods/regen.wasm
+```
+
+The plugin loads `.wasm` assets as it loads `.ox` ones (`OxeonMod(assets.load("mods/regen.wasm"))`), with the metadata in the module's `oxeon` section. It refuses a module compiled against other game bindings (recompile it with the current `oxeon-bindings.ox`), one from another version of the format, and one whose metadata doesn't add up (a field or a query column past the end of its row). The sandbox is the same as for a mod compiled from source: fuel, memory and capabilities. A module the game didn't compile skipped the compiler's own checks (the borrow checker, the type checker), so it's only as trustworthy as where it came from: the sandbox keeps it from the game, not from doing something wrong with its own data.
 
 ## In the browser
 

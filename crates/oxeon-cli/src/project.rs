@@ -284,7 +284,7 @@ pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
         let written = if wasm {
             let out = target_dir.join(format!("{}.wasm", p.name));
             std::fs::create_dir_all(&target_dir)
-                .and_then(|()| std::fs::write(&out, &compiled.wasm))
+                .and_then(|()| std::fs::write(&out, oxeon_compiler::metadata::embed(compiled, "")))
                 .map(|()| out)
         } else {
             let (table, manifest_path) = sandbox_table(&project, index);

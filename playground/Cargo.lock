@@ -4732,6 +4732,7 @@ dependencies = [
  "oxeon-mir",
  "oxeon-syntax",
  "oxeon-types",
+ "wasmparser",
 ]
 
 [[package]]

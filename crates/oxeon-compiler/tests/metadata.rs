@@ -1,0 +1,83 @@
+//! A module compiled ahead of time keeps what the host needs in a custom
+//! section, and loads with it for the bindings it was compiled against.
+
+use std::path::Path;
+
+use oxeon_compiler::metadata::{embed, load};
+
+fn assets() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../oxeon/examples/assets")
+}
+
+#[test]
+fn a_module_carries_its_metadata() {
+    let file = std::fs::read_to_string(assets().join("oxeon-bindings.ox")).unwrap();
+    let source = std::fs::read_to_string(assets().join("mods/regen.ox")).unwrap();
+    // As `oxeon build --bindings oxeon-bindings.ox` compiles it: the file,
+    // header and all.
+    let cli_host = format!("{}{file}", oxeon_compiler::bevy_prelude());
+    let compiled = oxeon_compiler::compile_with_prelude(&source, &cli_host).unwrap();
+    let module = embed(&compiled, &cli_host);
+    // As the game has its bindings: the declarations, without the header.
+    let declarations: String = file
+        .lines()
+        .skip_while(|l| l.starts_with("//") && !l.starts_with("///") || l.is_empty())
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let game_host = format!("{}{declarations}", oxeon_compiler::bevy_prelude());
+    let loaded = load(&module, &game_host).unwrap();
+    assert_eq!(loaded.functions, compiled.functions);
+    assert_eq!(loaded.systems, compiled.systems);
+    assert_eq!(loaded.layouts, compiled.layouts);
+    assert_eq!(loaded.command_components, compiled.command_components);
+    assert_eq!(loaded.log_sites, compiled.log_sites);
+    assert_eq!(loaded.types, compiled.types);
+    assert!(!loaded.systems.is_empty());
+    // The code is the module's, which still validates and runs.
+    let rt = oxeon_runtime::Runtime::new(oxeon_runtime::RuntimeConfig::default()).unwrap();
+    rt.load(&loaded.wasm).unwrap();
+}
+
+#[test]
+fn what_doesnt_fit_isnt_loaded() {
+    let compiled = oxeon_compiler::compile("fn main() {}\n").unwrap();
+    let module = embed(&compiled, "");
+    assert!(load(&module, "").is_ok());
+    // Other bindings.
+    let err = load(&module, "struct Health { current: f32 }")
+        .err()
+        .unwrap();
+    assert!(err.contains("other game bindings"), "{err}");
+    // A module without the section.
+    let err = load(&compiled.wasm, "").err().unwrap();
+    assert!(err.contains("no Oxeon metadata"), "{err}");
+    // Damaged metadata.
+    let mut bad = compiled.wasm.clone();
+    bad.extend_from_slice(&[0, 7, 5, b'o', b'x', b'e', b'o', b'n', 1]);
+    let err = load(&bad, "").err().unwrap();
+    assert!(
+        err.contains("damaged") || err.contains("another version"),
+        "{err}"
+    );
+}
+
+/// Metadata that doesn't add up (a field past its struct's end) is
+/// refused, so the host never reads past a row.
+#[test]
+fn inconsistent_metadata_is_refused() {
+    let mut compiled =
+        oxeon_compiler::compile("#[derive(Debug)]\nstruct P { x: i32 }\nfn main() { let p = P { x: 1 }; println!(\"{:?}\", p.x); }\n")
+            .unwrap();
+    compiled.layouts.push(oxeon_compiler::Layout {
+        name: "Bad".to_owned(),
+        size: 4,
+        align: 4,
+        fields: vec![oxeon_compiler::FieldLayout {
+            name: "far".to_owned(),
+            ty: "u64".to_owned(),
+            offset: 8,
+        }],
+    });
+    let err = load(&embed(&compiled, ""), "").err().unwrap();
+    assert!(err.contains("inconsistent"), "{err}");
+}

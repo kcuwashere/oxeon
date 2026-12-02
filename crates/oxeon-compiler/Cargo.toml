@@ -14,11 +14,11 @@ oxeon-syntax.workspace = true
 oxeon-types.workspace = true
 oxeon-mir.workspace = true
 oxeon-codegen.workspace = true
+wasmparser.workspace = true
 
 [dev-dependencies]
 libm.workspace = true
 oxeon-runtime.workspace = true
-wasmparser.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test.workspace = true

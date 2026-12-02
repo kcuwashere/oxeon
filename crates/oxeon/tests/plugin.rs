@@ -1908,3 +1908,36 @@ fn a_call_that_takes_too_long_times_out() {
         "{reports:?}"
     );
 }
+
+/// A mod compiled ahead of time (`oxeon build --bindings`) loads from its
+/// `.wasm` without the compiler, and runs as its source does.
+#[test]
+fn precompiled_mods_run() {
+    let dir = std::env::temp_dir().join(format!("oxeon-aot-{}", std::process::id()));
+    std::fs::create_dir_all(dir.join("mods")).unwrap();
+    let mut app = game(dir.to_str().unwrap());
+    let prelude = app
+        .world()
+        .resource::<oxeon::OxeonBindings>()
+        .prelude
+        .clone();
+    let source =
+        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/mods/regen.ox"))
+            .unwrap();
+    let compiled = oxeon_compiler::compile_with_prelude(&source, &prelude).unwrap();
+    std::fs::write(
+        dir.join("mods/regen.wasm"),
+        oxeon_compiler::metadata::embed(&compiled, &prelude),
+    )
+    .unwrap();
+    let e = app
+        .world_mut()
+        .spawn((Health(10.0), Regen { per_sec: 2.0 }))
+        .id();
+    load(&mut app, "mods/regen.wasm");
+    let before = health(&app, e);
+    assert!(before > 10.0, "the mod ran: {before}");
+    app.update();
+    assert!((health(&app, e) - before - 0.2).abs() < 1e-4);
+    std::fs::remove_dir_all(&dir).ok();
+}

@@ -10,6 +10,7 @@
 
 pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
 
+pub mod metadata;
 pub mod sources;
 use oxeon_syntax::ast;
 pub use oxeon_syntax::{Token, TokenKind};
