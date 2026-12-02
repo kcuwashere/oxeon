@@ -65,6 +65,7 @@ impl<'a> Tables<'a> {
             method_where: HashMap::default(),
             own_bounds: HashSet::default(),
             self_bounds: HashMap::default(),
+            self_assoc: HashMap::default(),
             consts: HashMap::default(),
             type_aliases: HashMap::default(),
             const_values: HashMap::default(),

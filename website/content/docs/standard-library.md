@@ -109,7 +109,9 @@ pub fn totals() -> u32 {
 
 `sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). `std::iter` makes iterators: `once`, `empty`, `repeat`, `repeat_with`, `from_fn` and `successors`. A `Vec`'s `iter_mut()` is an iterator (`v.iter_mut().for_each(|x| *x += 1)`), and ranges have `contains` and `is_empty` (`RangeInclusive` also `start` and `end`).
 
-Not yet: `IntoIterator` (so `flat_map` and `flatten` take iterators, not `Vec`s: `.flat_map(|n| vec![n].into_iter())`), `unzip`, `cycle`, `eq`/`ne`, `rposition`, and inferring `iter::empty()`'s item type from what it's chained to.
+`unzip` (into any two collections), `cycle`, `rposition` (which asks its closure about every value, from the front, unlike Rust's), `eq` and `ne` work too.
+
+Not yet: `IntoIterator` (so `flat_map` and `flatten` take iterators, not `Vec`s: `.flat_map(|n| vec![n].into_iter())`), and inferring `iter::empty()`'s item type from what it's chained to.
 
 ## Numbers
 

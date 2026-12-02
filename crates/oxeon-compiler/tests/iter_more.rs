@@ -125,3 +125,25 @@ fn main() {
         "{errs:?}"
     );
 }
+
+/// `unzip` (its pairs' types from the iterator's items), `cycle`,
+/// `rposition`, `eq` and `ne`.
+#[test]
+fn unzip_cycle_rposition_eq() {
+    let out = run(r#"
+fn main() {
+    let v = vec![(1, 'a'), (2, 'b')];
+    let (n, c): (Vec<i32>, Vec<char>) = v.into_iter().unzip();
+    println!("{:?} {:?}", n, c);
+    let cyc: Vec<i32> = (1..4).cycle().take(7).collect();
+    println!("{:?} {:?}", cyc, (1..4).rposition(|x| x < 3));
+    println!("{} {} {}", (1..4).eq(1..4), (1..4).eq(1..5), vec![1, 2].iter().ne([1, 3].iter()));
+    let w = vec![1, 2, 3, 2];
+    println!("{:?}", w.iter().rposition(|&x| x == 2));
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 2] ['a', 'b']\n[1, 2, 3, 1, 2, 3, 1] Some(1)\ntrue false true\nSome(3)\n"
+    );
+}

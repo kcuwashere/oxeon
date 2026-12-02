@@ -25,6 +25,21 @@ impl<'a> Tables<'a> {
                         && self.res.def(tr).kind == DefKind::Trait
                     {
                         self.self_bounds.entry(def).or_default().push(tr);
+                        // `Iterator<Item = (A, B)>`: what it fixes.
+                        if let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+                            path.segments.last().and_then(|s| s.args.as_ref())
+                        {
+                            for a in args {
+                                if let ast::GenericArg::Binding { name, ty } = a
+                                    && let Some(decl) = self.trait_assoc(tr, &name.name)
+                                {
+                                    self.self_assoc
+                                        .entry(def)
+                                        .or_default()
+                                        .push((decl, ty.clone()));
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -353,6 +368,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
         map: &HashMap<DefId, Ty>,
         span: Span,
     ) {
+        // `unzip`'s `where Self: Iterator<Item = (A, B)>`: the receiver's
+        // `Item` decides `A` and `B`.
+        let self_ty = generics
+            .first()
+            .filter(|g| self.t.res.def(**g).kind == DefKind::Trait)
+            .and_then(|g| map.get(g))
+            .map(|t| self.deep(t));
+        if let Some(self_ty) = &self_ty
+            && let Some(fixed) = self.t.self_assoc.get(&def).cloned()
+        {
+            for (decl, ty) in fixed {
+                let actual = self
+                    .t
+                    .normalize(&Ty::Assoc(Box::new(self_ty.clone()), decl));
+                if matches!(actual, Ty::Assoc(..)) {
+                    continue;
+                }
+                let expected = self.t.lower(&ty, self_ty, &self.t.all_generics).subst(map);
+                self.unify(&actual, &expected);
+            }
+        }
         let Some(traits) = self.t.self_bounds.get(&def).cloned() else {
             return;
         };
