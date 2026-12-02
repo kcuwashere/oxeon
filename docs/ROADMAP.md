@@ -260,7 +260,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Closures as patterns (`s.split(|c: char| c == ',')`, `char::is_numeric`), and `&[char]`
 - [x] Iterators: `unzip`, `cycle`, `eq`/`ne`, `rposition`
 - [x] Iterators: `IntoIterator` (with blanket impls), so `flatten`, `flat_map`, `zip`, `chain` and `extend` take collections
-- [ ] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
+- [x] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor` (not yet `write!` to an `io::Write`, or byte-string literals)
 - [ ] WASI for programs (`wasmtime-wasi`), with capabilities scoped in `[sandbox]` (`fs`, `env`, `net`, `clock`, `stdin`, `args`, `process`) and checked when a module loads
 - [ ] Mods refused the OS layer by the compiler, the runtime and the plugin
 - [ ] `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}`

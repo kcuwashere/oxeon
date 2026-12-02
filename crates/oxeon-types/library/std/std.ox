@@ -1814,6 +1814,337 @@ pub mod std {
         }
     }
 
+    /// Reading and writing bytes: `Read`, `Write` and `BufRead`, `Cursor`,
+    /// and `io::Error`. (The program's own input and output, and files,
+    /// come with the operating system's part of `std`.)
+    pub mod io {
+        use super::fmt::Formatter;
+
+        /// What kind of failure an `io::Error` is.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum ErrorKind {
+            NotFound,
+            PermissionDenied,
+            ConnectionRefused,
+            ConnectionReset,
+            AlreadyExists,
+            WouldBlock,
+            InvalidInput,
+            InvalidData,
+            TimedOut,
+            WriteZero,
+            Interrupted,
+            Unsupported,
+            UnexpectedEof,
+            OutOfMemory,
+            Other,
+        }
+
+        impl ErrorKind {
+            /// What Rust says for this kind of error.
+            fn text(&self) -> &'static str {
+                match self {
+                    ErrorKind::NotFound => "entity not found",
+                    ErrorKind::PermissionDenied => "permission denied",
+                    ErrorKind::ConnectionRefused => "connection refused",
+                    ErrorKind::ConnectionReset => "connection reset",
+                    ErrorKind::AlreadyExists => "entity already exists",
+                    ErrorKind::WouldBlock => "operation would block",
+                    ErrorKind::InvalidInput => "invalid input parameter",
+                    ErrorKind::InvalidData => "invalid data",
+                    ErrorKind::TimedOut => "timed out",
+                    ErrorKind::WriteZero => "write zero",
+                    ErrorKind::Interrupted => "operation interrupted",
+                    ErrorKind::Unsupported => "unsupported",
+                    ErrorKind::UnexpectedEof => "unexpected end of file",
+                    ErrorKind::OutOfMemory => "out of memory",
+                    ErrorKind::Other => "other error",
+                }
+            }
+        }
+
+        impl super::fmt::Display for ErrorKind {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.write_str(self.text())
+            }
+        }
+
+        /// A failure to read or write: its kind, and perhaps a message.
+        pub struct Error {
+            kind: ErrorKind,
+            message: Option<crate::String>,
+        }
+
+        impl Error {
+            /// An error of `kind`, with `message` (anything with `Display`).
+            pub fn new<M: super::fmt::Display>(kind: ErrorKind, message: M) -> Error {
+                Error { kind: kind, message: Some(format!("{}", message)) }
+            }
+            /// An `Other` error with `message`.
+            pub fn other<M: super::fmt::Display>(message: M) -> Error {
+                Error::new(ErrorKind::Other, message)
+            }
+            pub fn kind(&self) -> ErrorKind {
+                self.kind
+            }
+        }
+
+        impl crate::From<ErrorKind> for Error {
+            fn from(kind: ErrorKind) -> Error {
+                Error { kind: kind, message: None }
+            }
+        }
+
+        impl super::fmt::Display for Error {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                match &self.message {
+                    Some(m) => f.write_str(m),
+                    None => f.write_str(self.kind.text()),
+                }
+            }
+        }
+
+        impl super::fmt::Debug for Error {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                match &self.message {
+                    Some(m) => write!(f, "Custom {{ kind: {:?}, error: {:?} }}", self.kind, m),
+                    None => write!(f, "Kind({:?})", self.kind),
+                }
+            }
+        }
+
+        impl super::error::Error for Error {}
+
+        /// What reading or writing gives: a value, or an `io::Error`.
+        pub type Result<T> = crate::Result<T, Error>;
+
+        /// A source of bytes (Rust's `Read`): implement `read`.
+        pub trait Read {
+            /// Reads into `buf`: how many bytes, 0 at the end.
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize>;
+
+            /// Reads every remaining byte onto the end of `buf`.
+            fn read_to_end(&mut self, buf: &mut crate::Vec<u8>) -> Result<usize> {
+                let mut chunk = [0u8; 64];
+                let mut total = 0;
+                loop {
+                    let n = self.read(&mut chunk)?;
+                    if n == 0 {
+                        return Ok(total);
+                    }
+                    let mut i = 0;
+                    while i < n {
+                        buf.push(chunk[i]);
+                        i += 1;
+                    }
+                    total += n;
+                }
+            }
+
+            /// Reads every remaining byte, as text, onto the end of `s`.
+            fn read_to_string(&mut self, s: &mut crate::String) -> Result<usize> {
+                let mut bytes = crate::Vec::new();
+                let n = self.read_to_end(&mut bytes)?;
+                match crate::String::from_utf8(bytes) {
+                    Ok(text) => {
+                        s.push_str(&text);
+                        Ok(n)
+                    }
+                    Err(_) => Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8")),
+                }
+            }
+
+            /// Fills `buf` exactly, or fails with `UnexpectedEof`.
+            fn read_exact(&mut self, buf: &mut [u8]) -> Result<()> {
+                let mut one = [0u8; 1];
+                let mut i = 0;
+                while i < buf.len() {
+                    if self.read(&mut one)? == 0 {
+                        return Err(Error::new(ErrorKind::UnexpectedEof, "failed to fill whole buffer"));
+                    }
+                    buf[i] = one[0];
+                    i += 1;
+                }
+                Ok(())
+            }
+        }
+
+        /// A reader of lines (Rust's `BufRead`).
+        pub trait BufRead: Read {
+            /// Reads up to and including the next `\n` onto the end of
+            /// `buf`: how many bytes, 0 at the end.
+            fn read_line(&mut self, buf: &mut crate::String) -> Result<usize> {
+                let mut bytes = crate::Vec::new();
+                let mut one = [0u8; 1];
+                loop {
+                    if self.read(&mut one)? == 0 {
+                        break;
+                    }
+                    bytes.push(one[0]);
+                    if one[0] == 10 {
+                        break;
+                    }
+                }
+                let n = bytes.len();
+                match crate::String::from_utf8(bytes) {
+                    Ok(text) => {
+                        buf.push_str(&text);
+                        Ok(n)
+                    }
+                    Err(_) => Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8")),
+                }
+            }
+
+            /// The lines, without their `\n` (or `\r\n`).
+            fn lines(self) -> Lines<Self> {
+                Lines { reader: self }
+            }
+        }
+
+        /// `reader.lines()`.
+        pub struct Lines<B> {
+            reader: B,
+        }
+
+        impl<B: BufRead> crate::Iterator for Lines<B> {
+            type Item = Result<crate::String>;
+            fn next(&mut self) -> Option<Result<crate::String>> {
+                let mut line = crate::String::new();
+                match self.reader.read_line(&mut line) {
+                    Ok(0) => None,
+                    Ok(_) => {
+                        if line.ends_with('\n') {
+                            line.pop();
+                            if line.ends_with('\r') {
+                                line.pop();
+                            }
+                        }
+                        Some(Ok(line))
+                    }
+                    Err(e) => Some(Err(e)),
+                }
+            }
+        }
+
+        /// A place bytes go (Rust's `Write`): implement `write` and `flush`.
+        pub trait Write {
+            /// Writes some of `buf`: how many bytes.
+            fn write(&mut self, buf: &[u8]) -> Result<usize>;
+            /// Sends on what's been written.
+            fn flush(&mut self) -> Result<()>;
+
+            /// Writes all of `buf`.
+            fn write_all(&mut self, buf: &[u8]) -> Result<()> {
+                let mut done = 0;
+                while done < buf.len() {
+                    let n = self.write(&buf[done..])?;
+                    if n == 0 {
+                        return Err(Error::new(ErrorKind::WriteZero, "failed to write whole buffer"));
+                    }
+                    done += n;
+                }
+                Ok(())
+            }
+        }
+
+        impl Write for crate::Vec<u8> {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                for b in buf.iter() {
+                    self.push(*b);
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        /// What a `Cursor` reads: bytes in memory.
+        pub trait CursorBytes {
+            fn bytes_of(&self) -> &[u8];
+        }
+
+        impl CursorBytes for crate::Vec<u8> {
+            fn bytes_of(&self) -> &[u8] {
+                self.as_slice()
+            }
+        }
+
+        impl<'a> CursorBytes for &'a [u8] {
+            fn bytes_of(&self) -> &[u8] {
+                *self
+            }
+        }
+
+        impl CursorBytes for crate::String {
+            fn bytes_of(&self) -> &[u8] {
+                self.as_bytes()
+            }
+        }
+
+        /// Bytes in memory read (or written) from a position, as a file's
+        /// would be (Rust's `Cursor`).
+        pub struct Cursor<T> {
+            inner: T,
+            pos: u64,
+        }
+
+        impl<T> Cursor<T> {
+            pub fn new(inner: T) -> Cursor<T> {
+                Cursor { inner: inner, pos: 0 }
+            }
+            pub fn into_inner(self) -> T {
+                self.inner
+            }
+            pub fn get_ref(&self) -> &T {
+                &self.inner
+            }
+            pub fn get_mut(&mut self) -> &mut T {
+                &mut self.inner
+            }
+            pub fn position(&self) -> u64 {
+                self.pos
+            }
+            pub fn set_position(&mut self, pos: u64) {
+                self.pos = pos;
+            }
+        }
+
+        impl<T: CursorBytes> Read for Cursor<T> {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+                let bytes = self.inner.bytes_of();
+                let start = self.pos as usize;
+                let mut n = 0;
+                while n < buf.len() && start + n < bytes.len() {
+                    buf[n] = bytes[start + n];
+                    n += 1;
+                }
+                self.pos += n as u64;
+                Ok(n)
+            }
+        }
+
+        impl<T: CursorBytes> BufRead for Cursor<T> {}
+
+        impl Write for Cursor<crate::Vec<u8>> {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                for b in buf.iter() {
+                    let at = self.pos as usize;
+                    if at < self.inner.len() {
+                        self.inner[at] = *b;
+                    } else {
+                        self.inner.push(*b);
+                    }
+                    self.pos += 1;
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+    }
+
     /// Values changed through a shared reference: `Cell` and `RefCell`.
     pub mod cell {
         use crate::{Deref, DerefMut, Drop};

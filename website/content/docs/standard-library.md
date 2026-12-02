@@ -170,6 +170,10 @@ let cooldown = std::time::Duration::from_millis(1500);
 info!("{s:?} {before:?} {cooldown:?}");
 ```
 
+## Reading and writing bytes
+
+`std::io` has Rust's `Read` (`read`, `read_to_end`, `read_to_string`, `read_exact`), `BufRead` (`read_line`, `lines`) and `Write` (`write`, `flush`, `write_all`), `Write` for `Vec<u8>`, `Cursor` over a `Vec<u8>`, `&[u8]` or `String`, and `io::Error` (`new`, `other`, `kind`, `ErrorKind`) with `io::Result`. The program's own input and output and files come with the operating system's part of `std`, for programs. Not yet: `write!` to an `io::Write`, and byte-string literals (`b"text"`).
+
 ## Rc, Cell and RefCell
 
 `std::rc::Rc` shares a value: `Rc::clone(&rc)` makes another owner, `Rc::strong_count` counts them, and the value is dropped with the last one. `std::cell::Cell` replaces a value through a shared reference (`get`, `set`, `replace`, `take`), and `RefCell` lends it out with Rust's rules checked as the program runs: any number of `borrow()`s or one `borrow_mut()`, and a conflict panics (`already mutably borrowed: BorrowError`). `Rc<RefCell<T>>` is shared, changeable state, as in Rust. `std::sync::Arc` is `Rc` while there's one thread. An `Rc`'s memory stays until the call that made it ends: there's no freeing allocator yet.
