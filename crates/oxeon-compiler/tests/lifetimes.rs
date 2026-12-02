@@ -92,3 +92,61 @@ fn variables_declared_without_a_value() {
         ["used binding `x` is possibly-uninitialized"]
     );
 }
+
+/// A function's body is checked against its signature: a result can only
+/// borrow the parameters its lifetime names.
+#[test]
+fn bodies_keep_to_their_lifetimes() {
+    assert_eq!(
+        errors(
+            "fn pick<'a, 'b>(a: &'a str, b: &'b str) -> &'a str { if a.len() > 1 { a } else { b } }\nfn main() {}\n"
+        ),
+        ["the result borrows `b`, but the signature doesn't say it can"]
+    );
+    // What a parameter points to has its own lifetime; `'static` goes
+    // anywhere; using a parameter without returning it is fine.
+    let src = "struct View<'a> { text: &'a str }\n\
+               impl<'a> View<'a> { fn get(&self) -> &'a str { self.text } }\n\
+               struct Noisy(&'static str);\n\
+               fn make(name: &'static str) -> Noisy { Noisy(name) }\n\
+               fn longer<'a, 'b>(a: &'a str, b: &'b str) -> &'a str { if b.len() > 0 { a } else { &a[1..] } }\n\
+               fn main() {\n\
+                   let s = String::from(\"abc\");\n\
+                   let v = View { text: &s };\n\
+                   println!(\"{} {} {}\", v.get(), make(\"n\").0, longer(&s, \"x\"));\n\
+               }\n";
+    assert_eq!(run(src), "abc n abc\n");
+}
+
+#[test]
+fn a_result_needs_something_to_borrow() {
+    assert_eq!(
+        errors(
+            "fn none() -> &str { \"x\" }\nfn both(a: &str, b: &str) -> &str { a }\nfn main() {}\n"
+        ),
+        ["missing lifetime specifier", "missing lifetime specifier"]
+    );
+}
+
+/// A borrow stored through a `&mut` argument (`v.push(&s)`) lasts as long
+/// as what it's stored in; one the signature gives a lifetime of its own
+/// (`fn feed(&mut self, s: &str)`) only lasts the call.
+#[test]
+fn borrows_stored_through_mut_references() {
+    assert_eq!(
+        errors(
+            "fn main() { let mut v: Vec<&String> = Vec::new(); { let s = String::from(\"a\"); v.push(&s); } println!(\"{}\", v.len()); }\n"
+        ),
+        ["`s` does not live long enough"]
+    );
+    let src = "struct P<'a> { last: &'a str }\n\
+               impl<'a> P<'a> { fn feed(&mut self, s: &str) -> usize { s.len() } }\n\
+               fn main() {\n\
+                   let t = String::from(\"q\");\n\
+                   let mut p = P { last: &t };\n\
+                   let n;\n\
+                   { let line = String::from(\"ab\"); n = p.feed(&line); }\n\
+                   println!(\"{} {}\", p.last, n);\n\
+               }\n";
+    assert_eq!(run(src), "q 2\n");
+}

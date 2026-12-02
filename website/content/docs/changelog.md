@@ -8,7 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
-- Lifetimes in signatures: what a call returns borrows only what its signature's lifetimes (written, or elided by Rust's rules) say, so `fn first_word(s: &str) -> &str { s.split(' ').next().unwrap_or("") }` compiles. A borrow can't outlive its variable (E0597).
+- Lifetimes in signatures: what a call returns borrows only what its signature's lifetimes (written, or elided by Rust's rules) say, so `fn first_word(s: &str) -> &str { s.split(' ').next().unwrap_or("") }` compiles. A borrow can't outlive its variable (E0597), stored through a `&mut` argument (`v.push(&s)`) too. A function's body is checked against its lifetimes (returning a parameter the return type's lifetime doesn't name is an error), and a result with nothing to borrow from is E0106.
 - `let x;` then `x = ..` once: the first assignment initializes it, without `mut`. Fixed: it was "cannot assign twice". Using it before it's assigned on every path is E0381.
 - A mod's paths into Bevy reach the game's types: `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` work as the bare names do. Before, an explicit import made the type unknown.
 - Supertraits: `trait Greeter: Named`, with `Named`'s methods through a `T: Greeter` bound and in `Greeter`'s default methods, and an error for an impl of `Greeter` without one of `Named`. `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust.

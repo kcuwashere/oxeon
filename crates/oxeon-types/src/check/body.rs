@@ -241,6 +241,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     pub(super) fn check_fn(&mut self, f: &ast::FnItem, body: &ast::Block) {
+        if let Some(span) = self.t.missing_lifetime(&f.sig) {
+            let what = if f.sig.params.is_empty() && f.sig.self_param.is_none() {
+                "this function's return type has a borrowed value, but there's no value for it to be borrowed from"
+            } else {
+                "this function's return type has a borrowed value, but the signature doesn't say which parameter it's borrowed from"
+            };
+            self.diagnostics.push(
+                Diagnostic::error("missing lifetime specifier", span)
+                    .with_code("E0106")
+                    .with_note(what)
+                    .with_help("name a lifetime: `fn f<'a>(x: &'a str, y: &str) -> &'a str`, or `&'static str` for text in the program"),
+            );
+        }
         if let Some(sp) = &f.sig.self_param {
             let ty = match &sp.kind {
                 ast::SelfKind::Value(_) => self.self_ty.clone(),

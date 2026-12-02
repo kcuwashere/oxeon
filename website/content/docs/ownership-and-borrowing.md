@@ -108,8 +108,10 @@ Different from Rust, for now:
 
 - **What a call returns borrows what its signature says.** `fn longest<'a>(a: &'a str, b: &'a str) -> &'a str` borrows both arguments; `fn pick<'a, 'b>(a: &'a str, b: &'b str) -> &'a str` only `a`. Left out, lifetimes follow Rust's elision rules: a result borrows `&self`, or the only reference parameter, and `fn next(&mut self) -> Option<Self::Item>` doesn't borrow the iterator itself.
 - **A borrow can't outlive its variable** (E0597): `let w; { let s = String::from("a"); w = &s; } println!("{}", w);` is an error, at the end of `s`'s block.
+- **A borrow stored through `&mut`** (`v.push(&s)`) lasts as long as what it's stored in. A reference parameter whose lifetime is elided (`fn feed(&mut self, s: &str)`) only lasts the call.
+- **A function's body keeps to its signature:** in `fn pick<'a, 'b>(a: &'a str, b: &'b str) -> &'a str`, returning `b` is an error. A result with an elided lifetime and nothing to borrow it from (`fn f(a: &str, b: &str) -> &str`) is E0106.
 - **`let x;`** declares a variable to assign later: its first assignment on each path initializes it (no `mut` needed), a second is an error, and using it before it's assigned on every path is E0381.
 
 ## Not yet
 
-A function's own body isn't checked against its lifetimes yet (returning `b` from `pick` above isn't refused), and a returned reference without a lifetime to borrow from isn't E0106.
+Lifetime bounds (`'a: 'b`, `T: 'a`) and higher-ranked ones (`for<'a>`) aren't checked, and a struct's own lifetimes aren't compared between its fields and its uses beyond what a function's signature says.

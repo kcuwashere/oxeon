@@ -314,6 +314,8 @@ pub struct Body {
     /// statement it comes before, and the end's span. A borrow of it can't
     /// be used after (E0597).
     pub dead: Vec<(Local, BasicBlock, usize, Span)>,
+    /// The function this is the body of, when it's a named one.
+    pub def: Option<DefId>,
 }
 
 #[derive(Debug, Clone)]

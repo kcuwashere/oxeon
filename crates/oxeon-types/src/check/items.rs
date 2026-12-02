@@ -56,6 +56,7 @@ impl<'a> Tables<'a> {
             supertraits: HashMap::default(),
             adt_lifetimes: HashSet::default(),
             result_borrows: HashMap::default(),
+            stores_into: HashMap::default(),
             proj_bounds: HashMap::default(),
             assoc_type_bounds: HashMap::default(),
             pending_proj: Vec::new(),
@@ -758,6 +759,9 @@ impl Collect<'_, '_> {
             let borrows = self.tables.result_borrows(&f.sig);
             if borrows.iter().any(|b| !b) {
                 self.tables.result_borrows.insert(def, borrows);
+            }
+            if let Some(stores) = self.tables.stores_into(&f.sig) {
+                self.tables.stores_into.insert(def, stores);
             }
             let info = FnInfo {
                 sig: f.sig.clone(),

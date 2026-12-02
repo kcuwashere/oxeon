@@ -232,7 +232,9 @@ pub fn build_fn(cx: &Context, f: &ast::FnItem) -> Result<Body> {
         params.push((def, ty.clone()));
     }
     let ret = return_type(f, res, types);
-    build(cx, body, &params, ret, &HashMap::default())
+    let mut body = build(cx, body, &params, ret, &HashMap::default())?;
+    body.def = def_named(res, &f.sig.name);
+    Ok(body)
 }
 
 /// A function's return type: as written, or as the type checker lowered it
@@ -412,6 +414,7 @@ impl<'a> Builder<'a> {
             locals: self.locals,
             arg_count,
             uninit: self.uninit,
+            def: None,
             dead: self.dead,
             blocks: self
                 .blocks

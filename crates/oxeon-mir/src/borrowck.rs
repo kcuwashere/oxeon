@@ -97,6 +97,7 @@ impl Checker<'_> {
         self.check_initialized(&reachable, &accesses);
         self.check_moves(&reachable, &accesses);
         self.check_borrows(&reachable, &accesses);
+        self.check_lifetimes(&reachable);
         self.errors
     }
 
@@ -712,6 +713,32 @@ impl Checker<'_> {
         }
         let carriers = self.carriers(&loans, reachable);
         let live = self.liveness(reachable, accesses);
+        // The blocks reachable from each block's successors: a loan only
+        // matters where its borrow may have happened before.
+        let n = self.body.blocks.len();
+        let mut after_block: Vec<Vec<bool>> = vec![vec![false; n]; n];
+        for (b, seen) in after_block.iter_mut().enumerate() {
+            let mut todo: Vec<usize> = self.body.blocks[b]
+                .terminator
+                .successors()
+                .iter()
+                .map(|s| s.index())
+                .collect();
+            while let Some(x) = todo.pop() {
+                if !seen[x] {
+                    seen[x] = true;
+                    todo.extend(
+                        self.body.blocks[x]
+                            .terminator
+                            .successors()
+                            .iter()
+                            .map(|s| s.index()),
+                    );
+                }
+            }
+        }
+        let reaches =
+            |at: Loc, loc: Loc| (at.0 == loc.0 && loc.1 > at.1) || after_block[at.0][loc.0];
 
         for (l, loan) in loans.iter().enumerate() {
             // A reference to a local mustn't outlive the function.
@@ -744,7 +771,10 @@ impl Checker<'_> {
                     continue;
                 }
                 for (l, loan) in loans.iter().enumerate() {
-                    if loan.at == *loc || !overlaps(&loan.place, &a.place) {
+                    if loan.at == *loc
+                        || !overlaps(&loan.place, &a.place)
+                        || !reaches(loan.at, *loc)
+                    {
                         continue;
                     }
                     // Using the loan's own reference isn't a conflict.
@@ -805,6 +835,7 @@ impl Checker<'_> {
             for (l, loan) in loans.iter().enumerate() {
                 // (Returning it is reported as such.)
                 if loan.place.local != *local
+                    || !reaches(loan.at, (b, *at))
                     || carriers[l].contains(local)
                     || carriers[l].contains(&Local::RETURN)
                     || !carriers[l].iter().any(|c| live_before.contains(c))
@@ -818,6 +849,107 @@ impl Checker<'_> {
                         .with_label(*end, format!("`{what}` is dropped here, while still borrowed"))
                         .with_note(format!("the borrow is used later, after the end of the block `{what}` is declared in"))
                         .with_help(format!("declare `{what}` in the outer block, so it lives as long as the borrow")),
+                );
+            }
+        }
+    }
+
+    /// A reference parameter the signature doesn't tie to the result
+    /// (`b` in `fn pick<'a, 'b>(a: &'a str, b: &'b str) -> &'a str`) can't
+    /// be returned, or anything borrowed through it.
+    fn check_lifetimes(&mut self, reachable: &[bool]) {
+        let Some(borrows) = self
+            .body
+            .def
+            .and_then(|d| self.types.result_borrows.get(&d))
+        else {
+            return;
+        };
+        if !self.may_hold_reference(self.body.local_ty(Local::RETURN)) {
+            return;
+        }
+        // How the parameter's own borrow moves: through copies of the
+        // reference, reborrows (`&*b`, `&b.x`), and calls whose result
+        // borrows that argument. A reference read from behind it (`self.text`)
+        // has its own, inner lifetime.
+        let outer = |op: &Operand| match op {
+            Operand::Copy(p) if !p.projection.contains(&Projection::Deref) => Some(p.local),
+            _ => None,
+        };
+        let mut flows: Vec<(Local, Vec<Local>)> = Vec::new();
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for Statement::Assign(dest, rvalue) in &block.statements {
+                let from: Vec<Local> = match rvalue {
+                    Rvalue::Use(op) | Rvalue::Cast(op, _) => outer(op).into_iter().collect(),
+                    Rvalue::MakeDyn { value, .. } => outer(value).into_iter().collect(),
+                    Rvalue::Aggregate(_, fields) => {
+                        fields.iter().filter_map(|(_, op)| outer(op)).collect()
+                    }
+                    Rvalue::Ref(_, place) if self.through_reference(place).is_some() => {
+                        vec![place.local]
+                    }
+                    _ => Vec::new(),
+                };
+                if !from.is_empty() {
+                    flows.push((dest.local, from));
+                }
+            }
+            match &block.terminator {
+                Terminator::Call {
+                    func, args, dest, ..
+                } => {
+                    let tied = self.types.result_borrows.get(func);
+                    let from = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| tied.is_none_or(|t| t.get(*i).copied().unwrap_or(true)))
+                        .filter_map(|(_, a)| outer(a))
+                        .collect();
+                    flows.push((dest.local, from));
+                }
+                Terminator::CallClosure { args, dest, .. }
+                | Terminator::CallDyn { args, dest, .. }
+                | Terminator::Intrinsic { args, dest, .. } => {
+                    flows.push((dest.local, args.iter().filter_map(outer).collect()));
+                }
+                _ => {}
+            }
+        }
+        // (Only a value that can hold a reference holds a borrow.)
+        flows.retain(|(dest, _)| self.may_hold_reference(self.body.local_ty(*dest)));
+        for (i, tied) in borrows.clone().into_iter().enumerate() {
+            let param = Local(i as u32 + 1);
+            if tied || !matches!(self.body.local_ty(param), Ty::Ref(..)) {
+                continue;
+            }
+            let mut holders: HashSet<Local> = HashSet::from_iter([param]);
+            let mut changed = true;
+            while changed {
+                changed = false;
+                for (dest, from) in &flows {
+                    if !holders.contains(dest) && from.iter().any(|f| holders.contains(f)) {
+                        holders.insert(*dest);
+                        changed = true;
+                    }
+                }
+            }
+            if holders.contains(&Local::RETURN) {
+                let name = self.body.locals[param.index()]
+                    .name
+                    .clone()
+                    .unwrap_or_default();
+                let span = self.body.locals[param.index()].span.unwrap_or_default();
+                self.error(
+                    Diagnostic::error(
+                        format!("the result borrows `{name}`, but the signature doesn't say it can"),
+                        span,
+                    )
+                    .with_code("lifetime_mismatch")
+                    .with_note(format!("`{name}`'s lifetime isn't in the return type, so callers may drop what it borrows while the result is still used"))
+                    .with_help(format!("give `{name}` the return type's lifetime (`&'a`), or return something else")),
                 );
             }
         }
@@ -948,6 +1080,33 @@ impl Checker<'_> {
                     flows.push((dest.local, roots(&mut args.iter())));
                 }
                 _ => {}
+            }
+            // `v.push(&x)`: what's passed may be stored in what a `&mut`
+            // argument points to (unless its signature gives it a lifetime
+            // of its own).
+            if let Terminator::Call { func, args, .. } = &block.terminator
+                && let Some(stores) = self.types.stores_into.get(func)
+            {
+                for (i, a) in args.iter().enumerate() {
+                    let Some(r) = roots(&mut std::iter::once(a)).first().copied() else {
+                        continue;
+                    };
+                    if !matches!(self.body.local_ty(r), Ty::Ref(true, _)) {
+                        continue;
+                    }
+                    let Some(target) = pointee.get(&r).copied() else {
+                        continue;
+                    };
+                    let from: Vec<Local> = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(j, _)| *j != i && stores.get(*j).copied().unwrap_or(true))
+                        .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
+                        .collect();
+                    if !from.is_empty() {
+                        flows.push((target, from));
+                    }
+                }
             }
         }
         // A loan can only be held by a value whose type can contain a
