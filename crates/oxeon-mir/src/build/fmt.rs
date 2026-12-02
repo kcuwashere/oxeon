@@ -517,7 +517,8 @@ impl Builder<'_> {
         // The placeholder's spec, for `f.width()`, `f.pad(..)` and the like.
         let with_spec = self.method_of(formatter, "with_spec")?;
         let usize_ty = Ty::Int(IntTy::Usize);
-        let none = u64::MAX as u128;
+        // `usize::MAX` (on wasm32), the library's "none".
+        let none = u32::MAX as u128;
         let align = match spec.align {
             None => 0,
             Some(format::Align::Left) => 1,

@@ -1,0 +1,56 @@
+//! Mistakes that are errors, as in Rust: an unknown method on the
+//! library's types, calling what isn't a function (E0618), a literal out
+//! of its type's range (`overflowing_literals`), and an `if` without `else`
+//! used as a value (E0317).
+
+fn errors(src: &str) -> Vec<String> {
+    match oxeon_compiler::compile(src) {
+        Ok(_) => Vec::new(),
+        Err(e) => e.into_iter().map(|d| d.message).collect(),
+    }
+}
+
+#[test]
+fn unknown_methods_on_text_are_errors() {
+    assert_eq!(
+        errors("fn main() { let n = \"a\".foo(); }\n"),
+        ["no method named `foo` found for `str`"]
+    );
+    assert!(errors("fn main() { let s = \"a\".to_string(); let n: i32 = \"5\".parse().unwrap(); println!(\"{} {}\", s, n); }\n").is_empty());
+}
+
+#[test]
+fn calling_what_isnt_a_function() {
+    assert_eq!(
+        errors("fn main() { let b = 5; b(); }\n"),
+        ["expected function, found `i32`"]
+    );
+}
+
+#[test]
+fn literals_out_of_range() {
+    assert_eq!(
+        errors(
+            "fn main() { let d: u8 = 300; let e: i8 = -129; let f = 256u8; println!(\"{} {} {}\", d, e, f); }\n"
+        ),
+        [
+            "literal out of range for `u8`",
+            "literal out of range for `i8`",
+            "literal out of range for `u8`"
+        ]
+    );
+    assert!(errors("fn main() { let a: i8 = -128; let b: u8 = 255; let c = 4_000_000_000u32; let h: u32 = 0x9E37_79B9; println!(\"{} {} {} {}\", a, b, c, h); }\n").is_empty());
+}
+
+#[test]
+fn an_if_without_else_used_as_a_value() {
+    assert_eq!(
+        errors("fn main() { let c = true; let x: i32 = if c { 1 }; }\n"),
+        ["`if` may be missing an `else` clause"]
+    );
+    // As a statement, it's a value where `()` is expected.
+    assert_eq!(
+        errors("fn main() { if true { 1 } let y = 2; }\n"),
+        ["mismatched types: expected `()`, found `{integer}`"]
+    );
+}

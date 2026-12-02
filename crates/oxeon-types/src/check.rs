@@ -1032,6 +1032,12 @@ struct FnCx<'t, 'a> {
     /// that are integer literals without a suffix (`2`).
     simple: HashSet<Span>,
     int_literals: HashSet<Span>,
+    /// Every integer literal's value, and whether it's negated (`-129`),
+    /// to check it fits its type.
+    literal_values: Vec<(Span, u128, bool)>,
+    /// The expression being checked has an expected type (not `()`): an
+    /// `if` without `else` then has no value when false (E0317).
+    value_wanted: bool,
     /// What set the type a value is being compared with: a label at it
     /// for a mismatch (the return type, a `let`'s annotation, a parameter).
     cause: Option<(Span, String)>,

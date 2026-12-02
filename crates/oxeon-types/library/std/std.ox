@@ -47,7 +47,7 @@ pub mod std {
         impl Formatter {
             /// An empty one, for a plain `{}`.
             pub fn new() -> Formatter {
-                Formatter::with_spec(18446744073709551615, 18446744073709551615, ' ', 0, false, false)
+                Formatter::with_spec(usize::MAX, usize::MAX, ' ', 0, false, false)
             }
             /// An empty one for a placeholder's spec (the compiler makes one
             /// for each value it formats with your `fmt`).
@@ -56,11 +56,11 @@ pub mod std {
             }
             /// The placeholder's width: 8 for `{:8}`.
             pub fn width(&self) -> Option<usize> {
-                if self.width == 18446744073709551615 { None } else { Some(self.width) }
+                if self.width == usize::MAX { None } else { Some(self.width) }
             }
             /// The placeholder's precision: 2 for `{:.2}`.
             pub fn precision(&self) -> Option<usize> {
-                if self.precision == 18446744073709551615 { None } else { Some(self.precision) }
+                if self.precision == usize::MAX { None } else { Some(self.precision) }
             }
             /// The character padding fills with (a space unless `{:*>8}`).
             pub fn fill(&self) -> char {
@@ -90,13 +90,13 @@ pub mod std {
                 let mut count = 0;
                 let mut text = crate::String::new();
                 for c in s.chars() {
-                    if self.precision != 18446744073709551615 && count == self.precision {
+                    if self.precision != usize::MAX && count == self.precision {
                         break;
                     }
                     text.push(c);
                     count += 1;
                 }
-                let missing = if self.width != 18446744073709551615 && self.width > count {
+                let missing = if self.width != usize::MAX && self.width > count {
                     self.width - count
                 } else {
                     0

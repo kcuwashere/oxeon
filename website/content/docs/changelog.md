@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- New errors, as in Rust: an unknown method on text (`"a".foo()`, as on numbers and collections already), calling what isn't a function (E0618), an integer literal out of its type's range (`let d: u8 = 300;`, `overflowing_literals`), and an `if` without `else` used as a value (E0317).
 - Fixes for common mistakes, which the editor offers as quick fixes: `.to_string()` for text where a `String` is expected, `&` for a `String` where a `&str` is, `2.0` for `2` where a float is, `.clone()` where a value was moved before it's used, and the missing arms of a `match` (as `todo!()`). A moved value's advice no longer says to derive `Copy` on types that can't.
 - Errors point at their cause: a mismatched type at the annotation, the return type, the parameter, the field or the first `if` branch that said which type; a wrong number of arguments at the function's definition (and only that error, not one per argument); a borrow conflict at where the borrow is used later too.
 - Borrow errors aren't hidden any more: every function that type-checked is borrow-checked, whatever errors other functions have, and so is a function using something the file doesn't define (a game's name in a mod). Formatting macros borrow their arguments, so a moved value printed is "borrow of moved value", as in Rust.

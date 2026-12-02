@@ -19,6 +19,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         {
             self.expected_closure = Some((ps, *r));
         }
+        self.value_wanted = expected
+            .as_ref()
+            .is_some_and(|t| !matches!(self.shallow(t), Ty::Unit));
         self.branches = expected.filter(|t| self.is_coercion_target(t));
         if matches!(
             e.kind,
@@ -36,6 +39,34 @@ impl<'t, 'a> FnCx<'t, 'a> {
             && l.text.bytes().all(|b| b.is_ascii_digit() || b == b'_')
         {
             self.int_literals.insert(e.span);
+        }
+        // Integer literals, and negated ones (`-129`), to check they fit.
+        let negated = matches!(
+            &e.kind,
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                ..
+            }
+        );
+        let literal = match &e.kind {
+            ExprKind::Lit(l) => Some((e.span, l)),
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } => match &expr.kind {
+                ExprKind::Lit(l) => Some((expr.span, l)),
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((span, l)) = literal
+            && l.kind == LitKind::Int
+            && let Some(v) = oxeon_syntax::lit::parse_int(&l.text)
+            // (The literal itself, after its `-`: already recorded.)
+            && !self.literal_values.iter().any(|(s, _, n)| *s == span && *n)
+        {
+            self.literal_values.retain(|(s, ..)| *s != span);
+            self.literal_values.push((span, v, negated));
         }
         let ty = self.expr_inner(e);
         self.expr_types.push((e.span, ty.clone()));
@@ -227,6 +258,24 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let params: Vec<Ty> = inputs.iter().map(|t| self.lower(t)).collect();
                         let ret = output.as_ref().map_or(Ty::Unit, |t| self.lower(t));
                         self.call_with(&params, ret, args, e.span)
+                    }
+                    // `let b = 5; b();`: calling what isn't a function (E0618).
+                    t if self.not_a_function(&t) => {
+                        let shown = self.describe(&self.finalize(&t));
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                format!("expected function, found `{shown}`"),
+                                func.span,
+                            )
+                            .with_code("E0618")
+                            .with_note(
+                                "only functions, closures and function pointers can be called",
+                            ),
+                        );
+                        for a in args {
+                            self.expr(a);
+                        }
+                        Ty::Unknown
                     }
                     _ => {
                         // `Vec3::neww(..)`: a type without that function.
@@ -606,7 +655,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             // aren't modeled yet: no error for those types.
                             Ty::Adt(d, _) if self.t.res.reflect_types.contains(d) => None,
                             Ty::Adt(d, _) => Some(*d),
-                            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
+                            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => {
                                 self.t.primitive(&base)
                             }
                             _ => None,
@@ -800,6 +849,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Ty::Unknown
             }
             ExprKind::If { cond, then, else_ } => {
+                let value_wanted = self.value_wanted;
                 let c = self.expr(cond);
                 self.coerce(&c, &Ty::Bool, cond.span);
                 if let (Some(expected), Some(else_)) = (&branches, else_) {
@@ -839,6 +889,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     None => {
                         let span = then.tail().map_or(then.span, |t| t.span);
+                        // `let x = if c { 1 };`: a value, but none when `c`
+                        // is false (E0317).
+                        let found = self.shallow(&then_ty);
+                        if value_wanted
+                            && !matches!(found, Ty::Unit | Ty::Never | Ty::Unknown)
+                            && !(matches!(found, Ty::Infer(v) if self.vars[v as usize].0 == VarKind::General))
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error("`if` may be missing an `else` clause", e.span)
+                                    .with_code("E0317")
+                                    .with_label(span, "this is the `if`'s value")
+                                    .with_note("an `if` without `else` has no value when its condition is false")
+                                    .with_help("add an `else` with a value of the same type"),
+                            );
+                            return Ty::Unknown;
+                        }
                         self.coerce(&then_ty, &Ty::Unit, span);
                         Ty::Unit
                     }
@@ -1032,6 +1098,84 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.diverges = saved;
         let lp = self.loops.pop().expect("pushed above");
         (lp.broke, if lp.broke { lp.break_ty } else { Ty::Unit })
+    }
+
+    /// A value that can't be called: a number, `bool`, `char`, text, a
+    /// tuple, an array, a struct or enum value.
+    fn not_a_function(&self, t: &Ty) -> bool {
+        match t {
+            Ty::Int(_)
+            | Ty::Float(_)
+            | Ty::Bool
+            | Ty::Char
+            | Ty::Str
+            | Ty::Tuple(_)
+            | Ty::Array(..)
+            | Ty::Adt(..) => true,
+            Ty::Infer(v) => matches!(self.vars[*v as usize].0, VarKind::Int | VarKind::Float),
+            _ => false,
+        }
+    }
+
+    /// Integer literals that don't fit their type (Rust's deny-by-default
+    /// `overflowing_literals`): `let d: u8 = 300;`, `-129i8`.
+    pub(super) fn literal_overflows(&self) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        for (span, value, negated) in &self.literal_values {
+            let Some((_, ty)) = self.expr_types.iter().find(|(s, _)| s == span) else {
+                continue;
+            };
+            // Only a type something decided, not the `i32` a literal
+            // defaults to (it may go to what isn't known).
+            let Ty::Int(t) = self.deep(ty) else {
+                continue;
+            };
+            let bits = match t {
+                IntTy::I8 | IntTy::U8 => 8,
+                IntTy::I16 | IntTy::U16 => 16,
+                IntTy::I32 | IntTy::U32 | IntTy::Isize | IntTy::Usize => 32,
+                IntTy::I64 | IntTy::U64 => 64,
+                IntTy::I128 | IntTy::U128 => 128,
+            };
+            let signed = matches!(
+                t,
+                IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128 | IntTy::Isize
+            );
+            let (min, max): (i128, u128) = if signed {
+                (-(1i128 << (bits - 1).min(127)), (1u128 << (bits - 1)) - 1)
+            } else {
+                (
+                    0,
+                    if bits == 128 {
+                        u128::MAX
+                    } else {
+                        (1u128 << bits) - 1
+                    },
+                )
+            };
+            let fits = if *negated {
+                signed && *value <= (min.unsigned_abs())
+            } else {
+                *value <= max
+            };
+            if !fits {
+                let name = Ty::Int(t).display(self.t.res);
+                let shown = if *negated {
+                    format!("-{value}")
+                } else {
+                    value.to_string()
+                };
+                out.push(
+                    Diagnostic::error(format!("literal out of range for `{name}`"), *span)
+                        .with_code("overflowing_literals")
+                        .with_note(format!(
+                            "the literal `{shown}` doesn't fit into the type `{name}`, whose range is `{min}..={max}`"
+                        ))
+                        .with_help("use a wider type, or a value in range"),
+                );
+            }
+        }
+        out
     }
 
     pub(super) fn lit(&mut self, lit: &ast::Lit) -> Ty {
