@@ -4,9 +4,7 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-## Unreleased
-
-Merged, not yet released:
+## 0.0.12 (VS Code extension 0.0.12)
 
 - Security: a mod compiled ahead of time (a `.wasm` asset) is checked more closely, as its metadata can be made up. A layout that contains itself, or nests more than 16 deep, is refused when it loads (the game walked layouts recursively, and could overflow its stack). The rows a system's data takes are limited to what the mod's memory can hold before the game makes room for them (a made-up row size made it try to allocate gigabytes). A message renders to at most 1 MiB, however long a list the module says it holds (a made-up length kept the game rendering).
 - `std::fs` for programs, in the directories granted with `fs = { read = [..], write = [..] }` (or `--fs-read`, `--fs-write`): `read_to_string`, `read`, `write`, `create_dir_all`, `remove_file`, `rename`, `metadata`, `File`, `OpenOptions`, and `io::BufReader`/`BufWriter`. A path outside the granted directories is `PermissionDenied`.

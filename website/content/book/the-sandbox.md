@@ -6,7 +6,7 @@ Every Oxeon program runs in a sandbox. That's true of a mod in a game and of a p
 
 ## What a program can reach
 
-An Oxeon program is compiled to WebAssembly and runs in its own instance, with its own memory. It can't read or write anything outside that memory. It can't open files, use the network or read the clock. It reaches the world only through the host (the game, or the `oxeon` command), which offers a short list of **capabilities**:
+An Oxeon program is compiled to WebAssembly and runs in its own instance, with its own memory. It can't read or write anything outside that memory. Unless it's granted them, it can't open files, use the network or read the clock. It reaches the world only through the host (the game, or the `oxeon` command), which offers a short list of **capabilities**:
 
 | Capability | Lets the program | Used by |
 |---|---|---|
@@ -22,6 +22,14 @@ All of them are allowed by default. A program that uses one that's denied doesn'
 $ oxeon run --deny random
 error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
+
+A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, and directories to read or write with `std::fs`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
+
+```sh
+oxeon run tool.ox --allow log,stdin,args --fs-read data -- data/in.txt
+```
+
+A path outside the granted directories is `PermissionDenied`, as the operating system would say. [Runtime capabilities](/docs/latest/capabilities/#the-operating-system-for-programs) lists them all.
 
 ## Limits
 
@@ -86,6 +94,8 @@ fuel = 50_000_000
 max_memory = "16MiB"
 seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]
+env = ["HOME"]               # environment variables it may read
+fs = { read = ["data"], write = ["out"] }
 ```
 
 `oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `Oxeon.toml` applies to every member that doesn't have its own.
@@ -94,7 +104,7 @@ A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabi
 
 ## Summary
 
-- A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.
+- A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied. A program, not a mod, can be granted its arguments, input, the clock, environment variables and directories.
 - Fuel and a memory cap bound what a run can use.
 - A failing program stops by itself. A failing mod's call changes nothing; by default, a panic panics the game and any other failure stops the mod.
 - `[sandbox]` in `Oxeon.toml` sets all of this for a package.

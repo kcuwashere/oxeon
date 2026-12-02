@@ -18,7 +18,7 @@
 
 In a package, the commands need no file. In a workspace, they work on every member, and `-p NAME` picks one. Given a file instead, they work on that file and the modules it declares: `oxeon check mods/regen.ox` checks a mod, and `oxeon run math.ox fib 10` calls `fib(10)` and prints what it returns.
 
-`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`), `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
+`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--env`, `--fs-read`, `--fs-write`, `--stats`), arguments after `--` go to the program, `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
 
 ## The editor
 
