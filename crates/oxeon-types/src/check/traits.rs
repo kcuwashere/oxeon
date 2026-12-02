@@ -183,6 +183,89 @@ impl<'a> Tables<'a> {
 }
 
 impl<'t, 'a> FnCx<'t, 'a> {
+    /// The method `name` of a blanket impl (`impl<T: Display> Shout for
+    /// T`) whose bounds `ty` meets.
+    pub(super) fn blanket_method(&self, ty: &Ty, name: &str) -> Option<DefId> {
+        if matches!(ty, Ty::Param(_) | Ty::Infer(_) | Ty::Unknown) {
+            return None;
+        }
+        self.t.trait_impls.iter().find_map(|imp| {
+            let Ty::Param(g) = &imp.self_ty else {
+                return None;
+            };
+            // The impl's method, or the trait's default.
+            let m = imp
+                .methods
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, m)| *m)
+                .or_else(|| self.t.method(imp.trait_, name))?;
+            (imp.generics.contains(g) && self.meets_bounds(ty, *g, 0)).then_some(m)
+        })
+    }
+
+    /// Whether `ty` meets the bounds on the impl parameter `g`.
+    fn meets_bounds(&self, ty: &Ty, g: DefId, depth: u32) -> bool {
+        self.t
+            .trait_bounds
+            .get(&g)
+            .into_iter()
+            .flatten()
+            .all(|tr| self.implements(ty, *tr, depth))
+    }
+
+    /// Whether `ty` implements the trait `tr`: an impl of it for `ty`'s
+    /// type, a bound saying so, `Debug`/`Display` by what prints, or a
+    /// blanket impl whose bounds it meets.
+    pub(super) fn implements(&self, ty: &Ty, tr: DefId, depth: u32) -> bool {
+        if depth > 4 {
+            return false;
+        }
+        let ty = self.deep(ty);
+        let kind = if Some(tr) == self.t.debug_def {
+            Some(format::Kind::Debug)
+        } else if Some(tr) == self.t.display_def {
+            Some(format::Kind::Display)
+        } else {
+            None
+        };
+        if let Some(kind) = kind {
+            return self.t.printable(&ty, kind).is_ok();
+        }
+        let owner = match &ty {
+            Ty::Adt(d, _) => Some(*d),
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => self.t.primitive(&ty),
+            Ty::Ref(_, inner) => return self.implements(inner, tr, depth),
+            Ty::Param(_) | Ty::Assoc(..) => return self.t.bounds_of(&ty).contains(&tr),
+            _ => None,
+        };
+        // `i32: Into<i64>` from `impl From<i32> for i64`.
+        if self.t.res.def(tr).name == "Into"
+            && self.t.trait_impls.iter().any(|i| {
+                self.t.res.def(i.trait_).name == "From"
+                    && i.trait_args
+                        .first()
+                        .is_some_and(|a| super::match_ty(a, &ty, &mut HashMap::default()))
+            })
+        {
+            return true;
+        }
+        if let Some(o) = owner
+            && self
+                .t
+                .res
+                .impls
+                .iter()
+                .any(|i| i.self_ty == Some(o) && i.trait_ == Some(tr))
+        {
+            return true;
+        }
+        self.t.trait_impls.iter().any(|imp| {
+            imp.trait_ == tr
+                && matches!(&imp.self_ty, Ty::Param(g) if imp.generics.contains(g) && self.meets_bounds(&ty, *g, depth + 1))
+        })
+    }
+
     /// A method's `where Self: Trait`, for the type it's called on: `rev()`
     /// on an iterator that can't give values from the back.
     pub(super) fn check_self_bounds(
@@ -487,6 +570,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                     self.t.res.def(i.trait_).name == "From"
                                         && matches!(i.trait_args.first(), Some(Ty::Adt(a, _)) if *a == d)
                                 }))
+                            // `impl<T: Display> Shout for T`.
+                            || self.implements(&ty, tr, 0)
                     }
                 };
                 if !implemented {

@@ -40,7 +40,7 @@ The survey also found compiler gaps that stop library code:
 - `Default::default()` and `T::default()` can't be called.
 - `<T as Trait>::f` doesn't parse in an expression.
 - `impl Trait` returns aren't supported.
-- There are no blanket impls, so `ToString` can't be given to every `Display` type, nor `Iterator` to `&mut I`.
+- Blanket impls work, but the library doesn't use them yet: `ToString` isn't given to every `Display` type, nor `Iterator` to `&mut I`.
 - `Drop` runs (MEMORY.md), but collections don't drop their elements or free memory yet, which `Rc` and `RefCell`'s guards need.
 - An unknown method on a prelude type is only a note in a lone file (see [DIAGNOSTICS.md](DIAGNOSTICS.md)).
 
@@ -137,7 +137,7 @@ Four checks, so one mistake doesn't open a hole:
   - calls of `Default::default()` and `T::default()`;
   - `<T as Trait>::f` in expressions;
   - `impl Trait` in return position;
-  - blanket impls (`impl<T: Display> ToString for T`, `impl<I: Iterator> Iterator for &mut I`);
+  - the library's blanket impls (`impl<T: Display> ToString for T`, `impl<I: Iterator> Iterator for &mut I`; the language has them);
   - a `Pattern` trait for `str`'s searches (`&str`, `char`, `&[char]`, closures);
   - `Drop` for `Rc` and `RefCell`'s guards;
   - `Any` with downcasting.
@@ -154,19 +154,19 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - `use std::...` resolves for all of it, and inside function bodies too;
    - a path to what `std` doesn't have is an error.
 3. **`Option` and `Result`:** the rest of their methods (done, but `unwrap_or_default`, which comes with `Default` in step 9).
-4. **Iterators** (done, but `IntoIterator`, which needs blanket impls (step 10), and `unzip`, `cycle`, `eq`/`ne`, `rposition`):
+4. **Iterators** (done, but `IntoIterator`, which blanket impls now allow, and `unzip`, `cycle`, `eq`/`ne`, `rposition`):
    - the missing adapters and consumers, and `std::iter`'s constructors;
    - `iter_mut()` as an iterator for `Vec` and slices;
    - ranges' `contains`, `is_empty`, `start` and `end`.
 5. **Numbers** (done): `checked_*`, `saturating_*`, `overflowing_*`, the Euclidean operations, byte conversions, `from_str_radix`, `total_cmp`, and `TryFrom`/`TryInto` with Rust's errors.
 6. **`Vec` and slices** (done): the missing methods; `concat` and `join`.
-7. **Text** (done, but closures as patterns, which need blanket impls):
+7. **Text** (done, but closures as patterns, which blanket impls now allow):
    - a `Pattern` trait for `str`'s searches, and the missing `str` and `String` methods;
    - `fmt::Write` for `String`;
    - `from_utf8` with its error.
 8. **Collections:** `HashMap` and `HashSet`'s missing methods, set operations, then `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, written in Oxeon.
 9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`**.
-10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait`, blanket impls (then `ToString` for every `Display` type), `Drop`, then `Rc`, `Cell`, `RefCell` and `Any::downcast_ref`.
+10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait`, blanket impls (done; next `ToString` for every `Display` type), `Drop`, then `Rc`, `Cell`, `RefCell` and `Any::downcast_ref`.
 11. **Pure `std`:** `std::io`'s traits and types (`Read`, `Write`, `BufRead`, `Cursor`, `io::Error`).
 12. **A freeing allocator for programs.** Mods keep the per-call arena.
 13. **The operating system for programs (WASI):**

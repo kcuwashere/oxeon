@@ -122,7 +122,7 @@ title = "Traits and generics"
 file = "examples/syntax/04_traits_generics.ox"
 summary = "Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon."
 status = "partial"
-works = "Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too. Not yet: returning `impl Trait` (`evens`)."
+works = "Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Not yet: returning `impl Trait` (`evens`)."
 body = '''
 A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
 

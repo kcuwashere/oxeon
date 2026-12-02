@@ -34,7 +34,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
-- **No blanket impls** (`impl<T: A> B for T`) or `impl Trait`. Supertraits and bounds on associated types work.
+- **No `impl Trait`.** Blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types work.
 
 ## Functions and closures
 

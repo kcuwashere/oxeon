@@ -484,7 +484,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .into_iter()
                         .find_map(|tr| self.t.method(tr, &method.name)),
                     _ => None,
-                };
+                }
+                // `5.shout()` with `impl<T: Display> Shout for T`.
+                .or_else(|| self.blanket_method(&base, &method.name));
                 match found {
                     Some(m) => {
                         // `x.drop()`: only scopes call destructors (E0040).
