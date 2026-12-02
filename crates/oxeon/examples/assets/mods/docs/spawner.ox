@@ -1,4 +1,8 @@
 // spawner.ox: from the Oxeon docs' practical examples.
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+
 #[derive(Resource, Default)]
 struct Spawner {
     wait: f32,

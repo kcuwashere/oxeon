@@ -1,4 +1,8 @@
 // A component the mod defines itself, stored in the game's world.
+use bevy::prelude::*;
+
+use crate::Health;
+
 #[derive(Component)]
 struct Poisoned {
     per_frame: f32,

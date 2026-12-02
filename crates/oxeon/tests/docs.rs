@@ -16,6 +16,10 @@ use oxeon::prelude::*;
 #[allow(dead_code)]
 #[path = "../examples/docs_game.rs"]
 mod docs_game;
+// The docs' mods are modules of the game too, and import its types from
+// `crate`.
+#[allow(unused_imports)]
+use docs_game::{Health, Hit, Regen, Score};
 
 fn game() -> App {
     let mut app = App::new();

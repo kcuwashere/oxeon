@@ -1,5 +1,10 @@
 // Reads the game's `Hit` messages, and tells another system about kills
 // with a message type of its own; that one reports back to the game.
+use bevy::prelude::*;
+
+use crate::{Health, Hit, Score, Scored};
+
+#[derive(Message)]
 struct Killed {
     points: u32,
 }
@@ -32,5 +37,6 @@ fn score(
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (take_hits, score).chain());
+    app.add_message::<Killed>()
+        .add_systems(Update, (take_hits, score).chain());
 }

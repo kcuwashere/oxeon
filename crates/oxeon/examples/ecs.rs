@@ -4,7 +4,11 @@
 //!
 //! ```sh
 //! cargo run -p oxeon --example ecs
+//! cargo run -p oxeon --example ecs -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -21,8 +25,19 @@ use oxeon::prelude::*;
 #[reflect(Component)]
 struct Health(f32);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "../../../examples/syntax/11_ecs.ox"]
+mod ecs_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn setup(mut commands: Commands) {
     commands.spawn((Health(50.0), Transform::default()));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("11_ecs.ox")));
 }
 
@@ -31,14 +46,14 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 fn report(
     mut reports: MessageReader<ModReport>,
     mut logs: MessageReader<ModLog>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     q: Query<&Transform>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
@@ -48,7 +63,7 @@ fn report(
     for log in logs.read() {
         println!("  {}", log.text);
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -63,21 +78,28 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                // The syntax examples, at the top of the repository.
-                file_path: "../../examples/syntax".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .expose_to_mods::<Health>()
-        .expose_to_mods::<Transform>()
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            // The syntax examples, at the top of the repository.
+            file_path: "../../examples/syntax".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Transform>()
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(Startup, setup)
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(ecs_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
