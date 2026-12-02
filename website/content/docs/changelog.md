@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Trait bounds are checked on numbers, `bool`, `char` and text too, as in Rust: `"a5b".split(5)` is an error (`Pattern` isn't implemented for integers), while the operators the language gives numbers (`T: Add<Output = T>`) meet their bounds.
 - `std::io`'s parts that need no operating system: `Read`, `Write` and `BufRead` with Rust's provided methods (`read_to_string`, `read_line`, `lines`, `write_all`, ...), `Cursor`, `Write` for `Vec<u8>`, and `io::Error` with `ErrorKind` and `io::Result`.
 - Closures and functions as patterns in `str`'s searches (`s.split(|c: char| c == ',')`, `s.trim_matches(char::is_numeric)`), and `&[char]` (any of those characters). Calling a closure through a reference, and references to values of no size (a function item), compile.
 - Collections: `BTreeMap` and `BTreeSet` (in key order, with `entry`), `VecDeque`, `BinaryHeap`; `HashSet`'s `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset`, `is_superset`, `is_disjoint` and `extend`.

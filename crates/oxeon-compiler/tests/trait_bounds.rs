@@ -123,3 +123,36 @@ fn a_conversion_needs_its_bound() {
         ["the trait `Into` isn't implemented for `C`"]
     );
 }
+
+/// Bounds are checked on numbers too: a trait no number implements is an
+/// error (an integer literal is checked as an `i32`), while the operators
+/// the language gives numbers, and their library impls, meet bounds.
+#[test]
+fn bounds_on_numbers() {
+    assert_eq!(
+        errors("fn main() { let v: Vec<&str> = \"a5b\".split(5).collect(); }\n"),
+        ["the trait `Pattern` isn't implemented for `i32`"]
+    );
+    assert_eq!(
+        errors(
+            "use std::ops::Neg;\n\
+             fn neg<T: Neg<Output = T>>(x: T) -> T { -x }\n\
+             fn main() { let _ = neg(3u8); }\n"
+        ),
+        ["the trait `Neg` isn't implemented for `u8`"]
+    );
+    let out = run(r#"
+use std::ops::Add;
+use std::fmt::Display;
+use std::str::FromStr;
+fn sum2<T: Add<Output = T> + Copy>(a: T, b: T) -> T { a + b }
+fn show<T: Display>(x: T) -> String { format!("{x}") }
+fn parse<T: FromStr>(s: &str) -> Option<T> { s.parse().ok() }
+fn total<I: Iterator<Item = u8>>(it: I) -> u32 { it.map(|x| x as u32).sum() }
+fn main() {
+    println!("{} {} {} {:?}", sum2(1, 2), sum2(1.5, 2.0), show(3u8), parse::<i64>("7"));
+    println!("{}", total(vec![1u8, 2].into_iter()));
+}
+"#);
+    assert_eq!(out, "3 3.5 3 Some(7)\n3\n");
+}
