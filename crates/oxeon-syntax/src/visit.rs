@@ -82,6 +82,13 @@ pub fn walk_macro_call<V: Visitor>(v: &mut V, mac: &MacroCall) {
             v.visit_expr(value);
             v.visit_expr(count);
         }
+        Some(MacroArgs::Matches { value, pat, guard }) => {
+            v.visit_expr(value);
+            v.visit_pat(pat);
+            if let Some(g) = guard {
+                v.visit_expr(g);
+            }
+        }
         None => {}
     }
 }

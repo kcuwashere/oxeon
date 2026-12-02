@@ -221,7 +221,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
-- [ ] Reference programs (`examples/programs/`: `wc`, `grep`, a to-do list, an HTTP client, a chat server, a service, a terminal game, a Bevy game, a tested library), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md))
+- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep` and a to-do list done; an HTTP client, a chat server, a service, a terminal game, a Bevy game, a tested library to come
 - [ ] Backtraces on panic (function names and lines), and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
@@ -239,6 +239,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] A free-list allocator for long-running programs, chosen per module (mods keep the per-call arena); `Vec`'s elements dropped with it ([MEMORY.md](MEMORY.md) step 4)
 - [ ] Fuel charged by what a loop's turn runs: the code after a loop is charged on each turn today (an upper bound)
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
+- [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `format!` of text longer than 8 KiB (or a message of more than 4,096 parts) is cut off: the host formats it, and bounds what it's sent. Format text in the module instead, so `format!` makes what Rust makes
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
@@ -268,7 +269,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
 - [x] WASI for programs (`wasmtime-wasi`, Preview 1 for core modules), with `args`, `env`, `stdin` and `clock` granted in `[sandbox]` or by `oxeon run`'s options, kept by built executables, and checked when a module loads
 - [x] `std::env`, `std::io::{stdin, stdout, stderr}`, `std::time::{Instant, SystemTime}`
-- [x] `std::fs`, with `fs` grants mapping directories in (paths as text; `std::path` and `read_dir` to come)
+- [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
+- [ ] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`
+- [ ] Calling a `Box<dyn Fn>` a function returned (`f()()`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)

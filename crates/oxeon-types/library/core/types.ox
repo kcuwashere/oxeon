@@ -708,6 +708,9 @@ impl<T> Vec<T> {
         if size == 0 { panic!("chunk size must be non-zero"); }
         iter::Chunks { ptr: self.ptr, len: self.len - self.len % size, size: size, i: 0 }
     }
+    /// The address of the first element (the library's, for code that
+    /// reads the elements' bytes).
+    pub fn __addr(&self) -> usize { self.ptr }
     /// Whether the list begins with the elements of `prefix`.
     pub fn starts_with(&self, prefix: &[T]) -> bool where T: PartialEq {
         let n = prefix.len();
@@ -1026,6 +1029,8 @@ pub fn __wasi_fd_prestat_dir_name(fd: i32, path: usize, len: usize) -> i32;
 pub fn __wasi_path_open(dirfd: i32, dirflags: u32, path: usize, path_len: usize, oflags: u32, rights_base: u64, rights_inheriting: u64, fdflags: u32, fd: usize) -> i32;
 #[wasi]
 pub fn __wasi_fd_close(fd: i32) -> i32;
+#[wasi]
+pub fn __wasi_fd_readdir(fd: i32, buf: usize, buf_len: usize, cookie: u64, bufused: usize) -> i32;
 #[wasi]
 pub fn __wasi_path_create_directory(dirfd: i32, path: usize, path_len: usize) -> i32;
 #[wasi]

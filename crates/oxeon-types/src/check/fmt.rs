@@ -89,6 +89,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 _ => Ty::Unit,
             };
         }
+        // `matches!(value, pattern if guard)`: whether it matches.
+        if let Some(ast::MacroArgs::Matches { value, pat, guard }) = &m.args {
+            let t = self.expr(value);
+            self.pat(pat, &t, None);
+            if let Some(g) = guard {
+                let gt = self.expr(g);
+                self.coerce(&gt, &Ty::Bool, g.span);
+            }
+            return Ty::Bool;
+        }
         let (Some(args), Some(vec)) = (&m.args, self.t.vec_def) else {
             return Ty::Unknown;
         };
@@ -114,7 +124,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.coerce(&c, &Ty::Int(IntTy::Usize), count.span);
                 self.copy_checks.push((value.span, elem.clone()));
             }
-            ast::MacroArgs::Format(_) => unreachable!("handled above"),
+            ast::MacroArgs::Format(_) | ast::MacroArgs::Matches { .. } => {
+                unreachable!("handled above")
+            }
         }
         Ty::Adt(vec, vec![elem])
     }

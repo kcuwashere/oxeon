@@ -905,6 +905,17 @@ impl Emitter<'_, '_> {
                 self.store_result(dest, s)
             }
             Intrinsic::Reinterpret(from, to) => {
+                // Values in memory of one size (`&str` as `&Path`): the
+                // same bytes.
+                if let (Class::Memory(a), Class::Memory(b)) = (self.class(from)?, self.class(to)?) {
+                    if a.size != b.size {
+                        return Err("reinterprets between types of different sizes".to_owned());
+                    }
+                    let Access::Memory { base, offset, .. } = self.access(dest)? else {
+                        return Err("reinterprets into a place it can't address".to_owned());
+                    };
+                    return self.copy_operand_to(&args[0], base, offset);
+                }
                 let (Some(a), Some(b)) = (self.scalar_of(from)?, self.scalar_of(to)?) else {
                     return Err("reinterprets a value that isn't a number".to_owned());
                 };
@@ -1452,6 +1463,34 @@ impl Emitter<'_, '_> {
                     let prefix = Place {
                         local: p.local,
                         projection: p.projection[..p.projection.len() - 1].to_vec(),
+                    };
+                    self.copy_operand_to(&Operand::Copy(prefix), base, offset)
+                }
+                // `&(*p).inner` for a `p: &Path`, a struct that only wraps
+                // an unsized value: the same address and length.
+                Rvalue::Ref(_, p)
+                    if p.projection.len() >= 2
+                        && matches!(
+                            p.projection[p.projection.len() - 2..],
+                            [Projection::Deref, Projection::Field { .. }]
+                        )
+                        && {
+                            let prefix = Place {
+                                local: p.local,
+                                projection: p.projection[..p.projection.len() - 2].to_vec(),
+                            };
+                            match self.body.place_ty(&prefix) {
+                                Ty::Ref(_, inner) | Ty::Box(inner) => {
+                                    self.lcx.unsized_core(&inner).is_some()
+                                        && matches!(*inner, Ty::Adt(..))
+                                }
+                                _ => false,
+                            }
+                        } =>
+                {
+                    let prefix = Place {
+                        local: p.local,
+                        projection: p.projection[..p.projection.len() - 2].to_vec(),
                     };
                     self.copy_operand_to(&Operand::Copy(prefix), base, offset)
                 }
