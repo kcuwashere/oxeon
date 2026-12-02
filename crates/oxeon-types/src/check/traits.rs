@@ -207,6 +207,26 @@ impl<'a> Tables<'a> {
 }
 
 impl<'t, 'a> FnCx<'t, 'a> {
+    /// `ty` as the primitive type its bounds are checked for: a number,
+    /// `bool`, `char` or `str` (behind references too), with an integer
+    /// (float) literal not yet settled as `i32` (`f64`).
+    fn primitive_for_bounds(&self, ty: &Ty) -> Option<Ty> {
+        match self.deep(ty) {
+            t @ (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) => Some(t),
+            Ty::Infer(v) => match self.vars[v as usize].0 {
+                VarKind::Int => Some(Ty::Int(IntTy::I32)),
+                VarKind::Float => Some(Ty::Float(FloatTy::F64)),
+                VarKind::General => None,
+            },
+            Ty::Ref(m, inner) => match self.deep(&inner) {
+                Ty::Str => Some(Ty::Ref(m, Box::new(Ty::Str))),
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => Some(Ty::Ref(m, inner)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// What `*x` gives through `Deref` for an `x` of type `ty` (a type, not
     /// a reference): its `Target`, if it implements `Deref`.
     pub(super) fn deref_target(&self, ty: &Ty) -> Option<Ty> {
@@ -719,6 +739,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 continue;
             };
             let ty = self.deep(&map[g]);
+            // A number, `bool`, `char` or text (or a reference to one): its
+            // impls, the operators the language gives numbers, and what
+            // prints; an integer literal not yet settled is checked as an
+            // `i32` (a float one as an `f64`), as Rust defaults them.
+            if let Some(prim) = self.primitive_for_bounds(&ty) {
+                for tr in traits {
+                    if !self.bound_applies(def, *g, tr)
+                        || self.implements(&prim, tr, 0)
+                        || builtin_operator(&prim, &self.t.res.def(tr).name)
+                    {
+                        continue;
+                    }
+                    let shown = self.finalize(&ty).display(self.t.res);
+                    let trait_name = self.t.res.def(tr).name.clone();
+                    self.diagnostics.push(
+                        Diagnostic::error(
+                            format!("the trait `{trait_name}` isn't implemented for `{shown}`"),
+                            span,
+                        )
+                        .with_code("E0277"),
+                    );
+                }
+                continue;
+            }
             let Ty::Adt(d, _) = ty else {
                 continue;
             };
@@ -893,5 +937,38 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .with_note("build the list with `push` in a loop instead")
             .with_code("vec_repeat_not_copy"),
         );
+    }
+}
+
+/// Whether the language gives `ty` (a primitive, or a reference to one)
+/// the operator trait `name`: arithmetic for numbers, bitwise operators
+/// for integers and `bool`, shifts for integers.
+fn builtin_operator(ty: &Ty, name: &str) -> bool {
+    let ty = ty.strip_refs();
+    let arith = matches!(
+        name,
+        "Add"
+            | "Sub"
+            | "Mul"
+            | "Div"
+            | "Rem"
+            | "AddAssign"
+            | "SubAssign"
+            | "MulAssign"
+            | "DivAssign"
+            | "RemAssign"
+    );
+    let bits = matches!(
+        name,
+        "BitAnd" | "BitOr" | "BitXor" | "BitAndAssign" | "BitOrAssign" | "BitXorAssign"
+    );
+    let shifts = matches!(name, "Shl" | "Shr" | "ShlAssign" | "ShrAssign");
+    match ty {
+        Ty::Int(i) => {
+            arith || bits || shifts || name == "Not" || (name == "Neg" && i.name().starts_with('i'))
+        }
+        Ty::Float(_) => arith || name == "Neg",
+        Ty::Bool => bits || name == "Not",
+        _ => false,
     }
 }
