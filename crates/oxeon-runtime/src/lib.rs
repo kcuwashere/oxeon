@@ -194,6 +194,97 @@ impl Capabilities {
     }
 }
 
+/// The module WASI Preview 1's functions are imported from.
+pub const WASI_MODULE: &str = "wasi_snapshot_preview1";
+
+/// What a program may reach of the operating system, through WASI: given
+/// per run (`[sandbox]` and `oxeon run`'s options), never to mods.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OsGrants {
+    /// The program's arguments (`std::env::args`), its name first.
+    pub args: Vec<String>,
+    /// The environment variables it can read (`std::env::var`).
+    pub env: Vec<(String, String)>,
+    /// Its input (`std::io::stdin`); without it, the input is empty.
+    pub stdin: bool,
+    /// The clocks (`std::time::Instant`, `SystemTime`).
+    pub clock: bool,
+    /// Directories mapped in (`std::fs`), each where the program sees it.
+    pub dirs: Vec<DirGrant>,
+}
+
+/// A directory a program can use, read-only or read-write.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirGrant {
+    /// Where it is on the machine.
+    pub host: std::path::PathBuf,
+    /// The path the program uses for it.
+    pub guest: String,
+    pub write: bool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// What a WASI function needs: the grant's name, whether it's granted, and
+/// what in Oxeon uses it. `None` for what every program has (output,
+/// arguments, the variables it was given).
+fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'static str)> {
+    Some(match name {
+        "fd_write" | "fd_read" | "fd_close" | "fd_fdstat_get" | "fd_seek" | "fd_tell"
+        | "fd_sync" | "proc_exit" | "args_get" | "args_sizes_get" | "environ_get"
+        | "environ_sizes_get" | "sched_yield" => return None,
+        "clock_time_get" | "clock_res_get" | "poll_oneoff" => {
+            ("clock", grants.clock, "`std::time` and sleeping")
+        }
+        n if n.starts_with("path_")
+            || n.starts_with("fd_prestat")
+            || n.starts_with("fd_filestat")
+            || n == "fd_readdir"
+            || n == "fd_renumber" =>
+        {
+            ("fs", !grants.dirs.is_empty(), "`std::fs`")
+        }
+        n if n.starts_with("sock_") => ("net", false, "`std::net` (not available yet)"),
+        _ => (
+            "an unknown part of the operating system",
+            false,
+            "what it imports",
+        ),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+/// Checks a module's WASI imports: refused for a mod (`grants` is `None`),
+/// checked against a program's grants.
+pub(crate) fn check_wasi<'a>(
+    imports: impl IntoIterator<Item = &'a str>,
+    grants: Option<&OsGrants>,
+) -> Result<(), RuntimeError> {
+    let mut denied: Vec<String> = Vec::new();
+    for name in imports {
+        let Some(grants) = grants else {
+            return Err(RuntimeError::Denied(format!(
+                "the mod uses the operating system (`{WASI_MODULE}.{name}`), which mods can't: \
+                 they reach the game only through its systems"
+            )));
+        };
+        if let Some((cap, false, what)) = wasi_need(name, grants) {
+            let line = format!("`{cap}`, which it needs for {what}");
+            if !denied.contains(&line) {
+                denied.push(line);
+            }
+        }
+    }
+    if denied.is_empty() {
+        Ok(())
+    } else {
+        Err(RuntimeError::Denied(format!(
+            "the program isn't allowed what it uses: {} (grant it in `[sandbox]` or with \
+             `oxeon run --allow`)",
+            denied.join("; ")
+        )))
+    }
+}
+
 /// The random bits a mod gets from `oxeon.random`: SplitMix64.
 #[derive(Debug, Clone)]
 pub(crate) struct Rng(u64);
@@ -800,5 +891,44 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(rt.load(&unbounded), Err(RuntimeError::Compile(_))));
+    }
+
+    /// A mod can't import WASI, whatever it's allowed: the game's runtime
+    /// never links the operating system.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn mods_never_reach_the_operating_system() {
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let wasm = wat::parse_str(
+            "(module (import \"wasi_snapshot_preview1\" \"fd_write\" \
+             (func (param i32 i32 i32 i32) (result i32))) \
+             (global (export \"oxeon_fuel\") (mut i64) (i64.const 0)))",
+        )
+        .unwrap();
+        match rt.load(&wasm) {
+            Err(RuntimeError::Denied(m)) => {
+                assert!(m.contains("mods can't"), "{m}");
+            }
+            Err(e) => panic!("{e}"),
+            Ok(_) => panic!("loaded"),
+        }
+    }
+
+    /// A program's WASI imports are checked against its grants.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn programs_need_their_grants() {
+        let grants = OsGrants::default();
+        assert!(check_wasi(["fd_write", "args_get"], Some(&grants)).is_ok());
+        let err = check_wasi(["clock_time_get", "path_open"], Some(&grants)).unwrap_err();
+        let RuntimeError::Denied(m) = err else {
+            panic!("{err}")
+        };
+        assert!(m.contains("`clock`") && m.contains("`fs`"), "{m}");
+        let clock = OsGrants {
+            clock: true,
+            ..OsGrants::default()
+        };
+        assert!(check_wasi(["clock_time_get"], Some(&clock)).is_ok());
     }
 }

@@ -49,6 +49,8 @@ fn options(extra: &[String]) -> oxeon_compiler::Options {
     }
 }
 
+// (Parsed once, so the size of the largest command doesn't matter.)
+#[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
 enum Command {
     /// Create a package in a new folder
@@ -160,6 +162,10 @@ enum Command {
         sandbox: SandboxArgs,
         #[command(flatten)]
         frames: FrameArgs,
+        /// After `--`: the function's arguments if it takes any, or else the
+        /// program's own (`std::env::args`, with the `args` capability).
+        #[arg(last = true, value_name = "PROGRAM_ARGS")]
+        program_args: Vec<String>,
     },
     /// Format the package's files, or the given ones, in place (only whitespace changes)
     ///
@@ -227,8 +233,9 @@ fn main() -> ExitCode {
             package,
             sandbox,
             frames,
+            program_args,
             ..
-        } => return project::run(package.as_deref(), sandbox, frames),
+        } => return project::run(package.as_deref(), sandbox, frames, program_args),
         _ => {}
     }
     let file = match &cli.command {
@@ -317,6 +324,7 @@ fn main() -> ExitCode {
             args,
             sandbox,
             frames,
+            program_args,
             ..
         } => match compile_file(file) {
             Ok((program, compiled)) => {
@@ -332,7 +340,38 @@ fn main() -> ExitCode {
                     print_settings(&config, config_file.as_deref());
                 }
                 let function = function.as_deref().unwrap_or("main");
-                match run(&compiled, function, &args, config, sandbox.stats, &frames) {
+                // After `--`: a function's arguments, if it takes any.
+                let takes_args = compiled
+                    .functions
+                    .iter()
+                    .any(|f| f.name == function && !f.params.is_empty());
+                let (args, program_args) = if takes_args {
+                    let mut all = args.clone();
+                    all.extend(program_args.iter().cloned());
+                    (all, Vec::new())
+                } else {
+                    (args.clone(), program_args.clone())
+                };
+                let grants = match program_grants(file, &sandbox) {
+                    Ok(g) => g,
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                let name = file
+                    .file_stem()
+                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+                let os = grants.os_grants(&name, &program_args);
+                match run(
+                    &compiled,
+                    function,
+                    &args,
+                    config,
+                    Some(&os),
+                    sandbox.stats,
+                    &frames,
+                ) {
                     Ok(output) => {
                         if let Some(output) = output {
                             println!("{output}");
@@ -495,6 +534,7 @@ fn run(
     function: &str,
     args: &[String],
     config: oxeon_runtime::RuntimeConfig,
+    os: Option<&oxeon_runtime::OsGrants>,
     stats: bool,
     frames: &FrameArgs,
 ) -> Result<Option<String>, Stop> {
@@ -533,8 +573,21 @@ fn run(
         .collect::<Result<Vec<Value>, String>>()?;
     let budget = config.fuel_per_instance;
     let runtime = Runtime::new(config).map_err(|e| e.to_string())?;
-    let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
-    let mut instance = runtime.instantiate(&module).map_err(|e| e.to_string())?;
+    // A program reaches the operating system as `os` allows.
+    let mut instance = match os {
+        Some(os) => {
+            let module = runtime
+                .load_program(&compiled.wasm, os)
+                .map_err(|e| e.to_string())?;
+            runtime
+                .instantiate_program(&module, os)
+                .map_err(|e| e.to_string())?
+        }
+        None => {
+            let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
+            runtime.instantiate(&module).map_err(|e| e.to_string())?
+        }
+    };
     // What it logs is printed as it logs it.
     let sites = std::sync::Arc::new(compiled.log_sites.clone());
     instance.set_log_sink(Some(Box::new(move |site, args| {
@@ -867,12 +920,16 @@ struct SandboxArgs {
     /// Seed for random numbers, so a run can be repeated [default: a new one each run]
     #[arg(long, value_name = "N")]
     seed: Option<u64>,
-    /// Allow only these capabilities (comma-separated)
-    #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(oxeon_runtime::Capabilities::NAMES))]
+    /// Allow only these capabilities (comma-separated); a program's
+    /// operating system too: `stdin`, `clock`, `args`
+    #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(all_capability_names()))]
     allow: Option<Vec<String>>,
     /// Deny these capabilities (comma-separated)
-    #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(oxeon_runtime::Capabilities::NAMES))]
+    #[arg(long, value_delimiter = ',', value_name = "CAPS", value_parser = clap::builder::PossibleValuesParser::new(all_capability_names()))]
     deny: Vec<String>,
+    /// An environment variable the program can read (repeatable)
+    #[arg(long = "env", value_name = "NAME")]
+    env: Vec<String>,
     /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
@@ -934,6 +991,22 @@ fn sandbox_config(
     sandbox_from(&from_file, path.as_deref(), args)
 }
 
+/// A file's program grants: from the `[sandbox]` its settings come from
+/// (see [`sandbox_config`]), then the options.
+fn program_grants(file: &std::path::Path, args: &SandboxArgs) -> Result<ProgramGrants, String> {
+    let table = match args.config.clone().or_else(|| find_config(file)) {
+        Some(p) => {
+            let text = std::fs::read_to_string(&p)
+                .map_err(|e| format!("could not read {}: {e}", p.display()))?;
+            oxeon_package::Manifest::parse(&text)
+                .map_err(|e| format!("{}: {e}", p.display()))?
+                .sandbox
+        }
+        None => oxeon_package::Sandbox::default(),
+    };
+    Ok(ProgramGrants::from(&table, args))
+}
+
 /// The sandbox from a `[sandbox]` table (in the file at `path`), then the
 /// options; `--config` replaces the table.
 fn sandbox_from(
@@ -975,11 +1048,12 @@ fn sandbox_from(
     config.random_seed = args.seed.or(from_file.seed);
     let mut caps = Capabilities::ALL;
     let set = |caps: &mut Capabilities, names: &[String], value: bool| -> Result<(), String> {
-        for name in names {
+        // (A program's operating system is granted apart: `program_grants`.)
+        for name in names.iter().filter(|n| !OS_NAMES.contains(&n.as_str())) {
             *caps.get_mut(name).ok_or_else(|| {
                 format!(
                     "unknown capability `{name}` (known: {})",
-                    Capabilities::NAMES.join(", ")
+                    all_capability_names().join(", ")
                 )
             })? = value;
         }
@@ -998,6 +1072,79 @@ fn sandbox_from(
     set(&mut caps, &args.deny, false)?;
     config.capabilities = caps;
     Ok((config, path))
+}
+
+/// A program's operating-system capabilities, off unless granted:
+/// `allow = ["stdin", "clock", "args"]` (or `--allow`).
+const OS_NAMES: [&str; 3] = ["stdin", "clock", "args"];
+
+/// The capability names `allow` and `deny` take: mods' and programs'.
+fn all_capability_names() -> Vec<&'static str> {
+    oxeon_runtime::Capabilities::NAMES
+        .into_iter()
+        .chain(OS_NAMES)
+        .collect()
+}
+
+/// What a program may reach of the operating system, by name: from its
+/// `[sandbox]` (or `--config`'s), then the options. Kept by name in a built
+/// executable, whose variables' values are read where it runs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ProgramGrants {
+    /// `stdin`, `clock`, `args`.
+    pub os: Vec<String>,
+    /// The environment variables it can read.
+    pub env: Vec<String>,
+}
+
+impl ProgramGrants {
+    /// From a `[sandbox]` table and the options.
+    pub(crate) fn from(table: &oxeon_package::Sandbox, args: &SandboxArgs) -> ProgramGrants {
+        let mut os: Vec<String> = Vec::new();
+        let grant = |names: &[String], allowed: bool, os: &mut Vec<String>| {
+            for n in names.iter().filter(|n| OS_NAMES.contains(&n.as_str())) {
+                if allowed {
+                    if !os.contains(n) {
+                        os.push(n.clone());
+                    }
+                } else {
+                    os.retain(|o| o != n);
+                }
+            }
+        };
+        grant(table.allow.as_deref().unwrap_or(&[]), true, &mut os);
+        grant(table.deny.as_deref().unwrap_or(&[]), false, &mut os);
+        if let Some(allow) = &args.allow {
+            os.retain(|o| allow.contains(o));
+            grant(allow, true, &mut os);
+        }
+        grant(&args.deny, false, &mut os);
+        let mut env = table.env.clone().unwrap_or_default();
+        env.extend(args.env.iter().cloned());
+        env.dedup();
+        ProgramGrants { os, env }
+    }
+
+    /// The grants for a run named `name` with `args` (its arguments, given
+    /// only with `args`), with the listed variables' values from here.
+    pub(crate) fn os_grants(&self, name: &str, args: &[String]) -> oxeon_runtime::OsGrants {
+        let has = |n: &str| self.os.iter().any(|o| o == n);
+        let mut all_args = vec![name.to_owned()];
+        if has("args") {
+            all_args.extend(args.iter().cloned());
+        }
+        oxeon_runtime::OsGrants {
+            args: all_args,
+            env: self
+                .env
+                .iter()
+                .filter_map(|k| std::env::var(k).ok().map(|v| (k.clone(), v)))
+                .collect(),
+            stdin: has("stdin"),
+            clock: has("clock"),
+            dirs: Vec::new(),
+        }
+    }
 }
 
 /// `--stats`: the sandbox's settings, on stderr.

@@ -533,6 +533,9 @@ pub enum Intrinsic {
     /// length shifted 32, and the top bit if it was formatted (a `String`
     /// in Rust, not a `&'static str`).
     PanicMessage,
+    /// A WASI function (`wasi_snapshot_preview1.<name>`), with the call's
+    /// arguments: programs' operating system.
+    Wasi(String),
     SizeOf(Ty),
     AlignOf(Ty),
     /// One WebAssembly instruction on values of this type (`u32`, `u64`,

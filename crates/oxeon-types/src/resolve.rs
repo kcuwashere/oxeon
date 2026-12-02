@@ -396,6 +396,9 @@ pub struct Resolution {
     /// Functions marked `#[track_caller]`: a panic in one says where it was
     /// called from.
     pub track_caller: std::collections::HashSet<DefId>,
+    /// The library's WASI imports (`#[wasi] fn __wasi_fd_write(..);`): the
+    /// function each declares, by name (`fd_write`).
+    pub wasi_fns: std::collections::HashMap<DefId, String>,
     /// `impl dyn Any { .. }`: the definition holding a trait object's own
     /// methods, by the trait's.
     pub dyn_owners: std::collections::HashMap<DefId, DefId>,
@@ -523,6 +526,7 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.out.index();
     collect_lang_items(&file.items, &mut r.out);
     collect_intrinsics(&file.items, &mut r.out);
+    collect_wasi(&file.items, &mut r.out);
     collect_track_caller(&file.items, &mut r.out);
     r.out.diagnostics.sort_by_key(|d| d.span.start);
     (r.out, r.completion)
@@ -568,6 +572,7 @@ pub fn resolve_library(items: &[Item], source: &str) -> LibraryResolution {
     r.out.index();
     collect_lang_items(items, &mut r.out);
     collect_intrinsics(items, &mut r.out);
+    collect_wasi(items, &mut r.out);
     collect_track_caller(items, &mut r.out);
     LibraryResolution {
         out: r.out,
@@ -623,6 +628,7 @@ pub fn resolve_on(library: &LibraryResolution, items: &[Item], source: &str) -> 
     for part in [before, after] {
         collect_lang_items(part, &mut r.out);
         collect_intrinsics(part, &mut r.out);
+        collect_wasi(part, &mut r.out);
         collect_track_caller(part, &mut r.out);
     }
     r.out.diagnostics.sort_by_key(|d| d.span.start);
@@ -767,7 +773,14 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                             .last()
                             .is_some_and(|s| s.ident.name == "intrinsic")
                     });
-                    if attr.is_some() || f.body.is_none() {
+                    // (`#[wasi]` declarations: see `collect_wasi`.)
+                    let wasi = item.attrs.iter().any(|a| {
+                        a.path
+                            .segments
+                            .last()
+                            .is_some_and(|s| s.ident.name == "wasi")
+                    });
+                    if !wasi && (attr.is_some() || f.body.is_none()) {
                         found.push((f, attr.map(|a| a.span)));
                     }
                 }
@@ -817,6 +830,36 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
         }
         if let Some(def) = out.def_named(&name.name, name.span) {
             out.intrinsics.insert(def, intrinsic);
+        }
+    }
+}
+
+/// Records the library's WASI imports: body-less functions marked
+/// `#[wasi]`, named `__wasi_<function>`.
+fn collect_wasi(items: &[Item], out: &mut Resolution) {
+    for item in items {
+        match &item.kind {
+            ItemKind::Fn(f)
+                if f.body.is_none()
+                    && item.attrs.iter().any(|a| {
+                        a.path
+                            .segments
+                            .last()
+                            .is_some_and(|s| s.ident.name == "wasi")
+                    }) =>
+            {
+                let name = &f.sig.name;
+                if let Some(def) = out.def_named(&name.name, name.span) {
+                    let wasi = name.name.trim_start_matches("__wasi_").to_owned();
+                    out.wasi_fns.insert(def, wasi);
+                }
+            }
+            ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    collect_wasi(items, out);
+                }
+            }
+            _ => {}
         }
     }
 }

@@ -2129,6 +2129,130 @@ pub mod std {
 
         impl<T: CursorBytes> BufRead for Cursor<T> {}
 
+        /// Reads up to `buf.len()` bytes from the file descriptor `fd`
+        /// (WASI): how many.
+        fn fd_read(fd: i32, buf: &mut [u8]) -> Result<usize> {
+            let len = buf.len();
+            let data = crate::__alloc(len + 1, 1);
+            let iov = crate::__alloc(12, 4);
+            crate::__write(iov, data as u32);
+            crate::__write(iov + 4, len as u32);
+            let errno = crate::__wasi_fd_read(fd, iov, 1, iov + 8);
+            if errno != 0 {
+                return Err(wasi_error(errno));
+            }
+            let n: u32 = crate::__read(iov + 8);
+            let mut i = 0;
+            while i < n as usize {
+                buf[i] = crate::__read(data + i);
+                i += 1;
+            }
+            Ok(n as usize)
+        }
+
+        /// Writes `buf` to the file descriptor `fd` (WASI): how many bytes.
+        fn fd_write(fd: i32, buf: &[u8]) -> Result<usize> {
+            let len = buf.len();
+            let data = crate::__alloc(len + 1, 1);
+            let mut i = 0;
+            while i < len {
+                crate::__write(data + i, buf[i]);
+                i += 1;
+            }
+            let iov = crate::__alloc(12, 4);
+            crate::__write(iov, data as u32);
+            crate::__write(iov + 4, len as u32);
+            let errno = crate::__wasi_fd_write(fd, iov, 1, iov + 8);
+            if errno != 0 {
+                return Err(wasi_error(errno));
+            }
+            let n: u32 = crate::__read(iov + 8);
+            Ok(n as usize)
+        }
+
+        /// The `io::Error` for a WASI error number.
+        pub fn wasi_error(errno: i32) -> Error {
+            let kind = match errno {
+                2 => ErrorKind::PermissionDenied,
+                8 => ErrorKind::InvalidInput,
+                20 => ErrorKind::AlreadyExists,
+                28 => ErrorKind::InvalidInput,
+                44 => ErrorKind::NotFound,
+                63 => ErrorKind::PermissionDenied,
+                76 => ErrorKind::PermissionDenied,
+                _ => ErrorKind::Other,
+            };
+            Error::new(kind, format!("{} (os error {})", kind, errno))
+        }
+
+        /// The program's input (`io::stdin()`). Without the `stdin`
+        /// capability it's empty.
+        pub struct Stdin {
+            unused: u8,
+        }
+
+        /// The program's input.
+        pub fn stdin() -> Stdin {
+            Stdin { unused: 0 }
+        }
+
+        impl Stdin {
+            /// The input, for `BufRead`'s methods (Rust's `StdinLock`).
+            pub fn lock(&self) -> Stdin {
+                Stdin { unused: 0 }
+            }
+        }
+
+        impl Read for Stdin {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+                fd_read(0, buf)
+            }
+        }
+
+        impl BufRead for Stdin {}
+
+        /// The program's output (`io::stdout()`), as `print!` writes it.
+        pub struct Stdout {
+            unused: u8,
+        }
+
+        pub fn stdout() -> Stdout {
+            Stdout { unused: 0 }
+        }
+
+        impl Stdout {
+            pub fn lock(&self) -> Stdout {
+                Stdout { unused: 0 }
+            }
+        }
+
+        impl Write for Stdout {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                fd_write(1, buf)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
+        /// The program's error output (`io::stderr()`).
+        pub struct Stderr {
+            unused: u8,
+        }
+
+        pub fn stderr() -> Stderr {
+            Stderr { unused: 0 }
+        }
+
+        impl Write for Stderr {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                fd_write(2, buf)
+            }
+            fn flush(&mut self) -> Result<()> {
+                Ok(())
+            }
+        }
+
         impl Write for Cursor<crate::Vec<u8>> {
             fn write(&mut self, buf: &[u8]) -> Result<usize> {
                 for b in buf.iter() {
@@ -2438,6 +2562,104 @@ pub mod std {
         pub use super::rc::Rc as Arc;
     }
 
+    /// The program's arguments and environment (WASI; programs only).
+    pub mod env {
+        /// The text of the NUL-terminated bytes at `p`.
+        fn c_string(p: usize) -> crate::String {
+            let mut n = 0;
+            loop {
+                let b: u8 = crate::__read(p + n);
+                if b == 0 {
+                    break;
+                }
+                n += 1;
+            }
+            crate::String::from(crate::__str_from(p, n))
+        }
+
+        /// The NUL-terminated strings a WASI `*_sizes_get` and `*_get`
+        /// pair gives.
+        fn strings(argv: bool) -> crate::Vec<crate::String> {
+            let sizes = crate::__alloc(8, 4);
+            if argv {
+                crate::__wasi_args_sizes_get(sizes, sizes + 4);
+            } else {
+                crate::__wasi_environ_sizes_get(sizes, sizes + 4);
+            }
+            let count: u32 = crate::__read(sizes);
+            let size: u32 = crate::__read(sizes + 4);
+            let ptrs = crate::__alloc(count as usize * 4 + 4, 4);
+            let buf = crate::__alloc(size as usize + 1, 1);
+            if argv {
+                crate::__wasi_args_get(ptrs, buf);
+            } else {
+                crate::__wasi_environ_get(ptrs, buf);
+            }
+            let mut out = crate::Vec::new();
+            let mut i = 0;
+            while i < count as usize {
+                let p: u32 = crate::__read(ptrs + i * 4);
+                out.push(c_string(p as usize));
+                i += 1;
+            }
+            out
+        }
+
+        /// The program's arguments, its name first (Rust's `Args`).
+        pub type Args = crate::iter::IntoIter<crate::String>;
+
+        /// The program's arguments, its name first: `env::args().skip(1)`
+        /// for the rest. (`oxeon run file.ox -- a b` gives them.)
+        pub fn args() -> Args {
+            strings(true).into_iter()
+        }
+
+        /// The environment variables the program was given, as
+        /// `(name, value)`.
+        pub fn vars() -> crate::iter::IntoIter<(crate::String, crate::String)> {
+            let mut out = crate::Vec::new();
+            for entry in strings(false) {
+                match entry.split_once('=') {
+                    Some((k, v)) => out.push((crate::String::from(k), crate::String::from(v))),
+                    None => out.push((entry.clone(), crate::String::new())),
+                }
+            }
+            out.into_iter()
+        }
+
+        /// Why `var` has no value.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub enum VarError {
+            /// The program wasn't given the variable (`env = [..]` in its
+            /// `[sandbox]` lists those it gets).
+            NotPresent,
+            NotUnicode(crate::String),
+        }
+
+        impl super::fmt::Display for VarError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match self {
+                    VarError::NotPresent => f.write_str("environment variable not found"),
+                    VarError::NotUnicode(s) => {
+                        write!(f, "environment variable was not valid unicode: {:?}", s)
+                    }
+                }
+            }
+        }
+
+        impl super::error::Error for VarError {}
+
+        /// The variable `key`'s value, if the program was given it.
+        pub fn var(key: &str) -> crate::Result<crate::String, VarError> {
+            for (k, v) in vars() {
+                if k == key {
+                    return Ok(v);
+                }
+            }
+            Err(VarError::NotPresent)
+        }
+    }
+
     /// Spans of time: `Duration`.
     pub mod time {
         /// A span of time, to the nanosecond (Rust's `Duration`).
@@ -2588,6 +2810,101 @@ pub mod std {
                 let carry = self.secs - secs * rhs as u64;
                 let nanos = (carry * 1_000_000_000 + self.nanos as u64) / rhs as u64;
                 Duration { secs: secs, nanos: nanos as u32 }
+            }
+        }
+
+        /// The time on a clock (WASI): 0 the wall clock, 1 the monotonic one.
+        fn clock_nanos(id: u32) -> u64 {
+            let out = crate::__alloc(8, 8);
+            crate::__wasi_clock_time_get(id, 1, out);
+            crate::__read(out)
+        }
+
+        /// A moment, for measuring how long things take (Rust's `Instant`).
+        /// Needs the `clock` capability.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+        pub struct Instant {
+            nanos: u64,
+        }
+
+        impl Instant {
+            pub fn now() -> Instant {
+                Instant { nanos: clock_nanos(1) }
+            }
+            /// How long since this moment.
+            pub fn elapsed(&self) -> Duration {
+                Instant::now().duration_since(*self)
+            }
+            /// How long from `earlier` to this moment (zero if `earlier` is
+            /// later).
+            pub fn duration_since(&self, earlier: Instant) -> Duration {
+                if self.nanos > earlier.nanos {
+                    Duration::from_nanos(self.nanos - earlier.nanos)
+                } else {
+                    Duration::ZERO
+                }
+            }
+            pub fn checked_add(&self, d: Duration) -> Option<Instant> {
+                Some(Instant { nanos: self.nanos + d.as_secs() * 1_000_000_000 + d.subsec_nanos() as u64 })
+            }
+        }
+
+        impl crate::Add<Duration> for Instant {
+            type Output = Instant;
+            fn add(self, d: Duration) -> Instant {
+                Instant { nanos: self.nanos + d.as_secs() * 1_000_000_000 + d.subsec_nanos() as u64 }
+            }
+        }
+
+        impl crate::Sub<Instant> for Instant {
+            type Output = Duration;
+            fn sub(self, earlier: Instant) -> Duration {
+                self.duration_since(earlier)
+            }
+        }
+
+        /// The time of day, as the wall clock gives it (Rust's
+        /// `SystemTime`). Needs the `clock` capability.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+        pub struct SystemTime {
+            nanos: u64,
+        }
+
+        /// 1970-01-01 00:00:00 UTC.
+        pub const UNIX_EPOCH: SystemTime = SystemTime { nanos: 0 };
+
+        /// A time before the one asked about, by how much.
+        #[derive(Clone, Debug)]
+        pub struct SystemTimeError(Duration);
+
+        impl SystemTimeError {
+            pub fn duration(&self) -> Duration {
+                self.0
+            }
+        }
+
+        impl super::fmt::Display for SystemTimeError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("second time provided was later than self")
+            }
+        }
+
+        impl super::error::Error for SystemTimeError {}
+
+        impl SystemTime {
+            pub const UNIX_EPOCH: SystemTime = SystemTime { nanos: 0 };
+            pub fn now() -> SystemTime {
+                SystemTime { nanos: clock_nanos(0) }
+            }
+            pub fn duration_since(&self, earlier: SystemTime) -> crate::Result<Duration, SystemTimeError> {
+                if self.nanos >= earlier.nanos {
+                    Ok(Duration::from_nanos(self.nanos - earlier.nanos))
+                } else {
+                    Err(SystemTimeError(Duration::from_nanos(earlier.nanos - self.nanos)))
+                }
+            }
+            pub fn elapsed(&self) -> crate::Result<Duration, SystemTimeError> {
+                SystemTime::now().duration_since(*self)
             }
         }
 

@@ -158,6 +158,9 @@ pub struct Sandbox {
     pub allow: Option<Vec<String>>,
     /// Not these capabilities.
     pub deny: Option<Vec<String>>,
+    /// The environment variables a program can read (`std::env::var`),
+    /// by name.
+    pub env: Option<Vec<String>>,
 }
 
 impl Manifest {

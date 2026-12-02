@@ -33,6 +33,7 @@ libm = "0.2"
 
 # Runtime
 wasmtime = "51"
+wasmtime-wasi = { version = "51", default-features = false, features = ["p1"] }
 # The runtime's web backend
 js-sys = "0.3"
 wasm-bindgen = "0.2"

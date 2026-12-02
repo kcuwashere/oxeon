@@ -942,6 +942,32 @@ impl Emitter<'_, '_> {
                 self.emit(I::Call(import));
                 self.store_result(dest, Scalar::I64 { signed: false })
             }
+            // A WASI function: its arguments, then the call; its result (an
+            // error number), if it has one.
+            Intrinsic::Wasi(name) => {
+                let (_, results) = crate::wasi_signature(name).ok_or_else(|| {
+                    format!("uses the WASI function `{name}`, which Oxeon doesn't know")
+                })?;
+                let import = self
+                    .calls
+                    .borrow_mut()
+                    .import(crate::wasi_import_name(name));
+                for a in args {
+                    self.operand(a)?;
+                }
+                self.emit(I::Call(import));
+                if results.is_empty() {
+                    Ok(())
+                } else {
+                    self.store_result(
+                        dest,
+                        Scalar::I32 {
+                            signed: true,
+                            bits: 32,
+                        },
+                    )
+                }
+            }
             Intrinsic::PanicMessage => {
                 let import = self.calls.borrow_mut().import("panic_message");
                 self.emit(I::Call(import));

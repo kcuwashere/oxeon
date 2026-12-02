@@ -18,7 +18,7 @@ use oxeon_compiler::format::{Level, Piece, Site};
 use oxeon_runtime::{Capabilities, RuntimeConfig};
 
 const MAGIC: &[u8; 8] = b"OXEONRUN";
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// A program to embed or run.
@@ -28,6 +28,8 @@ pub struct Payload {
     pub wasm: Vec<u8>,
     pub config: RuntimeConfig,
     pub log_sites: Vec<Site>,
+    /// What it may reach of the operating system, by name.
+    pub grants: crate::ProgramGrants,
 }
 
 /// Writes `payload` to `out`, after a copy of this executable. On Unix the
@@ -125,10 +127,13 @@ pub fn run(payload: Result<Payload, String>) -> ExitCode {
     };
     use oxeon_runtime::Runtime;
     let name = payload.name.clone();
+    // Its arguments are this command line's.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let os = payload.grants.os_grants(&name, &args);
     let result = Runtime::new(payload.config)
         .and_then(|rt| {
-            let module = rt.load(&payload.wasm)?;
-            rt.instantiate(&module)
+            let module = rt.load_program(&payload.wasm, &os)?;
+            rt.instantiate_program(&module, &os)
         })
         .map_err(|e| crate::Stop::Failed(e.to_string()))
         .and_then(|mut instance| {
@@ -180,6 +185,12 @@ fn encode(p: &Payload) -> Vec<u8> {
         w.u8(level_code(site.level));
         write_pieces(&mut w, &site.pieces);
     }
+    for names in [&p.grants.os, &p.grants.env] {
+        w.u32(names.len() as u32);
+        for name in names {
+            w.str(name);
+        }
+    }
     w.0
 }
 
@@ -211,11 +222,19 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
             span: None,
         });
     }
+    let mut lists = [Vec::new(), Vec::new()];
+    for list in &mut lists {
+        for _ in 0..r.u32()? {
+            list.push(r.str()?);
+        }
+    }
+    let [os, env] = lists;
     r.0.is_empty().then_some(Payload {
         name,
         wasm,
         config,
         log_sites,
+        grants: crate::ProgramGrants { os, env },
     })
 }
 
@@ -318,6 +337,10 @@ mod tests {
             name: "asteroids".to_owned(),
             wasm: vec![0, 97, 115, 109, 1, 0, 0, 0],
             config,
+            grants: crate::ProgramGrants {
+                os: vec!["stdin".to_owned(), "args".to_owned()],
+                env: vec!["HOME".to_owned()],
+            },
             log_sites: vec![Site {
                 level: Level::Warn,
                 pieces: vec![
