@@ -234,7 +234,7 @@ impl Checker<'_> {
                     Rvalue::Discriminant(place) | Rvalue::Duplicate(place) => {
                         Self::read(place, span, &mut acc)
                     }
-                    Rvalue::StrLit(_) | Rvalue::FnPointer(_) => {}
+                    Rvalue::StrLit(_) | Rvalue::BytesLit(_) | Rvalue::FnPointer(_) => {}
                     Rvalue::MakeDyn { value, .. } => Self::read_operand(value, span, &mut acc),
                 }
                 acc.push(Access {

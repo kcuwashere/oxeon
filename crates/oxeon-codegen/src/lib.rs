@@ -1923,7 +1923,7 @@ struct Instances<'r> {
     log_sites: Vec<oxeon_syntax::format::Site>,
     /// The text of string literals, placed after the stack.
     strings: Vec<u8>,
-    string_addrs: HashMap<String, u32>,
+    string_addrs: HashMap<Vec<u8>, u32>,
     /// Structs the host can build: those with a host [`Layout`].
     host_layouts: HashSet<DefId>,
     types: &'r TypeckResults,
@@ -1963,12 +1963,17 @@ impl Instances<'_> {
     /// Where the text of a string literal is in the module's memory (each
     /// distinct text once, after the stack).
     fn intern_str(&mut self, text: &str) -> u32 {
-        if let Some(&addr) = self.string_addrs.get(text) {
+        self.intern_bytes(text.as_bytes())
+    }
+
+    /// Where a byte-string literal's bytes are (as `intern_str`).
+    fn intern_bytes(&mut self, bytes: &[u8]) -> u32 {
+        if let Some(&addr) = self.string_addrs.get(bytes) {
             return addr;
         }
         let addr = STACK_TOP + self.strings.len() as u32;
-        self.strings.extend_from_slice(text.as_bytes());
-        self.string_addrs.insert(text.to_owned(), addr);
+        self.strings.extend_from_slice(bytes);
+        self.string_addrs.insert(bytes.to_vec(), addr);
         addr
     }
 

@@ -1522,6 +1522,12 @@ impl Emitter<'_, '_> {
             Rvalue::Use(op) => self.operand(op),
             Rvalue::Duplicate(place) => self.operand(&Operand::Copy(place.clone())),
             Rvalue::StrLit(_) => Err("uses a string literal as a number".to_owned()),
+            // `b"hi"`: the address of its bytes.
+            Rvalue::BytesLit(bytes) => {
+                let addr = self.calls.borrow_mut().intern_bytes(bytes);
+                self.emit(I::I32Const(addr as i32));
+                Ok(())
+            }
             Rvalue::FnPointer(f) => {
                 let slot = self.calls.borrow_mut().fn_pointer(f)?;
                 self.emit(I::I32Const(slot as i32));

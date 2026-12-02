@@ -481,6 +481,8 @@ pub enum Rvalue {
     /// A string literal: a `&str` to this text, which code generation puts
     /// in the module's memory.
     StrLit(String),
+    /// A byte-string literal: the address of its bytes (`&[u8; N]`).
+    BytesLit(Vec<u8>),
     /// A `&dyn Trait` for the reference `value`, to a `ty` (which
     /// implements `trait_def`).
     MakeDyn {

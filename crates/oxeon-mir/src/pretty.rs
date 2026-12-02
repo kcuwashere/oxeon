@@ -116,6 +116,7 @@ fn rvalue_str(rvalue: &Rvalue, res: &Resolution) -> String {
         Rvalue::Discriminant(place) => format!("discriminant({})", place_str(place)),
         Rvalue::Duplicate(place) => format!("duplicate {}", place_str(place)),
         Rvalue::StrLit(text) => format!("{text:?}"),
+        Rvalue::BytesLit(bytes) => format!("b{:?}", String::from_utf8_lossy(bytes)),
         Rvalue::FnPointer(f) => format!("{} as fn pointer", f.display(res)),
         Rvalue::MakeDyn {
             value,
