@@ -94,6 +94,7 @@ impl Checker<'_> {
         let reachable = self.reachable();
         let accesses = self.all_accesses(&reachable);
         self.check_mutability(&reachable, &accesses);
+        self.check_drop_moves(&accesses);
         self.check_initialized(&reachable, &accesses);
         self.check_moves(&reachable, &accesses);
         self.check_borrows(&reachable, &accesses);
@@ -419,6 +420,44 @@ impl Checker<'_> {
             }
         }
         out
+    }
+
+    /// A field can't be moved out of a value whose type implements `Drop`
+    /// (E0509): its `drop` needs the whole value.
+    fn check_drop_moves(&mut self, accesses: &HashMap<Loc, Vec<Access>>) {
+        let mut moves: Vec<&Access> = accesses
+            .values()
+            .flatten()
+            .filter(|a| a.kind == AccessKind::Move)
+            .collect();
+        moves.sort_by_key(|a| a.span.start);
+        for a in moves {
+            for (k, proj) in a.place.projection.iter().enumerate() {
+                if !matches!(proj, Projection::Field { .. }) {
+                    continue;
+                }
+                let base = Place {
+                    local: a.place.local,
+                    projection: a.place.projection[..k].to_vec(),
+                };
+                if let Ty::Adt(d, _) = self.body.place_ty(&base)
+                    && crate::drops::has_drop_impl(self.res, self.types, d)
+                {
+                    let name = self.res.def(d).name.clone();
+                    let what = self.describe(&a.place);
+                    self.error(
+                        Diagnostic::error(
+                            format!("cannot move out of `{what}`: `{name}` implements the `Drop` trait"),
+                            a.span,
+                        )
+                        .with_code("E0509")
+                        .with_note(format!("`{name}`'s `drop` runs on the whole value, so no part of it can be moved out"))
+                        .with_help("borrow the field instead (`&x.field`), or take it with `std::mem::replace`"),
+                    );
+                    break;
+                }
+            }
+        }
     }
 
     /// A variable declared without a value (`let x;`) can't be used on a

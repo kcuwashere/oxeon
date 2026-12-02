@@ -818,6 +818,9 @@ struct Tables<'a> {
     supertraits: HashMap<DefId, Vec<DefId>>,
     /// The structs and enums with lifetime parameters (`struct View<'a>`).
     adt_lifetimes: HashSet<DefId>,
+    /// The traits each struct's or enum's type parameters are bounded by,
+    /// in order (for `Drop` impls, which can't add bounds: E0367).
+    adt_param_bounds: HashMap<DefId, Vec<Vec<DefId>>>,
     /// [`TypeckResults::result_borrows`].
     result_borrows: HashMap<DefId, Vec<bool>>,
     /// [`TypeckResults::stores_into`].
@@ -1040,7 +1043,7 @@ mod structs;
 mod traits;
 
 pub use fmt::{arg_kind, fmt_method, is_glam};
-use items::{adt_generics, impl_self};
+use items::{adt_generics, impl_self, param_bounds};
 use lazy::{Uses, check_used_prelude};
 use ops::operator_name;
 

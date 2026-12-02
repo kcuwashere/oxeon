@@ -1023,7 +1023,7 @@ fn main() {
 
 Different from Rust, for now:
 
-- A value partly moved out of (`let n = s.name;`) counts as moved: its other fields aren't dropped.
+- A value partly moved out of (`let n = s.name;`) has its other fields dropped at the end of its scope, in order, as in Rust. A type that implements `Drop` can't be moved out of in part (E0509). `x.drop()` isn't allowed (E0040: `drop(x)` is), a `Copy` type can't implement `Drop` (E0184), and a `Drop` impl is for every instance of its type (E0366) with the type's own bounds (E0367).
 - A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
 - `Vec`, `String`, `HashMap` and the other collections don't drop their elements yet. That comes with freeing their memory (see the [memory plan](https://github.com/kcuwashere/oxeon/blob/main/docs/MEMORY.md)).
 
@@ -2319,7 +2319,7 @@ Merged, not yet released:
 - A program's own items may have the names of the standard library's (`String`, `drop`, `Range`, ...): they shadow the library's, as Rust's prelude names are shadowed, where they used to be an error. The library is now a crate of its own.
 - The compiler finds what it needs in the standard library by `#[lang = ".."]` attributes on the library's items, and its built-in functions by `#[intrinsic]` declarations, not by their names. A program can't take one over: marking its own item with a lang item the library has is an error.
 - A function outside a trait without a body (`fn f();`) is an error, as in Rust; it used to be accepted.
-- `Drop`: `impl Drop for T` runs where Rust runs it: at the end of a value's scope (in reverse order, then its fields'), not after it's moved (drop flags decide for a value moved on some paths only), when it's reassigned, at `break`, `continue`, `return` and `?`, and for temporaries at the end of their statement; through `Box`, enums and tuples, recursive types included. `drop(x)`, `std::mem::forget`, `std::ptr::drop_in_place` and `std::ops::Drop`. Not yet: dropping the rest of a partly moved value, drops on a panic, and collections dropping their elements.
+- `Drop`: `impl Drop for T` runs where Rust runs it: at the end of a value's scope (in reverse order, then its fields'), not after it's moved (drop flags decide for a value moved on some paths only), when it's reassigned, at `break`, `continue`, `return` and `?`, and for temporaries at the end of their statement; through `Box`, enums and tuples, recursive types included. `drop(x)`, `std::mem::forget`, `std::ptr::drop_in_place` and `std::ops::Drop`. What's left of a value moved out of in part is dropped too, field by field. Rust's errors: E0040 (`x.drop()`), E0184 (`Copy` and `Drop`), E0366 and E0367 (`Drop` impls for some instances, or with extra bounds), E0509 (moving out of a `Drop` type). Not yet: drops on a panic, and collections dropping their elements.
 - Fixed: `ref x` and `ref mut x` in patterns bound a copy of the value instead of a reference to it.
 - Text: `str`'s searches take a pattern, as Rust's `Pattern` (a `char`, a `&str` or a `&String`): `split`, `find`, `contains`, `starts_with`, `ends_with` and `replace`, and the new `rfind`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `strip_prefix`, `strip_suffix`, `trim_matches` (and `_start_`/`_end_`), `matches`, `match_indices` and `replacen`. Also `char_indices`, `is_char_boundary`, `as_bytes`, `get(range)` and `eq_ignore_ascii_case`; `String`'s `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes` and `from_utf8`; and `write!` into a `String` (`fmt::Write`). Fixed: `lines()` gave an empty last line for text ending in `\n`, and kept a `\r` before it.
 - Faster compiles: a small mod compiles in about 6.6 ms again, against 11.5 ms in 0.0.11. Code generation only prepares the prelude's functions the program uses (the type checker checked), the borrow checker's MIR context is reused, the compiler's hash tables use a fast hash, and the resolver indexes names without a map per position.
@@ -5683,7 +5683,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
-- **`Drop` runs as in Rust, with gaps.** A partly moved value's other fields aren't dropped, a panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
+- **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **No blanket impls** (`impl<T: A> B for T`) or `impl Trait`. Supertraits and bounds on associated types work.
 

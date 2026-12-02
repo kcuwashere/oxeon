@@ -421,6 +421,24 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 };
                 match found {
                     Some(m) => {
+                        // `x.drop()`: only scopes call destructors (E0040).
+                        if method.name == "drop"
+                            && args.is_empty()
+                            && (self.t.res.lang(LangItem::DropMethod) == Some(m)
+                                || self.t.trait_impls.iter().any(|i| {
+                                    Some(i.trait_) == self.t.res.lang(LangItem::Drop)
+                                        && i.methods.iter().any(|(_, d)| *d == m)
+                                }))
+                        {
+                            self.diagnostics.push(
+                                Diagnostic::error("explicit use of destructor method", method.span)
+                                    .with_code("E0040")
+                                    .with_note(
+                                        "a value's `drop` runs once, when it goes out of scope",
+                                    )
+                                    .with_help("to drop it now, call `drop(x)`"),
+                            );
+                        }
                         // A map's or set's keys must hash and compare.
                         if let Ty::Adt(d, targs) = &base
                             && [LangItem::HashMap, LangItem::HashSet]
