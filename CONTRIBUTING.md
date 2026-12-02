@@ -77,7 +77,7 @@ A function the compiler can't handle yet isn't an error: it's left out with a no
 
 ## Checks
 
-Before you open a pull request:
+Before you open a pull request, `scripts/check.sh` runs what CI runs (formatting, clippy for both targets, the tests natively and in a JavaScript engine, the website) and prints one line per step, with the output of any that fails. `scripts/check.sh fast` runs formatting, clippy and the native tests only. By hand:
 
 ```sh
 cargo fmt --all
@@ -93,6 +93,13 @@ CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUNNER=wasm-bindgen-test-runner \
 ```
 
 For the VS Code extension, run `npm ci`, `npm run typecheck` and `npm test` in `editors/vscode`.
+
+### Debugging the compiler
+
+- `oxeon mir <file>` prints the MIR of the file's functions, and `oxeon build <file> --wat` the module as WebAssembly text.
+- `OXEON_DEBUG_SKIPS=1` makes code generation print each function it leaves out and why, the library's included (only the program's own are reported otherwise). `OXEON_PRELUDE_NOTES=1` prints the library's notes.
+
+`scripts/update-branch.sh [branch] [--push]` merges `main` into a branch, regenerating the website and keeping both sides' lines in the roadmap and changelog; other conflicts stop it.
 
 ### Tests to write
 
@@ -115,7 +122,7 @@ The documentation is tested, so it can't drift from what the compiler does:
 A change that people will notice comes with its docs, in the same pull request:
 
 - **Docs:** the book (`website/content/book/`) and the reference (`website/content/docs/`). Say what works, and keep the "not yet" lists honest.
-- **Changelog:** a line under "Unreleased" in `website/content/docs/changelog.md`.
+- **Changelog:** a file of its own in `website/content/docs/changes/` (`<pr>-<topic>.md`, one or more `- ` lines). The website puts them under "Unreleased", so pull requests don't conflict over the changelog.
 - **Roadmap:** check off what you finished in `docs/ROADMAP.md`, and add what you found missing. Each milestone's open items are in the order they're planned: the home page shows the first one as "next".
 - **Examples:** update the examples that use the feature, and their `works` text. A mod shown on the examples page needs the game it runs in (`crates/oxeon/examples/<name>.rs`).
 - **The website:** pages under `website/` are generated. After changing `website/content/`, the roadmap or the examples, run `python3 scripts/build-website.py` and commit the result; CI fails when they're out of date.

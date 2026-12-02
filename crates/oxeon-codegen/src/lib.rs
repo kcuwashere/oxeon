@@ -492,6 +492,21 @@ pub fn generate_with_options(
                     bodies.push(f);
                 }
                 Err(reason) => {
+                    // For working on the compiler and the library: every
+                    // function left out, and why (only the program's own
+                    // are reported otherwise).
+                    #[cfg(not(target_arch = "wasm32"))]
+                    if std::env::var_os("OXEON_DEBUG_SKIPS").is_some() {
+                        let name = match &key.0 {
+                            Callee::Fn(d) | Callee::System(d) | Callee::Tracked(d, _) => {
+                                res.def(*d).name.clone()
+                            }
+                            Callee::Closure(id) | Callee::ClosurePointer(id) => {
+                                format!("closure {id}")
+                            }
+                        };
+                        eprintln!("skipped `{name}` {:?}: {reason}", key.1);
+                    }
                     skipped.insert(key, reason);
                     failed = true;
                 }

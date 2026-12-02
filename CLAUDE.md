@@ -25,6 +25,8 @@ Pages under `website/` are generated from `website/content/`, `docs/ROADMAP.md` 
 
 ## Before a pull request
 
-- `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
+- `scripts/check.sh` (formatting, clippy for native and wasm32, the tests, the website); `scripts/check.sh fast` while working. It prints only what fails.
+- Bring a branch up to date with `scripts/update-branch.sh [branch] [--push]`.
+- Debugging: `OXEON_DEBUG_SKIPS=1` (why a function wasn't compiled, the library's included), `oxeon mir <file>`, `oxeon build <file> --wat`.
 - Commit `Cargo.lock` (and `playground/Cargo.lock`) when dependencies change.
-- Update the docs, the book and `website/content/docs/changelog.md` (under "Unreleased") for user-visible changes.
+- Update the docs and the book for user-visible changes, and add a changelog entry as a file of its own in `website/content/docs/changes/` (`<pr>-<topic>.md`, one or more `- ` lines): the build puts them under "Unreleased", so pull requests don't conflict over the changelog.

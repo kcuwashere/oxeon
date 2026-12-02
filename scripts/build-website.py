@@ -595,6 +595,14 @@ def std_coverage() -> str:
             f"| Area | Works |\n|---|---|\n{rows}")
 
 
+def unreleased_changes() -> str:
+    """The changelog's entries not yet released: one file each in
+    website/content/docs/changes/ (so pull requests don't edit the same
+    lines), in the order of their names."""
+    entries = [f.read_text().strip() for f in sorted((CONTENT / "docs" / "changes").glob("*.md"))]
+    return "\n".join(e for e in entries if e)
+
+
 def read_docs() -> list[dict]:
     """The pages in docs.toml order: slug, group, title, description, body."""
     index = tomllib.loads((CONTENT / "docs.toml").read_text())
@@ -608,6 +616,7 @@ def read_docs() -> list[dict]:
             description = re.search(r"^> (.*)$", text, re.M).group(1)
             body = re.sub(r"^> .*\n", "", text.split("\n", 1)[1], count=1, flags=re.M).strip()
             body = body.replace("{{std-coverage}}", std_coverage())
+            body = body.replace("{{unreleased}}", unreleased_changes())
             pages.append({"slug": slug, "group": group["title"], "title": title,
                           "description": description, "body": body})
     return pages

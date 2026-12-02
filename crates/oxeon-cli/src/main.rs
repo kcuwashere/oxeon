@@ -118,6 +118,10 @@ enum Command {
         /// module uses its types and loads in that game without compiling.
         #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath, requires = "file")]
         bindings: Option<PathBuf>,
+        /// For a file: print the module as WebAssembly text instead of
+        /// writing it (a debugging aid)
+        #[arg(long, requires = "file")]
+        wat: bool,
         /// The package to build, in a workspace.
         #[arg(short, long, value_name = "NAME", conflicts_with = "file")]
         package: Option<String>,
@@ -306,7 +310,10 @@ fn oxeon() -> ExitCode {
             Err(errors) => report(&name, &source, &errors),
         },
         Command::Build {
-            output, bindings, ..
+            output,
+            bindings,
+            wat,
+            ..
         } => {
             // A mod's host prelude: Bevy's types, then the game's.
             let host = match bindings {
@@ -323,6 +330,18 @@ fn oxeon() -> ExitCode {
             match oxeon_compiler::compile_program_with(&program, &host, &options(&[])) {
                 Ok(compiled) => {
                     print_program_diagnostics(&program, &compiled.warnings);
+                    if wat {
+                        return match wasmprinter::print_bytes(&compiled.wasm) {
+                            Ok(text) => {
+                                print!("{text}");
+                                ExitCode::SUCCESS
+                            }
+                            Err(err) => {
+                                eprintln!("error: {err}");
+                                ExitCode::FAILURE
+                            }
+                        };
+                    }
                     let output = output.unwrap_or_else(|| file.with_extension("wasm"));
                     let module = oxeon_compiler::metadata::embed(&compiled, &host);
                     if let Err(err) = std::fs::write(&output, module) {
