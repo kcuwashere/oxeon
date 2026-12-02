@@ -254,7 +254,13 @@ impl Builder<'_> {
         let Operand::Copy(v) = self.vec_value(ptr, len, elem)? else {
             unreachable!("temps are places")
         };
-        Ok(self.rvalue_temp(Ty::Ref(mutable, Box::new(vec_ty)), Rvalue::Ref(mutable, v)))
+        let r = self.temp(Ty::Ref(mutable, Box::new(vec_ty)));
+        self.assign_as(
+            Place::local(r),
+            Rvalue::Ref(mutable, v),
+            StatementKind::View,
+        );
+        Ok(Operand::Copy(Place::local(r)))
     }
 
     /// A `Vec` of the `len` elements at `ptr` that doesn't own them: its

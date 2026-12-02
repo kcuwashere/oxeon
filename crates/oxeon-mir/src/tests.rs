@@ -284,6 +284,34 @@ fn borrows_last_until_their_last_use() {
     );
 }
 
+/// A value read through a reference to a local holds what the local
+/// holds, not the reference's borrow of it, as in Rust: `*r` after
+/// `let r = &t;` may be returned when `t` may.
+#[test]
+fn reading_through_a_reference_to_a_local() {
+    for ok in [
+        "fn a<T: Copy>(t: T) -> T { let r = &t; *r }",
+        "fn b<'a>(x: &'a i32) -> &'a i32 { let r = &x; *r }",
+        "fn c<T: Copy>(t: T) -> T { let r = &t; let s = r; *s }",
+    ] {
+        assert!(borrow_errors(&format!("{TYPES}{ok}")).is_empty(), "{ok}");
+    }
+    // What the local holds still counts: a borrow of another local, the
+    // reference itself, or a reborrow through it.
+    for bad in [
+        "fn d(t: i32) -> &'static i32 { let s = &t; let r = &s; *r }",
+        "fn e(t: i32) -> &'static i32 { let r = &t; r }",
+        "fn f(t: i32) -> &'static i32 { let r = &t; &*r }",
+        "fn g<T: Copy>(t: T) -> &'static T { let r = &t; let s = r; s }",
+    ] {
+        assert_eq!(
+            borrow_errors(&format!("{TYPES}{bad}")),
+            ["cannot return a reference to `t`, which is local to this function"],
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn references_stay_valid() {
     assert_eq!(
@@ -300,6 +328,9 @@ fn references_stay_valid() {
     );
 }
 
+/// Each example borrow-checks on its own, without the standard library.
+/// (The reference programs in `examples/programs/` use `std`: the CLI's
+/// tests compile and run them with it.)
 #[test]
 fn every_example_borrow_checks() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -307,6 +338,9 @@ fn every_example_borrow_checks() {
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
+            if path.ends_with("programs") {
+                continue;
+            }
             if path.is_dir() {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "ox") {

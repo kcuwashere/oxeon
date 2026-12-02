@@ -1,0 +1,3 @@
+[sandbox]
+allow = ["log", "args", "stdin"]
+fs = { read = ["data"] }

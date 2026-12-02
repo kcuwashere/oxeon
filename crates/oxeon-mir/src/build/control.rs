@@ -236,7 +236,14 @@ impl Builder<'_> {
         for arm in arms {
             let next = self.new_block();
             self.test(&arm.pat, place.clone(), scrutinee_ty.clone(), next)?;
-            self.bind_pat(&arm.pat, place.clone(), scrutinee_ty.clone())?;
+            // A guard sees the bindings without them moving out of the
+            // value (the next arm may still take it): copies that aren't
+            // dropped. Once it passes, the arm binds them for real.
+            let guarded = arm.guard.is_some() && self.binds_variables(&arm.pat);
+            self.guard_bindings = guarded;
+            let bound = self.bind_pat(&arm.pat, place.clone(), scrutinee_ty.clone());
+            self.guard_bindings = false;
+            bound?;
             if let Some(guard) = &arm.guard {
                 let c = self.expr(guard)?;
                 let body = self.new_block();
@@ -246,6 +253,9 @@ impl Builder<'_> {
                     otherwise: body,
                 });
                 self.current = body;
+                if guarded {
+                    self.bind_pat(&arm.pat, place.clone(), scrutinee_ty.clone())?;
+                }
             }
             let v = self.expr(&arm.body)?;
             if let Some(r) = result {

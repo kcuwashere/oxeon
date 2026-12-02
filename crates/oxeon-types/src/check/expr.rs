@@ -417,6 +417,25 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "split_at"
                             | "windows"
                             | "chunks"
+                            | "chunks_exact"
+                            | "starts_with"
+                            | "ends_with"
+                            | "split_first"
+                            | "split_last"
+                            | "binary_search_by"
+                            | "binary_search_by_key"
+                            | "sort_by"
+                            | "sort_unstable_by"
+                            | "sort_unstable_by_key"
+                            | "concat"
+                            | "join"
+                            | "repeat"
+                            | "fill"
+                            | "fill_with"
+                            | "copy_from_slice"
+                            | "rotate_left"
+                            | "rotate_right"
+                            | "__addr"
                     );
                     // Changing the elements of a `&[T]`.
                     let changes = matches!(
@@ -430,6 +449,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "sort_by_key"
                             | "reverse"
                             | "swap"
+                            | "sort_by"
+                            | "sort_unstable_by"
+                            | "sort_unstable_by_key"
+                            | "fill"
+                            | "fill_with"
+                            | "copy_from_slice"
+                            | "rotate_left"
+                            | "rotate_right"
                     );
                     if changes
                         && matches!(base, Ty::Slice(_))
@@ -503,6 +530,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let recv = Ty::Ref(false, Box::new(Ty::Str));
                     return self.call(m, args, Some(&recv), e.span);
                 }
+                // The trait a type parameter's bound gave the method.
+                let mut via_bound: Option<DefId> = None;
                 let found = match base {
                     Ty::Adt(d, _) => self.t.method(d, &method.name),
                     // A trait's method, or `impl dyn Any`'s.
@@ -524,12 +553,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         None
                     }
                     // `s.area()` on `T: Shape`, or on `I::Item` bounded by
-                    // `Shape`: the bound's method.
-                    Ty::Param(_) | Ty::Assoc(..) => self
-                        .t
-                        .bounds_of(&base)
-                        .into_iter()
-                        .find_map(|tr| self.t.method(tr, &method.name)),
+                    // `Shape`: the bound's method. With `S: AsRef<str>`,
+                    // the bound's arguments are the trait's (below).
+                    Ty::Param(_) | Ty::Assoc(..) => {
+                        self.t.bounds_of(&base).into_iter().find_map(|tr| {
+                            let m = self.t.method(tr, &method.name)?;
+                            via_bound = Some(tr);
+                            Some(m)
+                        })
+                    }
                     _ => None,
                 }
                 // `5.shout()` with `impl<T: Display> Shout for T`.
@@ -599,6 +631,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                     _ => None,
                                 })
                                 .collect();
+                        }
+                        // `s.as_ref()` on `S: AsRef<str>`: the trait's
+                        // arguments are the bound's, as `<S as AsRef<str>>`.
+                        if let (Ty::Param(g), Some(tr)) = (&base, via_bound)
+                            && self.explicit_trait_args.is_empty()
+                            && let Some(bound) = self.t.bound_args.get(&(*g, tr)).cloned()
+                            && !bound.is_empty()
+                        {
+                            self.explicit_self = Some(base.clone());
+                            self.explicit_trait_args =
+                                bound.iter().map(|t| self.lower(t)).collect();
                         }
                         let ret = self.call(m, args, Some(&recv), e.span);
                         // `it.copied()`, `it.cloned()`: of what the iterator's

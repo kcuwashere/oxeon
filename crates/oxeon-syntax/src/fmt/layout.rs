@@ -106,6 +106,9 @@ struct Group {
     tuple: bool,
     /// A macro's `(..)` arguments: a trailing comma only if written.
     macro_args: bool,
+    /// A format-like macro's arguments: how many come before the format
+    /// string.
+    format_args: Option<usize>,
     children: Vec<Node>,
 }
 
@@ -348,6 +351,7 @@ impl Layout<'_> {
             kind,
             tuple: self.roles.tuples.contains(&close_at),
             macro_args: self.roles.macro_args.contains(&close_at),
+            format_args: self.roles.format_macros.get(&close_at).copied(),
             children,
         }
     }
@@ -1286,7 +1290,13 @@ impl Layout<'_> {
                 // A header that breaks puts the `{` on a line of its own,
                 // unless it ends with a closing bracket: `) -> u32 {`.
                 let closes = last_line(&h).trim_start().starts_with([')', ']', '}']);
-                if self.has_where(header) || (h.contains('\n') && !closes) {
+                // (Not after a condition whose last line is indented
+                // further than the statement, as rustfmt does:
+                // `&& matches!(..\n    )` puts the `{` below.)
+                let last = last_line(&h);
+                let offset = width(last) - width(last.trim_start()) > shape.indent;
+                if self.has_where(header) || (h.contains('\n') && (!closes || (control && offset)))
+                {
                     out += &format!("\n{}", pad(shape.indent));
                 } else {
                     sep(
@@ -1558,6 +1568,11 @@ impl Layout<'_> {
                 .iter()
                 .map(|e| self.flat_nodes(&body(e)))
                 .collect();
+            if let (Some(items), Some(n)) = (&items, g.format_args)
+                && let Some(s) = self.format_macro(g, &elems, items, n, shape)
+            {
+                return s;
+            }
             if let Some(items) = items {
                 let short = g.kind == Kind::Array
                     && items
@@ -1569,6 +1584,52 @@ impl Layout<'_> {
             }
         }
         self.list_vertical(g, &elems, shape)
+    }
+
+    /// A format-like macro's arguments as rustfmt lays them out when they
+    /// don't fit on one line: those before the format string on one line,
+    /// the format string on the next, then the rest together on one line,
+    /// if each fits there.
+    fn format_macro(
+        &self,
+        g: &Group,
+        elems: &Elems,
+        items: &[String],
+        n: usize,
+        shape: Shape,
+    ) -> Option<String> {
+        if items.len() <= n + 1 || items.iter().any(|i| i.contains('\n')) {
+            return None;
+        }
+        let one_line = MAX_WIDTH.saturating_sub(shape.col + 1).min(MAX_WIDTH);
+        let before = items[..n].join(", ");
+        let after = items[n + 1..].join(", ");
+        if width(&before) > one_line || width(&after) > one_line {
+            return None;
+        }
+        let inner = shape.indent + INDENT;
+        let comma = if elems.items.last().is_some_and(|e| e.sep) || !g.macro_args {
+            ","
+        } else {
+            ""
+        };
+        // Those before the format string share a line too.
+        let mut lines: Vec<String> = Vec::new();
+        if n > 0 {
+            lines.push(format!("{before},"));
+        }
+        lines.push(format!("{},", items[n]));
+        lines.push(format!("{after}{comma}"));
+        if lines.iter().any(|l| inner + width(l) > MAX_WIDTH) {
+            return None;
+        }
+        let (open, close) = (self.text(g.open), self.text(g.close));
+        let body: Vec<String> = lines.iter().map(|l| format!("{}{l}", pad(inner))).collect();
+        Some(format!(
+            "{open}\n{}\n{}{close}",
+            body.join("\n"),
+            pad(shape.indent)
+        ))
     }
 
     /// A list's items one per line.

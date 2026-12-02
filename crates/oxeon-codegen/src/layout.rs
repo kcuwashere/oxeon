@@ -98,7 +98,47 @@ impl<'a> LayoutCx<'a> {
         }
     }
 
+    /// The unsized type a struct is when its only field is one (`str`,
+    /// `[T]`, or another such struct): Rust's `Path` and `OsStr` wrap a
+    /// `str` this way. A reference to it is laid out as a reference to
+    /// that type.
+    pub fn unsized_core(&self, ty: &Ty) -> Option<Ty> {
+        let mut ty = ty.clone();
+        // (A struct can't hold itself, but don't count on it.)
+        for _ in 0..8 {
+            match &ty {
+                Ty::Str | Ty::Slice(_) => return Some(ty),
+                Ty::Adt(d, args) if self.adts.structs.contains_key(d) => {
+                    let fields = self.adts.fields_in(*d, args)?;
+                    let [(_, field)] = fields.as_slice() else {
+                        return None;
+                    };
+                    ty = field.clone();
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
+    /// `&Path` as `&str`: a reference to a struct that's unsized
+    /// ([`Self::unsized_core`]) as a reference to what it wraps.
+    fn wide_ref(&self, ty: &Ty) -> Option<Ty> {
+        match ty {
+            Ty::Ref(m, inner) if matches!(inner.as_ref(), Ty::Adt(..)) => {
+                Some(Ty::Ref(*m, Box::new(self.unsized_core(inner)?)))
+            }
+            Ty::Box(inner) if matches!(inner.as_ref(), Ty::Adt(..)) => {
+                Some(Ty::Ref(true, Box::new(self.unsized_core(inner)?)))
+            }
+            _ => None,
+        }
+    }
+
     pub fn class(&self, ty: &Ty) -> Result<Class> {
+        if let Some(wide) = self.wide_ref(ty) {
+            return self.class(&wide);
+        }
         Ok(match ty {
             // A box is laid out like a reference to its value.
             Ty::Box(inner) => return self.class(&Ty::Ref(true, inner.clone())),
@@ -130,6 +170,9 @@ impl<'a> LayoutCx<'a> {
 
     /// The layout of any type with a runtime value.
     pub fn layout(&self, ty: &Ty) -> Result<Rc<TyLayout>> {
+        if let Some(wide) = self.wide_ref(ty) {
+            return self.layout(&wide);
+        }
         // A box is laid out like a reference to its value.
         if let Ty::Box(inner) = ty {
             return self.layout(&Ty::Ref(true, inner.clone()));

@@ -112,6 +112,12 @@ pub enum MacroArgs {
     Repeat { value: Box<Expr>, count: Box<Expr> },
     /// `info!("x = {x}, y = {}", y)` and the other logging macros.
     Format(Box<FormatArgs>),
+    /// `matches!(value, pattern)`, or `matches!(value, pattern if guard)`.
+    Matches {
+        value: Box<Expr>,
+        pat: Box<Pat>,
+        guard: Option<Box<Expr>>,
+    },
 }
 
 /// A logging macro's arguments: the format string's pieces, and the

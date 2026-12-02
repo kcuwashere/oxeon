@@ -67,6 +67,31 @@ impl<'t, 'a> FnCx<'t, 'a> {
             self.string_derefs.push(span);
             a = Ty::Ref(false, Box::new(Ty::Str));
         }
+        // `&PathBuf` where `&Path` is expected: what it dereferences to
+        // through `Deref`, as in Rust (only to a type that's known).
+        if let (Ty::Ref(_, ai), Ty::Ref(false, ei)) = (&a, &e)
+            && let Ty::Adt(..) = self.shallow(ai)
+            && let target = self.deep(ei)
+            && target.is_known()
+            && self.deep(ai) != target
+            && !matches!(target, Ty::Dyn(_) | Ty::Slice(_))
+        {
+            let mut steps = vec![self.deep(ai)];
+            let mut cur = self.deep(ai);
+            for _ in 0..4 {
+                let Some(next) = self.deref_target(&cur) else {
+                    break;
+                };
+                let next = self.deep(&next);
+                steps.push(next.clone());
+                if next == target {
+                    self.deref_target_coercions.push((span, steps));
+                    a = Ty::Ref(false, Box::new(target));
+                    break;
+                }
+                cur = next;
+            }
+        }
         // `&Vec<T>` or `&[T; N]` where `&[T]` is expected: a slice of it.
         if let (Ty::Ref(m1, ai), Ty::Ref(m2, ei)) = (&a, &e)
             && (*m1 || !*m2)

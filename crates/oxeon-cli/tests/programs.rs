@@ -1,0 +1,253 @@
+//! The reference programs in `examples/programs/` (see docs/PROGRAMS.md):
+//! each is valid Rust, and `oxeon run` gives what the same program built by
+//! rustc gives: its output and exit status, for each case below.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// One run of a program: its arguments, standard input, and what it
+/// prints and exits with.
+struct Case {
+    program: &'static str,
+    args: &'static [&'static str],
+    stdin: &'static str,
+    stdout: &'static str,
+    status: i32,
+}
+
+const CASES: &[Case] = &[
+    Case {
+        program: "wc",
+        args: &["data/poem.txt", "data/list.txt"],
+        stdin: "",
+        stdout: "      4      13      71 data/poem.txt\n      4       6      28 data/list.txt\n      8      19      99 total\n",
+        status: 0,
+    },
+    Case {
+        program: "wc",
+        args: &[],
+        stdin: "a b c\nd\n",
+        stdout: "      2       4       8\n",
+        status: 0,
+    },
+    Case {
+        program: "wc",
+        args: &["data/missing.txt"],
+        stdin: "",
+        stdout: "",
+        status: 1,
+    },
+    Case {
+        program: "grep",
+        args: &["fox", "data"],
+        stdin: "",
+        stdout: "data/fox.txt:1:The quick brown fox\ndata/notes/old/archive.txt:2:foxes and hounds\ndata/notes/today.md:1:A fox, again.\n",
+        status: 0,
+    },
+    Case {
+        program: "grep",
+        args: &["lazy", "data/fox.txt"],
+        stdin: "",
+        stdout: "data/fox.txt:3:the lazy dog.\n",
+        status: 0,
+    },
+    Case {
+        program: "grep",
+        args: &["unicorn", "data"],
+        stdin: "",
+        stdout: "",
+        status: 1,
+    },
+];
+
+fn programs() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/programs")
+}
+
+/// Runs `cmd` in `dir` with `case`'s arguments and input: what it printed,
+/// and its exit status.
+fn run(mut cmd: Command, dir: &Path, case: &Case) -> (String, i32) {
+    let mut child = cmd
+        .args(case.args)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the program runs");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(case.stdin.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+/// Each program prints what it should and exits as it should, run by
+/// `oxeon run` with the grants in its `Oxeon.toml`.
+#[test]
+fn reference_programs_run() {
+    for case in CASES {
+        let dir = programs().join(case.program);
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+        cmd.arg("run").arg(format!("{}.ox", case.program)).arg("--");
+        let got = run(cmd, &dir, case);
+        assert_eq!(
+            got,
+            (case.stdout.to_owned(), case.status),
+            "`{}` {:?}",
+            case.program,
+            case.args
+        );
+    }
+}
+
+/// The same programs built by rustc give the same. (Unix only: Rust joins
+/// paths with `\` on Windows, and Oxeon, as WASI, with `/`.)
+#[cfg(unix)]
+#[test]
+fn reference_programs_are_rust() {
+    let out = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("programs");
+    std::fs::create_dir_all(&out).unwrap();
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let mut built = std::collections::HashMap::new();
+    for case in CASES {
+        let exe = built.entry(case.program).or_insert_with(|| {
+            let exe = out.join(case.program);
+            let status = Command::new(&rustc)
+                .args(["--edition", "2021", "-o"])
+                .arg(&exe)
+                .arg(
+                    programs()
+                        .join(case.program)
+                        .join(format!("{}.ox", case.program)),
+                )
+                .status()
+                .expect("rustc runs");
+            assert!(status.success(), "rustc failed on `{}`", case.program);
+            exe
+        });
+        let native = run(Command::new(&*exe), &programs().join(case.program), case);
+        assert_eq!(
+            native,
+            (case.stdout.to_owned(), case.status),
+            "`{}` {:?} built by rustc",
+            case.program,
+            case.args
+        );
+    }
+}
+
+/// The to-do list's session: each step's arguments, what it prints and its
+/// exit status, on one `data/todo.json` that the steps share.
+const TODO_SESSION: &[(&[&str], &str, i32)] = &[
+    (&["list"], "nothing to do\n", 0),
+    (&["add", "water the plants", "home"], "added 1\n", 0),
+    (
+        &["add", "write \"report\"", "work", "urgent"],
+        "added 2\n",
+        0,
+    ),
+    (&["add", "fix bike", "home"], "added 3\n", 0),
+    (&["done", "2"], "done: write \"report\"\n", 0),
+    (
+        &["list"],
+        "[ ] 1. water the plants #home\n[x] 2. write \"report\" #work #urgent\n[ ] 3. fix bike #home\n",
+        0,
+    ),
+    (&["tags"], "home: 2\n", 0),
+    (&["remove", "1"], "removed: water the plants\n", 0),
+    (&["done", "9"], "", 1),
+    (&["frob"], "", 1),
+    (
+        &["list"],
+        "[x] 2. write \"report\" #work #urgent\n[ ] 3. fix bike #home\n",
+        0,
+    ),
+];
+
+/// A copy of `program`'s folder, its data left out, to run a session in.
+fn fresh_copy(program: &str, name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    for file in ["Oxeon.toml", &format!("{program}.ox")] {
+        std::fs::copy(programs().join(program).join(file), dir.join(file)).unwrap();
+    }
+    dir
+}
+
+/// Runs the session with `command` (in `dir`): what each step printed and
+/// its exit status.
+fn session(dir: &Path, command: &dyn Fn() -> Command) -> Vec<(String, i32)> {
+    TODO_SESSION
+        .iter()
+        .map(|(args, _, _)| {
+            let case = Case {
+                program: "todo",
+                args,
+                stdin: "",
+                stdout: "",
+                status: 0,
+            };
+            run(command(), dir, &case)
+        })
+        .collect()
+}
+
+fn expected_session() -> Vec<(String, i32)> {
+    TODO_SESSION
+        .iter()
+        .map(|(_, out, status)| ((*out).to_owned(), *status))
+        .collect()
+}
+
+/// The to-do list keeps its tasks in a JSON file across runs.
+#[test]
+fn the_todo_list_keeps_its_tasks() {
+    let dir = fresh_copy("todo", "todo-oxeon");
+    let got = session(&dir, &|| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+        cmd.args(["run", "todo.ox", "--"]);
+        cmd
+    });
+    assert_eq!(got, expected_session());
+    assert!(
+        std::fs::read_to_string(dir.join("data/todo.json"))
+            .unwrap()
+            .contains("\"text\": \"write \\\"report\\\"\"")
+    );
+}
+
+/// Built by rustc, the to-do list does the same, and leaves the same file.
+#[cfg(unix)]
+#[test]
+fn the_todo_list_is_rust() {
+    let ox = fresh_copy("todo", "todo-ox-for-rust");
+    let native = fresh_copy("todo", "todo-native");
+    let exe = native.join("todo");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let status = Command::new(&rustc)
+        .args(["--edition", "2021", "-o"])
+        .arg(&exe)
+        .arg(native.join("todo.ox"))
+        .status()
+        .expect("rustc runs");
+    assert!(status.success(), "rustc failed on `todo`");
+    assert_eq!(session(&native, &|| Command::new(&exe)), expected_session());
+    session(&ox, &|| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+        cmd.args(["run", "todo.ox", "--"]);
+        cmd
+    });
+    assert_eq!(
+        std::fs::read_to_string(ox.join("data/todo.json")).unwrap(),
+        std::fs::read_to_string(native.join("data/todo.json")).unwrap()
+    );
+}

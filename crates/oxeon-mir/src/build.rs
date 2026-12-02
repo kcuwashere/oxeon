@@ -399,6 +399,8 @@ struct Builder<'a> {
     /// The source of the statements being made.
     span: Span,
     /// The place being lowered is written to (for `v[i] = ..`).
+    /// Binding a pattern for a match guard ([`Builder::bind_def`]).
+    guard_bindings: bool,
     writing: bool,
     /// Where `return` and `?` put the function's value: its return place,
     /// or for a system returning a `Result`, a local the host never sees.
@@ -439,6 +441,7 @@ impl<'a> Builder<'a> {
             captured: HashMap::default(),
             span: Span::default(),
             writing: false,
+            guard_bindings: false,
             ret_local: Local::RETURN,
             drop_scopes: vec![Vec::new()],
         }
@@ -486,7 +489,7 @@ impl Builder<'_> {
     }
 
     /// A local no scope drops (yet).
-    fn new_local_unscoped(&mut self, ty: Ty, name: Option<String>) -> Local {
+    pub(super) fn new_local_unscoped(&mut self, ty: Ty, name: Option<String>) -> Local {
         // Temporaries are mutable; variables say (see `new_var`).
         let mutable = name.is_none();
         self.locals.push(LocalDecl {

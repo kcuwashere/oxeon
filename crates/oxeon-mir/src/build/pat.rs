@@ -456,9 +456,20 @@ impl Builder<'_> {
     ) -> Result<()> {
         let ty = self.binding_ty(def)?;
         let _ = name;
-        let local = self.new_var(ty.clone(), def);
+        // For a match guard: a copy that leaves the value where it is, in a
+        // variable that's never dropped (the arm binds it again, for real,
+        // once the guard passes).
+        let local = if self.guard_bindings {
+            let d = self.res.def(def);
+            let local = self.new_local_unscoped(ty.clone(), Some(d.name.clone()));
+            self.locals[local.index()].span = Some(d.name_span);
+            local
+        } else {
+            self.new_var(ty.clone(), def)
+        };
         self.vars.insert(def, local);
         let rvalue = match &ty {
+            t if t == place_ty && self.guard_bindings => Rvalue::Duplicate(place),
             t if t == place_ty => Rvalue::Use(Operand::Copy(place)),
             Ty::Ref(m, inner) if inner.as_ref() == place_ty => Rvalue::Ref(*m, place),
             _ => return Err("binds a pattern variable of a type it can't handle".to_owned()),

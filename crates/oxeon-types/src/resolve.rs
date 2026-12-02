@@ -3260,6 +3260,16 @@ impl<'a> Resolver<'a> {
                 self.walk_expr(value);
                 self.walk_expr(count);
             }
+            // The pattern's variables are seen by its guard alone.
+            Some(MacroArgs::Matches { value, pat, guard }) => {
+                self.walk_expr(value);
+                self.with_frame(Frame::default(), |r| {
+                    r.bind_pat(pat, pat.span);
+                    if let Some(g) = guard {
+                        r.walk_expr(g);
+                    }
+                });
+            }
             None => self.remember_macro_words(mac),
         }
         let path = &mac.path;
