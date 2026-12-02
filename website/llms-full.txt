@@ -150,7 +150,7 @@ When the compiler can't compile a function yet, it skips it with a note that say
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Traits: blanket implementations (`impl<T: A> B for T`) and `impl Trait`
+- Traits: `impl Trait`
 - The rest of `std`, such as `HashMap`
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
 - Sandbox: per-mod capabilities
@@ -1220,10 +1220,11 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `<I as Iterator>::Item` names an associated type with the trait spelled out.
 - `x.into()` works through a bound in generic code (`fn widen<T: Into<i64>>(x: T) -> i64 { x.into() }`, or `where I::Item: Into<i64>`): each use calls the target's `from` for its type. A type with `impl From<C> for i64` satisfies `C: Into<i64>`.
 - `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
+- Blanket implementations: `impl<T: Display> Shout for T` gives `shout` to every type that meets the bound, numbers, `str` and your own types alike, and those types then meet `S: Shout` bounds. A type's own impl beside a blanket one (for a type the bound doesn't cover) is the one called, as in Rust.
 
 ### Not yet
 
-Blanket implementations (`impl<T: A> B for T`) and `impl Trait` are planned.
+`impl Trait` is planned.
 
 ## Standard library
 
@@ -2318,6 +2319,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Blanket impls: `impl<T: Display> Shout for T { .. }` gives `shout` to every type that meets the bound (`5.shout()`, `"hi".shout()`, your own types), the trait's default methods included, and those types meet `S: Shout` bounds. A type's own impl beside a blanket one is the one called, as in Rust.
 - `mul_add` rounds once, as Rust's does (a software fused multiply-add, the same bits as Rust's `libm`), for `f32` and `f64`.
 - Fixed: `sin`, `cos` and `tan` of arguments above about 1.6 million radians were wrong (`cos(1e22)` gave `-5.3e76`); they're now reduced as Rust's are, with the same results.
 - Mods compiled ahead of time: `oxeon build mod.ox --bindings oxeon-bindings.ox` writes a module whose `oxeon` custom section holds what the game needs to run it, and the plugin loads `.wasm` mods as it loads `.ox` ones, without compiling them. A module compiled against other bindings, or with inconsistent metadata, is refused.
@@ -5707,7 +5709,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
-- **No blanket impls** (`impl<T: A> B for T`) or `impl Trait`. Supertraits and bounds on associated types work.
+- **No `impl Trait`.** Blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types work.
 
 ### Functions and closures
 
@@ -7079,7 +7081,7 @@ fn nested(pair: (Option<u8>, Result<u8, String>)) {
 
 Page: https://oxeon.dev/examples/traits-generics/
 
-Status: Partly works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too. Not yet: returning `impl Trait` (`evens`).
+Status: Partly works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Not yet: returning `impl Trait` (`evens`).
 
 A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
 

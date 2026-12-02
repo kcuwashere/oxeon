@@ -2087,7 +2087,15 @@ impl Instances<'_> {
         if in_trait && let (Some(tr), Some(self_ty)) = (d.parent, args.first()) {
             let n = self.types.trait_generics.get(&tr).copied().unwrap_or(0);
             let trait_args = args.get(1..1 + n).unwrap_or(&[]);
-            for imp in self.types.trait_impls.iter().filter(|i| i.trait_ == tr) {
+            // A blanket impl (`impl<T: Display> Shout for T`) matches any
+            // type: a type's own impl comes first.
+            let blanket = |i: &&oxeon_types::check::TraitImpl| matches!(i.self_ty, Ty::Param(_));
+            let impls = self.types.trait_impls.iter().filter(|i| i.trait_ == tr);
+            for imp in impls
+                .clone()
+                .filter(|i| !blanket(i))
+                .chain(impls.filter(blanket))
+            {
                 let mut map = HashMap::default();
                 let matches = oxeon_types::check::match_ty(&imp.self_ty, self_ty, &mut map)
                     && imp.trait_args.len() == trait_args.len()

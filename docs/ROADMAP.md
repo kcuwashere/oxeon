@@ -38,6 +38,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `mod name;` loading other files (`name.ox` or `name/mod.ox`, as in Rust), with diagnostics pointing into the file they're about (`oxeon_compiler::sources`)
 - [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
 - [x] Type checking: supertraits (`trait B: A`, their methods through bounds and default methods, E0277 for a missing supertrait impl), bounds on associated types (in the trait and in `where`), `<T as Trait>::Item`
+- [x] Blanket impls: `impl<T: Display> Shout for T` gives its methods (and the trait's defaults) to every type meeting the bound, which then meets the trait's bounds; a type's own impl comes first
 - [x] Conversions through bounds in generic code (`T: Into<i64>`, then `x.into()`), and `impl From<C> for i64` satisfying `C: Into<i64>`
 - [x] Resolving names from host bindings and `std`: `bevy::prelude::Transform`, `bevy::math::Vec3::ZERO` and `use bevy::prelude::Health` reach the game's types; `std`, `core` and `alloc` paths reach the library (M9)
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
@@ -251,8 +252,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Text: a `Pattern` trait (`char`, `&str`, `&String`) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
 - [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
 - [ ] `std::mem` (`swap`, `take`, `replace`), `cmp::Reverse` in sorts, `Default` calls and values, `std::time::Duration`
-- [ ] `Rc`, `Cell`, `RefCell` and `Any::downcast_ref` (after `Drop` and blanket impls, M2)
-- [ ] Closures as patterns (`s.split(|c: char| c == ',')`), after blanket impls
+- [ ] `Rc`, `Cell`, `RefCell` and `Any::downcast_ref` (`Drop` and blanket impls, M2, are done)
+- [ ] Closures as patterns (`s.split(|c: char| c == ',')`), with blanket impls
 - [ ] Iterators: `IntoIterator` (with blanket impls), `unzip`, `cycle`, `eq`/`ne`, `rposition`
 - [ ] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
 - [ ] WASI for programs (`wasmtime-wasi`), with capabilities scoped in `[sandbox]` (`fs`, `env`, `net`, `clock`, `stdin`, `args`, `process`) and checked when a module loads
