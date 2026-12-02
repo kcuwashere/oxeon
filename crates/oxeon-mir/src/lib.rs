@@ -51,6 +51,10 @@ pub struct Context<'a> {
     /// `&mut self`, `None` by value. From the syntax, so trait method
     /// declarations (which have no checked body) are included.
     pub self_refs: HashMap<DefId, Option<bool>>,
+    /// The methods of impls on references (`impl Q for &i32`): how many
+    /// references their `Self` is (here 1). Those impls belong with the
+    /// type behind the references, but their `Self` isn't that type.
+    pub impl_refs: HashMap<DefId, usize>,
 }
 
 impl<'a> Context<'a> {
@@ -64,6 +68,7 @@ impl<'a> Context<'a> {
             library: None,
             traits: collect_traits(&file.items, res),
             self_refs: collect_self_refs(&file.items, res),
+            impl_refs: collect_impl_refs(&file.items, res),
         }
     }
 
@@ -94,6 +99,7 @@ impl<'a> Context<'a> {
             library: Some(library),
             traits: collect_traits(&file.items, res),
             self_refs: collect_self_refs(&file.items, res),
+            impl_refs: collect_impl_refs(&file.items, res),
         }
     }
 
@@ -251,6 +257,41 @@ fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Op
             if let ast::AssocItemKind::Fn(f) = &a.kind {
                 add(f, res, &mut out);
             }
+        }
+    }
+    out
+}
+
+/// The methods of impls whose `Self` is a reference, with how many
+/// references it is.
+fn collect_impl_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, usize> {
+    let mut out = HashMap::default();
+    for item in items {
+        match &item.kind {
+            ast::ItemKind::Impl(i) => {
+                let mut refs = 0;
+                let mut ty = &i.self_ty;
+                while let ast::TyKind::Ref { ty: inner, .. } = &ty.kind {
+                    refs += 1;
+                    ty = inner;
+                }
+                if refs == 0 {
+                    continue;
+                }
+                for a in &i.items {
+                    if let ast::AssocItemKind::Fn(f) = &a.kind
+                        && let Some(def) = build::def_named(res, &f.sig.name)
+                    {
+                        out.insert(def, refs);
+                    }
+                }
+            }
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    out.extend(collect_impl_refs(items, res));
+                }
+            }
+            _ => {}
         }
     }
     out

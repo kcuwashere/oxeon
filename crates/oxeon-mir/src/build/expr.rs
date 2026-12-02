@@ -646,6 +646,23 @@ impl Builder<'_> {
                     layers.push(target.clone());
                     target = (**inner).clone();
                 }
+                // `impl Q for &i32`, or a trait's method where `Self` is
+                // `&i32` (`t.q()` with `T = &i32`): the method's `Self` is a
+                // reference, so the receiver keeps that many of its own.
+                let keep = match self.impl_refs.get(&def) {
+                    Some(&keep) => keep,
+                    None => self.trait_self_refs(def, e.span),
+                };
+                if keep > 0 {
+                    if keep > layers.len() {
+                        return Err(format!(
+                            "calls `{}` on a value with fewer references than its impl's `Self`",
+                            method.name
+                        ));
+                    }
+                    target = layers[layers.len() - keep].clone();
+                    layers.truncate(layers.len() - keep);
+                }
                 // `&self`/`&mut self` (with `Some(mutable)`), or `self`.
                 let by_ref = match self.self_ty(def) {
                     Some(Ty::Ref(m, _)) => Some(m),
@@ -1343,6 +1360,29 @@ impl Builder<'_> {
     }
 
     /// The type of a method's `self` parameter.
+    /// For a call of a trait's method, how many references its `Self` is
+    /// (the call's first type argument): `t.q()` with `T = &i32` is 1.
+    fn trait_self_refs(&self, method: DefId, call: oxeon_diagnostics::Span) -> usize {
+        let in_trait = self
+            .res
+            .def(method)
+            .parent
+            .is_some_and(|p| self.res.def(p).kind == DefKind::Trait);
+        let Some(self_ty) = in_trait
+            .then(|| self.types.call_type_args.get(&call)?.first())
+            .flatten()
+        else {
+            return 0;
+        };
+        let mut ty = self.types.normalize(&self_ty.subst(&self.subst));
+        let mut refs = 0;
+        while let Ty::Ref(_, inner) = ty {
+            refs += 1;
+            ty = *inner;
+        }
+        refs
+    }
+
     pub(super) fn self_ty(&self, method: DefId) -> Option<Ty> {
         // From the signature: `&self`, `&mut self` or `self`.
         match self.self_refs.get(&method)? {

@@ -820,6 +820,14 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
         Ty::Dyn(tr) if item.trait_ref.is_none() => Ty::Dyn(tr),
         // `impl<T: Display> Shout for T`: a blanket impl.
         Ty::Param(g) if item.trait_ref.is_some() && allowed.contains(&g) => Ty::Param(g),
+        // `impl<T: AsRef<str>> AsRef<str> for &T`: one for every reference
+        // to a type that has the trait.
+        Ty::Ref(m, inner)
+            if item.trait_ref.is_some()
+                && matches!(*inner, Ty::Param(g) if allowed.contains(&g)) =>
+        {
+            Ty::Ref(m, inner)
+        }
         _ => Ty::Unknown,
     }
 }

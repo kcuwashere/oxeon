@@ -138,6 +138,9 @@ fn main() -> std::io::Result<()> {
     fs::remove_file("out/b.txt")?;
     println!("{:?}", fs::read_to_string("../secret.txt").unwrap_err().kind());
     println!("{:?}", fs::write("data/x.txt", "no").unwrap_err().kind());
+    // Paths as Rust takes them: any reference to text.
+    let (name, lit) = (String::from("data/in.txt"), "data/in.txt");
+    println!("{} {} {} {}", fs::read_to_string(&name)?.len(), fs::read_to_string(&lit)?.len(), fs::read(&&name)?.len(), fs::read_to_string(name)?.len());
     Ok(())
 }
 "#;
@@ -169,7 +172,7 @@ fn files_in_the_granted_directories() {
     assert!(out.status.success(), "{stderr}");
     assert_eq!(
         stdout,
-        "\"line one\\nline two\\n\" \"2 lines\\nmore\\n\" true 13 Ok(false)\nPermissionDenied\nPermissionDenied\n"
+        "\"line one\\nline two\\n\" \"2 lines\\nmore\\n\" true 13 Ok(false)\nPermissionDenied\nPermissionDenied\n18 18 18 18\n"
     );
     assert!(d.join("out/sub/deeper").is_dir());
     assert!(!d.join("out/b.txt").exists());

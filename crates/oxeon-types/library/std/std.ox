@@ -2625,9 +2625,9 @@ pub mod std {
             fn fs_path(&self) -> &str;
         }
 
-        impl<'a> FsPath for &'a str {
+        impl FsPath for str {
             fn fs_path(&self) -> &str {
-                *self
+                self
             }
         }
 
@@ -2637,9 +2637,11 @@ pub mod std {
             }
         }
 
-        impl<'a> FsPath for &'a crate::String {
+        /// A reference to a path is one, as Rust's `AsRef<Path>` for `&T`:
+        /// `&str`, `&String`, `&&str`, ...
+        impl<'a, T: FsPath + ?Sized> FsPath for &'a T {
             fn fs_path(&self) -> &str {
-                self.as_str()
+                (**self).fs_path()
             }
         }
 

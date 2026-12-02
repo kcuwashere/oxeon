@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Fixed: a method of an impl on a reference (`impl Q for &i32`, `impl L for &String`) got the reference itself as its `&self`, not a reference to it, and read the wrong memory: `(&x).q()` gave 0, and a generic call with `T = &String` read garbage. `fs::read_to_string(&path)` with a `String` path crashed with an out-of-bounds access through it. Called directly, by value or through a generic parameter, such methods now get what Rust gives them.
+- `std::fs` takes any reference to a path, as Rust's `AsRef<Path>` does: `&str`, `String`, `&String`, `&&str`, ... (`fs::read_to_string(&name)`). Trait impls for every reference to a type that has the trait (`impl<T: Tr + ?Sized> Tr for &T`) work.
 - Security: the layouts the game copies values by are checked once, when a mod loads, into a type (`oxeon_compiler::layout::Layouts`) that the code copying values takes, with views of bytes checked to be the right size: none of it can be handed unchecked layouts or bytes. This closes two gaps in the checks of a mod compiled ahead of time: two different layouts with one name (one was checked, the other used, and could contain itself), and layouts nesting wide, which made the game take forever to load the mod. Layouts with a field of an unknown type are refused too.
 - **Breaking:** `ModType::value` takes the mod's `&Layouts` and returns an `Option` (`None` if the bytes are too few), and `ModTypes::layouts` returns `Option<&Layouts>`.
 
