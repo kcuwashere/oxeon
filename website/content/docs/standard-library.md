@@ -64,7 +64,7 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 `&str` (string literals, and borrowed text) and `String` (owned text), as UTF-8:
 
 - `String`: `new`, `with_capacity`, `from`, `as_str`, `push_str`, `push`, `pop`, `len` (in bytes), `is_empty`, `capacity`, `clear`, `truncate`, `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes`, `from_utf8` (with Rust's `FromUtf8Error` and `Utf8Error`), `clone`; `+` and `+=` add a `&str`, and `write!(s, ..)` writes into it (`use std::fmt::Write`; `write_str` and `write_char` too). A `&String` passes as a `&str`, and a `String` has `str`'s methods.
-- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `split_whitespace`, `lines`, `find`, `rfind`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `trim_matches`, `trim_start_matches`, `trim_end_matches`, `matches`, `match_indices`, `replace` and `replacen` (each with a pattern: a `char`, a `&str` or a `&String`, as Rust's `Pattern`; closures aren't patterns yet), `char_indices`, `is_char_boundary`, `as_bytes`, `get(a..b)` (`None` off the text or inside a character), `eq_ignore_ascii_case`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`: `Empty`, `InvalidDigit`, `PosOverflow`, `NegOverflow`), floats (`ParseFloatError`) and `bool`.
+- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `split_whitespace`, `lines`, `find`, `rfind`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `trim_matches`, `trim_start_matches`, `trim_end_matches`, `matches`, `match_indices`, `replace` and `replacen` (each with a pattern: a `char`, a `&str` or a `&String`, as Rust's `Pattern`; closures aren't patterns yet), `char_indices`, `is_char_boundary`, `as_bytes`, `get(a..b)` (`None` off the text or inside a character), `eq_ignore_ascii_case`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`, whose `kind()` is `Empty`, `InvalidDigit`, `PosOverflow` or `NegOverflow`), floats (`ParseFloatError`) and `bool`, with Rust's messages (`invalid digit found in string`).
 - `char`: `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`, `is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_whitespace`, `is_ascii_punctuation`, `is_ascii`, `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` (these know ASCII so far), `to_ascii_uppercase`, `to_ascii_lowercase`, `to_digit`, `len_utf8`, `char::from_digit`, `char::from_u32`.
 - `format!("..", ..)` gives a `String`, filled in as `println!` prints (the host formats it). Numbers, `bool` and `char` have `to_string()`.
 
@@ -148,6 +148,29 @@ let coin = rand::random_bool(0.5);
 ## Exiting
 
 `fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. In a mod, either is a failure the game reports.
+
+## Errors
+
+`std::error::Error` is Rust's: a type with `Debug` and `Display` implements it (`impl Error for MyError {}`), and `source()` can name the error that caused it. The library's errors (`ParseIntError`, `ParseFloatError`, `ParseBoolError`, `TryFromIntError`, `Utf8Error`, `FromUtf8Error`, `fmt::Error`) implement it, with Rust's messages. `Box<dyn Error>` holds any error: `?` converts one into it, and so does `into()` from text (`Err("negative".into())`). `{}` prints its message, `{:?}` its `Debug` form, and `to_string()` gives the message.
+
+```oxeon
+use std::error::Error;
+
+fn halve(s: &str) -> Result<i32, Box<dyn Error>> {
+    let n: i32 = s.parse()?;
+    if n % 2 != 0 {
+        return Err(format!("{n} is odd").into());
+    }
+    Ok(n / 2)
+}
+
+fn report(input: &str) {
+    match halve(input) {
+        Ok(h) => info!("{h}"),
+        Err(e) => warn!("{e}"),
+    }
+}
+```
 
 ## Any
 

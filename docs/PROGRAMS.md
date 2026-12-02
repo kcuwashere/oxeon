@@ -42,7 +42,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **The outside world:** none, but logging. No arguments, environment, standard input, files, clock, network or processes (STD.md's OS layer).
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
-  - `impl Trait`, `<T as Trait>::f`, `Box<dyn Error>` (blanket impls are done);
+  - `impl Trait`, `<T as Trait>::f` (blanket impls and `Box<dyn Error>` are done);
   - `Rc`/`RefCell`, `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
 - **Distribution:**
@@ -99,7 +99,7 @@ Programs reach the OS through WASI (Preview 2, `wasmtime-wasi`), each part behin
 
 In the order the reference programs need them:
 
-1. Blanket impls (done), then `ToString` for every `Display` type and `Box<dyn Error>` with `?` (programs 3, 4).
+1. Blanket impls and `Box<dyn Error>` with `?` (done), then `ToString` for every `Display` type (programs 3, 4).
 2. `impl Trait` in arguments and returns (iterator-heavy code, programs 2, 3).
 3. `Rc`/`RefCell` (program 6).
 4. Lifetimes in signatures, checked (structs holding references, parsers).
@@ -158,7 +158,7 @@ A built program is a sandbox whose limits are fixed when it's built:
 
 The reference programs, in the order they can work:
 
-1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; `Box<dyn Error>`; the freeing allocator. With it, `oxeon inspect` and the runner binary with ahead-of-time code.
+1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator. With it, `oxeon inspect` and the runner binary with ahead-of-time code.
 2. **Program 9: tests and packages.** `oxeon test`; dependencies from git, then a registry.
 3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics.
 4. **Programs 4–5: the network and threads.** WASI sockets and HTTP; THREADS.md's `std::thread` and `std::sync`.

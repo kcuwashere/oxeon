@@ -205,7 +205,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     /// Whether `ty` meets the bounds on the impl parameter `g`.
-    fn meets_bounds(&self, ty: &Ty, g: DefId, depth: u32) -> bool {
+    pub(super) fn meets_bounds(&self, ty: &Ty, g: DefId, depth: u32) -> bool {
         self.t
             .trait_bounds
             .get(&g)
@@ -243,9 +243,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if self.t.res.def(tr).name == "Into"
             && self.t.trait_impls.iter().any(|i| {
                 self.t.res.def(i.trait_).name == "From"
-                    && i.trait_args
-                        .first()
-                        .is_some_and(|a| super::match_ty(a, &ty, &mut HashMap::default()))
+                    && i.trait_args.first().is_some_and(|a| {
+                        // (`impl<E: Error> From<E> for Box<dyn Error>`: if
+                        // `ty` meets the bounds.)
+                        let mut map = HashMap::default();
+                        super::match_ty(a, &ty, &mut map)
+                            && map.iter().all(|(g, t)| {
+                                !i.generics.contains(g) || self.meets_bounds(t, *g, depth + 1)
+                            })
+                    })
             })
         {
             return true;

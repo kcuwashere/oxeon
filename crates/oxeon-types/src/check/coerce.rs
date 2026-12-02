@@ -185,6 +185,39 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// A type that branches and elements are each coerced to, rather than
     /// unified with: a `dyn` pointer, or a `fn` pointer.
+    /// Whether `ty` has a `dyn` pointer in it (`Result<_, Box<dyn Error>>`).
+    pub(super) fn holds_dyn_pointer(&self, ty: &Ty) -> bool {
+        if self.is_dyn_pointer(ty) {
+            return true;
+        }
+        match self.shallow(ty) {
+            Ty::Adt(_, args) | Ty::Tuple(args) => args.iter().any(|t| self.holds_dyn_pointer(t)),
+            _ => false,
+        }
+    }
+
+    /// A call's result type, `ret`, where `expected` is wanted: each of its
+    /// unknowns where `expected` has a `dyn` pointer becomes that pointer,
+    /// so the arguments that decide it coerce to it.
+    pub(super) fn expect_dyn_pointers(&mut self, ret: &Ty, expected: &Ty) {
+        match (self.shallow(ret), self.shallow(expected)) {
+            (r @ Ty::Infer(_), x) if self.is_dyn_pointer(&x) => {
+                self.unify(&r, &x);
+            }
+            (Ty::Adt(a, ra), Ty::Adt(b, xa)) if a == b && ra.len() == xa.len() => {
+                for (r, x) in ra.iter().zip(&xa) {
+                    self.expect_dyn_pointers(r, x);
+                }
+            }
+            (Ty::Tuple(ra), Ty::Tuple(xa)) if ra.len() == xa.len() => {
+                for (r, x) in ra.iter().zip(&xa) {
+                    self.expect_dyn_pointers(r, x);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn is_coercion_target(&self, ty: &Ty) -> bool {
         self.is_dyn_pointer(ty) || matches!(self.shallow(ty), Ty::FnPtr(..))
     }

@@ -82,22 +82,22 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as u8;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
-if first == 45 { return Err(ParseIntError::InvalidDigit); }
+if first == 45 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: u8 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as u8;
-if v > (u8::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (u8::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 i += 1;
 }
@@ -118,22 +118,22 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as u16;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
-if first == 45 { return Err(ParseIntError::InvalidDigit); }
+if first == 45 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: u16 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as u16;
-if v > (u16::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (u16::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 i += 1;
 }
@@ -154,22 +154,22 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as u32;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
-if first == 45 { return Err(ParseIntError::InvalidDigit); }
+if first == 45 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: u32 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as u32;
-if v > (u32::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (u32::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 i += 1;
 }
@@ -190,22 +190,22 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as u64;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
-if first == 45 { return Err(ParseIntError::InvalidDigit); }
+if first == 45 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: u64 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as u64;
-if v > (u64::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (u64::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 i += 1;
 }
@@ -226,22 +226,22 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as usize;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
-if first == 45 { return Err(ParseIntError::InvalidDigit); }
+if first == 45 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: usize = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as usize;
-if v > (usize::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (usize::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 i += 1;
 }
@@ -262,26 +262,26 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as i8;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
 neg = first == 45;
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: i8 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as i8;
 if neg {
-if v < (i8::MIN + d) / r { return Err(ParseIntError::NegOverflow); }
+if v < (i8::MIN + d) / r { return Err(ParseIntError { kind: IntErrorKind::NegOverflow }); }
 v = v * r - d;
 } else {
-if v > (i8::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (i8::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 }
 i += 1;
@@ -303,26 +303,26 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as i16;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
 neg = first == 45;
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: i16 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as i16;
 if neg {
-if v < (i16::MIN + d) / r { return Err(ParseIntError::NegOverflow); }
+if v < (i16::MIN + d) / r { return Err(ParseIntError { kind: IntErrorKind::NegOverflow }); }
 v = v * r - d;
 } else {
-if v > (i16::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (i16::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 }
 i += 1;
@@ -344,26 +344,26 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as i32;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
 neg = first == 45;
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: i32 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as i32;
 if neg {
-if v < (i32::MIN + d) / r { return Err(ParseIntError::NegOverflow); }
+if v < (i32::MIN + d) / r { return Err(ParseIntError { kind: IntErrorKind::NegOverflow }); }
 v = v * r - d;
 } else {
-if v > (i32::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (i32::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 }
 i += 1;
@@ -385,26 +385,26 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as i64;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
 neg = first == 45;
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: i64 = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as i64;
 if neg {
-if v < (i64::MIN + d) / r { return Err(ParseIntError::NegOverflow); }
+if v < (i64::MIN + d) / r { return Err(ParseIntError { kind: IntErrorKind::NegOverflow }); }
 v = v * r - d;
 } else {
-if v > (i64::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (i64::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 }
 i += 1;
@@ -426,26 +426,26 @@ if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `
 let r = radix as isize;
 let p = __str_ptr(s);
 let n = __str_len(s);
-if n == 0 { return Err(ParseIntError::Empty); }
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
 let mut i = 0;
 let mut neg = false;
 let first = text::byte(p);
 if first == 43 || first == 45 {
 neg = first == 45;
 i = 1;
-if n == 1 { return Err(ParseIntError::InvalidDigit); }
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 }
 let mut v: isize = 0;
 while i < n {
 let b = text::byte(p + i);
 let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
-if digit >= radix { return Err(ParseIntError::InvalidDigit); }
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
 let d = digit as isize;
 if neg {
-if v < (isize::MIN + d) / r { return Err(ParseIntError::NegOverflow); }
+if v < (isize::MIN + d) / r { return Err(ParseIntError { kind: IntErrorKind::NegOverflow }); }
 v = v * r - d;
 } else {
-if v > (isize::MAX - d) / r { return Err(ParseIntError::PosOverflow); }
+if v > (isize::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 }
 i += 1;

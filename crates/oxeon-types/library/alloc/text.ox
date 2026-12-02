@@ -653,13 +653,25 @@ pub trait FromStr {
 }
 
 /// Why text isn't a number: empty, a character that isn't a digit, or too
-/// big or small for the type.
+/// big or small for the type (its `kind()`).
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ParseIntError { Empty, InvalidDigit, PosOverflow, NegOverflow }
+pub struct ParseIntError { kind: IntErrorKind }
+
+impl ParseIntError {
+    /// What was wrong.
+    pub fn kind(&self) -> &IntErrorKind { &self.kind }
+}
 
 /// Why text isn't a number with a point: empty, or not one.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum ParseFloatError { Empty, Invalid }
+pub struct ParseFloatError { kind: FloatErrorKind }
+
+/// Whether a `ParseFloatError` is for empty text (its `Display`).
+pub fn __float_error_empty(e: &ParseFloatError) -> bool { e.kind == FloatErrorKind::Empty }
+
+/// What was wrong with a number with a point.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum FloatErrorKind { Empty, Invalid }
 
 impl FromStr for f64 {
     type Err = ParseFloatError;
@@ -667,7 +679,7 @@ impl FromStr for f64 {
         let p = __str_ptr(s);
         let n = __str_len(s);
         if n == 0 {
-            return Err(ParseFloatError::Empty);
+            return Err(ParseFloatError { kind: FloatErrorKind::Empty });
         }
         let mut i = 0;
         let mut neg = false;
@@ -711,16 +723,16 @@ impl FromStr for f64 {
             i += 1;
         }
         if !seen_digit {
-            return Err(ParseFloatError::Invalid);
+            return Err(ParseFloatError { kind: FloatErrorKind::Invalid });
         }
         if i < n {
             let e = text::byte(p + i);
             if e != 101 && e != 69 {
-                return Err(ParseFloatError::Invalid);
+                return Err(ParseFloatError { kind: FloatErrorKind::Invalid });
             }
             match __str_from(p + i + 1, n - i - 1).parse::<i32>() {
                 Ok(x) => scale += x,
-                Err(_) => return Err(ParseFloatError::Invalid),
+                Err(_) => return Err(ParseFloatError { kind: FloatErrorKind::Invalid }),
             }
         }
         let mut v = digits as f64;

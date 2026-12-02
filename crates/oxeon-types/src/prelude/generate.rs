@@ -224,19 +224,19 @@ fn text_impls() -> String {
                 "neg = first == 45;",
                 format!(
                     "if neg {{\n\
-                         if v < ({ty}::MIN + d) / r {{ return Err(ParseIntError::NegOverflow); }}\n\
+                         if v < ({ty}::MIN + d) / r {{ return Err(ParseIntError {{ kind: IntErrorKind::NegOverflow }}); }}\n\
                          v = v * r - d;\n\
                      }} else {{\n\
-                         if v > ({ty}::MAX - d) / r {{ return Err(ParseIntError::PosOverflow); }}\n\
+                         if v > ({ty}::MAX - d) / r {{ return Err(ParseIntError {{ kind: IntErrorKind::PosOverflow }}); }}\n\
                          v = v * r + d;\n\
                      }}"
                 ),
             )
         } else {
             (
-                "if first == 45 { return Err(ParseIntError::InvalidDigit); }",
+                "if first == 45 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }",
                 format!(
-                    "if v > ({ty}::MAX - d) / r {{ return Err(ParseIntError::PosOverflow); }}\n\
+                    "if v > ({ty}::MAX - d) / r {{ return Err(ParseIntError {{ kind: IntErrorKind::PosOverflow }}); }}\n\
                      v = v * r + d;"
                 ),
             )
@@ -254,20 +254,20 @@ fn text_impls() -> String {
                  let r = radix as {ty};\n\
                  let p = __str_ptr(s);\n\
                  let n = __str_len(s);\n\
-                 if n == 0 {{ return Err(ParseIntError::Empty); }}\n\
+                 if n == 0 {{ return Err(ParseIntError {{ kind: IntErrorKind::Empty }}); }}\n\
                  let mut i = 0;\n\
                  let mut neg = false;\n\
                  let first = text::byte(p);\n\
                  if first == 43 || first == 45 {{\n\
                      {minus}\n\
                      i = 1;\n\
-                     if n == 1 {{ return Err(ParseIntError::InvalidDigit); }}\n\
+                     if n == 1 {{ return Err(ParseIntError {{ kind: IntErrorKind::InvalidDigit }}); }}\n\
                  }}\n\
                  let mut v: {ty} = 0;\n\
                  while i < n {{\n\
                      let b = text::byte(p + i);\n\
                      let digit: u32 = if b >= 48 && b <= 57 {{ (b - 48) as u32 }} else if b >= 97 && b <= 122 {{ (b - 87) as u32 }} else if b >= 65 && b <= 90 {{ (b - 55) as u32 }} else {{ 99 }};\n\
-                     if digit >= radix {{ return Err(ParseIntError::InvalidDigit); }}\n\
+                     if digit >= radix {{ return Err(ParseIntError {{ kind: IntErrorKind::InvalidDigit }}); }}\n\
                      let d = digit as {ty};\n\
                      {accumulate}\n\
                      i += 1;\n\

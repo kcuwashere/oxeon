@@ -963,6 +963,10 @@ struct FnCx<'t, 'a> {
     expected: Option<Ty>,
     /// The expectation of the expression being checked, for its branches.
     branches: Option<Ty>,
+    /// What a call expression is expected to give, when that holds a `dyn`
+    /// pointer (`Result<_, Box<dyn Error>>`): its arguments are expected to
+    /// fit it, so `Err(Box::new(e))` coerces.
+    call_expected: Option<(Span, Ty)>,
     /// Values `vec![value; n]` copies, checked to be `Copy` once their
     /// types are known.
     copy_checks: Vec<(Span, Ty)>,
@@ -1062,7 +1066,7 @@ mod pat;
 mod structs;
 mod traits;
 
-pub use fmt::{arg_kind, fmt_method, is_glam};
+pub use fmt::{arg_kind, dyn_text_method, fmt_method, is_glam};
 use items::{adt_generics, impl_self, param_bounds};
 use lazy::{Uses, check_used_prelude};
 use ops::operator_name;
