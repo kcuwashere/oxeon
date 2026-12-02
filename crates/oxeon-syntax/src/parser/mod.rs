@@ -57,7 +57,7 @@ pub fn parse(source: &str) -> Parse {
 /// (`expected `}`, found end of file`) becomes rustc's: it points at the
 /// delimiter, and at a pair whose indentation suggests where the `}` went
 /// missing.
-fn unclosed_delimiters(source: &str, tokens: &[Token], diagnostics: &mut Vec<Diagnostic>) {
+fn unclosed_delimiters(source: &str, tokens: &[Token], diagnostics: &mut [Diagnostic]) {
     let Some(at) = diagnostics.iter().position(|d| {
         d.message.ends_with("found end of file") && d.message.starts_with("expected")
     }) else {
@@ -70,10 +70,11 @@ fn unclosed_delimiters(source: &str, tokens: &[Token], diagnostics: &mut Vec<Dia
         match t.kind {
             T::OpenParen | T::OpenBracket | T::OpenBrace => stack.push((t.kind, t.span)),
             T::CloseParen | T::CloseBracket | T::CloseBrace => {
-                if let Some((open, span)) = stack.pop() {
-                    if open == T::OpenBrace && t.kind == T::CloseBrace {
-                        pairs.push((span, t.span));
-                    }
+                if let Some((open, span)) = stack.pop()
+                    && open == T::OpenBrace
+                    && t.kind == T::CloseBrace
+                {
+                    pairs.push((span, t.span));
                 }
             }
             _ => {}
