@@ -349,7 +349,9 @@ fn generic_mismatches_are_errors() {
     assert_eq!(
         f.errors(),
         [
-            "mismatched types: expected `Option<u8>`, found `Option<bool>`",
+            // At the argument, as Rust says it: the annotation is what
+            // `Some(..)` is expected to give.
+            "mismatched types: expected `u8`, found `bool`",
             "mismatched types: expected `Option<bool>`, found `Option<u8>`",
         ]
     );

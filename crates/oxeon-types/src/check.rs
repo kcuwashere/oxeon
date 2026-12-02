@@ -137,6 +137,9 @@ pub enum Ty {
     Unknown,
 }
 
+/// A type alias: what it stands for, its parameters, and their defaults.
+type AliasDef = (ast::Ty, Vec<DefId>, Vec<Option<ast::Ty>>);
+
 /// A call of a function with bounded type parameters: the function, its
 /// generics, their variables at this call, and the call's span.
 struct BoundedCall {
@@ -594,7 +597,7 @@ pub struct CheckedLibrary {
     own_bounds: HashSet<(DefId, DefId)>,
     self_bounds: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
-    type_aliases: HashMap<DefId, (ast::Ty, Vec<DefId>)>,
+    type_aliases: HashMap<DefId, AliasDef>,
     const_values: HashMap<DefId, u64>,
     assoc_types: HashMap<DefId, (ast::Ty, Ty, HashSet<DefId>)>,
     assoc_values: Vec<AssocValue>,
@@ -850,7 +853,7 @@ struct Tables<'a> {
     self_bounds: HashMap<DefId, Vec<DefId>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
     /// `type Name<T> = ..;`: what it stands for, and its generic parameters.
-    type_aliases: HashMap<DefId, (ast::Ty, Vec<DefId>)>,
+    type_aliases: HashMap<DefId, AliasDef>,
     /// The constants that are whole numbers the compiler can work out
     /// (`const SIZE: usize = 4 * 4;`), for array lengths.
     const_values: HashMap<DefId, u64>,
@@ -963,9 +966,9 @@ struct FnCx<'t, 'a> {
     expected: Option<Ty>,
     /// The expectation of the expression being checked, for its branches.
     branches: Option<Ty>,
-    /// What a call expression is expected to give, when that holds a `dyn`
-    /// pointer (`Result<_, Box<dyn Error>>`): its arguments are expected to
-    /// fit it, so `Err(Box::new(e))` coerces.
+    /// What a call expression is expected to give (where it is), for its
+    /// arguments: `Err(Box::new(e))` for a `Result<_, Box<dyn Error>>`
+    /// coerces, and `Err(s.into())` knows its target.
     call_expected: Option<(Span, Ty)>,
     /// Values `vec![value; n]` copies, checked to be `Copy` once their
     /// types are known.

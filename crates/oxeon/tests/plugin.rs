@@ -1541,6 +1541,48 @@ fn systems_return_errors() {
     assert_eq!((health(&app, fine), health(&app, low)), (5.0, 0.0));
 }
 
+/// Bevy's `Result` (`use bevy::prelude::*`): `-> Result` holds any error,
+/// which `?` and `into()` make a `BevyError`, reported with the error's
+/// own `Display` text.
+#[test]
+fn systems_return_bevy_results() {
+    let mut app = game("tests");
+    app.world_mut().spawn(Health(5.0));
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
+    load_source(
+        &mut app,
+        r#"
+        use bevy::prelude::*;
+
+        fn rate(text: &str) -> Result<f32> {
+            let r: f32 = text.parse()?;
+            if r < 0.0 {
+                return Err("negative rate".into());
+            }
+            Ok(r)
+        }
+
+        fn heal(mut q: Query<&mut Health>) -> Result {
+            let r = rate("0.5")?;
+            for mut h in &mut q {
+                h.0 += r;
+            }
+            let n: i32 = "x2".parse()?;
+            info!("{n}");
+            Ok(())
+        }
+
+        pub fn plugin(app: &mut App) { app.add_systems(Update, heal); }
+        "#,
+    );
+    let reports = next_reports(&mut app);
+    assert!(
+        reports.iter().any(|r| matches!(r, ModReport::Failed(f)
+            if f.kind == ModFailureKind::Error && f.error == "invalid digit found in string")),
+        "{reports:?}"
+    );
+}
+
 /// A system without parameters returning a `Result` is also an ordinary
 /// function, which the mod's own code can call.
 #[test]

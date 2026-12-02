@@ -295,7 +295,7 @@ impl<'a> Tables<'a> {
                         // `type Res<T> = Result<T, Error>;`: what it stands
                         // for, with the given arguments.
                         DefKind::TypeAlias => match self.type_aliases.get(&d) {
-                            Some((ty, generics)) => {
+                            Some((ty, generics, defaults)) => {
                                 let own: HashSet<DefId> = generics.iter().copied().collect();
                                 let target = self.lower(ty, self_ty, &own);
                                 let given: Vec<Ty> =
@@ -311,11 +311,19 @@ impl<'a> Tables<'a> {
                                             .collect(),
                                         _ => Vec::new(),
                                     };
-                                let map: HashMap<DefId, Ty> = generics
-                                    .iter()
-                                    .copied()
-                                    .zip(given.into_iter().chain(std::iter::repeat(Ty::Unknown)))
-                                    .collect();
+                                // Each parameter not given is its default,
+                                // which may name the ones before it.
+                                let mut map: HashMap<DefId, Ty> = HashMap::default();
+                                for (i, g) in generics.iter().enumerate() {
+                                    let t = match given.get(i) {
+                                        Some(t) => t.clone(),
+                                        None => match defaults.get(i).and_then(Option::as_ref) {
+                                            Some(d) => self.lower(d, self_ty, &own).subst(&map),
+                                            None => Ty::Unknown,
+                                        },
+                                    };
+                                    map.insert(*g, t);
+                                }
                                 target.subst(&map)
                             }
                             None => Ty::Unknown,
@@ -848,7 +856,19 @@ impl Visitor for Collect<'_, '_> {
             ast::ItemKind::TypeAlias(t) => {
                 if let (Some(def), Some(ty)) = (self.tables.named(&t.name), &t.ty) {
                     let generics = self.tables.generics(&t.generics);
-                    self.tables.type_aliases.insert(def, (ty.clone(), generics));
+                    // `type Result<T = (), E = BevyError>`: the defaults.
+                    let defaults = t
+                        .generics
+                        .params
+                        .iter()
+                        .filter_map(|p| match p {
+                            ast::GenericParam::Type { default, .. } => Some(default.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    self.tables
+                        .type_aliases
+                        .insert(def, (ty.clone(), generics, defaults));
                 }
             }
             ast::ItemKind::Const(c) => {

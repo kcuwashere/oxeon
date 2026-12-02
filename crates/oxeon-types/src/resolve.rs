@@ -1005,6 +1005,9 @@ struct Resolver<'a> {
     host: Option<ModId>,
     /// Collecting the root's items after the library's module.
     after_library: bool,
+    /// Collecting a game item only `bevy::` has (`#[oxeon_host_only]`):
+    /// Bevy's `Result`, which a mod gets from `use bevy::prelude::*`.
+    host_only: bool,
     /// Primitive types with methods, by name.
     primitives: HashMap<String, DefId>,
     /// Variants, fields and associated items of a type or trait.
@@ -1078,6 +1081,7 @@ impl<'a> Resolver<'a> {
             first_def: 0,
             host: None,
             after_library: false,
+            host_only: false,
             frames: Vec::new(),
             current_module: 0,
             attached_impls: 0,
@@ -1215,13 +1219,15 @@ impl<'a> Resolver<'a> {
     }
 
     fn declare_in_module(&mut self, module: ModId, ns: Ns, def: DefId) {
-        Self::declare(
-            &mut self.modules[module].names,
-            ns,
-            def,
-            &self.out.defs,
-            &mut self.out.diagnostics,
-        );
+        if !(self.host_only && module == 0) {
+            Self::declare(
+                &mut self.modules[module].names,
+                ns,
+                def,
+                &self.out.defs,
+                &mut self.out.diagnostics,
+            );
+        }
         // The game's items are in `bevy` too.
         if module == 0 && self.after_library {
             let host = match self.host {
@@ -1290,7 +1296,9 @@ impl<'a> Resolver<'a> {
 
     fn collect_items(&mut self, items: &'a [Item], module: ModId) {
         for item in items {
+            self.host_only = module == 0 && self.after_library && has_attr(item, HOST_ONLY_ATTR);
             self.collect_item(item, module);
+            self.host_only = false;
             if module == 0 && is_library(item) {
                 self.after_library = true;
             }
@@ -3267,14 +3275,20 @@ const CRATE_ATTR: &str = "oxeon_crate";
 /// `prelude::core_prelude`).
 const LIBRARY_ATTR: &str = "oxeon_library";
 
+/// The attribute on a game item only `bevy::` has, not the mod's root
+/// (see `prelude::bevy_prelude`).
+const HOST_ONLY_ATTR: &str = "oxeon_host_only";
+
 /// Whether `item` is the standard library's module.
 fn is_library(item: &Item) -> bool {
-    item.attrs.iter().any(|a| {
-        a.path
-            .segments
-            .last()
-            .is_some_and(|s| s.ident.name == LIBRARY_ATTR)
-    })
+    has_attr(item, LIBRARY_ATTR)
+}
+
+/// Whether `item` has the attribute `name`.
+fn has_attr(item: &Item, name: &str) -> bool {
+    item.attrs
+        .iter()
+        .any(|a| a.path.segments.last().is_some_and(|s| s.ident.name == name))
 }
 
 /// Crates in the prelude, which every module sees by name.

@@ -118,7 +118,27 @@
     app.<span class="f">add_systems</span>(<span class="t">Update</span>, drain);
 }</code></pre>
 </figure>
-<p>The error type is anything with <code>Display</code>: a <code>String</code>, <code>&amp;str</code>, or your own type with <code>impl fmt::Display</code>. Rust&rsquo;s <code>bevy::ecs::error::Result</code> (<code>Result</code> without arguments, holding any error) isn&rsquo;t there yet.</p>
+<p>The error type is anything with <code>Display</code>: a <code>String</code>, <code>&amp;str</code>, or your own type with <code>impl fmt::Display</code>.</p>
+<p>Bevy&rsquo;s own <code>Result</code>, from <code>use bevy::prelude::*</code>, is <code>Result&lt;(), BevyError&gt;</code>: <code>-&gt; Result</code> holds any error. <code>?</code> converts one (anything with <code>std::error::Error</code>, such as a failed <code>parse</code>), <code>"text".into()</code> makes one, and the game gets the error&rsquo;s own message. <code>Result&lt;T&gt;</code> is <code>Result&lt;T, BevyError&gt;</code>, and <code>Result&lt;T, E&gt;</code> is as usual.</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">use</span> bevy::prelude::*;
+
+<span class="k">fn</span> <span class="f">rate</span>(text: &amp;<span class="t">str</span>) -&gt; <span class="t">Result</span>&lt;<span class="t">f32</span>&gt; {
+    <span class="k">let</span> r: <span class="t">f32</span> = text.<span class="f">parse</span>()?;
+    <span class="k">if</span> r &lt; <span class="n">0.0</span> {
+        <span class="k">return</span> <span class="t">Err</span>(<span class="s">"negative rate"</span>.<span class="f">into</span>());
+    }
+    <span class="t">Ok</span>(r)
+}
+
+<span class="k">fn</span> <span class="f">heal</span>(<span class="k">mut</span> q: <span class="t">Query</span>&lt;&amp;<span class="k">mut</span> <span class="t">Health</span>&gt;) -&gt; <span class="t">Result</span> {
+    <span class="k">let</span> r = <span class="f">rate</span>(<span class="s">"0.5"</span>)?;
+    <span class="k">for</span> <span class="k">mut</span> h <span class="k">in</span> &amp;<span class="k">mut</span> q {
+        h.current += r;
+    }
+    <span class="t">Ok</span>(())
+}</code></pre>
+</figure>
 <h2 id="how-systems-run">How systems run</h2>
 <p>Each frame, the plugin copies what a system asks for into the mod&rsquo;s memory, calls it with a fresh fuel budget, then writes back what it took as <code>&amp;mut</code> (only values that changed, so <code>Changed</code> filters stay accurate), sends its messages and applies its commands. A call that fails (a panic, an <code>Err</code>, running out of fuel or memory) changes nothing, and the mod&rsquo;s later systems don&rsquo;t run that frame. By default a panic panics the game, as a panic in its own systems would, and any other failure disables the mod; the game&rsquo;s <a href="/docs/latest/sandbox/#when-a-mod-fails">failure policy</a> can choose otherwise.</p>
 <h2 id="not-yet">Not yet</h2>
