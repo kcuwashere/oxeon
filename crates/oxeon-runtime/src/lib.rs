@@ -42,7 +42,7 @@ pub enum RuntimeError {
     /// [`HostCall::Panic`] for a panic's message).
     #[error("{0}")]
     Trap(String),
-    #[error("the mod ran out of fuel (it ran too long)")]
+    #[error("ran out of fuel (it ran too long)")]
     OutOfFuel,
     /// The call ran longer than [`RuntimeConfig::call_time_limit`].
     #[error("the call took longer than its time limit ({0:?})")]

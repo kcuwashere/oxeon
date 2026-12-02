@@ -70,9 +70,16 @@ impl DropCx<'_> {
     }
 
     fn needs(&self, ty: &Ty, maybe: bool, seen: &mut HashSet<Ty>) -> bool {
+        // A type with a part that isn't known (`Box<dyn FnMut()>`, which
+        // lowering doesn't type yet) can't be dropped: it's left, as before.
+        if !ty.is_known() {
+            return false;
+        }
         match ty {
             Ty::Param(_) => maybe,
-            Ty::Box(t) | Ty::Array(t, _) => self.needs(t, maybe, seen),
+            // A box frees its block, whatever it holds.
+            Ty::Box(_) => true,
+            Ty::Array(t, _) => self.needs(t, maybe, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.needs(t, maybe, seen)),
             Ty::Adt(d, args) => {
                 if has_drop_impl(self.res, self.types, *d) {

@@ -270,8 +270,9 @@ pub(super) fn check_used_prelude(
         LangItem::PartialOrderingHolds,
         LangItem::HashMix,
         LangItem::HashStr,
-        // What a value going out of scope calls.
+        // What a value going out of scope calls, and a dropped box.
         LangItem::DropInPlace,
+        LangItem::BoxFree,
     ] {
         if let Some(def) = res.lang(item) {
             queue.extend(by_def.get(&def).copied());

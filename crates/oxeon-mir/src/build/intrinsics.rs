@@ -102,6 +102,8 @@ impl Builder<'_> {
                 return self.key_eq(a, &at, b, &bt);
             }
             I::Alloc => Intrinsic::Alloc,
+            I::Free => Intrinsic::Free,
+            I::Realloc => Intrinsic::Realloc,
             I::Random => Intrinsic::Random,
             I::PanicMessage => Intrinsic::PanicMessage,
             I::Exit => Intrinsic::Exit,

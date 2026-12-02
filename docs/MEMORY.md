@@ -4,18 +4,13 @@ How Oxeon comes to free memory and run destructors as Rust does: drop elaboratio
 
 ## Where things stand
 
-- **Memory comes from a per-call arena.**
-  - `__alloc(size, align)` (MIR's `Intrinsic::Alloc`) bumps the `oxeon_heap` global.
-  - The host resets that global before each call, so everything a call allocates is freed together when it returns.
-  - `Vec` and `String` grow by allocating a bigger buffer and copying; the old one stays until the call ends.
-- **Nothing is ever dropped.**
-  - MIR has one kind of statement, an assignment. It doesn't say where a value stops being used, or that it's destroyed.
-  - `impl Drop for T` type-checks (the name is accepted) but its `drop` never runs.
-- **Why it's been fine.** A mod system's call is short, and its data lives in components and resources, not in the heap. A program's `main` is one call, and the arena is freed when it returns.
-- **Where it isn't fine:**
-  - A program that runs for long (a loop in `main`, a server, a frame loop with `[run]`) grows until it runs out of memory.
-  - `Rc`, `RefCell`'s guards, `MutexGuard`, files and anything with a destructor can't work: they depend on `drop` running at the right time.
-  - Threads (THREADS.md) share memory that lives longer than any call.
+- **Steps 1 to 3 are done.** Drops are elaborated in MIR as Rust places them, `Drop` impls run, and the prelude's types give their memory back:
+  - `__free(ptr, size, align)` and `__realloc(ptr, old, new, align)` (MIR's `Intrinsic::Free` and `Realloc`);
+  - `Vec` (and so `String`) frees its buffer when dropped, and a `Box` its block after what it holds; a growing `Vec` uses `__realloc`;
+  - a `Vec` the compiler makes to view an array's or slice's elements has `cap` 0 and owns nothing.
+- **Memory still comes from a per-call arena.** `__alloc` bumps the `oxeon_heap` global, which the host resets before each call. Under it, `__free` takes back only the last block given out, and `__realloc` grows the last block where it is. So a loop that allocates and drops what it allocated stays in the same memory, and a `Vec` built by pushing doesn't leave its old buffers behind; blocks freed out of order (a `Box<String>`: the `String`'s buffer, then the box) wait for the call's end.
+- **`Vec`'s elements aren't dropped yet.** What they own (the `String`s in a `Vec<String>`) stays until the call ends. Dropping them needs `IntoIter`, `drain`, `truncate` and the rest to drop exactly what they don't hand out.
+- **Where it isn't fine:** a program that runs for long and frees out of order (a server, a frame loop with `[run]`) still grows: that's step 4's free-list allocator.
 
 ## Goals
 

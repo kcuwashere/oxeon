@@ -2279,7 +2279,7 @@ The function uses something that type-checks but that code generation doesn't su
 
 | Message | Cause |
 |---|---|
-| `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
+| `ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
 | `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
 | `panicked at src/main.ox:4:13: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`), at that call |
 | `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
@@ -2291,7 +2291,7 @@ A failed call changes nothing, and what failed never runs again. By default, a m
 | Error | Cause |
 |---|---|
 | `memory allocation of 100000000 bytes failed` | The mod asked for more memory than it may have (`RuntimeConfig::max_memory_bytes`, 64 MiB by default) |
-| `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call (`RuntimeConfig::fuel_per_instance`) |
+| `ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call (`RuntimeConfig::fuel_per_instance`) |
 
 ### Problems in the game's bindings
 
@@ -2490,6 +2490,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
+- "ran out of fuel (it ran too long)" no longer says "the mod" when it's a program.
 - Security: what a mod asks of the game was unbounded. Each command, message, resource and log a call records is kept by the game until the call returns, and the game copied its bytes for a few of the mod's instructions: a mod could spawn about a million entities in one call, and a mod compiled ahead of time (a `.wasm` asset) could have the game copy up to its whole memory (64 MiB) per message, enough to run the game out of memory in a frame. Now each costs fuel, 1,000 plus one per 4 bytes copied, and one call may record at most 100,000 of them, copying 16 MiB together (`RuntimeConfig::max_recorded_calls` and `max_recorded_bytes`); past either, the call fails before anything more is copied, and nothing it asked for is applied. Both runtimes, native and in the browser.
 - **Breaking:** `RuntimeConfig` has two new fields, `max_recorded_calls` and `max_recorded_bytes` (a `RuntimeConfig { .., ..Default::default() }` is unaffected).
 - A program that uses `std::fs` runs without a directory granted, as one that may read files but needn't (a `wc` reading its input): each file it tries is `PermissionDenied`, with a message saying how to grant a directory (`fs` in `[sandbox]`, or `--fs-read`/`--fs-write`). It used to be refused before it ran, with a message pointing at `--allow`, which doesn't grant directories. The clock is still refused up front.
@@ -5357,7 +5359,7 @@ Two limits stop a program from taking over the machine it runs on.
 $ oxeon run --fuel 100000 --stats
 fuel: 100000; memory: up to 65536 KiB; seed: new each run; allowed: log, random, commands, messages, resources
 fuel used: 100000 of 100000
-error: the mod ran out of fuel (it ran too long)
+error: ran out of fuel (it ran too long)
 ```
 
 `--stats` prints the sandbox's settings and how much fuel the run used, which helps when choosing a limit.

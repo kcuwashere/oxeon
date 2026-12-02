@@ -75,7 +75,7 @@ error: the mod isn't allowed what it uses: `random`, which it needs for `rand::r
 <pre><code>$ oxeon run --fuel 100000 --stats
 fuel: 100000; memory: up to 65536 KiB; seed: new each run; allowed: log, random, commands, messages, resources
 fuel used: 100000 of 100000
-error: the mod ran out of fuel (it ran too long)</code></pre>
+error: ran out of fuel (it ran too long)</code></pre>
 </figure>
 <p><code>--stats</code> prints the sandbox&rsquo;s settings and how much fuel the run used, which helps when choosing a limit.</p>
 <p>A program that runs for a long time, like an animation, runs one frame at a time instead: <code>--frames</code> and <code>--fps</code> call a function again and again, as a game calls a system, and each call gets the whole fuel budget and a fresh heap. A function that takes one more integer than the arguments given gets the frame number:</p>

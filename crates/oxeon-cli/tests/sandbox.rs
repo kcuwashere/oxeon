@@ -116,9 +116,6 @@ fn frames_call_the_function_again_and_again() {
         "{out}{err}"
     );
     let (ok, _, err) = run(&d, &["late", "--frames", "3", "--fuel", "10000"]);
-    assert!(
-        !ok && err.contains("frame 0: the mod ran out of fuel"),
-        "{err}"
-    );
+    assert!(!ok && err.contains("frame 0: ran out of fuel"), "{err}");
     std::fs::remove_dir_all(d).unwrap();
 }

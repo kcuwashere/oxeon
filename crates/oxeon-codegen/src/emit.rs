@@ -749,62 +749,62 @@ impl Emitter<'_, '_> {
             Ok(w)
         };
         match kind {
+            // Under the arena, the last block given out is taken back: the
+            // heap's top moves down to it. Any other is freed when the call
+            // ends.
+            Intrinsic::Free => {
+                let ptr = local_of(self, &args[0])?;
+                let size = local_of(self, &args[1])?;
+                self.emit(I::LocalGet(ptr));
+                self.emit(I::LocalGet(size));
+                self.emit(I::I32Add);
+                self.emit(I::GlobalGet(HEAP));
+                self.emit(I::I32Eq);
+                self.emit(I::If(BlockType::Empty));
+                self.emit(I::LocalGet(ptr));
+                self.emit(I::GlobalSet(HEAP));
+                self.emit(I::End);
+                Ok(())
+            }
             Intrinsic::Alloc => {
                 let size = local_of(self, &args[0])?;
                 let align = local_of(self, &args[1])?;
                 let p = self.new_local(u32_s);
-                let end = self.new_local(u32_s);
-                // p = (heap + align - 1) & -align
-                self.emit(I::GlobalGet(HEAP));
-                self.emit(I::LocalGet(align));
-                self.emit(I::I32Add);
-                self.emit(I::I32Const(1));
-                self.emit(I::I32Sub);
-                self.emit(I::I32Const(0));
-                self.emit(I::LocalGet(align));
-                self.emit(I::I32Sub);
-                self.emit(I::I32And);
-                self.emit(I::LocalTee(p));
-                self.emit(I::LocalGet(size));
-                self.emit(I::I32Add);
-                self.emit(I::LocalTee(end));
-                // A size that wraps around would reach the stack: trap,
-                // telling the host why.
-                let out_of_memory = self.calls.borrow_mut().import("out_of_memory");
+                self.emit_alloc(size, align, p);
                 self.emit(I::LocalGet(p));
-                self.emit(I::I32LtU);
-                self.emit(I::If(BlockType::Empty));
-                self.emit(I::LocalGet(size));
-                self.emit(I::Call(out_of_memory));
-                self.emit(I::Unreachable);
-                self.emit(I::End);
-                // Grow memory to fit (past the limit, growing traps).
-                self.emit(I::LocalGet(end));
-                self.emit(I::MemorySize(0));
-                self.emit(I::I32Const(16));
-                self.emit(I::I32Shl);
-                self.emit(I::I32GtU);
-                self.emit(I::If(BlockType::Empty));
-                self.emit(I::LocalGet(end));
-                self.emit(I::MemorySize(0));
-                self.emit(I::I32Const(16));
-                self.emit(I::I32Shl);
-                self.emit(I::I32Sub);
-                self.emit(I::I32Const(0xFFFF));
+                self.store_result(dest, u32_s)
+            }
+            // `__realloc(ptr, old, new, align)`: under the arena, the last
+            // block grows where it is (the top moves back to it, and the
+            // new block starts there); any other is copied to a new one.
+            Intrinsic::Realloc => {
+                let ptr = local_of(self, &args[0])?;
+                let old = local_of(self, &args[1])?;
+                let size = local_of(self, &args[2])?;
+                let align = local_of(self, &args[3])?;
+                let p = self.new_local(u32_s);
+                self.emit(I::LocalGet(ptr));
+                self.emit(I::LocalGet(old));
                 self.emit(I::I32Add);
-                self.emit(I::I32Const(16));
-                self.emit(I::I32ShrU);
-                self.emit(I::MemoryGrow(0));
-                self.emit(I::I32Const(-1));
+                self.emit(I::GlobalGet(HEAP));
                 self.emit(I::I32Eq);
                 self.emit(I::If(BlockType::Empty));
-                self.emit(I::LocalGet(size));
-                self.emit(I::Call(out_of_memory));
-                self.emit(I::Unreachable);
-                self.emit(I::End);
-                self.emit(I::End);
-                self.emit(I::LocalGet(end));
+                self.emit(I::LocalGet(ptr));
                 self.emit(I::GlobalSet(HEAP));
+                self.emit(I::End);
+                self.emit_alloc(size, align, p);
+                self.emit(I::LocalGet(p));
+                self.emit(I::LocalGet(ptr));
+                self.emit(I::I32Ne);
+                self.emit(I::If(BlockType::Empty));
+                self.emit(I::LocalGet(p));
+                self.emit(I::LocalGet(ptr));
+                self.emit(I::LocalGet(old));
+                self.emit(I::MemoryCopy {
+                    src_mem: 0,
+                    dst_mem: 0,
+                });
+                self.emit(I::End);
                 self.emit(I::LocalGet(p));
                 self.store_result(dest, u32_s)
             }
@@ -1414,6 +1414,67 @@ impl Emitter<'_, '_> {
                 _ => Err("computes a struct in a way it can't compile yet".to_owned()),
             },
         }
+    }
+
+    /// `size` bytes from the arena, aligned to `align` (locals), their
+    /// address in local `p`: the heap's top moves past them, and memory
+    /// grows to fit (past the limit, the host is told, then it traps).
+    fn emit_alloc(&mut self, size: u32, align: u32, p: u32) {
+        let end = self.new_local(Scalar::I32 {
+            signed: false,
+            bits: 32,
+        });
+        // p = (heap + align - 1) & -align
+        self.emit(I::GlobalGet(HEAP));
+        self.emit(I::LocalGet(align));
+        self.emit(I::I32Add);
+        self.emit(I::I32Const(1));
+        self.emit(I::I32Sub);
+        self.emit(I::I32Const(0));
+        self.emit(I::LocalGet(align));
+        self.emit(I::I32Sub);
+        self.emit(I::I32And);
+        self.emit(I::LocalTee(p));
+        self.emit(I::LocalGet(size));
+        self.emit(I::I32Add);
+        self.emit(I::LocalTee(end));
+        // A size that wraps around would reach the stack: trap,
+        // telling the host why.
+        let out_of_memory = self.calls.borrow_mut().import("out_of_memory");
+        self.emit(I::LocalGet(p));
+        self.emit(I::I32LtU);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::LocalGet(size));
+        self.emit(I::Call(out_of_memory));
+        self.emit(I::Unreachable);
+        self.emit(I::End);
+        // Grow memory to fit (past the limit, growing traps).
+        self.emit(I::LocalGet(end));
+        self.emit(I::MemorySize(0));
+        self.emit(I::I32Const(16));
+        self.emit(I::I32Shl);
+        self.emit(I::I32GtU);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::LocalGet(end));
+        self.emit(I::MemorySize(0));
+        self.emit(I::I32Const(16));
+        self.emit(I::I32Shl);
+        self.emit(I::I32Sub);
+        self.emit(I::I32Const(0xFFFF));
+        self.emit(I::I32Add);
+        self.emit(I::I32Const(16));
+        self.emit(I::I32ShrU);
+        self.emit(I::MemoryGrow(0));
+        self.emit(I::I32Const(-1));
+        self.emit(I::I32Eq);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::LocalGet(size));
+        self.emit(I::Call(out_of_memory));
+        self.emit(I::Unreachable);
+        self.emit(I::End);
+        self.emit(I::End);
+        self.emit(I::LocalGet(end));
+        self.emit(I::GlobalSet(HEAP));
     }
 
     /// Builds a struct, variant or tuple at `base` + `offset`.

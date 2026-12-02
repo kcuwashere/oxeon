@@ -257,19 +257,20 @@ impl Builder<'_> {
         Ok(self.rvalue_temp(Ty::Ref(mutable, Box::new(vec_ty)), Rvalue::Ref(mutable, v)))
     }
 
-    /// A `Vec` of the `len` elements at `ptr` (not freeing them).
+    /// A `Vec` of the `len` elements at `ptr` that doesn't own them: its
+    /// `cap` is 0, so dropping it frees nothing (and no scope drops it).
     pub(super) fn vec_value(&mut self, ptr: Operand, len: Operand, elem: &Ty) -> Result<Operand> {
         let vec_def = self.vec_def()?;
         let vec_ty = Ty::Adt(vec_def, vec![elem.clone()]);
-        let v = self.temp(vec_ty.clone());
+        let v = self.new_local_unscoped(vec_ty.clone(), None);
         self.assign(
             Place::local(v),
             Rvalue::Aggregate(
                 AggregateKind::Struct(vec_def),
                 vec![
                     ("ptr".to_owned(), ptr),
-                    ("len".to_owned(), len.clone()),
-                    ("cap".to_owned(), len),
+                    ("len".to_owned(), len),
+                    ("cap".to_owned(), Self::int_const(Ty::Int(IntTy::Usize), 0)),
                 ],
             ),
         );

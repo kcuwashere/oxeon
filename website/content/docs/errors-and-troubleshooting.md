@@ -32,7 +32,7 @@ The function uses something that type-checks but that code generation doesn't su
 
 | Message | Cause |
 |---|---|
-| `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
+| `ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
 | `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
 | `panicked at src/main.ox:4:13: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`), at that call |
 | `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
@@ -44,7 +44,7 @@ A failed call changes nothing, and what failed never runs again. By default, a m
 | Error | Cause |
 |---|---|
 | `memory allocation of 100000000 bytes failed` | The mod asked for more memory than it may have (`RuntimeConfig::max_memory_bytes`, 64 MiB by default) |
-| `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call (`RuntimeConfig::fuel_per_instance`) |
+| `ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call (`RuntimeConfig::fuel_per_instance`) |
 
 ## Problems in the game's bindings
 

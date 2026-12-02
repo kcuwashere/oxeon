@@ -385,14 +385,14 @@ fn each_call_gets_a_fresh_heap() {
     app.world_mut().spawn(Health(42.0));
     load(&mut app, "mods/lists.ox");
     let before = app.world().resource::<Score>().added;
-    // ~1 MiB per frame: 100 frames would pass the 64 MiB limit if the heap
-    // weren't reset between calls (and a heap over the host's data would
-    // garble the score).
+    // 1.2 MiB per frame that nothing frees: 100 frames would pass the
+    // 64 MiB limit if the heap weren't reset between calls (and a heap over
+    // the host's data would garble the score).
     for _ in 0..100 {
         app.update();
     }
     let score = app.world().resource::<Score>();
-    assert_eq!(score.changed, 42 + 100000);
+    assert_eq!(score.changed, 42 + 1000);
     assert_eq!(score.added, before + 100, "the mod ran every frame");
 }
 

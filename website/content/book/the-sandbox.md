@@ -43,7 +43,7 @@ Two limits stop a program from taking over the machine it runs on.
 $ oxeon run --fuel 100000 --stats
 fuel: 100000; memory: up to 65536 KiB; seed: new each run; allowed: log, random, commands, messages, resources
 fuel used: 100000 of 100000
-error: the mod ran out of fuel (it ran too long)
+error: ran out of fuel (it ran too long)
 ```
 
 `--stats` prints the sandbox's settings and how much fuel the run used, which helps when choosing a limit.
