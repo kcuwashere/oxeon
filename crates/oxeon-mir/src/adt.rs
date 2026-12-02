@@ -151,7 +151,8 @@ pub fn path_def(res: &Resolution, path: &ast::Path) -> Option<DefId> {
 }
 
 /// A written type: primitives, the file's (non-generic) structs and enums,
-/// references, tuples, `fn` pointers, `()` and `!`. [`Ty::Unknown`] for
+/// references, slices, arrays of a written length, tuples, `fn` pointers,
+/// `()` and `!`. [`Ty::Unknown`] for
 /// anything else.
 pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
     match &ty.kind {
@@ -166,6 +167,22 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
             *mutability == ast::Mutability::Mut,
             Box::new(lower_ty(ty, res)),
         ),
+        ast::TyKind::Slice(t) => Ty::Slice(Box::new(lower_ty(t, res))),
+        // `[T; N]` with a written length.
+        ast::TyKind::Array { elem, len } => match &len.kind {
+            ast::ExprKind::Lit(l) if l.kind == ast::LitKind::Int => {
+                let digits: String = l
+                    .text
+                    .chars()
+                    .take_while(|c| c.is_ascii_digit() || *c == '_')
+                    .filter(|c| *c != '_')
+                    .collect();
+                digits
+                    .parse()
+                    .map_or(Ty::Unknown, |n| Ty::Array(Box::new(lower_ty(elem, res)), n))
+            }
+            _ => Ty::Unknown,
+        },
         ast::TyKind::Path(p) => {
             if let Some(def) = path_def(res, p) {
                 return match res.def(def).kind {

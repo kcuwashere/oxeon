@@ -417,6 +417,25 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "split_at"
                             | "windows"
                             | "chunks"
+                            | "chunks_exact"
+                            | "starts_with"
+                            | "ends_with"
+                            | "split_first"
+                            | "split_last"
+                            | "binary_search_by"
+                            | "binary_search_by_key"
+                            | "sort_by"
+                            | "sort_unstable_by"
+                            | "sort_unstable_by_key"
+                            | "concat"
+                            | "join"
+                            | "repeat"
+                            | "fill"
+                            | "fill_with"
+                            | "copy_from_slice"
+                            | "rotate_left"
+                            | "rotate_right"
+                            | "__addr"
                     );
                     // Changing the elements of a `&[T]`.
                     let changes = matches!(
@@ -430,6 +449,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             | "sort_by_key"
                             | "reverse"
                             | "swap"
+                            | "sort_by"
+                            | "sort_unstable_by"
+                            | "sort_unstable_by_key"
+                            | "fill"
+                            | "fill_with"
+                            | "copy_from_slice"
+                            | "rotate_left"
+                            | "rotate_right"
                     );
                     if changes
                         && matches!(base, Ty::Slice(_))

@@ -221,7 +221,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
-- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc` and `grep` done; a to-do list, an HTTP client, a chat server, a service, a terminal game, a Bevy game, a tested library to come
+- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep` and a to-do list done; an HTTP client, a chat server, a service, a terminal game, a Bevy game, a tested library to come
 - [ ] Backtraces on panic (function names and lines), and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
@@ -266,6 +266,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::env`, `std::io::{stdin, stdout, stderr}`, `std::time::{Instant, SystemTime}`
 - [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
 - [ ] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`
+- [ ] Calling a `Box<dyn Fn>` a function returned (`f()()`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)

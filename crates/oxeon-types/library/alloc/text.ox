@@ -151,6 +151,35 @@ impl String {
             }),
         }
     }
+    /// The text in `bytes`, with each sequence that isn't UTF-8 replaced
+    /// by `U+FFFD` (Rust gives a `Cow<str>`; this gives the `String`, whose
+    /// `to_string()` and `into_owned()` are themselves).
+    pub fn from_utf8_lossy(bytes: &[u8]) -> String {
+        let mut out = String::new();
+        let mut at = 0;
+        let n = bytes.len();
+        while at < n {
+            match text::validate(bytes.__addr() + at, n - at) {
+                None => {
+                    out.push_str(__str_from(bytes.__addr() + at, n - at));
+                    break;
+                }
+                Some((valid, bad)) => {
+                    out.push_str(__str_from(bytes.__addr() + at, valid));
+                    out.push('\u{FFFD}');
+                    // (An unfinished sequence at the end: all of the rest.)
+                    let skip = match bad {
+                        Some(len) => len as usize,
+                        None => n - at - valid,
+                    };
+                    at += valid + skip;
+                }
+            }
+        }
+        out
+    }
+    /// Itself: what Rust's `Cow<str>` gives (see `from_utf8_lossy`).
+    pub fn into_owned(self) -> String { self }
     /// The text `format!` made, from where the host put it
     /// (`address | length << 32`).
     pub fn from_host_text(bits: u64) -> String {
@@ -647,6 +676,55 @@ impl str {
     }
     /// The text as a number (or `true`/`false`): `"42".parse::<i32>()`.
     pub fn parse<F: FromStr>(&self) -> Result<F, F::Err> { F::from_str(self) }
+}
+
+/// A byte as ASCII, as Rust's `u8` methods see it.
+impl u8 {
+    /// Whether it's ASCII (below 128).
+    pub fn is_ascii(&self) -> bool { *self < 128 }
+    /// Whether it's `b'0'`-`b'9'`.
+    pub fn is_ascii_digit(&self) -> bool { *self >= 48 && *self <= 57 }
+    /// Whether it's `b'A'`-`b'Z'`.
+    pub fn is_ascii_uppercase(&self) -> bool { *self >= 65 && *self <= 90 }
+    /// Whether it's `b'a'`-`b'z'`.
+    pub fn is_ascii_lowercase(&self) -> bool { *self >= 97 && *self <= 122 }
+    /// Whether it's an ASCII letter.
+    pub fn is_ascii_alphabetic(&self) -> bool { self.is_ascii_uppercase() || self.is_ascii_lowercase() }
+    /// Whether it's an ASCII letter or digit.
+    pub fn is_ascii_alphanumeric(&self) -> bool { self.is_ascii_alphabetic() || self.is_ascii_digit() }
+    /// Whether it's `0`-`9`, `a`-`f` or `A`-`F`.
+    pub fn is_ascii_hexdigit(&self) -> bool {
+        self.is_ascii_digit() || (*self >= 97 && *self <= 102) || (*self >= 65 && *self <= 70)
+    }
+    /// Whether it's a space, tab, newline, form feed or carriage return.
+    pub fn is_ascii_whitespace(&self) -> bool {
+        *self == 32 || *self == 9 || *self == 10 || *self == 12 || *self == 13
+    }
+    /// Whether it's ASCII punctuation (`!`, `.`, `{`, ...).
+    pub fn is_ascii_punctuation(&self) -> bool {
+        let c = *self;
+        (c >= 33 && c <= 47) || (c >= 58 && c <= 64) || (c >= 91 && c <= 96) || (c >= 123 && c <= 126)
+    }
+    /// Whether it's printed ASCII other than the space (`!` to `~`).
+    pub fn is_ascii_graphic(&self) -> bool { *self >= 33 && *self <= 126 }
+    /// Whether it's an ASCII control character.
+    pub fn is_ascii_control(&self) -> bool { *self < 32 || *self == 127 }
+    /// `b'a'`-`b'z'` as `b'A'`-`b'Z'`; anything else as it is.
+    pub fn to_ascii_uppercase(&self) -> u8 {
+        if self.is_ascii_lowercase() { *self - 32 } else { *self }
+    }
+    /// `b'A'`-`b'Z'` as `b'a'`-`b'z'`; anything else as it is.
+    pub fn to_ascii_lowercase(&self) -> u8 {
+        if self.is_ascii_uppercase() { *self + 32 } else { *self }
+    }
+    /// Makes it uppercase, if it's an ASCII letter.
+    pub fn make_ascii_uppercase(&mut self) { *self = self.to_ascii_uppercase(); }
+    /// Makes it lowercase, if it's an ASCII letter.
+    pub fn make_ascii_lowercase(&mut self) { *self = self.to_ascii_lowercase(); }
+    /// Whether the two are the same byte but for ASCII case.
+    pub fn eq_ignore_ascii_case(&self, other: &u8) -> bool {
+        self.to_ascii_lowercase() == other.to_ascii_lowercase()
+    }
 }
 
 impl char {

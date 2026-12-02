@@ -143,3 +143,111 @@ fn reference_programs_are_rust() {
         );
     }
 }
+
+/// The to-do list's session: each step's arguments, what it prints and its
+/// exit status, on one `data/todo.json` that the steps share.
+const TODO_SESSION: &[(&[&str], &str, i32)] = &[
+    (&["list"], "nothing to do\n", 0),
+    (&["add", "water the plants", "home"], "added 1\n", 0),
+    (
+        &["add", "write \"report\"", "work", "urgent"],
+        "added 2\n",
+        0,
+    ),
+    (&["add", "fix bike", "home"], "added 3\n", 0),
+    (&["done", "2"], "done: write \"report\"\n", 0),
+    (
+        &["list"],
+        "[ ] 1. water the plants #home\n[x] 2. write \"report\" #work #urgent\n[ ] 3. fix bike #home\n",
+        0,
+    ),
+    (&["tags"], "home: 2\n", 0),
+    (&["remove", "1"], "removed: water the plants\n", 0),
+    (&["done", "9"], "", 1),
+    (&["frob"], "", 1),
+    (
+        &["list"],
+        "[x] 2. write \"report\" #work #urgent\n[ ] 3. fix bike #home\n",
+        0,
+    ),
+];
+
+/// A copy of `program`'s folder, its data left out, to run a session in.
+fn fresh_copy(program: &str, name: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("data")).unwrap();
+    for file in ["Oxeon.toml", &format!("{program}.ox")] {
+        std::fs::copy(programs().join(program).join(file), dir.join(file)).unwrap();
+    }
+    dir
+}
+
+/// Runs the session with `command` (in `dir`): what each step printed and
+/// its exit status.
+fn session(dir: &Path, command: &dyn Fn() -> Command) -> Vec<(String, i32)> {
+    TODO_SESSION
+        .iter()
+        .map(|(args, _, _)| {
+            let case = Case {
+                program: "todo",
+                args,
+                stdin: "",
+                stdout: "",
+                status: 0,
+            };
+            run(command(), dir, &case)
+        })
+        .collect()
+}
+
+fn expected_session() -> Vec<(String, i32)> {
+    TODO_SESSION
+        .iter()
+        .map(|(_, out, status)| ((*out).to_owned(), *status))
+        .collect()
+}
+
+/// The to-do list keeps its tasks in a JSON file across runs.
+#[test]
+fn the_todo_list_keeps_its_tasks() {
+    let dir = fresh_copy("todo", "todo-oxeon");
+    let got = session(&dir, &|| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+        cmd.args(["run", "todo.ox", "--"]);
+        cmd
+    });
+    assert_eq!(got, expected_session());
+    assert!(
+        std::fs::read_to_string(dir.join("data/todo.json"))
+            .unwrap()
+            .contains("\"text\": \"write \\\"report\\\"\"")
+    );
+}
+
+/// Built by rustc, the to-do list does the same, and leaves the same file.
+#[cfg(unix)]
+#[test]
+fn the_todo_list_is_rust() {
+    let ox = fresh_copy("todo", "todo-ox-for-rust");
+    let native = fresh_copy("todo", "todo-native");
+    let exe = native.join("todo");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let status = Command::new(&rustc)
+        .args(["--edition", "2021", "-o"])
+        .arg(&exe)
+        .arg(native.join("todo.ox"))
+        .status()
+        .expect("rustc runs");
+    assert!(status.success(), "rustc failed on `todo`");
+    assert_eq!(session(&native, &|| Command::new(&exe)), expected_session());
+    session(&ox, &|| {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+        cmd.args(["run", "todo.ox", "--"]);
+        cmd
+    });
+    assert_eq!(
+        std::fs::read_to_string(ox.join("data/todo.json")).unwrap(),
+        std::fs::read_to_string(native.join("data/todo.json")).unwrap()
+    );
+}

@@ -139,13 +139,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let info = cx.t.fns.get(&def)?;
             let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
             let self_ty = info.self_ty.clone();
+            // With what's known of the type arguments, and associated types
+            // resolved (`&Self::Item` for `find` on a slice's iterator is
+            // `&&T`), so a closure's patterns see through its references.
             let params = inputs
                 .iter()
-                .map(|t| cx.t.lower(t, &self_ty, &allowed).subst(&map))
+                .map(|t| {
+                    let t = cx.deep(&cx.t.lower(t, &self_ty, &allowed).subst(&map));
+                    cx.t.normalize(&t)
+                })
                 .collect();
-            let ret = output
-                .as_ref()
-                .map_or(Ty::Unit, |t| cx.t.lower(t, &self_ty, &allowed).subst(&map));
+            let ret = output.as_ref().map_or(Ty::Unit, |t| {
+                let t = cx.deep(&cx.t.lower(t, &self_ty, &allowed).subst(&map));
+                cx.t.normalize(&t)
+            });
             Some((params, ret))
         };
         for (i, arg) in args.iter().enumerate() {

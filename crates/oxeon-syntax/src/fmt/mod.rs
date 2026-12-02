@@ -788,8 +788,9 @@ fn space(prev: &Placed, next: &Placed) -> bool {
         return false;
     }
     if n == Open {
-        // `f(x)`, `a[0]`, `f()()`, but `if (a)` and `= [1]`.
-        return !matches!(p, Word | Close | GenericClose | Question);
+        // `f(x)`, `a[0]`, `f()()`, but `if (a)`, `= [1]` and `&'a [u8]`.
+        return prev.kind == Some(T::Lifetime)
+            || !matches!(p, Word | Close | GenericClose | Question);
     }
     true
 }
@@ -820,6 +821,21 @@ mod tests {
             "\n--- got:\n{once}--- expected:\n{expected}"
         );
         assert_eq!(fmt(&once), once, "not idempotent");
+    }
+
+    /// A lifetime before a slice or tuple type keeps its space
+    /// (`&'a [u8]`), and a condition whose last line is indented further
+    /// than its statement puts the `{` below it, as rustfmt does.
+    #[test]
+    fn lifetimes_and_braces_after_long_conditions() {
+        check(
+            "struct P<'a> { bytes: &'a [u8], pair: &'a (u8, u8) }\n",
+            "struct P<'a> {\n    bytes: &'a [u8],\n    pair: &'a (u8, u8),\n}\n",
+        );
+        check(
+            "fn f(p: &P) {\n    while p.bytes.len() > 100000000 && some_function_name(argument_number_one, argument_number_two, argument_three, argument_four_is_long) { g(); }\n    if some_function_name(argument_number_one, argument_number_two, argument_three, argument_four_is_long, five) { g(); }\n}\n",
+            "fn f(p: &P) {\n    while p.bytes.len() > 100000000\n        && some_function_name(\n            argument_number_one,\n            argument_number_two,\n            argument_three,\n            argument_four_is_long,\n        )\n    {\n        g();\n    }\n    if some_function_name(\n        argument_number_one,\n        argument_number_two,\n        argument_three,\n        argument_four_is_long,\n        five,\n    ) {\n        g();\n    }\n}\n",
+        );
     }
 
     /// Format-like macros whose arguments don't fit on one line: the

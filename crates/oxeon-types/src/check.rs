@@ -484,6 +484,14 @@ pub struct TypeckResults {
     /// borrows (`self` first) its result may hold, from its signature's
     /// lifetimes; the borrow checker follows a call's loans by it.
     pub result_borrows: HashMap<DefId, Vec<bool>>,
+    /// For each generic function: what each argument's borrows (`self`
+    /// first) may reach its result through, as indexes into a call's type
+    /// arguments: `None` for anything, `Some(list)` only through those (and
+    /// not at all if none of them may hold a reference).
+    pub result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
+    /// As [`TypeckResults::result_via`], for what each argument may be
+    /// stored into through a `&mut` argument.
+    pub store_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     /// For each function with a `&mut` parameter: which of its arguments
     /// (`self` first) may be stored through one (`v.push(&x)`).
     pub stores_into: HashMap<DefId, Vec<bool>>,
@@ -576,6 +584,8 @@ fn check_bodies(
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
         result_borrows: tables.result_borrows.clone(),
+        result_via: tables.result_via.clone(),
+        store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
         ..TypeckResults::default()
     };
@@ -637,6 +647,8 @@ pub struct CheckedLibrary {
     assoc_type_fixed: HashMap<(DefId, DefId), ast::Ty>,
     adt_lifetimes: HashSet<DefId>,
     result_borrows: HashMap<DefId, Vec<bool>>,
+    result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
+    store_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     stores_into: HashMap<DefId, Vec<bool>>,
 }
 
@@ -689,6 +701,8 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         assoc_type_fixed: tables.assoc_type_fixed.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
         result_borrows: tables.result_borrows.clone(),
+        result_via: tables.result_via.clone(),
+        store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
     }
 }
@@ -750,6 +764,10 @@ impl Tables<'_> {
             .extend(lib.assoc_type_fixed.iter().map(|(k, v)| (*k, v.clone())));
         self.result_borrows
             .extend(lib.result_borrows.iter().map(|(k, v)| (*k, v.clone())));
+        self.result_via
+            .extend(lib.result_via.iter().map(|(k, v)| (*k, v.clone())));
+        self.store_via
+            .extend(lib.store_via.iter().map(|(k, v)| (*k, v.clone())));
         self.stores_into
             .extend(lib.stores_into.iter().map(|(k, v)| (*k, v.clone())));
     }
@@ -862,6 +880,10 @@ struct Tables<'a> {
     adt_param_bounds: HashMap<DefId, Vec<Vec<DefId>>>,
     /// [`TypeckResults::result_borrows`].
     result_borrows: HashMap<DefId, Vec<bool>>,
+    /// [`TypeckResults::result_via`].
+    result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
+    /// [`TypeckResults::store_via`].
+    store_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
     /// [`TypeckResults::stores_into`].
     stores_into: HashMap<DefId, Vec<bool>>,
     /// Bounds on a parameter's associated type, from a `where` clause

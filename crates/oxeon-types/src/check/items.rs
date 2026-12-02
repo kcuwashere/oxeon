@@ -58,6 +58,8 @@ impl<'a> Tables<'a> {
             adt_lifetimes: HashSet::default(),
             adt_param_bounds: HashMap::default(),
             result_borrows: HashMap::default(),
+            result_via: HashMap::default(),
+            store_via: HashMap::default(),
             stores_into: HashMap::default(),
             proj_bounds: HashMap::default(),
             assoc_type_bounds: HashMap::default(),
@@ -774,6 +776,18 @@ impl Collect<'_, '_> {
             let borrows = self.tables.result_borrows(&f.sig);
             if borrows.iter().any(|b| !b) {
                 self.tables.result_borrows.insert(def, borrows);
+            }
+            let names: Vec<String> = generics
+                .iter()
+                .map(|g| self.tables.res.def(*g).name.clone())
+                .collect();
+            let via = self.tables.result_via(&f.sig, &names);
+            if via.iter().any(Option::is_some) {
+                self.tables.result_via.insert(def, via);
+            }
+            let via = self.tables.store_via(&f.sig, &names);
+            if via.iter().any(Option::is_some) {
+                self.tables.store_via.insert(def, via);
             }
             if let Some(stores) = self.tables.stores_into(&f.sig) {
                 self.tables.stores_into.insert(def, stores);

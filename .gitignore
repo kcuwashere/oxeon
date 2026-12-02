@@ -6,3 +6,4 @@
 # Built by scripts/build-playground.sh
 /website/play
 **/*.rs.bk
+examples/programs/todo/data/todo.json

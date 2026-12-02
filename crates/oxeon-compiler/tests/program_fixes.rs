@@ -1,0 +1,241 @@
+//! Fixes found writing the reference programs (docs/PROGRAMS.md): each
+//! program is also Rust, and prints what it prints built by rustc.
+
+use oxeon_compiler::format::render;
+use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
+
+/// What `main` prints.
+fn run(src: &str) -> String {
+    let compiled = match oxeon_compiler::compile(src) {
+        Ok(c) => c,
+        Err(e) => panic!("{e:#?}"),
+    };
+    let notes: Vec<&str> = compiled
+        .warnings
+        .iter()
+        .map(|w| w.message.as_str())
+        .collect();
+    assert!(notes.is_empty(), "{notes:#?}");
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    instance.call("main", &[]).unwrap();
+    let mut out = String::new();
+    for call in instance.take_host_calls() {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[site as usize].pieces, &args));
+        }
+    }
+    out
+}
+
+/// The errors compiling `src` gives.
+fn errors(src: &str) -> Vec<String> {
+    match oxeon_compiler::compile(src) {
+        Ok(_) => Vec::new(),
+        Err(e) => e.into_iter().map(|d| d.message).collect(),
+    }
+}
+
+/// `matches!`, with `|` patterns, ranges, guards and `ref` bindings.
+#[test]
+fn matches_macro() {
+    assert_eq!(
+        run(r#"
+#[derive(Debug)]
+enum E { A(i32), B(String), C }
+fn main() {
+    let v = vec![E::A(3), E::B(String::from("x")), E::C, E::A(10)];
+    for e in &v {
+        println!("{} {} {}", matches!(e, E::A(_)), matches!(e, E::A(n) if *n > 5), matches!(*e, E::B(_) | E::C));
+    }
+    let b = b'7';
+    println!("{}", matches!(b, b'0'..=b'9'));
+    let s = Some(String::from("hi"));
+    println!("{} {:?}", matches!(s, Some(ref t) if t.len() == 2), s);
+}
+"#),
+        "true false false\nfalse false true\nfalse false true\ntrue true false\ntrue\ntrue Some(\"hi\")\n"
+    );
+}
+
+/// A guard sees its bindings without moving out of the value; each value is dropped once.
+#[test]
+fn guards_dont_move_and_drops_run_once() {
+    assert_eq!(
+        run(r#"
+struct D(i32);
+impl Drop for D {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+fn pick(o: Option<D>) {
+    match o {
+        Some(d) if d.0 == 2 => println!("two"),
+        Some(d) if d.0 > 5 => println!("big {}", d.0),
+        Some(d) => println!("got {}", d.0),
+        None => println!("none"),
+    }
+    println!("end");
+}
+fn main() {
+    pick(Some(D(1)));
+    pick(Some(D(2)));
+    pick(Some(D(9)));
+    pick(None);
+}
+"#),
+        "got 1\ndrop 1\nend\ntwo\ndrop 2\nend\nbig 9\ndrop 9\nend\nnone\nend\n"
+    );
+}
+
+/// A failed guard leaves the value for the next arm, which moves it.
+#[test]
+fn a_failed_guard_leaves_the_value_to_the_next_arm() {
+    assert_eq!(
+        run(r#"
+fn f(r: Result<String, String>) -> String {
+    let text = match r {
+        Ok(t) => t,
+        Err(e) if e.len() == 1 => return String::from("short"),
+        Err(e) => return e,
+    };
+    text
+}
+fn main() { println!("{} {} {}", f(Ok(String::from("a"))), f(Err(String::from("b"))), f(Err(String::from("long")))); }
+"#),
+        "a short long\n"
+    );
+}
+
+/// The closure `find` and `ok_or_else` take holds a borrow that their result can't: the result may outlive it.
+#[test]
+fn closures_given_to_find_and_ok_or_else_dont_reach_the_result() {
+    assert_eq!(
+        run(r#"
+fn f<'a>(v: &'a [(String, i32)], name: &str) -> Option<&'a (String, i32)> {
+    v.iter().find(|(k, _)| k == name)
+}
+fn g(o: Option<i32>, name: &str) -> Result<i32, String> {
+    o.ok_or_else(|| format!("no {name}"))
+}
+fn h<'a>(o: Option<&'a i32>, name: &str) -> Result<&'a i32, String> {
+    o.ok_or_else(|| format!("no {name}"))
+}
+fn main() {
+    let v = vec![(String::from("a"), 1)];
+    println!("{:?} {:?} {:?}", f(&v, "a"), g(None, "x"), h(Some(&3), "y"));
+}
+"#),
+        "Some((\"a\", 1)) Err(\"no x\") Ok(3)\n"
+    );
+}
+
+/// A closure's tuple pattern on `&&(A, B)` (`find`'s `&Self::Item`).
+#[test]
+fn closure_patterns_see_through_references() {
+    assert_eq!(
+        run(r#"
+fn main() {
+    let v = vec![(String::from("a"), 1), (String::from("b"), 2)];
+    let t = &&v[0];
+    let (k, n) = t;
+    println!("{k} {n}");
+    let found = v.iter().find(|(k, _)| k == "b");
+    println!("{:?}", found);
+    let f = |(k, _): &(String, i32)| k.len();
+    println!("{}", f(&v[1]));
+}
+"#),
+        "a 1\nSome((\"b\", 2))\n1\n"
+    );
+}
+
+/// `AsRef<str>` and `AsRef<[u8]>` bounds, on text, `String`s, references and `Vec`s.
+#[test]
+fn as_ref_bounds() {
+    assert_eq!(
+        run(r#"
+fn show<S: AsRef<str>>(s: S) -> usize { s.as_ref().len() }
+fn bytes<B: AsRef<[u8]>>(b: B) -> usize { b.as_ref().len() }
+fn main() {
+    let owned = String::from("abc");
+    println!("{} {} {} {}", show("hi"), show(&owned), show(owned.clone()), bytes(vec![1u8, 2]));
+    println!("{}", bytes("xyz"));
+}
+"#),
+        "2 3 3 2\n3\n"
+    );
+}
+
+/// A method of a bound with arguments (`S: Conv<str>`) returns the bound's type.
+#[test]
+fn methods_of_generic_bounds_get_their_arguments() {
+    assert_eq!(
+        run(r#"
+trait Conv<T: ?Sized> { fn conv(&self) -> &T; }
+impl Conv<str> for String { fn conv(&self) -> &str { self.as_str() } }
+fn f<S: Conv<str>>(s: S) -> usize { s.conv().len() }
+trait Conv2<T> { fn conv2(&self) -> T; }
+impl Conv2<u8> for String { fn conv2(&self) -> u8 { 3 } }
+fn g<S: Conv2<u8>>(s: S) -> u8 { s.conv2().pow(2) }
+fn main() { println!("{} {}", f(String::from("ab")), g(String::new())); }
+"#),
+        "2 9\n"
+    );
+}
+
+/// A struct with a `&[u8]` field, `u8`'s ASCII methods, and `matches!` on bytes.
+#[test]
+fn structs_with_slice_fields_and_byte_methods() {
+    assert_eq!(
+        run(r#"
+struct P<'a> { bytes: &'a [u8], at: usize }
+impl<'a> P<'a> {
+    fn a(&self) -> bool { self.bytes[self.at] == 32 }
+    fn b(&self) -> bool { self.bytes[self.at].is_ascii_whitespace() }
+    fn c(&self) -> bool { let x = self.bytes[self.at]; x.is_ascii_whitespace() }
+    fn d(&self) -> bool { matches!(self.bytes[self.at], b'a' | b'0'..=b'9') }
+    fn e(&self) -> Option<&u8> { self.bytes.get(self.at) }
+}
+fn main() {
+    let p = P { bytes: b"9 x", at: 0 };
+    println!("{} {} {} {} {:?}", p.a(), p.b(), p.c(), p.d(), p.e());
+}
+"#),
+        "false false false true Some(57)\n"
+    );
+}
+
+/// `String::from_utf8_lossy`, and `starts_with` on byte slices.
+#[test]
+fn text_from_bytes_that_arent_utf8() {
+    assert_eq!(
+        run(r#"
+fn main() {
+ let b: &[u8] = b"hi\xffthere\xe2\x82";
+ println!("{} {}", String::from_utf8_lossy(b), b[0].is_ascii_whitespace() || b[2].is_ascii());
+ println!("{}", String::from_utf8_lossy(b"ok").to_string());
+}
+"#),
+        "hi�there� false\nok\n"
+    );
+}
+
+/// `Box<dyn Trait>` is `'static`: a closure that borrows a local can't
+/// become one, as in Rust (E0597), while a value that owns what it holds
+/// can (`&str` into `Box<dyn Error>` copies the text).
+#[test]
+fn a_boxed_dyn_value_cant_hold_a_borrow() {
+    let refused = errors(
+        "fn f() -> Box<dyn Fn() -> i32> { let x = 1; let r = &x; Box::new(move || *r) }\nfn main() { println!(\"{}\", f()()); }\n",
+    );
+    assert!(refused.iter().any(|e| e.contains("`x`")), "{refused:?}");
+    assert_eq!(
+        run(
+            "fn f(n: i32) -> Result<i32, Box<dyn std::error::Error>> { let s = format!(\"bad {n}\"); let r: &str = &s; Err(r.into()) }\nfn main() { println!(\"{}\", f(3).unwrap_err()); }\n"
+        ),
+        "bad 3\n"
+    );
+}

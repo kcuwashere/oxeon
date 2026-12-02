@@ -1290,7 +1290,13 @@ impl Layout<'_> {
                 // A header that breaks puts the `{` on a line of its own,
                 // unless it ends with a closing bracket: `) -> u32 {`.
                 let closes = last_line(&h).trim_start().starts_with([')', ']', '}']);
-                if self.has_where(header) || (h.contains('\n') && !closes) {
+                // (Not after a condition whose last line is indented
+                // further than the statement, as rustfmt does:
+                // `&& matches!(..\n    )` puts the `{` below.)
+                let last = last_line(&h);
+                let offset = width(last) - width(last.trim_start()) > shape.indent;
+                if self.has_where(header) || (h.contains('\n') && (!closes || (control && offset)))
+                {
                     out += &format!("\n{}", pad(shape.indent));
                 } else {
                     sep(

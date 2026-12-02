@@ -758,6 +758,7 @@ impl Checker<'_> {
                 if let Rvalue::Ref(mutable, place) = rvalue
                     && self.through_reference(place).is_none()
                     && dest.projection.is_empty()
+                    && block.info[i].kind != StatementKind::View
                 {
                     loans.push(Loan {
                         place: place.clone(),
@@ -802,6 +803,38 @@ impl Checker<'_> {
         let reaches =
             |at: Loc, loc: Loc| (at.0 == loc.0 && loc.1 > at.1) || after_block[at.0][loc.0];
 
+        // `Box<dyn Trait>` (and `Rc`'s, `Arc`'s) is `'static`: what's made
+        // one mustn't hold a borrow of a local (Rust's E0597).
+        for (b, block) in self.body.blocks.iter().enumerate() {
+            if !reachable[b] {
+                continue;
+            }
+            for (i, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
+                let Rvalue::MakeDyn {
+                    value: Operand::Copy(from),
+                    ..
+                } = rvalue
+                else {
+                    continue;
+                };
+                if matches!(self.body.place_ty(dest), Ty::Ref(..)) {
+                    continue;
+                }
+                for (l, loan) in loans.iter().enumerate() {
+                    if carriers[l].contains(&from.local) {
+                        let what = self.describe(&loan.place);
+                        let d = Diagnostic::error(
+                            format!("`{what}` does not live long enough"),
+                            loan.span,
+                        )
+                        .with_code("E0597")
+                        .with_label(block.info[i].span, "made a `dyn` value here, which can't hold a borrow (it's `'static`)")
+                        .with_note("a `Box<dyn Trait>` holds only what it owns: move the value in, or clone it");
+                        self.error(d);
+                    }
+                }
+            }
+        }
         for (l, loan) in loans.iter().enumerate() {
             // A reference to a local mustn't outlive the function.
             if carriers[l].contains(&Local::RETURN)
@@ -1113,12 +1146,28 @@ impl Checker<'_> {
                 }
             }
         }
+        // Whether argument `i` of a call of `func` may reach its result: an
+        // argument of a type parameter missing from the result only does
+        // through the type arguments its bounds share with the result
+        // (`ok_or_else`'s closure, through `E`), if they may hold a
+        // reference.
+        let reaches_result = |func: &oxeon_types::DefId, type_args: &[Ty], i: usize| -> bool {
+            match self.types.result_via.get(func).and_then(|v| v.get(i)) {
+                Some(Some(list)) => list
+                    .iter()
+                    .any(|&g| type_args.get(g).is_none_or(|t| self.may_hold_reference(t))),
+                _ => true,
+            }
+        };
         for (b, block) in self.body.blocks.iter().enumerate() {
             if !reachable[b] {
                 continue;
             }
-            for Statement::Assign(dest, rvalue) in &block.statements {
+            for (Statement::Assign(dest, rvalue), info) in block.statements.iter().zip(&block.info)
+            {
                 let from: Vec<Local> = match rvalue {
+                    // A view of elements: what its fields hold.
+                    Rvalue::Ref(_, place) if info.kind == StatementKind::View => vec![place.local],
                     Rvalue::Use(op) | Rvalue::Cast(op, _) => roots(&mut std::iter::once(op)),
                     Rvalue::MakeDyn { value, .. } => roots(&mut std::iter::once(value)),
                     Rvalue::Duplicate(place) => {
@@ -1141,10 +1190,17 @@ impl Checker<'_> {
                 // type (`next(&mut self) -> Option<Self::Item>`): the result
                 // holds what it points to holds, not the borrow itself.
                 Terminator::Call {
-                    func, args, dest, ..
+                    func,
+                    type_args,
+                    args,
+                    dest,
+                    ..
                 } if let Some(borrows) = self.types.result_borrows.get(func) => {
                     let mut from = Vec::new();
                     for (i, a) in args.iter().enumerate() {
+                        if !reaches_result(func, type_args, i) {
+                            continue;
+                        }
                         if borrows.get(i).copied().unwrap_or(true) {
                             from.extend(roots(&mut std::iter::once(a)));
                         } else if let Some(local) = roots(&mut std::iter::once(a)).first() {
@@ -1157,8 +1213,22 @@ impl Checker<'_> {
                     }
                     flows.push((dest.local, from));
                 }
-                Terminator::Call { args, dest, .. }
-                | Terminator::CallClosure { args, dest, .. }
+                Terminator::Call {
+                    func,
+                    type_args,
+                    args,
+                    dest,
+                    ..
+                } => {
+                    let from = args
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| reaches_result(func, type_args, *i))
+                        .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
+                        .collect();
+                    flows.push((dest.local, from));
+                }
+                Terminator::CallClosure { args, dest, .. }
                 | Terminator::CallDyn { args, dest, .. }
                 | Terminator::Intrinsic { args, dest, .. } => {
                     flows.push((dest.local, roots(&mut args.iter())));
@@ -1168,9 +1238,24 @@ impl Checker<'_> {
             // `v.push(&x)`: what's passed may be stored in what a `&mut`
             // argument points to (unless its signature gives it a lifetime
             // of its own).
-            if let Terminator::Call { func, args, .. } = &block.terminator
+            if let Terminator::Call {
+                func,
+                type_args,
+                args,
+                ..
+            } = &block.terminator
                 && let Some(stores) = self.types.stores_into.get(func)
             {
+                // Argument `j` may be stored only through the type
+                // arguments its bounds share with the others.
+                let storable = |j: usize| -> bool {
+                    match self.types.store_via.get(func).and_then(|v| v.get(j)) {
+                        Some(Some(list)) => list
+                            .iter()
+                            .any(|&g| type_args.get(g).is_none_or(|t| self.may_hold_reference(t))),
+                        _ => true,
+                    }
+                };
                 for (i, a) in args.iter().enumerate() {
                     let Some(r) = roots(&mut std::iter::once(a)).first().copied() else {
                         continue;
@@ -1184,7 +1269,9 @@ impl Checker<'_> {
                     let from: Vec<Local> = args
                         .iter()
                         .enumerate()
-                        .filter(|(j, _)| *j != i && stores.get(*j).copied().unwrap_or(true))
+                        .filter(|(j, _)| {
+                            *j != i && stores.get(*j).copied().unwrap_or(true) && storable(*j)
+                        })
                         .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
                         .collect();
                     if !from.is_empty() {
@@ -1262,7 +1349,11 @@ impl Checker<'_> {
     /// Whether a value of this type can contain a reference.
     fn may_hold_reference(&self, ty: &Ty) -> bool {
         match ty {
-            Ty::Ref(..) | Ty::Dyn(_) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
+            Ty::Ref(..) | Ty::Param(_) | Ty::Unknown | Ty::Infer(_) => true,
+            // `dyn Trait` behind a `Box` (or `Rc`, `Arc`) is `'static`: it
+            // holds no borrow (making one checks that). Behind a reference,
+            // the reference holds it.
+            Ty::Dyn(_) => false,
             Ty::Tuple(ts) => ts.iter().any(|t| self.may_hold_reference(t)),
             // Its type arguments, and fields of its own that are references
             // (`IterMut<'a, T>` holds a `&'a mut Vec<T>`).

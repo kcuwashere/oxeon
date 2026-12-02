@@ -1179,6 +1179,10 @@ impl Builder<'_> {
                 self.log_macro(f.level, &f.pieces, &f.args, line)
             }
             ExprKind::MacroCall(ast::MacroCall {
+                args: Some(ast::MacroArgs::Matches { value, pat, guard }),
+                ..
+            }) => self.matches_macro(value, pat, guard.as_deref()),
+            ExprKind::MacroCall(ast::MacroCall {
                 args: Some(args), ..
             }) => self.vec_macro(e, args),
             ExprKind::MacroCall(m) => Err(format!(
@@ -1408,6 +1412,50 @@ impl Builder<'_> {
         }
     }
 
+    /// `matches!(value, pattern if guard)`: `true` if the value matches
+    /// (and the guard holds, seeing the pattern's variables as a match
+    /// guard does, without moving out of the value).
+    pub(super) fn matches_macro(
+        &mut self,
+        value: &ast::Expr,
+        pat: &ast::Pat,
+        guard: Option<&ast::Expr>,
+    ) -> Result<Operand> {
+        let ty = self.ty(value)?;
+        let place = self.place_or_temp(value)?;
+        let result = self.temp(Ty::Bool);
+        let no = self.new_block();
+        let join = self.new_block();
+        self.test(pat, place.clone(), ty.clone(), no)?;
+        if let Some(g) = guard {
+            self.guard_bindings = true;
+            let bound = self.bind_pat(pat, place, ty);
+            self.guard_bindings = false;
+            bound?;
+            let c = self.expr(g)?;
+            let yes = self.new_block();
+            self.terminate(Terminator::SwitchInt {
+                discr: c,
+                targets: vec![(0, no)],
+                otherwise: yes,
+            });
+            self.current = yes;
+        }
+        let bool_const = |v: bool| {
+            Operand::Const(Constant {
+                ty: Ty::Bool,
+                value: ConstValue::Int(u128::from(v)),
+            })
+        };
+        self.assign(Place::local(result), Rvalue::Use(bool_const(true)));
+        self.goto(join);
+        self.current = no;
+        self.assign(Place::local(result), Rvalue::Use(bool_const(false)));
+        self.goto(join);
+        self.current = join;
+        Ok(Operand::Copy(Place::local(result)))
+    }
+
     pub(super) fn vec_macro(&mut self, e: &ast::Expr, args: &ast::MacroArgs) -> Result<Operand> {
         let vec_ty = self.ty(e)?;
         let Ty::Adt(vec_def, targs) = &vec_ty else {
@@ -1444,6 +1492,7 @@ impl Builder<'_> {
                 }
             }
             ast::MacroArgs::Format(_) => unreachable!("lowered by `log_macro`"),
+            ast::MacroArgs::Matches { .. } => unreachable!("lowered by `matches_macro`"),
             ast::MacroArgs::Repeat { value, count } => {
                 let value = self.expr(value)?;
                 let x = self.temp(elem.clone());

@@ -683,6 +683,9 @@ impl<T> Vec<T> {
         if size == 0 { panic!("chunk size must be non-zero"); }
         iter::Chunks { ptr: self.ptr, len: self.len - self.len % size, size: size, i: 0 }
     }
+    /// The address of the first element (the library's, for code that
+    /// reads the elements' bytes).
+    pub fn __addr(&self) -> usize { self.ptr }
     /// Whether the list begins with the elements of `prefix`.
     pub fn starts_with(&self, prefix: &[T]) -> bool where T: PartialEq {
         let n = prefix.len();

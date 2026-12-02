@@ -1236,15 +1236,15 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 164 everyday uses of Rust's standard library, **161 work** today. The test suite checks each one, so this table is always current:
+Of 168 everyday uses of Rust's standard library, **165 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 6 of 6 |
-| `Vec` and slices | 23 of 23 |
-| `str` | 17 of 17 |
-| `String` | 11 of 11 |
+| `Vec` and slices | 24 of 24 |
+| `str` | 18 of 18 |
+| `String` | 12 of 12 |
 | `char` | 6 of 6 |
 | Numbers | 19 of 19 |
 | Iterators | 25 of 25 |
@@ -1252,7 +1252,7 @@ Of 164 everyday uses of Rust's standard library, **161 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 5 of 5 |
-| `Default` and other traits | 8 of 11 |
+| `Default` and other traits | 9 of 12 |
 | `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2491,6 +2491,15 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `matches!(value, pattern)`, with `|` patterns, ranges and an `if` guard.
+- A match guard sees the arm's variables without moving the value out of what's matched: when it fails, the next arm can still take it (before, `Err(e) if .. =>` followed by `Err(e) =>` was refused as a use of a moved value), and each value is dropped once.
+- Borrows that can't reach a call's result no longer count as reaching it: a closure given to `find`, `filter` or `ok_or_else` (`F` isn't in the result's type), or something a `&mut self` method can't store (`find`'s closure, in the iterator). `Box<dyn Trait>` is `'static`, as in Rust: a `Result<_, Box<dyn Error>>` holds no borrow, and boxing a closure that borrows a local as a `dyn` is an error.
+- A closure's parameters are known before its body is checked, so its patterns see through references: `.find(|(k, _)| ..)` on an iterator of `&(K, V)`.
+- `u8`'s ASCII methods (`is_ascii_whitespace`, `to_ascii_uppercase`, ...), `String::from_utf8_lossy`, and more of `[T]`'s methods on slices (`starts_with`, `ends_with`, `split_first`, `sort_by`, `fill`, `rotate_left`, ...).
+- Structs with slice or array fields (`struct P<'a> { bytes: &'a [u8] }`) compile.
+- A directory granted for reading and writing (`fs = { read = ["data"], write = ["data"] }`) can be written: it was mapped in twice, and the read-only mapping was used.
+- Reference program 3: `examples/programs/todo`, a to-do list kept in a JSON file, gives what the same program built by rustc gives, step by step, and leaves the same file (tested).
+- `oxeon fmt` keeps the space in `&'a [u8]`, and puts a block's `{` on its own line after a condition whose last line is indented further than its statement, as rustfmt does.
 - `std::path` (`Path`, `PathBuf`: `join`, `push`, `pop`, `parent`, `file_name`, `file_stem`, `extension`, `with_extension`, `starts_with`, `strip_prefix`, `display`, `exists`, `is_dir`, ...), `std::ffi::{OsStr, OsString}`, and `fs::read_dir` with `DirEntry` and `FileType`. `std::fs` takes any `AsRef<Path>`, as Rust's does. File errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`).
 - `AsRef` (`fn f<S: AsRef<str>>(s: S)`), and methods of generic bounds with arguments: `s.as_ref()` on `S: AsRef<str>` is a `&str`. Before, a method of a bound like `S: Tr<u8>` returned a type the compiler didn't know.
 - `&PathBuf` where `&Path` is expected, and the same for any type that dereferences to the one expected (`Deref`), as Rust's deref coercion.
