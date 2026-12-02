@@ -444,6 +444,8 @@ impl Call<'_, '_, '_, '_, '_> {
         // passed to the system are relative to that.
         let base = instance.global_i32("oxeon_data_base").unwrap_or(0) as usize;
         let mut buf: Vec<u8> = Vec::new();
+        // What the call's data may take: no more than the mod's memory.
+        let limit = m.runtime.config().max_memory_bytes;
         let mut args = Vec::new();
         let mut write_backs = Vec::new();
         let (last_run, this_run) = (ticks.last_run(), ticks.this_run());
@@ -493,7 +495,9 @@ impl Call<'_, '_, '_, '_, '_> {
                         *row_size,
                         layout.size as usize,
                         &messages,
-                    );
+                        limit,
+                    )
+                    .map_err(host)?;
                 }
                 Param::HostMessages {
                     query,
@@ -523,7 +527,9 @@ impl Call<'_, '_, '_, '_, '_> {
                         *row_size,
                         layout.size as usize,
                         &messages,
-                    );
+                        limit,
+                    )
+                    .map_err(host)?;
                 }
                 Param::Rows {
                     query,
@@ -552,7 +558,7 @@ impl Call<'_, '_, '_, '_, '_> {
                         return Err(host(format!("the game has no `{ty}` resource")));
                     }
                     let rows = align(&mut buf, 8);
-                    buf.resize(rows + row_size * found.len(), 0);
+                    grow(&mut buf, rows, *row_size, found.len(), limit).map_err(host)?;
                     for (i, e) in found.iter().enumerate() {
                         let entity = &e.id();
                         for column in columns {
@@ -779,8 +785,32 @@ impl Call<'_, '_, '_, '_, '_> {
     }
 }
 
+/// Grows the call's data to hold `count` rows of `row_size` bytes from
+/// `rows`, refusing more than the mod's memory (`limit`) can hold: the
+/// sizes come from the module, made up in one that wasn't compiled here.
+fn grow(
+    buf: &mut Vec<u8>,
+    rows: usize,
+    row_size: usize,
+    count: usize,
+    limit: usize,
+) -> Result<(), String> {
+    let len = row_size
+        .checked_mul(count)
+        .and_then(|n| n.checked_add(rows))
+        .filter(|len| *len <= limit)
+        .ok_or_else(|| {
+            format!(
+                "the call's data ({count} rows of {row_size} bytes) is more than the mod's memory can hold ({limit} bytes)"
+            )
+        })?;
+    buf.resize(len, 0);
+    Ok(())
+}
+
 /// Copies messages into the call's data as rows; their pointer and count
 /// are the arguments.
+#[allow(clippy::too_many_arguments)]
 fn push_rows(
     buf: &mut Vec<u8>,
     args: &mut Vec<Value>,
@@ -788,15 +818,17 @@ fn push_rows(
     row_size: usize,
     size: usize,
     messages: &[Vec<u8>],
-) {
+    limit: usize,
+) -> Result<(), String> {
     let rows = align(buf, 8);
-    buf.resize(rows + row_size * messages.len(), 0);
+    grow(buf, rows, row_size, messages.len(), limit)?;
     for (i, bytes) in messages.iter().enumerate() {
         let at = rows + i * row_size;
         buf[at..at + size].copy_from_slice(bytes);
     }
     args.push(Value::I32((base + rows) as i32));
     args.push(Value::I32(messages.len() as i32));
+    Ok(())
 }
 
 /// Records a failure and what the policy does about it. `Err` with the
@@ -963,5 +995,21 @@ fn apply(world: &mut World, m: &LoadedMod, system: &str, calls: Vec<HostCall>) {
             }
             Err(panic) => std::panic::panic_any(panic),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Rows the module claims are refused past the mod's memory, before
+    /// the host makes room for them.
+    #[test]
+    fn rows_past_the_mods_memory_are_refused() {
+        let mut buf = Vec::new();
+        assert!(super::grow(&mut buf, 8, 16, 4, 1 << 20).is_ok());
+        assert_eq!(buf.len(), 8 + 64);
+        let err = super::grow(&mut buf, 8, u32::MAX as usize, 2, 64 << 20).unwrap_err();
+        assert!(err.contains("more than the mod's memory can hold"), "{err}");
+        assert!(super::grow(&mut buf, 8, usize::MAX, 2, usize::MAX).is_err());
+        assert_eq!(buf.len(), 8 + 64);
     }
 }

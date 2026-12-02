@@ -39,6 +39,11 @@ fn deadline_ticks(limit: std::time::Duration) -> u64 {
 }
 
 impl Runtime {
+    /// The settings it was made with.
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
     pub fn new(config: RuntimeConfig) -> Result<Self, RuntimeError> {
         let mut wasm_config = Config::new();
         wasm_config

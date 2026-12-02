@@ -665,8 +665,21 @@ impl ArgKind {
 pub fn render(pieces: &[Piece], args: &[(u32, u64)]) -> String {
     let mut out = String::new();
     render_into(pieces, &mut args.iter(), &mut out);
+    if out.len() > MAX_RENDERED_BYTES {
+        let mut end = MAX_RENDERED_BYTES;
+        while !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push('…');
+    }
     out
 }
+
+/// The most text one message renders to: the counts in it come from the
+/// module (a list's length), so the host never makes more than this,
+/// however large they claim to be.
+pub const MAX_RENDERED_BYTES: usize = 1 << 20;
 
 fn render_into<'a>(
     pieces: &[Piece],
@@ -674,6 +687,9 @@ fn render_into<'a>(
     out: &mut String,
 ) {
     for piece in pieces {
+        if out.len() > MAX_RENDERED_BYTES {
+            return;
+        }
         match piece {
             Piece::Text(t) => out.push_str(t),
             Piece::Arg(spec) if spec.width_arg.is_some() || spec.precision_arg.is_some() => {
@@ -726,6 +742,9 @@ fn render_into<'a>(
             } => {
                 let count = args.next().map_or(0, |&(_, bits)| bits);
                 for i in 0..count {
+                    if out.len() > MAX_RENDERED_BYTES {
+                        return;
+                    }
                     if i > 0 {
                         out.push_str(between);
                     }
@@ -1264,5 +1283,21 @@ mod tests {
             "x = 3, ok = true"
         );
         assert_eq!(render(&pieces, &[]), "x = ?, ok = ?");
+    }
+
+    /// A list the module says is endless renders no more than
+    /// `MAX_RENDERED_BYTES`: the count is the module's to make up.
+    #[test]
+    fn rendering_is_bounded() {
+        let pieces = vec![Piece::Each {
+            item: vec![Piece::Text("()".to_owned())],
+            before: String::new(),
+            after: String::new(),
+            between: ", ".to_owned(),
+            end: String::new(),
+        }];
+        let out = render(&pieces, &[(0, u64::MAX)]);
+        assert!(out.len() <= MAX_RENDERED_BYTES + 4, "{}", out.len());
+        assert!(out.ends_with('…'));
     }
 }

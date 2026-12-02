@@ -2424,6 +2424,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Security: a mod compiled ahead of time (a `.wasm` asset) is checked more closely, as its metadata can be made up. A layout that contains itself, or nests more than 16 deep, is refused when it loads (the game walked layouts recursively, and could overflow its stack). The rows a system's data takes are limited to what the mod's memory can hold before the game makes room for them (a made-up row size made it try to allocate gigabytes). A message renders to at most 1 MiB, however long a list the module says it holds (a made-up length kept the game rendering).
 - Fixed: a closure whose body never finishes (`catch_unwind(|| { panic!("boom"); })`) didn't compile; it returns `()` unless the rest of the function says otherwise, as Rust's never-type fallback gives it.
 - A bound fixing an associated type to `Self::Item` (`chain`'s `U: IntoIterator<Item = Self::Item>`) decides the argument's types: `iter::once(1).chain(iter::empty())` infers `empty()`'s items.
 - Fixed: `for x in v` on a `Vec<T>` by value didn't compile in generic code, and elsewhere gave references to the elements. It now moves them out through `into_iter`, and moves `v`, as in Rust.
