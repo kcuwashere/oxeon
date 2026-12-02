@@ -30,6 +30,32 @@ impl Builder<'_> {
                     Ty::Int(IntTy::Usize),
                 )));
             }
+            // A `&dyn Trait` is its value's address and its method table.
+            I::DynData => {
+                let r = self.expr(&args[0])?;
+                let pointee = self.first_type_arg(span);
+                let t = self.temp(Ty::Ref(false, Box::new(pointee)));
+                self.assign(Place::local(t), Rvalue::Use(r));
+                return Ok(Operand::Copy(Self::field_place(
+                    &Place::local(t),
+                    "data",
+                    Ty::Int(IntTy::Usize),
+                )));
+            }
+            // `TypeId::of::<T>()`: a hash of the type, as this instance has
+            // it (FNV-1a, so the same in every build).
+            I::TypeId => {
+                let t = self.first_type_arg(span);
+                let id = format!("{t:?}")
+                    .bytes()
+                    .fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+                        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+                    });
+                return Ok(Operand::Const(crate::Constant {
+                    ty: Ty::Int(IntTy::U64),
+                    value: crate::ConstValue::Int(u128::from(id)),
+                }));
+            }
             I::StrFrom | I::SliceFrom | I::SliceFromMut => {
                 let ptr = self.expr(&args[0])?;
                 let len = self.expr(&args[1])?;

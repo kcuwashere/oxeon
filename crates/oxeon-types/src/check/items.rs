@@ -795,6 +795,8 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
         {
             Ty::Ref(m, inner)
         }
+        // `impl dyn Any { .. }`: a trait object's own methods.
+        Ty::Dyn(tr) if item.trait_ref.is_none() => Ty::Dyn(tr),
         // `impl<T: Display> Shout for T`: a blanket impl.
         Ty::Param(g) if item.trait_ref.is_some() && allowed.contains(&g) => Ty::Param(g),
         _ => Ty::Unknown,

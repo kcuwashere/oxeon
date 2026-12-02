@@ -313,6 +313,9 @@ pub(super) fn check_used_prelude(
                             .copied()
                             .filter(|&i| {
                                 pending[i].owner.is_some_and(|o| seen_owners.contains(&o))
+                                    // A blanket impl's (`impl<T> Any for T`),
+                                    // for whatever type.
+                                    || pending[i].in_trait_impl && pending[i].owner.is_none()
                                     || tables.named(&pending[i].f.sig.name) == Some(d)
                             }),
                     );

@@ -851,9 +851,56 @@ pub mod std {
 
     /// Values of any type: `Any`, what a caught panic's payload is.
     pub mod any {
-        /// A value of some type, as Rust's `Any`: here, a caught panic's
-        /// payload (`Box<dyn Any + Send>`). Downcasting it isn't there yet.
-        pub trait Any {}
+        /// A type, told apart from every other: `TypeId::of::<T>()`.
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
+        pub struct TypeId {
+            t: u64,
+        }
+
+        impl TypeId {
+            /// The `TypeId` of `T`.
+            pub fn of<T: ?Sized + 'static>() -> TypeId {
+                TypeId { t: crate::__type_id::<T>() }
+            }
+        }
+
+        /// A value of some type, which `dyn Any` can be downcast back to,
+        /// as Rust's `Any`: every type has it.
+        pub trait Any {
+            /// The `TypeId` of `self`'s type.
+            fn type_id(&self) -> TypeId;
+        }
+
+        impl<T: ?Sized + 'static> Any for T {
+            fn type_id(&self) -> TypeId {
+                TypeId::of::<T>()
+            }
+        }
+
+        impl dyn Any {
+            /// Whether the value is a `T`.
+            pub fn is<T: Any>(&self) -> bool {
+                self.type_id() == TypeId::of::<T>()
+            }
+
+            /// The value as a `T`, if it is one.
+            pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+                if self.is::<T>() {
+                    Some(crate::__ref(crate::__dyn_data::<dyn Any>(self)))
+                } else {
+                    None
+                }
+            }
+
+            /// The value as a `T`, if it is one, to change.
+            pub fn downcast_mut<T: Any>(&mut self) -> Option<&mut T> {
+                if self.is::<T>() {
+                    Some(crate::__mut(crate::__dyn_data::<dyn Any>(self)))
+                } else {
+                    None
+                }
+            }
+        }
     }
 
     /// Panics: `catch_unwind` catches one in the program itself.
@@ -863,7 +910,6 @@ pub mod std {
         /// A caught panic's payload. (Its message was logged, as Rust
         /// prints it.)
         struct Payload;
-        impl Any for Payload {}
 
         /// Calls `f`: `Ok` of what it returns, or `Err` if it panicked. As
         /// in Rust, what `f` did before it panicked stays, and the panic's

@@ -149,9 +149,24 @@ let coin = rand::random_bool(0.5);
 
 `fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. In a mod, either is a failure the game reports.
 
+## Any
+
+`std::any::Any` is every type's, as in Rust: a `&dyn Any` or `Box<dyn Any>` holds a value of any type, and `downcast_ref::<T>()` (`downcast_mut`) gives it back as a `T` if it is one, `None` if not. `is::<T>()` asks without taking it. `TypeId::of::<T>()` tells types apart, and `value.type_id()` is its value's.
+
+```oxeon,fragment
+let things: Vec<Box<dyn std::any::Any>> = vec![Box::new(5), Box::new(String::from("five"))];
+for t in &things {
+    if let Some(n) = t.downcast_ref::<i32>() {
+        info!("a number: {n}");
+    } else if let Some(s) = t.downcast_ref::<String>() {
+        info!("text: {s}");
+    }
+}
+```
+
 ## Panics
 
-`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, and the panic's message is still logged. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. `resume_unwind(payload)` panics again. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`.
+`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, and the panic's message is still logged. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. `resume_unwind(payload)` panics again. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`. The payload doesn't hold the panic's message yet: `payload.downcast_ref::<&str>()` is `None`.
 
 ```oxeon,fragment
 let v: Vec<f32> = Vec::new();

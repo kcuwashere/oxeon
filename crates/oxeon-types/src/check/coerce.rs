@@ -11,13 +11,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
         };
         let inner = self.deep(ai);
         if let Ty::Adt(d, _) = inner {
-            let implemented = self
-                .t
-                .res
-                .impls
-                .iter()
-                .any(|i| i.self_ty == Some(d) && i.trait_ == Some(tr));
-            if !implemented {
+            // Its own impl, or a blanket one (`impl<T: 'static> Any for T`).
+            if !self.implements(&inner, tr, 0) {
                 let ty = self.t.res.def(d).name.clone();
                 let trait_name = self.t.res.def(tr).name.clone();
                 self.diagnostics.push(
