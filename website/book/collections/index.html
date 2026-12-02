@@ -238,7 +238,7 @@ cat: 2
 <pre><code>6</code></pre>
 </figure>
 <p>Memory comes from an arena that&rsquo;s freed when the call into the program ends: when <code>main</code> returns, or after each system a mod runs. A mod keeps lasting state in components and resources, not in a <code>Vec</code>.</p>
-<p><code>BTreeMap</code>, <code>VecDeque</code> and the rest of Rust&rsquo;s collections are planned.</p>
+<p><code>std::collections</code> also has <code>BTreeMap</code> and <code>BTreeSet</code> (kept in order), <code>VecDeque</code> (a queue) and <code>BinaryHeap</code> (largest first), as in Rust.</p>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/option-and-result/">&larr; 11. Option and Result</a><a href="/book/strings/">13. Strings &rarr;</a></nav>
       </div>

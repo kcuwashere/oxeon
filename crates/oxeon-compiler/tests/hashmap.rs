@@ -116,3 +116,48 @@ fn keys_must_hash() {
         ]
     );
 }
+
+/// `HashSet`'s set operations, `VecDeque`, `BinaryHeap` (largest first),
+/// `BTreeMap` (in key order, with `entry`) and `BTreeSet`, printed as Rust
+/// prints them.
+#[test]
+fn more_collections() {
+    let out = run(r#"
+use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashSet, VecDeque};
+fn main() {
+    let a: HashSet<i32> = vec![1, 2, 3].into_iter().collect();
+    let b: HashSet<i32> = vec![2, 3, 4].into_iter().collect();
+    let mut u: Vec<i32> = a.union(&b).copied().collect();
+    u.sort();
+    let mut i: Vec<&i32> = a.intersection(&b).collect();
+    i.sort();
+    println!("{:?} {:?} {} {} {}", u, i, a.difference(&b).count(), a.is_subset(&b), a.symmetric_difference(&b).count());
+    let mut q = VecDeque::new();
+    q.push_back(1); q.push_back(2); q.push_front(0);
+    let f = q.pop_front();
+    println!("{:?} {:?} {:?} {}", f, q, q.back(), q.len());
+    let mut h = BinaryHeap::new();
+    for x in [5, 1, 8, 3, 9, 2] { h.push(x); }
+    let mut out = Vec::new();
+    while let Some(x) = h.pop() { out.push(x); }
+    println!("{:?} {:?}", out, BinaryHeap::from(vec![4, 7, 1]).peek());
+    let mut m = BTreeMap::new();
+    for w in ["pear", "apple", "fig", "apple"] { *m.entry(w).or_insert(0) += 1; }
+    m.insert("kiwi", 5);
+    println!("{:?} {:?} {:?}", m, m.get(&"apple"), m.first_key_value());
+    let keys: Vec<&&str> = m.keys().collect();
+    println!("{:?} {}", keys, m.values().sum::<i32>());
+    let s: BTreeSet<i32> = vec![5, 1, 3, 1].into_iter().collect();
+    println!("{:?} {:?} {:?} {}", s, s.first(), s.last(), s.contains(&3));
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 2, 3, 4] [2, 3] 1 false 2\n\
+         Some(0) [1, 2] Some(2) 2\n\
+         [9, 8, 5, 3, 2, 1] Some(7)\n\
+         {\"apple\": 2, \"fig\": 1, \"kiwi\": 5, \"pear\": 1} Some(2) Some((\"apple\", 2))\n\
+         [\"apple\", \"fig\", \"kiwi\", \"pear\"] 9\n\
+         {1, 3, 5} Some(1) Some(5) true\n"
+    );
+}
