@@ -793,17 +793,25 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
     let allowed: HashSet<DefId> = tables.generics(&item.generics).into_iter().collect();
     match tables.lower(&item.self_ty, &Ty::Unknown, &allowed) {
         t @ (Ty::Adt(..)
+        | Ty::Array(..)
         | Ty::Box(_)
         | Ty::Int(_)
         | Ty::Float(_)
         | Ty::Bool
         | Ty::Char
         | Ty::Str) => t,
-        // `impl Concat for &str`: a reference to one of those.
+        // `impl Concat for &str`: a reference to one of those, or to a
+        // slice (`impl Pattern for &[char]`).
         Ty::Ref(m, inner)
             if matches!(
                 *inner,
-                Ty::Adt(..) | Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str
+                Ty::Adt(..)
+                    | Ty::Int(_)
+                    | Ty::Float(_)
+                    | Ty::Bool
+                    | Ty::Char
+                    | Ty::Str
+                    | Ty::Slice(_)
             ) =>
         {
             Ty::Ref(m, inner)

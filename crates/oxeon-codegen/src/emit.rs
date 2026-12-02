@@ -1591,7 +1591,12 @@ impl Emitter<'_, '_> {
                     Ok(())
                 }
                 Access::Local(_) => Err("takes a reference to a local number".to_owned()),
-                Access::None => Err("takes a reference to `()`".to_owned()),
+                // A reference to a value of no size (`()`, a function item):
+                // any address does, as nothing is read through it.
+                Access::None => {
+                    self.emit(I::I32Const(1));
+                    Ok(())
+                }
             },
             Rvalue::Discriminant(place) => match self.access(place)? {
                 Access::Memory { base, offset, .. } => {

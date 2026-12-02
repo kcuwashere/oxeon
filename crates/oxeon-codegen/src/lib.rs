@@ -1092,6 +1092,32 @@ fn collect_fns<'a>(
                     self_ty = ty;
                     refs.push('&');
                 }
+                // `impl Pattern for &[char]`: named after the slice.
+                if let ast::TyKind::Slice(_) | ast::TyKind::Array { .. } = &self_ty.kind {
+                    let impl_generics: Vec<DefId> = i
+                        .generics
+                        .params
+                        .iter()
+                        .filter_map(|p| match p {
+                            ast::GenericParam::Type { name, .. }
+                            | ast::GenericParam::Const { name, .. } => def_named(cx.res, name),
+                            _ => None,
+                        })
+                        .collect();
+                    for assoc in &i.items {
+                        if let ast::AssocItemKind::Fn(f) = &assoc.kind {
+                            add_fn(
+                                f,
+                                format!("{prefix}{refs}[_]::"),
+                                &impl_generics,
+                                cx,
+                                out,
+                                generic,
+                            );
+                        }
+                    }
+                    continue;
+                }
                 let path = match &self_ty.kind {
                     ast::TyKind::Path(path) => path,
                     // `impl dyn Any { .. }`.

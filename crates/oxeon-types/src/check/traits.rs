@@ -344,6 +344,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// Whether `ty` meets the bounds on the impl parameter `g`.
     pub(super) fn meets_bounds(&self, ty: &Ty, g: DefId, depth: u32) -> bool {
+        // `F: Fn(char) -> bool`: something that can be called.
+        if self.t.fn_bounds.contains_key(&g) {
+            let callable = match self.deep(ty) {
+                Ty::Closure(..) | Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Infer(_) | Ty::Unknown => {
+                    true
+                }
+                Ty::Param(p) => self.t.fn_bounds.contains_key(&p),
+                _ => false,
+            };
+            if !callable {
+                return false;
+            }
+        }
         self.t
             .trait_bounds
             .get(&g)
