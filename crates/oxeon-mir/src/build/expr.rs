@@ -633,28 +633,50 @@ impl Builder<'_> {
                 // reference. Otherwise borrow the value behind the layers
                 // (`&**b`), which for a `dyn Trait` is the same fat pointer;
                 // or, for `self`, read it from there.
-                let receiver_op = match (layers.as_slice(), by_ref) {
-                    // `x.f()` with `&self` on a `&T`: the reference itself.
-                    // (With `self`, the value is read from behind it, below.)
-                    ([Ty::Ref(..)], Some(_)) => self.expr(receiver)?,
-                    ([], None) => self.expr(receiver)?,
-                    (_, by_ref) => {
-                        let mut place = self.place_or_temp(receiver)?;
-                        for _ in &layers {
-                            place.projection.push(Projection::Deref);
+                // `rc.len()`: the receiver dereferenced through `Deref`
+                // first (`deref_mut` for a `&mut self` method).
+                let through = self.deref_steps(method.span);
+                let receiver_op = if let Some(steps) = through
+                    && let Some(last) = steps.last().cloned()
+                {
+                    let mut place = self.place_or_temp(receiver)?;
+                    for _ in &layers {
+                        place.projection.push(Projection::Deref);
+                    }
+                    let place = self.deref_through(place, &steps, by_ref == Some(true))?;
+                    target = last;
+                    match by_ref {
+                        Some(m) => {
+                            let r = self.temp(Ty::Ref(m, Box::new(target.clone())));
+                            self.assign(Place::local(r), Rvalue::Ref(m, place));
+                            Operand::Copy(Place::local(r))
                         }
-                        match by_ref {
-                            Some(m) => {
-                                let r = self.temp(Ty::Ref(m, Box::new(target.clone())));
-                                let kind = if m {
-                                    StatementKind::TwoPhaseBorrow
-                                } else {
-                                    StatementKind::Temp
-                                };
-                                self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
-                                Operand::Copy(Place::local(r))
+                        None => Operand::Copy(place),
+                    }
+                } else {
+                    match (layers.as_slice(), by_ref) {
+                        // `x.f()` with `&self` on a `&T`: the reference itself.
+                        // (With `self`, the value is read from behind it, below.)
+                        ([Ty::Ref(..)], Some(_)) => self.expr(receiver)?,
+                        ([], None) => self.expr(receiver)?,
+                        (_, by_ref) => {
+                            let mut place = self.place_or_temp(receiver)?;
+                            for _ in &layers {
+                                place.projection.push(Projection::Deref);
                             }
-                            None => Operand::Copy(place),
+                            match by_ref {
+                                Some(m) => {
+                                    let r = self.temp(Ty::Ref(m, Box::new(target.clone())));
+                                    let kind = if m {
+                                        StatementKind::TwoPhaseBorrow
+                                    } else {
+                                        StatementKind::Temp
+                                    };
+                                    self.assign_as(Place::local(r), Rvalue::Ref(m, place), kind);
+                                    Operand::Copy(Place::local(r))
+                                }
+                                None => Operand::Copy(place),
+                            }
                         }
                     }
                 };

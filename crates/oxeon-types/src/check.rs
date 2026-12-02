@@ -438,6 +438,11 @@ pub struct TypeckResults {
     /// expression's span: the method they call (`Add::add` of the type's
     /// impl). Its type arguments are in [`TypeckResults::call_type_args`].
     pub operator_methods: HashMap<Span, DefId>,
+    /// Dereferences through `Deref` (`*rc`, or a method called on a
+    /// `RefMut<T>` that's `T`'s), by the `*x` expression's span or the
+    /// method name's: the types from the outermost to what the last step
+    /// gives (`[Rc<String>, String]`).
+    pub overloaded_derefs: HashMap<Span, Vec<Ty>>,
     /// `x.clone()` calls that copy the value as `#[derive(Clone)]` would
     /// (numbers, tuples, and types that derive `Clone`), by the call's
     /// span. The call's type is the clone's.
@@ -964,6 +969,7 @@ struct FnCx<'t, 'a> {
     member_refs: Vec<Reference>,
     call_type_args: Vec<(Span, Vec<Ty>)>,
     operator_methods: Vec<(Span, DefId)>,
+    overloaded_derefs: Vec<(Span, Vec<Ty>)>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,

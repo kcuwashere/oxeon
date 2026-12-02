@@ -103,7 +103,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 match op {
                     UnaryOp::Deref => match self.shallow(&t) {
                         Ty::Ref(_, inner) | Ty::Box(inner) => *inner,
-                        _ => Ty::Unknown,
+                        // `*rc`: `*Deref::deref(&rc)`.
+                        other => match self.deref_target(&other) {
+                            Some(target) => {
+                                self.overloaded_derefs
+                                    .push((e.span, vec![other, target.clone()]));
+                                target
+                            }
+                            None => Ty::Unknown,
+                        },
                     },
                     UnaryOp::Neg | UnaryOp::Not if self.has_operator_impls(&t, &Ty::Unit) => {
                         let (name, symbol) = if *op == UnaryOp::Neg {
@@ -516,6 +524,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     _ => None,
                 });
+                // `rc.len()` on an `Rc<String>`: the method of what it
+                // dereferences to, through `Deref`.
+                let (found, base, recv) = match found {
+                    Some(m) => (Some(m), base, recv),
+                    None => match self.method_through_deref(&base, &method.name) {
+                        Some((m, mut steps, target)) => {
+                            steps.push(target.clone());
+                            self.overloaded_derefs.push((method.span, steps));
+                            let recv = Ty::Ref(false, Box::new(target.clone()));
+                            (Some(m), target, recv)
+                        }
+                        None => (None, base, recv),
+                    },
+                };
                 match found {
                     Some(m) => {
                         // `x.drop()`: only scopes call destructors (E0040).
@@ -715,7 +737,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             ExprKind::Field { expr, name } => {
                 let recv = self.expr(expr);
-                let base = self.deep(&recv).strip_refs().clone();
+                let mut base = self.deep(&recv).strip_refs().clone();
+                // `rc.0` on an `Rc<Pair>`: the field of what it dereferences
+                // to, through `Deref`.
+                let mut steps = Vec::new();
+                while let Ty::Adt(d, _) = &base
+                    && self.t.field(*d, &name.name).is_none()
+                    && steps.len() < 4
+                    && let Some(next) = self.deref_target(&base)
+                {
+                    steps.push(base);
+                    base = self.deep(&next).strip_refs().clone();
+                }
+                if !steps.is_empty() {
+                    steps.push(base.clone());
+                    self.overloaded_derefs.push((name.span, steps));
+                }
                 self.field(&base, name)
             }
             ExprKind::Index { expr, index } => {

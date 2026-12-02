@@ -166,6 +166,21 @@ let cooldown = std::time::Duration::from_millis(1500);
 info!("{s:?} {before:?} {cooldown:?}");
 ```
 
+## Rc, Cell and RefCell
+
+`std::rc::Rc` shares a value: `Rc::clone(&rc)` makes another owner, `Rc::strong_count` counts them, and the value is dropped with the last one. `std::cell::Cell` replaces a value through a shared reference (`get`, `set`, `replace`, `take`), and `RefCell` lends it out with Rust's rules checked as the program runs: any number of `borrow()`s or one `borrow_mut()`, and a conflict panics (`already mutably borrowed: BorrowError`). `Rc<RefCell<T>>` is shared, changeable state, as in Rust. `std::sync::Arc` is `Rc` while there's one thread. An `Rc`'s memory stays until the call that made it ends: there's no freeing allocator yet.
+
+Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
+
+```oxeon,fragment
+use std::cell::RefCell;
+use std::rc::Rc;
+let log = Rc::new(RefCell::new(Vec::new()));
+let writer = Rc::clone(&log);
+writer.borrow_mut().push("hit");
+info!("{:?} {}", log.borrow(), Rc::strong_count(&log));
+```
+
 ## Errors
 
 `std::error::Error` is Rust's: a type with `Debug` and `Display` implements it (`impl Error for MyError {}`), and `source()` can name the error that caused it. The library's errors (`ParseIntError`, `ParseFloatError`, `ParseBoolError`, `TryFromIntError`, `Utf8Error`, `FromUtf8Error`, `fmt::Error`) implement it, with Rust's messages. `Box<dyn Error>` holds any error: `?` converts one into it, and so does `into()` from text (`Err("negative".into())`). `{}` prints its message, `{:?}` its `Debug` form, and `to_string()` gives the message.

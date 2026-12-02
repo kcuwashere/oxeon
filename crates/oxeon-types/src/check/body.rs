@@ -225,6 +225,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             member_refs: Vec::new(),
             call_type_args: Vec::new(),
             operator_methods: Vec::new(),
+            overloaded_derefs: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
             dyn_coercions: Vec::new(),
@@ -655,6 +656,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         out.operator_methods
             .extend(self.operator_methods.iter().copied());
+        for (span, steps) in &self.overloaded_derefs {
+            let steps = steps.iter().map(|t| self.finalize(t)).collect();
+            out.overloaded_derefs.insert(*span, steps);
+        }
         for (def, ty) in &self.fn_returns {
             out.fn_returns.insert(*def, self.finalize(ty));
         }

@@ -276,6 +276,15 @@ impl<T, E> Result<Option<T>, E> {
 #[lang = "vec"]
 pub struct Vec<T> { ptr: usize, len: usize, cap: usize }
 
+impl<T> Deref for Vec<T> {
+    type Target = [T];
+    fn deref(&self) -> &[T] { self.as_slice() }
+}
+
+impl<T> DerefMut for Vec<T> {
+    fn deref_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
+}
+
 impl<T> Default for Vec<T> {
     fn default() -> Vec<T> { Vec::new() }
 }
@@ -909,6 +918,13 @@ pub trait Shr<Rhs = Self> { type Output; fn shr(self, rhs: Rhs) -> Self::Output;
 pub trait ShrAssign<Rhs = Self> { fn shr_assign(&mut self, rhs: Rhs); }
 /// `-a`.
 pub trait Neg { type Output; fn neg(self) -> Self::Output; }
+/// `*x` (and methods called through `x`) for a type that holds or points
+/// to a `Target`: smart pointers and guards.
+#[lang = "deref"]
+pub trait Deref { type Target; fn deref(&self) -> &Self::Target; }
+/// `*x = ..` and `&mut *x` through `Deref`.
+#[lang = "deref_mut"]
+pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
 /// `!a`.
 pub trait Not { type Output; fn not(self) -> Self::Output; }
 

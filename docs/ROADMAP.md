@@ -38,6 +38,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `mod name;` loading other files (`name.ox` or `name/mod.ox`, as in Rust), with diagnostics pointing into the file they're about (`oxeon_compiler::sources`)
 - [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
 - [x] Type checking: supertraits (`trait B: A`, their methods through bounds and default methods, E0277 for a missing supertrait impl), bounds on associated types (in the trait and in `where`), `<T as Trait>::Item`
+- [x] `Deref` and `DerefMut`: `*x`, and methods and fields through them (a chain, `String` to `str` and `Vec<T>` to `[T]` included)
 - [x] Blanket impls: `impl<T: Display> Shout for T` gives its methods (and the trait's defaults) to every type meeting the bound, which then meets the trait's bounds; a type's own impl comes first
 - [x] Conversions through bounds in generic code (`T: Into<i64>`, then `x.into()`), and `impl From<C> for i64` satisfying `C: Into<i64>`
 - [x] Resolving names from host bindings and `std`: `bevy::prelude::Transform`, `bevy::math::Vec3::ZERO` and `use bevy::prelude::Health` reach the game's types; `std`, `core` and `alloc` paths reach the library (M9)
@@ -245,6 +246,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 > Rust's `std` with Rust's paths; the operating system for programs, behind capabilities; mods stay sandboxed ([STD.md](STD.md)).
 
 - [x] `std::panic::catch_unwind` and `std::process::exit`
+- [x] `Rc`, `Arc`, `Cell` and `RefCell` (with `Ref` and `RefMut` guards, Rust's borrow panics); an `Rc`'s memory is kept until the call ends, until the freeing allocator (M7)
 - [x] `std::mem` (`swap`, `take`, `replace`, `size_of`), `cmp::Reverse` in sorts, `Default` (calls, `#[derive(Default)]` values, `Type::default()`), `std::time::Duration`
 - [x] `std::error::Error` (the library's errors implement it, with Rust's messages) and `Box<dyn Error>`: `?` and `into()` convert into it, and it prints
 - [x] A coverage test of everyday `std` use (158 uses, 53 working in 0.0.10), and its table on the standard library page
@@ -255,7 +257,6 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...; ranges as values (`..2`, `1..`, `..`)
 - [x] Text: a `Pattern` trait (`char`, `&str`, `&String`) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
 - [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
-- [ ] `Rc`, `Cell` and `RefCell` (`Drop` and blanket impls, M2, are done)
 - [ ] Closures as patterns (`s.split(|c: char| c == ',')`), with blanket impls
 - [x] Iterators: `unzip`, `cycle`, `eq`/`ne`, `rposition`
 - [ ] Iterators: `IntoIterator` (with blanket impls), so `flatten`, `flat_map`, `zip`, `chain` and `extend` take collections

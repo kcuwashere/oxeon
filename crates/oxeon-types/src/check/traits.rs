@@ -198,6 +198,53 @@ impl<'a> Tables<'a> {
 }
 
 impl<'t, 'a> FnCx<'t, 'a> {
+    /// What `*x` gives through `Deref` for an `x` of type `ty` (a type, not
+    /// a reference): its `Target`, if it implements `Deref`.
+    pub(super) fn deref_target(&self, ty: &Ty) -> Option<Ty> {
+        let deref = self.t.res.lang(LangItem::Deref)?;
+        let ty = self.deep(ty);
+        if !matches!(ty, Ty::Adt(..) | Ty::Param(_)) {
+            return None;
+        }
+        if !self.implements(&ty, deref, 0) {
+            return None;
+        }
+        let decl = self.t.trait_assoc(deref, "Target")?;
+        let target = self.t.normalize(&Ty::Assoc(Box::new(ty), decl));
+        (!matches!(target, Ty::Assoc(..))).then_some(target)
+    }
+
+    /// A method `name` on what `base` dereferences to through `Deref`
+    /// (once or more): the method, the types dereferenced, and the type it's
+    /// on.
+    pub(super) fn method_through_deref(
+        &self,
+        base: &Ty,
+        name: &str,
+    ) -> Option<(DefId, Vec<Ty>, Ty)> {
+        let mut steps = Vec::new();
+        let mut cur = self.deep(base);
+        for _ in 0..4 {
+            let next = self.deref_target(&cur)?;
+            steps.push(cur);
+            let next = self.deep(&next);
+            let found = match &next {
+                Ty::Adt(d, _) => self.t.method(*d, name),
+                Ty::Dyn(tr) => self.t.method(*tr, name),
+                Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => {
+                    self.t.primitive(&next).and_then(|p| self.t.method(p, name))
+                }
+                _ => None,
+            }
+            .or_else(|| self.blanket_method(&next, name));
+            if let Some(m) = found {
+                return Some((m, steps, next));
+            }
+            cur = next;
+        }
+        None
+    }
+
     /// `Cfg::default` where `Cfg` has no `default` of its own: the trait
     /// function a blanket impl gives it (`impl<T> Default for T`), if the
     /// type has the trait, with the type as `Self`.

@@ -830,6 +830,7 @@ pub mod std {
         pub use crate::{BitAnd, BitAndAssign, BitOr, BitOrAssign, BitXor, BitXorAssign};
         pub use crate::{Shl, ShlAssign, Shr, ShrAssign, Neg, Not, Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, RangeBounds};
         pub use crate::Drop;
+        pub use crate::{Deref, DerefMut};
     }
     /// Values' memory: `drop`, `forget`, `swap`, `replace` and `take`.
     pub mod mem {
@@ -1121,6 +1122,296 @@ pub mod std {
             }
             panic!("a caught panic, resumed")
         }
+    }
+
+    /// Values changed through a shared reference: `Cell` and `RefCell`.
+    pub mod cell {
+        use crate::{Deref, DerefMut, Drop};
+
+        /// A value that can be replaced through a shared reference (`get`
+        /// and `set`), as Rust's `Cell`.
+        pub struct Cell<T> {
+            value: T,
+        }
+
+        impl<T> Cell<T> {
+            pub fn new(value: T) -> Cell<T> {
+                Cell { value: value }
+            }
+            /// A copy of the value.
+            pub fn get(&self) -> T where T: Copy {
+                self.value
+            }
+            /// Puts `value` in, dropping the old one.
+            pub fn set(&self, value: T) {
+                let old = self.replace(value);
+                crate::drop(old);
+            }
+            /// Puts `value` in, and gives back the old one.
+            pub fn replace(&self, value: T) -> T {
+                let at: usize = crate::__reinterpret::<&T, usize>(&self.value);
+                let old: T = crate::__read(at);
+                crate::__write(at, value);
+                old
+            }
+            /// Takes the value, leaving its default.
+            pub fn take(&self) -> T where T: crate::Default {
+                self.replace(T::default())
+            }
+            /// The value, to change, through a unique reference.
+            pub fn get_mut(&mut self) -> &mut T {
+                &mut self.value
+            }
+            pub fn into_inner(self) -> T {
+                self.value
+            }
+        }
+
+        impl<T: Copy> Clone for Cell<T> {
+            fn clone(&self) -> Cell<T> {
+                Cell::new(self.get())
+            }
+        }
+
+        /// A value borrowed through a shared reference, with the borrow
+        /// rules checked as the program runs (Rust's `RefCell`): any number
+        /// of `borrow()`s, or one `borrow_mut()`; anything else panics.
+        pub struct RefCell<T> {
+            /// Shared borrows (more than 0), a unique one (-1), or none.
+            borrows: Cell<isize>,
+            value: T,
+        }
+
+        impl<T> RefCell<T> {
+            pub fn new(value: T) -> RefCell<T> {
+                RefCell { borrows: Cell::new(0), value: value }
+            }
+            /// The value, to read; panics if it's borrowed to change.
+            #[track_caller]
+            pub fn borrow(&self) -> Ref<'_, T> {
+                match self.try_borrow() {
+                    Some(r) => r,
+                    None => panic!("already mutably borrowed: BorrowError"),
+                }
+            }
+            /// The value, to change; panics if it's borrowed at all.
+            #[track_caller]
+            pub fn borrow_mut(&self) -> RefMut<'_, T> {
+                match self.try_borrow_mut() {
+                    Some(r) => r,
+                    None => panic!("already borrowed: BorrowMutError"),
+                }
+            }
+            /// `borrow()`, or `None` where it would panic. (Rust's gives a
+            /// `Result`.)
+            pub fn try_borrow(&self) -> Option<Ref<'_, T>> {
+                let n = self.borrows.get();
+                if n < 0 {
+                    return None;
+                }
+                self.borrows.set(n + 1);
+                Some(Ref { cell: self })
+            }
+            /// `borrow_mut()`, or `None` where it would panic.
+            pub fn try_borrow_mut(&self) -> Option<RefMut<'_, T>> {
+                if self.borrows.get() != 0 {
+                    return None;
+                }
+                self.borrows.set(-1);
+                Some(RefMut { cell: self })
+            }
+            /// Puts `value` in, and gives back the old one; panics if it's
+            /// borrowed.
+            #[track_caller]
+            pub fn replace(&self, value: T) -> T {
+                let mut r = self.borrow_mut();
+                let at: usize = crate::__reinterpret::<&mut T, usize>(&mut *r);
+                let old: T = crate::__read(at);
+                crate::__write(at, value);
+                old
+            }
+            /// Takes the value, leaving its default.
+            #[track_caller]
+            pub fn take(&self) -> T where T: crate::Default {
+                self.replace(T::default())
+            }
+            /// The value, to change, through a unique reference.
+            pub fn get_mut(&mut self) -> &mut T {
+                &mut self.value
+            }
+            pub fn into_inner(self) -> T {
+                self.value
+            }
+        }
+
+        /// A shared borrow of a `RefCell`'s value.
+        pub struct Ref<'b, T> {
+            cell: &'b RefCell<T>,
+        }
+
+        impl<'b, T> Deref for Ref<'b, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.cell.value
+            }
+        }
+
+        impl<'b, T> Drop for Ref<'b, T> {
+            fn drop(&mut self) {
+                self.cell.borrows.set(self.cell.borrows.get() - 1);
+            }
+        }
+
+        /// A unique borrow of a `RefCell`'s value, to change it.
+        pub struct RefMut<'b, T> {
+            cell: &'b RefCell<T>,
+        }
+
+        impl<'b, T> Deref for RefMut<'b, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.cell.value
+            }
+        }
+
+        impl<'b, T> DerefMut for RefMut<'b, T> {
+            fn deref_mut(&mut self) -> &mut T {
+                let at: usize = crate::__reinterpret::<&T, usize>(&self.cell.value);
+                crate::__mut(at)
+            }
+        }
+
+        impl<'b, T> Drop for RefMut<'b, T> {
+            fn drop(&mut self) {
+                self.cell.borrows.set(0);
+            }
+        }
+
+        impl<'b, T: super::fmt::Debug> super::fmt::Debug for Ref<'b, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        impl<'b, T: super::fmt::Display> super::fmt::Display for Ref<'b, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{}", v)
+            }
+        }
+
+        impl<'b, T: super::fmt::Debug> super::fmt::Debug for RefMut<'b, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        impl<'b, T: super::fmt::Display> super::fmt::Display for RefMut<'b, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{}", v)
+            }
+        }
+    }
+
+    /// Shared ownership: `Rc`.
+    pub mod rc {
+        use crate::{Deref, Drop};
+
+        /// What an `Rc` points to: how many `Rc`s there are, and the value.
+        struct RcBox<T> {
+            strong: usize,
+            value: T,
+        }
+
+        /// A value owned by every `Rc` that points to it (`Rc::clone`
+        /// makes another), dropped when the last one is (Rust's `Rc`).
+        pub struct Rc<T> {
+            ptr: usize,
+        }
+
+        impl<T> Rc<T> {
+            pub fn new(value: T) -> Rc<T> {
+                let p = crate::__alloc(crate::__size_of::<RcBox<T>>(), crate::__align_of::<RcBox<T>>());
+                crate::__write(p, RcBox { strong: 1, value: value });
+                Rc { ptr: p }
+            }
+            fn inner(&self) -> &mut RcBox<T> {
+                crate::__mut(self.ptr)
+            }
+            /// How many `Rc`s point to the value.
+            pub fn strong_count(this: &Rc<T>) -> usize {
+                this.inner().strong
+            }
+            /// Whether two `Rc`s point to the same value.
+            pub fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool {
+                this.ptr == other.ptr
+            }
+            /// The value, to change, if this is the only `Rc` to it.
+            pub fn get_mut(this: &mut Rc<T>) -> Option<&mut T> {
+                if this.inner().strong == 1 {
+                    Some(&mut this.inner().value)
+                } else {
+                    None
+                }
+            }
+            /// The value, if this is the only `Rc` to it; else the `Rc` back.
+            pub fn try_unwrap(this: Rc<T>) -> Result<T, Rc<T>> {
+                if this.inner().strong != 1 {
+                    return Err(this);
+                }
+                let value: T = crate::__read(this.ptr + crate::__size_of::<usize>());
+                this.inner().strong = 0;
+                crate::__forget(this);
+                Ok(value)
+            }
+        }
+
+        impl<T> Clone for Rc<T> {
+            fn clone(&self) -> Rc<T> {
+                self.inner().strong += 1;
+                Rc { ptr: self.ptr }
+            }
+        }
+
+        impl<T> Deref for Rc<T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.inner().value
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for Rc<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        impl<T: super::fmt::Display> super::fmt::Display for Rc<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{}", v)
+            }
+        }
+
+        impl<T> Drop for Rc<T> {
+            fn drop(&mut self) {
+                let b = self.inner();
+                b.strong -= 1;
+                if b.strong == 0 {
+                    crate::drop_in_place(&mut b.value);
+                }
+            }
+        }
+    }
+
+    /// Shared ownership across threads: `Arc` (as `Rc`, while mods and
+    /// programs have one thread).
+    pub mod sync {
+        pub use super::rc::Rc as Arc;
     }
 
     /// Spans of time: `Duration`.

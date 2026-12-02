@@ -1236,7 +1236,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **143 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **147 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1251,7 +1251,7 @@ Of 158 everyday uses of Rust's standard library, **143 work** today. The test su
 | Collections | 2 of 9 |
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
-| `Rc`, `Cell`, `RefCell`, `Arc` | 1 of 5 |
+| `Rc`, `Cell`, `RefCell`, `Arc` | 5 of 5 |
 | `Default` and other traits | 7 of 9 |
 | `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
@@ -1413,6 +1413,21 @@ s.kills += 1;
 let before = std::mem::take(&mut s.name);
 let cooldown = std::time::Duration::from_millis(1500);
 info!("{s:?} {before:?} {cooldown:?}");
+```
+
+### Rc, Cell and RefCell
+
+`std::rc::Rc` shares a value: `Rc::clone(&rc)` makes another owner, `Rc::strong_count` counts them, and the value is dropped with the last one. `std::cell::Cell` replaces a value through a shared reference (`get`, `set`, `replace`, `take`), and `RefCell` lends it out with Rust's rules checked as the program runs: any number of `borrow()`s or one `borrow_mut()`, and a conflict panics (`already mutably borrowed: BorrowError`). `Rc<RefCell<T>>` is shared, changeable state, as in Rust. `std::sync::Arc` is `Rc` while there's one thread. An `Rc`'s memory stays until the call that made it ends: there's no freeing allocator yet.
+
+Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
+
+```rust
+use std::cell::RefCell;
+use std::rc::Rc;
+let log = Rc::new(RefCell::new(Vec::new()));
+let writer = Rc::clone(&log);
+writer.borrow_mut().push("hit");
+info!("{:?} {}", log.borrow(), Rc::strong_count(&log));
 ```
 
 ### Errors
@@ -2401,6 +2416,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `Deref` and `DerefMut`: `*x` on a type that implements them, and methods and fields through them, as in Rust (`String` derefs to `str`, `Vec<T>` to `[T]`).
+- `std::rc::Rc`, `std::sync::Arc`, `std::cell::Cell` and `RefCell` (with its `Ref`/`RefMut` guards and Rust's panics for conflicting borrows).
 - Iterators: `unzip`, `cycle`, `rposition`, `eq` and `ne`. A method's `where Self: Iterator<Item = (A, B)>` decides `A` and `B` at a call, as in Rust.
 - `Default`, as in Rust: `T::default()`, `Default::default()`, `Cfg::default()` for types that derive it (each field's default, or an enum's `#[default]` variant), implement it, or have a built-in one (numbers, `String`, `Vec`, `Option`, tuples, ...); `unwrap_or_default` on `Option` and `Result`.
 - `std::mem::swap`, `take`, `replace`, `size_of` and `align_of`; `std::cmp::Reverse`; `std::convert::identity`.

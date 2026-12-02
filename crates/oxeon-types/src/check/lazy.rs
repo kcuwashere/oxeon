@@ -130,6 +130,11 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "eq",
     "partial_cmp",
     "cmp",
+    // `*x` and methods through `Deref` (`String` to `str`).
+    "deref",
+    "deref_mut",
+    // A value going out of scope (`RefMut` giving its borrow back).
+    "drop",
 ];
 
 /// A library function checked on its own, once ([`check_library_bodies`]):
@@ -195,6 +200,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
         .extend(part.deref_coercions.iter().map(|(k, v)| (*k, *v)));
     out.operator_methods
         .extend(part.operator_methods.iter().map(|(k, v)| (*k, *v)));
+    out.overloaded_derefs
+        .extend(part.overloaded_derefs.iter().map(|(k, v)| (*k, v.clone())));
     out.clones.extend(part.clones.iter().copied());
     out.display_strings
         .extend(part.display_strings.iter().copied());

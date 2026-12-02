@@ -10,6 +10,11 @@
 #[lang = "string"]
 pub struct String { vec: Vec<u8> }
 
+impl Deref for String {
+    type Target = str;
+    fn deref(&self) -> &str { self.as_str() }
+}
+
 impl Default for String {
     fn default() -> String { String::new() }
 }

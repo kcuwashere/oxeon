@@ -35,6 +35,11 @@ impl Builder<'_> {
                     place.projection.push(Projection::Deref);
                     base = *inner;
                 }
+                // `rc.0`: through `Deref` first.
+                if let Some(steps) = self.deref_steps(name.span) {
+                    let mutable = self.writing;
+                    place = self.deref_through(place, &steps, mutable)?;
+                }
                 place.projection.push(Projection::Field {
                     name: name.name.clone(),
                     ty: self.ty(e)?,
@@ -42,6 +47,16 @@ impl Builder<'_> {
                 Ok(place)
             }
             ExprKind::Index { expr, index } => self.index_place(expr, index),
+            // `*rc`: `*Deref::deref(&rc)` (`deref_mut` where it's changed).
+            ExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr,
+            } if self.types.overloaded_derefs.contains_key(&e.span) => {
+                let steps = self.deref_steps(e.span).expect("checked above");
+                let place = self.place_or_temp(expr)?;
+                let mutable = self.writing;
+                self.deref_through(place, &steps, mutable)
+            }
             ExprKind::Unary {
                 op: UnaryOp::Deref,
                 expr,
@@ -52,6 +67,55 @@ impl Builder<'_> {
             }
             _ => Err("assigns to something other than a variable".to_owned()),
         }
+    }
+
+    /// The types a dereference through `Deref` at `span` goes through, in
+    /// this instance of the function.
+    pub(super) fn deref_steps(&self, span: oxeon_diagnostics::Span) -> Option<Vec<Ty>> {
+        let steps = self.types.overloaded_derefs.get(&span)?;
+        Some(
+            steps
+                .iter()
+                .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                .collect(),
+        )
+    }
+
+    /// `place` dereferenced through `Deref` (or `DerefMut`, if `mutable`)
+    /// along `steps`: each type, then what dereferencing it gives.
+    pub(super) fn deref_through(
+        &mut self,
+        mut place: Place,
+        steps: &[Ty],
+        mutable: bool,
+    ) -> Result<Place> {
+        let (lang, name) = if mutable {
+            (LangItem::DerefMut, "deref_mut")
+        } else {
+            (LangItem::Deref, "deref")
+        };
+        let tr = self
+            .res
+            .lang(lang)
+            .ok_or("uses `Deref`, which is missing")?;
+        let method = self.method_of(tr, name)?;
+        for pair in steps.windows(2) {
+            let (from, to) = (&pair[0], &pair[1]);
+            let arg = self.temp(Ty::Ref(mutable, Box::new(from.clone())));
+            self.assign(Place::local(arg), Rvalue::Ref(mutable, place));
+            let ref_ty = Ty::Ref(mutable, Box::new(to.clone()));
+            let r = self.call_with(
+                method,
+                vec![from.clone()],
+                vec![Operand::Copy(Place::local(arg))],
+                ref_ty.clone(),
+            );
+            let t = self.temp(ref_ty);
+            self.assign(Place::local(t), Rvalue::Use(r));
+            place = Place::local(t);
+            place.projection.push(Projection::Deref);
+        }
+        Ok(place)
     }
 
     /// The place for `e`, or a temporary holding its value.
