@@ -148,8 +148,8 @@ pub struct Workspace {
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct Sandbox {
-    /// Roughly, how many instructions a call may run.
-    pub fuel: Option<u64>,
+    /// Roughly, how many instructions a call may run, or `"unlimited"`.
+    pub fuel: Option<Fuel>,
     /// The most memory it may use: bytes, or a size like `"16MiB"`.
     pub max_memory: Option<toml::Value>,
     /// Seed for random numbers, so that a run can be repeated.
@@ -164,6 +164,70 @@ pub struct Sandbox {
     /// The directories a program can use (`std::fs`), relative to the
     /// manifest's folder.
     pub fs: Option<FsGrant>,
+}
+
+/// `fuel` in `[sandbox]` (and `oxeon run --fuel`): how many instructions,
+/// roughly, a call may run before it's stopped, or `"unlimited"` for a
+/// program that runs until it's done (a server, a service). Mods always
+/// have a limit: the game sets it.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(try_from = "RawFuel")]
+pub enum Fuel {
+    Limit(u64),
+    Unlimited,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum RawFuel {
+    Number(u64),
+    Text(String),
+}
+
+impl TryFrom<RawFuel> for Fuel {
+    type Error = String;
+    fn try_from(raw: RawFuel) -> Result<Fuel, String> {
+        match raw {
+            RawFuel::Number(n) => Fuel::limit(n),
+            RawFuel::Text(t) => t.parse(),
+        }
+    }
+}
+
+impl Fuel {
+    /// `n` as a limit: 0 is refused (it would stop the program at once).
+    fn limit(n: u64) -> Result<Fuel, String> {
+        if n == 0 {
+            Err("`fuel = 0` would stop the program before it starts: give a number of instructions, or \"unlimited\"".to_owned())
+        } else {
+            Ok(Fuel::Limit(n))
+        }
+    }
+}
+
+impl std::str::FromStr for Fuel {
+    type Err = String;
+    /// A number (`5000000`, `5_000_000`) or `unlimited`.
+    fn from_str(s: &str) -> Result<Fuel, String> {
+        if s == "unlimited" {
+            return Ok(Fuel::Unlimited);
+        }
+        match s.replace('_', "").parse::<u64>() {
+            Ok(n) => Fuel::limit(n),
+            Err(_) => Err(format!(
+                "`{s}` isn't a fuel limit: give a number of instructions, or \"unlimited\""
+            )),
+        }
+    }
+}
+
+impl std::fmt::Display for Fuel {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Fuel::Limit(n) => write!(f, "{n}"),
+            Fuel::Unlimited => f.write_str("unlimited"),
+        }
+    }
 }
 
 /// `fs = { read = ["data"], write = ["out"] }` in `[sandbox]`.
@@ -703,6 +767,25 @@ mod tests {
     use super::*;
 
     /// A fresh folder with `files` in it.
+    /// `fuel` is a number of instructions or `"unlimited"`; 0 is refused.
+    #[test]
+    fn fuel_is_a_limit_or_unlimited() {
+        let fuel = |toml: &str| Manifest::parse(toml).map(|m| m.sandbox.fuel);
+        assert_eq!(
+            fuel("[sandbox]\nfuel = 5_000\n").unwrap(),
+            Some(Fuel::Limit(5000))
+        );
+        assert_eq!(
+            fuel("[sandbox]\nfuel = \"unlimited\"\n").unwrap(),
+            Some(Fuel::Unlimited)
+        );
+        assert!(fuel("[sandbox]\nfuel = 0\n").is_err());
+        assert!(fuel("[sandbox]\nfuel = \"lots\"\n").is_err());
+        assert_eq!("unlimited".parse(), Ok(Fuel::Unlimited));
+        assert_eq!("1_000".parse(), Ok(Fuel::Limit(1000)));
+        assert!("0".parse::<Fuel>().is_err());
+    }
+
     fn tree(files: &[(&str, &str)]) -> PathBuf {
         use std::sync::atomic::{AtomicUsize, Ordering};
         static N: AtomicUsize = AtomicUsize::new(0);

@@ -99,3 +99,58 @@ fn main() {
 "#);
     assert_eq!(out, "4498500\n");
 }
+
+/// What `main` prints, compiled with the free-list allocator.
+fn run_free_list(src: &str) -> String {
+    let options = oxeon_compiler::Options {
+        free_list: true,
+        ..Default::default()
+    };
+    let compiled = oxeon_compiler::compile_with_options(src, "", &options)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    let rt = Runtime::new(RuntimeConfig {
+        fuel_per_instance: 2_000_000_000,
+        ..Default::default()
+    })
+    .unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    assert!(instance.keeps_heap(), "it exports its allocator");
+    let result = instance.call("main", &[]);
+    let mut out = String::new();
+    for call in instance.take_host_calls() {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[site as usize].pieces, &args));
+        }
+    }
+    if let Err(e) = result {
+        out.push_str(&format!("error: {e}\n"));
+    }
+    out
+}
+
+/// The free-list allocator reuses blocks freed in any order: a `String`'s
+/// buffer before its box's block, text `format!` makes (which the host puts
+/// in blocks from the allocator), and lists that grow by being copied.
+/// Under the arena, each of these runs out of memory.
+#[test]
+fn the_free_list_reuses_blocks_freed_in_any_order() {
+    let src = r#"
+fn main() {
+    let mut total = 0u64;
+    for i in 0..3000u64 {
+        let b = Box::new(String::with_capacity(30000));
+        let mut s = String::with_capacity(20000);
+        s.push_str(&format!("{i}:"));
+        let mut v: Vec<Vec<u8>> = Vec::new();
+        let mut inner: Vec<u8> = Vec::with_capacity(10000);
+        inner.push(1);
+        v.push(inner);
+        total += b.capacity() as u64 + s.len() as u64 + v[0].capacity() as u64;
+    }
+    println!("{total}");
+}
+"#;
+    assert_eq!(run_free_list(src), "120013890\n");
+    assert!(run(src).contains("memory allocation"));
+}

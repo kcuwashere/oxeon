@@ -197,6 +197,10 @@ pub struct Options {
     /// relative to in panics' locations: a package's or workspace's, as
     /// Cargo shows them (`src/main.ox`).
     pub root: Option<std::path::PathBuf>,
+    /// Memory that's reused when freed, kept from call to call, for a
+    /// program that runs for long (`fuel = "unlimited"`, frame loops), in
+    /// place of the per-call arena (see [`oxeon_codegen::CodegenOptions`]).
+    pub free_list: bool,
 }
 
 /// [`compile_with_prelude`], with options.
@@ -642,7 +646,16 @@ fn compile_file(
         errors.sort_by_key(|d| d.span.start);
         return Err(errors);
     }
-    let output = oxeon_codegen::generate_with(&cx, file, &resolution, &types, own_len);
+    let output = oxeon_codegen::generate_with_options(
+        &cx,
+        file,
+        &resolution,
+        &types,
+        own_len,
+        oxeon_codegen::CodegenOptions {
+            free_list: options.free_list,
+        },
+    );
     let mut declared = Vec::new();
     declared_types(
         &file.items,

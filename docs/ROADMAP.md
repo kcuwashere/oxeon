@@ -239,6 +239,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] A free-list allocator for long-running programs, chosen per module (mods keep the per-call arena); `Vec`'s elements dropped with it ([MEMORY.md](MEMORY.md) step 4)
 - [ ] Fuel charged by what a loop's turn runs: the code after a loop is charged on each turn today (an upper bound)
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
+- [ ] `format!` of text longer than 8 KiB (or a message of more than 4,096 parts) is cut off: the host formats it, and bounds what it's sent. Format text in the module instead, so `format!` makes what Rust makes
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks

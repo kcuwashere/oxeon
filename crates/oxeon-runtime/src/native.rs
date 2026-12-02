@@ -321,6 +321,16 @@ impl ModInstance {
 
     /// Restores the full fuel budget, e.g. before each system call, so one
     /// call can't use up the budget of the next.
+    /// Whether the module keeps its memory from call to call (it has the
+    /// free-list allocator, and exports it as [`crate::ALLOC_EXPORT`]): its
+    /// heap mustn't be reset between calls.
+    pub fn keeps_heap(&mut self) -> bool {
+        self.instance
+            .get_export(&mut self.store, crate::ALLOC_EXPORT)
+            .and_then(|e| e.into_func())
+            .is_some()
+    }
+
     pub fn refuel(&mut self) -> Result<(), RuntimeError> {
         self.refuel_with(self.fuel)
     }
@@ -495,6 +505,25 @@ fn record(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmtime::Result<
 /// Puts `bytes` on the calling mod's heap (growing its memory if needed),
 /// as `format!`'s text goes: returns their address.
 fn write_heap(caller: &mut Caller<'_, HostState>, bytes: &[u8]) -> wasmtime::Result<u32> {
+    // A module with the free-list allocator gives the block, so the text
+    // can be freed with the rest.
+    if let Some(alloc) = caller
+        .get_export(crate::ALLOC_EXPORT)
+        .and_then(|e| e.into_func())
+    {
+        let alloc = alloc.typed::<u32, u32>(&*caller)?;
+        let ptr = alloc.call(&mut *caller, bytes.len() as u32)?;
+        let memory = caller
+            .get_export("memory")
+            .and_then(|e| e.into_memory())
+            .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+        memory
+            .data_mut(&mut *caller)
+            .get_mut(ptr as usize..ptr as usize + bytes.len())
+            .ok_or_else(|| wasmtime::Error::msg("a block outside the module's memory"))?
+            .copy_from_slice(bytes);
+        return Ok(ptr);
+    }
     let heap = caller
         .get_export("oxeon_heap")
         .and_then(|e| e.into_global())

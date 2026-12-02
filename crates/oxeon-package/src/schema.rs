@@ -84,7 +84,7 @@ pub const TABLES: &[Table] = &[
         keys: &[
             Key {
                 name: "fuel",
-                doc: "Roughly, how many instructions a call may run before it's stopped. Default: 10 000 000.",
+                doc: "Roughly, how many instructions a call may run before it's stopped, or `\"unlimited\"` for a program that runs until it's done (a server, a service). Default: 10 000 000.",
                 snippet: "${1:10_000_000}",
             },
             Key {

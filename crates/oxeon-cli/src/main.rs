@@ -326,66 +326,71 @@ fn main() -> ExitCode {
             frames,
             program_args,
             ..
-        } => match compile_file(file) {
-            Ok((program, compiled)) => {
-                print_program_diagnostics(&program, &compiled.warnings);
-                let (config, config_file) = match sandbox_config(file, &sandbox) {
-                    Ok(c) => c,
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        return ExitCode::FAILURE;
-                    }
-                };
-                if sandbox.stats {
-                    print_settings(&config, config_file.as_deref());
+        } => {
+            // The sandbox first: a program with unlimited fuel is compiled
+            // with memory that's reused (the free-list allocator).
+            let (config, config_file) = match sandbox_config(file, &sandbox) {
+                Ok(c) => c,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
                 }
-                let function = function.as_deref().unwrap_or("main");
-                // After `--`: a function's arguments, if it takes any.
-                let takes_args = compiled
-                    .functions
-                    .iter()
-                    .any(|f| f.name == function && !f.params.is_empty());
-                let (args, program_args) = if takes_args {
-                    let mut all = args.clone();
-                    all.extend(program_args.iter().cloned());
-                    (all, Vec::new())
-                } else {
-                    (args.clone(), program_args.clone())
-                };
-                let grants = match program_grants(file, &sandbox) {
-                    Ok(g) => g,
-                    Err(message) => {
-                        eprintln!("error: {message}");
-                        return ExitCode::FAILURE;
+            };
+            let free_list = config.fuel_per_instance == oxeon_runtime::UNLIMITED_FUEL;
+            match compile_file(file, free_list) {
+                Ok((program, compiled)) => {
+                    print_program_diagnostics(&program, &compiled.warnings);
+                    if sandbox.stats {
+                        print_settings(&config, config_file.as_deref());
                     }
-                };
-                let name = file
-                    .file_stem()
-                    .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                // `[sandbox]`'s directories are from its file's folder; the
-                // options' from here.
-                let base = program_base(file, &sandbox);
-                let os = grants.os_grants(&name, &program_args, &base);
-                match run(
-                    &compiled,
-                    function,
-                    &args,
-                    config,
-                    Some(&os),
-                    sandbox.stats,
-                    &frames,
-                ) {
-                    Ok(output) => {
-                        if let Some(output) = output {
-                            println!("{output}");
+                    let function = function.as_deref().unwrap_or("main");
+                    // After `--`: a function's arguments, if it takes any.
+                    let takes_args = compiled
+                        .functions
+                        .iter()
+                        .any(|f| f.name == function && !f.params.is_empty());
+                    let (args, program_args) = if takes_args {
+                        let mut all = args.clone();
+                        all.extend(program_args.iter().cloned());
+                        (all, Vec::new())
+                    } else {
+                        (args.clone(), program_args.clone())
+                    };
+                    let grants = match program_grants(file, &sandbox) {
+                        Ok(g) => g,
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return ExitCode::FAILURE;
                         }
-                        ExitCode::SUCCESS
+                    };
+                    let name = file
+                        .file_stem()
+                        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+                    // `[sandbox]`'s directories are from its file's folder; the
+                    // options' from here.
+                    let base = program_base(file, &sandbox);
+                    let os = grants.os_grants(&name, &program_args, &base);
+                    match run(
+                        &compiled,
+                        function,
+                        &args,
+                        config,
+                        Some(&os),
+                        sandbox.stats,
+                        &frames,
+                    ) {
+                        Ok(output) => {
+                            if let Some(output) = output {
+                                println!("{output}");
+                            }
+                            ExitCode::SUCCESS
+                        }
+                        Err(stop) => stop.report("error: ", 1),
                     }
-                    Err(stop) => stop.report("error: ", 1),
                 }
+                Err((program, errors)) => report_program(&program, &errors),
             }
-            Err((program, errors)) => report_program(&program, &errors),
-        },
+        }
         _ => unreachable!("handled above"),
     }
 }
@@ -481,7 +486,7 @@ fn run_target() -> Option<(oxeon_compiler::Compiled, Vec<String>)> {
         .filter(|w| !w.starts_with('-'))
         .cloned()
         .collect();
-    let (_, compiled) = compile_file(std::path::Path::new(after.first()?)).ok()?;
+    let (_, compiled) = compile_file(std::path::Path::new(after.first()?), false).ok()?;
     Some((compiled, after))
 }
 
@@ -602,7 +607,7 @@ fn run(
         let results = instance.call(function, &values);
         if stats {
             let used = budget.saturating_sub(instance.remaining_fuel());
-            eprintln!("fuel used: {used} of {budget}");
+            eprintln!("fuel used: {used} of {}", fuel_text(budget));
         }
         let calls = instance.take_host_calls();
         let results = outcome(results, &calls, &compiled.log_sites)?;
@@ -611,8 +616,13 @@ fn run(
             _ => None,
         });
     }
-    // Frames: the heap starts where it started for the first call.
-    let heap = instance.global_i32("oxeon_heap");
+    // Frames: the heap starts where it started for the first call (but a
+    // program with the free-list allocator keeps its memory).
+    let heap = if instance.keeps_heap() {
+        None
+    } else {
+        instance.global_i32("oxeon_heap")
+    };
     let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let s = stop.clone();
     // Without a handler (one is set already), Ctrl-C ends the process.
@@ -659,7 +669,10 @@ fn run(
         let _ = std::io::Write::flush(&mut std::io::stdout());
     }
     if stats {
-        eprintln!("frames: {frame}; most fuel in one frame: {most} of {budget}");
+        eprintln!(
+            "frames: {frame}; most fuel in one frame: {most} of {}",
+            fuel_text(budget)
+        );
     }
     Ok(None)
 }
@@ -853,9 +866,13 @@ type CompileResult = Result<
 >;
 
 /// Loads and compiles `file`.
-fn compile_file(file: &std::path::Path) -> CompileResult {
+fn compile_file(file: &std::path::Path, free_list: bool) -> CompileResult {
     let program = load(file);
-    match oxeon_compiler::compile_program_with(&program, "", &options(&[])) {
+    let options = oxeon_compiler::Options {
+        free_list,
+        ..options(&[])
+    };
+    match oxeon_compiler::compile_program_with(&program, "", &options) {
         Ok(compiled) => Ok((program, compiled)),
         Err(errors) => Err((program, errors)),
     }
@@ -914,9 +931,10 @@ fn exit_code(diagnostics: &[Diagnostic]) -> ExitCode {
 #[derive(clap::Args, Debug, Default)]
 #[command(next_help_heading = "Sandbox")]
 struct SandboxArgs {
-    /// Fuel for the call: roughly, how many instructions it may run [default: 10000000]
+    /// Fuel for the call: roughly, how many instructions it may run, or
+    /// `unlimited` for a program that runs until it's done [default: 10000000]
     #[arg(long, value_name = "N")]
-    fuel: Option<u64>,
+    fuel: Option<oxeon_package::Fuel>,
     /// The most memory the mod may use, like `16MiB` or `65536` [default: 64MiB]
     #[arg(long, value_name = "SIZE")]
     max_memory: Option<String>,
@@ -1048,8 +1066,12 @@ fn sandbox_from(
         _ => (table.clone(), path.map(|p| p.to_owned())),
     };
     let mut config = RuntimeConfig::default();
-    if let Some(fuel) = args.fuel.or(from_file.fuel) {
-        config.fuel_per_instance = fuel;
+    match args.fuel.or(from_file.fuel) {
+        Some(oxeon_package::Fuel::Limit(n)) => config.fuel_per_instance = n,
+        Some(oxeon_package::Fuel::Unlimited) => {
+            config.fuel_per_instance = oxeon_runtime::UNLIMITED_FUEL;
+        }
+        None => {}
     }
     let memory = match (&args.max_memory, &from_file.max_memory) {
         (Some(s), _) => Some(oxeon_package::schema::parse_size(s)?),
@@ -1212,7 +1234,7 @@ fn print_settings(config: &oxeon_runtime::RuntimeConfig, file: Option<&std::path
     }
     eprintln!(
         "fuel: {}; memory: up to {} KiB; seed: {}; allowed: {}",
-        config.fuel_per_instance,
+        fuel_text(config.fuel_per_instance),
         config.max_memory_bytes >> 10,
         config
             .random_seed
@@ -1223,4 +1245,13 @@ fn print_settings(config: &oxeon_runtime::RuntimeConfig, file: Option<&std::path
             allowed.join(", ")
         }
     );
+}
+
+/// A fuel budget as `--stats` shows it: the number, or `unlimited`.
+fn fuel_text(fuel: u64) -> String {
+    if fuel == oxeon_runtime::UNLIMITED_FUEL {
+        "unlimited".to_owned()
+    } else {
+        fuel.to_string()
+    }
 }

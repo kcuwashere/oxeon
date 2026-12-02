@@ -51,6 +51,9 @@ const HEAP: u32 = 2;
 /// budget. Functions charge it on entry and loops on each iteration, and a
 /// mod that runs out traps, in any WebAssembly engine.
 pub(crate) const FUEL: u32 = 3;
+/// The free-list allocator's table (an `i32` address, 0 until it's made):
+/// a list head for each size class, a power of two.
+pub(crate) const FREE_LISTS: u32 = 4;
 
 /// How a MIR local is stored.
 #[derive(Clone)]
@@ -752,6 +755,13 @@ impl Emitter<'_, '_> {
             // Under the arena, the last block given out is taken back: the
             // heap's top moves down to it. Any other is freed when the call
             // ends.
+            Intrinsic::Free if self.calls.borrow().free_list => {
+                let ptr = local_of(self, &args[0])?;
+                let size = local_of(self, &args[1])?;
+                let align = local_of(self, &args[2])?;
+                self.emit_fl_free(ptr, size, align);
+                Ok(())
+            }
             Intrinsic::Free => {
                 let ptr = local_of(self, &args[0])?;
                 let size = local_of(self, &args[1])?;
@@ -770,13 +780,47 @@ impl Emitter<'_, '_> {
                 let size = local_of(self, &args[0])?;
                 let align = local_of(self, &args[1])?;
                 let p = self.new_local(u32_s);
-                self.emit_alloc(size, align, p);
+                if self.calls.borrow().free_list {
+                    self.emit_fl_alloc(size, align, p);
+                } else {
+                    self.emit_alloc(size, align, p);
+                }
                 self.emit(I::LocalGet(p));
                 self.store_result(dest, u32_s)
             }
             // `__realloc(ptr, old, new, align)`: under the arena, the last
             // block grows where it is (the top moves back to it, and the
             // new block starts there); any other is copied to a new one.
+            // With the free-list allocator: the same block if the new size
+            // is in its class, or a new one the old is copied to.
+            Intrinsic::Realloc if self.calls.borrow().free_list => {
+                let ptr = local_of(self, &args[0])?;
+                let old = local_of(self, &args[1])?;
+                let size = local_of(self, &args[2])?;
+                let align = local_of(self, &args[3])?;
+                let p = self.new_local(u32_s);
+                let (k_old, k_new) = (self.new_local(u32_s), self.new_local(u32_s));
+                self.emit_size_class(old, align, k_old);
+                self.emit_size_class(size, align, k_new);
+                self.emit(I::LocalGet(ptr));
+                self.emit(I::LocalSet(p));
+                self.emit(I::LocalGet(k_old));
+                self.emit(I::LocalGet(k_new));
+                self.emit(I::I32Ne);
+                self.emit(I::If(BlockType::Empty));
+                self.emit_fl_alloc(size, align, p);
+                self.emit(I::LocalGet(p));
+                self.emit(I::LocalGet(ptr));
+                self.emit(I::LocalGet(old));
+                self.emit(I::MemoryCopy {
+                    src_mem: 0,
+                    dst_mem: 0,
+                });
+                self.emit_fl_free(ptr, old, align);
+                self.emit(I::End);
+                self.emit(I::LocalGet(p));
+                self.store_result(dest, u32_s)
+            }
             Intrinsic::Realloc => {
                 let ptr = local_of(self, &args[0])?;
                 let old = local_of(self, &args[1])?;
@@ -1475,6 +1519,127 @@ impl Emitter<'_, '_> {
         self.emit(I::End);
         self.emit(I::LocalGet(end));
         self.emit(I::GlobalSet(HEAP));
+    }
+
+    /// The size class of a block of `size` bytes aligned to `align`
+    /// (locals), into local `k`: the power of two it's rounded up to (at
+    /// least 16, room for the list's link), as its exponent.
+    fn emit_size_class(&mut self, size: u32, align: u32, k: u32) {
+        let n = self.new_local(POINTER);
+        self.emit(I::LocalGet(size));
+        self.emit(I::LocalSet(n));
+        for floor in [None, Some(16)] {
+            match floor {
+                None => {
+                    self.emit(I::LocalGet(n));
+                    self.emit(I::LocalGet(align));
+                    self.emit(I::I32LtU);
+                    self.emit(I::If(BlockType::Empty));
+                    self.emit(I::LocalGet(align));
+                    self.emit(I::LocalSet(n));
+                    self.emit(I::End);
+                }
+                Some(f) => {
+                    self.emit(I::LocalGet(n));
+                    self.emit(I::I32Const(f));
+                    self.emit(I::I32LtU);
+                    self.emit(I::If(BlockType::Empty));
+                    self.emit(I::I32Const(f));
+                    self.emit(I::LocalSet(n));
+                    self.emit(I::End);
+                }
+            }
+        }
+        // 32 - clz(n - 1): the exponent of the power of two at or above n.
+        self.emit(I::I32Const(32));
+        self.emit(I::LocalGet(n));
+        self.emit(I::I32Const(1));
+        self.emit(I::I32Sub);
+        self.emit(I::I32Clz);
+        self.emit(I::I32Sub);
+        self.emit(I::LocalSet(k));
+    }
+
+    /// The address of class `k`'s list head (local), into local `slot`,
+    /// making the table (32 heads, all empty) from the heap the first time.
+    fn emit_free_list_slot(&mut self, k: u32, slot: u32) {
+        self.emit(I::GlobalGet(FREE_LISTS));
+        self.emit(I::I32Eqz);
+        self.emit(I::If(BlockType::Empty));
+        let (size, align, t) = (
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+        );
+        self.emit(I::I32Const(128));
+        self.emit(I::LocalSet(size));
+        self.emit(I::I32Const(4));
+        self.emit(I::LocalSet(align));
+        self.emit_alloc(size, align, t);
+        self.emit(I::LocalGet(t));
+        self.emit(I::I32Const(0));
+        self.emit(I::I32Const(128));
+        self.emit(I::MemoryFill(0));
+        self.emit(I::LocalGet(t));
+        self.emit(I::GlobalSet(FREE_LISTS));
+        self.emit(I::End);
+        self.emit(I::GlobalGet(FREE_LISTS));
+        self.emit(I::LocalGet(k));
+        self.emit(I::I32Const(2));
+        self.emit(I::I32Shl);
+        self.emit(I::I32Add);
+        self.emit(I::LocalSet(slot));
+    }
+
+    /// A block for `size` bytes aligned to `align` (locals) from the
+    /// free-list allocator, its address in local `p`: the first one on its
+    /// class's list, or a new one from the heap (aligned to its size, up to
+    /// 16).
+    fn emit_fl_alloc(&mut self, size: u32, align: u32, p: u32) {
+        let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
+        self.emit_size_class(size, align, k);
+        self.emit_free_list_slot(k, slot);
+        self.emit(I::LocalGet(slot));
+        self.load(POINTER, 0);
+        self.emit(I::LocalTee(p));
+        self.emit(I::If(BlockType::Empty));
+        // Take it off the list: the head becomes its link.
+        self.emit(I::LocalGet(slot));
+        self.emit(I::LocalGet(p));
+        self.load(POINTER, 0);
+        self.store(POINTER, 0);
+        self.emit(I::Else);
+        let (bsize, balign) = (self.new_local(POINTER), self.new_local(POINTER));
+        self.emit(I::I32Const(1));
+        self.emit(I::LocalGet(k));
+        self.emit(I::I32Shl);
+        self.emit(I::LocalTee(bsize));
+        self.emit(I::LocalSet(balign));
+        self.emit(I::LocalGet(balign));
+        self.emit(I::I32Const(16));
+        self.emit(I::I32GtU);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::I32Const(16));
+        self.emit(I::LocalSet(balign));
+        self.emit(I::End);
+        self.emit_alloc(bsize, balign, p);
+        self.emit(I::End);
+    }
+
+    /// Puts the block at `ptr` (locals: from `alloc(size, align)`) on its
+    /// class's list.
+    fn emit_fl_free(&mut self, ptr: u32, size: u32, align: u32) {
+        let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
+        self.emit_size_class(size, align, k);
+        self.emit_free_list_slot(k, slot);
+        // Its link is the old head; it's the new one.
+        self.emit(I::LocalGet(ptr));
+        self.emit(I::LocalGet(slot));
+        self.load(POINTER, 0);
+        self.store(POINTER, 0);
+        self.emit(I::LocalGet(slot));
+        self.emit(I::LocalGet(ptr));
+        self.store(POINTER, 0);
     }
 
     /// Builds a struct, variant or tuple at `base` + `offset`.
