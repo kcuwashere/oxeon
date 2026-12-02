@@ -51,7 +51,7 @@
       <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Every function here compiles today except <code>add4</code>: <code>core::arch::wasm32</code> and SIMD are planned.</p></div>
       <article class="prose">
 <p>Oxeon reaches WebAssembly instructions the way Rust does, so the code stays valid Rust and the type and borrow checkers cover it. Methods on the primitive types compile to one instruction each: <code>count_ones</code> is <code>i32.popcnt</code>, <code>sqrt</code> is <code>f32.sqrt</code>, <code>to_bits</code> is <code>i32.reinterpret_f32</code>.</p>
-<p>Where Rust&rsquo;s method and the instruction disagree, Rust wins. <code>f32::min</code> ignores a NaN argument, while <code>f32.min</code> returns NaN, so <code>min</code> checks for NaN first. <code>round</code> rounds halves away from zero, while <code>f32.nearest</code> rounds them to even, which is <code>round_ties_even</code>. <code>mul_add</code> must round once, and WebAssembly has no instruction for that, so <code>multiply_add</code> here is a multiply and an add, rounded twice.</p>
+<p>Where Rust&rsquo;s method and the instruction disagree, Rust wins. <code>f32::min</code> ignores a NaN argument, while <code>f32.min</code> returns NaN, so <code>min</code> checks for NaN first. <code>round</code> rounds halves away from zero, while <code>f32.nearest</code> rounds them to even, which is <code>round_ties_even</code>. <code>mul_add</code> must round once, and WebAssembly has no instruction for that, so Oxeon&rsquo;s <code>mul_add</code> is software, and <code>multiply_add</code> here is a multiply and an add, rounded twice.</p>
 <p>The rest, such as SIMD, is planned through <code>core::arch::wasm32</code>, with Rust&rsquo;s names and signatures.</p>
 <h2 id="14-wasm-instructions-ox">14_wasm_instructions.ox</h2>
 <figure class="code-window code-small" aria-label="examples/syntax/14_wasm_instructions.ox"><div class="code-bar"><span class="code-file">examples/syntax/14_wasm_instructions.ox</span></div>
@@ -86,8 +86,8 @@
 }
 
 <span class="c">/// `f32.mul` then `f32.add`: rounded after each. Rust's `f32::mul_add`</span>
-<span class="c">/// rounds once, and WebAssembly has no instruction for that, so Oxeon</span>
-<span class="c">/// doesn't offer `mul_add` yet.</span>
+<span class="c">/// rounds once, and WebAssembly has no instruction for that, so Oxeon's</span>
+<span class="c">/// `mul_add` does it in software.</span>
 <span class="k">fn</span> <span class="f">multiply_add</span>(a: <span class="t">f32</span>, b: <span class="t">f32</span>, c: <span class="t">f32</span>) -&gt; <span class="t">f32</span> {
     a * b + c
 }

@@ -628,8 +628,7 @@ fn float_methods(ty: &str, bits: &str) -> String {
          pub fn is_sign_negative(self) -> bool {{ __copysign(1.0, self) < 0.0 }}\n\
          /// `1.0 / self`.\n\
          pub fn recip(self) -> {ty} {{ 1.0 / self }}\n\
-         /// `self * a + b`, with the product's rounding error kept (WebAssembly has no\n\
-         /// fused multiply-add instruction).\n\
+         /// `self * a + b`, rounded once (a fused multiply-add).\n\
          pub fn mul_add(self, a: {ty}, b: {ty}) -> {ty} {{ {mul_add} }}\n\
          /// Radians to degrees.\n\
          pub fn to_degrees(self) -> {ty} {{ self * (180.0 / 3.14159265358979323846264338327950288) }}\n\
@@ -653,17 +652,11 @@ fn float_methods(ty: &str, bits: &str) -> String {
              l.cmp(&r)\n\
          }}\n\
          }}\n",
+        // Rounded once, in software: WebAssembly has no fused multiply-add.
         mul_add = if ty == "f32" {
-            // Exact in `f64`: the product of two `f32`s fits.
-            "((self as f64) * (a as f64) + (b as f64)) as f32"
+            "f32::__fused_mul_add(self, a, b)"
         } else {
-            // Dekker's product and Knuth's sum: the product's rounding
-            // error, then the sum's.
-            "let p = self * a; if !p.is_finite() || !b.is_finite() || p == 0.0 { return p + b; } \
-             let c = 134217729.0; let s1 = self * c; let xh = s1 - (s1 - self); let xl = self - xh; \
-             let s2 = a * c; let yh = s2 - (s2 - a); let yl = a - yh; \
-             let e = ((xh * yh - p) + xh * yl + xl * yh) + xl * yl; \
-             let s = p + b; let bb = s - p; let t = (p - (s - bb)) + (b - bb); s + (t + e)"
+            "f64::__fused_mul_add(self, a, b)"
         },
         signed = if bits == "u32" { "i32" } else { "i64" },
         top = if bits == "u32" { 31 } else { 63 },
