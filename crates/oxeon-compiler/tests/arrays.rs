@@ -118,3 +118,22 @@ fn array_errors() {
         ["`[value; n]` and `vec![value; n]` copy the value, but `Vec<i32>` isn't `Copy`"]
     );
 }
+
+/// `[..].into_iter()` gives the elements themselves (Rust 2021), `String`s
+/// included, and an array is `IntoIterator` for `extend`.
+#[test]
+fn array_into_iter() {
+    let out = run(r#"
+use std::collections::HashSet;
+fn main() {
+    let a: HashSet<i32> = [1, 2, 3].into_iter().collect();
+    let total: i32 = [4, 5].into_iter().map(|x| x * 2).sum();
+    let names = [String::from("a"), String::from("b")];
+    let joined: Vec<String> = names.into_iter().map(|s| s + "!").collect();
+    let mut v = vec![0];
+    v.extend([7, 8]);
+    println!("{} {} {:?} {:?}", a.len(), total, joined, v);
+}
+"#);
+    assert_eq!(out, "3 18 [\"a!\", \"b!\"] [0, 7, 8]\n");
+}

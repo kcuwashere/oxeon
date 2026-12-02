@@ -52,7 +52,7 @@ let m = &mut n;             // a mutable reference
 *m += 1;
 ```
 
-Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), at most 65,536. `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`.
+Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), at most 65,536. `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`, and `into_iter()` gives its elements themselves, as in Rust 2021.
 
 A slice, `&[T]` (or `&mut [T]`), borrows a run of elements in a row: all of a `Vec` or an array, or part of one. A function that takes `&[T]` takes a `&Vec<T>` or a `&[T; N]` too:
 

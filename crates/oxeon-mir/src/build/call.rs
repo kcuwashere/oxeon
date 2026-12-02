@@ -218,7 +218,12 @@ impl Builder<'_> {
                 | "get_mut"
         );
         let (ptr, len, elem) = self.seq_parts(receiver, mutable)?;
-        let view = self.vec_view(ptr, len, &elem, mutable)?;
+        // `into_iter` takes the `Vec` itself.
+        let view = if method.name == "into_iter" {
+            self.vec_value(ptr, len, &elem)?
+        } else {
+            self.vec_view(ptr, len, &elem, mutable)?
+        };
         if method.name == "to_vec" {
             let def = self.vec_method(self.vec_def()?, "to_vec")?;
             return Ok(self.call_with(def, vec![elem], vec![view], ty));
