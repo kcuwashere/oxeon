@@ -7,11 +7,12 @@
 //! ```sh
 //! cargo run -p oxeon --example docs_game                      # every docs mod
 //! cargo run -p oxeon --example docs_game -- mods/docs/spawner.ox
+//! cargo run -p oxeon --example docs_game -- --native         # every docs mod, compiled by rustc
 //! ```
 
 use std::time::Duration;
 
-use bevy_app::{App, AppExit, Plugin, ScheduleRunnerPlugin, Startup, TaskPoolPlugin, Update};
+use bevy_app::{App, AppExit, Plugin, PreStartup, ScheduleRunnerPlugin, TaskPoolPlugin, Update};
 use bevy_asset::{AssetPlugin, AssetServer};
 use bevy_ecs::prelude::*;
 use bevy_log::LogPlugin;
@@ -73,6 +74,14 @@ pub const DOCS_MODS: &[&str] = &[
     "mods/docs/poison.ox",
 ];
 
+#[path = "assets/mods/docs/poison.ox"]
+mod poison_mod;
+/// The same mods, compiled by rustc as part of the game.
+#[path = "assets/mods/docs/regen.ox"]
+mod regen_mod;
+#[path = "assets/mods/docs/spawner.ox"]
+mod spawner_mod;
+
 #[derive(Resource)]
 struct ModsToLoad(Vec<String>);
 
@@ -119,28 +128,36 @@ fn report(
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let mods = if args.is_empty() {
+    let native = args.iter().any(|a| a == "--native");
+    let mods = if native {
+        Vec::new()
+    } else if args.is_empty() {
         DOCS_MODS.iter().map(|m| m.to_string()).collect()
     } else {
         args
     };
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)),
-            AssetPlugin {
-                file_path: format!("{}/examples/assets", env!("CARGO_MANIFEST_DIR")),
-                ..Default::default()
-            },
-            LogPlugin::default(),
-            ModApi,
-        ))
-        .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
-            16,
-        )))
-        .insert_resource(ModsToLoad(mods))
-        .add_systems(Startup, setup)
-        .add_systems(Update, report)
-        .run();
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(16)),
+        AssetPlugin {
+            file_path: format!("{}/examples/assets", env!("CARGO_MANIFEST_DIR")),
+            ..Default::default()
+        },
+        LogPlugin::default(),
+        ModApi,
+    ))
+    .insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
+        16,
+    )))
+    .insert_resource(ModsToLoad(mods))
+    // Before the mods' own `Startup` systems when they're compiled in
+    // (`--native`): a mod's run when it loads, after the game's.
+    .add_systems(PreStartup, setup)
+    .add_systems(Update, report);
+    if native {
+        app.add_plugins((regen_mod::plugin, spawner_mod::plugin, poison_mod::plugin));
+    }
+    app.run();
 }

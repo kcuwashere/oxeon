@@ -4,6 +4,7 @@
 //! ```sh
 //! cargo run -p oxeon --example regen
 //! cargo run -p oxeon --example regen --features hot-reload   # edit the mod while it runs
+//! cargo run -p oxeon --example regen -- --native               # the mod compiled by rustc
 //! ```
 
 use std::time::Duration;
@@ -32,7 +33,11 @@ struct Regen {
 #[derive(Component)]
 struct Name(&'static str);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/regen.ox"]
+mod regen_mod;
+
+fn setup(mut commands: Commands) {
     commands.spawn((
         Name("knight"),
         Health {
@@ -56,6 +61,9 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             max: 10.0,
         },
     ));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/regen.ox")));
 }
 
@@ -82,28 +90,34 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 30.0)),
-            LogPlugin::default(),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin {
-                // Editors read this to know the game's types in the mods.
-                bindings_file: Some(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("examples/assets/oxeon-bindings.ox"),
-                ),
-                ..Default::default()
-            },
-        ))
-        .expose_to_mods::<Health>()
-        .expose_to_mods::<Regen>()
-        .add_systems(Startup, setup)
-        .add_systems(Update, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 30.0)),
+        LogPlugin::default(),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin {
+            // Editors read this to know the game's types in the mods.
+            bindings_file: Some(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("examples/assets/oxeon-bindings.ox"),
+            ),
+            ..Default::default()
+        },
+    ))
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Regen>()
+    .add_systems(Startup, setup)
+    .add_systems(Update, report);
+    if native {
+        app.add_plugins(regen_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }

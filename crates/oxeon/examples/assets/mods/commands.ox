@@ -1,5 +1,9 @@
 // Spawns, damages and despawns entities: `Commands`, query filters and
 // `Entity`.
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+
 fn spawn_wave(mut commands: Commands) {
     commands.spawn((Health(3.0), Regen { per_sec: 0.0 }));
     commands.spawn(Health(1.0)).insert(Regen { per_sec: 5.0 });

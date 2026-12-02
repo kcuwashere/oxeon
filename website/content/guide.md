@@ -161,8 +161,8 @@ The [examples](/examples/) show what code using these features is meant to look 
 
 ## How Oxeon differs from Rust
 
-- **A subset of Rust.** Oxeon's syntax is a strict subset of Rust's. A mod that sticks to the core language and the mod API is meant to also compile as a native Bevy plugin, through the `oxeon-shim` crate.
-- **The game's types come from bindings.** A mod doesn't declare or import the game's components. It uses them by name, and the compiler gets their definitions from the game's type registry.
+- **A subset of Rust.** Oxeon's syntax is a strict subset of Rust's. A mod that imports Bevy's names (`use bevy::prelude::*;`) and the game's types (`use crate::Health;`) is also a Rust module of the game: the example games compile each of their mods with rustc, and run it that way with `--native`.
+- **The game's types come from bindings.** A mod doesn't declare the game's components. It uses them by name or imports them from `crate`, and the compiler gets their definitions from the game's type registry.
 - **No crates.** A mod can't depend on crates from crates.io or link native code. Everything it can reach is the language, its prelude and what the game exposes.
 - **Panics don't unwind.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going.
 - **Wrapping arithmetic.** Integer overflow wraps, as in Rust's release builds, rather than panicking as in debug builds.

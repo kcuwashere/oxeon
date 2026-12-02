@@ -1,4 +1,8 @@
 // Heals by health tier: an enum and `match` inside a mod system.
+use bevy::prelude::*;
+
+use crate::Health;
+
 enum Tier {
     Low,
     Mid(f32),

@@ -1,5 +1,9 @@
 // Tops health up to 10 using `Option`, its methods and a closure, which come
 // with the language.
+use bevy::prelude::*;
+
+use crate::Health;
+
 fn missing(hp: f32) -> Option<f32> {
     if hp < 10.0 { Some(10.0 - hp) } else { None }
 }

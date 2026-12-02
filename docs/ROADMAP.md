@@ -292,8 +292,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 > Rust you can change while it runs: mods that move into Rust unchanged, and Bevy as the first of several hosts ([DIRECTION.md](DIRECTION.md)).
 
-- [ ] Explicit imports in mods (`use bevy::prelude::*;`, `use crate::Health;`), and every example mod compiled by `rustc` in its game, its output compared with the mod's
-- [ ] README, DESIGN.md and the home page lead with iteration; Bevy as the first host, not the only one
+- [x] Explicit imports in mods (`use bevy::prelude::*;`, `use crate::Health;`), and every example mod compiled by `rustc` in its game, its output compared with the mod's
+- [x] README, DESIGN.md and the home page lead with iteration; Bevy as the first host, not the only one
+- [ ] A path into a crate a mod doesn't have (`use bevy::prelude::Nope;`) is an error in the mod, not only under `rustc`
 - [ ] The host table open to hosts: a Rust program declares the functions and types scripts may use, and gets their bindings
 - [ ] An embedding crate without Bevy (compile, load, call, hot-reload, sandbox), with the Bevy plugin on top of it
 - [ ] A plain Rust host, as an example with a test

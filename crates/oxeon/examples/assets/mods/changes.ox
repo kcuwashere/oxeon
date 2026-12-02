@@ -1,4 +1,8 @@
 // Counts changes into a game resource: `ResMut<T>` and `Changed` / `Added`.
+use bevy::prelude::*;
+
+use crate::{Health, Regen, Score};
+
 fn touch(mut q: Query<&mut Health, With<Regen>>) {
     for mut hp in &mut q {
         hp.0 += 1.0;
@@ -24,5 +28,8 @@ fn read_only(score: Res<Score>, mut q: Query<&mut Regen>) {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (touch, count_changed, count_added, read_only).chain());
+    app.add_systems(
+        Update,
+        (touch, count_changed, count_added, read_only).chain(),
+    );
 }

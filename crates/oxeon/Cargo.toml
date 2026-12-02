@@ -26,9 +26,16 @@ oxeon-diagnostics.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
+# The example mods, compiled by rustc into their games (`--native`).
+bevy = { workspace = true, features = ["std", "bevy_log"] }
+rand.workspace = true
 bevy_math.workspace = true
 serde_json.workspace = true
 bevy_transform.workspace = true
+
+# `rand`'s randomness in the browser, where clippy checks the examples too.
+[target.'cfg(target_arch = "wasm32")'.dev-dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
 
 [features]
 # Recompile mods when their files change (Bevy's asset file watcher).
