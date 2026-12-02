@@ -342,11 +342,20 @@ impl Builder<'_> {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
             }
-            ExprKind::Call { func, args } if matches!(self.ty(func)?, Ty::Closure(..)) => {
-                let Ty::Closure(id, generics) = self.ty(func)? else {
+            // A closure (or a reference to one: `self(c)` on a `&F`).
+            ExprKind::Call { func, args }
+                if matches!(strip_refs(&self.ty(func)?), Ty::Closure(..)) =>
+            {
+                let fty = self.ty(func)?;
+                let Ty::Closure(id, generics) = strip_refs(&fty).clone() else {
                     unreachable!("matched above")
                 };
-                let closure = self.place_or_temp(func)?;
+                let mut closure = self.place_or_temp(func)?;
+                let mut t = fty;
+                while let Ty::Ref(_, inner) = t {
+                    closure.projection.push(Projection::Deref);
+                    t = *inner;
+                }
                 let mut operands = vec![Operand::Copy(closure)];
                 for a in args {
                     operands.push(self.expr(a)?);

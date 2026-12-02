@@ -222,10 +222,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // `f(x)` for an `f: &fn(i32) -> i32` calls what it points to.
                 let mut callee = self.shallow(&callee);
                 while let Ty::Ref(_, inner) = &callee
-                    && matches!(
-                        self.shallow(inner),
-                        Ty::FnPtr(..) | Ty::FnDef(..) | Ty::Ref(..)
-                    )
+                    && match self.shallow(inner) {
+                        Ty::FnPtr(..) | Ty::FnDef(..) | Ty::Ref(..) | Ty::Closure(..) => true,
+                        // `self(c)` on a `&F` with `F: Fn(char) -> bool`.
+                        Ty::Param(g) => self.t.fn_bounds.contains_key(&g),
+                        _ => false,
+                    }
                 {
                     callee = self.shallow(inner);
                 }

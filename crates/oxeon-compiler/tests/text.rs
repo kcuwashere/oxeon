@@ -120,3 +120,26 @@ fn main() {
         "{out}"
     );
 }
+
+/// Closures and functions as patterns (`|c: char| c == ','`,
+/// `char::is_numeric`), and a slice of characters, in `str`'s searches.
+#[test]
+fn closures_as_patterns() {
+    let out = run(r#"
+fn main() {
+    let s = "a1,b22;c";
+    let parts: Vec<&str> = s.split(|c: char| c == ',' || c == ';').collect();
+    let digits: Vec<&str> = s.split(char::is_numeric).collect();
+    println!("{:?} {:?}", parts, digits);
+    println!("{:?} {:?}", s.find(|c: char| c.is_ascii_digit()), s.rfind(char::is_numeric));
+    println!("{} {}", "123abc456".trim_matches(char::is_numeric), "xxhixx".trim_start_matches(|c| c == 'x'));
+    let seps: &[char] = &[',', ';'];
+    let p2: Vec<&str> = s.split(seps).collect();
+    println!("{:?} {}", p2, s.contains(|c: char| c == 'b'));
+}
+"#);
+    assert_eq!(
+        out,
+        "[\"a1\", \"b22\", \"c\"] [\"a\", \",b\", \"\", \";c\"]\nSome(1) Some(5)\nabc hixx\n[\"a1\", \"b22\", \"c\"] true\n"
+    );
+}
