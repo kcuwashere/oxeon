@@ -570,7 +570,7 @@ STD_AREAS = {
     "string": "`String`", "char": "`char`", "num": "Numbers", "iter": "Iterators",
     "coll": "Collections", "mem": "`std::mem`", "cmp": "`std::cmp`",
     "smart": "`Rc`, `Cell`, `RefCell`, `Arc`", "traits": "`Default` and other traits",
-    "time": "`std::time`", "fmt": "Formatting", "ops": "Ranges",
+    "time": "`std::time`", "path": "`std::path`", "fmt": "Formatting", "ops": "Ranges",
 }
 
 

@@ -988,6 +988,8 @@ pub fn __wasi_path_open(dirfd: i32, dirflags: u32, path: usize, path_len: usize,
 #[wasi]
 pub fn __wasi_fd_close(fd: i32) -> i32;
 #[wasi]
+pub fn __wasi_fd_readdir(fd: i32, buf: usize, buf_len: usize, cookie: u64, bufused: usize) -> i32;
+#[wasi]
 pub fn __wasi_path_create_directory(dirfd: i32, path: usize, path_len: usize) -> i32;
 #[wasi]
 pub fn __wasi_path_remove_directory(dirfd: i32, path: usize, path_len: usize) -> i32;

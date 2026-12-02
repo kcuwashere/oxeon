@@ -497,6 +497,10 @@ pub struct TypeckResults {
     pub array_methods: HashSet<Span>,
     /// `&String`s passed as `&str`, by the expression's span: `as_str()`.
     pub string_derefs: HashSet<Span>,
+    /// References passed as references to what they dereference to through
+    /// `Deref` (`&PathBuf` as `&Path`), by the expression's span: the types
+    /// from the referenced one to the target, as in `overloaded_derefs`.
+    pub deref_target_coercions: HashMap<Span, Vec<Ty>>,
     /// Functions and closures used as `fn` pointers, by the expression's
     /// span: the function's index in the table.
     pub fn_pointers: HashSet<Span>,
@@ -1047,6 +1051,7 @@ struct FnCx<'t, 'a> {
     cmp_checks: Vec<(Span, Ty, bool)>,
     array_methods: Vec<Span>,
     string_derefs: Vec<Span>,
+    deref_target_coercions: Vec<(Span, Vec<Ty>)>,
     fn_pointers: Vec<Span>,
     /// Calls with bounded type arguments, for [`FnCx::infer_from_impls`]
     /// again once the whole function is checked, and E0282 if they're

@@ -34,12 +34,14 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - output streams as it's printed;
   - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
 - **The language** covers most of what programs use: generics, traits (static and `dyn`), closures, iterators, `Option`/`Result` with `?`, `String`, `Vec`, `HashMap`, `Box`, modules and packages with path dependencies, and `Drop`.
+- **The operating system, as granted:** arguments, the environment, standard input, the clocks, files (`std::fs`, `read_dir`) and `std::path`.
+- **Reference programs 1 and 2:** `wc` and `grep` are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
 
 **Missing:**
 
 - **Memory:** a program has one bump arena, freed when `main` returns. A program that runs for long runs out of memory, and nothing is freed when dropped (MEMORY.md steps 3–4).
 - **Running for long:** `main` gets one call's fuel (10 million by default).
-- **The outside world:** none, but logging. No arguments, environment, standard input, files, clock, network or processes (STD.md's OS layer).
+- **The outside world:** no network or processes yet (STD.md's OS layer).
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
   - `impl Trait`, `<T as Trait>::f` (blanket impls and `Box<dyn Error>` are done);

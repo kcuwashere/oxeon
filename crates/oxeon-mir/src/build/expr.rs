@@ -197,6 +197,23 @@ impl Builder<'_> {
         if self.types.string_derefs.contains(&e.span) {
             value = self.as_str(value)?;
         }
+        // `&PathBuf` passed as `&Path`: `&*Deref::deref(&x)`, step by step.
+        if let Some(steps) = self.types.deref_target_coercions.get(&e.span) {
+            let steps: Vec<Ty> = steps
+                .iter()
+                .map(|t| self.types.normalize(&t.subst(&self.subst)))
+                .collect();
+            let first = steps.first().cloned().ok_or("dereferences nothing")?;
+            let target = steps.last().cloned().ok_or("dereferences nothing")?;
+            let r = self.temp(Ty::Ref(false, Box::new(first)));
+            self.assign(Place::local(r), Rvalue::Use(value));
+            let mut place = Place::local(r);
+            place.projection.push(Projection::Deref);
+            let place = self.deref_through(place, &steps, false)?;
+            let out = self.temp(Ty::Ref(false, Box::new(target)));
+            self.assign(Place::local(out), Rvalue::Ref(false, place));
+            value = Operand::Copy(Place::local(out));
+        }
         // `&Vec<T>` or `&[T; N]` passed as `&[T]`: its address and length.
         if let Some(&from) = self.types.slice_coercions.get(&e.span) {
             let Ty::Ref(m, inner) = self.ty(e)? else {

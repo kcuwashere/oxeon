@@ -155,6 +155,18 @@ fn all_tokens(source: &str) -> Option<Vec<(T, Span)>> {
     Some(out)
 }
 
+/// For a format-like macro, the arguments before its format string
+/// (rustfmt's `SPECIAL_CASE_MACROS`).
+fn format_args_before(name: &str) -> Option<usize> {
+    Some(match name {
+        "eprint" | "eprintln" | "format" | "format_args" | "print" | "println" | "panic"
+        | "unreachable" | "debug" | "error" | "info" | "warn" | "trace" => 0,
+        "assert" | "debug_assert" | "write" | "writeln" => 1,
+        "assert_eq" | "assert_ne" | "debug_assert_eq" | "debug_assert_ne" => 2,
+        _ => return None,
+    })
+}
+
 /// What the syntax tree says about tokens, by where they start or end.
 #[derive(Default)]
 struct Roles {
@@ -171,6 +183,10 @@ struct Roles {
     tuples: HashSet<u32>,
     /// Macro arguments in `(..)`, by where their `)` is.
     macro_args: HashSet<u32>,
+    /// Format-like macros' arguments (`println!`, `write!`, `assert_eq!`),
+    /// by where their `)` is: how many arguments come before the format
+    /// string, as rustfmt's special cases say.
+    format_macros: HashMap<u32, usize>,
     /// `match` arm bodies `{ x }` that may print as `x`, by where their `}`
     /// is.
     arm_blocks: HashSet<u32>,
@@ -392,6 +408,10 @@ impl Visitor for Roles {
             };
             if mac.body.delimiter == Delimiter::Paren {
                 self.macro_args.insert(close);
+                let name = mac.path.segments.last().map(|s| s.ident.name.as_str());
+                if let Some(n) = name.and_then(format_args_before) {
+                    self.format_macros.insert(close, n);
+                }
             }
             self.groups.insert(close, kind);
         }
@@ -800,6 +820,17 @@ mod tests {
             "\n--- got:\n{once}--- expected:\n{expected}"
         );
         assert_eq!(fmt(&once), once, "not idempotent");
+    }
+
+    /// Format-like macros whose arguments don't fit on one line: the
+    /// arguments before the format string on one line, the format string,
+    /// then the rest on one line, as rustfmt does.
+    #[test]
+    fn format_macro_arguments() {
+        check(
+            "fn f() {\n    println!(\"{} {} {} the totals of everything, all of it\", alpha_value, beta_value, gamma_value);\n    assert_eq!(alpha_value, beta_value, \"the values should match: {} {}\", alpha_value, beta_value);\n}\n",
+            "fn f() {\n    println!(\n        \"{} {} {} the totals of everything, all of it\",\n        alpha_value, beta_value, gamma_value\n    );\n    assert_eq!(\n        alpha_value, beta_value,\n        \"the values should match: {} {}\",\n        alpha_value, beta_value\n    );\n}\n",
+        );
     }
 
     #[test]

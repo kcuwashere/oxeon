@@ -26,3 +26,31 @@ pub struct TryFromIntError(IntErrorKind);
 /// What was wrong with an integer.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum IntErrorKind { Empty, InvalidDigit, PosOverflow, NegOverflow, Zero }
+/// A cheap conversion of a reference: `&String` as `&str`, `&str` as
+/// `&Path`. Functions that take "anything that's a path" take
+/// `P: AsRef<Path>`.
+pub trait AsRef<T: ?Sized> {
+    fn as_ref(&self) -> &T;
+}
+impl AsRef<str> for str {
+    fn as_ref(&self) -> &str { self }
+}
+impl AsRef<[u8]> for str {
+    fn as_ref(&self) -> &[u8] { self.as_bytes() }
+}
+impl AsRef<str> for String {
+    fn as_ref(&self) -> &str { self.as_str() }
+}
+impl AsRef<[u8]> for String {
+    fn as_ref(&self) -> &[u8] { self.as_bytes() }
+}
+impl<T> AsRef<[T]> for [T] {
+    fn as_ref(&self) -> &[T] { self }
+}
+impl<T> AsRef<[T]> for Vec<T> {
+    fn as_ref(&self) -> &[T] { self.as_slice() }
+}
+/// A reference converts as what it points to does.
+impl<'a, T: AsRef<U> + ?Sized, U: ?Sized> AsRef<U> for &'a T {
+    fn as_ref(&self) -> &U { (**self).as_ref() }
+}

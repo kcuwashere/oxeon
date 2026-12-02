@@ -1236,7 +1236,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **156 work** today. The test suite checks each one, so this table is always current:
+Of 164 everyday uses of Rust's standard library, **161 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1252,10 +1252,11 @@ Of 158 everyday uses of Rust's standard library, **156 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 5 of 5 |
-| `Default` and other traits | 7 of 9 |
+| `Default` and other traits | 8 of 11 |
 | `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
+| `std::path` | 4 of 4 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
 
@@ -2073,7 +2074,7 @@ App::new().add_plugins(OxeonPlugin {
 `RuntimeConfig::capabilities` lists what mods may ask the host for: `log` (logging macros), `random` (`rand::random`), `commands` (`Commands`), `messages` (`MessageWriter`) and `resources` (`app.init_resource` and `insert_resource`). All are allowed by default. A mod that uses one that's denied is refused when it loads, with an error naming it:
 
 ```text
-error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
+error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
 `oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `Oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
@@ -2127,7 +2128,7 @@ error: the program isn't allowed what it uses: `clock`, which it needs for `std:
 
 A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
 
-In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. The network (`std::net`) is next.
+In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. `std::path` (`Path`, `PathBuf`, `join`, `parent`, `extension`, ...) and `fs::read_dir` work as in Rust, with `/` between a path's parts, and errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`). The network (`std::net`) is next.
 
 ### Planned
 
@@ -2486,6 +2487,12 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `std::path` (`Path`, `PathBuf`: `join`, `push`, `pop`, `parent`, `file_name`, `file_stem`, `extension`, `with_extension`, `starts_with`, `strip_prefix`, `display`, `exists`, `is_dir`, ...), `std::ffi::{OsStr, OsString}`, and `fs::read_dir` with `DirEntry` and `FileType`. `std::fs` takes any `AsRef<Path>`, as Rust's does. File errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`).
+- `AsRef` (`fn f<S: AsRef<str>>(s: S)`), and methods of generic bounds with arguments: `s.as_ref()` on `S: AsRef<str>` is a `&str`. Before, a method of a bound like `S: Tr<u8>` returned a type the compiler didn't know.
+- `&PathBuf` where `&Path` is expected, and the same for any type that dereferences to the one expected (`Deref`), as Rust's deref coercion.
+- Reference programs: `examples/programs/wc` and `grep` run with `oxeon run`, and give what the same programs built by rustc give (tested).
+- `oxeon fmt` lays out `println!`, `write!`, `assert_eq!` and the other format macros as rustfmt does when their arguments don't fit on one line: the arguments after the format string together on one line.
+- A module refused for a capability it uses says "the module", not "the mod", since programs are refused the same way.
 - A program that uses `std::fs` runs without a directory granted, as one that may read files but needn't (a `wc` reading its input): each file it tries is `PermissionDenied`, with a message saying how to grant a directory (`fs` in `[sandbox]`, or `--fs-read`/`--fs-write`). It used to be refused before it ran, with a message pointing at `--allow`, which doesn't grant directories. The clock is still refused up front.
 - A mod is Rust too: it can import what it uses as a module of the game would (`use bevy::prelude::*;`, `use crate::Health;`, where `crate` is the game), and then it moves into the game unchanged. Every example game compiles its mod with rustc as one of its modules (`#[path = "..ox"] mod ..;`), and runs it that way with `--native` (`cargo run -p oxeon --example commands -- --native`); the tests check that both print the same. The example mods import what they use, and `messages.ox` declares its message as Bevy needs (`#[derive(Message)]`, `add_message`).
 - Fixed: a method of an impl on a reference (`impl Q for &i32`, `impl L for &String`) got the reference itself as its `&self`, not a reference to it, and read the wrong memory: `(&x).q()` gave 0, and a generic call with `T = &String` read garbage. `fs::read_to_string(&path)` with a `String` path crashed with an out-of-bounds access through it. Called directly, by value or through a generic parameter, such methods now get what Rust gives them.
@@ -5328,7 +5335,7 @@ All of them are allowed by default. A program that uses one that's denied doesn'
 
 ```text
 $ oxeon run --deny random
-error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
+error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
 A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, and directories to read or write with `std::fs`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:

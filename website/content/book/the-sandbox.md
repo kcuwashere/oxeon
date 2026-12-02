@@ -20,7 +20,7 @@ All of them are allowed by default. A program that uses one that's denied doesn'
 
 ```text
 $ oxeon run --deny random
-error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
+error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
 A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, and directories to read or write with `std::fs`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
