@@ -1,6 +1,8 @@
 # Oxeon
 
-A Rust-like scripting language for modding [Bevy](https://bevyengine.org) games.
+Change your [Bevy](https://bevyengine.org) game while it runs, in Rust you can keep.
+
+Oxeon is a Rust-like language you can reload. Write a system in a `.ox` file and see it change the running game in milliseconds, without recompiling the game. When it's right, move it into the game's Rust code unchanged. The same code ships as sandboxed mods for players, and runs as standalone programs.
 
 **Try it in your browser: [oxeon.dev/play](https://oxeon.dev/play/).** Write mods for a small Bevy game and play it; the compiler, the sandbox and the game all run on the page.
 
@@ -8,6 +10,9 @@ Mods are written in a subset of Rust, compiled to WebAssembly and run sandboxed 
 
 ```rust
 // mods/regen.ox
+use bevy::prelude::*;
+use crate::{Health, Regen}; // the game's own types
+
 fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
     for (mut hp, regen) in &mut q {
         hp.0 += regen.per_sec * time.delta_secs();
@@ -32,6 +37,8 @@ App::new()
     .expose_to_mods::<Regen>()
     .run();
 ```
+
+The mod is a Rust module of the game too: `#[path = "mods/regen.ox"] mod regen;` and `app.add_plugins(regen::plugin)` compile it into the game with rustc (`cargo run -p oxeon --example regen -- --native`).
 
 > **Status:** early development. Mods run in Bevy: systems that take `Res`/`ResMut` of the game's resources, `Commands`, `MessageReader`/`MessageWriter`, and `Query`s over the game's components and their own (with `Entity`, `With`, `Without`, `Changed` and `Added`) are Bevy systems: they run in parallel with the game's where their data doesn't conflict, in `Update`, `PreUpdate`, `PostUpdate`, `FixedUpdate` or `Last` (and `Startup`), ordered as Bevy orders them, with fuel limits per call and per frame and hot reloading. A failed call changes nothing, and the game decides what a failure does. Mods can also be compiled ahead of time and shipped as `.wasm`. The compiler handles numbers, structs, enums and tuples, `match` and patterns, generics, closures, functions as values, traits (static dispatch, `dyn Trait`, supertraits, blanket impls, associated types with bounds), `Drop`, `Deref`, `Default`, `Option` and `Result` with `?`, `Box<dyn Error>`, `catch_unwind`, `String` and `format!`, `Vec`, slices and arrays, Rust's collections (`HashMap`, `BTreeMap`, `VecDeque`, `BinaryHeap`, ...), iterators with their adapters and `collect`, `Box`, `Rc`, `Arc`, `Cell` and `RefCell`, `std::any`, `std::io`, Rust's methods on numbers and the math library, all checked by a borrow checker like Rust's, with lifetimes in signatures. Packages build into standalone programs, which reach the operating system (`std::env`, `std::io::stdin`, `std::fs`, clocks) through WASI, only as far as they're granted. See [docs/ROADMAP.md](docs/ROADMAP.md).
 
