@@ -523,12 +523,17 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
         ctx: Vec::new(),
     };
     collect.visit_file(file);
-    check_bodies(file, &tables, own_len)
+    check_bodies(file, &tables, own_len, None)
 }
 
 /// Checks the bodies of `file` with its signatures in `tables`: the
 /// program's, then the library's it uses.
-fn check_bodies(file: &ast::SourceFile, tables: &Tables, own_len: Option<u32>) -> TypeckResults {
+fn check_bodies(
+    file: &ast::SourceFile,
+    tables: &Tables,
+    own_len: Option<u32>,
+    library: Option<&CheckedLibrary>,
+) -> TypeckResults {
     let mut out = TypeckResults {
         assoc_values: tables.assoc_values.clone(),
         trait_generics: tables.trait_generics.clone(),
@@ -546,7 +551,7 @@ fn check_bodies(file: &ast::SourceFile, tables: &Tables, own_len: Option<u32>) -
     bodies.visit_file(file);
     if let Some(own_len) = own_len {
         let uses = std::mem::take(&mut bodies.uses);
-        check_used_prelude(file, tables, &mut out, own_len, uses);
+        check_used_prelude(file, tables, &mut out, own_len, uses, library);
     }
     out.diagnostics.sort_by_key(|d| d.span.start);
     out
@@ -558,6 +563,13 @@ fn check_bodies(file: &ast::SourceFile, tables: &Tables, own_len: Option<u32>) -
 /// each program, lazily.
 #[derive(Clone, Default)]
 pub struct CheckedLibrary {
+    /// The library's own resolution, to check its bodies with.
+    res: std::sync::Arc<Resolution>,
+    /// Its resolver's references, sorted by where they start.
+    refs: std::sync::Arc<Vec<(u32, DefId)>>,
+    /// Its function bodies, each checked once, when a program first uses
+    /// it.
+    bodies: std::sync::Arc<std::sync::Mutex<lazy::CheckedBodies>>,
     fns: HashMap<DefId, std::sync::Arc<FnInfo>>,
     adts: HashMap<DefId, AdtInfo>,
     adt_generics: HashMap<DefId, Vec<DefId>>,
@@ -591,7 +603,16 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
     for item in items {
         collect.visit_item(item);
     }
+    let mut refs: Vec<(u32, DefId)> = res
+        .references
+        .iter()
+        .map(|r| (r.span.start, r.def))
+        .collect();
+    refs.sort_unstable_by_key(|r| r.0);
     CheckedLibrary {
+        res: std::sync::Arc::new(res.clone()),
+        refs: std::sync::Arc::new(refs),
+        bodies: Default::default(),
         fns: tables.fns.clone(),
         adts: tables.adts.clone(),
         adt_generics: tables.adt_generics.clone(),
@@ -610,6 +631,17 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
         bound_args: tables.bound_args.clone(),
+    }
+}
+
+impl CheckedLibrary {
+    /// The library's own tables: its resolution and signatures, without a
+    /// program's.
+    fn tables(&self) -> Tables<'_> {
+        let mut tables = Tables::new(&self.res);
+        tables.adt_generics = self.adt_generics.clone();
+        tables.add_library(self);
+        tables
     }
 }
 
@@ -687,7 +719,7 @@ pub fn check_on(
     for item in after {
         collect.visit_item(item);
     }
-    check_bodies(file, &tables, own_len)
+    check_bodies(file, &tables, own_len, Some(library))
 }
 
 // ---------------------------------------------------------------------------

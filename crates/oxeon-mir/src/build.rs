@@ -151,7 +151,7 @@ pub fn build_fallible_system(
 /// parameter is the closure value (its captures, by value), then the
 /// closure's own parameters.
 pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Result<Body> {
-    let closure = cx.closures.get(&id).ok_or("has a closure it can't find")?;
+    let closure = cx.closure(id).ok_or("has a closure it can't find")?;
     let info = cx.types.closures.get(&id).ok_or("has an untyped closure")?;
     let ret = cx.types.normalize(&info.ret.subst(subst));
     let mut b = Builder::new(cx, ret.clone(), subst);

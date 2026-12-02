@@ -12,7 +12,7 @@ use crate::build::def_named;
 /// A struct's or variant's fields: name (or tuple index) and type.
 pub type FieldList = Vec<(String, Ty)>;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct AdtTable {
     /// Each struct's fields; generic ones use [`Ty::Param`] for their
     /// parameters (see [`AdtTable::fields_in`]).
@@ -27,13 +27,25 @@ pub struct AdtTable {
 
 impl AdtTable {
     /// Collects the structs and enums in `items` (and in inline modules).
+    /// Adds another table's structs and enums (the library's).
+    pub(crate) fn extend(&mut self, other: &AdtTable) {
+        self.structs
+            .extend(other.structs.iter().map(|(k, v)| (*k, v.clone())));
+        self.generics
+            .extend(other.generics.iter().map(|(k, v)| (*k, v.clone())));
+        self.enums
+            .extend(other.enums.iter().map(|(k, v)| (*k, v.clone())));
+        self.variants
+            .extend(other.variants.iter().map(|(k, v)| (*k, *v)));
+    }
+
     pub fn new(items: &[ast::Item], res: &Resolution) -> AdtTable {
         let mut table = AdtTable::default();
         table.collect(items, res);
         table
     }
 
-    fn collect(&mut self, items: &[ast::Item], res: &Resolution) {
+    pub(crate) fn collect(&mut self, items: &[ast::Item], res: &Resolution) {
         for item in items {
             match &item.kind {
                 ast::ItemKind::Struct(s) => {

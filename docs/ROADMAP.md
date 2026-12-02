@@ -270,7 +270,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The library a crate of its own: its names and a program's are apart, and a program's items shadow the library's, as Rust's prelude
 - [x] The library's names resolved once per process, and programs resolved on top of them
 - [x] The library's signatures collected once per process, and programs checked on top of them
-- [ ] The library's function bodies checked once and reused, instead of with each program that uses them
+- [x] The library's function bodies checked once, on first use and against the library alone, then reused; its structs' layouts and closures collected for MIR once
 - [ ] The library's resolved and checked results cached on disk, so `oxeon` starts warm
 - [ ] `core`, `alloc`, `std` and `bevy` as crates of their own (`Oxeon.toml` each), with Bevy's types and the game's bindings in `bevy`
 - [ ] `oxeon-host`: one table of host imports, their signatures and capabilities, for code generation, both runtimes and `oxeon inspect`

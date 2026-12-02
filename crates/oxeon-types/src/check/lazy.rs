@@ -127,13 +127,104 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "fmt",
 ];
 
+/// A library function checked on its own, once ([`check_library_bodies`]):
+/// what it adds to a program's results, and what it uses (for the
+/// functions checked after it).
+pub(super) struct CheckedBody {
+    results: TypeckResults,
+    defs: Vec<DefId>,
+    owners: Vec<DefId>,
+}
+
+/// The library's function bodies checked so far, by function.
+pub(super) type CheckedBodies = HashMap<DefId, std::sync::Arc<CheckedBody>>;
+
+/// Checks one of the library's functions with the library's own `tables`
+/// (never a program's: a library function only names the library's items,
+/// and what's kept is reused by every program after).
+fn check_library_body(
+    p: &Pending,
+    body: &ast::Block,
+    tables: &Tables,
+    refs: &[(u32, DefId)],
+) -> CheckedBody {
+    let mut allowed: HashSet<DefId> = p.ctx.generics.iter().copied().collect();
+    allowed.extend(tables.generics(&p.f.sig.generics));
+    let mut cx = FnCx::new(tables, p.ctx.self_ty.clone(), allowed);
+    cx.check_fn(p.f, body);
+    let used = cx.uses();
+    let mut results = TypeckResults::default();
+    cx.finish(&mut results);
+    let mut defs = used.defs;
+    defs.extend(body_refs(refs, body.span));
+    CheckedBody {
+        results,
+        defs,
+        owners: used.owners,
+    }
+}
+
+/// What the resolver found a body names: `refs` sorted by where they start.
+fn body_refs(refs: &[(u32, DefId)], span: Span) -> impl Iterator<Item = DefId> + '_ {
+    let from = refs.partition_point(|r| r.0 < span.start);
+    refs[from..]
+        .iter()
+        .take_while(move |r| r.0 < span.end)
+        .map(|r| r.1)
+}
+
+/// Adds what one function's check found to a program's results.
+fn merge(out: &mut TypeckResults, part: &TypeckResults) {
+    out.expr_types
+        .extend(part.expr_types.iter().map(|(k, v)| (*k, v.clone())));
+    out.binding_types
+        .extend(part.binding_types.iter().map(|(k, v)| (*k, v.clone())));
+    out.member_refs.extend(part.member_refs.iter().copied());
+    out.call_type_args
+        .extend(part.call_type_args.iter().map(|(k, v)| (*k, v.clone())));
+    out.closures
+        .extend(part.closures.iter().map(|(k, v)| (*k, v.clone())));
+    out.dyn_coercions
+        .extend(part.dyn_coercions.iter().map(|(k, v)| (*k, v.clone())));
+    out.deref_coercions
+        .extend(part.deref_coercions.iter().map(|(k, v)| (*k, *v)));
+    out.operator_methods
+        .extend(part.operator_methods.iter().map(|(k, v)| (*k, *v)));
+    out.clones.extend(part.clones.iter().copied());
+    out.display_strings
+        .extend(part.display_strings.iter().copied());
+    out.builtin_cmps
+        .extend(part.builtin_cmps.iter().map(|(k, v)| (*k, *v)));
+    out.call_overrides
+        .extend(part.call_overrides.iter().map(|(k, v)| (*k, *v)));
+    out.for_iter_methods
+        .extend(part.for_iter_methods.iter().map(|(k, v)| (*k, v.clone())));
+    out.into_calls
+        .extend(part.into_calls.iter().map(|(k, v)| (*k, v.clone())));
+    out.try_conversions
+        .extend(part.try_conversions.iter().map(|(k, v)| (*k, v.clone())));
+    out.array_methods.extend(part.array_methods.iter().copied());
+    out.string_derefs.extend(part.string_derefs.iter().copied());
+    out.fn_pointers.extend(part.fn_pointers.iter().copied());
+    out.string_methods
+        .extend(part.string_methods.iter().copied());
+    out.slice_coercions
+        .extend(part.slice_coercions.iter().map(|(k, v)| (*k, *v)));
+    out.fn_returns
+        .extend(part.fn_returns.iter().map(|(k, v)| (*k, v.clone())));
+    out.diagnostics.extend(part.diagnostics.iter().cloned());
+}
+
 pub(super) fn check_used_prelude(
     file: &ast::SourceFile,
     tables: &Tables,
     out: &mut TypeckResults,
     own_len: u32,
     uses: Uses,
+    library: Option<&CheckedLibrary>,
 ) {
+    // The library's own tables, for its functions not checked yet.
+    let library_tables = std::cell::OnceCell::new();
     let mut pending = Vec::new();
     collect_pending(&file.items, tables, own_len, &mut pending);
     let res = tables.res;
@@ -252,8 +343,33 @@ pub(super) fn check_used_prelude(
         }
         let p = &pending[i];
         let Some(body) = &p.f.body else { continue };
-        if let Some(d) = tables.named(&p.f.sig.name) {
+        let def = tables.named(&p.f.sig.name);
+        if let Some(d) = def {
             out.checked_fns.insert(d);
+        }
+        // The library's, each checked once.
+        if let (Some(d), Some(lib)) = (def, library)
+            && (d.0 as usize) < lib.res.defs.len()
+        {
+            let cached = lib
+                .bodies
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&d)
+                .cloned();
+            let checked = cached.unwrap_or_else(|| {
+                let tables = library_tables.get_or_init(|| lib.tables());
+                let checked = std::sync::Arc::new(check_library_body(p, body, tables, &lib.refs));
+                lib.bodies
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(d, checked.clone());
+                checked
+            });
+            merge(out, &checked.results);
+            defs.extend(checked.defs.iter().copied());
+            owners.extend(checked.owners.iter().copied());
+            continue;
         }
         let mut allowed: HashSet<DefId> = p.ctx.generics.iter().copied().collect();
         allowed.extend(tables.generics(&p.f.sig.generics));
@@ -264,13 +380,6 @@ pub(super) fn check_used_prelude(
         owners.extend(used.owners);
         cx.finish(out);
         // What its body names.
-        let span = body.span;
-        let from = refs.partition_point(|r| r.0 < span.start);
-        defs.extend(
-            refs[from..]
-                .iter()
-                .take_while(|r| r.0 < span.end)
-                .map(|r| r.1),
-        );
+        defs.extend(body_refs(&refs, body.span));
     }
 }
