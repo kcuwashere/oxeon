@@ -67,7 +67,7 @@ pub fn total_area() -> f32 {
 
 ## Patterns
 
-`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs, enums, arrays and slices (`[first, .., last]`).
+`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; let chains, as in Rust 2024 (`if let Some(x) = a && x > 0 && let Ok(y) = f(x)`, and in `while`); destructuring of tuples, structs, enums, arrays and slices (`[first, .., last]`).
 
 ```oxeon,fragment
 let n = 42;

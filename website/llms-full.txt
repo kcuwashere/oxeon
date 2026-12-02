@@ -896,7 +896,7 @@ pub fn total_area() -> f32 {
 
 ### Patterns
 
-`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; destructuring of tuples, structs, enums, arrays and slices (`[first, .., last]`).
+`match` with guards, `@` bindings and ranges; `if let`, `while let` and `let ... else`; let chains, as in Rust 2024 (`if let Some(x) = a && x > 0 && let Ok(y) = f(x)`, and in `while`); destructuring of tuples, structs, enums, arrays and slices (`[first, .., last]`).
 
 ```rust
 let n = 42;
@@ -2339,6 +2339,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Let chains, as in Rust 2024: `if let Some(x) = a && x > 0 && let Ok(y) = f(x) { .. }`, and the same in `while`, compile. They were accepted before, but a function using one wasn't compiled.
 - A caught panic's payload is its message, as in Rust: `catch_unwind(..)`'s `Err` holds a `&'static str` for `panic!("boom")`, `unwrap` on `None` or dividing by zero, and a `String` for a message with arguments, so `payload.downcast_ref::<&str>()` / `::<String>()` read it. `resume_unwind` panics again with it.
 - `std::any`: every type is `Any`, as in Rust, so a `Box<dyn Any>` or `&dyn Any` holds a value of any type, and `downcast_ref::<T>()`, `downcast_mut` and `is::<T>()` give it back. `TypeId::of::<T>()` and `value.type_id()` tell types apart.
 - `impl dyn Trait { .. }`: methods on a trait object, which can call the trait's methods through it.

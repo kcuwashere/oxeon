@@ -323,6 +323,109 @@ impl Builder<'_> {
 }
 
 impl Builder<'_> {
+    /// A condition that may hold `let`s (`let Some(x) = a && x > 0 && let
+    /// Ok(y) = f(x)`): each part in turn, going to `fail` at the first that
+    /// doesn't hold. Bindings stay for what follows.
+    fn cond_chain(&mut self, cond: &ast::Expr, fail: BasicBlock) -> Result<()> {
+        match &cond.kind {
+            ast::ExprKind::Let { pat, expr } => {
+                let value_ty = self.ty(expr)?;
+                let place = self.place_or_temp(expr)?;
+                self.test(pat, place.clone(), value_ty.clone(), fail)?;
+                self.bind_pat(pat, place, value_ty)
+            }
+            ast::ExprKind::Binary {
+                op: ast::BinaryOp::And,
+                lhs,
+                rhs,
+            } if has_let(cond) => {
+                self.cond_chain(lhs, fail)?;
+                self.cond_chain(rhs, fail)
+            }
+            _ => {
+                let c = self.expr(cond)?;
+                let next = self.new_block();
+                self.terminate(Terminator::SwitchInt {
+                    discr: c,
+                    targets: vec![(0, fail)],
+                    otherwise: next,
+                });
+                self.current = next;
+                Ok(())
+            }
+        }
+    }
+
+    /// `if let A = a && b { .. } else { .. }`.
+    pub(super) fn if_chain(
+        &mut self,
+        cond: &ast::Expr,
+        then: &ast::Block,
+        else_: Option<&ast::Expr>,
+        ty: Ty,
+    ) -> Result<Operand> {
+        let result = has_value(&ty).then(|| self.temp(ty));
+        let else_bb = self.new_block();
+        let join = self.new_block();
+        self.cond_chain(cond, else_bb)?;
+        let v = self.block(then)?;
+        if let Some(r) = result {
+            self.assign(Place::local(r), Rvalue::Use(v));
+        }
+        self.goto(join);
+        self.current = else_bb;
+        if let Some(else_) = else_ {
+            let v = self.expr(else_)?;
+            if let Some(r) = result {
+                self.assign(Place::local(r), Rvalue::Use(v));
+            }
+        }
+        self.goto(join);
+        self.current = join;
+        Ok(result.map_or_else(Operand::unit, |r| Operand::Copy(Place::local(r))))
+    }
+
+    /// `while let A = a && b { .. }`.
+    pub(super) fn while_chain(
+        &mut self,
+        label: Option<&ast::Lifetime>,
+        cond: &ast::Expr,
+        body: &ast::Block,
+    ) -> Result<Operand> {
+        let header = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        self.current = header;
+        self.cond_chain(cond, exit)?;
+        self.loops.push(LoopScope {
+            depth: self.drop_scopes.len(),
+            label: label.map(|l| l.name.clone()),
+            break_to: exit,
+            continue_to: header,
+            result: None,
+        });
+        self.block(body)?;
+        self.loops.pop();
+        self.goto(header);
+        self.current = exit;
+        Ok(Operand::unit())
+    }
+}
+
+/// Whether a condition has a `let` in it (a let chain).
+pub(super) fn has_let(cond: &ast::Expr) -> bool {
+    match &cond.kind {
+        ast::ExprKind::Let { .. } => true,
+        ast::ExprKind::Binary {
+            op: ast::BinaryOp::And,
+            lhs,
+            rhs,
+        } => has_let(lhs) || has_let(rhs),
+        _ => false,
+    }
+}
+
+impl Builder<'_> {
     /// Runs `body` with `i` from 0 to `n - 1` (a `usize` operand).
     pub(super) fn count_loop(
         &mut self,
