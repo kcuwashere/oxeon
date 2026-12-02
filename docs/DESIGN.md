@@ -1,17 +1,17 @@
 # Oxeon design
 
-Oxeon is a Rust-like language for modding [Bevy](https://bevyengine.org) games. Mods are `.ox` files. They are compiled to WebAssembly, run sandboxed in Wasmtime, and use Bevy's own ECS and reflection.
+Oxeon is a Rust-like language for changing [Bevy](https://bevyengine.org) games while they run. Its code is `.ox` files, compiled to WebAssembly, run sandboxed in Wasmtime, and using Bevy's own ECS and reflection. Its uses, in order ([DIRECTION.md](DIRECTION.md)): iterating on a game without recompiling it, then moving the code into the game as Rust; mods, the same code written by players; and standalone programs.
 
 This document records the decisions made so far and the reasoning behind them. Change it when a decision changes.
 
 ## Goals
 
-1. **Rust-compatible first.** Rust's semantics and a strict subset of Rust's syntax. Bevy developers should be able to write mods without learning a new language.
+1. **Rust-compatible first.** Rust's semantics and a strict subset of Rust's syntax. Bevy developers should be able to write mods without learning a new language, and a mod that imports what it uses is a Rust module of the game, which moves into it unchanged.
 2. **Safe to run untrusted mods.** A mod can't crash, freeze or corrupt the game, and can only touch what the game grants it.
 3. **Fast iteration.** Compile time and runtime performance get equal priority. Mods hot-reload while the game runs.
 4. **Easy to adopt.** One `add_plugins(OxeonPlugin::default())` call.
 
-Non-goals for now: being a general-purpose language outside Bevy, self-hosting, and supporting more than one Bevy version per release.
+Non-goals for now: self-hosting, supporting more than one Bevy version per release, and competing with Lua for modders who don't write Rust. Bevy is the first host and the one Oxeon is built around; other Rust programs are to host it through an embedding crate ([DIRECTION.md](DIRECTION.md)).
 
 ## Architecture
 
