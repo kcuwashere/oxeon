@@ -201,6 +201,7 @@ impl Runtime {
                 .build(),
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
+            recorded: crate::Recorded::new(&self.config),
             ..HostState::default()
         };
         let mut store = Store::new(&self.engine, state);
@@ -290,6 +291,7 @@ impl ModInstance {
                 return Err(RuntimeError::TimedOut(limit));
             }
             let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
+                || e.downcast_ref::<HostOutOfFuel>().is_some()
                 || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
             let out_of_memory = HostCall::out_of_memory_in(&self.store.data().calls);
             if let Some(code) = HostCall::exit_in(&self.store.data().calls) {
@@ -377,6 +379,7 @@ impl ModInstance {
     pub fn take_host_calls(&mut self) -> Vec<HostCall> {
         let state = self.store.data_mut();
         state.next_provisional = 0;
+        state.recorded.reset();
         state.log_args.clear();
         state.saved_log_args.clear();
         std::mem::take(&mut state.calls)
@@ -438,6 +441,55 @@ pub struct HostState {
     /// A program's operating system, through WASI; a mod's is `None`.
     #[cfg(feature = "wasi")]
     wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
+    /// What the call has recorded so far, against its limits.
+    recorded: crate::Recorded,
+}
+
+/// A recorded call took the mod's fuel below zero.
+#[derive(Debug)]
+struct HostOutOfFuel;
+
+impl std::fmt::Display for HostOutOfFuel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("out of fuel")
+    }
+}
+
+impl std::error::Error for HostOutOfFuel {}
+
+/// Counts a call that records something for the host and copies `bytes`
+/// of the mod's memory, before anything is copied: it may not go over the
+/// call's limits, and it costs fuel ([`crate::host_call_fuel`]), from the
+/// module's own count or, for a module without one, Wasmtime's.
+fn record(caller: &mut Caller<'_, HostState>, bytes: usize) -> wasmtime::Result<()> {
+    caller
+        .data_mut()
+        .recorded
+        .add(bytes)
+        .map_err(wasmtime::Error::msg)?;
+    let cost = crate::host_call_fuel(bytes);
+    match caller.get_export(FUEL_GLOBAL).and_then(|e| e.into_global()) {
+        Some(fuel) => {
+            let left = fuel
+                .get(&mut *caller)
+                .i64()
+                .unwrap_or(0)
+                .saturating_sub(cost);
+            fuel.set(&mut *caller, Val::I64(left))?;
+            if left < 0 {
+                return Err(wasmtime::Error::new(HostOutOfFuel));
+            }
+        }
+        None => {
+            let cost = (cost as u64).saturating_mul(BACKSTOP);
+            let left = caller.get_fuel()?;
+            caller.set_fuel(left.saturating_sub(cost))?;
+            if left < cost {
+                return Err(wasmtime::Error::new(HostOutOfFuel));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Puts `bytes` on the calling mod's heap (growing its memory if needed),
@@ -484,12 +536,13 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     linker.func_wrap(
         "oxeon",
         "spawn",
-        |mut caller: Caller<'_, HostState>| -> u64 {
+        |mut caller: Caller<'_, HostState>| -> wasmtime::Result<u64> {
+            record(&mut caller, 0)?;
             let state = caller.data_mut();
             let id = PROVISIONAL | state.next_provisional;
             state.next_provisional += 1;
             state.calls.push(HostCall::Spawn(id));
-            id
+            Ok(id)
         },
     )?;
     linker.func_wrap(
@@ -501,6 +554,7 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
          ptr: u32,
          len: u32|
          -> wasmtime::Result<()> {
+            record(&mut caller, len as usize)?;
             // Copy now: the mod may reuse that memory before the call ends.
             let bytes = copy_out(&mut caller, ptr, len)?;
             caller.data_mut().calls.push(HostCall::Insert {
@@ -515,6 +569,7 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
         "oxeon",
         "write",
         |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            record(&mut caller, len as usize)?;
             let bytes = copy_out(&mut caller, ptr, len)?;
             caller.data_mut().calls.push(HostCall::Write { ty, bytes });
             Ok(())
@@ -523,14 +578,17 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     linker.func_wrap(
         "oxeon",
         "init_resource",
-        |mut caller: Caller<'_, HostState>, ty: u32| {
+        |mut caller: Caller<'_, HostState>, ty: u32| -> wasmtime::Result<()> {
+            record(&mut caller, 0)?;
             caller.data_mut().calls.push(HostCall::InitResource { ty });
+            Ok(())
         },
     )?;
     linker.func_wrap(
         "oxeon",
         "insert_resource",
         |mut caller: Caller<'_, HostState>, ty: u32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            record(&mut caller, len as usize)?;
             let bytes = copy_out(&mut caller, ptr, len)?;
             caller
                 .data_mut()
@@ -604,13 +662,20 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     linker.func_wrap(
         "oxeon",
         "log",
-        |mut caller: Caller<'_, HostState>, site: u32| {
+        |mut caller: Caller<'_, HostState>, site: u32| -> wasmtime::Result<()> {
+            // Kept for the host to show after the call, unless it's shown
+            // as it's logged.
+            if caller.data().log_sink.is_none() {
+                let bytes = caller.data().log_args.len() * size_of::<(u32, u64)>();
+                record(&mut caller, bytes)?;
+            }
             let state = caller.data_mut();
             let args = std::mem::take(&mut state.log_args);
             match &mut state.log_sink {
                 Some(sink) => sink(site, &args),
                 None => state.calls.push(HostCall::Log { site, args }),
             }
+            Ok(())
         },
     )?;
     linker.func_wrap(
@@ -693,8 +758,10 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     linker.func_wrap(
         "oxeon",
         "despawn",
-        |mut caller: Caller<'_, HostState>, entity: u64| {
+        |mut caller: Caller<'_, HostState>, entity: u64| -> wasmtime::Result<()> {
+            record(&mut caller, 0)?;
             caller.data_mut().calls.push(HostCall::Despawn(entity));
+            Ok(())
         },
     )?;
     Ok(linker)

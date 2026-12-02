@@ -14,7 +14,7 @@ pub enum ModFailureKind {
     Panic,
     /// A system returned `Err`.
     Error,
-    /// It ran too long: it used up its fuel
+    /// It ran too long, or asked the game for too much: it used up its fuel
     /// ([`RuntimeConfig::fuel_per_instance`](oxeon_runtime::RuntimeConfig)).
     OutOfFuel,
     /// It ran longer than its time limit

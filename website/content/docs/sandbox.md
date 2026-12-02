@@ -18,8 +18,12 @@ Each mod runs in its own WebAssembly instance, with its own linear memory: a Was
 | Memory per instance | 64 MiB | `RuntimeConfig::max_memory_bytes` (and the module's own maximum) |
 | Instances per mod | 4 | `OxeonPlugin::instances_per_mod`: a mod's systems that run at the same time each use an instance, so a mod may use this many times the memory limit; one more call waits for an instance to be free |
 | Log arguments per message | 1,024 | fixed |
+| Commands, messages, resources and logs per call | 100,000 | `RuntimeConfig::max_recorded_calls` |
+| Bytes they copy per call | 16 MiB | `RuntimeConfig::max_recorded_bytes` |
 
 A mod in an infinite loop runs out of fuel instead of freezing the game. All of a mod's calls in a frame share its fuel for the frame as well, so a mod with many systems can't take more of a frame than one with few: a call that finds it used up runs out of fuel, with a message saying it was the frame's. (Since a mod's systems can run at the same time, which call that is can change from frame to frame.)
+
+What a call asks of the game costs fuel too, since the game does work the mod's instructions don't count: each command (`spawn`, `insert`, `despawn`), message, resource and log costs 1,000 fuel, and one more for every 4 bytes it copies out of the mod's memory. So a mod can't make the game spawn a million entities, or copy gigabytes, for a few instructions. One call may also ask for at most 100,000 of them, copying 16 MiB together, however much fuel the game gives it; asking for more fails the call, before anything more is copied.
 
 Fuel counts instructions, not time. A call can still be slow while it spends little fuel, say in large copies of memory. A game that needs a hard bound sets `call_time_limit`: a call that runs longer stops (checked about every 10 ms) and fails as `TimedOut`. It's off by default because checking the time costs compiled code a little speed. Browsers can't interrupt WebAssembly, so it only applies natively.
 
