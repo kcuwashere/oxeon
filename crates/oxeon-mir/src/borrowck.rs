@@ -1045,13 +1045,6 @@ impl Checker<'_> {
             loans.iter().map(|l| HashSet::from_iter([l.dest])).collect();
         // Each statement: the locals its result may get loans from.
         let mut flows: Vec<(Local, Vec<Local>)> = Vec::new();
-        let roots = |ops: &mut dyn Iterator<Item = &Operand>| -> Vec<Local> {
-            ops.filter_map(|op| match op {
-                Operand::Copy(p) => Some(p.local),
-                Operand::Const(_) => None,
-            })
-            .collect()
-        };
         // References made once, by `&x` of a local, or by reborrowing one
         // (`&*r`, as a deref coercion does): the local each points into.
         let mut pointee: HashMap<Local, Local> = HashMap::default();
@@ -1068,6 +1061,15 @@ impl Checker<'_> {
                     } else if place.projection.first() == Some(&Projection::Deref) {
                         reborrows.push((dest.local, place.local));
                     }
+                }
+                // A copy of a reference (`let r = &t;` copies the borrow's
+                // temporary) points where it does.
+                if let Rvalue::Use(Operand::Copy(place)) = rvalue
+                    && dest.projection.is_empty()
+                    && place.projection.is_empty()
+                    && matches!(self.body.local_ty(place.local), Ty::Ref(..))
+                {
+                    reborrows.push((dest.local, place.local));
                 }
             }
             if let Some(d) = block.terminator.dest() {
@@ -1113,6 +1115,23 @@ impl Checker<'_> {
                 }
             }
         }
+        // The locals each operand's value may hold loans from. A value read
+        // through a reference known to point at a local (`*r` after
+        // `let r = &t;`) holds what that local holds, not the reference's
+        // own borrow of it.
+        let roots = |ops: &mut dyn Iterator<Item = &Operand>| -> Vec<Local> {
+            ops.filter_map(|op| match op {
+                Operand::Copy(p)
+                    if p.projection.first() == Some(&Projection::Deref)
+                        && self.through_reference(p).is_some() =>
+                {
+                    Some(pointee.get(&p.local).copied().unwrap_or(p.local))
+                }
+                Operand::Copy(p) => Some(p.local),
+                Operand::Const(_) => None,
+            })
+            .collect()
+        };
         for (b, block) in self.body.blocks.iter().enumerate() {
             if !reachable[b] {
                 continue;
