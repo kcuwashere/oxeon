@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `Deref` and `DerefMut`: `*x` on a type that implements them, and methods and fields through them, as in Rust (`String` derefs to `str`, `Vec<T>` to `[T]`).
+- `std::rc::Rc`, `std::sync::Arc`, `std::cell::Cell` and `RefCell` (with its `Ref`/`RefMut` guards and Rust's panics for conflicting borrows).
 - Iterators: `unzip`, `cycle`, `rposition`, `eq` and `ne`. A method's `where Self: Iterator<Item = (A, B)>` decides `A` and `B` at a call, as in Rust.
 - `Default`, as in Rust: `T::default()`, `Default::default()`, `Cfg::default()` for types that derive it (each field's default, or an enum's `#[default]` variant), implement it, or have a built-in one (numbers, `String`, `Vec`, `Option`, tuples, ...); `unwrap_or_default` on `Option` and `Result`.
 - `std::mem::swap`, `take`, `replace`, `size_of` and `align_of`; `std::cmp::Reverse`; `std::convert::identity`.

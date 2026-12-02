@@ -139,10 +139,10 @@ cmp	ok	use std::cmp::Reverse;	let mut v = vec![1, 2]; v.sort_by_key(|x| Reverse(
 cmp	ok	use std::cmp::Ordering;	let _ = 1.cmp(&2) == Ordering::Less;
 cmp	ok		let _ = 1.0f64.partial_cmp(&2.0).unwrap().is_lt();
 cmp	ok		let _ = (1, "a") < (2, "b");
-smart	missing	use std::rc::Rc;	let a = Rc::new(1); let _ = Rc::clone(&a);
-smart	missing	use std::cell::RefCell;	let c = RefCell::new(1); *c.borrow_mut() += 1;
-smart	missing	use std::cell::Cell;	let c = Cell::new(1); c.set(2); let _ = c.get();
-smart	missing	use std::sync::Arc;	let a = Arc::new(1); let _ = a.clone();
+smart	ok	use std::rc::Rc;	let a = Rc::new(1); let _ = Rc::clone(&a);
+smart	ok	use std::cell::RefCell;	let c = RefCell::new(1); *c.borrow_mut() += 1;
+smart	ok	use std::cell::Cell;	let c = Cell::new(1); c.set(2); let _ = c.get();
+smart	ok	use std::sync::Arc;	let a = Arc::new(1); let _ = a.clone();
 smart	ok		let b = Box::new(5); let _ = *b + 1;
 traits	ok	#[derive(Default)] struct S { a: i32 }	let _ = S::default();
 traits	ok		let _: i32 = Default::default();

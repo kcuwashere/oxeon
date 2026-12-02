@@ -40,7 +40,7 @@ The survey also found compiler gaps that stop library code:
 - `<T as Trait>::f` doesn't parse in an expression.
 - `impl Trait` returns aren't supported.
 - Blanket impls work, but the library doesn't use them yet: `ToString` isn't given to every `Display` type, nor `Iterator` to `&mut I`.
-- `Drop` runs (MEMORY.md), but collections don't drop their elements or free memory yet, which `Rc` and `RefCell`'s guards need.
+- `Drop` runs (MEMORY.md), but collections don't drop their elements or free memory yet: an `Rc`'s value is dropped with the last `Rc`, its memory kept until the call ends.
 - An unknown method on a prelude type is only a note in a lone file (see [DIAGNOSTICS.md](DIAGNOSTICS.md)).
 
 ## Principles
@@ -137,7 +137,6 @@ Four checks, so one mistake doesn't open a hole:
   - `impl Trait` in return position;
   - the library's blanket impls (`impl<T: Display> ToString for T`, `impl<I: Iterator> Iterator for &mut I`; the language has them);
   - a `Pattern` trait for `str`'s searches (`&str`, `char`, `&[char]`, closures);
-  - `Drop` for `Rc` and `RefCell`'s guards;
   - `Any` with downcasting (done, and a caught panic's payload is its message).
 
 ## Order
@@ -164,7 +163,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - `from_utf8` with its error.
 8. **Collections:** `HashMap` and `HashSet`'s missing methods, set operations, then `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, written in Oxeon.
 9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`** (done, but `<T as Default>::default()` and `Duration`'s `u128` methods).
-10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait`, blanket impls (done; next `ToString` for every `Display` type), `Drop`, `Any::downcast_ref` (done), then `Rc`, `Cell` and `RefCell`.
+10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait`, blanket impls (done; next `ToString` for every `Display` type), `Drop`, `Any::downcast_ref`, `Deref`, `Rc`, `Cell` and `RefCell` (done).
 11. **Pure `std`:** `std::io`'s traits and types (`Read`, `Write`, `BufRead`, `Cursor`, `io::Error`).
 12. **A freeing allocator for programs.** Mods keep the per-call arena.
 13. **The operating system for programs (WASI):**
