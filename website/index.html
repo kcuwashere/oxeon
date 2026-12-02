@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Oxeon: Rust-like mods for Bevy games</title>
-  <meta name="description" content="Oxeon is a scripting language for modding Bevy games. Rust's syntax and ownership, compiled to WebAssembly and run in a sandbox, using Bevy's own ECS and reflection.">
+  <title>Oxeon: change your Bevy game while it runs</title>
+  <meta name="description" content="Oxeon is Rust you can reload: change a Bevy game's systems while it runs, without recompiling, then move them into the game's Rust code unchanged. The same code ships as sandboxed mods.">
   <link rel="canonical" href="https://oxeon.dev/">
   <meta name="msvalidate.01" content="E2798AC83307DCC57F70B4AFCFFCC8EA">
   <meta name="theme-color" content="#16141f">
@@ -12,8 +12,8 @@
   <link rel="apple-touch-icon" href="/apple-touch-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://oxeon.dev/">
-  <meta property="og:title" content="Oxeon: Rust-like mods for Bevy games">
-  <meta property="og:description" content="Rust's syntax and ownership, compiled to WebAssembly and run in a sandbox, using Bevy's own ECS and reflection.">
+  <meta property="og:title" content="Oxeon: change your Bevy game while it runs">
+  <meta property="og:description" content="Change a Bevy game's systems while it runs, without recompiling, then move them into the game's Rust code unchanged. The same code ships as sandboxed mods.">
   <meta property="og:image" content="https://oxeon.dev/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <script type="application/ld+json">
@@ -22,12 +22,12 @@
     "@type": "SoftwareSourceCode",
     "name": "Oxeon",
     "url": "https://oxeon.dev/",
-    "description": "A scripting language for modding Bevy games. Rust's syntax and ownership, compiled to WebAssembly and run in a sandbox, using Bevy's own ECS and reflection.",
+    "description": "Rust you can reload: change a Bevy game's systems while it runs, without recompiling, then move them into the game's Rust code unchanged. The same code ships as sandboxed mods.",
     "image": "https://oxeon.dev/og.png",
     "codeRepository": "https://github.com/kcuwashere/oxeon",
     "programmingLanguage": "Rust",
     "license": "https://github.com/kcuwashere/oxeon/blob/main/LICENSE-MIT",
-    "keywords": "Bevy, modding, scripting language, Rust, WebAssembly, Wasmtime"
+    "keywords": "Bevy, hot reload, modding, scripting language, Rust, WebAssembly, Wasmtime"
   }
   </script>
   <link rel="alternate" type="text/plain" href="/llms-full.txt" title="Oxeon documentation as plain text">
@@ -62,11 +62,12 @@
       <div class="wrap hero-inner">
         <div class="hero-copy">
           <p class="badge"><span class="dot" aria-hidden="true"></span>Early development &middot; <span data-version="crates">v0.0.12</span></p>
-          <h1>Rust-like mods<br>for <span class="grad">Bevy games</span></h1>
+          <h1>Change your Bevy game<br>while it <span class="grad">runs</span></h1>
           <p class="lede">
-            Oxeon is a scripting language with Rust&rsquo;s syntax and ownership model.
-            Mods compile to WebAssembly, run in a sandbox, and use Bevy&rsquo;s own ECS
-            and reflection, so a mod looks just like Bevy code.
+            Oxeon is Rust you can reload. Write a system in a <code>.ox</code> file, see it
+            change the running game in milliseconds, without recompiling, and move it into
+            your game&rsquo;s Rust code unchanged when it&rsquo;s right. The same code ships
+            as sandboxed mods for your players.
           </p>
           <div class="cta">
             <a class="btn btn-primary" href="#start">Get started</a>
@@ -80,7 +81,9 @@
             <span class="code-file">mods/regen.ox</span>
           </div>
 <pre><code><span class="c">// Regenerate health over time.</span>
-<span class="c">// Health and Regen are the game's own components.</span>
+<span class="k">use</span> bevy::prelude::*;
+<span class="k">use</span> <span class="k">crate</span>::{<span class="t">Health</span>, <span class="t">Regen</span>}; <span class="c">// the game's own</span>
+
 <span class="k">fn</span> <span class="f">regen</span>(
     time: <span class="t">Res</span>&lt;<span class="t">Time</span>&gt;,
     <span class="k">mut</span> q: <span class="t">Query</span>&lt;(&amp;<span class="k">mut</span> <span class="t">Health</span>, &amp;<span class="t">Regen</span>)&gt;,
@@ -100,11 +103,15 @@
     <section id="features" class="section">
       <div class="wrap">
         <h2>Why Oxeon</h2>
-        <p class="section-lede">Modding should feel like writing the game itself, without letting a mod take the game down.</p>
+        <p class="section-lede">Try gameplay without recompiling, keep what works as Rust, and let players mod the game without taking it down.</p>
         <ul class="features">
           <li class="feature">
+            <div class="feature-head"><h3>Change it while it runs</h3><span class="pill pill-wip">Reload keeps data</span></div>
+            <p>Edit a system while the game runs: it recompiles on save in milliseconds, with no Rust build, and a version with errors leaves the last good one running. Its components and resources keep their data, even when their fields change.</p>
+          </li>
+          <li class="feature">
             <div class="feature-head"><h3>Rust you already know</h3><span class="pill pill-wip">Type- and borrow-checked</span></div>
-            <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, exhaustive pattern matching, closures, iterators, strings, arrays and <code>?</code>. A mod that sticks to the core also compiles as a native Bevy plugin. The <a href="/book/">Oxeon book</a> teaches it from the start.</p>
+            <p>A strict subset of Rust: ownership, borrowing, traits, generics, enums, exhaustive pattern matching, closures, iterators, strings, arrays and <code>?</code>. A mod that imports what it uses is a Rust module of your game too, so it moves into the game unchanged: every example game compiles its mod with rustc and runs it that way. The <a href="/book/">Oxeon book</a> teaches it from the start.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Sandboxed by default</h3><span class="pill pill-wip">Limits and capabilities work</span></div>
@@ -113,10 +120,6 @@
           <li class="feature">
             <div class="feature-head"><h3>Bevy-native</h3><span class="pill pill-wip">Mods run in parallel</span></div>
             <p>Mods use Bevy&rsquo;s own ECS and reflection, and their systems are Bevy systems: the scheduler runs them in parallel with the game&rsquo;s wherever their data doesn&rsquo;t conflict. Bindings come from the game&rsquo;s type registry, so mods see its real components and resources, fully type-checked.</p>
-          </li>
-          <li class="feature">
-            <div class="feature-head"><h3>Hot reload</h3><span class="pill pill-wip">Reload keeps data</span></div>
-            <p>Edit a mod while the game runs: it recompiles on save, and a version with errors leaves the last good one running. Its components and resources keep their data, even when their fields change.</p>
           </li>
           <li class="feature">
             <div class="feature-head"><h3>Fast to compile, fast to run</h3><span class="pill pill-wip">In progress</span></div>
@@ -213,7 +216,7 @@
           <li class="current"><strong>Threads</strong><span>Mod systems in parallel under Bevy&rsquo;s scheduler, and <code>std::thread</code> for programs (<a href="https://github.com/kcuwashere/oxeon/blob/main/docs/THREADS.md">THREADS.md</a>). 4 of 10 done; next: A freeing allocator for long-running programs, after drop elaboration: <code>__free</code>, the prelude&rsquo;s types freeing their memory, and a free-list allocator chosen per module; mods keep the per-call arena</span></li>
           <li class="current"><strong>Standard library</strong><span>Rust&rsquo;s <code>std</code> with Rust&rsquo;s paths; the operating system for programs, behind capabilities; mods stay sandboxed (<a href="https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md">STD.md</a>). 19 of 22 done; next: mods refused the OS layer by the compiler and the plugin</span></li>
           <li class="current"><strong>Modular compiler</strong><span>The library as Oxeon source, found by the compiler through lang items; mods and programs as two targets; no module over 1,500 lines (<a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ARCHITECTURE.md">ARCHITECTURE.md</a>). 8 of 14 done; next: the library&rsquo;s resolved and checked results cached on disk, so <code>oxeon</code> starts warm</span></li>
-          <li class="current"><strong>Hosts</strong><span>Rust you can change while it runs: mods that move into Rust unchanged, and Bevy as the first of several hosts (<a href="https://github.com/kcuwashere/oxeon/blob/main/docs/DIRECTION.md">DIRECTION.md</a>). 1 of 9 done; next: README, DESIGN.md and the home page lead with iteration; Bevy as the first host, not the only one</span></li>
+          <li class="current"><strong>Hosts</strong><span>Rust you can change while it runs: mods that move into Rust unchanged, and Bevy as the first of several hosts (<a href="https://github.com/kcuwashere/oxeon/blob/main/docs/DIRECTION.md">DIRECTION.md</a>). 2 of 9 done; next: A path into a crate a mod doesn&rsquo;t have</span></li>
         </ol>
         <p class="roadmap-more"><a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">Full roadmap on GitHub &rarr;</a></p>
       </div>
