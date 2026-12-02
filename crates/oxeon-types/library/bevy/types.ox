@@ -69,3 +69,33 @@ impl App {
     /// Adds a message type (mods' message types need nothing else).
     pub fn add_message<M>(&mut self) -> &mut App { self }
 }
+
+/// Any error, as a system returns it (Bevy's `BevyError`): `?` converts
+/// one, and `"text".into()` makes one. It prints as the error it holds.
+pub struct BevyError { error: Box<dyn std::error::Error> }
+
+impl<E: std::error::Error> From<E> for BevyError {
+    fn from(error: E) -> BevyError { BevyError { error: Box::new(error) } }
+}
+
+impl From<&str> for BevyError {
+    fn from(text: &str) -> BevyError { BevyError { error: text.into() } }
+}
+
+impl From<String> for BevyError {
+    fn from(text: String) -> BevyError { BevyError { error: text.into() } }
+}
+
+impl std::fmt::Display for BevyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{}", self.error) }
+}
+
+impl std::fmt::Debug for BevyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "{:?}", self.error) }
+}
+
+/// What a system that can fail returns (Bevy's `Result`): `-> Result`
+/// for `Result<(), BevyError>`. An `Err` is reported to the game. It's
+/// `bevy::prelude::Result`: a mod has it with `use bevy::prelude::*`.
+#[oxeon_host_only]
+pub type Result<T = (), E = BevyError> = std::result::Result<T, E>;

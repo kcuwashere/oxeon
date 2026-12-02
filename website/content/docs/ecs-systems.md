@@ -86,7 +86,29 @@ pub fn plugin(app: &mut App) {
 }
 ```
 
-The error type is anything with `Display`: a `String`, `&str`, or your own type with `impl fmt::Display`. Rust's `bevy::ecs::error::Result` (`Result` without arguments, holding any error) isn't there yet.
+The error type is anything with `Display`: a `String`, `&str`, or your own type with `impl fmt::Display`.
+
+Bevy's own `Result`, from `use bevy::prelude::*`, is `Result<(), BevyError>`: `-> Result` holds any error. `?` converts one (anything with `std::error::Error`, such as a failed `parse`), `"text".into()` makes one, and the game gets the error's own message. `Result<T>` is `Result<T, BevyError>`, and `Result<T, E>` is as usual.
+
+```oxeon
+use bevy::prelude::*;
+
+fn rate(text: &str) -> Result<f32> {
+    let r: f32 = text.parse()?;
+    if r < 0.0 {
+        return Err("negative rate".into());
+    }
+    Ok(r)
+}
+
+fn heal(mut q: Query<&mut Health>) -> Result {
+    let r = rate("0.5")?;
+    for mut h in &mut q {
+        h.current += r;
+    }
+    Ok(())
+}
+```
 
 ## How systems run
 

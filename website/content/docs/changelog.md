@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Bevy's `Result`: with `use bevy::prelude::*`, a system can return `Result` (`Result<(), BevyError>`), and `?` and `into()` turn any error or text into a `BevyError`, whose message the game gets. Type aliases' parameters can have defaults (`type Result<T = (), E = BevyError> = ..`).
 - `std::error::Error` and `Box<dyn Error>`, as in Rust: `?` converts any error into a `Box<dyn Error>`, `into()` turns text into one (`Err("negative".into())`), and `{}`, `{:?}` and `to_string()` show the error it holds. `fn main() -> Result<(), Box<dyn Error>>` works. The library's errors implement `Error`, with Rust's messages (`invalid digit found in string`).
 - `ParseIntError` and `ParseFloatError` are structs with a `kind`, as Rust's: `{:?}` prints `ParseIntError { kind: InvalidDigit }` (it printed `InvalidDigit`), and `e.kind()` says what was wrong.
 - A call's arguments are expected to fit what the call is expected to give, where that holds a `dyn` pointer, as in Rust: `Err(Box::new(e))` where a `Result<_, Box<dyn Error>>` is expected coerces.

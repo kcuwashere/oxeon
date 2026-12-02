@@ -142,7 +142,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A mod's systems run in the order `add_systems` gives (`.chain()`, `.before`, `.after`, then the order they're added), not the order they're written; a cycle is a warning
 - [x] Demo: `cargo run -p oxeon --example regen`
 - [x] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game with its `Display` text (`ModFailureKind::Error`), changes nothing, and the game's policy decides
-- [ ] `bevy::ecs::error::Result` (`-> Result` holding any error; `Box<dyn Error>` is done, M8)
+- [x] `bevy::ecs::error::Result` from `use bevy::prelude::*` (`-> Result` holding any error as a `BevyError`, through `?` and `into()`)
 - [ ] A mod's frame applied all together or not at all: its systems' changes held until its last system returns
 - [x] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
 - [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns

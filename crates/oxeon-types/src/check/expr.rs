@@ -23,10 +23,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .as_ref()
             .is_some_and(|t| !matches!(self.shallow(t), Ty::Unit));
         if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
-            self.call_expected = expected
-                .as_ref()
-                .filter(|t| self.holds_dyn_pointer(t))
-                .map(|t| (e.span, t.clone()));
+            self.call_expected = expected.as_ref().map(|t| (e.span, t.clone()));
         }
         self.branches = expected.filter(|t| self.is_coercion_target(t));
         if matches!(
