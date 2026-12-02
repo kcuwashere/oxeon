@@ -256,7 +256,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Numbers: `checked_*`, `saturating_*`, `overflowing_*`, `wrapping_*`, Euclidean division, `abs_diff`, `ilog2`/`ilog10`, `next_power_of_two`, byte conversions, `from_str_radix`, `total_cmp`, `mul_add`, `TryFrom`/`TryInto` between integers and for your own types
 - [x] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...; ranges as values (`..2`, `1..`, `..`)
 - [x] Text: a `Pattern` trait (`char`, `&str`, `&String`) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
-- [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
+- [x] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap` (as sorted lists and a `Vec`)
 - [ ] Closures as patterns (`s.split(|c: char| c == ',')`), with blanket impls
 - [x] Iterators: `unzip`, `cycle`, `eq`/`ne`, `rposition`
 - [x] Iterators: `IntoIterator` (with blanket impls), so `flatten`, `flat_map`, `zip`, `chain` and `extend` take collections

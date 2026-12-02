@@ -92,8 +92,8 @@ fn what_std_does_not_have_is_an_error() {
         ["unresolved import `std::mem::transmute`"]
     );
     assert_eq!(
-        errors("use std::collections::BTreeMap;\nfn main() {}\n"),
-        ["unresolved import `std::collections::BTreeMap`"]
+        errors("use std::collections::LinkedList;\nfn main() {}\n"),
+        ["unresolved import `std::collections::LinkedList`"]
     );
     // What the compiler knows by name is fine.
     assert!(

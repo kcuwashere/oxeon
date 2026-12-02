@@ -669,6 +669,82 @@ pub mod std {
             pub fn iter(&self) -> Keys<T, bool> {
                 self.map.keys()
             }
+            /// Adds every value of `iter`.
+            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+                for x in iter.into_iter() {
+                    self.insert(x);
+                }
+            }
+            /// The values in this set or `other` (each once).
+            pub fn union<'a>(&'a self, other: &'a HashSet<T>) -> crate::iter::IntoIter<&'a T> {
+                let mut out = crate::Vec::new();
+                for x in self.iter() {
+                    out.push(x);
+                }
+                for x in other.iter() {
+                    if !self.contains(x) {
+                        out.push(x);
+                    }
+                }
+                out.into_iter()
+            }
+            /// The values in both this set and `other`.
+            pub fn intersection<'a>(&'a self, other: &'a HashSet<T>) -> crate::iter::IntoIter<&'a T> {
+                let mut out = crate::Vec::new();
+                for x in self.iter() {
+                    if other.contains(x) {
+                        out.push(x);
+                    }
+                }
+                out.into_iter()
+            }
+            /// The values in this set but not `other`.
+            pub fn difference<'a>(&'a self, other: &'a HashSet<T>) -> crate::iter::IntoIter<&'a T> {
+                let mut out = crate::Vec::new();
+                for x in self.iter() {
+                    if !other.contains(x) {
+                        out.push(x);
+                    }
+                }
+                out.into_iter()
+            }
+            /// The values in one of the sets but not both.
+            pub fn symmetric_difference<'a>(&'a self, other: &'a HashSet<T>) -> crate::iter::IntoIter<&'a T> {
+                let mut out = crate::Vec::new();
+                for x in self.iter() {
+                    if !other.contains(x) {
+                        out.push(x);
+                    }
+                }
+                for x in other.iter() {
+                    if !self.contains(x) {
+                        out.push(x);
+                    }
+                }
+                out.into_iter()
+            }
+            /// Whether every value of this set is in `other`.
+            pub fn is_subset(&self, other: &HashSet<T>) -> bool {
+                for x in self.iter() {
+                    if !other.contains(x) {
+                        return false;
+                    }
+                }
+                true
+            }
+            /// Whether every value of `other` is in this set.
+            pub fn is_superset(&self, other: &HashSet<T>) -> bool {
+                other.is_subset(self)
+            }
+            /// Whether the sets have no value in common.
+            pub fn is_disjoint(&self, other: &HashSet<T>) -> bool {
+                for x in self.iter() {
+                    if other.contains(x) {
+                        return false;
+                    }
+                }
+                true
+            }
         }
 
         /// `pairs.collect::<HashMap<_, _>>()`: a later pair's value
@@ -703,6 +779,609 @@ pub mod std {
                     }
                     first = false;
                     write!(f, "{:?}", v)?;
+                }
+                f.write_str("}")
+            }
+        }
+
+        /// A queue that can grow and shrink at both ends (Rust's `VecDeque`).
+        /// (Adding or taking at the front moves the others along.)
+        pub struct VecDeque<T> {
+            items: crate::Vec<T>,
+        }
+
+        impl<T> VecDeque<T> {
+            pub fn new() -> VecDeque<T> {
+                VecDeque { items: crate::Vec::new() }
+            }
+            pub fn with_capacity(capacity: usize) -> VecDeque<T> {
+                VecDeque { items: crate::Vec::with_capacity(capacity) }
+            }
+            pub fn len(&self) -> usize {
+                self.items.len()
+            }
+            pub fn is_empty(&self) -> bool {
+                self.items.is_empty()
+            }
+            pub fn push_back(&mut self, value: T) {
+                self.items.push(value);
+            }
+            pub fn push_front(&mut self, value: T) {
+                self.items.insert(0, value);
+            }
+            pub fn pop_back(&mut self) -> Option<T> {
+                self.items.pop()
+            }
+            pub fn pop_front(&mut self) -> Option<T> {
+                if self.items.is_empty() {
+                    None
+                } else {
+                    Some(self.items.remove(0))
+                }
+            }
+            pub fn front(&self) -> Option<&T> {
+                self.items.first()
+            }
+            pub fn back(&self) -> Option<&T> {
+                self.items.last()
+            }
+            pub fn front_mut(&mut self) -> Option<&mut T> {
+                self.items.first_mut()
+            }
+            pub fn back_mut(&mut self) -> Option<&mut T> {
+                self.items.last_mut()
+            }
+            pub fn get(&self, index: usize) -> Option<&T> {
+                self.items.get(index)
+            }
+            pub fn get_mut(&mut self, index: usize) -> Option<&mut T> {
+                self.items.get_mut(index)
+            }
+            pub fn contains(&self, x: &T) -> bool where T: PartialEq {
+                self.items.contains(x)
+            }
+            pub fn clear(&mut self) {
+                self.items.clear();
+            }
+            pub fn truncate(&mut self, len: usize) {
+                self.items.truncate(len);
+            }
+            pub fn retain<F: FnMut(&T) -> bool>(&mut self, keep: F) {
+                self.items.retain(keep);
+            }
+            pub fn iter(&self) -> crate::iter::Iter<T> {
+                self.items.iter()
+            }
+            pub fn iter_mut(&mut self) -> crate::iter::IterMut<T> {
+                self.items.iter_mut()
+            }
+            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+                self.items.extend(iter);
+            }
+            /// The values, in order, as one slice.
+            pub fn make_contiguous(&mut self) -> &mut [T] {
+                self.items.as_mut_slice()
+            }
+            pub fn swap(&mut self, a: usize, b: usize) {
+                self.items.swap(a, b);
+            }
+        }
+
+        impl<T> crate::Default for VecDeque<T> {
+            fn default() -> VecDeque<T> {
+                VecDeque::new()
+            }
+        }
+
+        impl<T> crate::IntoIterator for VecDeque<T> {
+            type Item = T;
+            type IntoIter = crate::iter::IntoIter<T>;
+            fn into_iter(self) -> crate::iter::IntoIter<T> {
+                self.items.into_iter()
+            }
+        }
+
+        impl<T> crate::FromIterator<T> for VecDeque<T> {
+            fn from_iter<I: crate::Iterator<Item = T>>(iter: I) -> VecDeque<T> {
+                VecDeque { items: crate::Vec::from_iter(iter) }
+            }
+        }
+
+        impl<T> crate::From<crate::Vec<T>> for VecDeque<T> {
+            fn from(items: crate::Vec<T>) -> VecDeque<T> {
+                VecDeque { items: items }
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for VecDeque<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.items)
+            }
+        }
+
+        /// A queue that gives its largest value first (Rust's `BinaryHeap`).
+        pub struct BinaryHeap<T> {
+            items: crate::Vec<T>,
+        }
+
+        impl<T: Ord> BinaryHeap<T> {
+            pub fn new() -> BinaryHeap<T> {
+                BinaryHeap { items: crate::Vec::new() }
+            }
+            pub fn len(&self) -> usize {
+                self.items.len()
+            }
+            pub fn is_empty(&self) -> bool {
+                self.items.is_empty()
+            }
+            /// The largest value.
+            pub fn peek(&self) -> Option<&T> {
+                self.items.first()
+            }
+            pub fn push(&mut self, value: T) {
+                self.items.push(value);
+                let mut i = self.items.len() - 1;
+                while i > 0 {
+                    let parent = (i - 1) / 2;
+                    if self.items[i] <= self.items[parent] {
+                        break;
+                    }
+                    self.items.swap(i, parent);
+                    i = parent;
+                }
+            }
+            /// Takes the largest value.
+            pub fn pop(&mut self) -> Option<T> {
+                let n = self.items.len();
+                if n == 0 {
+                    return None;
+                }
+                self.items.swap(0, n - 1);
+                let top = self.items.pop();
+                let n = self.items.len();
+                let mut i = 0;
+                loop {
+                    let (l, r) = (2 * i + 1, 2 * i + 2);
+                    let mut largest = i;
+                    if l < n && self.items[l] > self.items[largest] {
+                        largest = l;
+                    }
+                    if r < n && self.items[r] > self.items[largest] {
+                        largest = r;
+                    }
+                    if largest == i {
+                        break;
+                    }
+                    self.items.swap(i, largest);
+                    i = largest;
+                }
+                top
+            }
+            pub fn clear(&mut self) {
+                self.items.clear();
+            }
+            /// The values in no particular order.
+            pub fn iter(&self) -> crate::iter::Iter<T> {
+                self.items.iter()
+            }
+            pub fn into_vec(self) -> crate::Vec<T> {
+                self.items
+            }
+            /// The values, smallest first.
+            pub fn into_sorted_vec(self) -> crate::Vec<T> {
+                let mut v = self.items;
+                v.sort();
+                v
+            }
+            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+                for x in iter.into_iter() {
+                    self.push(x);
+                }
+            }
+        }
+
+        impl<T: Ord> crate::Default for BinaryHeap<T> {
+            fn default() -> BinaryHeap<T> {
+                BinaryHeap::new()
+            }
+        }
+
+        impl<T: Ord> crate::FromIterator<T> for BinaryHeap<T> {
+            fn from_iter<I: crate::Iterator<Item = T>>(mut iter: I) -> BinaryHeap<T> {
+                let mut h = BinaryHeap::new();
+                while let Some(x) = iter.next() {
+                    h.push(x);
+                }
+                h
+            }
+        }
+
+        impl<T: Ord> crate::From<crate::Vec<T>> for BinaryHeap<T> {
+            fn from(items: crate::Vec<T>) -> BinaryHeap<T> {
+                let mut h: BinaryHeap<T> = BinaryHeap::new();
+                h.extend(items);
+                h
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for BinaryHeap<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.items)
+            }
+        }
+
+        /// A map kept in key order (Rust's `BTreeMap`): iterating gives the
+        /// entries from the smallest key. (A sorted list: finding is
+        /// quick, adding moves the entries after it along.)
+        pub struct BTreeMap<K, V> {
+            entries: crate::Vec<(K, V)>,
+        }
+
+        impl<K: Ord, V> BTreeMap<K, V> {
+            pub fn new() -> BTreeMap<K, V> {
+                BTreeMap { entries: crate::Vec::new() }
+            }
+            /// Where `key` is (`Ok`), or would go (`Err`).
+            fn find(&self, key: &K) -> crate::Result<usize, usize> {
+                let (mut lo, mut hi) = (0, self.entries.len());
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    if self.entries[mid].0 < *key {
+                        lo = mid + 1;
+                    } else if self.entries[mid].0 > *key {
+                        hi = mid;
+                    } else {
+                        return Ok(mid);
+                    }
+                }
+                Err(lo)
+            }
+            pub fn len(&self) -> usize {
+                self.entries.len()
+            }
+            pub fn is_empty(&self) -> bool {
+                self.entries.is_empty()
+            }
+            pub fn clear(&mut self) {
+                self.entries.clear();
+            }
+            /// Adds or replaces `key`'s value, giving back the old one.
+            pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+                match self.find(&key) {
+                    Ok(i) => Some(crate::std::mem::replace(&mut self.entries[i].1, value)),
+                    Err(i) => {
+                        self.entries.insert(i, (key, value));
+                        None
+                    }
+                }
+            }
+            pub fn get(&self, key: &K) -> Option<&V> {
+                match self.find(key) {
+                    Ok(i) => Some(&self.entries[i].1),
+                    Err(_) => None,
+                }
+            }
+            pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+                match self.find(key) {
+                    Ok(i) => Some(&mut self.entries[i].1),
+                    Err(_) => None,
+                }
+            }
+            pub fn contains_key(&self, key: &K) -> bool {
+                self.find(key).is_ok()
+            }
+            pub fn remove(&mut self, key: &K) -> Option<V> {
+                match self.find(key) {
+                    Ok(i) => Some(self.entries.remove(i).1),
+                    Err(_) => None,
+                }
+            }
+            /// `key`'s place, to fill: `*map.entry(k).or_insert(0) += 1`.
+            pub fn entry(&mut self, key: K) -> BTreeEntry<'_, K, V> {
+                BTreeEntry { map: self, key: key }
+            }
+            pub fn first_key_value(&self) -> Option<(&K, &V)> {
+                match self.entries.first() {
+                    Some(e) => Some((&e.0, &e.1)),
+                    None => None,
+                }
+            }
+            pub fn last_key_value(&self) -> Option<(&K, &V)> {
+                match self.entries.last() {
+                    Some(e) => Some((&e.0, &e.1)),
+                    None => None,
+                }
+            }
+            pub fn pop_first(&mut self) -> Option<(K, V)> {
+                if self.entries.is_empty() {
+                    None
+                } else {
+                    Some(self.entries.remove(0))
+                }
+            }
+            pub fn pop_last(&mut self) -> Option<(K, V)> {
+                self.entries.pop()
+            }
+            pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut keep: F) {
+                let mut i = 0;
+                while i < self.entries.len() {
+                    let e = &mut self.entries[i];
+                    if keep(&e.0, &mut e.1) {
+                        i += 1;
+                    } else {
+                        self.entries.remove(i);
+                    }
+                }
+            }
+            /// The entries, from the smallest key.
+            pub fn iter(&self) -> BTreeIter<'_, K, V> {
+                BTreeIter { entries: &self.entries, i: 0 }
+            }
+            /// The keys, smallest first.
+            pub fn keys(&self) -> BTreeKeys<'_, K, V> {
+                BTreeKeys { entries: &self.entries, i: 0 }
+            }
+            /// The values, by their keys' order.
+            pub fn values(&self) -> BTreeValues<'_, K, V> {
+                BTreeValues { entries: &self.entries, i: 0 }
+            }
+            pub fn extend<I: crate::IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+                for (k, v) in iter.into_iter() {
+                    self.insert(k, v);
+                }
+            }
+        }
+
+        /// A `BTreeMap` key's place, from `entry`.
+        pub struct BTreeEntry<'a, K, V> {
+            map: &'a mut BTreeMap<K, V>,
+            key: K,
+        }
+
+        impl<'a, K: Ord, V> BTreeEntry<'a, K, V> {
+            /// The value, after putting `default` there if there was none.
+            pub fn or_insert(self, default: V) -> &'a mut V {
+                let map = self.map;
+                let i = match map.find(&self.key) {
+                    Ok(i) => i,
+                    Err(i) => {
+                        map.entries.insert(i, (self.key, default));
+                        i
+                    }
+                };
+                &mut map.entries[i].1
+            }
+            /// The value, after putting `make()` there if there was none.
+            pub fn or_insert_with<F: FnOnce() -> V>(self, make: F) -> &'a mut V {
+                let map = self.map;
+                let i = match map.find(&self.key) {
+                    Ok(i) => i,
+                    Err(i) => {
+                        map.entries.insert(i, (self.key, make()));
+                        i
+                    }
+                };
+                &mut map.entries[i].1
+            }
+            /// The value, after putting its default there if there was none.
+            pub fn or_default(self) -> &'a mut V where V: crate::Default {
+                self.or_insert_with(|| V::default())
+            }
+            pub fn key(&self) -> &K {
+                &self.key
+            }
+        }
+
+        pub struct BTreeIter<'a, K, V> {
+            entries: &'a crate::Vec<(K, V)>,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for BTreeIter<'a, K, V> {
+            type Item = (&'a K, &'a V);
+            fn next(&mut self) -> Option<(&'a K, &'a V)> {
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                if self.i >= entries.len() {
+                    return None;
+                }
+                let e: &'a (K, V) = &entries[self.i];
+                self.i += 1;
+                Some((&e.0, &e.1))
+            }
+        }
+
+        pub struct BTreeKeys<'a, K, V> {
+            entries: &'a crate::Vec<(K, V)>,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for BTreeKeys<'a, K, V> {
+            type Item = &'a K;
+            fn next(&mut self) -> Option<&'a K> {
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                if self.i >= entries.len() {
+                    return None;
+                }
+                let e: &'a (K, V) = &entries[self.i];
+                self.i += 1;
+                Some(&e.0)
+            }
+        }
+
+        pub struct BTreeValues<'a, K, V> {
+            entries: &'a crate::Vec<(K, V)>,
+            i: usize,
+        }
+
+        impl<'a, K, V> crate::Iterator for BTreeValues<'a, K, V> {
+            type Item = &'a V;
+            fn next(&mut self) -> Option<&'a V> {
+                let entries: &'a crate::Vec<(K, V)> = self.entries;
+                if self.i >= entries.len() {
+                    return None;
+                }
+                let e: &'a (K, V) = &entries[self.i];
+                self.i += 1;
+                Some(&e.1)
+            }
+        }
+
+        impl<K: Ord, V> crate::Default for BTreeMap<K, V> {
+            fn default() -> BTreeMap<K, V> {
+                BTreeMap::new()
+            }
+        }
+
+        impl<K: Ord, V> crate::IntoIterator for BTreeMap<K, V> {
+            type Item = (K, V);
+            type IntoIter = crate::iter::IntoIter<(K, V)>;
+            fn into_iter(self) -> crate::iter::IntoIter<(K, V)> {
+                self.entries.into_iter()
+            }
+        }
+
+        impl<K: Ord, V> crate::FromIterator<(K, V)> for BTreeMap<K, V> {
+            fn from_iter<I: crate::Iterator<Item = (K, V)>>(mut iter: I) -> BTreeMap<K, V> {
+                let mut m = BTreeMap::new();
+                while let Some((k, v)) = iter.next() {
+                    m.insert(k, v);
+                }
+                m
+            }
+        }
+
+        impl<K: Ord + super::fmt::Debug, V: super::fmt::Debug> super::fmt::Debug for BTreeMap<K, V> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("{")?;
+                let mut first = true;
+                for (k, v) in self.iter() {
+                    if !first {
+                        f.write_str(", ")?;
+                    }
+                    first = false;
+                    write!(f, "{:?}: {:?}", k, v)?;
+                }
+                f.write_str("}")
+            }
+        }
+
+        /// A set kept in order (Rust's `BTreeSet`): iterating gives the
+        /// values from the smallest.
+        pub struct BTreeSet<T> {
+            items: crate::Vec<T>,
+        }
+
+        impl<T: Ord> BTreeSet<T> {
+            pub fn new() -> BTreeSet<T> {
+                BTreeSet { items: crate::Vec::new() }
+            }
+            /// Where `value` is (`Ok`), or would go (`Err`).
+            fn find(&self, value: &T) -> crate::Result<usize, usize> {
+                let (mut lo, mut hi) = (0, self.items.len());
+                while lo < hi {
+                    let mid = (lo + hi) / 2;
+                    if self.items[mid] < *value {
+                        lo = mid + 1;
+                    } else if self.items[mid] > *value {
+                        hi = mid;
+                    } else {
+                        return Ok(mid);
+                    }
+                }
+                Err(lo)
+            }
+            pub fn len(&self) -> usize {
+                self.items.len()
+            }
+            pub fn is_empty(&self) -> bool {
+                self.items.is_empty()
+            }
+            /// Adds `value`: `false` if it was already there.
+            pub fn insert(&mut self, value: T) -> bool {
+                match self.find(&value) {
+                    Ok(_) => false,
+                    Err(i) => {
+                        self.items.insert(i, value);
+                        true
+                    }
+                }
+            }
+            pub fn contains(&self, value: &T) -> bool {
+                self.find(value).is_ok()
+            }
+            pub fn remove(&mut self, value: &T) -> bool {
+                match self.find(value) {
+                    Ok(i) => {
+                        self.items.remove(i);
+                        true
+                    }
+                    Err(_) => false,
+                }
+            }
+            pub fn clear(&mut self) {
+                self.items.clear();
+            }
+            pub fn first(&self) -> Option<&T> {
+                self.items.first()
+            }
+            pub fn last(&self) -> Option<&T> {
+                self.items.last()
+            }
+            pub fn pop_first(&mut self) -> Option<T> {
+                if self.items.is_empty() {
+                    None
+                } else {
+                    Some(self.items.remove(0))
+                }
+            }
+            pub fn pop_last(&mut self) -> Option<T> {
+                self.items.pop()
+            }
+            /// The values, smallest first.
+            pub fn iter(&self) -> crate::iter::Iter<T> {
+                self.items.iter()
+            }
+            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+                for x in iter.into_iter() {
+                    self.insert(x);
+                }
+            }
+        }
+
+        impl<T: Ord> crate::IntoIterator for BTreeSet<T> {
+            type Item = T;
+            type IntoIter = crate::iter::IntoIter<T>;
+            fn into_iter(self) -> crate::iter::IntoIter<T> {
+                self.items.into_iter()
+            }
+        }
+
+        impl<T: Ord> crate::Default for BTreeSet<T> {
+            fn default() -> BTreeSet<T> {
+                BTreeSet::new()
+            }
+        }
+
+        impl<T: Ord> crate::FromIterator<T> for BTreeSet<T> {
+            fn from_iter<I: crate::Iterator<Item = T>>(mut iter: I) -> BTreeSet<T> {
+                let mut s = BTreeSet::new();
+                while let Some(x) = iter.next() {
+                    s.insert(x);
+                }
+                s
+            }
+        }
+
+        impl<T: Ord + super::fmt::Debug> super::fmt::Debug for BTreeSet<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("{")?;
+                let mut first = true;
+                for x in self.iter() {
+                    if !first {
+                        f.write_str(", ")?;
+                    }
+                    first = false;
+                    write!(f, "{:?}", x)?;
                 }
                 f.write_str("}")
             }

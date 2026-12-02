@@ -17,7 +17,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](/book/strings/)).
 - **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
-- **`Vec`, `HashMap` and `HashSet` are the collections so far**: no `BTreeMap`, `VecDeque` or `BinaryHeap` yet. A map's `{:?}` and iteration order are unspecified, as in Rust.
+- **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
 ## Printing
