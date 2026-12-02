@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Open-ended ranges are iterators: `for i in 5..`, `(1..).take(3)`, `(0u64..).step_by(2)`. Past the type's largest value it wraps, as all integer arithmetic does.
 - Lifetime bounds: `fn f<'a: 'b, 'b>(a: &'a str, b: &'b str) -> &'b str { a }` (or `where 'a: 'b`) compiles, as in Rust, and a caller's borrow passed for `'a` then lasts as long as the result.
 - Parse errors at the mistake: a missing `;` at a line's end is reported right after the expression, with a fix that adds it; an unclosed `{` points at the brace, and at a `}` whose indentation suggests where one is missing; a mismatched closing delimiter points at where it was opened.
 - New errors, as in Rust: an unknown method on text (`"a".foo()`, as on numbers and collections already), calling what isn't a function (E0618), an integer literal out of its type's range (`let d: u8 = 300;`, `overflowing_literals`), and an `if` without `else` used as a value (E0317).

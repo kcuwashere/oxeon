@@ -565,6 +565,12 @@ impl<T: Step> Iterator for Range<T> {
     }
 }
 
+/// `start..`: every value from `start` on, as long as it's taken.
+impl<T: Step> Iterator for RangeFrom<T> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> { Some(self.start.step()) }
+}
+
 impl<T: Step> DoubleEndedIterator for Range<T> {
     type Item = T;
     fn next_back(&mut self) -> Option<T> {
