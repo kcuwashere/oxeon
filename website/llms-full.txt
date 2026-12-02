@@ -1,7 +1,7 @@
 # Oxeon documentation
 
 Source: https://oxeon.dev/ . This file is generated from the pages of oxeon.dev, for AI tools and offline reading.
-Version: Oxeon 0.0.12 (the `oxeon` crates), VS Code extension 0.0.12. Repository: https://github.com/kcuwashere/oxeon
+Version: Oxeon 0.0.13 (the `oxeon` crates), VS Code extension 0.0.12. Repository: https://github.com/kcuwashere/oxeon
 
 Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
 
@@ -201,7 +201,7 @@ The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lex
 
 **Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.
 
-# Documentation (Oxeon 0.0.12)
+# Documentation (Oxeon 0.0.13)
 
 ## Introduction to Oxeon
 
@@ -270,7 +270,7 @@ Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` 
 
 ```sh
 cargo add bevy@0.20
-cargo add oxeon@0.0.12
+cargo add oxeon@0.0.13
 ```
 
 Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
@@ -382,7 +382,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 ### Hot reload
 
-Enable the `hot-reload` feature (`cargo add oxeon@0.0.12 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.13 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
 ### Give editors the game's types
 
@@ -2052,7 +2052,7 @@ Everything a mod can reach is listed here. It has no file system, network or oth
 
 ### Runtime configuration
 
-`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.12`):
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.13`):
 
 ```rust
 use oxeon_runtime::RuntimeConfig;
@@ -2459,9 +2459,9 @@ What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-run
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-### Unreleased
+### 0.0.13 (VS Code extension 0.0.12)
 
-Merged, not yet released:
+A security release: upgrade if your game loads mods compiled ahead of time (`.wasm`) from anyone you don't trust.
 
 - Security: the layouts the game copies values by are checked once, when a mod loads, into a type (`oxeon_compiler::layout::Layouts`) that the code copying values takes, with views of bytes checked to be the right size: none of it can be handed unchecked layouts or bytes. This closes two gaps in the checks of a mod compiled ahead of time: two different layouts with one name (one was checked, the other used, and could contain itself), and layouts nesting wide, which made the game take forever to load the mod. Layouts with a field of an unknown type are refused too.
 - **Breaking:** `ModType::value` takes the mod's `&Layouts` and returns an `Option` (`None` if the bytes are too few), and `ModTypes::layouts` returns `Option<&Layouts>`.
