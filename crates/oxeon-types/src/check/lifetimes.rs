@@ -44,6 +44,43 @@ impl Tables<'_> {
             self.lifetimes(&p.ty, &mut in_positions);
         }
         let single = !self_ref && in_positions.len() == 1;
+        // What each lifetime outlives, from `<'a: 'b>` and `where 'a: 'b`.
+        let mut outlives: Vec<(String, String)> = Vec::new();
+        for p in &sig.generics.params {
+            if let ast::GenericParam::Lifetime { lifetime, bounds } = p {
+                outlives.extend(
+                    bounds
+                        .iter()
+                        .map(|b| (lifetime.name.clone(), b.name.clone())),
+                );
+            }
+        }
+        for w in &sig.generics.where_clause {
+            if let ast::WherePredicate::Lifetime {
+                lifetime, bounds, ..
+            } = w
+            {
+                outlives.extend(
+                    bounds
+                        .iter()
+                        .map(|b| (lifetime.name.clone(), b.name.clone())),
+                );
+            }
+        }
+        // `l` and every lifetime it outlives, transitively.
+        let outlived = |l: &str| -> Vec<String> {
+            let mut out = vec![l.to_owned()];
+            let mut i = 0;
+            while i < out.len() {
+                for (a, b) in &outlives {
+                    if *a == out[i] && !out.contains(b) {
+                        out.push(b.clone());
+                    }
+                }
+                i += 1;
+            }
+            out
+        };
         inputs
             .iter()
             .enumerate()
@@ -51,7 +88,10 @@ impl Tables<'_> {
                 None => true,
                 // A `'static` borrow can go anywhere.
                 Some(Some(l)) if l == "'static" => true,
-                Some(Some(l)) => output.iter().any(|o| o.as_deref() == Some(l.as_str())),
+                // `'a`, or a lifetime it outlives (`'a: 'b`).
+                Some(Some(l)) => outlived(l)
+                    .iter()
+                    .any(|m| output.iter().any(|o| o.as_deref() == Some(m.as_str()))),
                 Some(None) => {
                     let is_self = self_ref && i == 0;
                     output.iter().any(Option::is_none) && (is_self || single)

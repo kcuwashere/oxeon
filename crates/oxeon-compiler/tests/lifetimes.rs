@@ -150,3 +150,25 @@ fn borrows_stored_through_mut_references() {
                }\n";
     assert_eq!(run(src), "q 2\n");
 }
+
+/// `'a: 'b` (in the parameters or `where`) lets a result of lifetime `'b`
+/// borrow a parameter of lifetime `'a`; then a caller's borrow passed for
+/// `'a` lasts as long as the result.
+#[test]
+fn outlives_bounds() {
+    let src = "fn f<'a: 'b, 'b>(a: &'a str, _b: &'b str) -> &'b str { a }\n\
+               fn g<'a, 'b>(a: &'a str, _b: &'b str) -> &'b str where 'a: 'b { a }\n\
+               fn main() { println!(\"{} {}\", f(\"x\", \"y\"), g(\"p\", \"q\")); }\n";
+    assert_eq!(run(src), "x p\n");
+    assert_eq!(
+        errors("fn h<'a, 'b>(a: &'a str, _b: &'b str) -> &'b str { a }\nfn main() {}\n"),
+        ["the result borrows `a`, but the signature doesn't say it can"]
+    );
+    assert_eq!(
+        errors(
+            "fn f<'a: 'b, 'b>(a: &'a str, _b: &'b str) -> &'b str { a }\n\
+             fn main() { let r; { let s = String::from(\"x\"); r = f(&s, \"y\"); } println!(\"{}\", r); }\n"
+        ),
+        ["`s` does not live long enough"]
+    );
+}

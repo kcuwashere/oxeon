@@ -114,4 +114,4 @@ Different from Rust, for now:
 
 ## Not yet
 
-Lifetime bounds (`'a: 'b`, `T: 'a`) and higher-ranked ones (`for<'a>`) aren't checked, and a struct's own lifetimes aren't compared between its fields and its uses beyond what a function's signature says.
+`'a: 'b` lets a result of lifetime `'b` borrow a parameter of lifetime `'a`. `T: 'a` and higher-ranked bounds (`for<'a>`) are accepted without a check of their own: what they borrow is followed conservatively, as for closures.
