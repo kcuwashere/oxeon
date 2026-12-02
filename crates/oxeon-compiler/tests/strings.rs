@@ -181,3 +181,26 @@ fn comparing_and_matching() {
          [Player { name: \"Amy\", tag: \"a\" }, Player { name: \"Zed\", tag: \"z\" }]\ntrue\n"
     );
 }
+
+/// Byte strings: `b"hi\n"` (a `&[u8; N]`), raw `br"..."`, any byte with
+/// `\xNN`, and as an `io::Write`'s input.
+#[test]
+fn byte_strings() {
+    let out = run(r#"
+use std::io::Write;
+fn main() {
+    let a = b"hi\n";
+    let raw = br"a\b";
+    let bin: &[u8] = b"\xff\x00A";
+    let mut out: Vec<u8> = Vec::new();
+    out.write_all(b"ok ").unwrap();
+    out.write_all(a).unwrap();
+    println!("{:?} {} {:?} {:?} {}", a, a.len(), raw, bin, String::from_utf8(out).unwrap());
+    println!("{}", b"abc" == b"abc");
+}
+"#);
+    assert_eq!(
+        out,
+        "[104, 105, 10] 3 [97, 92, 98] [255, 0, 65] ok hi\n\ntrue\n"
+    );
+}

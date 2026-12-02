@@ -251,6 +251,11 @@ impl Builder<'_> {
                     .ok_or("uses a string literal it can't read")?;
                 Ok(self.rvalue_temp(ty, Rvalue::StrLit(text)))
             }
+            ExprKind::Lit(lit) if lit.kind == LitKind::ByteStr => {
+                let bytes = oxeon_syntax::lit::unescape_bytes(&lit.text)
+                    .ok_or("uses a byte string it can't read")?;
+                Ok(self.rvalue_temp(ty, Rvalue::BytesLit(bytes)))
+            }
             ExprKind::Lit(lit) => self.lit(lit, ty),
             ExprKind::Paren(inner) => self.expr(inner),
             ExprKind::Path(path) => self.path(path, &ty),

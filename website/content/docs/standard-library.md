@@ -172,7 +172,7 @@ info!("{s:?} {before:?} {cooldown:?}");
 
 ## Reading and writing bytes
 
-`std::io` has Rust's `Read` (`read`, `read_to_end`, `read_to_string`, `read_exact`), `BufRead` (`read_line`, `lines`) and `Write` (`write`, `flush`, `write_all`), `Write` for `Vec<u8>`, `Cursor` over a `Vec<u8>`, `&[u8]` or `String`, and `io::Error` (`new`, `other`, `kind`, `ErrorKind`) with `io::Result`. The program's own input and output and files come with the operating system's part of `std`, for programs. Not yet: `write!` to an `io::Write`, and byte-string literals (`b"text"`).
+`std::io` has Rust's `Read` (`read`, `read_to_end`, `read_to_string`, `read_exact`), `BufRead` (`read_line`, `lines`) and `Write` (`write`, `flush`, `write_all`), `Write` for `Vec<u8>`, `Cursor` over a `Vec<u8>`, `&[u8]` or `String`, and `io::Error` (`new`, `other`, `kind`, `ErrorKind`) with `io::Result`. The program's own input and output and files come with the operating system's part of `std`, for programs. Byte strings (`b"text\n"`, `br"raw"`, any byte with `\xNN`) are `&[u8; N]`, as in Rust. Not yet: `write!` to an `io::Write`.
 
 ## Rc, Cell and RefCell
 

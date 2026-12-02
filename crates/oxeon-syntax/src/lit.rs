@@ -42,6 +42,45 @@ pub fn unescape_char(text: &str) -> Option<char> {
     }
 }
 
+/// The bytes of a byte-string literal like `b"a\xff"` or `br"raw"`.
+pub fn unescape_bytes(text: &str) -> Option<Vec<u8>> {
+    let text = text.strip_prefix('b')?;
+    if text.starts_with('r') {
+        return unescape_str(text).map(String::into_bytes);
+    }
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = Vec::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\\' {
+            let mut buf = [0; 4];
+            out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            continue;
+        }
+        match chars.next()? {
+            'n' => out.push(b'\n'),
+            't' => out.push(b'\t'),
+            'r' => out.push(b'\r'),
+            '0' => out.push(0),
+            '\\' => out.push(b'\\'),
+            '\'' => out.push(b'\''),
+            '"' => out.push(b'"'),
+            // `\xff`: any byte.
+            'x' => {
+                let hex: String = chars.by_ref().take(2).collect();
+                out.push(u8::from_str_radix(&hex, 16).ok()?);
+            }
+            '\n' => {
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(out)
+}
+
 /// The text of a string literal like `"a\tb"`, `r"C:\path"` or `r#"..."#`.
 pub fn unescape_str(text: &str) -> Option<String> {
     if let Some(raw) = text.strip_prefix('r') {

@@ -1282,7 +1282,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
             LitKind::Char => Ty::Char,
             LitKind::Byte => Ty::Int(IntTy::U8),
             LitKind::Str => Ty::Ref(false, Box::new(Ty::Str)),
-            LitKind::ByteStr => Ty::Unknown,
+            // `b"hi"`: a `&[u8; 2]`.
+            LitKind::ByteStr => match oxeon_syntax::lit::unescape_bytes(&lit.text) {
+                Some(bytes) => Ty::Ref(
+                    false,
+                    Box::new(Ty::Array(Box::new(Ty::Int(IntTy::U8)), bytes.len() as u64)),
+                ),
+                None => Ty::Unknown,
+            },
         }
     }
 }
