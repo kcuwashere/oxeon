@@ -535,6 +535,7 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
     };
     collect.visit_file(file);
     tables.close_bounds();
+    tables.own_len = own_len.unwrap_or(u32::MAX);
     check_bodies(file, &tables, own_len, None)
 }
 
@@ -758,6 +759,7 @@ pub fn check_on(
         collect.visit_item(item);
     }
     tables.close_bounds();
+    tables.own_len = own_len.unwrap_or(u32::MAX);
     check_bodies(file, &tables, own_len, Some(library))
 }
 
@@ -811,6 +813,8 @@ struct Tables<'a> {
     /// Generic parameters bounded by `Fn(A, B) -> C` (or `FnMut`,
     /// `FnOnce`): the argument and result types.
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
+    /// Where the program's own code ends: labels only point into it.
+    own_len: u32,
     /// The traits (defined in the file) each generic parameter is bounded by,
     /// with their supertraits ([`Tables::close_bounds`]).
     trait_bounds: HashMap<DefId, Vec<DefId>>,
@@ -1021,6 +1025,11 @@ struct FnCx<'t, 'a> {
     expected_closure: Option<(Vec<Ty>, Ty)>,
     diagnostics: Vec<Diagnostic>,
     ret: Ty,
+    /// The return type as written, for a label at it.
+    ret_span: Option<Span>,
+    /// What set the type a value is being compared with: a label at it
+    /// for a mismatch (the return type, a `let`'s annotation, a parameter).
+    cause: Option<(Span, String)>,
     loops: Vec<LoopCx>,
     diverges: bool,
 }

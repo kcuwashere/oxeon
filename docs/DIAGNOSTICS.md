@@ -137,7 +137,7 @@ Notes that can't be followed are removed: an operator note only suggests impleme
 
 1. UI tests, so each step after it is tested as seen; error codes and Rust's summary in the CLI.
 2. Per-function stages, and borrow-checking what can't be compiled yet (done: what the file doesn't define is opaque to the borrow checker; MIR that can't be built at all still skips its function).
-3. Labels for mismatched types, argument counts and the three borrow errors.
+3. Labels for mismatched types, argument counts and the three borrow errors (done: the annotation, return type, parameter, field and first branch; the function's definition; where a value is borrowed or moved, and where a borrow is used later).
 4. The error type, and one error per span.
 5. Parser: missing `;`, unclosed and mismatched delimiters, recovery.
 6. Fixes for the common conversions, `mut`, `.clone()`, match arms and struct fields; removing advice that can't be followed.

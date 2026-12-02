@@ -800,6 +800,19 @@ impl Checker<'_> {
             }
         }
 
+        // Every use of a local, by where it is: where a borrow is used later.
+        let mut uses: Vec<(Span, Local)> = accesses
+            .values()
+            .flatten()
+            .filter(|a| a.kind != AccessKind::Write)
+            .map(|a| (a.span, a.place.local))
+            .collect();
+        uses.sort_by_key(|(s, _)| s.start);
+        let used_later = |after: Span, holders: &HashSet<Local>| -> Option<Span> {
+            uses.iter()
+                .find(|(s, l)| s.start >= after.end && holders.contains(l))
+                .map(|(s, _)| *s)
+        };
         let mut locs: Vec<&Loc> = accesses.keys().collect();
         locs.sort();
         for loc in locs {
@@ -841,10 +854,13 @@ impl Checker<'_> {
                             format!("cannot use `{what}` because it was mutably borrowed")
                         }
                     };
-                    let d = Diagnostic::error(message, a.span)
+                    let mut d = Diagnostic::error(message, a.span)
                         .with_code("borrow_conflict")
                         .with_label(loan.span, format!("`{what}` is borrowed here"))
                         .with_note("the borrow lasts until the reference's last use");
+                    if let Some(later) = used_later(a.span, &carriers[l]) {
+                        d = d.with_label(later, "the borrow is used later here");
+                    }
                     self.error(d);
                 }
             }
@@ -882,8 +898,14 @@ impl Checker<'_> {
                     continue;
                 }
                 let what = self.describe(&Place::local(*local));
+                let later = used_later(*end, &carriers[l]);
+                let mut d =
+                    Diagnostic::error(format!("`{what}` does not live long enough"), loan.span);
+                if let Some(later) = later {
+                    d = d.with_label(later, "the borrow is used later here");
+                }
                 self.error(
-                    Diagnostic::error(format!("`{what}` does not live long enough"), loan.span)
+                    d
                         .with_code("E0597")
                         .with_label(*end, format!("`{what}` is dropped here, while still borrowed"))
                         .with_note(format!("the borrow is used later, after the end of the block `{what}` is declared in"))

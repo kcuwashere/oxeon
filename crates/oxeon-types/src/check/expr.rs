@@ -811,7 +811,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         if matches!(self.shallow(&then_ty), Ty::Never) {
                             else_ty
                         } else {
+                            // `if c { 1 } else { "a" }`: the first branch
+                            // said which type.
+                            let first = then.tail().map_or(then.span, |t| t.span);
+                            self.cause = Some((first, "expected because of this".to_owned()));
                             self.coerce(&else_ty, &then_ty, span);
+                            self.cause = None;
                             then_ty
                         }
                     }
@@ -971,7 +976,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Some(v) => self.expr_expecting(v, &ret),
                     None => Ty::Unit,
                 };
+                self.cause = self.return_cause();
                 self.coerce(&t, &ret, value.as_ref().map_or(Span::default(), |v| v.span));
+                self.cause = None;
                 Ty::Never
             }
             ExprKind::Closure(c) => self.closure(c, e.span),

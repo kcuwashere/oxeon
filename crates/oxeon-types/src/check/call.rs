@@ -86,22 +86,37 @@ impl<'t, 'a> FnCx<'t, 'a> {
         } else {
             &params[..]
         };
-        if params.len() != args.len() {
+        let wrong_count = params.len() != args.len();
+        let defined = self.t.res.def(def).name_span;
+        let ours = defined.start < self.t.own_len;
+        if wrong_count {
             let n = params.len();
-            self.diagnostics.push(
-                Diagnostic::error(
-                    format!(
-                        "this {} takes {n} argument{} but {} {} supplied",
-                        if is_method { "method" } else { "function" },
-                        if n == 1 { "" } else { "s" },
-                        args.len(),
-                        if args.len() == 1 { "was" } else { "were" }
-                    ),
-                    span,
-                )
-                .with_code("wrong_argument_count"),
-            );
+            let mut d = Diagnostic::error(
+                format!(
+                    "this {} takes {n} argument{} but {} {} supplied",
+                    if is_method { "method" } else { "function" },
+                    if n == 1 { "" } else { "s" },
+                    args.len(),
+                    if args.len() == 1 { "was" } else { "were" }
+                ),
+                span,
+            )
+            .with_code("wrong_argument_count");
+            if ours {
+                d = d.with_label(
+                    defined,
+                    format!("`{}` is defined here", self.t.res.def(def).name),
+                );
+            }
+            self.diagnostics.push(d);
         }
+        // Each parameter as written, for a label at it.
+        let param_spans: Vec<Span> = self
+            .t
+            .fns
+            .get(&def)
+            .map(|i| i.sig.params.iter().map(|p| p.ty.span).collect())
+            .unwrap_or_default();
         // Parameters whose type is a generic with an `Fn` bound: a closure
         // argument gets the bound's signature.
         let skip = usize::from(is_method && has_self);
@@ -134,8 +149,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             let t = self.expr(arg);
             self.expected_closure = None;
-            if let Some(p) = params.get(i) {
+            // (With the wrong number of arguments, which is which isn't
+            // known: that error says enough.)
+            if let Some(p) = params.get(i)
+                && !wrong_count
+            {
+                self.cause = param_spans
+                    .get(i)
+                    .filter(|s| ours && s.start < self.t.own_len)
+                    .map(|s| (*s, "the parameter's type".to_owned()));
                 self.coerce(&t, p, arg.span);
+                self.cause = None;
             }
             // The closure's signature decides the bound's types (`U` in
             // `map<U, F: FnOnce(T) -> U>`).

@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Errors point at their cause: a mismatched type at the annotation, the return type, the parameter, the field or the first `if` branch that said which type; a wrong number of arguments at the function's definition (and only that error, not one per argument); a borrow conflict at where the borrow is used later too.
 - Borrow errors aren't hidden any more: every function that type-checked is borrow-checked, whatever errors other functions have, and so is a function using something the file doesn't define (a game's name in a mod). Formatting macros borrow their arguments, so a moved value printed is "borrow of moved value", as in Rust.
 - Lifetimes in signatures: what a call returns borrows only what its signature's lifetimes (written, or elided by Rust's rules) say, so `fn first_word(s: &str) -> &str { s.split(' ').next().unwrap_or("") }` compiles. A borrow can't outlive its variable (E0597), stored through a `&mut` argument (`v.push(&s)`) too. A function's body is checked against its lifetimes (returning a parameter the return type's lifetime doesn't name is an error), and a result with nothing to borrow from is E0106.
 - `let x;` then `x = ..` once: the first assignment initializes it, without `mut`. Fixed: it was "cannot assign twice". Using it before it's assigned on every path is E0381.

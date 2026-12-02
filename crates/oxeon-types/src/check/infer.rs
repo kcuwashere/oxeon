@@ -231,13 +231,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
         };
         if certain(&e, self) && certain(&a, self) {
             let (es, as_) = (self.describe(&e), self.describe(&a));
-            self.diagnostics.push(
-                Diagnostic::error(
-                    format!("mismatched types: expected `{es}`, found `{as_}`"),
-                    span,
-                )
-                .with_code("mismatched_types"),
-            );
+            let mut d = Diagnostic::error(
+                format!("mismatched types: expected `{es}`, found `{as_}`"),
+                span,
+            )
+            .with_code("mismatched_types");
+            if let Some((at, text)) = self.cause.clone() {
+                d = d.with_label(at, text);
+            }
+            self.diagnostics.push(d);
         }
     }
 }

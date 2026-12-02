@@ -112,11 +112,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
             match declared.iter().find(|(n, _)| *n == f.name.name) {
                 Some((_, ty)) => {
                     let ty = ty.clone();
+                    // A label at the field's declaration, if it's ours.
+                    self.cause = self
+                        .t
+                        .res
+                        .defs
+                        .iter()
+                        .find(|d| {
+                            d.kind == DefKind::Field
+                                && d.parent == Some(def)
+                                && d.name == f.name.name
+                        })
+                        .map(|d| d.decl)
+                        .filter(|s| s.start < self.t.own_len)
+                        .map(|s| (s, format!("`{}` is declared here", f.name.name)));
                     self.coerce(
                         &value_ty,
                         &ty,
                         f.value.as_ref().map_or(f.name.span, |v| v.span),
                     );
+                    self.cause = None;
                 }
                 None if matches!(info.fields, Fields::Named(_)) => {
                     let names: Vec<String> = declared.iter().map(|(n, _)| n.clone()).collect();
