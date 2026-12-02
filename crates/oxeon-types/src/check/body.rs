@@ -226,6 +226,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             call_type_args: Vec::new(),
             operator_methods: Vec::new(),
             overloaded_derefs: Vec::new(),
+            io_writes: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
             dyn_coercions: Vec::new(),
@@ -495,6 +496,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 u.defs.push(def);
             }
         }
+        // `write!` into an `io::Write`: the text's bytes, written whole.
+        if !self.io_writes.is_empty() {
+            u.defs.extend(
+                self.t
+                    .primitive(&Ty::Str)
+                    .and_then(|p| self.t.method(p, "as_bytes")),
+            );
+            u.defs.extend(
+                self.t
+                    .res
+                    .lang(LangItem::IoWrite)
+                    .and_then(|w| self.t.method(w, "write_all")),
+            );
+        }
         // A value made a `dyn Trait`: its method table holds all the
         // trait's methods (`type_id` for `dyn Any`).
         for (_, _, tr) in &self.dyn_coercions {
@@ -656,6 +671,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         out.operator_methods
             .extend(self.operator_methods.iter().copied());
+        for (span, ty) in &self.io_writes {
+            out.io_writes.insert(*span, self.finalize(ty));
+        }
         for (span, steps) in &self.overloaded_derefs {
             let steps = steps.iter().map(|t| self.finalize(t)).collect();
             out.overloaded_derefs.insert(*span, steps);

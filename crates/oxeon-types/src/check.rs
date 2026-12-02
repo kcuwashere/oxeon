@@ -451,6 +451,9 @@ pub struct TypeckResults {
     /// method name's: the types from the outermost to what the last step
     /// gives (`[Rc<String>, String]`).
     pub overloaded_derefs: HashMap<Span, Vec<Ty>>,
+    /// `write!(w, ..)` into an `io::Write`, by `w`'s span: its type (behind
+    /// references), whose `write_all` takes the text's bytes.
+    pub io_writes: HashMap<Span, Ty>,
     /// `x.clone()` calls that copy the value as `#[derive(Clone)]` would
     /// (numbers, tuples, and types that derive `Clone`), by the call's
     /// span. The call's type is the clone's.
@@ -987,6 +990,7 @@ struct FnCx<'t, 'a> {
     call_type_args: Vec<(Span, Vec<Ty>)>,
     operator_methods: Vec<(Span, DefId)>,
     overloaded_derefs: Vec<(Span, Vec<Ty>)>,
+    io_writes: Vec<(Span, Ty)>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,

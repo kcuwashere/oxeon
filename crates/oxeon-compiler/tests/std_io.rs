@@ -78,3 +78,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "6\n\"one two\\n\" \"three\\r\\nfour five six\\n\" 29\nhi there\nfailed to fill whole buffer UnexpectedEof | Err(Custom { kind: InvalidData, error: \"not a number: x\" }) entity not found\n12\n"
     );
 }
+
+/// `write!` and `writeln!` into an `io::Write` (a `Vec<u8>`, a `Cursor`, a
+/// generic `W: Write`) give an `io::Result<()>`, beside `fmt::Write`'s.
+#[test]
+fn write_macro_into_io() {
+    let out = run(r#"
+use std::fmt::Write as _;
+use std::io::{self, Cursor, Write};
+fn report<W: Write>(w: &mut W, n: i32) -> io::Result<()> {
+    writeln!(w, "n = {n}")?;
+    write!(w, "{}", n * 2)?;
+    Ok(())
+}
+fn main() -> io::Result<()> {
+    let mut out: Vec<u8> = Vec::new();
+    report(&mut out, 3)?;
+    write!(out, "!")?;
+    let mut c = Cursor::new(Vec::new());
+    writeln!(c, "{:>4}", 7)?;
+    let mut s = String::new();
+    write!(s, "text {}", 1).unwrap();
+    println!("{:?} {:?} {}", String::from_utf8(out).unwrap(), String::from_utf8(c.into_inner()).unwrap(), s);
+    Ok(())
+}
+"#);
+    assert_eq!(out, "\"n = 3\\n6!\" \"   7\\n\" text 1\n");
+}

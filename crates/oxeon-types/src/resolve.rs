@@ -140,6 +140,9 @@ pub struct Reference {
 pub enum LangItem {
     /// `Default`.
     Default,
+    /// `std::io::Write` and `std::io::Error`.
+    IoWrite,
+    IoError,
     /// `Deref` and `DerefMut`.
     Deref,
     DerefMut,
@@ -190,6 +193,8 @@ impl LangItem {
     /// Each lang item and the name the library gives it in `#[lang = ".."]`.
     pub const ALL: &[(&'static str, LangItem)] = &[
         ("default", LangItem::Default),
+        ("io_write", LangItem::IoWrite),
+        ("io_error", LangItem::IoError),
         ("deref", LangItem::Deref),
         ("deref_mut", LangItem::DerefMut),
         ("option", LangItem::Option),

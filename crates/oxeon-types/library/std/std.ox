@@ -1870,6 +1870,7 @@ pub mod std {
         }
 
         /// A failure to read or write: its kind, and perhaps a message.
+        #[lang = "io_error"]
         pub struct Error {
             kind: ErrorKind,
             message: Option<crate::String>,
@@ -2027,6 +2028,8 @@ pub mod std {
         }
 
         /// A place bytes go (Rust's `Write`): implement `write` and `flush`.
+        /// `write!(w, ..)` and `writeln!` write to one.
+        #[lang = "io_write"]
         pub trait Write {
             /// Writes some of `buf`: how many bytes.
             fn write(&mut self, buf: &[u8]) -> Result<usize>;

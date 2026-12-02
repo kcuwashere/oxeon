@@ -1032,6 +1032,42 @@ impl Builder<'_> {
                     Rvalue::Ref(false, text_place),
                 );
                 let s = self.as_str(r)?;
+                // Into an `io::Write`: its `write_all` of the text's bytes.
+                if let Some(w) = self.types.io_writes.get(&dest.span).cloned() {
+                    let w = self.types.normalize(&w.subst(&self.subst));
+                    let dest_ty = self.ty(dest)?;
+                    let dest = if matches!(dest_ty, Ty::Ref(..)) {
+                        let mut place = self.place_or_temp(dest)?;
+                        let mut t = dest_ty;
+                        while let Ty::Ref(_, inner) = t {
+                            place.projection.push(Projection::Deref);
+                            t = *inner;
+                        }
+                        self.rvalue_temp(
+                            Ty::Ref(true, Box::new(w.clone())),
+                            Rvalue::Ref(true, place),
+                        )
+                    } else {
+                        let place = self.place(dest)?;
+                        self.rvalue_temp(
+                            Ty::Ref(true, Box::new(w.clone())),
+                            Rvalue::Ref(true, place),
+                        )
+                    };
+                    let u8s = Ty::Ref(false, Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))));
+                    let str_def = self
+                        .res
+                        .defs
+                        .iter()
+                        .position(|d| d.kind == DefKind::Primitive && d.name == "str")
+                        .map(|i| DefId(i as u32))
+                        .ok_or("uses `str`, which is missing")?;
+                    let as_bytes = self.method_of(str_def, "as_bytes")?;
+                    let bytes = self.call_with(as_bytes, Vec::new(), vec![s], u8s);
+                    let io_write = self.lang(LangItem::IoWrite, "io::Write")?;
+                    let write_all = self.method_of(io_write, "write_all")?;
+                    return Ok(self.call_with(write_all, vec![w], vec![dest, bytes], ty));
+                }
                 let formatter = self.lang(LangItem::Formatter, "fmt::Formatter")?;
                 let dest_ty = self.ty(dest)?;
                 let mut inner = &dest_ty;
