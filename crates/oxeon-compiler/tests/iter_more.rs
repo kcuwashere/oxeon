@@ -211,3 +211,16 @@ fn main() { println!("{} {}", total(vec![1, 2]), total(1..4)); }
 "#);
     assert_eq!(out, "3 6\n");
 }
+
+/// `chain`'s `Item = Self::Item` bound decides `iter::empty()`'s items.
+#[test]
+fn empty_item_from_its_chain() {
+    let out = run(r#"
+fn main() {
+    let n = std::iter::once(1).chain(std::iter::empty()).count();
+    let v: Vec<i32> = vec![2].into_iter().chain(std::iter::empty()).collect();
+    println!("{n} {:?}", v);
+}
+"#);
+    assert_eq!(out, "1 [2]\n");
+}
