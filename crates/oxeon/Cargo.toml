@@ -26,6 +26,9 @@ oxeon-diagnostics.workspace = true
 serde = { workspace = true, features = ["derive"] }
 
 [dev-dependencies]
+# The example mods, compiled by rustc into their games (`--native`).
+bevy = { workspace = true, features = ["std", "bevy_log"] }
+rand.workspace = true
 bevy_math.workspace = true
 serde_json.workspace = true
 bevy_transform.workspace = true

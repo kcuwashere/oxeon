@@ -6,8 +6,14 @@ use std::process::Command;
 
 /// What the example prints.
 fn run(name: &str) -> String {
+    run_with(name, &[])
+}
+
+/// What the example prints, run with `args`.
+fn run_with(name: &str, args: &[&str]) -> String {
     let out = Command::new(env!("CARGO"))
-        .args(["run", "--quiet", "--example", name])
+        .args(["run", "--quiet", "--example", name, "--"])
+        .args(args)
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()
         .expect("cargo runs");
@@ -64,5 +70,59 @@ fn every_example_mod_has_its_game() {
                 "`{stem}.ox` has no game: add `examples/{stem}.rs`"
             );
         }
+    }
+}
+
+/// Every mod is Rust too: each game compiles its mod with rustc as one of its
+/// modules (`#[path = ".."] mod ..;`), and `--native` runs that in place of
+/// the `.ox` file. The two print the same.
+#[test]
+fn every_example_mod_runs_as_rust() {
+    for name in ["commands", "changes", "poison", "tiers", "option"] {
+        let modded: String = run(name)
+            .lines()
+            .filter(|l| !l.starts_with("Loaded "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        assert_eq!(run_with(name, &["--native"]), modded, "{name}");
+    }
+    // A mod starts a few frames after the game, so what depends on time
+    // differs: the game's `Hit`s pile up before the mod reads them, and the
+    // ECS example moves by elapsed time. What they do is the same.
+    let out = run_with("messages", &["--native"]);
+    assert!(out.contains("Scored { total: 10 }"), "{out}");
+    let out = run_with("ecs", &["--native"]);
+    assert!(out.contains("frame 3: (0.0, 0.0) (2.0, "), "{out}");
+    // The docs' mods: the game's units and the score match; the spawner's
+    // minions are random.
+    let out = run_with("docs_game", &["--native"]);
+    assert!(
+        out.contains("unit: 34.5 / 100.0")
+            && out.contains("unit: 30.0 / 40.0")
+            && out.contains("score: 20"),
+        "{out}"
+    );
+}
+
+/// Every mod on the examples page is a module of its game, compiled by rustc
+/// with it (`regen` runs for seconds, so it's built here but not run).
+#[test]
+fn every_example_mod_is_a_module_of_its_game() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("examples");
+    for entry in std::fs::read_dir(dir.join("assets/mods")).unwrap() {
+        let path = entry.unwrap().path();
+        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        // `spin` never returns, and `broken` doesn't compile: they show
+        // what the game does when a mod goes wrong.
+        if path.extension().is_none_or(|e| e != "ox") || ["spin", "broken"].contains(&stem) {
+            continue;
+        }
+        let game = std::fs::read_to_string(dir.join(format!("{stem}.rs"))).unwrap();
+        assert!(
+            game.contains(&format!("#[path = \"assets/mods/{stem}.ox\"]")),
+            "`{stem}.rs` doesn't compile `{stem}.ox` as a module"
+        );
     }
 }

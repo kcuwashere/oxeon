@@ -1,6 +1,10 @@
-// Regenerates health over time. `Health`, `Regen` and `Time` come from the
-// game; edit the rate and run the demo again (or use `--features hot-reload`
-// and edit it while the demo runs).
+// Regenerates health over time. `Health` and `Regen` come from the game,
+// `Time` from Bevy; edit the rate and run the demo again (or use
+// `--features hot-reload` and edit it while the demo runs).
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+
 fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
     for (mut hp, regen) in &mut q {
         if hp.current < hp.max {

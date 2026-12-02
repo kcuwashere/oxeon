@@ -13,7 +13,7 @@ slug = "mods"
 title = "Mods that run today"
 summary = "Complete Oxeon mods that run in a Bevy game today: health regeneration, Commands, query filters, resources, messages, components defined by a mod, enums, closures, and what happens when a mod loops forever or has a type error."
 status = "works"
-works = "Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all."
+works = "Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all. Each mod is Rust too: its game compiles it with rustc as one of its modules, and runs it that way with `--native`."
 files = [
   "crates/oxeon/examples/assets/mods/regen.ox",
   "crates/oxeon/examples/assets/mods/commands.ox",

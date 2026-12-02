@@ -80,6 +80,10 @@
 <h2 id="regeneration-faster-when-low">Regeneration, faster when low</h2>
 <figure class="code-window code-small" aria-label="regen.ox"><div class="code-bar"><span class="code-file">regen.ox</span></div>
 <pre><code><span class="c">// regen.ox: from the Oxeon docs' practical examples.</span>
+<span class="k">use</span> bevy::prelude::*;
+
+<span class="k">use</span> <span class="k">crate</span>::{<span class="t">Health</span>, <span class="t">Regen</span>};
+
 <span class="k">fn</span> <span class="f">regen</span>(time: <span class="t">Res</span>&lt;<span class="t">Time</span>&gt;, <span class="k">mut</span> q: <span class="t">Query</span>&lt;(&amp;<span class="k">mut</span> <span class="t">Health</span>, &amp;<span class="t">Regen</span>)&gt;) {
     <span class="k">for</span> (<span class="k">mut</span> hp, regen) <span class="k">in</span> &amp;<span class="k">mut</span> q {
         <span class="k">let</span> missing = hp.max - hp.current;
@@ -87,7 +91,11 @@
             <span class="k">continue</span>;
         }
         <span class="c">// Twice as fast below a quarter of the maximum.</span>
-        <span class="k">let</span> rate = <span class="k">if</span> hp.current &lt; hp.max * <span class="n">0.25</span> { regen.per_sec * <span class="n">2.0</span> } <span class="k">else</span> { regen.per_sec };
+        <span class="k">let</span> rate = <span class="k">if</span> hp.current &lt; hp.max * <span class="n">0.25</span> {
+            regen.per_sec * <span class="n">2.0</span>
+        } <span class="k">else</span> {
+            regen.per_sec
+        };
         hp.current = (hp.current + rate * time.<span class="f">delta_secs</span>()).<span class="f">min</span>(hp.max);
     }
 }
@@ -101,6 +109,10 @@
 <p>The mod keeps its own state in a resource, and spawns an entity every few seconds, up to a limit.</p>
 <figure class="code-window code-small" aria-label="spawner.ox"><div class="code-bar"><span class="code-file">spawner.ox</span></div>
 <pre><code><span class="c">// spawner.ox: from the Oxeon docs' practical examples.</span>
+<span class="k">use</span> bevy::prelude::*;
+
+<span class="k">use</span> <span class="k">crate</span>::{<span class="t">Health</span>, <span class="t">Regen</span>};
+
 <span class="a">#[derive(Resource, Default)]</span>
 <span class="k">struct</span> <span class="t">Spawner</span> {
     wait: <span class="t">f32</span>,
@@ -133,6 +145,10 @@
 <figure class="code-window code-small" aria-label="poison.ox"><div class="code-bar"><span class="code-file">poison.ox</span></div>
 <pre><code><span class="c">// poison.ox: from the Oxeon docs' practical examples. Every unit is</span>
 <span class="c">// poisoned for five seconds; the mod counts the damage as score.</span>
+<span class="k">use</span> bevy::prelude::*;
+
+<span class="k">use</span> <span class="k">crate</span>::{<span class="t">Health</span>, <span class="t">Hit</span>, <span class="t">Score</span>};
+
 <span class="a">#[derive(Component)]</span>
 <span class="k">struct</span> <span class="t">Poisoned</span> {
     per_sec: <span class="t">f32</span>,
@@ -145,7 +161,11 @@
 }
 
 <span class="c">/// Poison hurts for as long as it lasts, then wears off.</span>
-<span class="k">fn</span> <span class="f">poison</span>(time: <span class="t">Res</span>&lt;<span class="t">Time</span>&gt;, <span class="k">mut</span> q: <span class="t">Query</span>&lt;(&amp;<span class="k">mut</span> <span class="t">Health</span>, &amp;<span class="k">mut</span> <span class="t">Poisoned</span>)&gt;, <span class="k">mut</span> hits: <span class="t">MessageWriter</span>&lt;<span class="t">Hit</span>&gt;) {
+<span class="k">fn</span> <span class="f">poison</span>(
+    time: <span class="t">Res</span>&lt;<span class="t">Time</span>&gt;,
+    <span class="k">mut</span> q: <span class="t">Query</span>&lt;(&amp;<span class="k">mut</span> <span class="t">Health</span>, &amp;<span class="k">mut</span> <span class="t">Poisoned</span>)&gt;,
+    <span class="k">mut</span> hits: <span class="t">MessageWriter</span>&lt;<span class="t">Hit</span>&gt;,
+) {
     <span class="k">let</span> dt = time.<span class="f">delta_secs</span>();
     <span class="k">for</span> (<span class="k">mut</span> hp, <span class="k">mut</span> p) <span class="k">in</span> &amp;<span class="k">mut</span> q {
         <span class="k">if</span> p.left &lt;= <span class="n">0.0</span> {
@@ -168,7 +188,10 @@
 <span class="c">// Every unit starts poisoned, for five seconds.</span>
 <span class="k">fn</span> <span class="f">infect</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, q: <span class="t">Query</span>&lt;<span class="t">Entity</span>, (<span class="t">With</span>&lt;<span class="t">Health</span>&gt;, <span class="t">Without</span>&lt;<span class="t">Poisoned</span>&gt;)&gt;) {
     <span class="k">for</span> e <span class="k">in</span> &amp;q {
-        commands.<span class="f">entity</span>(e).<span class="f">insert</span>(<span class="t">Poisoned</span> { per_sec: <span class="n">2.0</span>, left: <span class="n">5.0</span> });
+        commands.<span class="f">entity</span>(e).<span class="f">insert</span>(<span class="t">Poisoned</span> {
+            per_sec: <span class="n">2.0</span>,
+            left: <span class="n">5.0</span>,
+        });
     }
 }
 

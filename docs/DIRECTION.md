@@ -34,7 +34,7 @@ Oxeon's edge is everything else: mods define components and resources at runtime
 
 ## Where things stand (December 2026)
 
-- **Mods look like Rust but aren't checked against it.** Nothing tests that a mod compiles with `rustc`. A mod uses the game's types (`Health`) and Bevy's (`Query`, `Commands`) without a `use`, because the game's bindings bring them in. So a mod's file isn't a Rust module as it stands.
+- **Mods are checked against Rust.** A mod may import what it uses as a module of the game would (`use bevy::prelude::*;`, `use crate::Health;`); the bindings bring them in when it doesn't. Every example game compiles its mod with `rustc` as one of its modules and runs it that way with `--native`, and the tests compare the two. Unknown paths into other crates (`use bevy::prelude::Nope;`) aren't errors in a mod yet: only `rustc` catches them.
 - **The runtime has no Bevy in it.** `oxeon-runtime` runs a module in Wasmtime or a browser, with fuel, memory limits and capabilities. Only the `oxeon` crate (the plugin) depends on Bevy.
 - **The compiler does.** Bevy's ECS is built into the compiler:
   - `oxeon-types`: `Ty::Query`, and `SystemParam` rules in resolution and checking;

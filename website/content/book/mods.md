@@ -52,6 +52,29 @@ A mod is a Bevy asset. The game loads one by spawning an `OxeonMod` with a handl
 
 The plugin compiles the mod and calls its `plugin` function. From then on, the mod's systems run with the game's. If the mod doesn't compile, the errors are logged with the source line, as rustc prints them, and the game goes on without it.
 
+## A mod is Rust too
+
+A mod can import what it uses, as a module of the game would: Bevy's names from `bevy::prelude`, and the game's types from `crate`, which is the game.
+
+```oxeon
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+```
+
+In a mod, these imports are optional. With them, the file is also a Rust module of the game, and moving it into the game takes no changes: include it with `mod` (or move the file into `src/`) and add its `plugin` function as a plugin.
+
+```rust
+#[path = "../assets/mods/regen.ox"]
+mod regen;
+
+app.add_plugins(regen::plugin);
+```
+
+Every example game in Oxeon's repository does this with its mod. With `--native`, the game runs the mod compiled by rustc in place of the `.ox` file (`cargo run -p oxeon --example commands -- --native`), and the tests check that both print the same.
+
+One thing changes when a mod moves into the game. A mod's `Startup` systems run when it loads, after the game's own `Startup` systems. In the game, they run alongside the game's. A mod's `Startup` system that expects the game's entities to exist then needs the game to spawn them first, in `PreStartup` for example, as the docs' example game does.
+
 ## Writing mods in an editor
 
 The language server shows a mod's errors as you type, and it needs the game's types for that. For a mod inside the game's Rust crate (in `assets/mods/`, for example), it reads them from the game's source, with nothing to set up. For mods elsewhere, the game writes its bindings to a file the editor finds (see [Installation and setup](/docs/latest/installation/#give-editors-the-games-types)).
@@ -60,6 +83,7 @@ The [playground](/play/) works the same way: it's a small Bevy game running in t
 
 ## Summary
 
-- A game exposes components, resources and messages to mods. A mod uses them by name.
+- A game exposes components, resources and messages to mods. A mod uses them by name, or imports them from `crate` as a module of the game would.
+- A mod with its imports is a Rust module of the game too, and moves into the game unchanged.
 - A mod is an `.ox` file with `pub fn plugin(app: &mut App)`, which registers its systems.
 - The game loads mods as assets and compiles them itself. A mod that doesn't compile is left out.

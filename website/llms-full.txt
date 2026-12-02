@@ -164,8 +164,8 @@ The [examples](https://oxeon.dev/examples/) show what code using these features 
 
 ## How Oxeon differs from Rust
 
-- **A subset of Rust.** Oxeon's syntax is a strict subset of Rust's. A mod that sticks to the core language and the mod API is meant to also compile as a native Bevy plugin, through the `oxeon-shim` crate.
-- **The game's types come from bindings.** A mod doesn't declare or import the game's components. It uses them by name, and the compiler gets their definitions from the game's type registry.
+- **A subset of Rust.** Oxeon's syntax is a strict subset of Rust's. A mod that imports Bevy's names (`use bevy::prelude::*;`) and the game's types (`use crate::Health;`) is also a Rust module of the game: the example games compile each of their mods with rustc, and run it that way with `--native`.
+- **The game's types come from bindings.** A mod doesn't declare the game's components. It uses them by name or imports them from `crate`, and the compiler gets their definitions from the game's type registry.
 - **No crates.** A mod can't depend on crates from crates.io or link native code. Everything it can reach is the language, its prelude and what the game exposes.
 - **Panics don't unwind.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going.
 - **Wrapping arithmetic.** Integer overflow wraps, as in Rust's release builds, rather than panicking as in debug builds.
@@ -2340,6 +2340,10 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>, mods: Res<ModsToLoad>
 ```rust
 // crates/oxeon/examples/assets/mods/docs/regen.ox
 // regen.ox: from the Oxeon docs' practical examples.
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+
 fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
     for (mut hp, regen) in &mut q {
         let missing = hp.max - hp.current;
@@ -2347,7 +2351,11 @@ fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
             continue;
         }
         // Twice as fast below a quarter of the maximum.
-        let rate = if hp.current < hp.max * 0.25 { regen.per_sec * 2.0 } else { regen.per_sec };
+        let rate = if hp.current < hp.max * 0.25 {
+            regen.per_sec * 2.0
+        } else {
+            regen.per_sec
+        };
         hp.current = (hp.current + rate * time.delta_secs()).min(hp.max);
     }
 }
@@ -2364,6 +2372,10 @@ The mod keeps its own state in a resource, and spawns an entity every few second
 ```rust
 // crates/oxeon/examples/assets/mods/docs/spawner.ox
 // spawner.ox: from the Oxeon docs' practical examples.
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+
 #[derive(Resource, Default)]
 struct Spawner {
     wait: f32,
@@ -2399,6 +2411,10 @@ Every unit is poisoned for five seconds. One system sends `Hit` messages for the
 // crates/oxeon/examples/assets/mods/docs/poison.ox
 // poison.ox: from the Oxeon docs' practical examples. Every unit is
 // poisoned for five seconds; the mod counts the damage as score.
+use bevy::prelude::*;
+
+use crate::{Health, Hit, Score};
+
 #[derive(Component)]
 struct Poisoned {
     per_sec: f32,
@@ -2411,7 +2427,11 @@ struct Stats {
 }
 
 /// Poison hurts for as long as it lasts, then wears off.
-fn poison(time: Res<Time>, mut q: Query<(&mut Health, &mut Poisoned)>, mut hits: MessageWriter<Hit>) {
+fn poison(
+    time: Res<Time>,
+    mut q: Query<(&mut Health, &mut Poisoned)>,
+    mut hits: MessageWriter<Hit>,
+) {
     let dt = time.delta_secs();
     for (mut hp, mut p) in &mut q {
         if p.left <= 0.0 {
@@ -2434,7 +2454,10 @@ fn tally(mut hits: MessageReader<Hit>, mut stats: ResMut<Stats>, mut score: ResM
 // Every unit starts poisoned, for five seconds.
 fn infect(mut commands: Commands, q: Query<Entity, (With<Health>, Without<Poisoned>)>) {
     for e in &q {
-        commands.entity(e).insert(Poisoned { per_sec: 2.0, left: 5.0 });
+        commands.entity(e).insert(Poisoned {
+            per_sec: 2.0,
+            left: 5.0,
+        });
     }
 }
 
@@ -2463,6 +2486,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- A mod is Rust too: it can import what it uses as a module of the game would (`use bevy::prelude::*;`, `use crate::Health;`, where `crate` is the game), and then it moves into the game unchanged. Every example game compiles its mod with rustc as one of its modules (`#[path = "..ox"] mod ..;`), and runs it that way with `--native` (`cargo run -p oxeon --example commands -- --native`); the tests check that both print the same. The example mods import what they use, and `messages.ox` declares its message as Bevy needs (`#[derive(Message)]`, `add_message`).
 - Fixed: a method of an impl on a reference (`impl Q for &i32`, `impl L for &String`) got the reference itself as its `&self`, not a reference to it, and read the wrong memory: `(&x).q()` gave 0, and a generic call with `T = &String` read garbage. `fs::read_to_string(&path)` with a `String` path crashed with an out-of-bounds access through it. Called directly, by value or through a generic parameter, such methods now get what Rust gives them.
 - `std::fs` takes any reference to a path, as Rust's `AsRef<Path>` does: `&str`, `String`, `&String`, `&&str`, ... (`fs::read_to_string(&name)`). Trait impls for every reference to a type that has the trait (`impl<T: Tr + ?Sized> Tr for &T`) work.
 - Security: the layouts the game copies values by are checked once, when a mod loads, into a type (`oxeon_compiler::layout::Layouts`) that the code copying values takes, with views of bytes checked to be the right size: none of it can be handed unchecked layouts or bytes. This closes two gaps in the checks of a mod compiled ahead of time: two different layouts with one name (one was checked, the other used, and could contain itself), and layouts nesting wide, which made the game take forever to load the mod. Layouts with a field of an unknown type are refused too.
@@ -5497,6 +5521,29 @@ A mod is a Bevy asset. The game loads one by spawning an `OxeonMod` with a handl
 
 The plugin compiles the mod and calls its `plugin` function. From then on, the mod's systems run with the game's. If the mod doesn't compile, the errors are logged with the source line, as rustc prints them, and the game goes on without it.
 
+### A mod is Rust too
+
+A mod can import what it uses, as a module of the game would: Bevy's names from `bevy::prelude`, and the game's types from `crate`, which is the game.
+
+```rust
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+```
+
+In a mod, these imports are optional. With them, the file is also a Rust module of the game, and moving it into the game takes no changes: include it with `mod` (or move the file into `src/`) and add its `plugin` function as a plugin.
+
+```rust
+#[path = "../assets/mods/regen.ox"]
+mod regen;
+
+app.add_plugins(regen::plugin);
+```
+
+Every example game in Oxeon's repository does this with its mod. With `--native`, the game runs the mod compiled by rustc in place of the `.ox` file (`cargo run -p oxeon --example commands -- --native`), and the tests check that both print the same.
+
+One thing changes when a mod moves into the game. A mod's `Startup` systems run when it loads, after the game's own `Startup` systems. In the game, they run alongside the game's. A mod's `Startup` system that expects the game's entities to exist then needs the game to spawn them first, in `PreStartup` for example, as the docs' example game does.
+
 ### Writing mods in an editor
 
 The language server shows a mod's errors as you type, and it needs the game's types for that. For a mod inside the game's Rust crate (in `assets/mods/`, for example), it reads them from the game's source, with nothing to set up. For mods elsewhere, the game writes its bindings to a file the editor finds (see [Installation and setup](https://oxeon.dev/docs/latest/installation/#give-editors-the-games-types)).
@@ -5505,7 +5552,8 @@ The [playground](https://oxeon.dev/play/) works the same way: it's a small Bevy 
 
 ### Summary
 
-- A game exposes components, resources and messages to mods. A mod uses them by name.
+- A game exposes components, resources and messages to mods. A mod uses them by name, or imports them from `crate` as a module of the game would.
+- A mod with its imports is a Rust module of the game too, and moves into the game unchanged.
 - A mod is an `.ox` file with `pub fn plugin(app: &mut App)`, which registers its systems.
 - The game loads mods as assets and compiles them itself. A mod that doesn't compile is left out.
 
@@ -5875,7 +5923,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 - **No `unsafe`, no raw pointers, no FFI.** Everything a program can do goes through the sandbox.
 - **The operating system only as far as it's granted.** A program has `std::env`, `std::io::stdin`, `std::fs` and the clocks only when its `Oxeon.toml` (or `oxeon run`'s options) grants them; there's no `std::net`, `std::thread` or `std::process`. A mod reaches the outside only through the game (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
 - **Random numbers come from the host**, through `rand::random` and friends, which are always in scope.
-- **Mods name the game's types without importing them.** The game's exposed components, resources and messages, Bevy's math types and `Time` are in scope in every mod.
+- **Mods can name the game's types without importing them.** The game's exposed components, resources and messages, Bevy's math types and `Time` are in scope in every mod. A mod can also import them as a module of the game would (`use bevy::prelude::*;`, `use crate::Health;`), and then it compiles with rustc as part of the game too (see [Mods](https://oxeon.dev/book/mods/#a-mod-is-rust-too)).
 
 ### Types
 
@@ -5981,7 +6029,7 @@ The [playground](https://oxeon.dev/play/) runs the compiler, the language server
 
 Page: https://oxeon.dev/examples/mods/
 
-Status: Works today. Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all.
+Status: Works today. Every mod on this page runs in Bevy today, in the game shown with it. Each pair is a Cargo example (`cargo run -p oxeon --example commands`), and Oxeon's tests run them all. Each mod is Rust too: its game compiles it with rustc as one of its modules, and runs it that way with `--native`.
 
 Each mod comes with the game it runs in: the **Oxeon** tab is the mod, and the **Rust** tab is the Bevy app that loads it. In each game, `Health`, `Regen`, `Score`, `Hit` and `Scored` are the game's own types. It makes components and resources available to mods with `app.expose_to_mods::<T>()`, and message types with `app.expose_message_to_mods::<M>()`, then loads the mod by spawning `OxeonMod` with an asset handle. These games are headless and print what happens; in a game with a window, `DefaultPlugins` replaces their plugins.
 
@@ -6024,9 +6072,13 @@ The `loop` never exits. Each call into a mod gets a fuel budget, so this one run
 ### crates/oxeon/examples/assets/mods/regen.ox
 
 ```rust
-// Regenerates health over time. `Health`, `Regen` and `Time` come from the
-// game; edit the rate and run the demo again (or use `--features hot-reload`
-// and edit it while the demo runs).
+// Regenerates health over time. `Health` and `Regen` come from the game,
+// `Time` from Bevy; edit the rate and run the demo again (or use
+// `--features hot-reload` and edit it while the demo runs).
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+
 fn regen(time: Res<Time>, mut q: Query<(&mut Health, &Regen)>) {
     for (mut hp, regen) in &mut q {
         if hp.current < hp.max {
@@ -6052,6 +6104,7 @@ pub fn plugin(app: &mut App) {
 //! ```sh
 //! cargo run -p oxeon --example regen
 //! cargo run -p oxeon --example regen --features hot-reload   # edit the mod while it runs
+//! cargo run -p oxeon --example regen -- --native               # the mod compiled by rustc
 //! ```
 
 use std::time::Duration;
@@ -6080,7 +6133,11 @@ struct Regen {
 #[derive(Component)]
 struct Name(&'static str);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/regen.ox"]
+mod regen_mod;
+
+fn setup(mut commands: Commands) {
     commands.spawn((
         Name("knight"),
         Health {
@@ -6104,6 +6161,9 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
             max: 10.0,
         },
     ));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/regen.ox")));
 }
 
@@ -6130,30 +6190,36 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 30.0)),
-            LogPlugin::default(),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin {
-                // Editors read this to know the game's types in the mods.
-                bindings_file: Some(
-                    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                        .join("examples/assets/oxeon-bindings.ox"),
-                ),
-                ..Default::default()
-            },
-        ))
-        .expose_to_mods::<Health>()
-        .expose_to_mods::<Regen>()
-        .add_systems(Startup, setup)
-        .add_systems(Update, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(1.0 / 30.0)),
+        LogPlugin::default(),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin {
+            // Editors read this to know the game's types in the mods.
+            bindings_file: Some(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("examples/assets/oxeon-bindings.ox"),
+            ),
+            ..Default::default()
+        },
+    ))
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Regen>()
+    .add_systems(Startup, setup)
+    .add_systems(Update, report);
+    if native {
+        app.add_plugins(regen_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 
@@ -6162,6 +6228,10 @@ fn main() -> AppExit {
 ```rust
 // Spawns, damages and despawns entities: `Commands`, query filters and
 // `Entity`.
+use bevy::prelude::*;
+
+use crate::{Health, Regen};
+
 fn spawn_wave(mut commands: Commands) {
     commands.spawn((Health(3.0), Regen { per_sec: 0.0 }));
     commands.spawn(Health(1.0)).insert(Regen { per_sec: 5.0 });
@@ -6196,7 +6266,11 @@ pub fn plugin(app: &mut App) {
 //!
 //! ```sh
 //! cargo run -p oxeon --example commands
+//! cargo run -p oxeon --example commands -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -6218,28 +6292,36 @@ struct Regen {
     per_sec: f32,
 }
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/commands.ox"]
+mod commands_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/commands.ox")));
 }
 
 /// Prints what happened to the mod, then everyone's health for a few frames.
 fn report(
     mut reports: MessageReader<ModReport>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     q: Query<&Health>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
             }
         }
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -6252,22 +6334,28 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .expose_to_mods::<Health>()
-        .expose_to_mods::<Regen>()
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Regen>()
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(commands_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 
@@ -6275,6 +6363,10 @@ fn main() -> AppExit {
 
 ```rust
 // Counts changes into a game resource: `ResMut<T>` and `Changed` / `Added`.
+use bevy::prelude::*;
+
+use crate::{Health, Regen, Score};
+
 fn touch(mut q: Query<&mut Health, With<Regen>>) {
     for mut hp in &mut q {
         hp.0 += 1.0;
@@ -6300,7 +6392,10 @@ fn read_only(score: Res<Score>, mut q: Query<&mut Regen>) {
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (touch, count_changed, count_added, read_only).chain());
+    app.add_systems(
+        Update,
+        (touch, count_changed, count_added, read_only).chain(),
+    );
 }
 ```
 
@@ -6311,7 +6406,11 @@ pub fn plugin(app: &mut App) {
 //!
 //! ```sh
 //! cargo run -p oxeon --example changes
+//! cargo run -p oxeon --example changes -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -6340,30 +6439,41 @@ struct Score {
     added: u32,
 }
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/changes.ox"]
+mod changes_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn setup(mut commands: Commands) {
     commands.spawn((Health(10.0), Regen { per_sec: 0.0 }));
     commands.spawn(Health(5.0));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/changes.ox")));
 }
 
 /// Prints what happened to the mod, then the score for a few frames.
 fn report(
     mut reports: MessageReader<ModReport>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     score: Res<Score>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
             }
         }
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -6374,24 +6484,31 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .expose_to_mods::<Health>()
-        .expose_to_mods::<Regen>()
-        .expose_to_mods::<Score>()
-        .init_resource::<Score>()
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Regen>()
+    .expose_to_mods::<Score>()
+    .init_resource::<Score>()
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(Startup, setup)
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(changes_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 
@@ -6400,6 +6517,11 @@ fn main() -> AppExit {
 ```rust
 // Reads the game's `Hit` messages, and tells another system about kills
 // with a message type of its own; that one reports back to the game.
+use bevy::prelude::*;
+
+use crate::{Health, Hit, Score, Scored};
+
+#[derive(Message)]
 struct Killed {
     points: u32,
 }
@@ -6432,7 +6554,8 @@ fn score(
 }
 
 pub fn plugin(app: &mut App) {
-    app.add_systems(Update, (take_hits, score).chain());
+    app.add_message::<Killed>()
+        .add_systems(Update, (take_hits, score).chain());
 }
 ```
 
@@ -6443,7 +6566,11 @@ pub fn plugin(app: &mut App) {
 //!
 //! ```sh
 //! cargo run -p oxeon --example messages
+//! cargo run -p oxeon --example messages -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -6481,16 +6608,27 @@ fn attack(mut hits: MessageWriter<Hit>) {
     hits.write(Hit { damage: 5.0 });
 }
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/messages.ox"]
+mod messages_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn setup(mut commands: Commands) {
     commands.spawn(Health(12.0));
     commands.spawn(Health(4.0));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/messages.ox")));
 }
 
 /// Prints what happened to the mod, then everyone's health and the mod's `Scored` messages for a few frames.
 fn report(
     mut reports: MessageReader<ModReport>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     mut scored: MessageReader<Scored>,
     q: Query<&Health>,
     mut exit: MessageWriter<AppExit>,
@@ -6498,14 +6636,14 @@ fn report(
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
             }
         }
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -6521,28 +6659,35 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .init_resource::<Score>()
-        .add_message::<Hit>()
-        .add_message::<Scored>()
-        .expose_to_mods::<Health>()
-        .expose_to_mods::<Score>()
-        .expose_message_to_mods::<Hit>()
-        .expose_message_to_mods::<Scored>()
-        .add_systems(Update, attack)
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .init_resource::<Score>()
+    .add_message::<Hit>()
+    .add_message::<Scored>()
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Score>()
+    .expose_message_to_mods::<Hit>()
+    .expose_message_to_mods::<Scored>()
+    .add_systems(Update, attack)
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(Startup, setup)
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(messages_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 
@@ -6550,6 +6695,10 @@ fn main() -> AppExit {
 
 ```rust
 // A component the mod defines itself, stored in the game's world.
+use bevy::prelude::*;
+
+use crate::Health;
+
 #[derive(Component)]
 struct Poisoned {
     per_frame: f32,
@@ -6586,7 +6735,11 @@ pub fn plugin(app: &mut App) {
 //!
 //! ```sh
 //! cargo run -p oxeon --example poison
+//! cargo run -p oxeon --example poison -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -6602,30 +6755,41 @@ use oxeon::prelude::*;
 #[reflect(Component)]
 struct Health(f32);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/poison.ox"]
+mod poison_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn setup(mut commands: Commands) {
     commands.spawn(Health(10.0));
     commands.spawn(Health(2.0));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/poison.ox")));
 }
 
 /// Prints what happened to the mod, then everyone's health for a few frames.
 fn report(
     mut reports: MessageReader<ModReport>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     q: Query<&Health>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
             }
         }
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -6638,21 +6802,28 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .expose_to_mods::<Health>()
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(Startup, setup)
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(poison_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 
@@ -6660,6 +6831,10 @@ fn main() -> AppExit {
 
 ```rust
 // Heals by health tier: an enum and `match` inside a mod system.
+use bevy::prelude::*;
+
+use crate::Health;
+
 enum Tier {
     Low,
     Mid(f32),
@@ -6702,7 +6877,11 @@ pub fn plugin(app: &mut App) {
 //!
 //! ```sh
 //! cargo run -p oxeon --example tiers
+//! cargo run -p oxeon --example tiers -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -6718,31 +6897,42 @@ use oxeon::prelude::*;
 #[reflect(Component)]
 struct Health(f32);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/tiers.ox"]
+mod tiers_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn setup(mut commands: Commands) {
     commands.spawn(Health(2.0));
     commands.spawn(Health(20.0));
     commands.spawn(Health(150.0));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/tiers.ox")));
 }
 
 /// Prints what happened to the mod, then everyone's health for a few frames.
 fn report(
     mut reports: MessageReader<ModReport>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     q: Query<&Health>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
             }
         }
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -6755,21 +6945,28 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .expose_to_mods::<Health>()
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(Startup, setup)
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(tiers_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 
@@ -6778,6 +6975,10 @@ fn main() -> AppExit {
 ```rust
 // Tops health up to 10 using `Option`, its methods and a closure, which come
 // with the language.
+use bevy::prelude::*;
+
+use crate::Health;
+
 fn missing(hp: f32) -> Option<f32> {
     if hp < 10.0 { Some(10.0 - hp) } else { None }
 }
@@ -6801,7 +7002,11 @@ pub fn plugin(app: &mut App) {
 //!
 //! ```sh
 //! cargo run -p oxeon --example option
+//! cargo run -p oxeon --example option -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -6817,30 +7022,41 @@ use oxeon::prelude::*;
 #[reflect(Component)]
 struct Health(f32);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "assets/mods/option.ox"]
+mod option_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn setup(mut commands: Commands) {
     commands.spawn(Health(3.0));
     commands.spawn(Health(12.0));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("mods/option.ox")));
 }
 
 /// Prints what happened to the mod, then everyone's health for a few frames.
 fn report(
     mut reports: MessageReader<ModReport>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     q: Query<&Health>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
             }
         }
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -6853,21 +7069,28 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                file_path: "examples/assets".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .expose_to_mods::<Health>()
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            file_path: "examples/assets".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(Startup, setup)
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(option_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 
@@ -7735,10 +7958,13 @@ Systems are plain functions. Their parameters say what data they use: `Res<T>` r
 ### examples/syntax/11_ecs.ox
 
 ```rust
-// ECS through Bevy's own API. `Health`, `Transform` and `Time` come from the
-// host game via generated bindings; everything else is defined by the mod.
+// ECS through Bevy's own API. `Health` comes from the game (`crate`, as it
+// would if this file were a module of the game's Rust code); everything else
+// is Bevy's or the mod's own.
 
 use bevy::prelude::*;
+
+use crate::Health;
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component)]
@@ -7764,7 +7990,8 @@ struct Healed {
 }
 
 // Mod entry point: a plain `fn(&mut App)`, which Bevy accepts as a plugin.
-// The same function works natively through `oxeon-shim`.
+// Compiled into the game, the same function is a Bevy plugin
+// (`cargo run -p oxeon --example ecs -- --native`).
 pub fn plugin(app: &mut App) {
     app.insert_resource(ModSettings {
         regen_enabled: true,
@@ -7830,7 +8057,11 @@ fn log_heals(mut healed: MessageReader<Healed>) {
 //!
 //! ```sh
 //! cargo run -p oxeon --example ecs
+//! cargo run -p oxeon --example ecs -- --native
 //! ```
+//!
+//! The mod is Rust too: with `--native` the game runs it compiled by rustc,
+//! in place of the `.ox` file.
 
 use std::time::Duration;
 
@@ -7847,8 +8078,19 @@ use oxeon::prelude::*;
 #[reflect(Component)]
 struct Health(f32);
 
-fn setup(mut commands: Commands, assets: Res<AssetServer>) {
+/// The mod, compiled by rustc as part of the game.
+#[path = "../../../examples/syntax/11_ecs.ox"]
+mod ecs_mod;
+
+/// Frames since the mod started; `None` until it has.
+#[derive(Resource)]
+struct Frame(Option<u32>);
+
+fn setup(mut commands: Commands) {
     commands.spawn((Health(50.0), Transform::default()));
+}
+
+fn load_mod(mut commands: Commands, assets: Res<AssetServer>) {
     commands.spawn(OxeonMod(assets.load("11_ecs.ox")));
 }
 
@@ -7857,14 +8099,14 @@ fn setup(mut commands: Commands, assets: Res<AssetServer>) {
 fn report(
     mut reports: MessageReader<ModReport>,
     mut logs: MessageReader<ModLog>,
-    mut frame: Local<Option<u32>>,
+    mut frame: ResMut<Frame>,
     q: Query<&Transform>,
     mut exit: MessageWriter<AppExit>,
 ) {
     for report in reports.read() {
         println!("{report:?}");
         match report {
-            ModReport::Loaded { .. } => *frame = Some(0),
+            ModReport::Loaded { .. } => frame.0 = Some(0),
             // It didn't compile, or it stopped.
             _ => {
                 exit.write(AppExit::Success);
@@ -7874,7 +8116,7 @@ fn report(
     for log in logs.read() {
         println!("  {}", log.text);
     }
-    let Some(n) = frame.as_mut() else {
+    let Some(n) = frame.0.as_mut() else {
         return;
     };
     *n += 1;
@@ -7889,23 +8131,30 @@ fn report(
 }
 
 fn main() -> AppExit {
-    App::new()
-        .add_plugins((
-            TaskPoolPlugin::default(),
-            TimePlugin,
-            ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
-            AssetPlugin {
-                // The syntax examples, at the top of the repository.
-                file_path: "../../examples/syntax".into(),
-                ..Default::default()
-            },
-            OxeonPlugin::default(),
-        ))
-        .expose_to_mods::<Health>()
-        .expose_to_mods::<Transform>()
-        .add_systems(Startup, setup)
-        .add_systems(PostUpdate, report)
-        .run()
+    let native = std::env::args().any(|a| a == "--native");
+    let mut app = App::new();
+    app.add_plugins((
+        TaskPoolPlugin::default(),
+        TimePlugin,
+        ScheduleRunnerPlugin::run_loop(Duration::from_millis(10)),
+        AssetPlugin {
+            // The syntax examples, at the top of the repository.
+            file_path: "../../examples/syntax".into(),
+            ..Default::default()
+        },
+        OxeonPlugin::default(),
+    ))
+    .expose_to_mods::<Health>()
+    .expose_to_mods::<Transform>()
+    .insert_resource(Frame(native.then_some(0)))
+    .add_systems(Startup, setup)
+    .add_systems(PostUpdate, report);
+    if native {
+        app.add_plugins(ecs_mod::plugin);
+    } else {
+        app.add_systems(Startup, load_mod);
+    }
+    app.run()
 }
 ```
 

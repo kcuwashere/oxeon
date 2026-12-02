@@ -57,10 +57,13 @@
 <div class="code-tabs"><input type="radio" class="tab-radio tab-radio-0" name="tabs-11-ecs" id="tabs-11-ecs-0" checked><input type="radio" class="tab-radio tab-radio-1" name="tabs-11-ecs" id="tabs-11-ecs-1"><div class="tab-bar"><label for="tabs-11-ecs-0">Oxeon</label><label for="tabs-11-ecs-1">Rust</label></div>
 <div class="tab-panel tab-panel-0">
 <figure class="code-window code-small" aria-label="examples/syntax/11_ecs.ox"><div class="code-bar"><span class="code-file">examples/syntax/11_ecs.ox</span></div>
-<pre><code><span class="c">// ECS through Bevy's own API. `Health`, `Transform` and `Time` come from the</span>
-<span class="c">// host game via generated bindings; everything else is defined by the mod.</span>
+<pre><code><span class="c">// ECS through Bevy's own API. `Health` comes from the game (`crate`, as it</span>
+<span class="c">// would if this file were a module of the game's Rust code); everything else</span>
+<span class="c">// is Bevy's or the mod's own.</span>
 
 <span class="k">use</span> bevy::prelude::*;
+
+<span class="k">use</span> <span class="k">crate</span>::<span class="t">Health</span>;
 
 <span class="a">#[derive(Component, Reflect, Default)]</span>
 <span class="a">#[reflect(Component)]</span>
@@ -86,7 +89,8 @@
 }
 
 <span class="c">// Mod entry point: a plain `fn(&amp;mut App)`, which Bevy accepts as a plugin.</span>
-<span class="c">// The same function works natively through `oxeon-shim`.</span>
+<span class="c">// Compiled into the game, the same function is a Bevy plugin</span>
+<span class="c">// (`cargo run -p oxeon --example ecs -- --native`).</span>
 <span class="k">pub</span> <span class="k">fn</span> <span class="f">plugin</span>(app: &amp;<span class="k">mut</span> <span class="t">App</span>) {
     app.<span class="f">insert_resource</span>(<span class="t">ModSettings</span> {
         regen_enabled: <span class="k">true</span>,
@@ -152,7 +156,11 @@
 <span class="c">//!</span>
 <span class="c">//! ```sh</span>
 <span class="c">//! cargo run -p oxeon --example ecs</span>
+<span class="c">//! cargo run -p oxeon --example ecs -- --native</span>
 <span class="c">//! ```</span>
+<span class="c">//!</span>
+<span class="c">//! The mod is Rust too: with `--native` the game runs it compiled by rustc,</span>
+<span class="c">//! in place of the `.ox` file.</span>
 
 <span class="k">use</span> std::time::<span class="t">Duration</span>;
 
@@ -169,8 +177,19 @@
 <span class="a">#[reflect(Component)]</span>
 <span class="k">struct</span> <span class="t">Health</span>(<span class="t">f32</span>);
 
-<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
+<span class="c">/// The mod, compiled by rustc as part of the game.</span>
+<span class="a">#[path = "../../../examples/syntax/11_ecs.ox"]</span>
+<span class="k">mod</span> ecs_mod;
+
+<span class="c">/// Frames since the mod started; `None` until it has.</span>
+<span class="a">#[derive(Resource)]</span>
+<span class="k">struct</span> <span class="t">Frame</span>(<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;);
+
+<span class="k">fn</span> <span class="f">setup</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>) {
     commands.<span class="f">spawn</span>((<span class="t">Health</span>(<span class="n">50.0</span>), <span class="t">Transform</span>::<span class="f">default</span>()));
+}
+
+<span class="k">fn</span> <span class="f">load_mod</span>(<span class="k">mut</span> commands: <span class="t">Commands</span>, assets: <span class="t">Res</span>&lt;<span class="t">AssetServer</span>&gt;) {
     commands.<span class="f">spawn</span>(<span class="t">OxeonMod</span>(assets.<span class="f">load</span>(<span class="s">"11_ecs.ox"</span>)));
 }
 
@@ -179,14 +198,14 @@
 <span class="k">fn</span> <span class="f">report</span>(
     <span class="k">mut</span> reports: <span class="t">MessageReader</span>&lt;<span class="t">ModReport</span>&gt;,
     <span class="k">mut</span> logs: <span class="t">MessageReader</span>&lt;<span class="t">ModLog</span>&gt;,
-    <span class="k">mut</span> frame: <span class="t">Local</span>&lt;<span class="t">Option</span>&lt;<span class="t">u32</span>&gt;&gt;,
+    <span class="k">mut</span> frame: <span class="t">ResMut</span>&lt;<span class="t">Frame</span>&gt;,
     q: <span class="t">Query</span>&lt;&amp;<span class="t">Transform</span>&gt;,
     <span class="k">mut</span> exit: <span class="t">MessageWriter</span>&lt;<span class="t">AppExit</span>&gt;,
 ) {
     <span class="k">for</span> report <span class="k">in</span> reports.<span class="f">read</span>() {
         <span class="f">println!</span>(<span class="s">"{report:?}"</span>);
         <span class="k">match</span> report {
-            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; *frame = <span class="t">Some</span>(<span class="n">0</span>),
+            <span class="t">ModReport</span>::<span class="t">Loaded</span> { .. } =&gt; frame.<span class="n">0</span> = <span class="t">Some</span>(<span class="n">0</span>),
             <span class="c">// It didn't compile, or it stopped.</span>
             _ =&gt; {
                 exit.<span class="f">write</span>(<span class="t">AppExit</span>::<span class="t">Success</span>);
@@ -196,7 +215,7 @@
     <span class="k">for</span> log <span class="k">in</span> logs.<span class="f">read</span>() {
         <span class="f">println!</span>(<span class="s">"  {}"</span>, log.text);
     }
-    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="f">as_mut</span>() <span class="k">else</span> {
+    <span class="k">let</span> <span class="t">Some</span>(n) = frame.<span class="n">0</span>.<span class="f">as_mut</span>() <span class="k">else</span> {
         <span class="k">return</span>;
     };
     *n += <span class="n">1</span>;
@@ -211,23 +230,30 @@
 }
 
 <span class="k">fn</span> <span class="f">main</span>() -&gt; <span class="t">AppExit</span> {
-    <span class="t">App</span>::<span class="f">new</span>()
-        .<span class="f">add_plugins</span>((
-            <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
-            <span class="t">TimePlugin</span>,
-            <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
-            <span class="t">AssetPlugin</span> {
-                <span class="c">// The syntax examples, at the top of the repository.</span>
-                file_path: <span class="s">"../../examples/syntax"</span>.<span class="f">into</span>(),
-                ..<span class="t">Default</span>::<span class="f">default</span>()
-            },
-            <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
-        ))
-        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
-        .<span class="f">expose_to_mods</span>::&lt;<span class="t">Transform</span>&gt;()
-        .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
-        .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report)
-        .<span class="f">run</span>()
+    <span class="k">let</span> native = std::env::<span class="f">args</span>().<span class="f">any</span>(|a| a == <span class="s">"--native"</span>);
+    <span class="k">let</span> <span class="k">mut</span> app = <span class="t">App</span>::<span class="f">new</span>();
+    app.<span class="f">add_plugins</span>((
+        <span class="t">TaskPoolPlugin</span>::<span class="f">default</span>(),
+        <span class="t">TimePlugin</span>,
+        <span class="t">ScheduleRunnerPlugin</span>::<span class="f">run_loop</span>(<span class="t">Duration</span>::<span class="f">from_millis</span>(<span class="n">10</span>)),
+        <span class="t">AssetPlugin</span> {
+            <span class="c">// The syntax examples, at the top of the repository.</span>
+            file_path: <span class="s">"../../examples/syntax"</span>.<span class="f">into</span>(),
+            ..<span class="t">Default</span>::<span class="f">default</span>()
+        },
+        <span class="t">OxeonPlugin</span>::<span class="f">default</span>(),
+    ))
+    .<span class="f">expose_to_mods</span>::&lt;<span class="t">Health</span>&gt;()
+    .<span class="f">expose_to_mods</span>::&lt;<span class="t">Transform</span>&gt;()
+    .<span class="f">insert_resource</span>(<span class="t">Frame</span>(native.<span class="f">then_some</span>(<span class="n">0</span>)))
+    .<span class="f">add_systems</span>(<span class="t">Startup</span>, setup)
+    .<span class="f">add_systems</span>(<span class="t">PostUpdate</span>, report);
+    <span class="k">if</span> native {
+        app.<span class="f">add_plugins</span>(ecs_mod::plugin);
+    } <span class="k">else</span> {
+        app.<span class="f">add_systems</span>(<span class="t">Startup</span>, load_mod);
+    }
+    app.<span class="f">run</span>()
 }</code></pre>
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/ecs.rs">crates/oxeon/examples/ecs.rs on GitHub</a></p>
