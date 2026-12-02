@@ -199,7 +199,22 @@ enum Command {
     },
 }
 
+/// The stack the compiler runs on. Its passes recurse over the program and
+/// the library, and some platforms' main threads are small (Windows gives
+/// 1 MiB).
+const STACK: usize = 64 << 20;
+
 fn main() -> ExitCode {
+    std::thread::Builder::new()
+        .name("oxeon".to_owned())
+        .stack_size(STACK)
+        .spawn(oxeon)
+        .expect("a thread for the compiler")
+        .join()
+        .unwrap_or(ExitCode::FAILURE)
+}
+
+fn oxeon() -> ExitCode {
     // A program `oxeon build` made: run it.
     if let Some(payload) = standalone::embedded() {
         return standalone::run(payload);
