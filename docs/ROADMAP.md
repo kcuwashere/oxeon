@@ -287,3 +287,16 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Targets (`Mod`, `Program`), and `oxeon-ecs` holding mods' ECS rules
 - [ ] `oxeon-resolve` and `oxeon-fmt` as their own crates
 - [ ] The type checker's `FnCx` split into inference, results and context, and its expression `match` broken up by kind
+
+## M10: Hosts
+
+> Rust you can change while it runs: mods that move into Rust unchanged, and Bevy as the first of several hosts ([DIRECTION.md](DIRECTION.md)).
+
+- [ ] Explicit imports in mods (`use bevy::prelude::*;`, `use crate::Health;`), and every example mod compiled by `rustc` in its game, its output compared with the mod's
+- [ ] README, DESIGN.md and the home page lead with iteration; Bevy as the first host, not the only one
+- [ ] The host table open to hosts: a Rust program declares the functions and types scripts may use, and gets their bindings
+- [ ] An embedding crate without Bevy (compile, load, call, hot-reload, sandbox), with the Bevy plugin on top of it
+- [ ] A plain Rust host, as an example with a test
+- [ ] A macroquad host, as an example with a test
+- [ ] `oxeon export`: a mod as a Rust module; "Move to Rust" in the language server
+- [ ] Reload and frame times measured against hot-patching (`subsecond`)
