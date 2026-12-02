@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/book/">Book</a> / Modding Bevy games</p>
       <h1>19. Mods</h1>
       <p class="doc-lede">What a mod is, how a game loads one, and a first mod that changes a game&rsquo;s units.</p>
-      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#the-two-sides">The two sides</a></li><li><a href="#a-first-mod">A first mod</a></li><li><a href="#loading-a-mod">Loading a mod</a></li><li><a href="#writing-mods-in-an-editor">Writing mods in an editor</a></li><li><a href="#summary">Summary</a></li></ul></nav>
+      <nav class="toc" aria-label="In this chapter"><p>In this chapter</p><ul><li><a href="#the-two-sides">The two sides</a></li><li><a href="#a-first-mod">A first mod</a></li><li><a href="#loading-a-mod">Loading a mod</a></li><li><a href="#a-mod-is-rust-too">A mod is Rust too</a></li><li><a href="#writing-mods-in-an-editor">Writing mods in an editor</a></li><li><a href="#summary">Summary</a></li></ul></nav>
       <article class="prose">
 <p>Everything so far has been about programs that run on their own. Oxeon was made for something else as well: <strong>mods</strong> for games built with <a href="https://bevyengine.org/">Bevy</a>. A mod is an Oxeon file that a game loads while it runs. It adds behavior to the game: new rules, new enemies, a different score.</p>
 <p>If you know Bevy, a mod will look familiar. It&rsquo;s written the way a Bevy plugin is, with systems, queries, resources and commands, and it uses the game&rsquo;s own components by name.</p>
@@ -146,11 +146,27 @@
 </figure>
 <p class="source-link"><a href="https://github.com/kcuwashere/oxeon/blob/main/crates/oxeon/examples/docs_game.rs">crates/oxeon/examples/docs_game.rs on GitHub</a></p>
 <p>The plugin compiles the mod and calls its <code>plugin</code> function. From then on, the mod&rsquo;s systems run with the game&rsquo;s. If the mod doesn&rsquo;t compile, the errors are logged with the source line, as rustc prints them, and the game goes on without it.</p>
+<h2 id="a-mod-is-rust-too">A mod is Rust too</h2>
+<p>A mod can import what it uses, as a module of the game would: Bevy&rsquo;s names from <code>bevy::prelude</code>, and the game&rsquo;s types from <code>crate</code>, which is the game.</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">use</span> bevy::prelude::*;
+
+<span class="k">use</span> <span class="k">crate</span>::{<span class="t">Health</span>, <span class="t">Regen</span>};</code></pre>
+</figure>
+<p>In a mod, these imports are optional. With them, the file is also a Rust module of the game, and moving it into the game takes no changes: include it with <code>mod</code> (or move the file into <code>src/</code>) and add its <code>plugin</code> function as a plugin.</p>
+<figure class="code-window code-small" aria-label="Rust"><div class="code-bar"><span class="code-file">Rust</span></div>
+<pre><code><span class="a">#[path = "../assets/mods/regen.ox"]</span>
+<span class="k">mod</span> regen;
+
+app.<span class="f">add_plugins</span>(regen::plugin);</code></pre>
+</figure>
+<p>Every example game in Oxeon&rsquo;s repository does this with its mod. With <code>--native</code>, the game runs the mod compiled by rustc in place of the <code>.ox</code> file (<code>cargo run -p oxeon --example commands -- --native</code>), and the tests check that both print the same.</p>
+<p>One thing changes when a mod moves into the game. A mod&rsquo;s <code>Startup</code> systems run when it loads, after the game&rsquo;s own <code>Startup</code> systems. In the game, they run alongside the game&rsquo;s. A mod&rsquo;s <code>Startup</code> system that expects the game&rsquo;s entities to exist then needs the game to spawn them first, in <code>PreStartup</code> for example, as the docs&rsquo; example game does.</p>
 <h2 id="writing-mods-in-an-editor">Writing mods in an editor</h2>
 <p>The language server shows a mod&rsquo;s errors as you type, and it needs the game&rsquo;s types for that. For a mod inside the game&rsquo;s Rust crate (in <code>assets/mods/</code>, for example), it reads them from the game&rsquo;s source, with nothing to set up. For mods elsewhere, the game writes its bindings to a file the editor finds (see <a href="/docs/latest/installation/#give-editors-the-games-types">Installation and setup</a>).</p>
 <p>The <a href="/play/">playground</a> works the same way: it&rsquo;s a small Bevy game running in the browser, with the compiler and language server beside it. It&rsquo;s the quickest way to try the examples in this part of the book.</p>
 <h2 id="summary">Summary</h2>
-<ul><li>A game exposes components, resources and messages to mods. A mod uses them by name.</li><li>A mod is an <code>.ox</code> file with <code>pub fn plugin(app: &amp;mut App)</code>, which registers its systems.</li><li>The game loads mods as assets and compiles them itself. A mod that doesn&rsquo;t compile is left out.</li></ul>
+<ul><li>A game exposes components, resources and messages to mods. A mod uses them by name, or imports them from <code>crate</code> as a module of the game would.</li><li>A mod with its imports is a Rust module of the game too, and moves into the game unchanged.</li><li>A mod is an <code>.ox</code> file with <code>pub fn plugin(app: &amp;mut App)</code>, which registers its systems.</li><li>The game loads mods as assets and compiles them itself. A mod that doesn&rsquo;t compile is left out.</li></ul>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/experimental-features/">&larr; 18. Experimental features</a><a href="/book/systems-and-queries/">20. Systems and queries &rarr;</a></nav>
       </div>

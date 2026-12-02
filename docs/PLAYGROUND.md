@@ -13,7 +13,7 @@ A prebuilt game that gives mods broad access avoids both:
 - **No compiler for Rust.** Mods compile in the page in milliseconds: `oxeon-compiler` and `oxeon-lsp` already build for wasm32.
 - **Small and fast.** The download is one Bevy build plus the compiler, so it could work on phones.
 - **Safe to share.** A shared link only carries mods, and mods run in Oxeon's sandbox, with fuel, a memory limit and no access to the page.
-- **It's still Bevy code.** Mods are systems over `Query`, `Commands` and `Res` in a Rust subset. A mod that sticks to the core also compiles as a native Bevy plugin (`oxeon-shim`), so code written in the playground can move into a real game.
+- **It's still Bevy code.** Mods are systems over `Query`, `Commands` and `Res` in a Rust subset. A mod that imports what it uses (`use bevy::prelude::*;`, `use crate::Health;`) is also a Rust module of the game, so code written in the playground can move into a real game.
 
 The game-author side (`expose_to_mods`, choosing what mods may touch) is shown read-only: the game's Rust source and its generated bindings, and a download that runs with `cargo run`. Compiling the Rust side in the browser can come later without undoing anything here.
 

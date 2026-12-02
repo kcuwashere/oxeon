@@ -40,6 +40,7 @@ wasm-bindgen = "0.2"
 wasm-bindgen-test = "0.3"
 
 # Bevy integration (one Bevy version per Oxeon release)
+bevy = { version = "0.20", default-features = false }
 bevy_app = "0.20"
 bevy_asset = "0.20"
 bevy_ecs = "0.20"
@@ -63,6 +64,7 @@ lsp-server = "0.10"
 lsp-types = "0.97"
 serde = "1"
 serde_json = "1"
+rand = "0.10"
 toml = { version = "1.2", default-features = false, features = ["parse", "serde"] }
 
 [profile.dev.package."*"]

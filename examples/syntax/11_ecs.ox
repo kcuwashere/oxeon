@@ -1,7 +1,10 @@
-// ECS through Bevy's own API. `Health`, `Transform` and `Time` come from the
-// host game via generated bindings; everything else is defined by the mod.
+// ECS through Bevy's own API. `Health` comes from the game (`crate`, as it
+// would if this file were a module of the game's Rust code); everything else
+// is Bevy's or the mod's own.
 
 use bevy::prelude::*;
+
+use crate::Health;
 
 #[derive(Component, Reflect, Default)]
 #[reflect(Component)]
@@ -27,7 +30,8 @@ struct Healed {
 }
 
 // Mod entry point: a plain `fn(&mut App)`, which Bevy accepts as a plugin.
-// The same function works natively through `oxeon-shim`.
+// Compiled into the game, the same function is a Bevy plugin
+// (`cargo run -p oxeon --example ecs -- --native`).
 pub fn plugin(app: &mut App) {
     app.insert_resource(ModSettings {
         regen_enabled: true,

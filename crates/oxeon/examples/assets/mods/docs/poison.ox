@@ -1,5 +1,9 @@
 // poison.ox: from the Oxeon docs' practical examples. Every unit is
 // poisoned for five seconds; the mod counts the damage as score.
+use bevy::prelude::*;
+
+use crate::{Health, Hit, Score};
+
 #[derive(Component)]
 struct Poisoned {
     per_sec: f32,
@@ -12,7 +16,11 @@ struct Stats {
 }
 
 /// Poison hurts for as long as it lasts, then wears off.
-fn poison(time: Res<Time>, mut q: Query<(&mut Health, &mut Poisoned)>, mut hits: MessageWriter<Hit>) {
+fn poison(
+    time: Res<Time>,
+    mut q: Query<(&mut Health, &mut Poisoned)>,
+    mut hits: MessageWriter<Hit>,
+) {
     let dt = time.delta_secs();
     for (mut hp, mut p) in &mut q {
         if p.left <= 0.0 {
@@ -35,7 +43,10 @@ fn tally(mut hits: MessageReader<Hit>, mut stats: ResMut<Stats>, mut score: ResM
 // Every unit starts poisoned, for five seconds.
 fn infect(mut commands: Commands, q: Query<Entity, (With<Health>, Without<Poisoned>)>) {
     for e in &q {
-        commands.entity(e).insert(Poisoned { per_sec: 2.0, left: 5.0 });
+        commands.entity(e).insert(Poisoned {
+            per_sec: 2.0,
+            left: 5.0,
+        });
     }
 }
 
