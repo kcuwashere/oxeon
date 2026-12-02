@@ -1576,6 +1576,7 @@ pub mod std {
         pub use crate::From;
         pub use crate::Into;
         pub use crate::{TryFrom, TryInto};
+        pub use crate::AsRef;
         /// Its argument, unchanged.
         pub fn identity<T>(x: T) -> T { x }
     }
@@ -2172,17 +2173,26 @@ pub mod std {
 
         /// The `io::Error` for a WASI error number.
         pub fn wasi_error(errno: i32) -> Error {
-            let kind = match errno {
-                2 => ErrorKind::PermissionDenied,
-                8 => ErrorKind::InvalidInput,
-                20 => ErrorKind::AlreadyExists,
-                28 => ErrorKind::InvalidInput,
-                44 => ErrorKind::NotFound,
-                63 => ErrorKind::PermissionDenied,
-                76 => ErrorKind::PermissionDenied,
-                _ => ErrorKind::Other,
+            // As a Rust program built for Linux says it: the error's
+            // number and message there.
+            let (kind, code, text) = match errno {
+                2 => (ErrorKind::PermissionDenied, 13, "Permission denied"),
+                8 => (ErrorKind::InvalidInput, 9, "Bad file descriptor"),
+                20 => (ErrorKind::AlreadyExists, 17, "File exists"),
+                28 => (ErrorKind::InvalidInput, 22, "Invalid argument"),
+                29 => (ErrorKind::Other, 5, "Input/output error"),
+                31 => (ErrorKind::Other, 21, "Is a directory"),
+                44 => (ErrorKind::NotFound, 2, "No such file or directory"),
+                51 => (ErrorKind::Other, 28, "No space left on device"),
+                54 => (ErrorKind::Other, 20, "Not a directory"),
+                55 => (ErrorKind::Other, 39, "Directory not empty"),
+                63 => (ErrorKind::PermissionDenied, 1, "Operation not permitted"),
+                76 => (ErrorKind::PermissionDenied, 13, "Permission denied"),
+                _ => {
+                    return Error::new(ErrorKind::Other, format!("WASI error {}", errno));
+                }
             };
-            Error::new(kind, format!("{} (os error {})", kind, errno))
+            Error::new(kind, format!("{} (os error {})", text, code))
         }
 
         /// The program's input (`io::stdin()`). Without the `stdin`
@@ -2619,30 +2629,12 @@ pub mod std {
     pub mod fs {
         use super::io::{self, BufRead, Error, ErrorKind, Read, Write};
 
-        /// What names a file: text, as `&str` or `String` (Rust takes any
-        /// `AsRef<Path>`; Oxeon has no `Path` yet).
-        pub trait FsPath {
-            fn fs_path(&self) -> &str;
-        }
+        use super::path::{Path, PathBuf};
+        use crate::AsRef;
 
-        impl FsPath for str {
-            fn fs_path(&self) -> &str {
-                self
-            }
-        }
-
-        impl FsPath for crate::String {
-            fn fs_path(&self) -> &str {
-                self.as_str()
-            }
-        }
-
-        /// A reference to a path is one, as Rust's `AsRef<Path>` for `&T`:
-        /// `&str`, `&String`, `&&str`, ...
-        impl<'a, T: FsPath + ?Sized> FsPath for &'a T {
-            fn fs_path(&self) -> &str {
-                (**self).fs_path()
-            }
+        /// `path`'s text.
+        fn text<P: AsRef<Path>>(path: &P) -> &str {
+            path.as_ref().__text()
         }
 
         /// What `fs::write` takes: text or bytes.
@@ -2802,8 +2794,8 @@ pub mod std {
                 self
             }
             /// Opens `path` as these options say.
-            pub fn open<P: FsPath>(&self, path: P) -> io::Result<File> {
-                let (dir, rest) = resolve(path.fs_path())?;
+            pub fn open<P: AsRef<Path>>(&self, path: P) -> io::Result<File> {
+                let (dir, rest) = resolve(text(&path))?;
                 let mut oflags: u32 = 0;
                 if self.create || self.create_new {
                     oflags |= 1;
@@ -2846,11 +2838,11 @@ pub mod std {
 
         impl File {
             /// Opens `path` to read.
-            pub fn open<P: FsPath>(path: P) -> io::Result<File> {
+            pub fn open<P: AsRef<Path>>(path: P) -> io::Result<File> {
                 OpenOptions::new().read(true).open(path)
             }
             /// Creates `path` (or empties it) to write.
-            pub fn create<P: FsPath>(path: P) -> io::Result<File> {
+            pub fn create<P: AsRef<Path>>(path: P) -> io::Result<File> {
                 OpenOptions::new().write(true).create(true).truncate(true).open(path)
             }
             /// `OpenOptions::new()`.
@@ -2883,14 +2875,14 @@ pub mod std {
         }
 
         /// The whole file, as text.
-        pub fn read_to_string<P: FsPath>(path: P) -> io::Result<crate::String> {
+        pub fn read_to_string<P: AsRef<Path>>(path: P) -> io::Result<crate::String> {
             let mut s = crate::String::new();
             File::open(path)?.read_to_string(&mut s)?;
             Ok(s)
         }
 
         /// The whole file, as bytes.
-        pub fn read<P: FsPath>(path: P) -> io::Result<crate::Vec<u8>> {
+        pub fn read<P: AsRef<Path>>(path: P) -> io::Result<crate::Vec<u8>> {
             let mut v = crate::Vec::new();
             File::open(path)?.read_to_end(&mut v)?;
             Ok(v)
@@ -2898,19 +2890,19 @@ pub mod std {
 
         /// Writes `contents` (text or bytes) to `path`, creating it or
         /// replacing what it held.
-        pub fn write<P: FsPath, C: FsBytes>(path: P, contents: C) -> io::Result<()> {
+        pub fn write<P: AsRef<Path>, C: FsBytes>(path: P, contents: C) -> io::Result<()> {
             File::create(path)?.write_all(contents.fs_bytes())
         }
 
         /// Makes the directory `path`.
-        pub fn create_dir<P: FsPath>(path: P) -> io::Result<()> {
-            let (dir, rest) = resolve(path.fs_path())?;
+        pub fn create_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(text(&path))?;
             check(crate::__wasi_path_create_directory(dir, crate::__str_ptr(rest.as_str()), rest.len()))
         }
 
         /// Makes the directory `path`, and those it's in that aren't there.
-        pub fn create_dir_all<P: FsPath>(path: P) -> io::Result<()> {
-            let (dir, rest) = resolve(path.fs_path())?;
+        pub fn create_dir_all<P: AsRef<Path>>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(text(&path))?;
             let mut made = crate::String::new();
             for part in rest.split('/') {
                 if part.is_empty() || part == "." {
@@ -2930,21 +2922,21 @@ pub mod std {
         }
 
         /// Removes the file `path`.
-        pub fn remove_file<P: FsPath>(path: P) -> io::Result<()> {
-            let (dir, rest) = resolve(path.fs_path())?;
+        pub fn remove_file<P: AsRef<Path>>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(text(&path))?;
             check(crate::__wasi_path_unlink_file(dir, crate::__str_ptr(rest.as_str()), rest.len()))
         }
 
         /// Removes the empty directory `path`.
-        pub fn remove_dir<P: FsPath>(path: P) -> io::Result<()> {
-            let (dir, rest) = resolve(path.fs_path())?;
+        pub fn remove_dir<P: AsRef<Path>>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(text(&path))?;
             check(crate::__wasi_path_remove_directory(dir, crate::__str_ptr(rest.as_str()), rest.len()))
         }
 
         /// Moves `from` to `to`.
-        pub fn rename<P: FsPath, Q: FsPath>(from: P, to: Q) -> io::Result<()> {
-            let (a, from) = resolve(from.fs_path())?;
-            let (b, to) = resolve(to.fs_path())?;
+        pub fn rename<P: AsRef<Path>, Q: AsRef<Path>>(from: P, to: Q) -> io::Result<()> {
+            let (a, from) = resolve(text(&from))?;
+            let (b, to) = resolve(text(&to))?;
             check(crate::__wasi_path_rename(
                 a,
                 crate::__str_ptr(from.as_str()),
@@ -2975,8 +2967,8 @@ pub mod std {
         }
 
         /// What `path` is: a file or a directory, and its size.
-        pub fn metadata<P: FsPath>(path: P) -> io::Result<Metadata> {
-            let (dir, rest) = resolve(path.fs_path())?;
+        pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
+            let (dir, rest) = resolve(text(&path))?;
             let stat = crate::__alloc(64, 8);
             check(crate::__wasi_path_filestat_get(dir, 1, crate::__str_ptr(rest.as_str()), rest.len(), stat))?;
             let kind: u8 = crate::__read(stat + 16);
@@ -2985,7 +2977,7 @@ pub mod std {
         }
 
         /// Whether `path` is there (`Ok(false)` if it isn't).
-        pub fn exists<P: FsPath>(path: P) -> io::Result<bool> {
+        pub fn exists<P: AsRef<Path>>(path: P) -> io::Result<bool> {
             match metadata(path) {
                 Ok(_) => Ok(true),
                 Err(e) => {
@@ -2995,6 +2987,702 @@ pub mod std {
                         Err(e)
                     }
                 }
+            }
+        }
+
+        /// What kind of thing a directory entry is (Rust's `FileType`).
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub struct FileType {
+            kind: u8,
+        }
+
+        impl FileType {
+            pub fn is_dir(&self) -> bool {
+                self.kind == 3
+            }
+            pub fn is_file(&self) -> bool {
+                self.kind == 4
+            }
+            pub fn is_symlink(&self) -> bool {
+                self.kind == 7
+            }
+        }
+
+        impl Metadata {
+            /// What kind of thing it is.
+            pub fn file_type(&self) -> FileType {
+                FileType { kind: self.kind }
+            }
+        }
+
+        /// One entry of a directory (Rust's `DirEntry`).
+        #[derive(Debug)]
+        pub struct DirEntry {
+            path: PathBuf,
+            name: crate::String,
+            kind: u8,
+        }
+
+        impl DirEntry {
+            /// The directory's path joined with the entry's name.
+            pub fn path(&self) -> PathBuf {
+                self.path.clone()
+            }
+            /// The entry's name, without the directory.
+            pub fn file_name(&self) -> super::ffi::OsString {
+                super::ffi::OsString::from(self.name.clone())
+            }
+            pub fn file_type(&self) -> io::Result<FileType> {
+                Ok(FileType { kind: self.kind })
+            }
+            pub fn metadata(&self) -> io::Result<Metadata> {
+                metadata(&self.path)
+            }
+        }
+
+        /// A directory's entries (Rust's `ReadDir`), in the order the system
+        /// gives them, without `.` and `..`.
+        #[derive(Debug)]
+        pub struct ReadDir {
+            entries: crate::iter::IntoIter<DirEntry>,
+        }
+
+        impl crate::Iterator for ReadDir {
+            type Item = io::Result<DirEntry>;
+            fn next(&mut self) -> Option<io::Result<DirEntry>> {
+                self.entries.next().map(Ok)
+            }
+        }
+
+        /// The entries of the directory `path`.
+        pub fn read_dir<P: AsRef<Path>>(path: P) -> io::Result<ReadDir> {
+            let dir_path = path.as_ref().to_path_buf();
+            let (dir, rest) = resolve(text(&path))?;
+            let out = crate::__alloc(4, 4);
+            // O_DIRECTORY; rights: fd_readdir and fd_filestat_get.
+            check(crate::__wasi_path_open(
+                dir,
+                1,
+                crate::__str_ptr(rest.as_str()),
+                rest.len(),
+                2,
+                (1 << 14) | (1 << 21),
+                0,
+                0,
+                out,
+            ))?;
+            let fd: i32 = crate::__read(out);
+            let mut entries = crate::Vec::new();
+            let mut cookie: u64 = 0;
+            let mut size: usize = 4096;
+            loop {
+                let buf = crate::__alloc(size, 8);
+                let used_at = crate::__alloc(4, 4);
+                let errno = crate::__wasi_fd_readdir(fd, buf, size, cookie, used_at);
+                if errno != 0 {
+                    crate::__wasi_fd_close(fd);
+                    return Err(io::wasi_error(errno));
+                }
+                let used: u32 = crate::__read(used_at);
+                let used = used as usize;
+                // Each entry: its next cookie, inode, name length and kind
+                // (24 bytes), then its name.
+                let mut at = 0;
+                let mut whole = 0;
+                while at + 24 <= used {
+                    let next: u64 = crate::__read(buf + at);
+                    let len: u32 = crate::__read(buf + at + 16);
+                    let kind: u8 = crate::__read(buf + at + 20);
+                    let end = at + 24 + len as usize;
+                    if end > used {
+                        break;
+                    }
+                    let name = crate::__str_from(buf + at + 24, len as usize);
+                    if name != "." && name != ".." {
+                        entries.push(DirEntry {
+                            path: dir_path.join(name),
+                            name: crate::String::from(name),
+                            kind: kind,
+                        });
+                    }
+                    cookie = next;
+                    whole += 1;
+                    at = end;
+                }
+                if used < size {
+                    break;
+                }
+                // A full buffer: more to read, from the last whole entry
+                // (and a bigger buffer if not even one fit).
+                if whole == 0 {
+                    size *= 2;
+                }
+            }
+            crate::__wasi_fd_close(fd);
+            Ok(ReadDir { entries: entries.into_iter() })
+        }
+    }
+
+    /// Text the operating system uses for names (Rust's `OsStr` and
+    /// `OsString`). Under WASI it's always UTF-8, so these wrap `str` and
+    /// `String`.
+    pub mod ffi {
+        use crate::AsRef;
+
+        /// Borrowed text the operating system uses (Rust's `OsStr`).
+        pub struct OsStr {
+            inner: str,
+        }
+
+        impl OsStr {
+            pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &OsStr {
+                s.as_ref()
+            }
+            /// `s` as an `OsStr`.
+            pub fn __from_str(s: &str) -> &OsStr {
+                crate::__reinterpret::<&str, &OsStr>(s)
+            }
+            /// Its text: always `Some` under WASI.
+            pub fn to_str(&self) -> Option<&str> {
+                Some(&self.inner)
+            }
+            pub fn to_os_string(&self) -> OsString {
+                OsString { inner: crate::String::from(&self.inner) }
+            }
+            pub fn len(&self) -> usize {
+                self.inner.len()
+            }
+            pub fn is_empty(&self) -> bool {
+                self.inner.is_empty()
+            }
+            pub fn __text(&self) -> &str {
+                &self.inner
+            }
+        }
+
+        impl AsRef<OsStr> for OsStr {
+            fn as_ref(&self) -> &OsStr {
+                self
+            }
+        }
+
+        impl AsRef<OsStr> for str {
+            fn as_ref(&self) -> &OsStr {
+                OsStr::__from_str(self)
+            }
+        }
+
+        impl AsRef<OsStr> for crate::String {
+            fn as_ref(&self) -> &OsStr {
+                OsStr::__from_str(self.as_str())
+            }
+        }
+
+        impl PartialEq for OsStr {
+            fn eq(&self, other: &OsStr) -> bool {
+                self.__text() == other.__text()
+            }
+        }
+
+        impl PartialEq<str> for OsStr {
+            fn eq(&self, other: &str) -> bool {
+                self.__text() == other
+            }
+        }
+
+        impl super::fmt::Debug for OsStr {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.__text())
+            }
+        }
+
+        /// Owned text the operating system uses (Rust's `OsString`).
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+        pub struct OsString {
+            inner: crate::String,
+        }
+
+        impl OsString {
+            pub fn new() -> OsString {
+                OsString { inner: crate::String::new() }
+            }
+            /// Its text, as a `String`: always `Ok` under WASI.
+            pub fn into_string(self) -> Result<crate::String, OsString> {
+                Ok(self.inner)
+            }
+            pub fn as_os_str(&self) -> &OsStr {
+                OsStr::__from_str(self.inner.as_str())
+            }
+            pub fn push<S: AsRef<OsStr>>(&mut self, s: S) {
+                self.inner.push_str(s.as_ref().__text());
+            }
+        }
+
+        impl crate::Deref for OsString {
+            type Target = OsStr;
+            fn deref(&self) -> &OsStr {
+                self.as_os_str()
+            }
+        }
+
+        impl AsRef<OsStr> for OsString {
+            fn as_ref(&self) -> &OsStr {
+                self.as_os_str()
+            }
+        }
+
+        impl crate::From<crate::String> for OsString {
+            fn from(s: crate::String) -> OsString {
+                OsString { inner: s }
+            }
+        }
+
+        impl<'a> crate::From<&'a str> for OsString {
+            fn from(s: &'a str) -> OsString {
+                OsString { inner: crate::String::from(s) }
+            }
+        }
+
+        impl PartialEq<str> for OsString {
+            fn eq(&self, other: &str) -> bool {
+                self.inner.as_str() == other
+            }
+        }
+
+        impl super::fmt::Debug for OsString {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.inner)
+            }
+        }
+    }
+
+    /// Paths of files and directories (Rust's `std::path`), with `/`
+    /// between their parts, as on Unix and in WASI.
+    pub mod path {
+        use super::ffi::{OsStr, OsString};
+        use crate::AsRef;
+
+        /// A borrowed path (Rust's `Path`): `Path::new("data/notes.txt")`.
+        pub struct Path {
+            inner: str,
+        }
+
+        /// `s` without the `/` and `/.` it ends with (`a/b/.` is `a/b`), but
+        /// not the root.
+        fn trimmed(s: &str) -> &str {
+            let mut s = s;
+            loop {
+                if s.len() > 1 && s.ends_with('/') {
+                    s = &s[..s.len() - 1];
+                } else if s.ends_with("/.") {
+                    s = &s[..s.len() - 2];
+                    if s.is_empty() {
+                        return "/";
+                    }
+                } else {
+                    return s;
+                }
+            }
+        }
+
+        /// The parts of `s` that `starts_with` compares: the root, and each
+        /// name, without `.` after the first.
+        fn parts(s: &str) -> crate::Vec<&str> {
+            let mut out = crate::Vec::new();
+            if s.starts_with('/') {
+                out.push("/");
+            } else if s == "." || s.starts_with("./") {
+                out.push(".");
+            }
+            for p in s.split('/') {
+                if !p.is_empty() && p != "." {
+                    out.push(p);
+                }
+            }
+            out
+        }
+
+        /// Whether `theirs` are `mine`'s parts from `at` on.
+        fn same_parts(mine: &[&str], at: usize, theirs: &[&str]) -> bool {
+            if at + theirs.len() > mine.len() {
+                return false;
+            }
+            let mut i = 0;
+            while i < theirs.len() {
+                if mine[at + i] != theirs[i] {
+                    return false;
+                }
+                i += 1;
+            }
+            true
+        }
+
+        impl Path {
+            pub fn new<S: AsRef<OsStr> + ?Sized>(s: &S) -> &Path {
+                Path::__from_str(s.as_ref().__text())
+            }
+            /// `s` as a `Path`.
+            pub fn __from_str(s: &str) -> &Path {
+                crate::__reinterpret::<&str, &Path>(s)
+            }
+            pub fn __text(&self) -> &str {
+                &self.inner
+            }
+            /// Its text: always `Some` under WASI.
+            pub fn to_str(&self) -> Option<&str> {
+                Some(&self.inner)
+            }
+            pub fn as_os_str(&self) -> &OsStr {
+                OsStr::__from_str(&self.inner)
+            }
+            pub fn to_path_buf(&self) -> PathBuf {
+                PathBuf { inner: crate::String::from(&self.inner) }
+            }
+            /// Something that prints the path (`{}`).
+            pub fn display(&self) -> Display<'_> {
+                Display { path: self }
+            }
+            pub fn is_absolute(&self) -> bool {
+                self.inner.starts_with('/')
+            }
+            pub fn is_relative(&self) -> bool {
+                !self.is_absolute()
+            }
+            pub fn has_root(&self) -> bool {
+                self.is_absolute()
+            }
+            /// The path without its last part: `None` for the root and
+            /// the empty path; `""` for a single name.
+            pub fn parent(&self) -> Option<&Path> {
+                let s = trimmed(&self.inner);
+                if s.is_empty() || s == "/" {
+                    return None;
+                }
+                match s.rfind('/') {
+                    None => Some(Path::__from_str("")),
+                    Some(0) => Some(Path::__from_str("/")),
+                    Some(i) => {
+                        let mut p = &s[..i];
+                        while p.len() > 1 && p.ends_with('/') {
+                            p = &p[..p.len() - 1];
+                        }
+                        Some(Path::__from_str(p))
+                    }
+                }
+            }
+            /// The last part, if it's a name (not the root, `.` or `..`).
+            pub fn file_name(&self) -> Option<&OsStr> {
+                let s = trimmed(&self.inner);
+                let name = match s.rfind('/') {
+                    Some(i) => &s[i + 1..],
+                    None => s,
+                };
+                if name.is_empty() || name == "." || name == ".." {
+                    None
+                } else {
+                    Some(OsStr::__from_str(name))
+                }
+            }
+            /// The name and what's after its last `.`, but for a name that
+            /// starts with its only `.` (`.bashrc`).
+            fn split_name(&self) -> Option<(&str, Option<&str>)> {
+                let name = self.file_name()?.__text();
+                match name.rfind('.') {
+                    None | Some(0) => Some((name, None)),
+                    Some(i) => Some((&name[..i], Some(&name[i + 1..]))),
+                }
+            }
+            /// The name without its extension.
+            pub fn file_stem(&self) -> Option<&OsStr> {
+                self.split_name().map(|(stem, _)| OsStr::__from_str(stem))
+            }
+            /// What's after the name's last `.`.
+            pub fn extension(&self) -> Option<&OsStr> {
+                let (_, ext) = self.split_name()?;
+                ext.map(OsStr::__from_str)
+            }
+            /// This path with `p` after it; `p` itself if it's absolute.
+            pub fn join<P: AsRef<Path>>(&self, p: P) -> PathBuf {
+                let mut out = self.to_path_buf();
+                out.push(p);
+                out
+            }
+            /// This path with its extension `ext`.
+            pub fn with_extension<S: AsRef<OsStr>>(&self, ext: S) -> PathBuf {
+                let mut out = self.to_path_buf();
+                out.set_extension(ext);
+                out
+            }
+            /// This path with its name `name`.
+            pub fn with_file_name<S: AsRef<OsStr>>(&self, name: S) -> PathBuf {
+                let mut out = self.to_path_buf();
+                out.set_file_name(name);
+                out
+            }
+            /// Whether `base`'s parts are this path's first.
+            pub fn starts_with<P: AsRef<Path>>(&self, base: P) -> bool {
+                let mine = parts(&self.inner);
+                let theirs = parts(base.as_ref().__text());
+                same_parts(&mine, 0, &theirs)
+            }
+            /// Whether `child`'s parts are this path's last.
+            pub fn ends_with<P: AsRef<Path>>(&self, child: P) -> bool {
+                let mine = parts(&self.inner);
+                let theirs = parts(child.as_ref().__text());
+                theirs.len() <= mine.len() && same_parts(&mine, mine.len() - theirs.len(), &theirs)
+            }
+            /// The rest of the path after `base`, if it starts with it.
+            pub fn strip_prefix<P: AsRef<Path>>(&self, base: P) -> Result<&Path, StripPrefixError> {
+                if !self.starts_with(base.as_ref()) {
+                    return Err(StripPrefixError(()));
+                }
+                let theirs = parts(base.as_ref().__text());
+                let s: &str = &self.inner;
+                let mut rest = s;
+                for part in theirs {
+                    if part == "/" {
+                        match rest.strip_prefix('/') {
+                            Some(r) => rest = r,
+                            None => return Err(StripPrefixError(())),
+                        }
+                    } else {
+                        loop {
+                            if let Some(r) = rest.strip_prefix('/') {
+                                rest = r;
+                            } else if let Some(r) = rest.strip_prefix("./") {
+                                rest = r;
+                            } else {
+                                break;
+                            }
+                        }
+                        let name_end = rest.find('/').unwrap_or(rest.len());
+                        if &rest[..name_end] != part {
+                            if part == "." {
+                                continue;
+                            }
+                            return Err(StripPrefixError(()));
+                        }
+                        rest = &rest[name_end..];
+                    }
+                }
+                while let Some(r) = rest.strip_prefix('/') {
+                    rest = r;
+                }
+                Ok(Path::__from_str(rest))
+            }
+            pub fn exists(&self) -> bool {
+                super::fs::metadata(self).is_ok()
+            }
+            pub fn is_file(&self) -> bool {
+                super::fs::metadata(self).map(|m| m.is_file()).unwrap_or(false)
+            }
+            pub fn is_dir(&self) -> bool {
+                super::fs::metadata(self).map(|m| m.is_dir()).unwrap_or(false)
+            }
+            pub fn metadata(&self) -> super::io::Result<super::fs::Metadata> {
+                super::fs::metadata(self)
+            }
+            pub fn read_dir(&self) -> super::io::Result<super::fs::ReadDir> {
+                super::fs::read_dir(self)
+            }
+        }
+
+        /// Why `strip_prefix` failed: the path didn't start with the base.
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct StripPrefixError(());
+
+        impl super::fmt::Display for StripPrefixError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str("prefix not found")
+            }
+        }
+
+        impl super::error::Error for StripPrefixError {}
+
+        /// A path, printed (`path.display()`).
+        pub struct Display<'a> {
+            path: &'a Path,
+        }
+
+        impl<'a> super::fmt::Display for Display<'a> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                f.write_str(self.path.__text())
+            }
+        }
+
+        impl<'a> super::fmt::Debug for Display<'a> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.path.__text())
+            }
+        }
+
+        impl super::fmt::Debug for Path {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.__text())
+            }
+        }
+
+        impl PartialEq for Path {
+            fn eq(&self, other: &Path) -> bool {
+                let (a, b) = (parts(self.__text()), parts(other.__text()));
+                a.len() == b.len() && same_parts(&a, 0, &b)
+            }
+        }
+
+        impl AsRef<Path> for Path {
+            fn as_ref(&self) -> &Path {
+                self
+            }
+        }
+
+        impl AsRef<Path> for str {
+            fn as_ref(&self) -> &Path {
+                Path::__from_str(self)
+            }
+        }
+
+        impl AsRef<Path> for crate::String {
+            fn as_ref(&self) -> &Path {
+                Path::__from_str(self.as_str())
+            }
+        }
+
+        impl AsRef<Path> for OsStr {
+            fn as_ref(&self) -> &Path {
+                Path::__from_str(self.__text())
+            }
+        }
+
+        impl AsRef<Path> for OsString {
+            fn as_ref(&self) -> &Path {
+                Path::__from_str(self.as_os_str().__text())
+            }
+        }
+
+        impl AsRef<OsStr> for Path {
+            fn as_ref(&self) -> &OsStr {
+                self.as_os_str()
+            }
+        }
+
+        /// An owned path (Rust's `PathBuf`), which `push` grows.
+        #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+        pub struct PathBuf {
+            inner: crate::String,
+        }
+
+        impl PathBuf {
+            pub fn new() -> PathBuf {
+                PathBuf { inner: crate::String::new() }
+            }
+            pub fn as_path(&self) -> &Path {
+                Path::__from_str(self.inner.as_str())
+            }
+            /// Adds `p` after the path, with a `/` between; an absolute
+            /// `p` replaces it.
+            pub fn push<P: AsRef<Path>>(&mut self, p: P) {
+                let p = p.as_ref().__text();
+                if p.starts_with('/') {
+                    self.inner = crate::String::from(p);
+                    return;
+                }
+                if !self.inner.is_empty() && !self.inner.ends_with('/') {
+                    self.inner.push('/');
+                }
+                self.inner.push_str(p);
+            }
+            /// Takes off the last part: `false` if there's none.
+            pub fn pop(&mut self) -> bool {
+                let len = match self.as_path().parent() {
+                    Some(p) => p.__text().len(),
+                    None => return false,
+                };
+                self.inner.truncate(len);
+                true
+            }
+            /// Sets the name's extension (none if `ext` is empty): `false`
+            /// if the path has no name.
+            pub fn set_extension<S: AsRef<OsStr>>(&mut self, ext: S) -> bool {
+                // Up to the end of the name's stem (dropping a trailing
+                // `/`), then the new extension.
+                let stem_end = {
+                    let path = self.as_path();
+                    let stem = match path.file_stem() {
+                        Some(stem) => stem.__text().len(),
+                        None => return false,
+                    };
+                    let name = path.file_name().map(|n| n.__text().len()).unwrap_or(0);
+                    trimmed(path.__text()).len() - name + stem
+                };
+                self.inner.truncate(stem_end);
+                let ext = ext.as_ref().__text();
+                if !ext.is_empty() {
+                    self.inner.push('.');
+                    self.inner.push_str(ext);
+                }
+                true
+            }
+            /// Replaces the name (or adds one).
+            pub fn set_file_name<S: AsRef<OsStr>>(&mut self, name: S) {
+                if self.as_path().file_name().is_some() {
+                    self.pop();
+                }
+                self.push(name.as_ref().__text());
+            }
+            pub fn into_os_string(self) -> OsString {
+                OsString::from(self.inner)
+            }
+            pub fn capacity(&self) -> usize {
+                self.inner.capacity()
+            }
+        }
+
+        impl crate::Deref for PathBuf {
+            type Target = Path;
+            fn deref(&self) -> &Path {
+                self.as_path()
+            }
+        }
+
+        impl AsRef<Path> for PathBuf {
+            fn as_ref(&self) -> &Path {
+                self.as_path()
+            }
+        }
+
+        impl AsRef<OsStr> for PathBuf {
+            fn as_ref(&self) -> &OsStr {
+                self.as_path().as_os_str()
+            }
+        }
+
+        impl crate::From<crate::String> for PathBuf {
+            fn from(s: crate::String) -> PathBuf {
+                PathBuf { inner: s }
+            }
+        }
+
+        impl<'a> crate::From<&'a str> for PathBuf {
+            fn from(s: &'a str) -> PathBuf {
+                PathBuf { inner: crate::String::from(s) }
+            }
+        }
+
+        impl<'a> crate::From<&'a Path> for PathBuf {
+            fn from(p: &'a Path) -> PathBuf {
+                p.to_path_buf()
+            }
+        }
+
+        impl crate::From<OsString> for PathBuf {
+            fn from(s: OsString) -> PathBuf {
+                PathBuf { inner: s.into_string().unwrap_or_default() }
+            }
+        }
+
+        impl super::fmt::Debug for PathBuf {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.inner)
             }
         }
     }

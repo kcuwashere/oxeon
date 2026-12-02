@@ -1,0 +1,3 @@
+[sandbox]
+allow = ["log", "args"]
+fs = { read = ["data"], write = ["data"] }

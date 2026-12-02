@@ -428,6 +428,10 @@ pub enum StatementKind {
     /// The implicit `&mut` of a method call's receiver. Like Rust's
     /// two-phase borrows, it only conflicts with reads once the call runs.
     TwoPhaseBorrow,
+    /// A reference to a `Vec` lowering made to view an array's or a slice's
+    /// elements (`v.iter()` on a `&[T]`): no loan of its own; it holds what
+    /// the view's fields hold.
+    View,
 }
 
 #[derive(Debug, Clone, PartialEq)]

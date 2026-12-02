@@ -200,7 +200,7 @@ impl Capabilities {
             Ok(())
         } else {
             Err(RuntimeError::Denied(format!(
-                "the mod isn't allowed what it uses: {}",
+                "the module isn't allowed what it uses: {}",
                 denied.join("; ")
             )))
         }

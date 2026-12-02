@@ -750,6 +750,9 @@ impl Parser<'_> {
             }
             return args;
         }
+        if path.as_ident().is_some_and(|i| i.name == "matches") {
+            return self.matches_args();
+        }
         if path.as_ident().is_none_or(|i| i.name != "vec") {
             return None;
         }
@@ -782,6 +785,40 @@ impl Parser<'_> {
             }
             self.expect(close)?;
             Some(MacroArgs::List(items))
+        })();
+        self.pos = pos;
+        self.prev_end = prev_end;
+        args
+    }
+
+    /// `matches!`'s arguments, from the opening delimiter: a value, a
+    /// pattern, and perhaps `if` and a guard. The parser then goes back
+    /// there, as in [`Self::macro_args`].
+    fn matches_args(&mut self) -> Option<MacroArgs> {
+        let (pos, prev_end) = (self.pos, self.prev_end);
+        let close = match self.peek() {
+            Some(T::OpenParen) => T::CloseParen,
+            Some(T::OpenBracket) => T::CloseBracket,
+            Some(T::OpenBrace) => T::CloseBrace,
+            _ => return None,
+        };
+        let args = (|| {
+            self.bump();
+            let value = self.expr()?;
+            self.expect(T::Comma)?;
+            let pat = self.pat()?;
+            let guard = if self.eat(T::If) {
+                Some(Box::new(self.expr()?))
+            } else {
+                None
+            };
+            self.eat(T::Comma);
+            self.expect(close)?;
+            Some(MacroArgs::Matches {
+                value: Box::new(value),
+                pat: Box::new(pat),
+                guard,
+            })
         })();
         self.pos = pos;
         self.prev_end = prev_end;

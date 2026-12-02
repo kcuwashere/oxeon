@@ -142,7 +142,16 @@ impl Runtime {
         if grants.stdin {
             wasi.inherit_stdin();
         }
+        // A directory granted for reading and for writing is mapped once,
+        // for both (twice, the program would find the read-only one).
+        let mut dirs: Vec<crate::DirGrant> = Vec::new();
         for dir in &grants.dirs {
+            match dirs.iter_mut().find(|d| d.guest == dir.guest) {
+                Some(d) => d.write |= dir.write,
+                None => dirs.push(dir.clone()),
+            }
+        }
+        for dir in &dirs {
             let perms = if dir.write {
                 wasmtime_wasi::FsPerms::ReadWrite
             } else {

@@ -200,3 +200,218 @@ impl Tables<'_> {
 fn name(l: Option<&ast::Lifetime>) -> Lifetime {
     l.map(|l| l.name.clone()).filter(|n| n != "'_")
 }
+
+/// The names a type mentions (each path segment, and what its arguments
+/// mention), and whether it names a lifetime outside `Fn(..)` sugar (whose
+/// elided lifetimes are the closure's own).
+fn mentions(ty: &ast::Ty, names: &mut Vec<String>, lifetime: &mut bool) {
+    match &ty.kind {
+        TyKind::Path(p) => path_mentions(p, names, lifetime),
+        TyKind::QualifiedPath {
+            self_ty,
+            trait_ref,
+            rest,
+        } => {
+            mentions(self_ty, names, lifetime);
+            if let Some(t) = trait_ref {
+                path_mentions(t, names, lifetime);
+            }
+            for s in rest {
+                names.push(s.ident.name.clone());
+            }
+        }
+        TyKind::Ref { ty, .. } => {
+            *lifetime = true;
+            mentions(ty, names, lifetime);
+        }
+        TyKind::Ptr { ty, .. } | TyKind::Slice(ty) | TyKind::Array { elem: ty, .. } => {
+            mentions(ty, names, lifetime)
+        }
+        TyKind::Tuple(ts) => {
+            for t in ts {
+                mentions(t, names, lifetime);
+            }
+        }
+        TyKind::FnPtr { inputs, output, .. } => {
+            for t in inputs {
+                mentions(t, names, &mut false);
+            }
+            if let Some(o) = output {
+                mentions(o, names, &mut false);
+            }
+        }
+        TyKind::ImplTrait(bounds) | TyKind::DynTrait(bounds) => {
+            bound_mentions(bounds, names, lifetime)
+        }
+        TyKind::Never | TyKind::Infer | TyKind::MacroCall(_) => {}
+    }
+}
+
+fn path_mentions(p: &ast::Path, names: &mut Vec<String>, lifetime: &mut bool) {
+    for s in &p.segments {
+        names.push(s.ident.name.clone());
+        match &s.args {
+            Some(ast::GenericArgs::AngleBracketed { args, .. }) => {
+                for a in args {
+                    match a {
+                        ast::GenericArg::Lifetime(_) => *lifetime = true,
+                        ast::GenericArg::Type(t) | ast::GenericArg::Binding { ty: t, .. } => {
+                            mentions(t, names, lifetime)
+                        }
+                        ast::GenericArg::Const(_) => {}
+                    }
+                }
+            }
+            // `Fn(&T) -> U`: only its result can give what it holds (its
+            // arguments are given to it), and its elided lifetimes are its
+            // own.
+            Some(ast::GenericArgs::Parenthesized {
+                output: Some(o), ..
+            }) => mentions(o, names, &mut false),
+            Some(ast::GenericArgs::Parenthesized { output: None, .. }) | None => {}
+        }
+    }
+}
+
+fn bound_mentions(bounds: &[ast::GenericBound], names: &mut Vec<String>, lifetime: &mut bool) {
+    for b in bounds {
+        match b {
+            ast::GenericBound::Trait { path, .. } => path_mentions(path, names, lifetime),
+            ast::GenericBound::Lifetime(_) => *lifetime = true,
+        }
+    }
+}
+
+impl Tables<'_> {
+    /// For each of `sig`'s parameters (`self` first), what the result may
+    /// get the argument's borrows through, as indexes into `generics` (the
+    /// impl's and the function's type parameters, as a call's type
+    /// arguments are): `None` for anything, `Some(list)` for an argument of
+    /// a type parameter that isn't in the result's type, whose bounds name
+    /// no lifetime: only through the type parameters its bounds share with
+    /// the result (`f: F` with `F: FnOnce() -> E`, in `ok_or_else`'s
+    /// `Result<T, E>`, through `E`; none, if it shares none).
+    pub(super) fn result_via(
+        &self,
+        sig: &ast::FnSig,
+        generics: &[String],
+    ) -> Vec<Option<Vec<usize>>> {
+        let mut out_names = Vec::new();
+        if let Some(ret) = &sig.ret {
+            mentions(ret, &mut out_names, &mut false);
+        }
+        self.via_into(sig, generics, |_| out_names.clone())
+    }
+
+    /// As [`Self::result_via`], for what an argument may be stored into
+    /// through the others (`&mut self`, `&mut Vec<T>`): through the type
+    /// parameters its bounds share with them.
+    pub(super) fn store_via(
+        &self,
+        sig: &ast::FnSig,
+        generics: &[String],
+    ) -> Vec<Option<Vec<usize>>> {
+        // Each parameter's names (`self` first, as `Self`).
+        let mut each: Vec<Vec<String>> = Vec::new();
+        if let Some(sp) = &sig.self_param {
+            let mut names = vec!["Self".to_owned()];
+            if let ast::SelfKind::Explicit(_, ty) = &sp.kind {
+                mentions(ty, &mut names, &mut false);
+            }
+            each.push(names);
+        }
+        for p in &sig.params {
+            let mut names = Vec::new();
+            mentions(&p.ty, &mut names, &mut false);
+            each.push(names);
+        }
+        self.via_into(sig, generics, |i| {
+            each.iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .flat_map(|(_, n)| n.iter().cloned())
+                .collect()
+        })
+    }
+
+    /// For each parameter (`self` first, as index 0), what it may reach a
+    /// place whose type mentions the names `targets` gives for it through
+    /// ([`Self::result_via`]).
+    fn via_into(
+        &self,
+        sig: &ast::FnSig,
+        generics: &[String],
+        targets: impl Fn(usize) -> Vec<String>,
+    ) -> Vec<Option<Vec<usize>>> {
+        // Each type parameter's bounds, inline and in `where`.
+        let bounds_of = |name: &str| -> Vec<&ast::GenericBound> {
+            let mut out: Vec<&ast::GenericBound> = Vec::new();
+            for p in &sig.generics.params {
+                if let ast::GenericParam::Type {
+                    name: n, bounds, ..
+                } = p
+                    && n.name == name
+                {
+                    out.extend(bounds.iter());
+                }
+            }
+            for w in &sig.generics.where_clause {
+                if let ast::WherePredicate::Bound { ty, bounds, .. } = w
+                    && let TyKind::Path(p) = &ty.kind
+                    && let [seg] = p.segments.as_slice()
+                    && seg.args.is_none()
+                    && seg.ident.name == name
+                {
+                    out.extend(bounds.iter());
+                }
+            }
+            out
+        };
+        let own: Vec<&str> = sig
+            .generics
+            .params
+            .iter()
+            .filter_map(|p| match p {
+                ast::GenericParam::Type { name, .. } => Some(name.name.as_str()),
+                _ => None,
+            })
+            .collect();
+        let mut via = Vec::new();
+        if sig.self_param.is_some() {
+            via.push(None);
+        }
+        for p in &sig.params {
+            let index = via.len();
+            let out_names = targets(index);
+            let param = match &p.ty.kind {
+                TyKind::Path(path)
+                    if let [seg] = path.segments.as_slice()
+                        && seg.args.is_none()
+                        && own.contains(&seg.ident.name.as_str())
+                        && !out_names.contains(&seg.ident.name) =>
+                {
+                    Some(seg.ident.name.as_str())
+                }
+                _ => None,
+            };
+            via.push(param.and_then(|name| {
+                let mut names = Vec::new();
+                let mut lifetime = false;
+                let bounds: Vec<ast::GenericBound> = bounds_of(name).into_iter().cloned().collect();
+                bound_mentions(&bounds, &mut names, &mut lifetime);
+                if lifetime {
+                    return None;
+                }
+                Some(
+                    generics
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, g)| names.contains(g) && out_names.contains(g))
+                        .map(|(i, _)| i)
+                        .collect(),
+                )
+            }));
+        }
+        via
+    }
+}

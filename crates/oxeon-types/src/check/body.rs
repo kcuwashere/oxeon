@@ -250,6 +250,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             clones: Vec::new(),
             array_methods: Vec::new(),
             string_derefs: Vec::new(),
+            deref_target_coercions: Vec::new(),
             fn_pointers: Vec::new(),
             bounded_calls: Vec::new(),
             callee_path: false,
@@ -927,6 +928,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         out.array_methods.extend(self.array_methods.iter().copied());
         out.string_derefs.extend(self.string_derefs.iter().copied());
+        for (span, steps) in &self.deref_target_coercions {
+            let steps = steps.iter().map(|t| self.finalize(t)).collect();
+            out.deref_target_coercions.insert(*span, steps);
+        }
         out.fn_pointers.extend(self.fn_pointers.iter().copied());
         out.string_methods
             .extend(self.string_methods.iter().copied());

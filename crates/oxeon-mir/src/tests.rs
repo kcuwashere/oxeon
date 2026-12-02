@@ -328,6 +328,9 @@ fn references_stay_valid() {
     );
 }
 
+/// Each example borrow-checks on its own, without the standard library.
+/// (The reference programs in `examples/programs/` use `std`: the CLI's
+/// tests compile and run them with it.)
 #[test]
 fn every_example_borrow_checks() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples");
@@ -335,6 +338,9 @@ fn every_example_borrow_checks() {
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
+            if path.ends_with("programs") {
+                continue;
+            }
             if path.is_dir() {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "ox") {
