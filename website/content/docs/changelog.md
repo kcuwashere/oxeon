@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
+- **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
 - "ran out of fuel (it ran too long)" no longer says "the mod" when it's a program.
 - `matches!(value, pattern)`, with `|` patterns, ranges and an `if` guard.

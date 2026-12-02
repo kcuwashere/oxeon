@@ -88,6 +88,7 @@ seed = 42
 allow = ["log", "random"]   # only these; or: deny = ["random"]</code></pre>
 </figure>
 <p><code>--stats</code> prints the settings and the fuel the call used.</p>
+<p><code>fuel = "unlimited"</code> (or <code>--fuel unlimited</code>) is for programs that run until they&rsquo;re done: a server, a service, a long computation. Such a program&rsquo;s memory comes from a free-list allocator, which reuses what&rsquo;s freed in any order and is kept from call to call, in place of the per-call arena (where only the last block freed is reused). <code>fuel = 0</code> is refused. Mods don&rsquo;t read <code>[sandbox]</code>: their limits are the game&rsquo;s.</p>
 <p><code>--frames N</code> and <code>--fps RATE</code> call the function again and again (until Ctrl-C, with only <code>--fps</code>). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. <code>--stats</code> then prints the most fuel one frame used.</p>
 <h2 id="the-operating-system-for-programs">The operating system, for programs</h2>
 <p>A program (never a mod) can reach the operating system through WASI, as far as its sandbox says. Each part is off unless granted:</p>

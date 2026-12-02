@@ -316,6 +316,15 @@ impl ModInstance {
         Ok(())
     }
 
+    /// Whether the module keeps its memory from call to call (it exports
+    /// [`crate::ALLOC_EXPORT`]): its heap mustn't be reset between calls.
+    pub fn keeps_heap(&mut self) -> bool {
+        Reflect::get(&self.exports, &crate::ALLOC_EXPORT.into())
+            .ok()
+            .and_then(|f| f.dyn_into::<Function>().ok())
+            .is_some()
+    }
+
     /// The full budget [`ModInstance::refuel`] gives.
     pub fn fuel_budget(&self) -> u64 {
         self.fuel
@@ -469,6 +478,26 @@ impl HostState {
     /// Puts `bytes` on the mod's heap (growing its memory if needed): their
     /// address.
     fn write_heap(&mut self, bytes: &[u8]) -> Option<u32> {
+        // A module with the free-list allocator gives the block, so the
+        // text can be freed with the rest.
+        if let Some(exports) = &self.exports
+            && let Ok(alloc) = Reflect::get(exports, &crate::ALLOC_EXPORT.into())
+            && let Ok(alloc) = alloc.dyn_into::<Function>()
+        {
+            let ptr = alloc
+                .call1(&JsValue::NULL, &JsValue::from(bytes.len() as u32))
+                .ok()?
+                .as_f64()? as u32;
+            let memory = self.memory.as_ref()?;
+            let end = ptr.checked_add(bytes.len() as u32)?;
+            if end > byte_len(memory) {
+                return None;
+            }
+            Uint8Array::new(&memory.buffer())
+                .subarray(ptr, end)
+                .copy_from(bytes);
+            return Some(ptr);
+        }
         let memory = self.memory.as_ref()?;
         let heap = self.heap.as_ref()?;
         let top = heap.value().as_f64()? as u32;

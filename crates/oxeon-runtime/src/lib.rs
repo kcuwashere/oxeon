@@ -30,6 +30,15 @@ pub use web::{LoadedModule, ModInstance, Runtime};
 /// traps when the count goes below zero.
 pub const FUEL_GLOBAL: &str = "oxeon_fuel";
 
+/// The function a module with the free-list allocator exports, for the host
+/// to allocate in its memory (`size` in, address out). The host then never
+/// resets that module's heap.
+pub const ALLOC_EXPORT: &str = "oxeon_alloc";
+
+/// The fuel of a program with `fuel = "unlimited"`: more than it could
+/// spend running for centuries (it's never a mod's).
+pub const UNLIMITED_FUEL: u64 = 1 << 62;
+
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     #[error("failed to compile module: {0}")]

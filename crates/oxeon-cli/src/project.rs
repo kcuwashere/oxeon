@@ -182,7 +182,7 @@ fn compile_all(
         eprintln!("{verb:>12} {}", p.name);
         let mut ok = true;
         for target in targets(p) {
-            match compile(project, i, target) {
+            match compile(project, i, target, false) {
                 Ok((_, compiled)) if target == Target::Bin => ok &= done(p, &compiled),
                 Ok(_) => {}
                 Err(_) => {
@@ -233,10 +233,16 @@ fn compile(
     project: &Project,
     index: usize,
     target: Target,
+    unlimited: bool,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
     let program = load(project, index, target)?;
+    // A program with unlimited fuel (its `[sandbox]`'s, or `--fuel`) runs
+    // for long: its memory is reused when freed (the free-list allocator).
+    let (table, _) = sandbox_table(project, index);
     let options = oxeon_compiler::Options {
         root: Some(project.root.clone()),
+        free_list: target == Target::Bin
+            && (unlimited || table.fuel == Some(oxeon_package::Fuel::Unlimited)),
         ..crate::options(&project.experimental(index))
     };
     match oxeon_compiler::compile_program_with(&program, "", &options) {
@@ -364,7 +370,8 @@ pub fn run(
             return ExitCode::FAILURE;
         }
     };
-    let Ok((_, compiled)) = compile(&project, index, Target::Bin) else {
+    let unlimited = sandbox.fuel == Some(oxeon_package::Fuel::Unlimited);
+    let Ok((_, compiled)) = compile(&project, index, Target::Bin, unlimited) else {
         return ExitCode::FAILURE;
     };
     let (table, manifest_path) = sandbox_table(&project, index);

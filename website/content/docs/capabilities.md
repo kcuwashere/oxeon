@@ -58,6 +58,8 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 `--stats` prints the settings and the fuel the call used.
 
+`fuel = "unlimited"` (or `--fuel unlimited`) is for programs that run until they're done: a server, a service, a long computation. Such a program's memory comes from a free-list allocator, which reuses what's freed in any order and is kept from call to call, in place of the per-call arena (where only the last block freed is reused). `fuel = 0` is refused. Mods don't read `[sandbox]`: their limits are the game's.
+
 `--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used.
 
 ## The operating system, for programs

@@ -2097,6 +2097,8 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 `--stats` prints the settings and the fuel the call used.
 
+`fuel = "unlimited"` (or `--fuel unlimited`) is for programs that run until they're done: a server, a service, a long computation. Such a program's memory comes from a free-list allocator, which reuses what's freed in any order and is kept from call to call, in place of the per-call arena (where only the last block freed is reused). `fuel = 0` is refused. Mods don't read `[sandbox]`: their limits are the game's.
+
 `--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used.
 
 ### The operating system, for programs
@@ -2491,6 +2493,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
+- **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
 - "ran out of fuel (it ran too long)" no longer says "the mod" when it's a program.
 - `matches!(value, pattern)`, with `|` patterns, ranges and an `if` guard.
@@ -5380,6 +5384,8 @@ error: ran out of fuel (it ran too long)
 ```
 
 `--stats` prints the sandbox's settings and how much fuel the run used, which helps when choosing a limit.
+
+A program that's meant to run until it's done, like a server or a long computation, asks for no limit: `--fuel unlimited`, or `fuel = "unlimited"` in its `Oxeon.toml` (below). It then also gets memory that's reused when it's freed, in whatever order, so it can run for as long as it needs to. (`fuel = 0` is refused: it would stop the program before it starts. A game's mods always have a limit.)
 
 A program that runs for a long time, like an animation, runs one frame at a time instead: `--frames` and `--fps` call a function again and again, as a game calls a system, and each call gets the whole fuel budget and a fresh heap. A function that takes one more integer than the arguments given gets the frame number:
 

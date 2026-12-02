@@ -119,3 +119,48 @@ fn frames_call_the_function_again_and_again() {
     assert!(!ok && err.contains("frame 0: ran out of fuel"), "{err}");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// A program that frees memory out of order: a boxed `String` each turn,
+/// 3,000 times (88 MiB all told).
+const LONG_RUN: &str = "fn main() {\n    let mut total = 0u64;\n    for i in 0..3000u64 {\n        let b = Box::new(String::with_capacity(30000));\n        total += i + b.capacity() as u64;\n    }\n    println!(\"{total}\");\n}\n";
+
+/// `--fuel unlimited` (or `fuel = "unlimited"`): the program runs until it's
+/// done, and its memory is reused when freed, in whatever order (the
+/// free-list allocator). With a number, memory is the per-call arena's,
+/// which can't take that back.
+#[test]
+fn unlimited_fuel_runs_long_programs() {
+    let d = std::env::temp_dir().join(format!("oxeon-sandbox-long-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("long.ox"), LONG_RUN).unwrap();
+    let run_long = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .arg("run")
+            .arg(dir.join("long.ox"))
+            .args(args)
+            .output()
+            .expect("oxeon runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, out, err) = run_long(&d, &["--fuel", "unlimited", "--stats"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "94498500\n");
+    assert!(
+        err.contains("fuel: unlimited;") && err.contains("of unlimited"),
+        "{err}"
+    );
+    let (ok, _, err) = run_long(&d, &["--fuel", "4000000000"]);
+    assert!(!ok && err.contains("memory allocation"), "{err}");
+    let (ok, _, err) = run_long(&d, &["--fuel", "0"]);
+    assert!(!ok && err.contains("`fuel = 0`"), "{err}");
+    // From the manifest.
+    std::fs::write(d.join("Oxeon.toml"), "[sandbox]\nfuel = \"unlimited\"\n").unwrap();
+    let (ok, out, err) = run_long(&d, &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "94498500\n");
+    std::fs::remove_dir_all(d).unwrap();
+}

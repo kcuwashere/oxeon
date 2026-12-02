@@ -300,6 +300,17 @@ pub fn generate(
     generate_with(&cx, file, res, types, own_len)
 }
 
+/// How a module is generated.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CodegenOptions {
+    /// Memory from a free-list allocator that reuses what's freed, kept
+    /// from call to call (for a program that runs for long), in place of
+    /// the per-call arena. The module exports it as `oxeon_alloc`, for the
+    /// host to put things in its memory, and the host doesn't reset its
+    /// heap between calls.
+    pub free_list: bool,
+}
+
 /// [`generate`], with the MIR context the borrow checker already built.
 pub fn generate_with(
     cx: &oxeon_mir::Context,
@@ -307,6 +318,18 @@ pub fn generate_with(
     res: &Resolution,
     types: &TypeckResults,
     own_len: usize,
+) -> Output {
+    generate_with_options(cx, file, res, types, own_len, CodegenOptions::default())
+}
+
+/// [`generate_with`], with options.
+pub fn generate_with_options(
+    cx: &oxeon_mir::Context,
+    file: &ast::SourceFile,
+    res: &Resolution,
+    types: &TypeckResults,
+    own_len: usize,
+    options: CodegenOptions,
 ) -> Output {
     let mut layouts = Layouts::default();
     collect_layouts(&file.items, res, &mut layouts);
@@ -336,6 +359,7 @@ pub fn generate_with(
         let calls = RefCell::new(Instances {
             res,
             own_len,
+            free_list: options.free_list,
             keys: Vec::new(),
             index: HashMap::default(),
             generic: generic_fns.keys().copied().collect(),
@@ -378,6 +402,16 @@ pub fn generate_with(
                 if !skipped.contains_key(&key) {
                     calls.borrow_mut().add(key);
                 }
+            }
+        }
+        // Under the free-list allocator, the host allocates through it.
+        let host_alloc = res.lang(oxeon_types::LangItem::HostAlloc);
+        if options.free_list
+            && let Some(def) = host_alloc
+        {
+            let key = (Callee::Fn(def), Vec::new());
+            if !skipped.contains_key(&key) && !calls.borrow().index.contains_key(&key) {
+                calls.borrow_mut().add(key);
             }
         }
         let mut bodies = Vec::new();
@@ -558,6 +592,9 @@ pub fn generate_with(
         if c.exported() && own(c) {
             export_section.export(&c.export_name, ExportKind::Func, i as u32 + n_imports);
         }
+        if options.free_list && Some(c.def) == res.lang(oxeon_types::LangItem::HostAlloc) {
+            export_section.export("oxeon_alloc", ExportKind::Func, i as u32 + n_imports);
+        }
         code_section.function(&body.finish(n_imports, &indirect));
     }
     // What `oxeon.catch` calls: the closure in a table slot, with its
@@ -630,6 +667,16 @@ pub fn generate_with(
         &ConstExpr::i64_const(i64::MAX),
     );
     export_section.export("oxeon_fuel", ExportKind::Global, emit::FUEL);
+    // The free-list allocator's table of lists, one per size class: made
+    // on its first use.
+    global_section.global(
+        GlobalType {
+            val_type: ValType::I32,
+            mutable: true,
+            shared: false,
+        },
+        &ConstExpr::i32_const(0),
+    );
     module.section(&type_section);
     if n_imports > 0 {
         module.section(&import_section);
@@ -1944,6 +1991,8 @@ struct Instances<'r> {
     table: Vec<u32>,
     /// Signatures of indirect calls, by provisional type index.
     indirect_types: Vec<(Vec<ValType>, Vec<ValType>)>,
+    /// Memory from the free-list allocator ([`CodegenOptions::free_list`]).
+    free_list: bool,
 }
 
 impl Instances<'_> {

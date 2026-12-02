@@ -48,6 +48,8 @@ error: ran out of fuel (it ran too long)
 
 `--stats` prints the sandbox's settings and how much fuel the run used, which helps when choosing a limit.
 
+A program that's meant to run until it's done, like a server or a long computation, asks for no limit: `--fuel unlimited`, or `fuel = "unlimited"` in its `Oxeon.toml` (below). It then also gets memory that's reused when it's freed, in whatever order, so it can run for as long as it needs to. (`fuel = 0` is refused: it would stop the program before it starts. A game's mods always have a limit.)
+
 A program that runs for a long time, like an animation, runs one frame at a time instead: `--frames` and `--fps` call a function again and again, as a game calls a system, and each call gets the whole fuel budget and a fresh heap. A function that takes one more integer than the arguments given gets the frame number:
 
 ```oxeon

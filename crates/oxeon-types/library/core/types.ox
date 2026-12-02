@@ -14,6 +14,13 @@ pub fn drop<T>(_x: T) {}
 pub fn drop_in_place<T>(to_drop: &mut T) { __drop_glue(to_drop); }
 /// Gives back the block a box holds, once what's in it is dropped (the
 /// compiler calls it after dropping a `Box<T>`'s value).
+/// Memory for the host to put `size` bytes in (text it formats, a caught
+/// panic's message): exported as `oxeon_alloc` by a module with the
+/// free-list allocator, so what the host puts there can be freed.
+#[lang = "host_alloc"]
+pub fn __host_alloc(size: usize) -> usize {
+    __alloc(size, 1)
+}
 #[lang = "box_free"]
 pub fn __box_free<T>(ptr: usize) {
     __free(ptr, __size_of::<T>(), __align_of::<T>());

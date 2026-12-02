@@ -34,13 +34,14 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - output streams as it's printed;
   - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
 - **The language** covers most of what programs use: generics, traits (static and `dyn`), closures, iterators, `Option`/`Result` with `?`, `String`, `Vec`, `HashMap`, `Box`, modules and packages with path dependencies, and `Drop`.
+- **Running for long:** `fuel = "unlimited"` (never a mod's), with memory from a free-list allocator that reuses what's freed (MEMORY.md step 4).
 - **The operating system, as granted:** arguments, the environment, standard input, the clocks, files (`std::fs`, `read_dir`) and `std::path`.
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
 
 **Missing:**
 
-- **Memory:** a program has one bump arena, freed when `main` returns. A program that runs for long runs out of memory, and nothing is freed when dropped (MEMORY.md steps 3–4).
-- **Running for long:** `main` gets one call's fuel (10 million by default).
+- **Memory:** `Vec`'s elements aren't dropped yet (MEMORY.md).
+- **Running for long:** executables' `[run]` frame loops.
 - **The outside world:** no network or processes yet (STD.md's OS layer).
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):

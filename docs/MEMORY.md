@@ -10,7 +10,7 @@ How Oxeon comes to free memory and run destructors as Rust does: drop elaboratio
   - a `Vec` the compiler makes to view an array's or slice's elements has `cap` 0 and owns nothing.
 - **Memory still comes from a per-call arena.** `__alloc` bumps the `oxeon_heap` global, which the host resets before each call. Under it, `__free` takes back only the last block given out, and `__realloc` grows the last block where it is. So a loop that allocates and drops what it allocated stays in the same memory, and a `Vec` built by pushing doesn't leave its old buffers behind; blocks freed out of order (a `Box<String>`: the `String`'s buffer, then the box) wait for the call's end.
 - **`Vec`'s elements aren't dropped yet.** What they own (the `String`s in a `Vec<String>`) stays until the call ends. Dropping them needs `IntoIter`, `drain`, `truncate` and the rest to drop exactly what they don't hand out.
-- **Where it isn't fine:** a program that runs for long and frees out of order (a server, a frame loop with `[run]`) still grows: that's step 4's free-list allocator.
+- **Step 4 is done for programs with `fuel = "unlimited"`:** they're compiled with a free-list allocator (`oxeon_compiler::Options::free_list`). Its blocks are powers of two from 16 bytes, one list per size, with no header (`__free` is given the size); a new block comes from the heap, aligned to its size up to 16. The module exports it as `oxeon_alloc`, so the text the host puts in its memory (`format!`, a caught panic's message) can be freed like the rest, and the host never resets its heap between calls. Frame loops (`--frames`) still use the arena, with a fresh heap each frame.
 
 ## Goals
 

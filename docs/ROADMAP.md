@@ -214,7 +214,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] `oxeon inspect <executable>`: the program, the version that built it, and its sandbox, without running it
 - [ ] A runner binary without the compiler for `oxeon build`, carrying Wasmtime's ahead-of-time compiled code so programs start without compiling
 - [ ] `include_str!` and `include_bytes!` (files of the package)
-- [ ] Long-running programs: `fuel = "unlimited"` for programs (never mods), and `[run]` frame loops (`function`, `fps`) in executables
+- [x] Long-running programs: `fuel = "unlimited"` (and `--fuel unlimited`) for programs, never mods; `fuel = 0` refused
+- [ ] `[run]` frame loops (`function`, `fps`) in executables
 - [ ] `oxeon build --target <triple>`, with each release's runners downloaded and checked against its checksums
 - [ ] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
 - [ ] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode)
@@ -236,10 +237,12 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A mod system's cost per row back to 0.0.10's: changed fields are written in place, and nothing is cloned per row (now about 3× faster than 0.0.10)
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
 - [x] `__free` and `__realloc`: `Vec`, `String` and `Box` give their memory back when dropped, and a growing `Vec` grows in place; under the per-call arena, the last block given out is reused ([MEMORY.md](MEMORY.md) step 3)
-- [ ] A free-list allocator for long-running programs, chosen per module (mods keep the per-call arena); `Vec`'s elements dropped with it ([MEMORY.md](MEMORY.md) step 4)
+- [x] A free-list allocator for long-running programs (`fuel = "unlimited"`), chosen per module, which the host allocates through too; mods keep the per-call arena ([MEMORY.md](MEMORY.md) step 4)
+- [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
 - [ ] Fuel charged by what a loop's turn runs: the code after a loop is charged on each turn today (an upper bound)
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
 - [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
+- [ ] `format!` of text longer than 8 KiB (or a message of more than 4,096 parts) is cut off: the host formats it, and bounds what it's sent. Format text in the module instead, so `format!` makes what Rust makes
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks
