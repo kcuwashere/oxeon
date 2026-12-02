@@ -8,6 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
+- "ran out of fuel (it ran too long)" no longer says "the mod" when it's a program.
 - `matches!(value, pattern)`, with `|` patterns, ranges and an `if` guard.
 - A match guard sees the arm's variables without moving the value out of what's matched: when it fails, the next arm can still take it (before, `Err(e) if .. =>` followed by `Err(e) =>` was refused as a use of a moved value), and each value is dropped once.
 - Borrows that can't reach a call's result no longer count as reaching it: a closure given to `find`, `filter` or `ok_or_else` (`F` isn't in the result's type), or something a `&mut self` method can't store (`find`'s closure, in the iterator). `Box<dyn Trait>` is `'static`, as in Rust: a `Result<_, Box<dyn Error>>` holds no borrow, and boxing a closure that borrows a local as a `dyn` is an error.

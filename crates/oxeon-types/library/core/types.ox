@@ -12,6 +12,12 @@ pub fn drop<T>(_x: T) {}
 /// What a value going out of scope calls.
 #[lang = "drop_in_place"]
 pub fn drop_in_place<T>(to_drop: &mut T) { __drop_glue(to_drop); }
+/// Gives back the block a box holds, once what's in it is dropped (the
+/// compiler calls it after dropping a `Box<T>`'s value).
+#[lang = "box_free"]
+pub fn __box_free<T>(ptr: usize) {
+    __free(ptr, __size_of::<T>(), __align_of::<T>());
+}
 /// `drop_in_place`'s body, made for each type by the compiler.
 #[intrinsic]
 pub fn __drop_glue<T>(to_drop: &mut T);
@@ -300,6 +306,18 @@ impl<T> Deref for Vec<T> {
 
 impl<T> DerefMut for Vec<T> {
     fn deref_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
+}
+
+/// A `Vec` gives back its buffer when it's dropped (one with `cap` 0, which
+/// the compiler makes to view an array's or slice's elements, owns none).
+/// (Its elements aren't dropped yet: what they own stays until the call
+/// ends.)
+impl<T> Drop for Vec<T> {
+    fn drop(&mut self) {
+        if self.cap > 0 {
+            __free(self.ptr, __array_bytes::<T>(self.cap), __align_of::<T>());
+        }
+    }
 }
 
 impl<T> Default for Vec<T> {
@@ -795,11 +813,15 @@ impl<T> Vec<T> {
             width *= 2;
         }
         if src != self.ptr { __copy(self.ptr, src, n * size); }
+        __free(buf, __array_bytes::<T>(n), __align_of::<T>());
     }
     fn grow(&mut self) {
         let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
-        let ptr = __alloc(__array_bytes::<T>(cap), __align_of::<T>());
-        __copy(ptr, self.ptr, self.len * __size_of::<T>());
+        let ptr = if self.cap == 0 {
+            __alloc(__array_bytes::<T>(cap), __align_of::<T>())
+        } else {
+            __realloc(self.ptr, __array_bytes::<T>(self.cap), __array_bytes::<T>(cap), __align_of::<T>())
+        };
         self.ptr = ptr;
         self.cap = cap;
     }
@@ -950,6 +972,16 @@ pub trait Not { type Output; fn not(self) -> Self::Output; }
 // these directly; their bodies never run.
 #[intrinsic]
 pub fn __alloc(size: usize, align: usize) -> usize;
+/// Gives back the `size` bytes at `ptr` that `__alloc(size, align)` gave.
+/// Under the per-call arena, only the last block given out is reused (the
+/// arena's top moves back); the rest is freed when the call ends.
+#[intrinsic]
+pub fn __free(ptr: usize, size: usize, align: usize);
+/// The `old` bytes at `ptr` (from `__alloc(old, align)`) in a block of
+/// `new` bytes: the same block grown where it can be (under the arena, if
+/// it's the last), or a new one they're copied to.
+#[intrinsic]
+pub fn __realloc(ptr: usize, old: usize, new: usize, align: usize) -> usize;
 /// 64 random bits from the host.
 #[intrinsic]
 pub fn __random() -> u64;

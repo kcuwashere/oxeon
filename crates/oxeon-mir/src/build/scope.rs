@@ -155,6 +155,19 @@ impl Builder<'_> {
                 let mut boxed = value.clone();
                 boxed.projection.push(Projection::Deref);
                 drop_part(self, boxed, (**inner).clone());
+                // Then its block (one of `dyn Trait`, whose size isn't
+                // known here, is left to the call's end).
+                if !matches!(**inner, Ty::Dyn(_))
+                    && let Some(free) = self.res.lang(LangItem::BoxFree)
+                {
+                    // The box's own address (a box is laid out as one).
+                    let usize_ty = Ty::Int(IntTy::Usize);
+                    let addr = self.rvalue_temp(
+                        usize_ty.clone(),
+                        Rvalue::Cast(Operand::Copy(value.clone()), usize_ty),
+                    );
+                    self.call_with(free, vec![(**inner).clone()], vec![addr], Ty::Unit);
+                }
             }
             _ => {}
         }

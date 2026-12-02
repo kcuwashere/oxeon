@@ -235,7 +235,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A warning for two systems of a mod whose data conflicts and that have no order between them
 - [x] A mod system's cost per row back to 0.0.10's: changed fields are written in place, and nothing is cloned per row (now about 3× faster than 0.0.10)
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
-- [ ] A freeing allocator for long-running programs, after drop elaboration: `__free`, the prelude's types freeing their memory, and a free-list allocator chosen per module; mods keep the per-call arena ([MEMORY.md](MEMORY.md))
+- [x] `__free` and `__realloc`: `Vec`, `String` and `Box` give their memory back when dropped, and a growing `Vec` grows in place; under the per-call arena, the last block given out is reused ([MEMORY.md](MEMORY.md) step 3)
+- [ ] A free-list allocator for long-running programs, chosen per module (mods keep the per-call arena); `Vec`'s elements dropped with it ([MEMORY.md](MEMORY.md) step 4)
+- [ ] Fuel charged by what a loop's turn runs: the code after a loop is charged on each turn today (an upper bound)
+- [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
+- [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks

@@ -566,6 +566,12 @@ pub enum Op {
 pub enum Intrinsic {
     /// `__alloc(size, align)`: fresh memory from the call's arena.
     Alloc,
+    /// `__free(ptr, size, align)`: gives the block back (under the arena,
+    /// only the last block is reused).
+    Free,
+    /// `__realloc(ptr, old, new, align)`: the block made `new` bytes,
+    /// perhaps moved (its first `old` bytes kept): its address.
+    Realloc,
     /// `__random()`: 64 random bits from the host (`oxeon.random`).
     Random,
     /// `__exit(code)`: ends the program (`oxeon.exit`), then traps.

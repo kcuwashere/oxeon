@@ -216,6 +216,14 @@ impl Builder<'_> {
                 | "first_mut"
                 | "last_mut"
                 | "get_mut"
+                | "sort_by"
+                | "sort_unstable_by"
+                | "sort_unstable_by_key"
+                | "fill"
+                | "fill_with"
+                | "copy_from_slice"
+                | "rotate_left"
+                | "rotate_right"
         );
         let (ptr, len, elem) = self.seq_parts(receiver, mutable)?;
         // `into_iter` takes the `Vec` itself.
