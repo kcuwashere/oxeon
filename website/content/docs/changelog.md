@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `std::io`'s parts that need no operating system: `Read`, `Write` and `BufRead` with Rust's provided methods (`read_to_string`, `read_line`, `lines`, `write_all`, ...), `Cursor`, `Write` for `Vec<u8>`, and `io::Error` with `ErrorKind` and `io::Result`.
 - Closures and functions as patterns in `str`'s searches (`s.split(|c: char| c == ',')`, `s.trim_matches(char::is_numeric)`), and `&[char]` (any of those characters). Calling a closure through a reference, and references to values of no size (a function item), compile.
 - Collections: `BTreeMap` and `BTreeSet` (in key order, with `entry`), `VecDeque`, `BinaryHeap`; `HashSet`'s `union`, `intersection`, `difference`, `symmetric_difference`, `is_subset`, `is_superset`, `is_disjoint` and `extend`.
 - `IntoIterator`, as in Rust: `extend`, `zip`, `chain`, `flatten` and `flat_map` take collections and `Option`s (`v.extend(vec![3, 4])`, `vec![vec![1], vec![2]].into_iter().flatten()`), as does `HashMap::extend`. The type checker follows an associated type's own bounds (`I::IntoIter`'s items are `I::Item`s), and prefers a type's own impl's associated types to a blanket impl's.
