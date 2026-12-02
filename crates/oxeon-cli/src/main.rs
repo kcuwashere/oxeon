@@ -112,6 +112,10 @@ enum Command {
         /// For a file: where to write the module [default: the file's path with `.wasm`].
         #[arg(short, long, value_hint = clap::ValueHint::FilePath, requires = "file")]
         output: Option<PathBuf>,
+        /// For a mod: the game's bindings file (`oxeon-bindings.ox`), so the
+        /// module uses its types and loads in that game without compiling.
+        #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath, requires = "file")]
+        bindings: Option<PathBuf>,
         /// The package to build, in a workspace.
         #[arg(short, long, value_name = "NAME", conflicts_with = "file")]
         package: Option<String>,
@@ -279,18 +283,35 @@ fn main() -> ExitCode {
             }
             Err(errors) => report(&name, &source, &errors),
         },
-        Command::Build { output, .. } => match compile_file(file) {
-            Ok((program, compiled)) => {
-                print_program_diagnostics(&program, &compiled.warnings);
-                let output = output.unwrap_or_else(|| file.with_extension("wasm"));
-                if let Err(err) = std::fs::write(&output, &compiled.wasm) {
-                    eprintln!("error: could not write {}: {err}", output.display());
-                    return ExitCode::FAILURE;
+        Command::Build {
+            output, bindings, ..
+        } => {
+            // A mod's host prelude: Bevy's types, then the game's.
+            let host = match bindings {
+                Some(path) => match std::fs::read_to_string(&path) {
+                    Ok(text) => format!("{}{text}", oxeon_compiler::bevy_prelude()),
+                    Err(err) => {
+                        eprintln!("error: could not read {}: {err}", path.display());
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => String::new(),
+            };
+            let program = load(file);
+            match oxeon_compiler::compile_program_with(&program, &host, &options(&[])) {
+                Ok(compiled) => {
+                    print_program_diagnostics(&program, &compiled.warnings);
+                    let output = output.unwrap_or_else(|| file.with_extension("wasm"));
+                    let module = oxeon_compiler::metadata::embed(&compiled, &host);
+                    if let Err(err) = std::fs::write(&output, module) {
+                        eprintln!("error: could not write {}: {err}", output.display());
+                        return ExitCode::FAILURE;
+                    }
+                    ExitCode::SUCCESS
                 }
-                ExitCode::SUCCESS
+                Err(errors) => report_program(&program, &errors),
             }
-            Err((program, errors)) => report_program(&program, &errors),
-        },
+        }
         Command::Run {
             function,
             args,

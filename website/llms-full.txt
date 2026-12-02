@@ -1800,6 +1800,7 @@ Every mod compiles to a WebAssembly module. The compiler is written in Rust, has
 - An exported `oxeon_fuel` counter (see below).
 - Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, random numbers, a panic's message, a failed allocation's size, and `catch` for `catch_unwind`. Nothing else: no files, no network, no clock.
 - For a module that uses `catch_unwind`, an exported `oxeon_call`: the host's `catch` calls the closure back through it (with its table slot and environment), and catches a trap in it that's a panic.
+- A custom section named `oxeon`, from `oxeon build`: what the host needs besides the code (the systems and their queries, the layouts of the types they use, the log messages' text, the mod's types), and a fingerprint of the game bindings it was compiled against.
 
 The prelude (Option, Vec, the math functions, ...) is compiled in, but only the parts the mod uses.
 
@@ -1814,6 +1815,16 @@ oxeon build math.ox          # writes math.wasm
 oxeon run math.ox fib 10     # compiles, calls `fib(10)` in the sandbox, prints the result and logs
 oxeon mir math.ox            # prints the MIR, for debugging
 ```
+
+### Mods compiled ahead of time
+
+A game can load a mod as a `.wasm` instead of its source, without compiling it:
+
+```sh
+oxeon build mods/regen.ox --bindings assets/oxeon-bindings.ox   # writes mods/regen.wasm
+```
+
+The plugin loads `.wasm` assets as it loads `.ox` ones (`OxeonMod(assets.load("mods/regen.wasm"))`), with the metadata in the module's `oxeon` section. It refuses a module compiled against other game bindings (recompile it with the current `oxeon-bindings.ox`), one from another version of the format, and one whose metadata doesn't add up (a field or a query column past the end of its row). The sandbox is the same as for a mod compiled from source: fuel, memory and capabilities. A module the game didn't compile skipped the compiler's own checks (the borrow checker, the type checker), so it's only as trustworthy as where it came from: the sandbox keeps it from the game, not from doing something wrong with its own data.
 
 ### In the browser
 
@@ -2308,6 +2319,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Mods compiled ahead of time: `oxeon build mod.ox --bindings oxeon-bindings.ox` writes a module whose `oxeon` custom section holds what the game needs to run it, and the plugin loads `.wasm` mods as it loads `.ox` ones, without compiling them. A module compiled against other bindings, or with inconsistent metadata, is refused.
 - `#[track_caller]`: a panic in `unwrap`, `expect`, `unwrap_err` or `expect_err` says where it was called (`panicked at src/main.ox:4:13: ..`), and so does one in a program's own `#[track_caller]` function, through the ones it calls.
 - `rev()` on `step_by` (of an iterator that knows its length, as in Rust) and on `peekable`: `(0..10).step_by(3).rev()` is 9, 6, 3, 0.
 - Widths and precisions from arguments in format strings: `{:1$}`, `{:w$}`, `{:.p$}` and `{:.*}` (which takes the precision, then the value, as in Rust), for numbers, text, `char` and `bool`.
