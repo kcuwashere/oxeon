@@ -250,6 +250,8 @@ impl LangItem {
 pub enum IntrinsicFn {
     StrPtr,
     StrLen,
+    DynData,
+    TypeId,
     StrFrom,
     SliceFrom,
     SliceFromMut,
@@ -292,6 +294,8 @@ impl IntrinsicFn {
     pub const ALL: &[(&str, IntrinsicFn)] = &[
         ("str_ptr", IntrinsicFn::StrPtr),
         ("str_len", IntrinsicFn::StrLen),
+        ("dyn_data", IntrinsicFn::DynData),
+        ("type_id", IntrinsicFn::TypeId),
         ("str_from", IntrinsicFn::StrFrom),
         ("slice_from", IntrinsicFn::SliceFrom),
         ("slice_from_mut", IntrinsicFn::SliceFromMut),
@@ -373,6 +377,9 @@ pub struct Resolution {
     /// Functions marked `#[track_caller]`: a panic in one says where it was
     /// called from.
     pub track_caller: std::collections::HashSet<DefId>,
+    /// `impl dyn Any { .. }`: the definition holding a trait object's own
+    /// methods, by the trait's.
+    pub dyn_owners: std::collections::HashMap<DefId, DefId>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -1151,6 +1158,20 @@ impl<'a> Resolver<'a> {
         def
     }
 
+    /// The definition holding `dyn Trait`'s own methods.
+    fn dyn_owner(&mut self, tr: DefId, decl: Span) -> DefId {
+        if let Some(&def) = self.out.dyn_owners.get(&tr) {
+            return def;
+        }
+        let name = Ident {
+            name: format!("dyn {}", self.out.defs[tr.0 as usize].name),
+            span: decl,
+        };
+        let def = self.new_def(DefKind::Primitive, &name, decl, Vec::new(), None);
+        self.out.dyn_owners.insert(tr, def);
+        def
+    }
+
     fn refer(&mut self, span: Span, def: DefId) {
         self.out.references.push(Reference { span, def });
     }
@@ -1560,6 +1581,26 @@ impl<'a> Resolver<'a> {
                             .map(|i| self.primitive(i, imp.header)),
                     }
                 }
+                // `impl dyn Any { .. }`: the trait object's own methods.
+                TyKind::DynTrait(bounds) => bounds
+                    .iter()
+                    .find_map(|b| match b {
+                        GenericBound::Trait {
+                            path, maybe: false, ..
+                        } => match self.resolve_path_in_module(
+                            imp.module,
+                            path,
+                            Ns::Type,
+                            &mut HashSet::default(),
+                        ) {
+                            Res::Def(d) if self.out.defs[d.0 as usize].kind == DefKind::Trait => {
+                                Some(d)
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .map(|tr| self.dyn_owner(tr, imp.header)),
                 _ => None,
             };
             if owner.is_some() || trait_.is_some() {

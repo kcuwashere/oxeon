@@ -662,13 +662,14 @@ impl Builder<'_> {
                 for a in args {
                     operands.push(self.expr(a)?);
                 }
-                // A method of a `dyn Trait`: through its method table.
-                if let Ty::Dyn(trait_def) = target {
-                    let method = self
+                // A method of a `dyn Trait`: through its method table (not
+                // one of `impl dyn Any`'s, which is called as any other).
+                if let Ty::Dyn(trait_def) = target
+                    && let Some(method) = self
                         .traits
                         .get(&trait_def)
                         .and_then(|ms| ms.iter().position(|m| *m == def))
-                        .ok_or("calls a `dyn` method it can't find")?;
+                {
                     let dest = self.temp(ty);
                     let target = self.new_block();
                     self.terminate(Terminator::CallDyn {

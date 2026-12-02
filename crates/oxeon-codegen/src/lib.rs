@@ -1088,13 +1088,24 @@ fn collect_fns<'a>(
                     self_ty = ty;
                     refs.push('&');
                 }
-                let ast::TyKind::Path(path) = &self_ty.kind else {
-                    continue;
+                let path = match &self_ty.kind {
+                    ast::TyKind::Path(path) => path,
+                    // `impl dyn Any { .. }`.
+                    ast::TyKind::DynTrait(bounds) => match bounds.first() {
+                        Some(ast::GenericBound::Trait { path, .. }) => path,
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let dyn_ = if matches!(self_ty.kind, ast::TyKind::DynTrait(_)) {
+                    "dyn "
+                } else {
+                    ""
                 };
                 let Some(type_name) = path
                     .segments
                     .last()
-                    .map(|s| format!("{refs}{}", s.ident.name))
+                    .map(|s| format!("{refs}{dyn_}{}", s.ident.name))
                 else {
                     continue;
                 };

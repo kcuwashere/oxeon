@@ -44,7 +44,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ## Panics
 
-`std::panic::catch_unwind` works (see the [Standard library](/docs/latest/standard-library/#panics)). Its payload is a `Box<dyn Any + Send>` that can't be downcast yet (`payload.downcast_ref::<&str>()`): the panic's message is logged instead. `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](/book/the-sandbox/)).
+`std::panic::catch_unwind` works (see the [Standard library](/docs/latest/standard-library/#panics)). Its payload is a `Box<dyn Any + Send>`, which doesn't hold the panic's message yet (`payload.downcast_ref::<&str>()` is `None`): the message is logged instead. `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](/book/the-sandbox/)).
 
 ## Lifetimes
 

@@ -135,7 +135,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The game decides what a failure does (`ModFailurePolicy`: panic the game, disable the mod or the system; by default a panic panics the game and any other failure disables the mod), with the kind of failure in `ModReport::Failed`, and `ModStatus`; what failed never runs again
 - [x] A mod's panic in the game is a Rust panic with a `ModPanic` payload: `catch_unwind` and panic hooks see it
 - [x] `std::panic::catch_unwind` in mods (and `resume_unwind`, `AssertUnwindSafe`): the host calls the closure back through the module's `oxeon_call` and catches a panic in it; running out of fuel or memory isn't caught
-- [ ] `std::any::Any` with `downcast_ref`, for a caught panic's payload
+- [x] `std::any::Any` for every type (a blanket impl), `TypeId`, and `downcast_ref`, `downcast_mut` and `is` on `dyn Any` (`impl dyn Trait` blocks work)
+- [ ] A caught panic's payload holds its message: `downcast_ref::<&str>()` or `::<String>()`, as in Rust
 - [x] A failed call changes nothing, even when it fails while being applied (everything is checked first), and ends the mod's frame
 - [x] A mod's systems run in the order `add_systems` gives (`.chain()`, `.before`, `.after`, then the order they're added), not the order they're written; a cycle is a warning
 - [x] Demo: `cargo run -p oxeon --example regen`
@@ -252,7 +253,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Text: a `Pattern` trait (`char`, `&str`, `&String`) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
 - [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
 - [ ] `std::mem` (`swap`, `take`, `replace`), `cmp::Reverse` in sorts, `Default` calls and values, `std::time::Duration`
-- [ ] `Rc`, `Cell`, `RefCell` and `Any::downcast_ref` (`Drop` and blanket impls, M2, are done)
+- [ ] `Rc`, `Cell` and `RefCell` (`Drop` and blanket impls, M2, are done)
 - [ ] Closures as patterns (`s.split(|c: char| c == ',')`), with blanket impls
 - [ ] Iterators: `IntoIterator` (with blanket impls), `unzip`, `cycle`, `eq`/`ne`, `rposition`
 - [ ] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`

@@ -493,6 +493,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 u.defs.push(def);
             }
         }
+        // A value made a `dyn Trait`: its method table holds all the
+        // trait's methods (`type_id` for `dyn Any`).
+        for (_, _, tr) in &self.dyn_coercions {
+            u.defs
+                .extend(self.t.methods_of.get(tr).into_iter().flatten().copied());
+        }
         // Any of the target's `from`s may be the one, once `T` is known.
         for (_, src, target) in &self.into_checks {
             u.defs.extend(

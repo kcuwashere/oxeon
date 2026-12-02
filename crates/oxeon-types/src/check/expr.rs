@@ -462,7 +462,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 let found = match base {
                     Ty::Adt(d, _) => self.t.method(d, &method.name),
-                    Ty::Dyn(tr) => self.t.method(tr, &method.name),
+                    // A trait's method, or `impl dyn Any`'s.
+                    Ty::Dyn(tr) => self.t.method(tr, &method.name).or_else(|| {
+                        let owner = self.t.res.dyn_owners.get(&tr)?;
+                        self.t.method(*owner, &method.name)
+                    }),
                     // `x.count_ones()`: the prelude's `impl u32 { .. }`.
                     Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => self
                         .t

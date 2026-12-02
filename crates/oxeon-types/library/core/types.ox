@@ -887,6 +887,13 @@ pub fn __alloc(size: usize, align: usize) -> usize;
 /// 64 random bits from the host.
 #[intrinsic]
 pub fn __random() -> u64;
+/// The address of the value a `&dyn Trait` points to (`D` is the
+/// `dyn Trait`).
+#[intrinsic]
+pub fn __dyn_data<D: ?Sized>(r: &D) -> usize;
+/// A number for the type `T`, the same for the same type (`TypeId::of`).
+#[intrinsic]
+pub fn __type_id<T: ?Sized>() -> u64;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 #[intrinsic]
 pub fn __catch<F: FnOnce()>(f: F) -> bool;
