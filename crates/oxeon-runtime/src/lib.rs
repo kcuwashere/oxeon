@@ -5,6 +5,9 @@
 //!   freezing the host. Oxeon's code generation meters every module: it
 //!   charges the exported `oxeon_fuel` global as it runs, in any engine.
 //! - **A memory limit** per instance.
+//! - **What a call asks of the host is bounded**: each command, message,
+//!   resource and log it records costs fuel by the bytes it copies, and one
+//!   call may record only so many, of so many bytes ([`RuntimeConfig`]).
 //! - **NaN canonicalization** (native only): float results are identical
 //!   across machines.
 //! - **No ambient authority**: modules get only the host functions below.
@@ -80,6 +83,14 @@ pub struct RuntimeConfig {
     /// to fuel; with a limit, compiled code checks the time as it runs,
     /// which costs a little speed.
     pub call_time_limit: Option<std::time::Duration>,
+    /// The most commands, messages, resources and logs one call may record
+    /// for the host. Asking for more fails the call, and nothing it asked
+    /// for is applied.
+    pub max_recorded_calls: usize,
+    /// The most bytes one call's recorded commands, messages, resources and
+    /// logs may copy out of its memory, together. Asking for more fails the
+    /// call.
+    pub max_recorded_bytes: usize,
 }
 
 impl Default for RuntimeConfig {
@@ -91,6 +102,8 @@ impl Default for RuntimeConfig {
             random_seed: None,
             capabilities: Capabilities::default(),
             call_time_limit: None,
+            max_recorded_calls: 100_000,
+            max_recorded_bytes: 16 << 20,
         }
     }
 }
@@ -521,6 +534,67 @@ pub(crate) fn trap_message(raw: &str) -> String {
 /// The most arguments one log message can have; more are dropped.
 pub const MAX_LOG_ARGS: usize = 4096;
 
+/// The fuel each command, message, resource or log a call records costs,
+/// besides [`HOST_BYTES_PER_FUEL`]: the host's work to apply it, which the
+/// mod's own instructions don't count.
+pub const HOST_CALL_FUEL: i64 = 1_000;
+/// Each this many bytes a recorded call copies out of the mod's memory
+/// costs one fuel.
+pub const HOST_BYTES_PER_FUEL: i64 = 4;
+
+/// The fuel a recorded call that copies `bytes` costs.
+pub(crate) fn host_call_fuel(bytes: usize) -> i64 {
+    HOST_CALL_FUEL.saturating_add(i64::try_from(bytes).unwrap_or(i64::MAX) / HOST_BYTES_PER_FUEL)
+}
+
+/// What one call has recorded for the host so far, against
+/// [`RuntimeConfig::max_recorded_calls`] and `max_recorded_bytes`.
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct Recorded {
+    calls: usize,
+    bytes: usize,
+    max_calls: usize,
+    max_bytes: usize,
+}
+
+impl Recorded {
+    pub(crate) fn new(config: &RuntimeConfig) -> Self {
+        Recorded {
+            max_calls: config.max_recorded_calls,
+            max_bytes: config.max_recorded_bytes,
+            ..Recorded::default()
+        }
+    }
+
+    /// Counts one more recorded call that copies `bytes`, checked before
+    /// anything is copied. `Err` says what the call went over.
+    pub(crate) fn add(&mut self, bytes: usize) -> Result<(), String> {
+        let calls = self.calls + 1;
+        let total = self.bytes.saturating_add(bytes);
+        if calls > self.max_calls {
+            return Err(format!(
+                "the call asked the game for more than {} commands, messages, resources and logs",
+                self.max_calls
+            ));
+        }
+        if total > self.max_bytes {
+            return Err(format!(
+                "the call asked the game to copy more than {} bytes of commands, messages, resources and logs",
+                self.max_bytes
+            ));
+        }
+        self.calls = calls;
+        self.bytes = total;
+        Ok(())
+    }
+
+    /// A new call starts with nothing recorded.
+    pub(crate) fn reset(&mut self) {
+        self.calls = 0;
+        self.bytes = 0;
+    }
+}
+
 /// A WebAssembly value passed to or returned from a mod.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Value {
@@ -856,6 +930,90 @@ mod tests {
 
     /// A module that imports a host function whose capability is denied
     /// is refused when it's loaded, naming the capability.
+    /// A module whose `run` runs `call`, a call to the host import that
+    /// `import` declares, `count` times, charging fuel for each turn of its
+    /// loop as Oxeon's code generation does.
+    fn calling(rt: &Runtime, import: &str, call: &str, count: u32) -> LoadedModule {
+        module(
+            rt,
+            &format!(
+                r#"{import}
+                   (memory (export "memory") 1 1)
+                   (func (export "run") (local $i i32)
+                     (loop $l {CHARGE}
+                       {call}
+                       (local.set $i (i32.add (local.get $i) (i32.const 1)))
+                       (br_if $l (i32.lt_u (local.get $i) (i32.const {count})))))"#
+            ),
+        )
+    }
+
+    const SPAWN: &str = r#"(import "oxeon" "spawn" (func $spawn (result i64)))"#;
+    const SPAWN_ONE: &str = "(drop (call $spawn))";
+
+    /// What a call asks of the host costs fuel: a spawn the host's work to
+    /// apply it, which the mod's own instructions don't count.
+    #[test]
+    fn host_calls_cost_fuel() {
+        let rt = Runtime::new(RuntimeConfig {
+            fuel_per_instance: 1_000_000,
+            ..Default::default()
+        })
+        .unwrap();
+        let few = calling(&rt, SPAWN, SPAWN_ONE, 100);
+        let mut instance = rt.instantiate(&few).unwrap();
+        instance.call("run", &[]).unwrap();
+        assert!(instance.remaining_fuel() <= 1_000_000 - 100 * HOST_CALL_FUEL as u64);
+        assert_eq!(instance.take_host_calls().len(), 100);
+        // A thousand spawns cost all of it: the call stops there.
+        let many = calling(&rt, SPAWN, SPAWN_ONE, 10_000);
+        let mut instance = rt.instantiate(&many).unwrap();
+        assert!(matches!(
+            instance.call("run", &[]),
+            Err(RuntimeError::OutOfFuel)
+        ));
+        assert!(instance.take_host_calls().len() <= 1_000);
+    }
+
+    /// One call may record only so many commands, messages, resources and
+    /// logs, of so many bytes, however much fuel it has: past either, the
+    /// call fails before anything more is copied.
+    #[test]
+    fn what_a_call_records_is_limited() {
+        let rt = Runtime::new(RuntimeConfig {
+            fuel_per_instance: u64::MAX / 64,
+            max_recorded_calls: 1_000,
+            max_recorded_bytes: 4 << 16,
+            ..Default::default()
+        })
+        .unwrap();
+        let spawns = calling(&rt, SPAWN, SPAWN_ONE, 2_000);
+        let mut instance = rt.instantiate(&spawns).unwrap();
+        let err = instance.call("run", &[]).unwrap_err().to_string();
+        assert!(err.contains("more than 1000 commands"), "{err}");
+        assert_eq!(instance.take_host_calls().len(), 1_000);
+        // Each message copies the whole memory (64 KiB): the fifth is too
+        // many bytes.
+        let writes = calling(
+            &rt,
+            r#"(import "oxeon" "write" (func $write (param i32 i32 i32)))"#,
+            "(call $write (i32.const 0) (i32.const 0) (i32.const 65536))",
+            10,
+        );
+        let mut instance = rt.instantiate(&writes).unwrap();
+        let err = instance.call("run", &[]).unwrap_err().to_string();
+        assert!(err.contains("copy more than 262144 bytes"), "{err}");
+        assert_eq!(instance.take_host_calls().len(), 4);
+        // The next call starts with nothing recorded.
+        let few = calling(&rt, SPAWN, SPAWN_ONE, 10);
+        let mut instance = rt.instantiate(&few).unwrap();
+        instance.call("run", &[]).unwrap();
+        instance.take_host_calls();
+        instance.refuel().unwrap();
+        instance.call("run", &[]).unwrap();
+        assert_eq!(instance.take_host_calls().len(), 10);
+    }
+
     #[test]
     fn denied_capabilities_refuse_modules() {
         let wat = r#"(import "oxeon" "random" (func (result i64)))
