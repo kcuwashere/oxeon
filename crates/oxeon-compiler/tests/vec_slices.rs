@@ -133,6 +133,52 @@ fn main() {
     assert_eq!(out, "[1, 2] [4, 5] [3]\n0 hi!\n");
 }
 
+/// A method of an impl on a reference gets a reference to that reference
+/// as its `&self`, called directly, by value or through a generic
+/// parameter (`T = &String`). It used to get the reference itself, and read
+/// the wrong memory.
+#[test]
+fn methods_of_impls_on_references_get_their_self() {
+    let out = run(r#"
+trait Q {
+    fn q(&self) -> i32;
+    fn v(self) -> i32;
+}
+impl<'a> Q for &'a i32 {
+    fn q(&self) -> i32 { **self }
+    fn v(self) -> i32 { *self }
+}
+trait L {
+    fn l(&self) -> usize;
+}
+impl<'a> L for &'a String {
+    fn l(&self) -> usize { self.as_str().len() }
+}
+impl<'a> L for &'a Vec<i32> {
+    fn l(&self) -> usize { self.len() }
+}
+struct W { n: i32 }
+impl<'a> Q for &'a W {
+    fn q(&self) -> i32 { self.n }
+    fn v(self) -> i32 { self.n }
+}
+fn take<T: Q>(t: T) -> i32 { t.q() + t.v() }
+fn take_ref<T: Q>(t: &T) -> i32 { t.q() }
+fn len<T: L>(t: T) -> usize { t.l() }
+
+fn main() {
+    let x: i32 = 7;
+    let s = "hello".to_string();
+    let v = vec![1, 2, 3];
+    let w = W { n: 9 };
+    let r = &x;
+    println!("{} {} {} {} {}", r.q(), r.v(), (&s).l(), (&v).l(), (&w).q());
+    println!("{} {} {} {}", take(&x), take_ref(&&x), take(&w), len(&s));
+}
+"#);
+    assert_eq!(out, "7 7 5 3 9\n14 7 18 5\n");
+}
+
 #[test]
 fn drain_checks_its_range_as_rust_does() {
     let out = run(r#"
