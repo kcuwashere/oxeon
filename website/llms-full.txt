@@ -1477,6 +1477,8 @@ fn heal(mut q: Query<&mut Health>) {
 
 Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, or structs of those, like `Transform` (with `Vec3` and `Quat`).
 
+The game's types are under `bevy` too, as a Bevy plugin's code names them: `use bevy::prelude::*;`, `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` reach the same definitions as the bare names.
+
 ### A mod's own components
 
 A struct with `#[derive(Component)]` is a component. It becomes a Bevy component named after the mod (`mods/regen.ox::Shield`), stored as the mod lays it out. The same struct with the same fields in a new version of the mod (after a hot reload) is the same component, so its data stays.
@@ -2299,6 +2301,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- A mod's paths into Bevy reach the game's types: `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` work as the bare names do. Before, an explicit import made the type unknown.
 - Supertraits: `trait Greeter: Named`, with `Named`'s methods through a `T: Greeter` bound and in `Greeter`'s default methods, and an error for an impl of `Greeter` without one of `Named`. `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust.
 - `x.into()` through a bound in generic code (`T: Into<i64>`, `where I::Item: Into<i64>`) compiles: each use calls the target's `from` for its type. An `impl From<C> for i64` satisfies `C: Into<i64>`.
 - Bounds on associated types, in their trait (`type Unit: Display;`) and in `where` clauses (`where I::Item: Named`), and `<I as Iterator>::Item`.
