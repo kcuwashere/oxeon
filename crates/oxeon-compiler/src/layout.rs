@@ -162,37 +162,44 @@ impl Layouts {
             }
             kinds.push(fields);
         }
-        // Each layout's depth, found once (a layout used by many fields is
-        // still walked once, so checking can't take exponential time).
+        // Each layout's depth (how many structs nest inside it), found
+        // once: a layout used by many fields is still walked once, so
+        // checking can't take exponential time. `level` is how deep the walk
+        // is; it stops past `MAX_NESTING`, so however long a chain of
+        // layouts it's given, it can't overflow the stack.
         #[derive(Clone, Copy, PartialEq)]
         enum State {
             New,
             Visiting,
             Done(usize),
         }
-        fn depth(i: usize, kinds: &[Vec<Kind>], state: &mut [State]) -> Option<usize> {
-            match state[i] {
-                State::Done(d) => return Some(d),
+        fn depth(
+            i: usize,
+            level: usize,
+            kinds: &[Vec<Kind>],
+            state: &mut [State],
+        ) -> Option<usize> {
+            let d = match state[i] {
+                State::Done(d) => d,
                 State::Visiting => return None,
-                State::New => {}
-            }
-            state[i] = State::Visiting;
-            let mut deepest = 0;
-            for k in &kinds[i] {
-                if let Kind::Struct(j) = *k {
-                    let d = depth(j, kinds, state)?;
-                    if d >= MAX_NESTING {
-                        return None;
+                State::New if level > MAX_NESTING => return None,
+                State::New => {
+                    state[i] = State::Visiting;
+                    let mut deepest = 0;
+                    for k in &kinds[i] {
+                        if let Kind::Struct(j) = *k {
+                            deepest = deepest.max(depth(j, level + 1, kinds, state)? + 1);
+                        }
                     }
-                    deepest = deepest.max(d + 1);
+                    state[i] = State::Done(deepest);
+                    deepest
                 }
-            }
-            state[i] = State::Done(deepest);
-            Some(deepest)
+            };
+            (level + d <= MAX_NESTING).then_some(d)
         }
         let mut state = vec![State::New; list.len()];
         for (i, l) in list.iter().enumerate() {
-            if depth(i, &kinds, &mut state).is_none() {
+            if depth(i, 0, &kinds, &mut state).is_none() {
                 return Err(format!(
                     "`{}` contains itself, or nests more than {MAX_NESTING} deep",
                     l.name
@@ -261,12 +268,17 @@ impl<'a> LayoutRef<'a> {
     /// Its fields, in the layout's order.
     pub fn fields(self) -> impl ExactSizeIterator<Item = Field<'a>> + 'a {
         let layout = self.layout();
-        let set = self.set;
+        let (set, parent) = (self.set, self.index);
         layout
             .fields
             .iter()
             .zip(&set.0.kinds[self.index])
-            .map(move |(raw, &kind)| Field { set, raw, kind })
+            .map(move |(raw, &kind)| Field {
+                set,
+                parent,
+                raw,
+                kind,
+            })
     }
 
     /// A handle to it that keeps its set.
@@ -323,6 +335,8 @@ impl OwnedLayout {
 #[derive(Debug, Clone, Copy)]
 pub struct Field<'a> {
     set: &'a Layouts,
+    /// The layout it's a field of, by index.
+    parent: usize,
     raw: &'a FieldLayout,
     kind: Kind,
 }
@@ -335,6 +349,11 @@ pub enum FieldType<'a> {
 }
 
 impl<'a> Field<'a> {
+    /// Whether it's a field of `layout`.
+    fn of(self, layout: LayoutRef<'_>) -> bool {
+        Arc::ptr_eq(&self.set.0, &layout.set.0) && self.parent == layout.index
+    }
+
     /// Its name, or its index (`"0"`) in a tuple struct.
     pub fn name(self) -> &'a str {
         &self.raw.name
@@ -396,8 +415,13 @@ impl<'a, 'b> View<'a, 'b> {
         self.bytes
     }
 
-    /// The bytes of `field`, which must be one of this layout's.
+    /// The bytes of `field`.
+    ///
+    /// # Panics
+    ///
+    /// If `field` isn't one of this layout's.
     pub fn field(self, field: Field<'a>) -> FieldView<'a, 'b> {
+        assert!(field.of(self.layout), "a field of another layout");
         let bytes = &self.bytes[field.range()];
         match field.ty() {
             FieldType::Scalar(s) => FieldView::Scalar(s, bytes),
@@ -442,8 +466,13 @@ impl<'a, 'b> ViewMut<'a, 'b> {
         }
     }
 
-    /// The bytes of `field`, which must be one of this layout's.
+    /// The bytes of `field`.
+    ///
+    /// # Panics
+    ///
+    /// If `field` isn't one of this layout's.
     pub fn field(&mut self, field: Field<'a>) -> FieldViewMut<'a, '_> {
+        assert!(field.of(self.layout), "a field of another layout");
         let bytes = &mut self.bytes[field.range()];
         match field.ty() {
             FieldType::Scalar(s) => FieldViewMut::Scalar(s, bytes),
@@ -544,6 +573,34 @@ mod tests {
             })
             .collect();
         refused(chain, "nests more than");
+    }
+
+    #[test]
+    #[should_panic(expected = "a field of another layout")]
+    fn a_field_of_another_layout_is_refused() {
+        let set = Layouts::new([
+            layout("A", 4, &[("a", "u32", 0)]),
+            layout("B", 8, &[("b", "u64", 0)]),
+        ])
+        .unwrap();
+        let b = set.get("B").unwrap().fields().next().unwrap();
+        set.get("A").unwrap().view(&[0; 4]).unwrap().field(b);
+    }
+
+    #[test]
+    fn a_long_chain_is_refused_without_overflowing_the_stack() {
+        let n = 200_000;
+        let layouts = (0..n).map(|i| {
+            let next = format!("L{}", i + 1);
+            let fields: Vec<(&str, &str, u32)> = if i + 1 < n {
+                vec![("n", next.as_str(), 0)]
+            } else {
+                Vec::new()
+            };
+            layout(&format!("L{i}"), 4, &fields)
+        });
+        let err = Layouts::new(layouts.collect::<Vec<_>>()).unwrap_err();
+        assert!(err.contains("nests more than"), "{err}");
     }
 
     #[test]
