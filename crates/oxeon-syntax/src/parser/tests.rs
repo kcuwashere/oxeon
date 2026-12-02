@@ -477,3 +477,51 @@ fn bad_format_arguments_are_reported() {
         ["unclosed `{` in format string (write `{{` for a `{`)"]
     );
 }
+
+/// A missing `;` at the end of a line is reported right after the
+/// expression, with a fix; an unclosed or mismatched delimiter points at
+/// where it was opened.
+#[test]
+fn errors_at_the_mistake() {
+    let src = "fn main() {\n    let a = 1\n    let b = 2;\n}\n";
+    let p = parse(src);
+    assert_eq!(p.diagnostics.len(), 1);
+    let d = &p.diagnostics[0];
+    assert_eq!(d.message, "expected `;`, found `let`");
+    assert_eq!(d.span.start as usize, src.find("1\n").unwrap() + 1);
+    assert_eq!(d.fixes[0].edits[0].text, ";");
+
+    let src = "fn main() {\n    if true {\n        let a = 1;\n    println!(\"x\");\n}\n\nfn other() -> i32 { 3 }\n";
+    let p = parse(src);
+    assert_eq!(p.diagnostics.len(), 1);
+    let d = &p.diagnostics[0];
+    assert_eq!(d.message, "this file contains an unclosed delimiter");
+    let labels: Vec<(usize, &str)> = d
+        .labels
+        .iter()
+        .map(|l| (l.span.start as usize, l.message.as_str()))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (src.find("{\n").unwrap(), "unclosed delimiter"),
+            (
+                src.find("true {").unwrap() + 5,
+                "this delimiter might not be properly closed..."
+            ),
+            (
+                src.find("\n}\n").unwrap() + 1,
+                "...as it matches this, but it has different indentation"
+            ),
+        ]
+    );
+
+    let src = "macro_rules! m { (a] => {} }\n";
+    let p = parse(src);
+    let d = p
+        .diagnostics
+        .iter()
+        .find(|d| d.message.starts_with("mismatched closing delimiter"))
+        .expect("the mismatch");
+    assert_eq!(d.labels[0].span.start as usize, src.find("(a").unwrap());
+}

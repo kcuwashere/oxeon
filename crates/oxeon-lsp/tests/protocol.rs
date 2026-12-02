@@ -131,10 +131,14 @@ fn reports_and_clears_diagnostics() {
     client.open(URI, "fn main() {\n    let x = 1\n    let y = 2;\n}\n");
     let diags = client.diagnostics();
     assert_eq!(diags.len(), 1);
-    assert_eq!(diags[0]["message"], "expected `;`, found `let`");
+    assert_eq!(
+        diags[0]["message"],
+        "expected `;`, found `let`\nhelp: add `;` here"
+    );
+    // Right after `1`, where the `;` goes.
     assert_eq!(
         diags[0]["range"]["start"],
-        json!({ "line": 2, "character": 4 })
+        json!({ "line": 1, "character": 13 })
     );
     assert_eq!(diags[0]["severity"], 1);
 

@@ -1321,7 +1321,7 @@ impl Parser<'_> {
             // A missing `;` is reported, but the statement is kept: dropping
             // it would hide its names from the resolver and the editor.
             if !self.eat(T::Semi) {
-                self.error_expected("`;`");
+                self.missing_semi();
             }
             return Some(Stmt {
                 kind: StmtKind::Let(Box::new(LetStmt {
