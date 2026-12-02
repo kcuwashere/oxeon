@@ -96,3 +96,51 @@ fn main() {
 "#);
     assert_eq!(out, "14 true 3\ntrue\n");
 }
+
+/// A caught panic's payload is its message, as Rust's: a `&str` for a
+/// message without arguments (and a trap's), a `String` for one with them;
+/// `resume_unwind` passes it on. (Each caught panic is logged, too.)
+#[test]
+fn panic_payloads() {
+    let out = run(r#"
+use std::panic;
+fn describe(r: Result<i32, Box<dyn std::any::Any + Send>>) -> String {
+    match r {
+        Ok(v) => format!("ok {v}"),
+        Err(e) => {
+            if let Some(s) = e.downcast_ref::<&str>() {
+                format!("str: {s}")
+            } else if let Some(s) = e.downcast_ref::<String>() {
+                format!("String: {s}")
+            } else {
+                String::from("other")
+            }
+        }
+    }
+}
+fn main() {
+    println!("{}", describe(panic::catch_unwind(|| { if true { panic!("boom"); } 1 })));
+    let n = 7;
+    println!("{}", describe(panic::catch_unwind(|| { if n > 0 { panic!("bad {}", n); } 1 })));
+    let v: Vec<i32> = Vec::new();
+    println!("{}", describe(panic::catch_unwind(|| v[3])));
+    let o: Option<i32> = None;
+    println!("{}", describe(panic::catch_unwind(|| o.unwrap())));
+    println!("{}", describe(panic::catch_unwind(|| 5)));
+    let z = n - 7;
+    println!("{}", describe(panic::catch_unwind(|| 10 / z)));
+    let r = panic::catch_unwind(|| { let p = panic::catch_unwind(|| -> i32 { panic!("inner {}", 1) }); panic::resume_unwind(p.unwrap_err()) });
+    println!("{}", describe(r));
+}
+"#);
+    assert_eq!(
+        out,
+        "panicked at 18:64: boomstr: boom\n\
+         panicked at 20:65: bad 7String: bad 7\n\
+         panicked at 22:52: index out of bounds: the len is 0 but the index is 3String: index out of bounds: the len is 0 but the index is 3\n\
+         panicked at 24:52: called `Option::unwrap()` on a `None` valuestr: called `Option::unwrap()` on a `None` value\n\
+         ok 5\n\
+         str: attempt to divide by zero\n\
+         panicked at 28:78: inner 1panicked: inner 1String: inner 1\n"
+    );
+}

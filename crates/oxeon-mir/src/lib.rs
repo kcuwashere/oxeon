@@ -526,6 +526,11 @@ pub enum Intrinsic {
     /// `__catch(f)`: calls the closure `f` (of this type) through the host
     /// (`oxeon.catch`), which catches a panic in it: `false` if it panicked.
     Catch(Ty),
+    /// `__panic_message()`: the message of the panic `__catch` caught, put
+    /// on the heap by the host (`oxeon.panic_message`): its address, its
+    /// length shifted 32, and the top bit if it was formatted (a `String`
+    /// in Rust, not a `&'static str`).
+    PanicMessage,
     SizeOf(Ty),
     AlignOf(Ty),
     /// One WebAssembly instruction on values of this type (`u32`, `u64`,

@@ -8,7 +8,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
-- `std::any`: every type is `Any`, as in Rust, so a `Box<dyn Any>` or `&dyn Any` holds a value of any type, and `downcast_ref::<T>()`, `downcast_mut` and `is::<T>()` give it back. `TypeId::of::<T>()` and `value.type_id()` tell types apart. A caught panic's payload doesn't hold the panic's message yet.
+- A caught panic's payload is its message, as in Rust: `catch_unwind(..)`'s `Err` holds a `&'static str` for `panic!("boom")`, `unwrap` on `None` or dividing by zero, and a `String` for a message with arguments, so `payload.downcast_ref::<&str>()` / `::<String>()` read it. `resume_unwind` panics again with it.
+- `std::any`: every type is `Any`, as in Rust, so a `Box<dyn Any>` or `&dyn Any` holds a value of any type, and `downcast_ref::<T>()`, `downcast_mut` and `is::<T>()` give it back. `TypeId::of::<T>()` and `value.type_id()` tell types apart.
 - `impl dyn Trait { .. }`: methods on a trait object, which can call the trait's methods through it.
 - Blanket impls: `impl<T: Display> Shout for T { .. }` gives `shout` to every type that meets the bound (`5.shout()`, `"hi".shout()`, your own types), the trait's default methods included, and those types meet `S: Shout` bounds. A type's own impl beside a blanket one is the one called, as in Rust.
 - `mul_add` rounds once, as Rust's does (a software fused multiply-add, the same bits as Rust's `libm`), for `f32` and `f64`.

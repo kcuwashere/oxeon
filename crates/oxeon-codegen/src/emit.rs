@@ -942,6 +942,11 @@ impl Emitter<'_, '_> {
                 self.emit(I::Call(import));
                 self.store_result(dest, Scalar::I64 { signed: false })
             }
+            Intrinsic::PanicMessage => {
+                let import = self.calls.borrow_mut().import("panic_message");
+                self.emit(I::Call(import));
+                self.store_result(dest, Scalar::I64 { signed: false })
+            }
             Intrinsic::Exit => {
                 let import = self.calls.borrow_mut().import("exit");
                 self.operand(&args[0])?;
