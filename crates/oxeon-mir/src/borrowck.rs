@@ -693,10 +693,33 @@ impl Checker<'_> {
                                 AccessKind::Borrow { .. } => "borrow of",
                                 _ => "use of",
                             };
-                            let d = Diagnostic::error(format!("{verb} moved value `{what}`"), a.span)
-                                .with_code("use_of_moved_value")
-                                .with_label(*at, "value moved here")
-                                .with_note("it isn't `Copy`, so using it moves it; borrow it (`&`) instead, or derive `Clone, Copy` on its type");
+                            let mut d =
+                                Diagnostic::error(format!("{verb} moved value `{what}`"), a.span)
+                                    .with_code("use_of_moved_value")
+                                    .with_label(*at, "value moved here")
+                                    .with_note("it isn't `Copy`, so using it moves it")
+                                    .with_help(format!("borrow it instead: `&{what}`"));
+                            let ty = self.body.place_ty(m);
+                            if self.cloneable(&ty) {
+                                d = d.with_help(format!(
+                                    "or clone it where it moves: `{what}.clone()`"
+                                ));
+                                // Only where the move is that name alone.
+                                if (at.end - at.start) as usize == what.len() {
+                                    d = d.with_fix(
+                                        "Clone it",
+                                        Span::new(at.end, at.end),
+                                        ".clone()".to_owned(),
+                                    );
+                                }
+                            } else if let Ty::Adt(def, _) = &ty
+                                && !self.in_library(*def)
+                            {
+                                let name = self.res.def(*def).name.clone();
+                                d = d.with_help(format!(
+                                    "or derive `Clone` on `{name}` and clone it"
+                                ));
+                            }
                             self.error(d);
                         }
                         if a.kind == AccessKind::Move {
@@ -1186,6 +1209,54 @@ impl Checker<'_> {
             }
         }
         carriers
+    }
+
+    /// Whether `.clone()` works on a value of this type: the library's
+    /// collections and text, and types deriving `Clone`.
+    fn cloneable(&self, ty: &Ty) -> bool {
+        use oxeon_types::LangItem;
+        match ty {
+            Ty::Adt(d, args) => {
+                ([
+                    LangItem::String,
+                    LangItem::Vec,
+                    LangItem::Box,
+                    LangItem::HashMap,
+                    LangItem::HashSet,
+                    LangItem::Option,
+                    LangItem::Result,
+                ]
+                .iter()
+                .any(|l| self.res.lang(*l) == Some(*d))
+                    && args
+                        .iter()
+                        .all(|a| self.cloneable(a) || self.is_copy_like(a)))
+                    || self.res.clone_types.contains(d)
+            }
+            Ty::Tuple(ts) => ts.iter().all(|t| self.cloneable(t) || self.is_copy_like(t)),
+            _ => false,
+        }
+    }
+
+    /// Whether `def` is the standard library's (a program can't derive
+    /// on it).
+    fn in_library(&self, def: oxeon_types::DefId) -> bool {
+        let mut at = Some(def);
+        while let Some(d) = at {
+            if self.res.def(d).name == "__oxeon_lib" {
+                return true;
+            }
+            at = self.res.def(d).parent;
+        }
+        false
+    }
+
+    /// Numbers, `bool`, `char` and shared references, which copy.
+    fn is_copy_like(&self, ty: &Ty) -> bool {
+        matches!(
+            ty,
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Ref(false, _)
+        )
     }
 
     /// Whether a value of this type can contain a reference.

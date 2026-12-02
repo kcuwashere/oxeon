@@ -20,6 +20,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
             self.expected_closure = Some((ps, *r));
         }
         self.branches = expected.filter(|t| self.is_coercion_target(t));
+        if matches!(
+            e.kind,
+            ExprKind::Lit(_)
+                | ExprKind::Path(_)
+                | ExprKind::Call { .. }
+                | ExprKind::MethodCall { .. }
+                | ExprKind::Field { .. }
+                | ExprKind::Paren(_)
+        ) {
+            self.simple.insert(e.span);
+        }
+        if let ExprKind::Lit(l) = &e.kind
+            && l.kind == LitKind::Int
+            && l.text.bytes().all(|b| b.is_ascii_digit() || b == b'_')
+        {
+            self.int_literals.insert(e.span);
+        }
         let ty = self.expr_inner(e);
         self.expr_types.push((e.span, ty.clone()));
         ty
@@ -846,6 +863,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .map(|a| (a.pat.clone(), a.guard.is_some()))
                         .collect(),
                     is_let: false,
+                    insert_at: arms.last().map(|a| a.span.end),
                 });
                 for arm in arms {
                     self.pat(&arm.pat, &s, None);

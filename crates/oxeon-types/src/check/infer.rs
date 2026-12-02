@@ -217,6 +217,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
     }
 
+    /// The fix for a common mismatch, where one edit makes it right.
+    fn mismatch_fix(&self, d: Diagnostic, expected: &Ty, actual: &Ty, span: Span) -> Diagnostic {
+        let string = |t: &Ty| matches!(t, Ty::Adt(d, _) if Some(*d) == self.t.string_def);
+        let str_ref = |t: &Ty| matches!(t, Ty::Ref(false, inner) if **inner == Ty::Str);
+        let simple = self.simple.contains(&span);
+        let at_end = Span::new(span.end, span.end);
+        let at_start = Span::new(span.start, span.start);
+        match (expected, actual) {
+            // `"a"` where a `String` is expected.
+            (e, a) if string(e) && str_ref(a) && simple => d
+                .with_help("convert it with `.to_string()`")
+                .with_fix("Add `.to_string()`", at_end, ".to_string()".to_owned()),
+            // A `String` where a `&str` is expected.
+            (e, a) if str_ref(e) && string(a) && simple => d
+                .with_help("borrow it: `&s` is a `&str`")
+                .with_fix("Borrow it", at_start, "&".to_owned()),
+            // `2` where a float is expected.
+            (Ty::Float(_), Ty::Infer(_)) if self.int_literals.contains(&span) => d
+                .with_help("write a float literal: `2.0`")
+                .with_fix("Make it a float", at_end, ".0".to_owned()),
+            _ => d,
+        }
+    }
+
     pub(super) fn mismatch(&mut self, expected: &Ty, actual: &Ty, span: Span) {
         let (e, a) = (self.deep(expected), self.deep(actual));
         // Only report what's certain: both sides fully known.
@@ -239,6 +263,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             if let Some((at, text)) = self.cause.clone() {
                 d = d.with_label(at, text);
             }
+            d = self.mismatch_fix(d, &e, &a, span);
             self.diagnostics.push(d);
         }
     }
