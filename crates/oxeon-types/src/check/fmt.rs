@@ -59,6 +59,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
             // `panic!` and friends don't return; `format!` makes a `String`.
             return match f.level {
                 format::Level::Panic => Ty::Never,
+                // `write!(w, ..)` into an `io::Write`: `io::Result<()>`.
+                format::Level::Write
+                    if let (Some(dest), Some(t)) = (args.last(), tys.last())
+                        && let Some(io_write) = self.t.res.lang(LangItem::IoWrite)
+                        && let inner = self.deep(t).strip_refs().clone()
+                        && !matches!(inner, Ty::Infer(_) | Ty::Unknown)
+                        && self.implements(&inner, io_write, 0) =>
+                {
+                    self.io_writes.push((dest.span, inner));
+                    match (self.t.result_def(), self.t.res.lang(LangItem::IoError)) {
+                        (Some(result), Some(error)) => {
+                            Ty::Adt(result, vec![Ty::Unit, Ty::Adt(error, Vec::new())])
+                        }
+                        _ => Ty::Unknown,
+                    }
+                }
                 // `write!(f, ..)`: `fmt::Result`.
                 format::Level::Write => match (self.t.result_def(), self.t.fmt_error_def) {
                     (Some(result), Some(error)) => {

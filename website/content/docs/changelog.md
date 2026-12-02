@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `write!` and `writeln!` into an `io::Write` (`Vec<u8>`, `Cursor`, a `W: Write`), giving an `io::Result<()>`, as in Rust.
 - Byte-string literals: `b"hi\n"` is a `&[u8; 3]`, `br"raw"` too, and `\xNN` gives any byte.
 - `[1, 2, 3].into_iter()` gives the elements themselves, as Rust 2021's arrays do.
 - Trait bounds are checked on numbers, `bool`, `char` and text too, as in Rust: `"a5b".split(5)` is an error (`Pattern` isn't implemented for integers), while the operators the language gives numbers (`T: Add<Output = T>`) meet their bounds.

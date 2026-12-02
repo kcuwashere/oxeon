@@ -202,6 +202,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
         .extend(part.operator_methods.iter().map(|(k, v)| (*k, *v)));
     out.overloaded_derefs
         .extend(part.overloaded_derefs.iter().map(|(k, v)| (*k, v.clone())));
+    out.io_writes
+        .extend(part.io_writes.iter().map(|(k, v)| (*k, v.clone())));
     out.clones.extend(part.clones.iter().copied());
     out.display_strings
         .extend(part.display_strings.iter().copied());
