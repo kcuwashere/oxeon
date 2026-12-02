@@ -1072,6 +1072,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         }
                     }
                     Ty::Range(t) | Ty::Array(t, _) => *t,
+                    // `for x in v` on a `Vec<T>`: its elements, through its
+                    // `into_iter()`.
+                    Ty::Adt(d, a) if Some(d) == self.t.vec_def && a.len() == 1 => {
+                        let it = Ty::Adt(d, a.clone());
+                        self.loop_item_by_method(&it, "into_iter", iter.span)
+                            .unwrap_or_else(|| a[0].clone())
+                    }
                     // `for x in &v` / `&mut v` on a `Vec<T>`: references to
                     // its elements.
                     Ty::Ref(m, t) if matches!(&*t, Ty::Adt(d, a) if Some(*d) == self.t.vec_def && !a.is_empty()) =>

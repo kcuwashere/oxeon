@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Fixed: `for x in v` on a `Vec<T>` by value didn't compile in generic code, and elsewhere gave references to the elements. It now moves them out through `into_iter`, and moves `v`, as in Rust.
 - `write!` and `writeln!` into an `io::Write` (`Vec<u8>`, `Cursor`, a `W: Write`), giving an `io::Result<()>`, as in Rust.
 - Byte-string literals: `b"hi\n"` is a `&[u8; 3]`, `br"raw"` too, and `\xNN` gives any byte.
 - `[1, 2, 3].into_iter()` gives the elements themselves, as Rust 2021's arrays do.

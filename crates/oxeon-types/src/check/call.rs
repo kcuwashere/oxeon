@@ -379,9 +379,6 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let Ty::Adt(d, args) = self.deep(ty) else {
             return None;
         };
-        if Some(d) == self.t.vec_def {
-            return None;
-        }
         let m = self.t.method(d, name)?;
         let (_, ret, _, generics) = self.t.signature(m)?;
         // (The impl's parameters, `impl<K, V> HashMap<K, V>`, in the
