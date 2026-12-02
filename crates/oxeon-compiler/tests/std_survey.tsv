@@ -155,7 +155,7 @@ traits	missing	fn f() -> impl Fn(i32) -> i32 { |x| x }	let _ = f()(1);
 traits	missing		let _ = std::convert::identity(1);
 time	missing		let _ = std::time::Duration::from_millis(5).as_secs_f32();
 fmt	ok		let _ = format!("{:08.3} {:+} {:#x} {:#b} {:e}", 1.5, 2, 255, 5, 1500.0);
-fmt	missing		let w = 5; let _ = format!("{:w$}", 1);
+fmt	ok		let w = 5; let _ = format!("{:w$}", 1);
 fmt	ok		let _ = format!("{:?}", (1, "a", [1, 2], Some(3)));
 fmt	ok		let _ = format!("{:#?}", vec![1]);
 ops	ok		let r = 1..5; let _ = r.contains(&3) && !r.is_empty();

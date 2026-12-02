@@ -128,6 +128,12 @@ pub struct Spec {
     pub zero: bool,
     pub width: Option<usize>,
     pub precision: Option<usize>,
+    /// `{:1$}`, `{:w$}`: the width is this argument's value (a `usize`),
+    /// passed just before the value.
+    pub width_arg: Option<usize>,
+    /// `{:.1$}`, `{:.*}`: the precision is this argument's value, passed
+    /// just before the value (after the width's).
+    pub precision_arg: Option<usize>,
     pub kind: Kind,
 }
 
@@ -141,6 +147,8 @@ impl Default for Spec {
             zero: false,
             width: None,
             precision: None,
+            width_arg: None,
+            precision_arg: None,
             kind: Kind::Display,
         }
     }
@@ -210,7 +218,15 @@ pub enum ArgRef {
 #[derive(Debug, Clone, PartialEq)]
 pub enum RawPiece {
     Text(String),
-    Arg { arg: ArgRef, spec: Spec, span: Span },
+    Arg {
+        arg: ArgRef,
+        spec: Spec,
+        span: Span,
+        /// The argument a width or precision comes from (`{:1$}`,
+        /// `{:.*}`, which takes the next one), to resolve to an index.
+        width: Option<ArgRef>,
+        precision: Option<ArgRef>,
+    },
 }
 
 /// A problem in a format string, and where.
@@ -391,10 +407,10 @@ impl Parser {
         self.skip_spaces();
         let arg = self.arg_ref()?;
         self.skip_spaces();
-        let spec = if self.eat(':') {
+        let (spec, width, precision) = if self.eat(':') {
             self.spec()?
         } else {
-            Spec::default()
+            (Spec::default(), None, None)
         };
         self.skip_spaces();
         if !self.eat('}') {
@@ -417,6 +433,8 @@ impl Parser {
             arg,
             spec,
             span: self.span(open),
+            width,
+            precision,
         })
     }
 
@@ -445,6 +463,26 @@ impl Parser {
         Ok(ArgRef::Next)
     }
 
+    /// `name$` (a width or precision named by an argument): the name, with
+    /// the `$` taken; nothing taken otherwise.
+    fn name_before_dollar(&mut self) -> Option<String> {
+        let start = self.i;
+        if !self.peek().is_some_and(|c| c == '_' || c.is_alphabetic()) {
+            return None;
+        }
+        let mut name = String::new();
+        while let Some(c) = self.peek().filter(|c| *c == '_' || c.is_alphanumeric()) {
+            name.push(c);
+            self.i += 1;
+        }
+        if self.eat('$') {
+            Some(name)
+        } else {
+            self.i = start;
+            None
+        }
+    }
+
     fn number(&mut self) -> Option<usize> {
         let start = self.i;
         while self.peek().is_some_and(|c| c.is_ascii_digit()) {
@@ -457,8 +495,12 @@ impl Parser {
         digits.parse().ok()
     }
 
-    fn spec(&mut self) -> Result<Spec, FormatError> {
+    /// A spec, and the arguments its width and precision come from.
+    #[allow(clippy::type_complexity)]
+    fn spec(&mut self) -> Result<(Spec, Option<ArgRef>, Option<ArgRef>), FormatError> {
         let mut spec = Spec::default();
+        let mut width_ref = None;
+        let mut precision_ref = None;
         let align = |c| match c {
             Some('<') => Some(Align::Left),
             Some('^') => Some(Align::Center),
@@ -485,36 +527,24 @@ impl Parser {
         }
         let start = self.i;
         if let Some(n) = self.number() {
-            if self.peek() == Some('$') {
-                return self.error(
-                    "a width from an argument (`{:1$}`) isn't supported yet",
-                    self.span(start),
-                );
+            if self.eat('$') {
+                width_ref = Some(ArgRef::Index(n));
+            } else {
+                spec.width = Some(n);
             }
-            spec.width = Some(n);
-        } else if self.peek().is_some_and(char::is_alphabetic) && self.peek2() == Some('$') {
-            return self.error(
-                "a width from an argument (`{:w$}`) isn't supported yet",
-                self.span(start),
-            );
+        } else if let Some(name) = self.name_before_dollar() {
+            width_ref = Some(ArgRef::Name(name, self.span(start)));
         }
         if self.eat('.') {
             let start = self.i;
             match self.number() {
-                Some(_) if self.peek() == Some('$') => {
-                    return self.error(
-                        "a precision from an argument (`{:.1$}`) isn't supported yet",
-                        self.span(start),
-                    );
-                }
+                Some(n) if self.eat('$') => precision_ref = Some(ArgRef::Index(n)),
                 Some(n) => spec.precision = Some(n),
-                None if self.peek() == Some('*') => {
-                    return self.error(
-                        "a precision from an argument (`{:.*}`) isn't supported yet",
-                        self.span(start),
-                    );
-                }
-                None => return self.error("expected a precision after `.`", self.span(start)),
+                None if self.eat('*') => precision_ref = Some(ArgRef::Next),
+                None => match self.name_before_dollar() {
+                    Some(name) => precision_ref = Some(ArgRef::Name(name, self.span(start))),
+                    None => return self.error("expected a precision after `.`", self.span(start)),
+                },
             }
         }
         let start = self.i;
@@ -532,15 +562,15 @@ impl Parser {
             Some('o') => Kind::Octal,
             Some('e') => Kind::LowerExp,
             Some('E') => Kind::UpperExp,
-            Some('}') | None => return Ok(spec),
-            Some(c) if c.is_whitespace() => return Ok(spec),
+            Some('}') | None => return Ok((spec, width_ref, precision_ref)),
+            Some(c) if c.is_whitespace() => return Ok((spec, width_ref, precision_ref)),
             Some(c) => {
                 self.i += 1;
                 return self.error(format!("unknown format trait `{c}`"), self.span(start));
             }
         };
         self.i += 1;
-        Ok(spec)
+        Ok((spec, width_ref, precision_ref))
     }
 }
 
@@ -646,6 +676,19 @@ fn render_into<'a>(
     for piece in pieces {
         match piece {
             Piece::Text(t) => out.push_str(t),
+            Piece::Arg(spec) if spec.width_arg.is_some() || spec.precision_arg.is_some() => {
+                // The width and precision come first, from arguments.
+                let mut spec = *spec;
+                if spec.width_arg.is_some() {
+                    spec.width = args.next().map(|&(_, bits)| bits as usize);
+                    spec.width_arg = None;
+                }
+                if spec.precision_arg.is_some() {
+                    spec.precision = args.next().map(|&(_, bits)| bits as usize);
+                    spec.precision_arg = None;
+                }
+                render_into(&[Piece::Arg(spec)], args, out);
+            }
             Piece::Arg(spec) => match args.next() {
                 Some(&(code, bits)) if code == ArgKind::Str.code() => {
                     // The text's bytes follow, 8 to an argument.
@@ -793,7 +836,13 @@ pub fn encode_pieces(out: &mut Vec<u8>, pieces: &[Piece]) {
                     Some(Align::Center) => 2,
                     Some(Align::Right) => 3,
                 });
-                out.push(spec.plus as u8 | (spec.alternate as u8) << 1 | (spec.zero as u8) << 2);
+                out.push(
+                    spec.plus as u8
+                        | (spec.alternate as u8) << 1
+                        | (spec.zero as u8) << 2
+                        | (spec.width_arg.is_some() as u8) << 3
+                        | (spec.precision_arg.is_some() as u8) << 4,
+                );
                 opt(out, spec.width);
                 opt(out, spec.precision);
                 out.push(KINDS.iter().position(|k| *k == spec.kind).unwrap_or(0) as u8);
@@ -876,6 +925,9 @@ fn decode_at(bytes: &mut &[u8], depth: usize) -> Option<Vec<Piece>> {
                     zero: flags & 4 != 0,
                     width: opt(bytes)?,
                     precision: opt(bytes)?,
+                    // (Which argument doesn't matter once it's passed.)
+                    width_arg: (flags & 8 != 0).then_some(0),
+                    precision_arg: (flags & 16 != 0).then_some(0),
                     kind: *KINDS.get(u8(bytes)? as usize)?,
                 })
             }
@@ -1152,8 +1204,6 @@ mod tests {
         assert!(err(r#""{""#).starts_with("unclosed `{`"));
         assert!(err(r#""}""#).starts_with("unmatched `}`"));
         assert_eq!(err(r#""{:y}""#), "unknown format trait `y`");
-        assert!(err(r#""{:.*}""#).contains("isn't supported yet"));
-        assert!(err(r#""{:1$}""#).contains("isn't supported yet"));
         assert!(err(r#""{a b}""#).starts_with("expected `}`"));
     }
 

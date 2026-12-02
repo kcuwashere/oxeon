@@ -160,7 +160,7 @@ let first = std::panic::catch_unwind(|| v[0]).unwrap_or(0.0);
 
 ## Logging
 
-`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision, fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.
+`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision (also from arguments: `{:1$}`, `{:w$}`, `{:.*}`, for numbers, text, `char` and `bool`), fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.
 
 ```oxeon,fragment
 let score = 42;

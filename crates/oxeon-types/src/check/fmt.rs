@@ -9,6 +9,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if let Some(ast::MacroArgs::Format(f)) = &m.args {
             let (pieces, args) = (&f.pieces, &f.args);
             let tys: Vec<Ty> = args.iter().map(|e| self.expr(e)).collect();
+            // `{:1$}`, `{:.*}`: a width or precision is a `usize`.
+            for piece in pieces {
+                if let ast::FormatPiece::Arg { spec, .. } = piece {
+                    for i in [spec.width_arg, spec.precision_arg].into_iter().flatten() {
+                        if let (Some(e), Some(t)) = (args.get(i), tys.get(i)) {
+                            self.coerce(t, &Ty::Int(IntTy::Usize), e.span);
+                        }
+                    }
+                }
+            }
             for piece in pieces {
                 if let ast::FormatPiece::Arg { index, spec, .. } = piece
                     && let (Some(e), Some(ty)) = (args.get(*index), tys.get(*index))

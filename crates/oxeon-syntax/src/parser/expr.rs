@@ -894,25 +894,25 @@ impl Parser<'_> {
         let mut next = 0;
         let mut pieces = Vec::new();
         let mut errors = Vec::new();
-        for piece in raw {
-            let (arg, spec, span) = match piece {
-                RawPiece::Text(t) => {
-                    pieces.push(FormatPiece::Text(t));
-                    continue;
-                }
-                RawPiece::Arg { arg, spec, span } => (arg, spec, span),
-            };
-            // Captures come after the explicit arguments; `{}` and `{0}`
-            // can only take explicit ones.
+        // A placeholder's argument, as an index into `args`: a name not
+        // given as an argument is a variable, captured after them.
+        let resolve = |arg: ArgRef,
+                       next: &mut usize,
+                       args: &mut Vec<Expr>,
+                       used: &mut Vec<bool>,
+                       errors: &mut Vec<(usize, Span)>,
+                       span: Span|
+         -> usize {
             let index = match arg {
                 ArgRef::Next => {
-                    next += 1;
-                    next - 1
+                    *next += 1;
+                    *next - 1
                 }
                 ArgRef::Index(i) => i,
-                ArgRef::Name(name, name_span) => match names.iter().position(|(n, _)| *n == name) {
-                    Some(i) => positional + i,
-                    None => {
+                ArgRef::Name(name, name_span) => {
+                    if let Some(i) = names.iter().position(|(n, _)| *n == name) {
+                        positional + i
+                    } else {
                         let found = args[explicit..].iter().position(|a| {
                             matches!(&a.kind, ExprKind::Path(p)
                                     if p.as_ident().is_some_and(|i| i.name == name))
@@ -930,15 +930,53 @@ impl Parser<'_> {
                             };
                             args.push(expr(ExprKind::Path(path), name_span));
                         }
-                        pieces.push(FormatPiece::Arg { index, spec, span });
-                        continue;
+                        return index;
                     }
-                },
+                }
             };
             match used.get_mut(index) {
                 Some(u) => *u = true,
                 None => errors.push((index, span)),
             }
+            index
+        };
+        for piece in raw {
+            let (arg, mut spec, span, width, precision) = match piece {
+                RawPiece::Text(t) => {
+                    pieces.push(FormatPiece::Text(t));
+                    continue;
+                }
+                RawPiece::Arg {
+                    arg,
+                    spec,
+                    span,
+                    width,
+                    precision,
+                } => (arg, spec, span, width, precision),
+            };
+            // The width's and precision's arguments come first (`{:.*}`
+            // takes the precision before the value, as in Rust).
+            if let Some(w) = width {
+                spec.width_arg = Some(resolve(
+                    w,
+                    &mut next,
+                    &mut args,
+                    &mut used,
+                    &mut errors,
+                    span,
+                ));
+            }
+            if let Some(p) = precision {
+                spec.precision_arg = Some(resolve(
+                    p,
+                    &mut next,
+                    &mut args,
+                    &mut used,
+                    &mut errors,
+                    span,
+                ));
+            }
+            let index = resolve(arg, &mut next, &mut args, &mut used, &mut errors, span);
             pieces.push(FormatPiece::Arg { index, spec, span });
         }
         let count = |n: usize| match n {
