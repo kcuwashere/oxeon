@@ -713,8 +713,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 .t
                 .lower(&bound, &self_ty, &self.t.all_generics)
                 .subst(map);
-            let expected = self.deep(&expected);
-            if !expected.is_known() {
+            // (`Self::Item`, for this call's `Self`: what it is.)
+            let expected = self.t.normalize(&self.deep(&expected));
+            if matches!(expected, Ty::Assoc(..) | Ty::Unknown) {
                 continue;
             }
             if !self.unify(&actual, &expected) {

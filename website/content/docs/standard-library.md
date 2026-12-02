@@ -115,7 +115,7 @@ pub fn totals() -> u32 {
 
 `IntoIterator` is Rust's: `extend`, `zip`, `chain`, `flatten` and `flat_map` take collections and `Option`s as well as iterators (`v.extend(vec![3, 4])`, `.flat_map(|n| vec![n; 2])`), and a function can be generic over `I: IntoIterator<Item = T>`.
 
-Not yet: inferring `iter::empty()`'s item type from what it's chained to, and `IntoIterator` for references (`v.extend(&other)`).
+Not yet: `IntoIterator` for references (`v.extend(&other)`).
 
 ## Numbers
 

@@ -1236,7 +1236,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **155 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **156 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1247,7 +1247,7 @@ Of 158 everyday uses of Rust's standard library, **155 work** today. The test su
 | `String` | 11 of 11 |
 | `char` | 6 of 6 |
 | Numbers | 19 of 19 |
-| Iterators | 24 of 25 |
+| Iterators | 25 of 25 |
 | Collections | 9 of 9 |
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
@@ -1364,7 +1364,7 @@ pub fn totals() -> u32 {
 
 `IntoIterator` is Rust's: `extend`, `zip`, `chain`, `flatten` and `flat_map` take collections and `Option`s as well as iterators (`v.extend(vec![3, 4])`, `.flat_map(|n| vec![n; 2])`), and a function can be generic over `I: IntoIterator<Item = T>`.
 
-Not yet: inferring `iter::empty()`'s item type from what it's chained to, and `IntoIterator` for references (`v.extend(&other)`).
+Not yet: `IntoIterator` for references (`v.extend(&other)`).
 
 ### Numbers
 
@@ -2424,6 +2424,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- A bound fixing an associated type to `Self::Item` (`chain`'s `U: IntoIterator<Item = Self::Item>`) decides the argument's types: `iter::once(1).chain(iter::empty())` infers `empty()`'s items.
 - Fixed: `for x in v` on a `Vec<T>` by value didn't compile in generic code, and elsewhere gave references to the elements. It now moves them out through `into_iter`, and moves `v`, as in Rust.
 - `write!` and `writeln!` into an `io::Write` (`Vec<u8>`, `Cursor`, a `W: Write`), giving an `io::Result<()>`, as in Rust.
 - Byte-string literals: `b"hi\n"` is a `&[u8; 3]`, `br"raw"` too, and `\xNN` gives any byte.
