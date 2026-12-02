@@ -22,6 +22,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.value_wanted = expected
             .as_ref()
             .is_some_and(|t| !matches!(self.shallow(t), Ty::Unit));
+        if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
+            self.call_expected = expected
+                .as_ref()
+                .filter(|t| self.holds_dyn_pointer(t))
+                .map(|t| (e.span, t.clone()));
+        }
         self.branches = expected.filter(|t| self.is_coercion_target(t));
         if matches!(
             e.kind,
@@ -490,7 +496,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     _ => None,
                 }
                 // `5.shout()` with `impl<T: Display> Shout for T`.
-                .or_else(|| self.blanket_method(&base, &method.name));
+                .or_else(|| self.blanket_method(&base, &method.name))
+                // `e.to_string()` on a `dyn Error`: its `Display` text.
+                .or_else(|| match &base {
+                    Ty::Dyn(tr) if method.name == "to_string" && args.is_empty() => {
+                        self.t.method(*tr, "__display")
+                    }
+                    _ => None,
+                });
                 match found {
                     Some(m) => {
                         // `x.drop()`: only scopes call destructors (E0040).

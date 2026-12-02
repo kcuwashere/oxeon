@@ -180,7 +180,42 @@ impl Builder<'_> {
                 let elem = (**elem).clone();
                 return self.log_vec(place, &elem, spec, indent, out);
             }
-            Ty::Ref(_, inner) => {
+            // `&dyn Error` or `Box<dyn Error>`: the text its method table's
+            // `__display` (or `__debug`) gives.
+            Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(_)) => {
+                let Ty::Dyn(trait_def) = **inner else {
+                    unreachable!()
+                };
+                let name = oxeon_types::dyn_text_method(spec.kind);
+                let method = self
+                    .traits
+                    .get(&trait_def)
+                    .and_then(|ms| ms.iter().position(|m| self.res.def(*m).name == name))
+                    .ok_or("logs a `dyn` value whose trait has no text for it")?;
+                let receiver = self.temp(Ty::Ref(false, inner.clone()));
+                self.assign(Place::local(receiver), Rvalue::Use(Operand::Copy(place)));
+                let string_def = self
+                    .res
+                    .lang(LangItem::String)
+                    .ok_or("uses `String`, which is missing")?;
+                let string_ty = Ty::Adt(string_def, Vec::new());
+                let text = self.temp(string_ty.clone());
+                let target = self.new_block();
+                self.terminate(Terminator::CallDyn {
+                    trait_def,
+                    method,
+                    args: vec![Operand::Copy(Place::local(receiver))],
+                    dest: Place::local(text),
+                    target,
+                });
+                self.current = target;
+                let spec = format::Spec {
+                    kind: format::Kind::Display,
+                    ..*spec
+                };
+                return self.log_value(Place::local(text), &string_ty, &spec, indent, out);
+            }
+            Ty::Ref(_, inner) | Ty::Box(inner) => {
                 let mut p = place;
                 p.projection.push(Projection::Deref);
                 return self.log_value(p, inner, spec, indent, out);

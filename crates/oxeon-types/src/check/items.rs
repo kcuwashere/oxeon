@@ -677,6 +677,9 @@ impl<'a> Tables<'a> {
     /// clauses), with their supertraits.
     pub(super) fn bounds_of(&self, ty: &Ty) -> Vec<DefId> {
         let mut out: Vec<DefId> = match ty {
+            // `Self` in a trait's default method: the trait, and its
+            // supertraits (`Display` for `Error`'s `Self`).
+            Ty::Param(g) if self.res.def(*g).kind == DefKind::Trait => vec![*g],
             Ty::Param(g) => return self.trait_bounds.get(g).cloned().unwrap_or_default(),
             Ty::Assoc(base, decl) => {
                 let mut v = self

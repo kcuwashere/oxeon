@@ -254,6 +254,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             slice_coercions: Vec::new(),
             expected: None,
             branches: None,
+            call_expected: None,
             explicit_type_args: Vec::new(),
             explicit_self: None,
             explicit_trait_args: Vec::new(),

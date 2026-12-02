@@ -126,7 +126,7 @@ pub fn main() {
 "#);
     assert_eq!(
         out,
-        "ok 21\nerror: -4 is negative\nerror: not a number: InvalidDigit\nSome(10) missing key\n7 1.5 2.5 hi 3 5 1\nmissing name\n"
+        "ok 21\nerror: -4 is negative\nerror: not a number: ParseIntError { kind: InvalidDigit }\nSome(10) missing key\n7 1.5 2.5 hi 3 5 1\nmissing name\n"
     );
 }
 

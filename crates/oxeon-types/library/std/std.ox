@@ -849,6 +849,134 @@ pub mod std {
         pub use crate::{TryFrom, TryInto};
     }
 
+    /// Errors: the `Error` trait, and `Box<dyn Error>`, which holds any
+    /// of them (and text), and which `?` converts them into.
+    pub mod error {
+        use super::fmt::{Debug, Display, Formatter};
+
+        /// An error: something with a message (`Display`) and a `Debug`
+        /// form, and perhaps the error that caused it (`source`).
+        pub trait Error: Debug + Display {
+            /// The error that caused this one, if any.
+            fn source(&self) -> Option<&dyn Error> {
+                None
+            }
+
+            /// Its `Display` text, for printing a `dyn Error`. (Not Rust's:
+            /// Oxeon's method tables can't hold its built-in formatting.)
+            fn __display(&self) -> crate::String {
+                format!("{}", self)
+            }
+
+            /// Its `Debug` text, for printing a `dyn Error`.
+            fn __debug(&self) -> crate::String {
+                format!("{:?}", self)
+            }
+        }
+
+        /// The error `Box<dyn Error>` holds for text: `"bad".into()`.
+        struct TextError(crate::String);
+
+        impl Debug for TextError {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                write!(f, "{:?}", self.0)
+            }
+        }
+
+        impl Display for TextError {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.write_str(&self.0)
+            }
+        }
+
+        impl Error for TextError {}
+
+        impl<E: Error> crate::From<E> for crate::Box<dyn Error> {
+            fn from(e: E) -> crate::Box<dyn Error> {
+                crate::Box::new(e)
+            }
+        }
+
+        impl crate::From<&str> for crate::Box<dyn Error> {
+            fn from(s: &str) -> crate::Box<dyn Error> {
+                crate::Box::new(TextError(crate::String::from(s)))
+            }
+        }
+
+        impl crate::From<crate::String> for crate::Box<dyn Error> {
+            fn from(s: crate::String) -> crate::Box<dyn Error> {
+                crate::Box::new(TextError(s))
+            }
+        }
+
+        impl Display for crate::ParseIntError {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.write_str(match self.kind() {
+                    crate::IntErrorKind::Empty => "cannot parse integer from empty string",
+                    crate::IntErrorKind::InvalidDigit => "invalid digit found in string",
+                    crate::IntErrorKind::PosOverflow => "number too large to fit in target type",
+                    crate::IntErrorKind::NegOverflow => "number too small to fit in target type",
+                    crate::IntErrorKind::Zero => "number would be zero for non-zero type",
+                })
+            }
+        }
+        impl Error for crate::ParseIntError {}
+
+        impl Display for crate::ParseFloatError {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.write_str(if crate::__float_error_empty(self) {
+                    "cannot parse float from empty string"
+                } else {
+                    "invalid float literal"
+                })
+            }
+        }
+        impl Error for crate::ParseFloatError {}
+
+        impl Display for crate::ParseBoolError {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.write_str("provided string was not `true` or `false`")
+            }
+        }
+        impl Error for crate::ParseBoolError {}
+
+        impl Display for crate::TryFromIntError {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.write_str("out of range integral type conversion attempted")
+            }
+        }
+        impl Error for crate::TryFromIntError {}
+
+        impl Display for crate::Utf8Error {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                match self.error_len() {
+                    Some(n) => write!(
+                        f,
+                        "invalid utf-8 sequence of {} bytes from index {}",
+                        n,
+                        self.valid_up_to()
+                    ),
+                    None => write!(f, "incomplete utf-8 byte sequence from index {}", self.valid_up_to()),
+                }
+            }
+        }
+        impl Error for crate::Utf8Error {}
+
+        impl Display for crate::FromUtf8Error {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                write!(f, "{}", self.utf8_error())
+            }
+        }
+        impl Error for crate::FromUtf8Error {}
+
+        impl Display for super::fmt::Error {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.write_str("an error occurred when formatting an argument")
+            }
+        }
+        impl Error for super::fmt::Error {}
+    }
+
     /// Values of any type: `Any`, what a caught panic's payload is.
     pub mod any {
         /// A type, told apart from every other: `TypeId::of::<T>()`.

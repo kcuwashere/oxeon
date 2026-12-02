@@ -121,7 +121,7 @@ fn main() {
     println!("{} {}", n * 2, speed * 2.0);
     match "300".parse::<u8>() {
         Ok(v) => println!("{v}"),
-        Err(e) => println!("not a u8: {e:?}"),
+        Err(e) => println!("not a u8: {e}"),
     }
 }
 ```
@@ -129,7 +129,7 @@ fn main() {
 ```text,output
 5 3
 -34 5
-not a u8: PosOverflow
+not a u8: number too large to fit in target type
 ```
 
 `len()` counts bytes, not characters: `"héllo".len()` is 6, and `"héllo".chars().count()` is 5. `char`'s methods for kinds of characters (`is_alphabetic`, `is_uppercase`, ...) only know ASCII so far.

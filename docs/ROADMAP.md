@@ -142,7 +142,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A mod's systems run in the order `add_systems` gives (`.chain()`, `.before`, `.after`, then the order they're added), not the order they're written; a cycle is a warning
 - [x] Demo: `cargo run -p oxeon --example regen`
 - [x] Systems that return `Result<(), E>` and use `?`: an `Err` is reported to the game with its `Display` text (`ModFailureKind::Error`), changes nothing, and the game's policy decides
-- [ ] `bevy::ecs::error::Result` (`-> Result` holding any error), once there's `Box<dyn Error>`
+- [ ] `bevy::ecs::error::Result` (`-> Result` holding any error; `Box<dyn Error>` is done, M8)
 - [ ] A mod's frame applied all together or not at all: its systems' changes held until its last system returns
 - [x] Mod systems as real Bevy systems in any schedule, with access derived from parameter types (so they run in parallel)
 - [x] `Commands`: `spawn` (a component or a tuple), `entity(e).insert(..)` and `despawn()`, applied after the system returns
@@ -245,6 +245,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 > Rust's `std` with Rust's paths; the operating system for programs, behind capabilities; mods stay sandboxed ([STD.md](STD.md)).
 
 - [x] `std::panic::catch_unwind` and `std::process::exit`
+- [x] `std::error::Error` (the library's errors implement it, with Rust's messages) and `Box<dyn Error>`: `?` and `into()` convert into it, and it prints
 - [x] A coverage test of everyday `std` use (158 uses, 53 working in 0.0.10), and its table on the standard library page
 - [x] Rust's paths for the prelude (`std::vec::Vec`, `core::option::Option`, `alloc::collections::HashMap`, ...) from any module and inside function bodies; a `std` path to what Oxeon doesn't have is an error (E0432); structs and enums declared in function bodies
 - [x] `Option` and `Result`: the rest of their methods (`expect`, `filter`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `zip`, `transpose`, `iter`, `copied`, ...), but `unwrap_or_default` (with `Default`, below)

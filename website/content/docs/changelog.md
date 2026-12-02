@@ -8,6 +8,9 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `std::error::Error` and `Box<dyn Error>`, as in Rust: `?` converts any error into a `Box<dyn Error>`, `into()` turns text into one (`Err("negative".into())`), and `{}`, `{:?}` and `to_string()` show the error it holds. `fn main() -> Result<(), Box<dyn Error>>` works. The library's errors implement `Error`, with Rust's messages (`invalid digit found in string`).
+- `ParseIntError` and `ParseFloatError` are structs with a `kind`, as Rust's: `{:?}` prints `ParseIntError { kind: InvalidDigit }` (it printed `InvalidDigit`), and `e.kind()` says what was wrong.
+- A call's arguments are expected to fit what the call is expected to give, where that holds a `dyn` pointer, as in Rust: `Err(Box::new(e))` where a `Result<_, Box<dyn Error>>` is expected coerces.
 - Let chains, as in Rust 2024: `if let Some(x) = a && x > 0 && let Ok(y) = f(x) { .. }`, and the same in `while`, compile. They were accepted before, but a function using one wasn't compiled.
 - A caught panic's payload is its message, as in Rust: `catch_unwind(..)`'s `Err` holds a `&'static str` for `panic!("boom")`, `unwrap` on `None` or dividing by zero, and a `String` for a message with arguments, so `payload.downcast_ref::<&str>()` / `::<String>()` read it. `resume_unwind` panics again with it.
 - `std::any`: every type is `Any`, as in Rust, so a `Box<dyn Any>` or `&dyn Any` holds a value of any type, and `downcast_ref::<T>()`, `downcast_mut` and `is::<T>()` give it back. `TypeId::of::<T>()` and `value.type_id()` tell types apart.

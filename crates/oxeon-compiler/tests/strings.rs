@@ -143,7 +143,7 @@ fn parse() {
                 println!("{:?} {:?} {:?}", "".parse::<u32>(), "-128".parse::<i8>(), "true".parse::<bool>());
             }
         "#),
-        "-122 Err(InvalidDigit) Err(PosOverflow) Err(NegOverflow)\nErr(Empty) Ok(-128) Ok(true)\n"
+        "-122 Err(ParseIntError { kind: InvalidDigit }) Err(ParseIntError { kind: PosOverflow }) Err(ParseIntError { kind: NegOverflow })\nErr(ParseIntError { kind: Empty }) Ok(-128) Ok(true)\n"
     );
 }
 

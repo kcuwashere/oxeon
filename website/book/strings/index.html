@@ -151,14 +151,14 @@ a + b + c</code></pre>
     <span class="f">println!</span>(<span class="s">"{} {}"</span>, n * <span class="n">2</span>, speed * <span class="n">2.0</span>);
     <span class="k">match</span> <span class="s">"300"</span>.<span class="f">parse</span>::&lt;<span class="t">u8</span>&gt;() {
         <span class="t">Ok</span>(v) =&gt; <span class="f">println!</span>(<span class="s">"{v}"</span>),
-        <span class="t">Err</span>(e) =&gt; <span class="f">println!</span>(<span class="s">"not a u8: {e:?}"</span>),
+        <span class="t">Err</span>(e) =&gt; <span class="f">println!</span>(<span class="s">"not a u8: {e}"</span>),
     }
 }</code></pre>
 </figure></div>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>5 3
 -34 5
-not a u8: PosOverflow</code></pre>
+not a u8: number too large to fit in target type</code></pre>
 </figure>
 <p><code>len()</code> counts bytes, not characters: <code>"héllo".len()</code> is 6, and <code>"héllo".chars().count()</code> is 5. <code>char</code>&rsquo;s methods for kinds of characters (<code>is_alphabetic</code>, <code>is_uppercase</code>, ...) only know ASCII so far.</p>
 <h2 id="matching-on-text">Matching on text</h2>

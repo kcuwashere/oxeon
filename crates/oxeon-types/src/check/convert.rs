@@ -41,9 +41,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 _ => None,
             })
             .or_else(|| {
-                candidates
-                    .iter()
-                    .find(|(_, p)| !(scalar(&arg) && scalar(p)) && self.could_pass(&arg, p))
+                candidates.iter().find(|(_, p)| {
+                    !(scalar(&arg) && scalar(p))
+                        && self.could_pass(&arg, p)
+                        // `impl<E: Error> From<E> for Box<dyn Error>`: only
+                        // for an `E` that meets the bounds.
+                        && match p {
+                            Ty::Param(g) if arg.is_known() => self.meets_bounds(&arg, *g, 0),
+                            _ => true,
+                        }
+                })
             })
             .map(|(d, _)| *d)
     }
@@ -64,19 +71,38 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if src == target {
             return Some(Ok(None));
         }
-        let owner = match &target {
-            Ty::Adt(d, _) => Some(*d),
-            t => self.t.primitive(t),
-        };
+        let owner = self.conversion_owner(&target);
         let Some(def) = owner.and_then(|o| self.select_from(o, &src, "from")) else {
             return Some(Err(()));
         };
         let generics = self.t.signature(def).map(|s| s.3).unwrap_or_default();
         let type_args = match &target {
             Ty::Adt(_, args) if args.len() == generics.len() => args.clone(),
+            // `impl<E: Error> From<E> for Box<dyn Error>`: `E` from what's
+            // converted.
+            _ if !generics.is_empty() => {
+                let mut map = HashMap::default();
+                if let Some(param) = self.t.signature(def).and_then(|s| s.0.first().cloned()) {
+                    super::match_ty(&param, &src, &mut map);
+                }
+                generics
+                    .iter()
+                    .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
+                    .collect()
+            }
             _ => Vec::new(),
         };
         Some(Ok(Some((def, type_args))))
+    }
+
+    /// Where a conversion into `target` looks for its `from`s: the type's
+    /// definition (`Box`'s for `Box<dyn Error>`), or the primitive's.
+    fn conversion_owner(&self, target: &Ty) -> Option<DefId> {
+        match target {
+            Ty::Adt(d, _) => Some(*d),
+            Ty::Box(_) => self.t.res.lang(LangItem::Box),
+            t => self.t.primitive(t),
+        }
     }
 
     /// For `x.into()` on a value of a generic type (`T: Into<i64>`, or an

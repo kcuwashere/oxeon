@@ -118,7 +118,9 @@ impl<'a> Tables<'a> {
             }
         };
         match ty {
-            Ty::Ref(_, t) => self.printable(t, kind),
+            Ty::Ref(_, t) | Ty::Box(t) => self.printable(t, kind),
+            // `dyn Error`: through the text methods its method table has.
+            Ty::Dyn(tr) if self.method(*tr, dyn_text_method(kind)).is_some() => Ok(()),
             Ty::Int(IntTy::I128 | IntTy::U128) => Err(NotPrintable::Unsupported(
                 "logging 128-bit integers isn't supported yet",
             )),
@@ -217,6 +219,16 @@ impl<'a> Tables<'a> {
             }
             _ => Err(NotPrintable::Trait(ty.display(self.res), kind)),
         }
+    }
+}
+
+/// The method of a trait's method table that gives a `dyn` value's text
+/// for `{}` (or `{:?}`): `Error`'s `__display` (`__debug`).
+pub fn dyn_text_method(kind: format::Kind) -> &'static str {
+    if kind == format::Kind::Debug {
+        "__debug"
+    } else {
+        "__display"
     }
 }
 
