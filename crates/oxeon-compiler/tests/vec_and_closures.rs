@@ -341,3 +341,49 @@ fn enums_print_with_debug() {
          At(\n    P {\n        x: 1,\n        y: 2,\n    },\n    Some(\n        7,\n    ),\n)\n"
     );
 }
+
+fn errors(src: &str) -> Vec<String> {
+    oxeon_compiler::compile(src)
+        .err()
+        .expect("an error")
+        .into_iter()
+        .map(|d| d.message)
+        .collect()
+}
+
+/// `for x in v` on a `Vec<T>` by value, in generic code too, moves the
+/// elements out through `into_iter`, and moves `v`, as in Rust.
+#[test]
+fn for_over_a_vec_by_value() {
+    let (_, out) = run(
+        &compile(
+            r#"
+struct Bag<T> { items: Vec<T> }
+impl<T> From<Vec<T>> for Bag<T> {
+    fn from(v: Vec<T>) -> Bag<T> {
+        let mut items = Vec::new();
+        for x in v { items.push(x); }
+        Bag { items }
+    }
+}
+fn take<T>(v: Vec<T>) -> usize { let mut n = 0; for _x in v { n += 1; } n }
+fn main() {
+    let b = Bag::from(vec![1, 2, 3]);
+    println!("{} {}", b.items.len(), take(vec!['a']));
+}
+"#,
+        ),
+        "main",
+    );
+    assert_eq!(out, "3 1\n");
+    assert_eq!(
+        errors(
+            "fn main() {\n\
+                 let v = vec![String::from(\"a\")];\n\
+                 for s in v { println!(\"{s}\"); }\n\
+                 println!(\"{}\", v.len());\n\
+             }\n"
+        ),
+        ["borrow of moved value `v`"]
+    );
+}
