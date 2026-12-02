@@ -10,6 +10,17 @@ mod's panic into the game on purpose, as a panic in the game's own code would
 be; with `ModFailurePolicy::Always(FailureAction::DisableMod)`, a mod that can
 still stop the game is a security issue.)
 
+A mod compiled ahead of time (a `.wasm` asset) is as untrusted as its
+source would be: metadata in it that makes the game crash, hang or allocate
+without bound is a security issue too.
+
+Programs (`oxeon run`, and executables `oxeon build` makes) reach the
+operating system through WASI, but only as far as they're granted: the
+arguments, standard input, clocks, the environment variables named and the
+directories granted for reading or writing. A program that reaches anything
+else (another file or directory, an environment variable it wasn't given, the
+network) is a security issue. A mod can't reach the operating system at all.
+
 ## Reporting a vulnerability
 
 Please report it privately through

@@ -16,7 +16,7 @@ The runtime owns the sandbox policy:
 - **Fuel:** each call gets a budget, so a mod stuck in a loop traps instead of freezing the game. Oxeon's compiler meters every module: functions and loop iterations charge an exported `oxeon_fuel` global, which works in any engine, including browsers, which have no fuel of their own. In the browser, a module without it is refused. Natively, Wasmtime's own fuel is a backstop.
 - **A time limit** (native only, off by default): `call_time_limit` stops a call that runs longer, however it spends its fuel, through Wasmtime's epoch interruption.
 - **A memory limit:** 64 MiB per instance by default. A mod that tries to grow past it traps. In the browser, a module's memory must declare a maximum within the limit.
-- **No ambient authority:** a module gets only the host functions the runtime links explicitly, and no file, network or clock access.
+- **No ambient authority:** a module gets only the host functions the runtime links explicitly, and no file, network or clock access. With the `wasi` feature (for standalone programs, not mods), `load_program` and `instantiate_program` link WASI Preview 1, limited to what `OsGrants` allows: arguments, standard input, clocks, named environment variables and directories granted for reading or writing.
 - **Identical float results across machines** (native only): NaNs are canonicalized.
 
 Every limit is set in `RuntimeConfig`. A trap, including running out of fuel or memory, is returned as an error, and the host keeps running.

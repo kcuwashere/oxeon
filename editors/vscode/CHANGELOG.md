@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.0.12 (preview)
+
+What 0.0.12's compiler knows, as you type.
+
+- Traits: blanket impls (`impl<T: Display> Shout for T`), supertraits, bounds on associated types, `impl dyn Trait`, and `Default`, `Deref`/`DerefMut` and `Drop` as in Rust.
+- The standard library: `Rc`, `Arc`, `Cell`, `RefCell`, `Box<dyn Error>`, `std::any`, `std::io` (`Read`, `Write`, `BufRead`, `Cursor`, `write!` into a writer), `std::mem`, `Duration`, `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`, and more `Vec`, slice, `str` and iterator methods.
+- For programs: `std::env`, `std::io::stdin`, `std::fs` and the clocks, and an error naming what a program uses that its `Oxeon.toml` doesn't grant.
+- Lifetimes in signatures, lifetime bounds and `let x;` initialized later, checked as Rust checks them; borrow errors in every function that type-checks.
+- Errors point at their cause, with quick fixes for common mistakes (`.to_string()`, `&`, `2.0`, `.clone()`, a missing `;`), and new errors as in Rust (unknown methods on text, E0618, integer literals out of range).
+- Let chains, byte strings, open-ended ranges, `#[track_caller]` and widths from arguments in format strings.
+
 ## 0.0.11 (preview)
 
 What 0.0.11's compiler knows, as you type.

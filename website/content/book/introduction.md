@@ -45,4 +45,4 @@ error: mismatched types: expected `i32`, found `bool`
 
 You can try every example in the [playground](/play/) (mods), or with the `oxeon` command (programs), which the next chapter installs.
 
-Oxeon is young. Some of Rust isn't there yet, most notably strings and arrays: for now, text appears only in `println!` and the other logging macros. The book only uses what works today, and says so where something is planned.
+Oxeon is young. Some of Rust isn't there yet (see [Differences from Rust](/book/differences-from-rust/)). The book only uses what works today, and says so where something is planned.

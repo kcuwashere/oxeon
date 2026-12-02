@@ -294,7 +294,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1393,7 +1393,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-time",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2623,7 +2623,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "11247e6c4f83c2b15748f4873805483deaa2bbc855e773817c07a9f987f55c62"
 dependencies = [
  "dispatch2",
- "nix 0.32.0",
+ "nix",
  "windows-sys 0.61.2",
 ]
 
@@ -2699,7 +2699,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -2860,7 +2860,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3185,7 +3185,7 @@ dependencies = [
  "libc",
  "libudev-sys",
  "log",
- "nix 0.31.4",
+ "nix",
  "objc2-core-foundation",
  "objc2-io-kit",
  "uuid",
@@ -4140,18 +4140,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "nix"
-version = "0.32.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77730ed34f01f4990cb2ea67fec715ecebc6fab9a6396cf83c5529b13f581bdc"
-dependencies = [
- "bitflags 2.13.2",
- "cfg-if",
- "cfg_aliases",
- "libc",
-]
-
-[[package]]
 name = "nom"
 version = "8.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4181,7 +4169,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4682,7 +4670,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.45.0",
 ]
 
 [[package]]
@@ -4696,7 +4684,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -4714,7 +4702,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-codegen"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-mir",
@@ -4725,7 +4713,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-compiler"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "oxeon-codegen",
  "oxeon-diagnostics",
@@ -4737,11 +4725,11 @@ dependencies = [
 
 [[package]]
 name = "oxeon-diagnostics"
-version = "0.0.11"
+version = "0.0.12"
 
 [[package]]
 name = "oxeon-lsp"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "lsp-server",
  "lsp-types",
@@ -4761,7 +4749,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-mir"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "oxeon-diagnostics",
  "oxeon-syntax",
@@ -4770,7 +4758,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-package"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "serde",
  "toml",
@@ -4805,7 +4793,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runner"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "oxeon-compiler",
  "oxeon-runtime",
@@ -4813,7 +4801,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-runtime"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "js-sys",
  "oxeon-syntax",
@@ -4825,7 +4813,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-syntax"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "logos",
  "oxeon-diagnostics",
@@ -4833,7 +4821,7 @@ dependencies = [
 
 [[package]]
 name = "oxeon-types"
-version = "0.0.11"
+version = "0.0.12"
 dependencies = [
  "foldhash 0.2.0",
  "oxeon-diagnostics",
@@ -5378,7 +5366,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6922,7 +6910,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

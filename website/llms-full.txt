@@ -1,7 +1,7 @@
 # Oxeon documentation
 
 Source: https://oxeon.dev/ . This file is generated from the pages of oxeon.dev, for AI tools and offline reading.
-Version: Oxeon 0.0.11 (the `oxeon` crates), VS Code extension 0.0.11. Repository: https://github.com/kcuwashere/oxeon
+Version: Oxeon 0.0.12 (the `oxeon` crates), VS Code extension 0.0.12. Repository: https://github.com/kcuwashere/oxeon
 
 Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
 
@@ -201,7 +201,7 @@ The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lex
 
 **Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.
 
-# Documentation (Oxeon 0.0.11)
+# Documentation (Oxeon 0.0.12)
 
 ## Introduction to Oxeon
 
@@ -270,7 +270,7 @@ Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` 
 
 ```sh
 cargo add bevy@0.20
-cargo add oxeon@0.0.11
+cargo add oxeon@0.0.12
 ```
 
 Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
@@ -382,7 +382,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 ### Hot reload
 
-Enable the `hot-reload` feature (`cargo add oxeon@0.0.11 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.12 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
 ### Give editors the game's types
 
@@ -2052,7 +2052,7 @@ Everything a mod can reach is listed here. It has no file system, network or oth
 
 ### Runtime configuration
 
-`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.11`):
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.12`):
 
 ```rust
 use oxeon_runtime::RuntimeConfig;
@@ -2459,9 +2459,7 @@ What changed in each Oxeon release: the crates (oxeon, oxeon-compiler, oxeon-run
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-### Unreleased
-
-Merged, not yet released:
+### 0.0.12 (VS Code extension 0.0.12)
 
 - Security: a mod compiled ahead of time (a `.wasm` asset) is checked more closely, as its metadata can be made up. A layout that contains itself, or nests more than 16 deep, is refused when it loads (the game walked layouts recursively, and could overflow its stack). The rows a system's data takes are limited to what the mod's memory can hold before the game makes room for them (a made-up row size made it try to allocate gigabytes). A message renders to at most 1 MiB, however long a list the module says it holds (a made-up length kept the game rendering).
 - `std::fs` for programs, in the directories granted with `fs = { read = [..], write = [..] }` (or `--fs-read`, `--fs-write`): `read_to_string`, `read`, `write`, `create_dir_all`, `remove_file`, `rename`, `metadata`, `File`, `OpenOptions`, and `io::BufReader`/`BufWriter`. A path outside the granted directories is `PermissionDenied`.
@@ -2863,7 +2861,7 @@ error: mismatched types: expected `i32`, found `bool`
 
 You can try every example in the [playground](https://oxeon.dev/play/) (mods), or with the `oxeon` command (programs), which the next chapter installs.
 
-Oxeon is young. Some of Rust isn't there yet, most notably strings and arrays: for now, text appears only in `println!` and the other logging macros. The book only uses what works today, and says so where something is planned.
+Oxeon is young. Some of Rust isn't there yet (see [Differences from Rust](https://oxeon.dev/book/differences-from-rust/)). The book only uses what works today, and says so where something is planned.
 
 ## 2. Installation
 
@@ -5282,7 +5280,7 @@ Every Oxeon program runs in a sandbox. That's true of a mod in a game and of a p
 
 ### What a program can reach
 
-An Oxeon program is compiled to WebAssembly and runs in its own instance, with its own memory. It can't read or write anything outside that memory. It can't open files, use the network or read the clock. It reaches the world only through the host (the game, or the `oxeon` command), which offers a short list of **capabilities**:
+An Oxeon program is compiled to WebAssembly and runs in its own instance, with its own memory. It can't read or write anything outside that memory. Unless it's granted them, it can't open files, use the network or read the clock. It reaches the world only through the host (the game, or the `oxeon` command), which offers a short list of **capabilities**:
 
 | Capability | Lets the program | Used by |
 |---|---|---|
@@ -5298,6 +5296,14 @@ All of them are allowed by default. A program that uses one that's denied doesn'
 $ oxeon run --deny random
 error: the mod isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
+
+A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, and directories to read or write with `std::fs`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
+
+```sh
+oxeon run tool.ox --allow log,stdin,args --fs-read data -- data/in.txt
+```
+
+A path outside the granted directories is `PermissionDenied`, as the operating system would say. [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/#the-operating-system-for-programs) lists them all.
 
 ### Limits
 
@@ -5362,6 +5368,8 @@ fuel = 50_000_000
 max_memory = "16MiB"
 seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]
+env = ["HOME"]               # environment variables it may read
+fs = { read = ["data"], write = ["out"] }
 ```
 
 `oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `Oxeon.toml` applies to every member that doesn't have its own.
@@ -5370,7 +5378,7 @@ A game sets its mods' sandbox in Rust, with `RuntimeConfig` (see [Runtime capabi
 
 ### Summary
 
-- A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied.
+- A program reaches only what the host offers: logging, random numbers and, in a game, commands, messages and resources. Each can be denied. A program, not a mod, can be granted its arguments, input, the clock, environment variables and directories.
 - Fuel and a memory cap bound what a run can use.
 - A failing program stops by itself. A failing mod's call changes nothing; by default, a panic panics the game and any other failure stops the mod.
 - `[sandbox]` in `Oxeon.toml` sets all of this for a package.
@@ -5856,14 +5864,14 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Different on purpose
 
 - **No `unsafe`, no raw pointers, no FFI.** Everything a program can do goes through the sandbox.
-- **No standard library beyond the prelude.** There's no `std::fs`, `std::net`, `std::thread` or `std::time`. A program reaches the outside only through the host's capabilities (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
+- **The operating system only as far as it's granted.** A program has `std::env`, `std::io::stdin`, `std::fs` and the clocks only when its `Oxeon.toml` (or `oxeon run`'s options) grants them; there's no `std::net`, `std::thread` or `std::process`. A mod reaches the outside only through the game (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
 - **Random numbers come from the host**, through `rand::random` and friends, which are always in scope.
 - **Mods name the game's types without importing them.** The game's exposed components, resources and messages, Bevy's math types and `Time` are in scope in every mod.
 
 ### Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows` and `chunks`; not yet `concat`, `join` or `chunks_exact`. An array's length must be a number or a constant, at most 65,536.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant, at most 65,536.
 - **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 
@@ -5929,7 +5937,7 @@ The oxeon command, the language server and the VS Code extension, the formatter,
 
 In a package, the commands need no file. In a workspace, they work on every member, and `-p NAME` picks one. Given a file instead, they work on that file and the modules it declares: `oxeon check mods/regen.ox` checks a mod, and `oxeon run math.ox fib 10` calls `fib(10)` and prints what it returns.
 
-`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--stats`), `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
+`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--env`, `--fs-read`, `--fs-write`, `--stats`), arguments after `--` go to the program, `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
 
 ### The editor
 
