@@ -691,11 +691,17 @@ impl Builder<'_> {
                 if let ExprKind::Let { pat, expr } = &cond.kind {
                     return self.if_let(pat, expr, then, else_.as_deref(), ty);
                 }
+                if control::has_let(cond) {
+                    return self.if_chain(cond, then, else_.as_deref(), ty);
+                }
                 self.if_expr(cond, then, else_.as_deref(), ty)
             }
             ExprKind::While { label, cond, body } => {
                 if let ExprKind::Let { pat, expr } = &cond.kind {
                     return self.while_let(label.as_ref(), pat, expr, body);
+                }
+                if control::has_let(cond) {
+                    return self.while_chain(label.as_ref(), cond, body);
                 }
                 self.while_loop(label.as_ref(), cond, body)
             }

@@ -120,7 +120,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Rust's methods on the primitive types, each on its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `trailing_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max`, `clamp`, `wrapping_*` on integers; `sqrt`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, `min`, `max` (Rust's NaN rules), `is_nan`, `powi`, `to_bits`, `from_bits` on floats
 - [x] Float functions WebAssembly has no instructions for, written in Oxeon after fdlibm: `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions; `f64` within 2 ULP of Rust's (`powf` within 1e-12), `f32` equal to Rust's in tests
 - [x] `mul_add` (it must round once: in software) and precise reduction of trigonometric arguments above about 1.6 million radians
-- [ ] Let chains (`if let Some(x) = a && let Ok(y) = f(x)`, Rust 2024) in code generation: they type-check, but a function using one isn't compiled yet
+- [x] Let chains (`if let Some(x) = a && let Ok(y) = f(x)`, Rust 2024) in `if` and `while`
 - [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
 - [ ] Collections and boxes in components
 
