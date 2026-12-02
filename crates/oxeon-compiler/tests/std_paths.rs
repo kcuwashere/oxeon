@@ -88,8 +88,8 @@ fn main() {
 #[test]
 fn what_std_does_not_have_is_an_error() {
     assert_eq!(
-        errors("use std::mem::swap;\nfn main() {}\n"),
-        ["unresolved import `std::mem::swap`"]
+        errors("use std::mem::transmute;\nfn main() {}\n"),
+        ["unresolved import `std::mem::transmute`"]
     );
     assert_eq!(
         errors("use std::collections::BTreeMap;\nfn main() {}\n"),

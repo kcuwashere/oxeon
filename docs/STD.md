@@ -37,7 +37,6 @@ A survey (December 2026, Oxeon 0.0.10) ran 158 everyday uses of Rust's standard 
 
 The survey also found compiler gaps that stop library code:
 
-- `Default::default()` and `T::default()` can't be called.
 - `<T as Trait>::f` doesn't parse in an expression.
 - `impl Trait` returns aren't supported.
 - Blanket impls work, but the library doesn't use them yet: `ToString` isn't given to every `Display` type, nor `Iterator` to `&mut I`.
@@ -134,7 +133,6 @@ Four checks, so one mistake doesn't open a hole:
 - **Drop:** files and sockets close when dropped, and long-running programs free memory. That needs drop elaboration (M2) and a freeing allocator for programs (shared with [THREADS.md](THREADS.md)). Mods keep the per-call arena.
 - **Byte buffers:** `&[u8]`, `&mut [u8]` (done) and `Vec<u8>` for `Read::read` and `Write::write`.
 - **For the library's own APIs** (from the survey):
-  - calls of `Default::default()` and `T::default()`;
   - `<T as Trait>::f` in expressions;
   - `impl Trait` in return position;
   - the library's blanket impls (`impl<T: Display> ToString for T`, `impl<I: Iterator> Iterator for &mut I`; the language has them);
@@ -153,7 +151,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - Rust's paths for everything in the prelude, as re-exports (as Rust's prelude is), so new APIs land where Rust has them;
    - `use std::...` resolves for all of it, and inside function bodies too;
    - a path to what `std` doesn't have is an error.
-3. **`Option` and `Result`:** the rest of their methods (done, but `unwrap_or_default`, which comes with `Default` in step 9).
+3. **`Option` and `Result`:** the rest of their methods (done).
 4. **Iterators** (done, but `IntoIterator`, which blanket impls now allow, and `unzip`, `cycle`, `eq`/`ne`, `rposition`):
    - the missing adapters and consumers, and `std::iter`'s constructors;
    - `iter_mut()` as an iterator for `Vec` and slices;
@@ -165,7 +163,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - `fmt::Write` for `String`;
    - `from_utf8` with its error.
 8. **Collections:** `HashMap` and `HashSet`'s missing methods, set operations, then `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, written in Oxeon.
-9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`**.
+9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`** (done, but `<T as Default>::default()` and `Duration`'s `u128` methods).
 10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait`, blanket impls (done; next `ToString` for every `Display` type), `Drop`, `Any::downcast_ref` (done), then `Rc`, `Cell` and `RefCell`.
 11. **Pure `std`:** `std::io`'s traits and types (`Read`, `Write`, `BufRead`, `Cursor`, `io::Error`).
 12. **A freeing allocator for programs.** Mods keep the per-call arena.

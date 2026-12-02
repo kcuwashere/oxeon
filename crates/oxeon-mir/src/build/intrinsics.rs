@@ -2,7 +2,7 @@
 //! `#[intrinsic]` and no body, which become MIR here rather than calls.
 
 use oxeon_syntax::ast;
-use oxeon_types::{IntTy, IntrinsicFn, Ty};
+use oxeon_types::{IntTy, IntrinsicFn, LangItem, Ty};
 
 use super::{Builder, Result};
 use crate::{AggregateKind, Intrinsic, Op, Operand, Place, Rvalue, Terminator};
@@ -41,6 +41,11 @@ impl Builder<'_> {
                     "data",
                     Ty::Int(IntTy::Usize),
                 )));
+            }
+            // `T::default()` for a type without an impl of its own.
+            I::Default => {
+                let t = self.first_type_arg(span);
+                return self.default_value(&t);
             }
             // `TypeId::of::<T>()`: a hash of the type, as this instance has
             // it (FNV-1a, so the same in every build).
@@ -170,5 +175,72 @@ impl Builder<'_> {
         });
         self.current = target;
         Operand::Copy(Place::local(dest))
+    }
+}
+
+impl Builder<'_> {
+    /// The default value of `ty`, a type without a `Default` impl of its
+    /// own: zero, `false`, `'\0'`, `()`, a tuple or array of defaults, or
+    /// what `#[derive(Default)]` gives (each field's default, or the enum's
+    /// `#[default]` variant).
+    fn default_value(&mut self, ty: &Ty) -> Result<Operand> {
+        match ty {
+            Ty::Int(_) | Ty::Bool | Ty::Char => Ok(Self::int_const(ty.clone(), 0)),
+            Ty::Float(_) => Ok(Operand::Const(crate::Constant {
+                ty: ty.clone(),
+                value: crate::ConstValue::Float(0.0),
+            })),
+            Ty::Unit => Ok(Operand::unit()),
+            Ty::Tuple(ts) => {
+                let mut fields = Vec::new();
+                for (i, t) in ts.iter().enumerate() {
+                    fields.push((i.to_string(), self.default_of(t)?));
+                }
+                Ok(self.rvalue_temp(ty.clone(), Rvalue::Aggregate(AggregateKind::Tuple, fields)))
+            }
+            Ty::Adt(d, args) if self.res.default_types.contains(d) => {
+                if let Some(variants) = self.adts.enums.get(d).cloned() {
+                    let v =
+                        self.res.default_variants.get(d).copied().ok_or(
+                            "derives `Default` for an enum without a `#[default]` variant",
+                        )?;
+                    let index = variants
+                        .iter()
+                        .position(|(vd, _)| *vd == v)
+                        .ok_or("uses a variant it can't find")?;
+                    return Ok(self.rvalue_temp(
+                        ty.clone(),
+                        Rvalue::Aggregate(AggregateKind::Variant(*d, index), Vec::new()),
+                    ));
+                }
+                let field_list = self
+                    .adts
+                    .fields_in(*d, args)
+                    .ok_or("derives `Default` for a type it can't take apart")?;
+                let mut fields = Vec::new();
+                for (name, t) in field_list.iter() {
+                    fields.push((name.clone(), self.default_of(t)?));
+                }
+                Ok(self.rvalue_temp(
+                    ty.clone(),
+                    Rvalue::Aggregate(AggregateKind::Struct(*d), fields),
+                ))
+            }
+            _ => Err(format!(
+                "uses the default of `{}`, which has none",
+                ty.display(self.res)
+            )),
+        }
+    }
+
+    /// `Default::default()` for `ty`: its impl, or the built-in default.
+    fn default_of(&mut self, ty: &Ty) -> Result<Operand> {
+        let default = self
+            .res
+            .lang(LangItem::Default)
+            .ok_or("uses `Default`, which is missing")?;
+        let method = self.method_of(default, "default")?;
+        let v = self.call_with(method, vec![ty.clone()], Vec::new(), ty.clone());
+        Ok(self.rvalue_temp(ty.clone(), Rvalue::Use(v)))
     }
 }

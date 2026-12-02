@@ -10,6 +10,10 @@
 #[lang = "string"]
 pub struct String { vec: Vec<u8> }
 
+impl Default for String {
+    fn default() -> String { String::new() }
+}
+
 impl String {
     /// Empty text.
     pub fn new() -> String { String { vec: Vec::new() } }

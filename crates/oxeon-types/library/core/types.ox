@@ -30,6 +30,30 @@ pub enum Result<T, E> { #[lang = "ok"] Ok(T), #[lang = "err"] Err(E) }
 use Option::{None, Some};
 use Result::{Ok, Err};
 
+/// A type's default value, as Rust's `Default`: `T::default()`,
+/// `Default::default()`, and what `#[derive(Default)]` gives.
+#[lang = "default"]
+pub trait Default {
+    fn default() -> Self;
+}
+
+/// The default of a type without an impl of its own: zero, `false`,
+/// `'\0'`, `()`, tuples and arrays of defaults, and what `#[derive(Default)]`
+/// gives (each field's default, or the enum's `#[default]` variant). The
+/// type checker allows it only for those types.
+impl<T> Default for T {
+    fn default() -> T { __default::<T>() }
+}
+
+/// What `#[derive(Default)]` and the built-in defaults are: code
+/// generation builds the value for each type.
+#[intrinsic]
+pub fn __default<T>() -> T;
+
+impl<T> Default for Option<T> {
+    fn default() -> Option<T> { None }
+}
+
 impl<T> Option<T> {
     /// The value, leaving `None` in its place.
     pub fn take(&mut self) -> Option<T> {
@@ -57,6 +81,8 @@ impl<T> Option<T> {
     pub fn and_then<U, F: FnOnce(T) -> Option<U>>(self, f: F) -> Option<U> { match self { Some(v) => f(v), None => None } }
     /// The value, or `f()` if this is `None`.
     pub fn unwrap_or_else<F: FnOnce() -> T>(self, f: F) -> T { match self { Some(v) => v, None => f() } }
+    /// The value, or `T`'s default if this is `None`.
+    pub fn unwrap_or_default(self) -> T where T: Default { match self { Some(v) => v, None => T::default() } }
     /// `f(value)`, or `default` if this is `None`.
     pub fn map_or<U, F: FnOnce(T) -> U>(self, default: U, f: F) -> U { match self { Some(v) => f(v), None => default } }
     /// Whether this is `Some` and `f(value)` holds.
@@ -180,6 +206,8 @@ impl<T, E> Result<T, E> {
     pub fn and_then<U, F: FnOnce(T) -> Result<U, E>>(self, f: F) -> Result<U, E> { match self { Ok(v) => f(v), Err(e) => Err(e) } }
     /// The value, or `f(error)`.
     pub fn unwrap_or_else<F: FnOnce(E) -> T>(self, f: F) -> T { match self { Ok(v) => v, Err(e) => f(e) } }
+    /// The value, or `T`'s default if this is `Err`.
+    pub fn unwrap_or_default(self) -> T where T: Default { match self { Ok(v) => v, Err(_) => T::default() } }
     /// Whether this is `Ok` and `f(value)` holds.
     pub fn is_ok_and<F: FnOnce(T) -> bool>(self, f: F) -> bool { match self { Ok(v) => f(v), Err(_) => false } }
     /// Whether this is `Err` and `f(error)` holds.
@@ -247,6 +275,10 @@ impl<T, E> Result<Option<T>, E> {
 /// it's made in (mods keep state in components).
 #[lang = "vec"]
 pub struct Vec<T> { ptr: usize, len: usize, cap: usize }
+
+impl<T> Default for Vec<T> {
+    fn default() -> Vec<T> { Vec::new() }
+}
 
 impl<T> Vec<T> {
     /// An empty list.

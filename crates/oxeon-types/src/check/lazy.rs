@@ -125,6 +125,11 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "write_str",
     "into_text",
     "fmt",
+    // `==` and `<` on a type with its own `PartialEq`/`PartialOrd`/`Ord`
+    // (`Reverse`).
+    "eq",
+    "partial_cmp",
+    "cmp",
 ];
 
 /// A library function checked on its own, once ([`check_library_bodies`]):

@@ -3,7 +3,7 @@
 # the file (empty if none), and the body of `main`, separated by tabs.
 # `tests/std_coverage.rs` checks each status; the standard library page
 # shows the table (scripts/build-website.py).
-option	missing		let o = Some(3); let _ = o.map(|x| x + 1).unwrap_or_default();
+option	ok		let o = Some(3); let _ = o.map(|x| x + 1).unwrap_or_default();
 option	ok		let o = Some(3); let _ = o.filter(|x| *x > 1).is_none();
 option	ok		let mut o = Some(3); let _ = o.take(); let _ = o.replace(4);
 option	ok		let o = Some(3); let _ = o.xor(None::<i32>).or(Some(1)).zip(Some(2));
@@ -17,7 +17,7 @@ option	ok		let o = Some(3); let _ = o.is_some_and(|x| x > 2) && o.is_none_or(|x|
 result	ok		let r: Result<i32, String> = Ok(1); let _ = r.map_err(|e| e.len()).unwrap_or_else(|_| 0);
 result	ok		let r: Result<i32, String> = Ok(1); let _ = r.as_ref().ok();
 result	ok		let r: Result<i32, String> = Ok(1); let _ = r.is_ok_and(|x| x > 0);
-result	missing		let r: Result<i32, String> = Ok(1); let _ = r.unwrap_or_default();
+result	ok		let r: Result<i32, String> = Ok(1); let _ = r.unwrap_or_default();
 result	ok		let r: Result<Option<i32>, String> = Ok(Some(1)); let _ = r.transpose();
 result	ok		let r: Result<i32, String> = Ok(1); let _ = r.iter().count();
 vec	ok		let mut v = vec![3, 1, 2]; v.sort(); v.dedup(); let _ = v.contains(&1);
@@ -130,12 +130,12 @@ coll	missing	use std::collections::BTreeMap;	let mut m = BTreeMap::new(); m.inse
 coll	missing	use std::collections::BTreeSet;	let mut s = BTreeSet::new(); s.insert(1);
 coll	missing	use std::collections::VecDeque;	let mut q = VecDeque::new(); q.push_back(1); q.pop_front();
 coll	missing	use std::collections::BinaryHeap;	let mut h = BinaryHeap::new(); h.push(1); h.pop();
-mem	missing		let mut a = 1; let mut b = 2; std::mem::swap(&mut a, &mut b);
-mem	missing		let mut a = vec![1]; let _ = std::mem::take(&mut a);
-mem	missing		let mut a = 1; let _ = std::mem::replace(&mut a, 2);
-mem	missing		let _ = std::mem::size_of::<u64>();
+mem	ok		let mut a = 1; let mut b = 2; std::mem::swap(&mut a, &mut b);
+mem	ok		let mut a = vec![1]; let _ = std::mem::take(&mut a);
+mem	ok		let mut a = 1; let _ = std::mem::replace(&mut a, 2);
+mem	ok		let _ = std::mem::size_of::<u64>();
 cmp	ok		let _ = std::cmp::max(1, 2) + std::cmp::min(3, 4);
-cmp	missing	use std::cmp::Reverse;	let mut v = vec![1, 2]; v.sort_by_key(|x| Reverse(*x));
+cmp	ok	use std::cmp::Reverse;	let mut v = vec![1, 2]; v.sort_by_key(|x| Reverse(*x));
 cmp	ok	use std::cmp::Ordering;	let _ = 1.cmp(&2) == Ordering::Less;
 cmp	ok		let _ = 1.0f64.partial_cmp(&2.0).unwrap().is_lt();
 cmp	ok		let _ = (1, "a") < (2, "b");
@@ -144,16 +144,16 @@ smart	missing	use std::cell::RefCell;	let c = RefCell::new(1); *c.borrow_mut() +
 smart	missing	use std::cell::Cell;	let c = Cell::new(1); c.set(2); let _ = c.get();
 smart	missing	use std::sync::Arc;	let a = Arc::new(1); let _ = a.clone();
 smart	ok		let b = Box::new(5); let _ = *b + 1;
-traits	missing	#[derive(Default)] struct S { a: i32 }	let _ = S::default();
-traits	missing		let _: i32 = Default::default();
+traits	ok	#[derive(Default)] struct S { a: i32 }	let _ = S::default();
+traits	ok		let _: i32 = Default::default();
 traits	missing		let _ = <i32 as Default>::default();
-traits	missing		let v: Vec<i32> = Vec::default(); let _ = v.len();
+traits	ok		let v: Vec<i32> = Vec::default(); let _ = v.len();
 traits	ok	#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] struct P(i32);	let _ = P(1) < P(2);
 traits	ok	use std::str::FromStr;	let _ = i32::from_str("1");
 traits	ok		let _: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1);
 traits	missing	fn f() -> impl Fn(i32) -> i32 { |x| x }	let _ = f()(1);
-traits	missing		let _ = std::convert::identity(1);
-time	missing		let _ = std::time::Duration::from_millis(5).as_secs_f32();
+traits	ok		let _ = std::convert::identity(1);
+time	ok		let _ = std::time::Duration::from_millis(5).as_secs_f32();
 fmt	ok		let _ = format!("{:08.3} {:+} {:#x} {:#b} {:e}", 1.5, 2, 255, 5, 1500.0);
 fmt	ok		let w = 5; let _ = format!("{:w$}", 1);
 fmt	ok		let _ = format!("{:?}", (1, "a", [1, 2], Some(3)));

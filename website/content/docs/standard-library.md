@@ -15,8 +15,7 @@ What's missing in each area, and the order it comes in, is in the [standard libr
 `Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`) have Rust's methods:
 
 - `Option`: `is_some`, `is_none`, `is_some_and`, `is_none_or`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `map`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `xor`, `filter`, `zip`, `ok_or`, `ok_or_else`, `as_ref`, `as_mut`, `take`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `inspect`, `iter`, `iter_mut`, `into_iter` (and `for x in option`), `flatten`, `copied`, `cloned` and `transpose`.
-- `Result`: `is_ok`, `is_err`, `is_ok_and`, `is_err_and`, `unwrap`, `expect` (`message: {error:?}`, as Rust), `unwrap_err`, `expect_err`, `unwrap_or`, `unwrap_or_else`, `ok`, `err`, `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `as_ref`, `as_mut`, `inspect`, `inspect_err`, `iter`, `into_iter`, `copied`, `cloned` and `transpose`.
-- Not yet: `unwrap_or_default` (it needs `Default` calls).
+- `Result`: `is_ok`, `is_err`, `is_ok_and`, `is_err_and`, `unwrap`, `expect` (`message: {error:?}`, as Rust), `unwrap_err`, `expect_err`, `unwrap_or`, `unwrap_or_else`, `ok`, `err`, `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `as_ref`, `as_mut`, `inspect`, `inspect_err`, `iter`, `into_iter`, `copied`, `cloned` and `transpose`, and `unwrap_or_default` on both.
 
 The `?` operator converts errors with the function's error type's `From` impl.
 
@@ -148,6 +147,22 @@ let coin = rand::random_bool(0.5);
 ## Exiting
 
 `fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. In a mod, either is a failure the game reports.
+
+## Defaults, `std::mem` and `Duration`
+
+`Default` is Rust's: `T::default()` (with `T: Default`), `Default::default()`, and `Type::default()` for numbers (zero), `bool`, `char`, `()`, tuples, `String`, `Vec`, `Option`, `HashMap`, `HashSet`, types that derive it (each field's default, or an enum's `#[default]` variant) and types with their own `impl Default`.
+
+`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`); `as_millis` and the others giving a `u128` aren't there, as 128-bit integers aren't.
+
+```oxeon,fragment
+#[derive(Default, Debug)]
+struct Stats { kills: u32, name: String }
+let mut s = Stats::default();
+s.kills += 1;
+let before = std::mem::take(&mut s.name);
+let cooldown = std::time::Duration::from_millis(1500);
+info!("{s:?} {before:?} {cooldown:?}");
+```
 
 ## Errors
 

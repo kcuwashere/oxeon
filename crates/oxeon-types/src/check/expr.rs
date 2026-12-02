@@ -179,6 +179,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.explicit_self = Some(self_ty);
                     return self.call(m, args, None, e.span);
                 }
+                // `Cfg::default()`: a function of a trait the type has
+                // through a blanket impl (`impl<T> Default for T`).
+                if let ExprKind::Path(p) = &func.kind
+                    && let Some((m, self_ty)) = self.blanket_assoc_fn(p)
+                {
+                    self.expr_types.push((func.span, Ty::FnDef(m, Vec::new())));
+                    if let Some(name) = p.segments.last() {
+                        self.member_refs.push(Reference {
+                            span: name.ident.span,
+                            def: m,
+                        });
+                    }
+                    self.explicit_self = Some(self_ty);
+                    return self.call(m, args, None, e.span);
+                }
                 self.callee_path = matches!(func.kind, ExprKind::Path(_));
                 let callee = self.expr(func);
                 self.callee_path = false;
