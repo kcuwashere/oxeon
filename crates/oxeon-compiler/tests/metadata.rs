@@ -110,6 +110,63 @@ fn layouts_that_contain_themselves_are_refused() {
             fields: vec![field(&format!("L{}", i + 1))],
         });
     }
+    compiled.layouts.push(oxeon_compiler::Layout {
+        name: "L40".to_owned(),
+        size: 4,
+        align: 4,
+        fields: Vec::new(),
+    });
     let err = load(&embed(&compiled, ""), "").err().unwrap();
     assert!(err.contains("nests more than"), "{err}");
+
+    // Two layouts with one name: the host would keep one, and checking the
+    // other would miss its loop.
+    let mut compiled = oxeon_compiler::compile("fn main() {}\n").unwrap();
+    let a = |fields| oxeon_compiler::Layout {
+        name: "A".to_owned(),
+        size: 4,
+        align: 4,
+        fields,
+    };
+    compiled.layouts.push(a(vec![field("A")]));
+    compiled.types.push(oxeon_compiler::TypeInfo {
+        path: "A".to_owned(),
+        derives: Vec::new(),
+        doc: None,
+        field_docs: Vec::new(),
+        field_aliases: Vec::new(),
+        layout: a(Vec::new()),
+    });
+    let err = load(&embed(&compiled, ""), "").err().unwrap();
+    assert!(err.contains("two different layouts"), "{err}");
+}
+
+/// Layouts that nest wide (each with many fields of the next) are checked
+/// quickly: checking every path through them would never finish.
+#[test]
+fn wide_nesting_loads_quickly() {
+    let mut compiled = oxeon_compiler::compile("fn main() {}\n").unwrap();
+    for i in 0..16 {
+        compiled.layouts.push(oxeon_compiler::Layout {
+            name: format!("L{i}"),
+            size: 4,
+            align: 4,
+            fields: (0..8)
+                .map(|k| oxeon_compiler::FieldLayout {
+                    name: format!("f{k}"),
+                    ty: format!("L{}", i + 1),
+                    offset: 0,
+                })
+                .collect(),
+        });
+    }
+    compiled.layouts.push(oxeon_compiler::Layout {
+        name: "L16".to_owned(),
+        size: 4,
+        align: 4,
+        fields: Vec::new(),
+    });
+    let start = std::time::Instant::now();
+    load(&embed(&compiled, ""), "").unwrap();
+    assert!(start.elapsed().as_secs() < 5);
 }

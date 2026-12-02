@@ -266,58 +266,20 @@ fn validate(c: &Compiled) -> Result<(), String> {
             "the module's Oxeon metadata is inconsistent: {what}"
         ))
     };
+    // Every layout, checked as the host relies on (see `Layouts`).
+    let layouts = crate::layout::Layouts::new(
+        c.layouts
+            .iter()
+            .chain(c.types.iter().map(|t| &t.layout))
+            .cloned(),
+    )
+    .map_err(|e| format!("the module's Oxeon metadata is inconsistent: {e}"))?;
     let size_of = |ty: &str| -> Option<u64> {
-        Some(match ty {
-            "bool" | "u8" | "i8" => 1,
-            "u16" | "i16" => 2,
-            "u32" | "i32" | "f32" | "char" | "usize" | "isize" => 4,
-            "u64" | "i64" | "f64" | "Entity" => 8,
-            "u128" | "i128" => 16,
-            other => c.layouts.iter().find(|l| l.name == other)?.size.into(),
-        })
+        match crate::layout::Scalar::from_name(ty) {
+            Some(s) => Some(s.size() as u64),
+            None => Some(layouts.get(ty)?.size() as u64),
+        }
     };
-    // Layouts nest (a struct field is laid out by its own layout), and the
-    // host walks them recursively: none may contain itself, or nest past
-    // `MAX_NESTING`.
-    let by_name: std::collections::HashMap<&str, &Layout> = c
-        .layouts
-        .iter()
-        .chain(c.types.iter().map(|t| &t.layout))
-        .map(|l| (l.name.as_str(), l))
-        .collect();
-    fn nests_ok<'a>(
-        l: &'a Layout,
-        by_name: &std::collections::HashMap<&str, &'a Layout>,
-        path: &mut Vec<&'a str>,
-    ) -> bool {
-        if path.len() > MAX_NESTING || path.contains(&l.name.as_str()) {
-            return false;
-        }
-        path.push(&l.name);
-        let ok = l.fields.iter().all(|f| match by_name.get(f.ty.as_str()) {
-            Some(inner) => nests_ok(inner, by_name, path),
-            None => true,
-        });
-        path.pop();
-        ok
-    }
-    for l in by_name.values() {
-        if !nests_ok(l, &by_name, &mut Vec::new()) {
-            return wrong(format!(
-                "`{}` contains itself, or nests more than {MAX_NESTING} deep",
-                l.name
-            ));
-        }
-    }
-    for l in c.layouts.iter().chain(c.types.iter().map(|t| &t.layout)) {
-        for f in &l.fields {
-            if let Some(n) = size_of(&f.ty)
-                && u64::from(f.offset) + n > u64::from(l.size)
-            {
-                return wrong(format!("`{}`'s field `{}` is past its end", l.name, f.name));
-            }
-        }
-    }
     for s in &c.systems {
         for p in &s.params {
             match p {
@@ -350,9 +312,6 @@ fn validate(c: &Compiled) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// How deep layouts may nest (a struct in a struct in ..).
-const MAX_NESTING: usize = 16;
 
 /// The bindings' fingerprint: their text without plain comments and blank
 /// lines (the bindings file's header), hashed.
