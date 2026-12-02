@@ -991,6 +991,9 @@ struct FnCx<'t, 'a> {
     operator_methods: Vec<(Span, DefId)>,
     overloaded_derefs: Vec<(Span, Vec<Ty>)>,
     io_writes: Vec<(Span, Ty)>,
+    /// What closures whose bodies never finish return: `()`, unless the
+    /// rest of the function decides it.
+    never_fallbacks: Vec<Ty>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,

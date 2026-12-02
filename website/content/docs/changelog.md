@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Fixed: a closure whose body never finishes (`catch_unwind(|| { panic!("boom"); })`) didn't compile; it returns `()` unless the rest of the function says otherwise, as Rust's never-type fallback gives it.
 - A bound fixing an associated type to `Self::Item` (`chain`'s `U: IntoIterator<Item = Self::Item>`) decides the argument's types: `iter::once(1).chain(iter::empty())` infers `empty()`'s items.
 - Fixed: `for x in v` on a `Vec<T>` by value didn't compile in generic code, and elsewhere gave references to the elements. It now moves them out through `into_iter`, and moves `v`, as in Rust.
 - `write!` and `writeln!` into an `io::Write` (`Vec<u8>`, `Cursor`, a `W: Write`), giving an `io::Result<()>`, as in Rust.
