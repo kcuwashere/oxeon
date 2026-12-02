@@ -48,11 +48,11 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Basics</p>
       <h1>Basics</h1>
       <p class="doc-lede">Bindings, functions, literals, control flow, loops and labels in Oxeon, a Rust-like language for Bevy mods.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p><code>add</code> compiles and runs today. <code>basics</code> doesn&rsquo;t compile yet: it loops over an open-ended range (<code>0..</code>), which isn&rsquo;t supported yet. Without that, the rest of it compiles: bindings, shadowing, numeric literals, strings, arrays, tuples, <code>if</code>/<code>else</code>, <code>while</code>, <code>for</code> over ranges, and labelled loops that break with a value.</p></div>
+      <div class="status status-works"><span class="pill pill-done">Works today</span><p>All of it compiles and runs: bindings, shadowing, numeric literals, strings, arrays, tuples, <code>if</code>/<code>else</code>, <code>while</code>, <code>for</code> over ranges, open-ended ones (<code>0..</code>) included, and labelled loops that break with a value.</p></div>
       <article class="prose">
 <p>Oxeon&rsquo;s basics are Rust&rsquo;s. <code>let</code> bindings are immutable unless marked <code>mut</code>, and a binding can be shadowed by another with the same name. The last expression in a block is its value, so <code>add</code> needs no <code>return</code>.</p>
 <p>Numeric literals take type suffixes (<code>3.14159_f32</code>, <code>1_000_000u64</code>) and underscores, and can be written in hex or binary. Tuples are destructured with patterns, and <code>[0u8; 16]</code> creates an array of 16 zeros.</p>
-<p><code>if</code> is an expression, which <code>parity</code> uses. <code>for</code> loops run over ranges (<code>0..10</code>, <code>0..=10</code>, and <code>.rev()</code>). A labelled <code>loop</code> can return a value with <code>break 'label value</code>, which <code>found</code> uses to leave two loops at once.</p>
+<p><code>if</code> is an expression, which <code>parity</code> uses. <code>for</code> loops run over ranges (<code>0..10</code>, <code>0..=10</code>, <code>.rev()</code>, and <code>0..</code>, which goes on until the loop breaks). A labelled <code>loop</code> can return a value with <code>break 'label value</code>, which <code>found</code> uses to leave two loops at once.</p>
 <p>Integer arithmetic wraps on overflow, as in Rust&rsquo;s release builds.</p>
 <h2 id="01-basics-ox">01_basics.ox</h2>
 <figure class="code-window code-small" aria-label="examples/syntax/01_basics.ox"><div class="code-bar"><span class="code-file">examples/syntax/01_basics.ox</span></div>

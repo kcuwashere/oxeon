@@ -106,7 +106,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Methods on numbers of unknown type are an error, as in Rust (E0689), instead of quietly leaving the function uncompiled
 - [x] Deref coercion: `&&T` as `&T` and `&mut &mut T` as `&mut T` (`&arena` for a `Res<Arena>`)
 - [x] Ranges as values outside `for` loops (the prelude's `Range` and `RangeInclusive`)
-- [ ] `for _ in ..` (open-ended ranges)
+- [x] `for _ in ..` (open-ended ranges): `start..` is an iterator
 - [ ] Widths and precisions from arguments in format strings (`{:1$}`, `{:.*}`)
 - [ ] `rev` on `step_by` and `peekable`
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
