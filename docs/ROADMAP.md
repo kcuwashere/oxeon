@@ -131,6 +131,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 - [x] Generate Oxeon bindings from a `TypeRegistry`, for components the game exposes with `expose_to_mods` (fields that are numbers, `bool`, `char`, or structs of those, like `Transform`'s `Vec3` and `Quat`, which are declared too)
 - [x] Batched copy of query data in and out of guest memory, converted through reflection
+- [x] Values cross only through checked layouts (`oxeon_compiler::layout::Layouts`, made only by a constructor that refuses what the host couldn't walk safely) and views of bytes of the right size
 - [x] `Res<T>`, `ResMut<T>` and `Query<..>` as built-in system parameter types; `Res<Time>`
 - [x] Mod systems run in `Startup` and `Update`, from `add_systems` in the mod's `plugin` function
 - [x] A trapped mod, or one out of fuel, is disabled without affecting the game

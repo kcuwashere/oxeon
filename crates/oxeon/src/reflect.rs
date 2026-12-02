@@ -24,7 +24,8 @@ use bevy_ecs::prelude::*;
 use bevy_reflect::structs::DynamicStruct;
 use bevy_reflect::tuple_struct::DynamicTupleStruct;
 use bevy_reflect::{PartialReflect, ReflectRef};
-use oxeon_compiler::{Layout, TypeInfo};
+use oxeon_compiler::TypeInfo;
+use oxeon_compiler::layout::{FieldView, FieldViewMut, LayoutRef, Layouts, View, ViewMut};
 
 use crate::components::{mod_component, mod_resource, read_bytes, write_bytes};
 
@@ -34,7 +35,7 @@ pub struct ModTypes {
     types: Vec<ModType>,
     /// Each mod's struct layouts by name, its own and the ones it uses
     /// (`Vec3`), for fields that are structs.
-    layouts: HashMap<String, HashMap<String, Layout>>,
+    layouts: HashMap<String, Layouts>,
 }
 
 /// What a mod's type is for, from its derives.
@@ -172,7 +173,7 @@ impl ModType {
     pub fn reflect(&self, world: &World, entity: Entity) -> Option<Box<dyn PartialReflect>> {
         let bytes = read_bytes(world, entity, self.component?, self.size)?;
         let layouts = world.resource::<ModTypes>().layouts.get(&self.mod_path)?;
-        Some(self.value(&bytes, layouts))
+        self.value(&bytes, layouts)
     }
 
     /// Sets this component's fields on `entity` from `value` (a struct or
@@ -189,13 +190,7 @@ impl ModType {
             .ok_or_else(|| format!("`{}` isn't a component", self.path))?;
         let mut bytes = read_bytes(world, entity, id, self.size)
             .ok_or_else(|| format!("the entity has no `{}`", self.path))?;
-        let layouts = world
-            .resource::<ModTypes>()
-            .layouts
-            .get(&self.mod_path)
-            .cloned()
-            .unwrap_or_default();
-        write_value(&self.mod_layout(), &layouts, value, &mut bytes)?;
+        self.write(world, value, &mut bytes)?;
         if write_bytes(world, entity, id, &bytes) {
             Ok(())
         } else {
@@ -208,7 +203,7 @@ impl ModType {
         let r = mod_resource(world, &self.mod_path, &self.name)?;
         let bytes = read_bytes(world, r.entity, r.id, r.size)?;
         let layouts = world.resource::<ModTypes>().layouts.get(&self.mod_path)?;
-        Some(self.value(&bytes, layouts))
+        self.value(&bytes, layouts)
     }
 
     /// Sets this resource's fields from `value`, as [`ModType::apply`].
@@ -221,42 +216,40 @@ impl ModType {
             .map(|r| (r.entity, r.id, r.size))
             .ok_or_else(|| format!("the mod hasn't added the resource `{}`", self.path))?;
         let mut bytes = read_bytes(world, entity, id, size).ok_or("the resource disappeared")?;
-        let layouts = world
-            .resource::<ModTypes>()
-            .layouts
-            .get(&self.mod_path)
-            .cloned()
-            .unwrap_or_default();
-        write_value(&self.mod_layout(), &layouts, value, &mut bytes)?;
+        self.write(world, value, &mut bytes)?;
         write_bytes(world, entity, id, &bytes);
         Ok(())
     }
 
-    /// A value of this type from its bytes.
-    pub fn value(
-        &self,
-        bytes: &[u8],
-        layouts: &HashMap<String, Layout>,
-    ) -> Box<dyn PartialReflect> {
-        read_value(&self.mod_layout(), layouts, bytes)
+    /// A value of this type from its bytes, laid out as `layouts` (its
+    /// mod's) say. `None` if they don't have it, or `bytes` are too few.
+    pub fn value(&self, bytes: &[u8], layouts: &Layouts) -> Option<Box<dyn PartialReflect>> {
+        Some(read_value(self.layout(layouts)?.view(bytes)?))
     }
 
-    /// Its layout, as the compiler described it.
-    pub(crate) fn mod_layout(&self) -> Layout {
-        Layout {
-            name: self.name.clone(),
-            size: self.size as u32,
-            align: self.align as u32,
-            fields: self
-                .fields
-                .iter()
-                .map(|f| oxeon_compiler::FieldLayout {
-                    name: f.name.clone(),
-                    ty: f.ty.name().to_owned(),
-                    offset: f.offset as u32,
-                })
-                .collect(),
-        }
+    /// Its layout in `layouts` (its mod's).
+    pub(crate) fn layout<'a>(&self, layouts: &'a Layouts) -> Option<LayoutRef<'a>> {
+        layouts.get(&self.name)
+    }
+
+    /// Writes the fields `value` has into `bytes`, laid out as its mod's
+    /// layouts say.
+    fn write(
+        &self,
+        world: &World,
+        value: &dyn PartialReflect,
+        bytes: &mut [u8],
+    ) -> Result<(), String> {
+        let layouts = world
+            .resource::<ModTypes>()
+            .layouts
+            .get(&self.mod_path)
+            .ok_or_else(|| format!("`{}`'s mod isn't loaded", self.path))?;
+        let mut out = self
+            .layout(layouts)
+            .and_then(|l| l.view_mut(bytes))
+            .ok_or_else(|| format!("`{}` doesn't fit its layout", self.path))?;
+        write_value(&mut out, value)
     }
 }
 
@@ -299,14 +292,14 @@ impl ModTypes {
     }
 
     /// The layouts a mod's types use, by name.
-    pub fn layouts(&self, mod_path: &str) -> Option<&HashMap<String, Layout>> {
+    pub fn layouts(&self, mod_path: &str) -> Option<&Layouts> {
         self.layouts.get(mod_path)
     }
 }
 
 /// Records a mod's types (replacing what it had), registering its
 /// components and resources with Bevy.
-pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], layouts: &[Layout]) {
+pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], layouts: &Layouts) {
     world.init_resource::<ModTypes>();
     // The version this replaces, for moving its data over.
     let old_types: Vec<ModType> = world
@@ -328,10 +321,11 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
         };
         let name = t.layout.name.clone();
         let qualified = format!("{mod_path}::{name}");
-        let component = match kind {
-            ModTypeKind::Component => mod_component(world, &qualified, &t.layout).ok(),
-            ModTypeKind::Resource => {
-                mod_component(world, &format!("{qualified} (resource)"), &t.layout).ok()
+        let layout = layouts.get(&name);
+        let component = match (kind, layout) {
+            (ModTypeKind::Component, Some(layout)) => mod_component(world, &qualified, layout).ok(),
+            (ModTypeKind::Resource, Some(layout)) => {
+                mod_component(world, &format!("{qualified} (resource)"), layout).ok()
             }
             _ => None,
         };
@@ -365,13 +359,7 @@ pub(crate) fn register(world: &mut World, mod_path: &str, types: &[TypeInfo], la
     let mut types = world.resource_mut::<ModTypes>();
     types.types.retain(|t| t.mod_path != mod_path);
     types.types.extend(found);
-    types.layouts.insert(
-        mod_path.to_owned(),
-        layouts
-            .iter()
-            .map(|l| (l.name.clone(), l.clone()))
-            .collect(),
-    );
+    types.layouts.insert(mod_path.to_owned(), layouts.clone());
     migrate(world, mod_path, &old_types, &old_fit);
 }
 
@@ -397,17 +385,22 @@ fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &c
             continue;
         };
         let old_id = old.component.expect("checked");
-        let old_layout = old.mod_layout();
-        let new_layout = new.mod_layout();
+        let (Some(old_layout), Some(new_layout)) =
+            (old.layout(&old_fit.layouts), new.layout(&fit.layouts))
+        else {
+            continue;
+        };
         let convert = |world: &World, bytes: &[u8], report: &mut LoadReport| {
-            let saved = to_saved(&old_layout, &old_fit.layouts, bytes);
-            let saved = migrated(world, &new.path, &saved);
-            let mut out = vec![0; new.size];
+            let mut out = vec![0; new_layout.size()];
+            let Some(old_value) = old_layout.view(bytes) else {
+                return out;
+            };
+            let saved = migrated(world, &new.path, &to_saved(old_value));
+            let mut new_value = new_layout.view_mut(&mut out).expect("its size");
             from_saved(
-                &new_layout,
+                &mut new_value,
                 &fit,
                 &saved,
-                &mut out,
                 &new.path,
                 &no_entities,
                 report,
@@ -448,7 +441,7 @@ fn migrate(world: &mut World, mod_path: &str, old_types: &[ModType], old_fit: &c
                     world,
                     mod_path,
                     &new.name,
-                    &new_layout,
+                    new_layout,
                     Some(&out),
                 )
                 .is_ok()
@@ -492,138 +485,57 @@ pub(crate) fn unregister(world: &mut World, mod_path: &str) {
     }
 }
 
-fn scalar(ty: &str, b: &[u8]) -> Option<Box<dyn PartialReflect>> {
-    macro_rules! get {
-        ($t:ty) => {
-            Box::new(<$t>::from_le_bytes(
-                b.get(..size_of::<$t>())?.try_into().ok()?,
-            ))
-        };
-    }
-    Some(match ty {
-        "bool" => Box::new(*b.first()? != 0),
-        "char" => Box::new(char::from_u32(u32::from_le_bytes(
-            b.get(..4)?.try_into().ok()?,
-        ))?),
-        "i8" => get!(i8),
-        "i16" => get!(i16),
-        "i32" => get!(i32),
-        "i64" => get!(i64),
-        "isize" => Box::new(i32::from_le_bytes(b.get(..4)?.try_into().ok()?) as isize),
-        "u8" => get!(u8),
-        "u16" => get!(u16),
-        "u32" => get!(u32),
-        "u64" => get!(u64),
-        "usize" => Box::new(u32::from_le_bytes(b.get(..4)?.try_into().ok()?) as usize),
-        "f32" => get!(f32),
-        "f64" => get!(f64),
-        _ => return None,
-    })
-}
-
 /// A struct's value from its bytes: a dynamic struct (or tuple struct),
 /// with dynamic structs for struct fields.
-fn read_value(
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    bytes: &[u8],
-) -> Box<dyn PartialReflect> {
-    let field = |f: &oxeon_compiler::FieldLayout| -> Box<dyn PartialReflect> {
-        let at = bytes.get(f.offset as usize..).unwrap_or(&[]);
-        match scalar(&f.ty, at) {
-            Some(v) => v,
-            None => match layouts.get(&f.ty) {
-                Some(inner) => read_value(inner, layouts, at),
-                None => Box::new(()),
-            },
+fn read_value(value: View<'_, '_>) -> Box<dyn PartialReflect> {
+    let field = |bytes| -> Box<dyn PartialReflect> {
+        match bytes {
+            FieldView::Struct(inner) => read_value(inner),
+            // A value its type can't have (a `char` that isn't one).
+            FieldView::Scalar(s, b) => crate::values::read(s, b).unwrap_or_else(|_| Box::new(())),
         }
     };
-    if layout.fields.first().is_some_and(|f| f.name == "0") {
+    let layout = value.layout();
+    if layout.fields().next().is_some_and(|f| f.name() == "0") {
         let mut s = DynamicTupleStruct::default();
-        for f in &layout.fields {
-            s.insert_boxed(field(f));
+        for (_, bytes) in value.fields() {
+            s.insert_boxed(field(bytes));
         }
         Box::new(s)
     } else {
         let mut s = DynamicStruct::default();
-        for f in &layout.fields {
-            s.insert_boxed(f.name.clone(), field(f));
+        for (f, bytes) in value.fields() {
+            s.insert_boxed(f.name().to_owned(), field(bytes));
         }
         Box::new(s)
     }
 }
 
-/// Writes the fields `value` has into `bytes`, laid out as `layout`.
-fn write_value(
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    value: &dyn PartialReflect,
-    bytes: &mut [u8],
-) -> Result<(), String> {
-    for (i, f) in layout.fields.iter().enumerate() {
+/// Writes the fields `value` has into `out`.
+fn write_value(out: &mut ViewMut<'_, '_>, value: &dyn PartialReflect) -> Result<(), String> {
+    let layout = out.layout();
+    for (i, f) in layout.fields().enumerate() {
         let given = match value.reflect_ref() {
-            ReflectRef::Struct(s) => s.field(&f.name),
+            ReflectRef::Struct(s) => s.field(f.name()),
             ReflectRef::TupleStruct(s) => s.field(i),
             ReflectRef::Tuple(s) => s.field(i),
-            _ => return Err(format!("`{}` takes a struct", layout.name)),
+            _ => return Err(format!("`{}` takes a struct", layout.name())),
         };
         let Some(given) = given else { continue };
-        let at = f.offset as usize;
-        if let Some(inner) = layouts.get(&f.ty) {
-            let end = at + inner.size as usize;
-            let slice = bytes.get_mut(at..end).ok_or("a field outside the value")?;
-            write_value(inner, layouts, given, slice)?;
-            continue;
-        }
-        let wrong = || {
-            format!(
-                "`{}.{}` is a `{}`, not a `{}`",
-                layout.name,
-                f.name,
-                f.ty,
-                given.reflect_type_path()
-            )
-        };
-        macro_rules! put {
-            ($t:ty) => {{
-                let v: $t = *given.try_downcast_ref::<$t>().ok_or_else(wrong)?;
-                v.to_le_bytes().to_vec()
-            }};
-        }
-        let new: Vec<u8> = match f.ty.as_str() {
-            "bool" => vec![u8::from(
-                *given.try_downcast_ref::<bool>().ok_or_else(wrong)?,
-            )],
-            "char" => (*given.try_downcast_ref::<char>().ok_or_else(wrong)? as u32)
-                .to_le_bytes()
-                .to_vec(),
-            "i8" => put!(i8),
-            "i16" => put!(i16),
-            "i32" => put!(i32),
-            "i64" => put!(i64),
-            "isize" => (*given.try_downcast_ref::<isize>().ok_or_else(wrong)? as i32)
-                .to_le_bytes()
-                .to_vec(),
-            "u8" => put!(u8),
-            "u16" => put!(u16),
-            "u32" => put!(u32),
-            "u64" => put!(u64),
-            "usize" => (*given.try_downcast_ref::<usize>().ok_or_else(wrong)? as u32)
-                .to_le_bytes()
-                .to_vec(),
-            "f32" => put!(f32),
-            "f64" => put!(f64),
-            other => {
-                return Err(format!(
-                    "`{}.{}` has the unknown type `{other}`",
-                    layout.name, f.name
-                ));
+        match out.field(f) {
+            FieldViewMut::Struct(mut inner) => write_value(&mut inner, given)?,
+            FieldViewMut::Scalar(s, bytes) => {
+                crate::values::write(s, given, bytes).ok_or_else(|| {
+                    format!(
+                        "`{}.{}` is a `{}`, not a `{}`",
+                        layout.name(),
+                        f.name(),
+                        f.type_name(),
+                        given.reflect_type_path()
+                    )
+                })?
             }
-        };
-        bytes
-            .get_mut(at..at + new.len())
-            .ok_or("a field outside the value")?
-            .copy_from_slice(&new);
+        }
     }
     Ok(())
 }

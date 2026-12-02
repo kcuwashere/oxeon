@@ -20,7 +20,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use bevy_ecs::prelude::*;
 use bevy_ecs::world::EntityRef;
-use oxeon_compiler::Layout;
+use oxeon_compiler::layout::{FieldView, FieldViewMut, Layouts, Scalar, View, ViewMut};
 use serde::{Deserialize, Serialize};
 
 use crate::components::{insert_bytes, mod_resource, read_bytes, set_mod_resource, write_bytes};
@@ -99,7 +99,7 @@ impl ModType {
     pub fn save(&self, world: &World, entity: Entity) -> Option<SavedValue> {
         let bytes = read_bytes(world, entity, self.component?, self.size)?;
         let layouts = world.resource::<ModTypes>().layouts(&self.mod_path)?;
-        Some(to_saved(&self.mod_layout(), layouts, &bytes))
+        Some(to_saved(self.layout(layouts)?.view(&bytes)?))
     }
 
     /// This resource's value, to save; `None` if the mod hasn't added it.
@@ -107,7 +107,7 @@ impl ModType {
         let r = mod_resource(world, &self.mod_path, &self.bevy_name())?;
         let bytes = read_bytes(world, r.entity, r.id, r.size)?;
         let layouts = world.resource::<ModTypes>().layouts(&self.mod_path)?;
-        Some(to_saved(&self.mod_layout(), layouts, &bytes))
+        Some(to_saved(self.layout(layouts)?.view(&bytes)?))
     }
 
     /// Sets this component on `entity` from saved data, adding it if the
@@ -128,15 +128,11 @@ impl ModType {
         let fit = Fit::of(world, &self.mod_path);
         let value = migrated(world, &self.path, value);
         let mut report = LoadReport::default();
-        from_saved(
-            &self.mod_layout(),
-            &fit,
-            &value,
-            &mut bytes,
-            &self.path,
-            entities,
-            &mut report,
-        );
+        let mut out = self
+            .layout(&fit.layouts)
+            .and_then(|l| l.view_mut(&mut bytes))
+            .ok_or_else(|| format!("`{}` doesn't fit its layout", self.path))?;
+        from_saved(&mut out, &fit, &value, &self.path, entities, &mut report);
         if existing.is_some() {
             write_bytes(world, entity, id, &bytes);
         } else {
@@ -152,27 +148,24 @@ impl ModType {
         value: &SavedValue,
         entities: &HashMap<u64, Entity>,
     ) -> Result<LoadReport, String> {
-        let layout = self.mod_layout();
         let mut bytes = mod_resource(world, &self.mod_path, &self.bevy_name())
             .and_then(|r| read_bytes(world, r.entity, r.id, r.size))
             .unwrap_or_else(|| vec![0; self.size]);
         let fit = Fit::of(world, &self.mod_path);
+        let layout = self
+            .layout(&fit.layouts)
+            .ok_or_else(|| format!("`{}` has no layout", self.path))?;
         let value = migrated(world, &self.path, value);
         let mut report = LoadReport::default();
-        from_saved(
-            &layout,
-            &fit,
-            &value,
-            &mut bytes,
-            &self.path,
-            entities,
-            &mut report,
-        );
+        let mut out = layout
+            .view_mut(&mut bytes)
+            .ok_or_else(|| format!("`{}` doesn't fit its layout", self.path))?;
+        from_saved(&mut out, &fit, &value, &self.path, entities, &mut report);
         set_mod_resource(
             world,
             &self.mod_path,
             &self.bevy_name(),
-            &layout,
+            layout,
             Some(&bytes),
         )?;
         Ok(report)
@@ -273,55 +266,47 @@ pub fn load_mods(
     report
 }
 
-/// A value laid out as `layout`, by field name.
-pub(crate) fn to_saved(
-    layout: &Layout,
-    layouts: &HashMap<String, Layout>,
-    bytes: &[u8],
-) -> SavedValue {
+/// A value, by field name.
+pub(crate) fn to_saved(value: View<'_, '_>) -> SavedValue {
     let mut fields = BTreeMap::new();
-    for f in &layout.fields {
-        let at = bytes.get(f.offset as usize..).unwrap_or(&[]);
-        let value = match layouts.get(&f.ty) {
-            Some(inner) => to_saved(inner, layouts, at),
-            None => scalar(&f.ty, at).unwrap_or(SavedValue::Int(0)),
+    for (f, bytes) in value.fields() {
+        let value = match bytes {
+            FieldView::Struct(inner) => to_saved(inner),
+            FieldView::Scalar(s, b) => scalar(s, b).unwrap_or(SavedValue::Int(0)),
         };
-        fields.insert(f.name.clone(), value);
+        fields.insert(f.name().to_owned(), value);
     }
     SavedValue::Struct(fields)
 }
 
-fn scalar(ty: &str, b: &[u8]) -> Option<SavedValue> {
+/// A scalar's bytes (exactly its size) as a saved value.
+fn scalar(s: Scalar, b: &[u8]) -> Option<SavedValue> {
     macro_rules! int {
         ($t:ty, $variant:ident, $wide:ty) => {
-            SavedValue::$variant(
-                <$t>::from_le_bytes(b.get(..size_of::<$t>())?.try_into().ok()?) as $wide,
-            )
+            SavedValue::$variant(<$t>::from_le_bytes(b.try_into().ok()?) as $wide)
         };
     }
-    Some(match ty {
-        "bool" => SavedValue::Bool(*b.first()? != 0),
-        "char" => SavedValue::Char(char::from_u32(u32::from_le_bytes(
-            b.get(..4)?.try_into().ok()?,
-        ))?),
-        "i8" => int!(i8, Int, i64),
-        "i16" => int!(i16, Int, i64),
-        "i32" | "isize" => int!(i32, Int, i64),
-        "i64" => int!(i64, Int, i64),
-        "u8" => int!(u8, UInt, u64),
-        "u16" => int!(u16, UInt, u64),
-        "u32" | "usize" => int!(u32, UInt, u64),
-        "u64" => int!(u64, UInt, u64),
-        "f32" => SavedValue::Float(f64::from(f32::from_le_bytes(b.get(..4)?.try_into().ok()?))),
-        "f64" => SavedValue::Float(f64::from_le_bytes(b.get(..8)?.try_into().ok()?)),
-        _ => return None,
+    Some(match s {
+        Scalar::Bool => SavedValue::Bool(b[0] != 0),
+        Scalar::Char => SavedValue::Char(char::from_u32(u32::from_le_bytes(b.try_into().ok()?))?),
+        Scalar::I8 => int!(i8, Int, i64),
+        Scalar::I16 => int!(i16, Int, i64),
+        Scalar::I32 | Scalar::Isize => int!(i32, Int, i64),
+        Scalar::I64 => int!(i64, Int, i64),
+        Scalar::U8 => int!(u8, UInt, u64),
+        Scalar::U16 => int!(u16, UInt, u64),
+        Scalar::U32 | Scalar::Usize => int!(u32, UInt, u64),
+        Scalar::U64 => int!(u64, UInt, u64),
+        Scalar::F32 => SavedValue::Float(f64::from(f32::from_le_bytes(b.try_into().ok()?))),
+        Scalar::F64 => SavedValue::Float(f64::from_le_bytes(b.try_into().ok()?)),
+        Scalar::U128 | Scalar::I128 => return None,
     })
 }
 
 /// What loading needs to know about a mod's types: their layouts, and
 /// their fields' earlier names.
 pub(crate) struct Fit {
-    pub layouts: HashMap<String, Layout>,
+    pub layouts: Layouts,
     /// By type name, then field: the field's earlier names.
     pub aliases: HashMap<String, HashMap<String, Vec<String>>>,
 }
@@ -367,13 +352,11 @@ pub(crate) fn migrated(world: &World, path: &str, value: &SavedValue) -> SavedVa
     value
 }
 
-/// Writes the fields of `value` into `bytes`, laid out as `layout`,
-/// matching them by name.
+/// Writes the fields of `value` into `out`, matching them by name.
 pub(crate) fn from_saved(
-    layout: &Layout,
+    out: &mut ViewMut<'_, '_>,
     fit: &Fit,
     value: &SavedValue,
-    bytes: &mut [u8],
     path: &str,
     entities: &HashMap<u64, Entity>,
     report: &mut LoadReport,
@@ -382,57 +365,48 @@ pub(crate) fn from_saved(
         report.mismatched.push(path.to_owned());
         return;
     };
-    let aliases = |field: &str| fit.aliases(&layout.name, field);
+    let layout = out.layout();
+    let aliases = |field: &str| fit.aliases(layout.name(), field);
     for name in given.keys() {
         if !layout
-            .fields
-            .iter()
-            .any(|f| &f.name == name || aliases(&f.name).iter().any(|a| a == name))
+            .fields()
+            .any(|f| f.name() == name || aliases(f.name()).iter().any(|a| a == name))
         {
             report.unknown.push(format!("{path}.{name}"));
         }
     }
-    for f in &layout.fields {
-        let field_path = format!("{path}.{}", f.name);
+    for f in layout.fields() {
+        let field_path = format!("{path}.{}", f.name());
         // Under its name, or a name it had (`#[oxeon(was = "..")]`).
         let found = given
-            .get(&f.name)
-            .or_else(|| aliases(&f.name).iter().find_map(|a| given.get(a)));
+            .get(f.name())
+            .or_else(|| aliases(f.name()).iter().find_map(|a| given.get(a)));
         let Some(v) = found else {
             report.missing.push(field_path);
             continue;
         };
-        let at = f.offset as usize;
-        if let Some(inner) = fit.layouts.get(&f.ty) {
-            let Some(slice) = bytes.get_mut(at..at + inner.size as usize) else {
-                continue;
-            };
-            from_saved(inner, fit, v, slice, &field_path, entities, report);
-            // An entity saved in another world: this world's entity.
-            if f.ty == "Entity"
-                && let Some(bits) = slice
-                    .get(..8)
-                    .and_then(|b| b.try_into().ok())
-                    .map(u64::from_le_bytes)
-                && let Some(e) = entities.get(&bits)
-            {
-                slice[..8].copy_from_slice(&e.to_bits().to_le_bytes());
-            }
-            continue;
-        }
-        match encode(&f.ty, v) {
-            Some(new) => {
-                if let Some(slot) = bytes.get_mut(at..at + new.len()) {
-                    slot.copy_from_slice(&new);
+        match out.field(f) {
+            FieldViewMut::Struct(mut inner) => {
+                from_saved(&mut inner, fit, v, &field_path, entities, report);
+                // An entity saved in another world: this world's entity.
+                if f.type_name() == "Entity"
+                    && let Some(slot) = inner.bytes().get_mut(..8)
+                    && let Some(e) =
+                        entities.get(&u64::from_le_bytes((&*slot).try_into().expect("8 bytes")))
+                {
+                    slot.copy_from_slice(&e.to_bits().to_le_bytes());
                 }
             }
-            None => report.mismatched.push(field_path),
+            FieldViewMut::Scalar(s, slot) => match encode(s, v) {
+                Some(new) => slot.copy_from_slice(&new),
+                None => report.mismatched.push(field_path),
+            },
         }
     }
 }
 
-/// A saved value as a field of type `ty`, if it fits.
-fn encode(ty: &str, v: &SavedValue) -> Option<Vec<u8>> {
+/// A saved value as a scalar's bytes, if it fits.
+fn encode(s: Scalar, v: &SavedValue) -> Option<Vec<u8>> {
     // Every number as an integer (if it is one) and as a float.
     let (int, float): (Option<i128>, Option<f64>) = match *v {
         SavedValue::Int(i) => (Some(i128::from(i)), Some(i as f64)),
@@ -448,20 +422,20 @@ fn encode(ty: &str, v: &SavedValue) -> Option<Vec<u8>> {
             <$t>::try_from(int?).ok()?.to_le_bytes().to_vec()
         };
     }
-    Some(match (ty, v) {
-        ("bool", SavedValue::Bool(b)) => vec![u8::from(*b)],
-        ("char", SavedValue::Char(c)) => (*c as u32).to_le_bytes().to_vec(),
-        ("bool" | "char", _) => return None,
-        ("i8", _) => int!(i8),
-        ("i16", _) => int!(i16),
-        ("i32" | "isize", _) => int!(i32),
-        ("i64", _) => int!(i64),
-        ("u8", _) => int!(u8),
-        ("u16", _) => int!(u16),
-        ("u32" | "usize", _) => int!(u32),
-        ("u64", _) => int!(u64),
-        ("f32", _) => (float? as f32).to_le_bytes().to_vec(),
-        ("f64", _) => float?.to_le_bytes().to_vec(),
-        _ => return None,
+    Some(match (s, v) {
+        (Scalar::Bool, SavedValue::Bool(b)) => vec![u8::from(*b)],
+        (Scalar::Char, SavedValue::Char(c)) => (*c as u32).to_le_bytes().to_vec(),
+        (Scalar::Bool | Scalar::Char, _) => return None,
+        (Scalar::I8, _) => int!(i8),
+        (Scalar::I16, _) => int!(i16),
+        (Scalar::I32 | Scalar::Isize, _) => int!(i32),
+        (Scalar::I64, _) => int!(i64),
+        (Scalar::U8, _) => int!(u8),
+        (Scalar::U16, _) => int!(u16),
+        (Scalar::U32 | Scalar::Usize, _) => int!(u32),
+        (Scalar::U64, _) => int!(u64),
+        (Scalar::F32, _) => (float? as f32).to_le_bytes().to_vec(),
+        (Scalar::F64, _) => float?.to_le_bytes().to_vec(),
+        (Scalar::U128 | Scalar::I128, _) => return None,
     })
 }

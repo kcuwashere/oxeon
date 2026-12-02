@@ -4,6 +4,13 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
+## Unreleased
+
+Merged, not yet released:
+
+- Security: the layouts the game copies values by are checked once, when a mod loads, into a type (`oxeon_compiler::layout::Layouts`) that the code copying values takes, with views of bytes checked to be the right size: none of it can be handed unchecked layouts or bytes. This closes two gaps in the checks of a mod compiled ahead of time: two different layouts with one name (one was checked, the other used, and could contain itself), and layouts nesting wide, which made the game take forever to load the mod. Layouts with a field of an unknown type are refused too.
+- **Breaking:** `ModType::value` takes the mod's `&Layouts` and returns an `Option` (`None` if the bytes are too few), and `ModTypes::layouts` returns `Option<&Layouts>`.
+
 ## 0.0.12 (VS Code extension 0.0.12)
 
 - Security: a mod compiled ahead of time (a `.wasm` asset) is checked more closely, as its metadata can be made up. A layout that contains itself, or nests more than 16 deep, is refused when it loads (the game walked layouts recursively, and could overflow its stack). The rows a system's data takes are limited to what the mod's memory can hold before the game makes room for them (a made-up row size made it try to allocate gigabytes). A message renders to at most 1 MiB, however long a list the module says it holds (a made-up length kept the game rendering).

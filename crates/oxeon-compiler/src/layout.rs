@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use crate::{FieldLayout, Layout};
 
@@ -43,8 +44,6 @@ pub enum Scalar {
     U64,
     I64,
     F64,
-    /// An entity's bits (`Entity::to_bits`).
-    Entity,
     U128,
     I128,
 }
@@ -67,7 +66,6 @@ impl Scalar {
             "u64" => Scalar::U64,
             "i64" => Scalar::I64,
             "f64" => Scalar::F64,
-            "Entity" => Scalar::Entity,
             "u128" => Scalar::U128,
             "i128" => Scalar::I128,
             _ => return None,
@@ -85,7 +83,7 @@ impl Scalar {
             | Scalar::Char
             | Scalar::Usize
             | Scalar::Isize => 4,
-            Scalar::U64 | Scalar::I64 | Scalar::F64 | Scalar::Entity => 8,
+            Scalar::U64 | Scalar::I64 | Scalar::F64 => 8,
             Scalar::U128 | Scalar::I128 => 16,
         }
     }
@@ -106,9 +104,12 @@ enum Kind {
 /// [`MAX_NESTING`] deep.
 ///
 /// Only [`Layouts::new`] makes one, so a function that takes one can rely on
-/// all of that.
+/// all of that. Cloning one shares it.
 #[derive(Debug, Clone, Default)]
-pub struct Layouts {
+pub struct Layouts(Arc<Checked>);
+
+#[derive(Debug, Default)]
+struct Checked {
     list: Vec<Layout>,
     kinds: Vec<Vec<Kind>>,
     by_name: HashMap<String, usize>,
@@ -198,30 +199,30 @@ impl Layouts {
                 ));
             }
         }
-        Ok(Layouts {
+        Ok(Layouts(Arc::new(Checked {
             list,
             kinds,
             by_name,
-        })
+        })))
     }
 
     /// The layout named `name`.
     pub fn get(&self, name: &str) -> Option<LayoutRef<'_>> {
-        let &index = self.by_name.get(name)?;
+        let &index = self.0.by_name.get(name)?;
         Some(LayoutRef { set: self, index })
     }
 
     /// Every layout in the set.
     pub fn iter(&self) -> impl Iterator<Item = LayoutRef<'_>> {
-        (0..self.list.len()).map(|index| LayoutRef { set: self, index })
+        (0..self.0.list.len()).map(|index| LayoutRef { set: self, index })
     }
 
     pub fn len(&self) -> usize {
-        self.list.len()
+        self.0.list.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.list.is_empty()
+        self.0.list.is_empty()
     }
 }
 
@@ -235,7 +236,7 @@ pub struct LayoutRef<'a> {
 impl<'a> LayoutRef<'a> {
     /// The layout as the compiler wrote it.
     pub fn layout(self) -> &'a Layout {
-        &self.set.list[self.index]
+        &self.set.0.list[self.index]
     }
 
     pub fn name(self) -> &'a str {
@@ -264,8 +265,16 @@ impl<'a> LayoutRef<'a> {
         layout
             .fields
             .iter()
-            .zip(&set.kinds[self.index])
+            .zip(&set.0.kinds[self.index])
             .map(move |(raw, &kind)| Field { set, raw, kind })
+    }
+
+    /// A handle to it that keeps its set.
+    pub fn to_owned(self) -> OwnedLayout {
+        OwnedLayout {
+            set: self.set.clone(),
+            index: self.index,
+        }
     }
 
     /// The field named `name`.
@@ -294,6 +303,22 @@ impl<'a> LayoutRef<'a> {
     }
 }
 
+/// A layout in a [`Layouts`] set, holding the set (shared).
+#[derive(Debug, Clone)]
+pub struct OwnedLayout {
+    set: Layouts,
+    index: usize,
+}
+
+impl OwnedLayout {
+    pub fn get(&self) -> LayoutRef<'_> {
+        LayoutRef {
+            set: &self.set,
+            index: self.index,
+        }
+    }
+}
+
 /// A field of a layout in a [`Layouts`] set: within its struct.
 #[derive(Debug, Clone, Copy)]
 pub struct Field<'a> {
@@ -315,7 +340,7 @@ impl<'a> Field<'a> {
         &self.raw.name
     }
 
-    /// Its type's name: `f32`, `Entity`, `Vec3`, ...
+    /// Its type's name: `f32`, `Vec3`, `Entity`, ...
     pub fn type_name(self) -> &'a str {
         &self.raw.ty
     }
@@ -451,7 +476,7 @@ mod tests {
     fn a_valid_set_is_walked_through_views() {
         let set = Layouts::new([
             layout("Vec2", 8, &[("x", "f32", 0), ("y", "f32", 4)]),
-            layout("Body", 16, &[("at", "Vec2", 0), ("owner", "Entity", 8)]),
+            layout("Body", 16, &[("at", "Vec2", 0), ("owner", "u64", 8)]),
             // The same layout again is fine.
             layout("Vec2", 8, &[("x", "f32", 0), ("y", "f32", 4)]),
         ])
