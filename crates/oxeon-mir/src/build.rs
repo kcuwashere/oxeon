@@ -41,6 +41,18 @@ type Result<T> = std::result::Result<T, String>;
 thread_local! {
     /// Building MIR for the borrow checker ([`checking`]).
     static CHECKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Building a `#[track_caller]` function for one call site
+    /// ([`for_caller`]).
+    static CALLER: std::cell::Cell<Option<Span>> = const { std::cell::Cell::new(None) };
+}
+
+/// Builds `f()`'s MIR for a `#[track_caller]` function called at `at`: its
+/// panics say they're there.
+pub fn for_caller<R>(at: Option<Span>, f: impl FnOnce() -> R) -> R {
+    let saved = CALLER.with(|c| c.replace(at));
+    let r = f();
+    CALLER.with(|c| c.set(saved));
+    r
 }
 
 /// While the returned guard lives, MIR is built for the borrow checker on
@@ -365,6 +377,8 @@ struct Builder<'a> {
     current: BasicBlock,
     /// Built for the borrow checker ([`checking`]).
     checking: bool,
+    /// For a `#[track_caller]` function: where it was called ([`for_caller`]).
+    caller: Option<Span>,
     /// Variables declared without a value, and where ([`Body::uninit`]).
     uninit: Vec<(Local, BasicBlock, usize)>,
     /// The variables declared in each open scope, alongside `drop_scopes`.
@@ -397,6 +411,7 @@ impl<'a> Builder<'a> {
     fn new(cx: &'a Context, ret: Ty, subst: &HashMap<DefId, Ty>) -> Self {
         Builder {
             checking: CHECKING.with(|c| c.get()),
+            caller: CALLER.with(|c| c.get()),
             res: cx.res,
             subst: subst.clone(),
             types: cx.types,

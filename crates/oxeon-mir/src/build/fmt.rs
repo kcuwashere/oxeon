@@ -37,7 +37,8 @@ impl Builder<'_> {
         let site = format::Site {
             level: format::Level::Panic,
             pieces: out.pieces,
-            span: Some(span),
+            // In a `#[track_caller]` function: where it was called.
+            span: Some(self.caller.unwrap_or(span)),
         };
         let kinds = out.kinds;
         self.host_call(HostFn::Log { site, kinds }, out.operands, Ty::Unit);

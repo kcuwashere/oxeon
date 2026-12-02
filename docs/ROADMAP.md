@@ -111,9 +111,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `rev` on `step_by` and `peekable`
 - [x] Operators on your own types through Rust's `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, the bit operators, `Neg`, `Not` and the `*Assign` forms): the impl is chosen by the operand types (`Mul<f32>` and `Mul<Vec3>` side by side, `impl Mul<Vec3> for f32`), and `Self::Output` resolves to the impl's `type Output`
 - [x] `Box<T>` and `Box<dyn Trait>`: laid out like a reference (a `Box<dyn Trait>` like a `&dyn Trait`), owned like a value (moves, loans and moving out of `*b` as in Rust); `if`/`match` branches and arguments coerce to an expected `Box<dyn Trait>` or `&dyn Trait`
-- [ ] Collections and boxes in components
 - [x] Panics with Rust's messages and their place (`panicked at src/main.ox:3:20: index out of bounds: ..`), through the `panic` host call before the trap; traps (division by zero, stack overflow) named as Rust names them
-- [ ] `#[track_caller]`: a panic in `unwrap` says where it was called
+- [x] `#[track_caller]`: a panic in `unwrap` says where it was called
 - [x] Reflection for mods' types (`oxeon::reflect::ModTypes`): each struct a mod declares, with its mod, path, kind (component, resource, message), derives, docs, fields (types, offsets, docs) and Bevy `ComponentId`; components and resources read as `DynamicStruct`/`DynamicTupleStruct` and written back from any reflected value
 - [x] Saving mods' data (`oxeon::save`): components and resources as serde values by field name (`SavedMods`, JSON or anything serde writes); loading matches fields by name, converts numbers that fit, maps `Entity` fields to the new world's entities, and reports what didn't line up
 - [ ] Reflection metadata in a custom section, for modules compiled ahead of time
@@ -121,6 +120,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Float functions WebAssembly has no instructions for, written in Oxeon after fdlibm: `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions; `f64` within 2 ULP of Rust's (`powf` within 1e-12), `f32` equal to Rust's in tests
 - [ ] `mul_add` (it must round once: in software) and precise reduction of trigonometric arguments above about 1.6 million radians
 - [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
+- [ ] Collections and boxes in components
 
 ## M4: Bevy bridge
 

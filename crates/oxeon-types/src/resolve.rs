@@ -370,6 +370,9 @@ pub struct Resolution {
     pub lang_items: std::collections::HashMap<LangItem, DefId>,
     /// The library's intrinsics (`#[intrinsic]`), by their declarations.
     pub intrinsics: std::collections::HashMap<DefId, IntrinsicFn>,
+    /// Functions marked `#[track_caller]`: a panic in one says where it was
+    /// called from.
+    pub track_caller: std::collections::HashSet<DefId>,
     /// Indexes into `references` by where each starts, and into `defs` by
     /// where each name starts, as resolved (references added afterwards,
     /// like the type checker's member uses, aren't in it).
@@ -494,6 +497,7 @@ fn run(file: &SourceFile, source: &str, probe: Option<u32>) -> (Resolution, Opti
     r.out.index();
     collect_lang_items(&file.items, &mut r.out);
     collect_intrinsics(&file.items, &mut r.out);
+    collect_track_caller(&file.items, &mut r.out);
     r.out.diagnostics.sort_by_key(|d| d.span.start);
     (r.out, r.completion)
 }
@@ -538,6 +542,7 @@ pub fn resolve_library(items: &[Item], source: &str) -> LibraryResolution {
     r.out.index();
     collect_lang_items(items, &mut r.out);
     collect_intrinsics(items, &mut r.out);
+    collect_track_caller(items, &mut r.out);
     LibraryResolution {
         out: r.out,
         modules: r.modules,
@@ -592,9 +597,47 @@ pub fn resolve_on(library: &LibraryResolution, items: &[Item], source: &str) -> 
     for part in [before, after] {
         collect_lang_items(part, &mut r.out);
         collect_intrinsics(part, &mut r.out);
+        collect_track_caller(part, &mut r.out);
     }
     r.out.diagnostics.sort_by_key(|d| d.span.start);
     r.out
+}
+
+/// Records the functions marked `#[track_caller]`, methods included.
+fn collect_track_caller(items: &[Item], out: &mut Resolution) {
+    let marked = |attrs: &[Attribute]| {
+        attrs.iter().any(|a| {
+            a.path
+                .segments
+                .last()
+                .is_some_and(|s| s.ident.name == "track_caller")
+        })
+    };
+    for item in items {
+        match &item.kind {
+            ItemKind::Fn(f) if marked(&item.attrs) => {
+                if let Some(d) = out.def_named(&f.sig.name.name, f.sig.name.span) {
+                    out.track_caller.insert(d);
+                }
+            }
+            ItemKind::Impl(i) => {
+                for a in &i.items {
+                    if let AssocItemKind::Fn(f) = &a.kind
+                        && marked(&a.attrs)
+                        && let Some(d) = out.def_named(&f.sig.name.name, f.sig.name.span)
+                    {
+                        out.track_caller.insert(d);
+                    }
+                }
+            }
+            ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    collect_track_caller(items, out);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// The `#[lang = ".."]` among an item's attributes.
