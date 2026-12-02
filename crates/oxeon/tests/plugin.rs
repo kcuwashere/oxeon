@@ -1475,6 +1475,29 @@ fn a_failed_call_changes_nothing() {
     assert_eq!(count, 1, "the spawn was dropped");
 }
 
+/// What a call asks of the game costs fuel, so a mod can't make the game
+/// do unbounded work for a few instructions: spawning a hundred thousand
+/// entities in one call runs out, and none of them is spawned.
+#[test]
+fn spawning_without_end_runs_out_of_fuel() {
+    let mut app = game("tests");
+    app.insert_resource(ModFailurePolicy::Always(FailureAction::DisableMod));
+    load_source(
+        &mut app,
+        "fn flood(mut c: Commands) { for _ in 0..100000 { c.spawn(Health(1.0)); } }\n\
+         pub fn plugin(app: &mut App) { app.add_systems(Update, flood); }",
+    );
+    let reports = next_reports(&mut app);
+    match &reports[..] {
+        [ModReport::Loaded { .. }, ModReport::Failed(f)] => {
+            assert_eq!(f.kind, ModFailureKind::OutOfFuel, "{f:?}");
+        }
+        r => panic!("{r:?}"),
+    }
+    let count = app.world_mut().query::<&Health>().iter(app.world()).count();
+    assert_eq!(count, 0, "nothing was spawned");
+}
+
 /// Allocating more than the mod may have is its own kind of failure, with
 /// Rust's message.
 #[test]

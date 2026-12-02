@@ -68,6 +68,7 @@ impl Runtime {
         let state = Rc::new(RefCell::new(HostState {
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
+            recorded: crate::Recorded::new(&self.config),
             ..HostState::default()
         }));
         let (imports, closures) = host_functions(&state);
@@ -84,6 +85,11 @@ impl Runtime {
             && let Ok(heap) = heap.dyn_into::<WebAssembly::Global>()
         {
             state.borrow_mut().heap = Some(heap);
+        }
+        if let Ok(fuel) = Reflect::get(&exports, &FUEL_GLOBAL.into())
+            && let Ok(fuel) = fuel.dyn_into::<WebAssembly::Global>()
+        {
+            state.borrow_mut().fuel = Some(fuel);
         }
         let mut instance = ModInstance {
             exports,
@@ -355,6 +361,7 @@ impl ModInstance {
     pub fn take_host_calls(&mut self) -> Vec<HostCall> {
         let mut state = self.state.borrow_mut();
         state.next_provisional = 0;
+        state.recorded.reset();
         state.log_args.clear();
         state.saved_log_args.clear();
         std::mem::take(&mut state.calls)
@@ -432,9 +439,33 @@ struct HostState {
     exports: Option<Object>,
     /// The panic `catch` caught last: its site and arguments.
     caught: Option<crate::Caught>,
+    /// The module's fuel count, which recorded calls charge.
+    fuel: Option<WebAssembly::Global>,
+    /// What the call has recorded so far, against its limits.
+    recorded: crate::Recorded,
 }
 
 impl HostState {
+    /// Counts a call that records something for the host and copies
+    /// `bytes` of the mod's memory, before anything is copied, and charges
+    /// its fuel ([`crate::host_call_fuel`]); the module traps at its next
+    /// count if that leaves it below zero. `false` if it goes over the
+    /// call's limits: nothing is recorded, and the call fails when it
+    /// returns.
+    fn record(&mut self, bytes: usize) -> bool {
+        if let Err(e) = self.recorded.add(bytes) {
+            self.error.get_or_insert(e);
+            return false;
+        }
+        if let Some(fuel) = &self.fuel
+            && let Ok(left) = i64::try_from(fuel.value())
+        {
+            let left = left.saturating_sub(crate::host_call_fuel(bytes));
+            fuel.set_value(&JsValue::from(left));
+        }
+        true
+    }
+
     /// Puts `bytes` on the mod's heap (growing its memory if needed): their
     /// address.
     fn write_heap(&mut self, bytes: &[u8]) -> Option<u32> {
@@ -489,7 +520,9 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             let mut state = s.borrow_mut();
             let id = PROVISIONAL | state.next_provisional;
             state.next_provisional += 1;
-            state.calls.push(HostCall::Spawn(id));
+            if state.record(0) {
+                state.calls.push(HostCall::Spawn(id));
+            }
             id
         })
         .into_js_value(),
@@ -499,6 +532,9 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
         "insert",
         Closure::<dyn FnMut(u64, u32, u32, u32)>::new(move |entity, component, ptr, len| {
             let mut state = s.borrow_mut();
+            if !state.record(len as usize) {
+                return;
+            }
             // Copy now: the mod may reuse that memory before the call ends.
             if let Some(bytes) = state.copy_out(ptr, len) {
                 state.calls.push(HostCall::Insert {
@@ -515,6 +551,9 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
         "write",
         Closure::<dyn FnMut(u32, u32, u32)>::new(move |ty, ptr, len| {
             let mut state = s.borrow_mut();
+            if !state.record(len as usize) {
+                return;
+            }
             if let Some(bytes) = state.copy_out(ptr, len) {
                 state.calls.push(HostCall::Write { ty, bytes });
             }
@@ -525,7 +564,10 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     add(
         "init_resource",
         Closure::<dyn FnMut(u32)>::new(move |ty| {
-            s.borrow_mut().calls.push(HostCall::InitResource { ty });
+            let mut state = s.borrow_mut();
+            if state.record(0) {
+                state.calls.push(HostCall::InitResource { ty });
+            }
         })
         .into_js_value(),
     );
@@ -534,6 +576,9 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
         "insert_resource",
         Closure::<dyn FnMut(u32, u32, u32)>::new(move |ty, ptr, len| {
             let mut state = s.borrow_mut();
+            if !state.record(len as usize) {
+                return;
+            }
             if let Some(bytes) = state.copy_out(ptr, len) {
                 state.calls.push(HostCall::InsertResource { ty, bytes });
             }
@@ -623,6 +668,15 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
         "log",
         Closure::<dyn FnMut(u32)>::new(move |site| {
             let mut state = s.borrow_mut();
+            // Kept for the host to show after the call, unless it's shown
+            // as it's logged.
+            if state.log_sink.is_none() {
+                let bytes = state.log_args.len() * size_of::<(u32, u64)>();
+                if !state.record(bytes) {
+                    state.log_args.clear();
+                    return;
+                }
+            }
             let args = std::mem::take(&mut state.log_args);
             match &mut state.log_sink {
                 Some(sink) => sink(site, &args),
@@ -720,7 +774,10 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     add(
         "despawn",
         Closure::<dyn FnMut(u64)>::new(move |entity| {
-            s.borrow_mut().calls.push(HostCall::Despawn(entity));
+            let mut state = s.borrow_mut();
+            if state.record(0) {
+                state.calls.push(HostCall::Despawn(entity));
+            }
         })
         .into_js_value(),
     );
