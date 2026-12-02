@@ -190,5 +190,9 @@
   "galleryBanner": {
     "color": "#1d1b2e",
     "theme": "dark"
+  },
+  "overrides": {
+    "minimatch": "^11.0.10",
+    "glob": "^14.0.7"
   }
 }
