@@ -1,3 +1,17 @@
+/// What `for` loops over and what `extend`, `zip` and `chain` take, as
+/// Rust's `IntoIterator`: iterators, and collections that give one.
+pub trait IntoIterator {
+    type Item;
+    type IntoIter: Iterator<Item = Self::Item>;
+    fn into_iter(self) -> Self::IntoIter;
+}
+
+impl<I: Iterator> IntoIterator for I {
+    type Item = I::Item;
+    type IntoIter = I;
+    fn into_iter(self) -> I { self }
+}
+
 /// A sequence of values, one at a time, as Rust's `Iterator`. Implement
 /// `next`; the other methods come with it. `for x in iterator` loops over
 /// any of them.
@@ -55,12 +69,12 @@ pub trait Iterator {
         iter::StepBy { iter: self, step: step, first: true }
     }
     /// Values from this iterator and `other` in pairs, until either ends.
-    fn zip<U: Iterator>(self, other: U) -> iter::Zip<Self, U> {
-        iter::Zip { a: self, b: other }
+    fn zip<U: IntoIterator>(self, other: U) -> iter::Zip<Self, U::IntoIter> {
+        iter::Zip { a: self, b: other.into_iter() }
     }
     /// This iterator's values, then `other`'s.
-    fn chain<U: Iterator<Item = Self::Item>>(self, other: U) -> iter::Chain<Self, U> {
-        iter::Chain { a: self, b: other, first: true }
+    fn chain<U: IntoIterator<Item = Self::Item>>(self, other: U) -> iter::Chain<Self, U::IntoIter> {
+        iter::Chain { a: self, b: other.into_iter(), first: true }
     }
     /// The values while `f` returns `true`.
     fn take_while<F: FnMut(&Self::Item) -> bool>(self, f: F) -> iter::TakeWhile<Self, F> {
@@ -82,11 +96,11 @@ pub trait Iterator {
     /// An iterator that can look at its next value with `peek`.
     /// The values of the iterators `f` gives for each value, one after
     /// another: `(1..4).flat_map(|n| 0..n)`.
-    fn flat_map<U: Iterator, F: FnMut(Self::Item) -> U>(self, f: F) -> iter::FlatMap<Self, F, U> {
-        iter::FlatMap { iter: self, f, current: None }
+    fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> iter::FlatMap<Self, F, U, U::IntoIter> {
+        iter::FlatMap { iter: self, f, current: None, made: None }
     }
     /// The values of the iterators this one gives, one after another.
-    fn flatten(self) -> iter::Flatten<Self, Self::Item> {
+    fn flatten(self) -> iter::Flatten<Self, <Self::Item as IntoIterator>::IntoIter> where Self::Item: IntoIterator {
         iter::Flatten { iter: self, current: None }
     }
     /// A running state: `f(&mut state, value)` gives each value, until it
@@ -686,10 +700,13 @@ pub mod iter {
     }
 
     /// `it.flat_map(f)`.
-    pub struct FlatMap<I, F, U> { pub iter: I, pub f: F, pub current: Option<U> }
-    impl<I: Iterator, U: Iterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, F, U> {
-        type Item = U::Item;
-        fn next(&mut self) -> Option<U::Item> {
+    /// `u.into_iter()`, as the iterator type `J` it is.
+    pub fn into_iter_as<U: IntoIterator<IntoIter = J>, J>(u: U) -> J { u.into_iter() }
+
+    pub struct FlatMap<I, F, U, J> { pub iter: I, pub f: F, pub current: Option<J>, pub made: Option<U> }
+    impl<I: Iterator, U: IntoIterator<IntoIter = J>, J: Iterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, F, U, J> {
+        type Item = J::Item;
+        fn next(&mut self) -> Option<J::Item> {
             loop {
                 if let Some(inner) = &mut self.current {
                     if let Some(x) = inner.next() {
@@ -697,17 +714,17 @@ pub mod iter {
                     }
                 }
                 match self.iter.next() {
-                    Some(v) => self.current = Some((self.f)(v)),
+                    Some(v) => self.current = Some(into_iter_as((self.f)(v))),
                     None => return None,
                 }
             }
         }
     }
     /// `it.flatten()`.
-    pub struct Flatten<I, U> { pub iter: I, pub current: Option<U> }
-    impl<I: Iterator<Item = U>, U: Iterator> Iterator for Flatten<I, U> {
-        type Item = U::Item;
-        fn next(&mut self) -> Option<U::Item> {
+    pub struct Flatten<I, J> { pub iter: I, pub current: Option<J> }
+    impl<I: Iterator, J: Iterator> Iterator for Flatten<I, J> where I::Item: IntoIterator<IntoIter = J> {
+        type Item = J::Item;
+        fn next(&mut self) -> Option<J::Item> {
             loop {
                 if let Some(inner) = &mut self.current {
                     if let Some(x) = inner.next() {
@@ -715,7 +732,7 @@ pub mod iter {
                     }
                 }
                 match self.iter.next() {
-                    Some(v) => self.current = Some(v),
+                    Some(v) => self.current = Some(into_iter_as(v)),
                     None => return None,
                 }
             }

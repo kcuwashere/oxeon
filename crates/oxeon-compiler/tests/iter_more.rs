@@ -147,3 +147,67 @@ fn main() {
         "[1, 2] ['a', 'b']\n[1, 2, 3, 1, 2, 3, 1] Some(1)\ntrue false true\nSome(3)\n"
     );
 }
+
+/// `IntoIterator`: `extend`, `zip` and `chain` take collections and
+/// `Option`s, as well as iterators; `for` over an `Option`.
+#[test]
+fn into_iterator_arguments() {
+    let out = run(r#"
+use std::collections::HashMap;
+fn main() {
+    let mut v = vec![1, 2];
+    v.extend(vec![3, 4]);
+    v.extend(5..7);
+    v.extend(Some(9));
+    let mut m: HashMap<i32, i32> = HashMap::new();
+    m.extend(vec![(1, 2), (3, 4)]);
+    let z: Vec<(i32, char)> = (1..3).zip(vec!['a', 'b']).collect();
+    let c: Vec<i32> = (1..3).chain(vec![7, 8]).collect();
+    let total: i32 = vec![1, 2, 3].into_iter().sum();
+    for x in Some(5) { print!("{x} "); }
+    let mut ks: Vec<i32> = Vec::new();
+    for (k, _) in m.iter() { ks.push(*k); }
+    ks.sort();
+    println!("{:?} {:?} {:?} {:?} {}", v, ks, z, c, total);
+}
+"#);
+    assert_eq!(
+        out,
+        "5 [1, 2, 3, 4, 5, 6, 9] [1, 3] [(1, 'a'), (2, 'b')] [1, 2, 7, 8] 6\n"
+    );
+}
+
+/// `flatten` and `flat_map` over anything `IntoIterator`: `Vec`s, `Option`s,
+/// ranges and other iterators.
+#[test]
+fn flatten_into_iterators() {
+    let out = run(r#"
+fn main() {
+    let a: Vec<i32> = vec![vec![1], vec![2, 3]].into_iter().flatten().collect();
+    let b: Vec<i32> = (1..4).flat_map(|n| vec![n; n as usize]).collect();
+    let c: Vec<i32> = vec![Some(1), None, Some(3)].into_iter().flatten().collect();
+    let d: Vec<char> = vec!["ab", "c"].iter().flat_map(|s| s.chars()).collect();
+    let e: Vec<i32> = vec![(0..2), (5..7)].into_iter().flatten().collect();
+    println!("{:?} {:?} {:?} {:?} {:?}", a, b, c, d, e);
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 2, 3] [1, 2, 2, 3, 3, 3] [1, 3] ['a', 'b', 'c'] [0, 1, 5, 6]\n"
+    );
+}
+
+/// A function bounded by a trait like `IntoIterator`: its associated
+/// iterator type's items, through the trait's `Iterator<Item = Self::Item>`
+/// bound, in a `for` loop; the blanket impl for iterators and a type's own.
+#[test]
+fn associated_iterator_types() {
+    let out = run(r#"
+trait IntoIter2 { type Item; type IntoIter: Iterator<Item = Self::Item>; fn into_it(self) -> Self::IntoIter; }
+impl<I: Iterator> IntoIter2 for I { type Item = I::Item; type IntoIter = I; fn into_it(self) -> I { self } }
+impl<T> IntoIter2 for Vec<T> { type Item = T; type IntoIter = std::vec::IntoIter<T>; fn into_it(self) -> std::vec::IntoIter<T> { self.into_iter() } }
+fn total<I: IntoIter2<Item = i32>>(x: I) -> i32 { let mut s = 0; for v in x.into_it() { s += v; } s }
+fn main() { println!("{} {}", total(vec![1, 2]), total(1..4)); }
+"#);
+    assert_eq!(out, "3 6\n");
+}

@@ -334,7 +334,15 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
     match ty {
         Ty::Assoc(t, decl) => {
             let t = n(t);
-            for v in values.iter().filter(|v| v.decl == *decl) {
+            // A type's own impl first; a blanket impl's (`impl<I: Iterator>
+            // IntoIterator for I`) only for a type that's known, as a
+            // generic parameter's may come from another impl.
+            let blanket = |v: &&AssocValue| matches!(v.self_ty, Ty::Param(_));
+            let known = !matches!(t, Ty::Param(_) | Ty::Assoc(..) | Ty::Infer(_) | Ty::Unknown);
+            let values: Vec<&AssocValue> = values.iter().filter(|v| v.decl == *decl).collect();
+            let own = values.iter().filter(|v| !blanket(v));
+            let blankets = values.iter().filter(|v| known && blanket(v));
+            for v in own.chain(blankets) {
                 let mut map = HashMap::default();
                 if match_ty(&v.self_ty, &t, &mut map) {
                     return n(&v.value.subst(&map));
@@ -617,6 +625,9 @@ pub struct CheckedLibrary {
     supertraits: HashMap<DefId, Vec<DefId>>,
     proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
     assoc_type_bounds: HashMap<DefId, Vec<DefId>>,
+    /// `type IntoIter: Iterator<Item = Self::Item>` in a trait: what the
+    /// associated type's own associated type is, by both declarations.
+    assoc_type_fixed: HashMap<(DefId, DefId), ast::Ty>,
     adt_lifetimes: HashSet<DefId>,
     result_borrows: HashMap<DefId, Vec<bool>>,
     stores_into: HashMap<DefId, Vec<bool>>,
@@ -668,6 +679,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         supertraits: tables.supertraits.clone(),
         proj_bounds: tables.proj_bounds.clone(),
         assoc_type_bounds: tables.assoc_type_bounds.clone(),
+        assoc_type_fixed: tables.assoc_type_fixed.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
         result_borrows: tables.result_borrows.clone(),
         stores_into: tables.stores_into.clone(),
@@ -727,6 +739,8 @@ impl Tables<'_> {
             .extend(lib.proj_bounds.iter().map(|(k, v)| (*k, v.clone())));
         self.assoc_type_bounds
             .extend(lib.assoc_type_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.assoc_type_fixed
+            .extend(lib.assoc_type_fixed.iter().map(|(k, v)| (*k, v.clone())));
         self.result_borrows
             .extend(lib.result_borrows.iter().map(|(k, v)| (*k, v.clone())));
         self.stores_into
@@ -848,6 +862,9 @@ struct Tables<'a> {
     proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
     /// Bounds on an associated type in its trait (`type Unit: Display`).
     assoc_type_bounds: HashMap<DefId, Vec<DefId>>,
+    /// `type IntoIter: Iterator<Item = Self::Item>` in a trait: what the
+    /// associated type's own associated type is, by both declarations.
+    assoc_type_fixed: HashMap<(DefId, DefId), ast::Ty>,
     /// `where I::Item: Named` as written, until the bounds on `I` are all
     /// known: (parameter, associated type's name, the trait if named, the
     /// bounds).
