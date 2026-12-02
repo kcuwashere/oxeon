@@ -78,6 +78,7 @@ fuel used: 100000 of 100000
 error: ran out of fuel (it ran too long)</code></pre>
 </figure>
 <p><code>--stats</code> prints the sandbox&rsquo;s settings and how much fuel the run used, which helps when choosing a limit.</p>
+<p>A program that&rsquo;s meant to run until it&rsquo;s done, like a server or a long computation, asks for no limit: <code>--fuel unlimited</code>, or <code>fuel = "unlimited"</code> in its <code>Oxeon.toml</code> (below). It then also gets memory that&rsquo;s reused when it&rsquo;s freed, in whatever order, so it can run for as long as it needs to. (<code>fuel = 0</code> is refused: it would stop the program before it starts. A game&rsquo;s mods always have a limit.)</p>
 <p>A program that runs for a long time, like an animation, runs one frame at a time instead: <code>--frames</code> and <code>--fps</code> call a function again and again, as a game calls a system, and each call gets the whole fuel budget and a fresh heap. A function that takes one more integer than the arguments given gets the frame number:</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">pub</span> <span class="k">fn</span> <span class="f">frame</span>(n: <span class="t">u32</span>) {

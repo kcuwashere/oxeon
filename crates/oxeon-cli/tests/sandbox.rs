@@ -149,7 +149,10 @@ fn unlimited_fuel_runs_long_programs() {
     let (ok, out, err) = run_long(&d, &["--fuel", "unlimited", "--stats"]);
     assert!(ok, "{err}");
     assert_eq!(out, "94498500\n");
-    assert!(err.contains("fuel: unlimited;") && err.contains("of unlimited"), "{err}");
+    assert!(
+        err.contains("fuel: unlimited;") && err.contains("of unlimited"),
+        "{err}"
+    );
     let (ok, _, err) = run_long(&d, &["--fuel", "4000000000"]);
     assert!(!ok && err.contains("memory allocation"), "{err}");
     let (ok, _, err) = run_long(&d, &["--fuel", "0"]);
