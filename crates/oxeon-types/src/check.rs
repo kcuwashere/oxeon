@@ -596,6 +596,9 @@ pub struct CheckedLibrary {
     method_where: HashMap<(DefId, DefId), Vec<DefId>>,
     own_bounds: HashSet<(DefId, DefId)>,
     self_bounds: HashMap<DefId, Vec<DefId>>,
+    /// A method's `where Self: Iterator<Item = (A, B)>`: each associated
+    /// type it fixes, and what to.
+    self_assoc: HashMap<DefId, Vec<(DefId, ast::Ty)>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
     type_aliases: HashMap<DefId, AliasDef>,
     const_values: HashMap<DefId, u64>,
@@ -646,6 +649,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         method_where: tables.method_where.clone(),
         own_bounds: tables.own_bounds.clone(),
         self_bounds: tables.self_bounds.clone(),
+        self_assoc: tables.self_assoc.clone(),
         consts: tables.consts.clone(),
         type_aliases: tables.type_aliases.clone(),
         const_values: tables.const_values.clone(),
@@ -693,6 +697,8 @@ impl Tables<'_> {
         self.own_bounds.extend(lib.own_bounds.iter().cloned());
         self.self_bounds
             .extend(lib.self_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.self_assoc
+            .extend(lib.self_assoc.iter().map(|(k, v)| (*k, v.clone())));
         self.consts
             .extend(lib.consts.iter().map(|(k, v)| (*k, v.clone())));
         self.type_aliases
@@ -851,6 +857,9 @@ struct Tables<'a> {
     /// The traits a method's `where Self: ..` asks of the type it's called
     /// on (`Iterator::rev` needs `DoubleEndedIterator`).
     self_bounds: HashMap<DefId, Vec<DefId>>,
+    /// A method's `where Self: Iterator<Item = (A, B)>`: each associated
+    /// type it fixes, and what to.
+    self_assoc: HashMap<DefId, Vec<(DefId, ast::Ty)>>,
     consts: HashMap<DefId, (ast::Ty, Ty)>,
     /// `type Name<T> = ..;`: what it stands for, and its generic parameters.
     type_aliases: HashMap<DefId, AliasDef>,

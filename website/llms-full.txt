@@ -1236,18 +1236,18 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **138 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **143 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 6 of 6 |
-| `Vec` and slices | 22 of 23 |
+| `Vec` and slices | 23 of 23 |
 | `str` | 17 of 17 |
 | `String` | 11 of 11 |
 | `char` | 6 of 6 |
 | Numbers | 19 of 19 |
-| Iterators | 19 of 25 |
+| Iterators | 23 of 25 |
 | Collections | 2 of 9 |
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
@@ -1358,7 +1358,9 @@ pub fn totals() -> u32 {
 
 `sum` and `product` need the result's type (`let s: i32 = it.sum();` or `it.sum::<i32>()`), as in Rust; they add numbers or references to numbers. `for i in a..b` compiles to a plain counting loop. Like `sum`, `collect` needs to know what it makes; `_` works for the parts the values decide (`Vec<_>`, `HashMap<_, _>`). `std::iter` makes iterators: `once`, `empty`, `repeat`, `repeat_with`, `from_fn` and `successors`. A `Vec`'s `iter_mut()` is an iterator (`v.iter_mut().for_each(|x| *x += 1)`), and ranges have `contains` and `is_empty` (`RangeInclusive` also `start` and `end`).
 
-Not yet: `IntoIterator` (so `flat_map` and `flatten` take iterators, not `Vec`s: `.flat_map(|n| vec![n].into_iter())`), `unzip`, `cycle`, `eq`/`ne`, `rposition`, and inferring `iter::empty()`'s item type from what it's chained to.
+`unzip` (into any two collections), `cycle`, `rposition` (which asks its closure about every value, from the front, unlike Rust's), `eq` and `ne` work too.
+
+Not yet: `IntoIterator` (so `flat_map` and `flatten` take iterators, not `Vec`s: `.flat_map(|n| vec![n].into_iter())`), and inferring `iter::empty()`'s item type from what it's chained to.
 
 ### Numbers
 
@@ -2399,6 +2401,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Iterators: `unzip`, `cycle`, `rposition`, `eq` and `ne`. A method's `where Self: Iterator<Item = (A, B)>` decides `A` and `B` at a call, as in Rust.
 - `Default`, as in Rust: `T::default()`, `Default::default()`, `Cfg::default()` for types that derive it (each field's default, or an enum's `#[default]` variant), implement it, or have a built-in one (numbers, `String`, `Vec`, `Option`, tuples, ...); `unwrap_or_default` on `Option` and `Result`.
 - `std::mem::swap`, `take`, `replace`, `size_of` and `align_of`; `std::cmp::Reverse`; `std::convert::identity`.
 - `std::time::Duration`, with Rust's methods and operators, printed as Rust prints it (`1.5s`).

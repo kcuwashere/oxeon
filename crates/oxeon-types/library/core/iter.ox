@@ -320,6 +320,43 @@ pub trait Iterator {
         }
         (B::from_iter(yes.into_iter()), B::from_iter(no.into_iter()))
     }
+    /// The values, over and over: `(1..4).cycle()` is 1, 2, 3, 1, 2, ...
+    /// (Nothing, if there are none.)
+    fn cycle(self) -> iter::Cycle<Self> where Self: Clone {
+        iter::Cycle { orig: self.clone(), iter: self }
+    }
+    /// Whether this gives the same values as `other`, in the same order.
+    fn eq<I: Iterator<Item = Self::Item>>(self, other: I) -> bool {
+        iter::iter_eq::<Self::Item, Self, I>(self, other)
+    }
+    /// Whether this gives different values from `other`.
+    fn ne<I: Iterator<Item = Self::Item>>(self, other: I) -> bool {
+        !self.eq(other)
+    }
+    /// Where the last value `f` holds for is, counted from the front.
+    /// (Unlike Rust's, it asks `f` from the front, about every value.)
+    fn rposition<F: FnMut(Self::Item) -> bool>(&mut self, mut f: F) -> Option<usize>
+    where
+        Self: DoubleEndedIterator + ExactSizeIterator,
+    {
+        let mut i = 0;
+        let mut found = None;
+        while let Some(x) = self.next() {
+            if f(x) {
+                found = Some(i);
+            }
+            i += 1;
+        }
+        found
+    }
+    /// Pairs taken apart into two collections: `let (a, b): (Vec<i32>,
+    /// Vec<char>) = pairs.into_iter().unzip();`.
+    fn unzip<A, B, FromA: FromIterator<A>, FromB: FromIterator<B>>(self) -> (FromA, FromB)
+    where
+        Self: Iterator<Item = (A, B)>,
+    {
+        iter::unzip_into::<A, B, Self, FromA, FromB>(self)
+    }
     /// Whether each value is at most the next.
     fn is_sorted(mut self) -> bool {
         let mut last = match self.next() {
@@ -603,6 +640,50 @@ impl<T: Step> Iterator for RangeInclusive<T> {
 /// The adapters `Iterator`'s methods return.
 pub mod iter {
     use super::*;
+
+    /// `a.eq(b)`, with the items' type named.
+    pub fn iter_eq<T: PartialEq, A: Iterator<Item = T>, B: Iterator<Item = T>>(mut a: A, mut b: B) -> bool {
+        loop {
+            let y = b.next();
+            match a.next() {
+                Some(x) => match y {
+                    Some(y) => {
+                        if x != y {
+                            return false;
+                        }
+                    }
+                    None => return false,
+                },
+                None => return y.is_none(),
+            }
+        }
+    }
+
+    /// `it.unzip()`, with the pairs' types named.
+    pub fn unzip_into<A, B, I: Iterator<Item = (A, B)>, FA: FromIterator<A>, FB: FromIterator<B>>(it: I) -> (FA, FB) {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        for (x, y) in it {
+            a.push(x);
+            b.push(y);
+        }
+        (FA::from_iter(a.into_iter()), FB::from_iter(b.into_iter()))
+    }
+
+    /// `it.cycle()`.
+    pub struct Cycle<I> { pub orig: I, pub iter: I }
+    impl<I: Iterator + Clone> Iterator for Cycle<I> {
+        type Item = I::Item;
+        fn next(&mut self) -> Option<I::Item> {
+            match self.iter.next() {
+                Some(x) => Some(x),
+                None => {
+                    self.iter = self.orig.clone();
+                    self.iter.next()
+                }
+            }
+        }
+    }
 
     /// `it.flat_map(f)`.
     pub struct FlatMap<I, F, U> { pub iter: I, pub f: F, pub current: Option<U> }
