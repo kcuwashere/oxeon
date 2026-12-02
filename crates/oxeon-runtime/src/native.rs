@@ -318,6 +318,31 @@ pub struct HostState {
     rng: Option<crate::Rng>,
     limits: wasmtime::StoreLimits,
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
+    /// The panic `catch` caught last: its site and arguments.
+    caught: Option<crate::Caught>,
+}
+
+/// Puts `bytes` on the calling mod's heap (growing its memory if needed),
+/// as `format!`'s text goes: returns their address.
+fn write_heap(caller: &mut Caller<'_, HostState>, bytes: &[u8]) -> wasmtime::Result<u32> {
+    let heap = caller
+        .get_export("oxeon_heap")
+        .and_then(|e| e.into_global())
+        .ok_or_else(|| wasmtime::Error::msg("the mod has no heap"))?;
+    let memory = caller
+        .get_export("memory")
+        .and_then(|e| e.into_memory())
+        .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+    let top = heap.get(&mut *caller).i32().unwrap_or(0) as u32;
+    let ptr = crate::format_address(top);
+    let end = ptr as u64 + bytes.len() as u64;
+    let size = memory.data_size(&*caller) as u64;
+    if end > size {
+        memory.grow(&mut *caller, (end - size).div_ceil(65536))?;
+    }
+    memory.data_mut(&mut *caller)[ptr as usize..end as usize].copy_from_slice(bytes);
+    heap.set(&mut *caller, Val::I32(end as i32))?;
+    Ok(ptr)
 }
 
 /// Copies `len` bytes at `ptr` out of the calling mod's memory.
@@ -429,25 +454,20 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 .get(site as usize)
                 .map(|pieces| oxeon_syntax::format::render(pieces, &args))
                 .unwrap_or_default();
-            let bytes = text.as_bytes();
-            let heap = caller
-                .get_export("oxeon_heap")
-                .and_then(|e| e.into_global())
-                .ok_or_else(|| wasmtime::Error::msg("the mod has no heap"))?;
-            let memory = caller
-                .get_export("memory")
-                .and_then(|e| e.into_memory())
-                .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
-            let top = heap.get(&mut caller).i32().unwrap_or(0) as u32;
-            let ptr = crate::format_address(top);
-            let end = ptr as u64 + bytes.len() as u64;
-            let size = memory.data_size(&caller) as u64;
-            if end > size {
-                memory.grow(&mut caller, (end - size).div_ceil(65536))?;
-            }
-            memory.data_mut(&mut caller)[ptr as usize..end as usize].copy_from_slice(bytes);
-            heap.set(&mut caller, Val::I32(end as i32))?;
-            Ok((ptr as u64 | (bytes.len() as u64) << 32) as i64)
+            let ptr = write_heap(&mut caller, text.as_bytes())?;
+            Ok((ptr as u64 | (text.len() as u64) << 32) as i64)
+        },
+    )?;
+    // A caught panic's message, for its payload, on the heap.
+    linker.func_wrap(
+        "oxeon",
+        "panic_message",
+        |mut caller: Caller<'_, HostState>| -> wasmtime::Result<i64> {
+            let state = caller.data_mut();
+            let caught = state.caught.take();
+            let (text, formatted) = crate::caught_message(&state.format_sites, caught);
+            let ptr = write_heap(&mut caller, text.as_bytes())?;
+            Ok(crate::panic_message_bits(ptr, text.len(), formatted) as i64)
         },
     )?;
     linker.func_wrap("oxeon", "log_save", |mut caller: Caller<'_, HostState>| {
@@ -522,7 +542,16 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             }
             state.log_args.clear();
             state.saved_log_args.truncate(saved);
-            crate::log_caught_panic(&mut state.calls, start, &mut state.log_sink);
+            let raw = match trap {
+                Some(trap) => trap.to_string(),
+                None => e.root_cause().to_string(),
+            };
+            state.caught = Some(crate::Caught::take(
+                &mut state.calls,
+                start,
+                &mut state.log_sink,
+                &raw,
+            ));
             Ok(0)
         },
     )?;

@@ -894,6 +894,11 @@ pub fn __dyn_data<D: ?Sized>(r: &D) -> usize;
 /// A number for the type `T`, the same for the same type (`TypeId::of`).
 #[intrinsic]
 pub fn __type_id<T: ?Sized>() -> u64;
+/// The message of the panic `__catch` caught, put on the heap by the
+/// host: its address, its length shifted 32, and the top bit if it had
+/// arguments.
+#[intrinsic]
+pub fn __panic_message() -> u64;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 #[intrinsic]
 pub fn __catch<F: FnOnce()>(f: F) -> bool;

@@ -329,26 +329,74 @@ pub(crate) fn catchable(panic_trap: bool, out_of_fuel: bool, calls: &[HostCall])
 }
 
 /// A caught panic's message (the `HostCall::Panic` at or after `start`)
-/// becomes a log at the panic level, as Rust prints a caught panic.
+/// becomes a log at the panic level, as Rust prints a caught panic. Returns
+/// the message's site and arguments, for its payload (`panic_message`).
 pub(crate) fn log_caught_panic(
     calls: &mut Vec<HostCall>,
     start: usize,
     sink: &mut Option<LogSink>,
-) {
-    let Some(i) = calls[start..]
+) -> Option<(u32, Vec<(u32, u64)>)> {
+    let i = calls[start..]
         .iter()
         .position(|c| matches!(c, HostCall::Panic { .. }))
-        .map(|i| i + start)
-    else {
-        return;
-    };
+        .map(|i| i + start)?;
     let HostCall::Panic { site, args } = calls.remove(i) else {
         unreachable!("found a panic")
     };
+    let caught = (site, args.clone());
     match sink {
         Some(sink) => sink(site, &args),
         None => calls.insert(i, HostCall::Log { site, args }),
     }
+    Some(caught)
+}
+
+/// What `catch` caught, for the payload `panic_message` makes.
+pub(crate) enum Caught {
+    /// A panic: its message's site and arguments.
+    Panic(u32, Vec<(u32, u64)>),
+    /// A trap Rust panics on (dividing by zero): what Rust says.
+    Trap(String),
+}
+
+impl Caught {
+    /// The panic among `calls` from `start` (logged), or else the trap.
+    pub(crate) fn take(
+        calls: &mut Vec<HostCall>,
+        start: usize,
+        sink: &mut Option<LogSink>,
+        trap: &str,
+    ) -> Caught {
+        match log_caught_panic(calls, start, sink) {
+            Some((site, args)) => Caught::Panic(site, args),
+            None => Caught::Trap(trap_message(trap)),
+        }
+    }
+}
+
+/// A caught panic's message, rendered for its payload, and whether it was
+/// formatted (Rust's payload is then a `String`, else a `&'static str`).
+pub(crate) fn caught_message(
+    sites: &[Vec<oxeon_syntax::format::Piece>],
+    caught: Option<Caught>,
+) -> (String, bool) {
+    match caught {
+        Some(Caught::Panic(site, args)) => (
+            sites
+                .get(site as usize)
+                .map(|pieces| oxeon_syntax::format::render(pieces, &args))
+                .unwrap_or_default(),
+            !args.is_empty(),
+        ),
+        Some(Caught::Trap(text)) => (text, false),
+        None => (String::new(), false),
+    }
+}
+
+/// What `panic_message` returns for text stored at `ptr`: its address, its
+/// length shifted 32, and the top bit if it was `formatted`.
+pub(crate) fn panic_message_bits(ptr: u32, len: usize, formatted: bool) -> u64 {
+    ptr as u64 | ((len as u64) & 0x7FFF_FFFF) << 32 | u64::from(formatted) << 63
 }
 
 /// What a trap means, as Rust says it, from the engine's description of it

@@ -98,6 +98,7 @@ impl Builder<'_> {
             }
             I::Alloc => Intrinsic::Alloc,
             I::Random => Intrinsic::Random,
+            I::PanicMessage => Intrinsic::PanicMessage,
             I::Exit => Intrinsic::Exit,
             I::Copy => Intrinsic::Copy,
             I::Catch => Intrinsic::Catch(self.first_type_arg(span)),

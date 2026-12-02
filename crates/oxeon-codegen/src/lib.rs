@@ -526,6 +526,8 @@ pub fn generate_with(
             "catch" => (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
             // site index; the text's address and length
             "format" => (vec![ValType::I32], vec![ValType::I64]),
+            // the caught panic's message: its address, length and kind
+            "panic_message" => (vec![], vec![ValType::I64]),
             "log_save" | "log_restore" => (vec![], vec![]),
             _ => unreachable!("emit only imports these"),
         };
@@ -663,10 +665,12 @@ pub fn generate_with(
         module.section(&data);
     }
     // `format!`'s messages, for the runtime that fills them in: every
-    // message's pieces, in order (their indexes are the sites').
+    // message's pieces, in order (their indexes are the sites'). A caught
+    // panic's message is filled in too, for its payload.
     if log_sites
         .iter()
         .any(|s| s.level == oxeon_syntax::format::Level::Format)
+        || imports.contains(&"panic_message")
     {
         let mut data = Vec::new();
         for site in &log_sites {

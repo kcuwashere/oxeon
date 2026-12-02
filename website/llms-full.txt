@@ -1415,11 +1415,16 @@ for t in &things {
 
 ### Panics
 
-`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, and the panic's message is still logged. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. `resume_unwind(payload)` panics again. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`. The payload doesn't hold the panic's message yet: `payload.downcast_ref::<&str>()` is `None`.
+`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, and the panic's message is still logged. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. The payload is the panic's message, as in Rust: a `&'static str` for a message without arguments (`panic!("boom")`, `unwrap` on `None`, dividing by zero), a `String` for one with them (`panic!("bad {n}")`, an index out of bounds). `resume_unwind(payload)` panics again with it. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`.
 
 ```rust
 let v: Vec<f32> = Vec::new();
 let first = std::panic::catch_unwind(|| v[0]).unwrap_or(0.0);
+if let Err(payload) = std::panic::catch_unwind(|| v[1]) {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        warn!("caught: {message}");
+    }
+}
 ```
 
 ### Logging
@@ -1813,7 +1818,7 @@ Every mod compiles to a WebAssembly module. The compiler is written in Rust, has
 - One exported function for each `pub` function and each system, and a `plugin` function.
 - An exported `memory`, at most 64 MiB, and a heap that's reset after each call.
 - An exported `oxeon_fuel` counter (see below).
-- Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, random numbers, a panic's message, a failed allocation's size, and `catch` for `catch_unwind`. Nothing else: no files, no network, no clock.
+- Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, random numbers, a panic's message, a failed allocation's size, and `catch` for `catch_unwind` (with `panic_message`, which puts the caught panic's message on the heap for its payload). Nothing else: no files, no network, no clock.
 - For a module that uses `catch_unwind`, an exported `oxeon_call`: the host's `catch` calls the closure back through it (with its table slot and environment), and catches a trap in it that's a panic.
 - A custom section named `oxeon`, from `oxeon build`: what the host needs besides the code (the systems and their queries, the layouts of the types they use, the log messages' text, the mod's types), and a fingerprint of the game bindings it was compiled against.
 
@@ -2334,7 +2339,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
-- `std::any`: every type is `Any`, as in Rust, so a `Box<dyn Any>` or `&dyn Any` holds a value of any type, and `downcast_ref::<T>()`, `downcast_mut` and `is::<T>()` give it back. `TypeId::of::<T>()` and `value.type_id()` tell types apart. A caught panic's payload doesn't hold the panic's message yet.
+- A caught panic's payload is its message, as in Rust: `catch_unwind(..)`'s `Err` holds a `&'static str` for `panic!("boom")`, `unwrap` on `None` or dividing by zero, and a `String` for a message with arguments, so `payload.downcast_ref::<&str>()` / `::<String>()` read it. `resume_unwind` panics again with it.
+- `std::any`: every type is `Any`, as in Rust, so a `Box<dyn Any>` or `&dyn Any` holds a value of any type, and `downcast_ref::<T>()`, `downcast_mut` and `is::<T>()` give it back. `TypeId::of::<T>()` and `value.type_id()` tell types apart.
 - `impl dyn Trait { .. }`: methods on a trait object, which can call the trait's methods through it.
 - Blanket impls: `impl<T: Display> Shout for T { .. }` gives `shout` to every type that meets the bound (`5.shout()`, `"hi".shout()`, your own types), the trait's default methods included, and those types meet `S: Shout` bounds. A type's own impl beside a blanket one is the one called, as in Rust.
 - `mul_add` rounds once, as Rust's does (a software fused multiply-add, the same bits as Rust's `libm`), for `f32` and `f64`.
@@ -5736,7 +5742,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ### Panics
 
-`std::panic::catch_unwind` works (see the [Standard library](https://oxeon.dev/docs/latest/standard-library/#panics)). Its payload is a `Box<dyn Any + Send>`, which doesn't hold the panic's message yet (`payload.downcast_ref::<&str>()` is `None`): the message is logged instead. `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
+`std::panic::catch_unwind` works (see the [Standard library](https://oxeon.dev/docs/latest/standard-library/#panics)). Its payload is the message, a `&'static str` or a `String` as in Rust, and the message is logged too, as Rust's default hook prints it. `resume_unwind` logs it again (Rust's doesn't). `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
 
 ### Lifetimes
 

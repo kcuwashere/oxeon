@@ -140,7 +140,7 @@ Four checks, so one mistake doesn't open a hole:
   - the library's blanket impls (`impl<T: Display> ToString for T`, `impl<I: Iterator> Iterator for &mut I`; the language has them);
   - a `Pattern` trait for `str`'s searches (`&str`, `char`, `&[char]`, closures);
   - `Drop` for `Rc` and `RefCell`'s guards;
-  - `Any` with downcasting (done, but a caught panic's payload doesn't hold its message).
+  - `Any` with downcasting (done, and a caught panic's payload is its message).
 
 ## Order
 

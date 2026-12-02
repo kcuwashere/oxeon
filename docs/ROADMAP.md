@@ -120,6 +120,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Rust's methods on the primitive types, each on its WebAssembly instruction where there is one: `count_ones`, `leading_zeros`, `trailing_zeros`, `rotate_left`, `pow`, `abs`, `min`, `max`, `clamp`, `wrapping_*` on integers; `sqrt`, `floor`, `ceil`, `trunc`, `round`, `round_ties_even`, `copysign`, `min`, `max` (Rust's NaN rules), `is_nan`, `powi`, `to_bits`, `from_bits` on floats
 - [x] Float functions WebAssembly has no instructions for, written in Oxeon after fdlibm: `sin`, `cos`, `tan`, `sin_cos`, `asin`, `acos`, `atan`, `atan2`, `exp`, `exp2`, `exp_m1`, `ln`, `log`, `log2`, `log10`, `ln_1p`, `powf`, `cbrt`, `hypot` and the hyperbolic functions; `f64` within 2 ULP of Rust's (`powf` within 1e-12), `f32` equal to Rust's in tests
 - [x] `mul_add` (it must round once: in software) and precise reduction of trigonometric arguments above about 1.6 million radians
+- [ ] Let chains (`if let Some(x) = a && let Ok(y) = f(x)`, Rust 2024) in code generation: they type-check, but a function using one isn't compiled yet
 - [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
 - [ ] Collections and boxes in components
 
@@ -136,7 +137,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A mod's panic in the game is a Rust panic with a `ModPanic` payload: `catch_unwind` and panic hooks see it
 - [x] `std::panic::catch_unwind` in mods (and `resume_unwind`, `AssertUnwindSafe`): the host calls the closure back through the module's `oxeon_call` and catches a panic in it; running out of fuel or memory isn't caught
 - [x] `std::any::Any` for every type (a blanket impl), `TypeId`, and `downcast_ref`, `downcast_mut` and `is` on `dyn Any` (`impl dyn Trait` blocks work)
-- [ ] A caught panic's payload holds its message: `downcast_ref::<&str>()` or `::<String>()`, as in Rust
+- [x] A caught panic's payload holds its message: `downcast_ref::<&str>()` or `::<String>()`, as in Rust (a trap's too: "attempt to divide by zero")
 - [x] A failed call changes nothing, even when it fails while being applied (everything is checked first), and ends the mod's frame
 - [x] A mod's systems run in the order `add_systems` gives (`.chain()`, `.before`, `.after`, then the order they're added), not the order they're written; a cycle is a warning
 - [x] Demo: `cargo run -p oxeon --example regen`

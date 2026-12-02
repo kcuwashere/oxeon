@@ -425,6 +425,8 @@ struct HostState {
     error: Option<String>,
     /// The instance's exports, for `catch` to call back into it.
     exports: Option<Object>,
+    /// The panic `catch` caught last: its site and arguments.
+    caught: Option<crate::Caught>,
 }
 
 impl HostState {
@@ -577,6 +579,23 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     );
     let s = state.clone();
     add(
+        "panic_message",
+        Closure::<dyn FnMut() -> u64>::new(move || {
+            let mut state = s.borrow_mut();
+            let caught = state.caught.take();
+            let (text, formatted) = crate::caught_message(&state.format_sites, caught);
+            match state.write_heap(text.as_bytes()) {
+                Some(ptr) => crate::panic_message_bits(ptr, text.len(), formatted),
+                None => {
+                    state.error = Some("a caught panic's message couldn't be stored".to_owned());
+                    0
+                }
+            }
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
         "log_save",
         Closure::<dyn FnMut()>::new(move || {
             let mut state = s.borrow_mut();
@@ -670,7 +689,8 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             let HostState {
                 calls, log_sink, ..
             } = &mut *st;
-            crate::log_caught_panic(calls, start, log_sink);
+            let caught = crate::Caught::take(calls, start, log_sink, &message(&e));
+            st.caught = Some(caught);
             0
         })
         .into_js_value(),

@@ -907,15 +907,14 @@ pub mod std {
     pub mod panic {
         use super::any::Any;
 
-        /// A caught panic's payload. (Its message was logged, as Rust
-        /// prints it.)
-        struct Payload;
-
         /// Calls `f`: `Ok` of what it returns, or `Err` if it panicked. As
         /// in Rust, what `f` did before it panicked stays, and the panic's
         /// message is still logged. Running out of fuel or memory, or a
         /// stack overflow, isn't a panic: it stops the whole call, as such
         /// failures abort a Rust program.
+        ///
+        /// The payload is the panic's message, as Rust's: a `&'static str`
+        /// for `panic!("text")`, a `String` for a message with arguments.
         pub fn catch_unwind<F: FnOnce() -> R, R>(f: F) -> Result<R, Box<dyn Any + Send>> {
             let mut out = None;
             if crate::__catch(|| out = Some(f())) {
@@ -923,7 +922,18 @@ pub mod std {
                     return Ok(value);
                 }
             }
-            let payload: Box<dyn Any + Send> = Box::new(Payload);
+            // Where the host put the message: its address, length, and
+            // whether it had arguments (the top bit).
+            let bits = crate::__panic_message();
+            let formatted = bits >> 63 == 1;
+            let bits = bits & 0x7FFF_FFFF_FFFF_FFFF;
+            let payload: Box<dyn Any + Send> = if formatted {
+                Box::new(crate::String::from_host_text(bits))
+            } else {
+                let text: &'static str =
+                    crate::__str_from((bits & 0xFFFF_FFFF) as usize, (bits >> 32) as usize);
+                Box::new(text)
+            };
             Err(payload)
         }
 
@@ -932,8 +942,15 @@ pub mod std {
         /// just `f`.
         pub struct AssertUnwindSafe<T>(pub T);
 
-        /// Panics again with a caught panic's payload.
-        pub fn resume_unwind(_payload: Box<dyn Any + Send>) -> ! {
+        /// Panics again with a caught panic's payload: its message, if
+        /// it's text.
+        pub fn resume_unwind(payload: Box<dyn Any + Send>) -> ! {
+            if let Some(s) = payload.downcast_ref::<&str>() {
+                panic!("{}", s)
+            }
+            if let Some(s) = payload.downcast_ref::<crate::String>() {
+                panic!("{}", s)
+            }
             panic!("a caught panic, resumed")
         }
     }
