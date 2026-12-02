@@ -379,6 +379,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.array_methods.push(e.span);
                         return vec.unwrap_or(Ty::Unknown);
                     }
+                    // `[1, 2, 3].into_iter()`: the elements themselves, as
+                    // a `Vec`'s (Rust 2021's array `IntoIterator`).
+                    if method.name == "into_iter"
+                        && args.is_empty()
+                        && matches!(self.deep(&recv), Ty::Array(..))
+                        && let (Some(vec_ty), Some(v)) = (vec.clone(), self.t.vec_def)
+                        && let Some(m) = self.t.method(v, "into_iter")
+                    {
+                        self.array_methods.push(e.span);
+                        self.member_refs.push(Reference {
+                            span: method.span,
+                            def: m,
+                        });
+                        return self.call(m, args, Some(&vec_ty), e.span);
+                    }
                     let name = method.name.as_str();
                     let allowed = matches!(
                         name,

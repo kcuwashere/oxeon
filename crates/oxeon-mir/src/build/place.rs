@@ -250,6 +250,15 @@ impl Builder<'_> {
         elem: &Ty,
         mutable: bool,
     ) -> Result<Operand> {
+        let vec_ty = Ty::Adt(self.vec_def()?, vec![elem.clone()]);
+        let Operand::Copy(v) = self.vec_value(ptr, len, elem)? else {
+            unreachable!("temps are places")
+        };
+        Ok(self.rvalue_temp(Ty::Ref(mutable, Box::new(vec_ty)), Rvalue::Ref(mutable, v)))
+    }
+
+    /// A `Vec` of the `len` elements at `ptr` (not freeing them).
+    pub(super) fn vec_value(&mut self, ptr: Operand, len: Operand, elem: &Ty) -> Result<Operand> {
         let vec_def = self.vec_def()?;
         let vec_ty = Ty::Adt(vec_def, vec![elem.clone()]);
         let v = self.temp(vec_ty.clone());
@@ -264,10 +273,7 @@ impl Builder<'_> {
                 ],
             ),
         );
-        Ok(self.rvalue_temp(
-            Ty::Ref(mutable, Box::new(vec_ty)),
-            Rvalue::Ref(mutable, Place::local(v)),
-        ))
+        Ok(Operand::Copy(Place::local(v)))
     }
 
     /// A `&[T]` (or `&mut [T]`) of the `len` elements at `ptr`.
