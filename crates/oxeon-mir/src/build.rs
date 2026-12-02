@@ -38,6 +38,28 @@ use crate::{
 
 type Result<T> = std::result::Result<T, String>;
 
+thread_local! {
+    /// Building MIR for the borrow checker ([`checking`]).
+    static CHECKING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While the returned guard lives, MIR is built for the borrow checker on
+/// this thread: what the file doesn't define becomes [`Intrinsic::Opaque`]
+/// instead of failing the function, so the rest of it is checked.
+pub fn checking() -> CheckingGuard {
+    CHECKING.with(|c| c.set(true));
+    CheckingGuard
+}
+
+/// Ends [`checking`] when dropped.
+pub struct CheckingGuard;
+
+impl Drop for CheckingGuard {
+    fn drop(&mut self) {
+        CHECKING.with(|c| c.set(false));
+    }
+}
+
 /// Lowers a function body. `params` are the parameters in order (including
 /// `self`) with their types, and `ret` is the return type. For an instance
 /// of a generic function, `subst` gives its type arguments: every type in
@@ -341,6 +363,8 @@ struct Builder<'a> {
     locals: Vec<LocalDecl>,
     blocks: Vec<PartialBlock>,
     current: BasicBlock,
+    /// Built for the borrow checker ([`checking`]).
+    checking: bool,
     /// Variables declared without a value, and where ([`Body::uninit`]).
     uninit: Vec<(Local, BasicBlock, usize)>,
     /// The variables declared in each open scope, alongside `drop_scopes`.
@@ -372,6 +396,7 @@ struct Builder<'a> {
 impl<'a> Builder<'a> {
     fn new(cx: &'a Context, ret: Ty, subst: &HashMap<DefId, Ty>) -> Self {
         Builder {
+            checking: CHECKING.with(|c| c.get()),
             res: cx.res,
             subst: subst.clone(),
             types: cx.types,

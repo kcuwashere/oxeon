@@ -67,16 +67,18 @@ impl<'a> Analysis<'a> {
         let parse = oxeon_syntax::parse(text);
         let mut resolution = oxeon_types::resolve(&parse.file, text);
         let types = oxeon_types::check(&parse.file, &resolution);
-        let has_errors = |ds: &[oxeon_diagnostics::Diagnostic]| {
-            ds.iter()
-                .any(|d| d.severity == oxeon_diagnostics::Severity::Error)
-        };
-        let borrow = if parse.diagnostics.is_empty()
-            && !has_errors(&resolution.diagnostics)
-            && !has_errors(&types.diagnostics)
-        {
+        // Every function that type-checked is borrow-checked, whatever
+        // errors the others have (not while the file doesn't parse).
+        let borrow = if parse.diagnostics.is_empty() {
+            let failed: Vec<oxeon_diagnostics::Span> = resolution
+                .diagnostics
+                .iter()
+                .chain(&types.diagnostics)
+                .filter(|d| d.severity == oxeon_diagnostics::Severity::Error)
+                .map(|d| d.span)
+                .collect();
             let cx = oxeon_mir::Context::new(&parse.file, &resolution, &types);
-            oxeon_mir::borrowck_file(&cx, &parse.file, own_len as usize)
+            oxeon_mir::borrowck_file_except(&cx, &parse.file, own_len as usize, &failed)
         } else {
             Vec::new()
         };

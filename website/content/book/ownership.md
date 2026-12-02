@@ -25,7 +25,7 @@ fn main() {
 ```
 
 ```text,error
-error: use of moved value `ship`
+error: borrow of moved value `ship`
 ```
 
 ## Copies
