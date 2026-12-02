@@ -152,8 +152,13 @@ impl<T> Option<T> {
     pub fn iter(&self) -> iter::OptionIter<&T> { iter::OptionIter { item: self.as_ref() } }
     /// An iterator over a mutable reference to the value: none or one.
     pub fn iter_mut(&mut self) -> iter::OptionIter<&mut T> { iter::OptionIter { item: self.as_mut() } }
+}
+
+impl<T> IntoIterator for Option<T> {
+    type Item = T;
+    type IntoIter = iter::OptionIter<T>;
     /// An iterator over the value: none or one.
-    pub fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self } }
+    fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self } }
 }
 
 impl<T> Option<Option<T>> {
@@ -242,8 +247,13 @@ impl<T, E> Result<T, E> {
     }
     /// An iterator over a reference to the value: none or one.
     pub fn iter(&self) -> iter::OptionIter<&T> { iter::OptionIter { item: self.as_ref().ok() } }
+}
+
+impl<T, E> IntoIterator for Result<T, E> {
+    type Item = T;
+    type IntoIter = iter::OptionIter<T>;
     /// An iterator over the value: none or one.
-    pub fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self.ok() } }
+    fn into_iter(self) -> iter::OptionIter<T> { iter::OptionIter { item: self.ok() } }
 }
 
 
@@ -275,6 +285,13 @@ impl<T, E> Result<Option<T>, E> {
 /// it's made in (mods keep state in components).
 #[lang = "vec"]
 pub struct Vec<T> { ptr: usize, len: usize, cap: usize }
+
+impl<T> IntoIterator for Vec<T> {
+    type Item = T;
+    type IntoIter = iter::IntoIter<T>;
+    /// An iterator over the elements themselves, using up the list.
+    fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
+}
 
 impl<T> Deref for Vec<T> {
     type Target = [T];
@@ -329,8 +346,6 @@ impl<T> Vec<T> {
     pub fn clear(&mut self) { self.len = 0; }
     /// An iterator over references to the elements.
     pub fn iter(&self) -> iter::Iter<T> { iter::Iter { v: self, i: 0, end: self.len } }
-    /// An iterator over the elements themselves, using up the list.
-    pub fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
     /// The element at `index`, read out (for `IntoIter`).
     fn read_at(&self, index: usize) -> T { __read(self.ptr + index * __size_of::<T>()) }
     /// Mutable references to the elements: `for x in v.iter_mut()`, or
@@ -472,7 +487,7 @@ impl<T> Vec<T> {
         self.len = kept;
     }
     /// Adds every value of an iterator at the end.
-    pub fn extend<I: Iterator<Item = T>>(&mut self, iter: I) { for x in iter { self.push(x); } }
+    pub fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) { for x in iter.into_iter() { self.push(x); } }
     /// Moves every element of `other` to the end of this list, leaving
     /// `other` empty.
     pub fn append(&mut self, other: &mut Vec<T>) {

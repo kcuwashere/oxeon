@@ -151,7 +151,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - `use std::...` resolves for all of it, and inside function bodies too;
    - a path to what `std` doesn't have is an error.
 3. **`Option` and `Result`:** the rest of their methods (done).
-4. **Iterators** (done, but `IntoIterator`, which blanket impls now allow):
+4. **Iterators** (done):
    - the missing adapters and consumers, and `std::iter`'s constructors;
    - `iter_mut()` as an iterator for `Vec` and slices;
    - ranges' `contains`, `is_empty`, `start` and `end`.

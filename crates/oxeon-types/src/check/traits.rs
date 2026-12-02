@@ -174,7 +174,16 @@ impl<'a> Tables<'a> {
                     let lowered = self.lower(bound, &Ty::Unknown, &self.all_generics);
                     return self.normalize(&lowered);
                 }
-                Ty::Assoc(Box::new(n(t)), *decl)
+                let inner = n(t);
+                // `I::IntoIter::Item`, where the trait says `type IntoIter:
+                // Iterator<Item = Self::Item>`: `I::Item`.
+                if let Ty::Assoc(base, outer) = &inner
+                    && let Some(fixed) = self.assoc_type_fixed.get(&(*outer, *decl))
+                {
+                    let lowered = self.lower(fixed, base, &self.all_generics);
+                    return self.normalize(&lowered);
+                }
+                Ty::Assoc(Box::new(inner), *decl)
             }
             Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(n).collect()),
             Ty::Tuple(ts) => Ty::Tuple(ts.iter().map(n).collect()),

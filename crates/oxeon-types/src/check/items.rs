@@ -61,6 +61,7 @@ impl<'a> Tables<'a> {
             stores_into: HashMap::default(),
             proj_bounds: HashMap::default(),
             assoc_type_bounds: HashMap::default(),
+            assoc_type_fixed: HashMap::default(),
             pending_proj: Vec::new(),
             method_where: HashMap::default(),
             own_bounds: HashSet::default(),
@@ -1014,6 +1015,24 @@ impl Visitor for Collect<'_, '_> {
                     let traits = self.tables.bound_traits(bounds);
                     if !traits.is_empty() {
                         self.tables.assoc_type_bounds.insert(def, traits);
+                    }
+                    // `Iterator<Item = Self::Item>`: what it fixes.
+                    for b in bounds {
+                        if let ast::GenericBound::Trait { path, .. } = b
+                            && let Some(tr) = self.tables.path_def(path)
+                            && let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+                                path.segments.last().and_then(|s| s.args.as_ref())
+                        {
+                            for a in args {
+                                if let ast::GenericArg::Binding { name, ty } = a
+                                    && let Some(inner) = self.tables.trait_assoc(tr, &name.name)
+                                {
+                                    self.tables
+                                        .assoc_type_fixed
+                                        .insert((def, inner), ty.clone());
+                                }
+                            }
+                        }
                     }
                 }
             }

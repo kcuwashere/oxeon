@@ -354,11 +354,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 .iter()
                 .any(|i| i.self_ty == Some(*d) && i.trait_ == Some(tr)),
             Ty::Param(g) => self.t.trait_bounds.get(g).is_some_and(|b| b.contains(&tr)),
+            // `I::IntoIter`, bounded by `Iterator` in its trait.
+            Ty::Assoc(..) => self.t.bounds_of(ty).contains(&tr),
             _ => false,
         };
         // `deep`, not `finalize`: `for i in 0..n` keeps `i`'s integer type
         // open, for later uses (`v[i]`: `usize`) to decide, as in Rust.
-        implements.then(|| self.deep(&Ty::Assoc(Box::new(ty.clone()), decl)))
+        implements.then(|| {
+            let item = self.deep(&Ty::Assoc(Box::new(ty.clone()), decl));
+            match item {
+                Ty::Assoc(..) => self.t.normalize(&item),
+                item => item,
+            }
+        })
     }
 
     /// Whether a value of type `arg` could be passed where `param` is

@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `IntoIterator`, as in Rust: `extend`, `zip`, `chain`, `flatten` and `flat_map` take collections and `Option`s (`v.extend(vec![3, 4])`, `vec![vec![1], vec![2]].into_iter().flatten()`), as does `HashMap::extend`. The type checker follows an associated type's own bounds (`I::IntoIter`'s items are `I::Item`s), and prefers a type's own impl's associated types to a blanket impl's.
 - `Deref` and `DerefMut`: `*x` on a type that implements them, and methods and fields through them, as in Rust (`String` derefs to `str`, `Vec<T>` to `[T]`).
 - `std::rc::Rc`, `std::sync::Arc`, `std::cell::Cell` and `RefCell` (with its `Ref`/`RefMut` guards and Rust's panics for conflicting borrows).
 - Iterators: `unzip`, `cycle`, `rposition`, `eq` and `ne`. A method's `where Self: Iterator<Item = (A, B)>` decides `A` and `B` at a call, as in Rust.

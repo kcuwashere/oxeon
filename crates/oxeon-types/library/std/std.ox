@@ -187,6 +187,15 @@ pub mod std {
             used: usize,
         }
 
+        impl<K, V> crate::IntoIterator for HashMap<K, V> {
+            type Item = (K, V);
+            type IntoIter = IntoIter<K, V>;
+            /// The entries themselves, as `(key, value)`.
+            fn into_iter(self) -> IntoIter<K, V> {
+                IntoIter { map: self, i: 0 }
+            }
+        }
+
         impl<K, V> crate::Default for HashMap<K, V> {
             fn default() -> HashMap<K, V> {
                 HashMap::new()
@@ -334,9 +343,11 @@ pub mod std {
             pub fn values_mut(&mut self) -> ValuesMut<K, V> {
                 ValuesMut { states: self.states.clone(), values: self.values, i: 0 }
             }
-            /// The entries themselves, as `(key, value)`.
-            pub fn into_iter(self) -> IntoIter<K, V> {
-                IntoIter { map: self, i: 0 }
+            /// Adds every `(key, value)` of `iter` (any `IntoIterator`).
+            pub fn extend<I: crate::IntoIterator<Item = (K, V)>>(&mut self, iter: I) {
+                for (k, v) in iter.into_iter() {
+                    self.insert(k, v);
+                }
             }
 
             /// The slot holding `key`'s entry.
@@ -821,7 +832,7 @@ pub mod std {
     }
     /// The iterator traits, and the adapters their methods return.
     pub mod iter {
-        pub use crate::{DoubleEndedIterator, ExactSizeIterator, FromIterator, Iterator, Product, Sum};
+        pub use crate::{DoubleEndedIterator, ExactSizeIterator, FromIterator, IntoIterator, Iterator, Product, Sum};
         pub use crate::iter::*;
     }
     /// The operator traits, and ranges.
