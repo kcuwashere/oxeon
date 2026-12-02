@@ -85,7 +85,7 @@ fs = { read = ["data"], write = ["out"] }
 oxeon run tool.ox --allow log,stdin,clock,args --env HOME -- input.txt
 ```
 
-A program that uses what it isn't granted is refused before it runs, with what it needs:
+A program that uses the clock without being granted it is refused before it runs, with what it needs:
 
 ```text
 error: the program isn't allowed what it uses: `clock`, which it needs for `std::time` and sleeping (grant it in `[sandbox]` or with `oxeon run --allow`)
@@ -93,7 +93,7 @@ error: the program isn't allowed what it uses: `clock`, which it needs for `std:
 
 A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
 
-In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A built executable finds its directories from the folder it runs in. The network (`std::net`) is next.
+In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. The network (`std::net`) is next.
 
 ## Planned
 

@@ -226,7 +226,8 @@ pub struct DirGrant {
 #[cfg(not(target_arch = "wasm32"))]
 /// What a WASI function needs: the grant's name, whether it's granted, and
 /// what in Oxeon uses it. `None` for what every program has (output,
-/// arguments, the variables it was given).
+/// arguments, the variables it was given, and files in the directories it
+/// was given).
 fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'static str)> {
     Some(match name {
         "fd_write" | "fd_read" | "fd_close" | "fd_fdstat_get" | "fd_seek" | "fd_tell"
@@ -235,13 +236,18 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
         "clock_time_get" | "clock_res_get" | "poll_oneoff" => {
             ("clock", grants.clock, "`std::time` and sleeping")
         }
+        // `std::fs`: files are reached only through the directories mapped
+        // in, so without any there's nothing to open, and the program gets
+        // `PermissionDenied` when it tries, as a Rust program would where it
+        // may not look. Refusing it up front would refuse every program that
+        // could read a file, whether it does or not.
         n if n.starts_with("path_")
             || n.starts_with("fd_prestat")
             || n.starts_with("fd_filestat")
             || n == "fd_readdir"
             || n == "fd_renumber" =>
         {
-            ("fs", !grants.dirs.is_empty(), "`std::fs`")
+            return None;
         }
         n if n.starts_with("sock_") => ("net", false, "`std::net` (not available yet)"),
         _ => (
@@ -924,7 +930,12 @@ mod tests {
         let RuntimeError::Denied(m) = err else {
             panic!("{err}")
         };
-        assert!(m.contains("`clock`") && m.contains("`fs`"), "{m}");
+        assert!(m.contains("`clock`") && !m.contains("`fs`"), "{m}");
+        // Files need no grant to load: without directories there's nothing
+        // to open.
+        assert!(check_wasi(["path_open", "fd_prestat_get"], Some(&grants)).is_ok());
+        // A mod gets none of it.
+        assert!(check_wasi(["path_open"], None).is_err());
         let clock = OsGrants {
             clock: true,
             ..OsGrants::default()
