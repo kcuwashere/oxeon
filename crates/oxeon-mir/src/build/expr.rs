@@ -461,6 +461,14 @@ impl Builder<'_> {
                 if let Some(intrinsic) = self.res.intrinsic(def) {
                     return self.call_intrinsic(intrinsic, args, ty, e.span);
                 }
+                // A WASI function: imported, called with the arguments.
+                if let Some(name) = self.res.wasi_fns.get(&def).cloned() {
+                    let mut operands = Vec::new();
+                    for a in args {
+                        operands.push(self.expr(a)?);
+                    }
+                    return Ok(self.intrinsic_call(Intrinsic::Wasi(name), operands, ty));
+                }
                 if let Some(kind) = self.constructor(def) {
                     // `Point(1, 2)`, `Shape::Circle(r)`
                     let mut fields = Vec::new();

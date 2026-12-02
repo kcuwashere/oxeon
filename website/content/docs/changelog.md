@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Programs reach the operating system through WASI, each part granted in `[sandbox]` (`allow = ["args", "stdin", "clock"]`, `env = ["HOME"]`) or by `oxeon run`'s options (`--allow`, `--env`, and the program's arguments after `--`): `std::env::args`, `var` and `vars`, `std::io::stdin()` (with `lines()` and `read_line`), `stdout()` and `stderr()`, and `std::time::Instant` and `SystemTime`. A program that uses what it isn't granted is refused before it runs, naming what it needs. Built executables keep their grants. A mod can't import the operating system at all.
 - Fixed: a closure whose body never finishes (`catch_unwind(|| { panic!("boom"); })`) didn't compile; it returns `()` unless the rest of the function says otherwise, as Rust's never-type fallback gives it.
 - A bound fixing an associated type to `Self::Item` (`chain`'s `U: IntoIterator<Item = Self::Item>`) decides the argument's types: `iter::once(1).chain(iter::empty())` infers `empty()`'s items.
 - Fixed: `for x in v` on a `Vec<T>` by value didn't compile in generic code, and elsewhere gave references to the elements. It now moves them out through `into_iter`, and moves `v`, as in Rust.

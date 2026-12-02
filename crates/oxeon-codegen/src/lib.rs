@@ -497,9 +497,16 @@ pub fn generate_with(
                 signatures.len() as u32 - 1
             }
         };
-    // Host functions, imported from `oxeon` (only those used).
+    // Host functions, imported from `oxeon` (only those used), and a
+    // program's WASI functions.
     let mut import_section = ImportSection::new();
     for name in &imports {
+        if let Some(wasi) = name.strip_prefix("wasi:") {
+            let (params, results) = wasi_signature(wasi).expect("checked when called");
+            let t = type_of(params, results, &mut type_section);
+            import_section.import(oxeon_runtime_wasi_module(), wasi, EntityType::Function(t));
+            continue;
+        }
         let (params, results) = match *name {
             "spawn" => (vec![], vec![ValType::I64]),
             // entity, component index, address, size
@@ -2357,3 +2364,50 @@ fn scalar_name(s: Scalar) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+/// The module WASI Preview 1's functions are imported from.
+fn oxeon_runtime_wasi_module() -> &'static str {
+    "wasi_snapshot_preview1"
+}
+
+/// The name a WASI function is imported under in the list of imports
+/// (`wasi:fd_write`), interned once.
+pub(crate) fn wasi_import_name(name: &str) -> &'static str {
+    use std::sync::{Mutex, OnceLock};
+    static NAMES: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
+    let full = format!("wasi:{name}");
+    let mut names = NAMES
+        .get_or_init(|| Mutex::new(Vec::new()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(n) = names.iter().find(|n| **n == full) {
+        return n;
+    }
+    let leaked: &'static str = Box::leak(full.into_boxed_str());
+    names.push(leaked);
+    leaked
+}
+
+/// The signature of a WASI Preview 1 function the library uses, as its
+/// specification gives it.
+pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)> {
+    use ValType::{I32, I64};
+    Some(match name {
+        "args_get" | "args_sizes_get" | "environ_get" | "environ_sizes_get" | "fd_prestat_get"
+        | "fd_filestat_get" => (vec![I32, I32], vec![I32]),
+        "clock_time_get" => (vec![I32, I64, I32], vec![I32]),
+        "fd_write" | "fd_read" => (vec![I32, I32, I32, I32], vec![I32]),
+        "fd_close" | "fd_sync" => (vec![I32], vec![I32]),
+        "fd_seek" => (vec![I32, I64, I32, I32], vec![I32]),
+        "fd_prestat_dir_name"
+        | "path_create_directory"
+        | "path_unlink_file"
+        | "path_remove_directory" => (vec![I32, I32, I32], vec![I32]),
+        "fd_readdir" => (vec![I32, I32, I32, I64, I32], vec![I32]),
+        "path_open" => (vec![I32, I32, I32, I32, I32, I64, I64, I32, I32], vec![I32]),
+        "path_filestat_get" => (vec![I32, I32, I32, I32, I32], vec![I32]),
+        "path_rename" => (vec![I32, I32, I32, I32, I32, I32], vec![I32]),
+        "proc_exit" => (vec![I32], vec![]),
+        _ => return None,
+    })
+}

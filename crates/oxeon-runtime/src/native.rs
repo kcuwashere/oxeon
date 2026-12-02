@@ -77,15 +77,116 @@ impl Runtime {
                 .filter(|i| i.module() == "oxeon")
                 .map(|i| i.name()),
         )?;
+        // A mod never reaches the operating system.
+        crate::check_wasi(
+            module
+                .imports()
+                .filter(|i| i.module() == crate::WASI_MODULE)
+                .map(|i| i.name()),
+            None,
+        )?;
         Ok(LoadedModule {
             module,
             format_sites: std::sync::Arc::new(crate::format_sites(wasm)),
         })
     }
 
+    /// Compiles a program, whose WASI imports are checked against `grants`
+    /// (a mod's are refused: see [`Runtime::load`]).
+    #[cfg(feature = "wasi")]
+    pub fn load_program(
+        &self,
+        wasm: &[u8],
+        grants: &crate::OsGrants,
+    ) -> Result<LoadedModule, RuntimeError> {
+        let module =
+            Module::new(&self.engine, wasm).map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
+        self.config.capabilities.check(
+            module
+                .imports()
+                .filter(|i| i.module() == "oxeon")
+                .map(|i| i.name()),
+        )?;
+        crate::check_wasi(
+            module
+                .imports()
+                .filter(|i| i.module() == crate::WASI_MODULE)
+                .map(|i| i.name()),
+            Some(grants),
+        )?;
+        Ok(LoadedModule {
+            module,
+            format_sites: std::sync::Arc::new(crate::format_sites(wasm)),
+        })
+    }
+
+    /// An instance of a program, reaching the operating system as `grants`
+    /// allow: its arguments and the variables listed, its input if
+    /// granted, its output, and the directories mapped in.
+    #[cfg(feature = "wasi")]
+    pub fn instantiate_program(
+        &self,
+        module: &LoadedModule,
+        grants: &crate::OsGrants,
+    ) -> Result<ModInstance, RuntimeError> {
+        let mut wasi = wasmtime_wasi::WasiCtxBuilder::new();
+        wasi.args(&grants.args)
+            .envs(&grants.env)
+            .inherit_stdout()
+            .inherit_stderr();
+        if grants.stdin {
+            wasi.inherit_stdin();
+        }
+        for dir in &grants.dirs {
+            let perms = if dir.write {
+                wasmtime_wasi::FsPerms::ReadWrite
+            } else {
+                wasmtime_wasi::FsPerms::ReadOnly
+            };
+            wasi.preopened_dir(&dir.host, &dir.guest, perms)
+                .map_err(|e| {
+                    RuntimeError::Instantiate(format!(
+                        "could not open the directory `{}`: {e}",
+                        dir.host.display()
+                    ))
+                })?;
+        }
+        self.instantiate_with(module, Some(wasi.build_p1()))
+    }
+
     /// Creates an isolated instance with its own memory and fuel budget.
     pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
+        self.instantiate_with(module, None)
+    }
+
+    #[cfg(not(feature = "wasi"))]
+    fn instantiate_with(
+        &self,
+        module: &LoadedModule,
+        _wasi: Option<()>,
+    ) -> Result<ModInstance, RuntimeError> {
+        self.instantiate_inner(module)
+    }
+
+    #[cfg(feature = "wasi")]
+    fn instantiate_with(
+        &self,
+        module: &LoadedModule,
+        wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
+    ) -> Result<ModInstance, RuntimeError> {
+        let program = wasi.is_some();
+        self.instantiate_inner(module, wasi, program)
+    }
+
+    fn instantiate_inner(
+        &self,
+        module: &LoadedModule,
+        #[cfg(feature = "wasi")] wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
+        #[cfg(feature = "wasi")] program: bool,
+    ) -> Result<ModInstance, RuntimeError> {
         let state = HostState {
+            #[cfg(feature = "wasi")]
+            wasi,
             limits: wasmtime::StoreLimitsBuilder::new()
                 .memory_size(self.config.max_memory_bytes)
                 // Growing past the limit fails (`memory.grow` gives -1), as
@@ -108,8 +209,17 @@ impl Runtime {
         store
             .set_fuel(self.config.fuel_per_instance.saturating_mul(BACKSTOP))
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
-        let linker =
+        #[allow(unused_mut)]
+        let mut linker =
             host_functions(&self.engine).map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        // Only a program's instance links WASI.
+        #[cfg(feature = "wasi")]
+        if program {
+            wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s: &mut HostState| {
+                s.wasi.as_mut().expect("a program's instance has WASI")
+            })
+            .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        }
         let instance = linker
             .instantiate(&mut store, &module.module)
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
@@ -320,6 +430,9 @@ pub struct HostState {
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// The panic `catch` caught last: its site and arguments.
     caught: Option<crate::Caught>,
+    /// A program's operating system, through WASI; a mod's is `None`.
+    #[cfg(feature = "wasi")]
+    wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
 }
 
 /// Puts `bytes` on the calling mod's heap (growing its memory if needed),

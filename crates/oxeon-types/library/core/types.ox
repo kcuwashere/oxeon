@@ -962,6 +962,23 @@ pub fn __type_id<T: ?Sized>() -> u64;
 /// arguments.
 #[intrinsic]
 pub fn __panic_message() -> u64;
+// WASI Preview 1, for programs' operating system (`std::env`, `std::io`'s
+// standard streams, `std::time`, `std::fs`). A mod can't use them: the
+// game refuses a module that imports them.
+#[wasi]
+pub fn __wasi_args_sizes_get(argc: usize, buf_size: usize) -> i32;
+#[wasi]
+pub fn __wasi_args_get(argv: usize, buf: usize) -> i32;
+#[wasi]
+pub fn __wasi_environ_sizes_get(count: usize, buf_size: usize) -> i32;
+#[wasi]
+pub fn __wasi_environ_get(environ: usize, buf: usize) -> i32;
+#[wasi]
+pub fn __wasi_fd_write(fd: i32, iovs: usize, iovs_len: usize, written: usize) -> i32;
+#[wasi]
+pub fn __wasi_fd_read(fd: i32, iovs: usize, iovs_len: usize, read: usize) -> i32;
+#[wasi]
+pub fn __wasi_clock_time_get(id: u32, precision: u64, time: usize) -> i32;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 #[intrinsic]
 pub fn __catch<F: FnOnce()>(f: F) -> bool;
