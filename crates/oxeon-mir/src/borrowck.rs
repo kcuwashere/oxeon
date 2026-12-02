@@ -93,7 +93,8 @@ impl Checker<'_> {
     fn run(mut self) -> Vec<Diagnostic> {
         let reachable = self.reachable();
         let accesses = self.all_accesses(&reachable);
-        self.check_mutability(&accesses);
+        self.check_mutability(&reachable, &accesses);
+        self.check_initialized(&reachable, &accesses);
         self.check_moves(&reachable, &accesses);
         self.check_borrows(&reachable, &accesses);
         self.errors
@@ -353,10 +354,156 @@ impl Checker<'_> {
 
     // ---- Mutability --------------------------------------------------------------
 
-    fn check_mutability(&mut self, accesses: &HashMap<Loc, Vec<Access>>) {
-        let mut all: Vec<&Access> = accesses.values().flatten().collect();
-        all.sort_by_key(|a| a.span.start);
-        for a in all {
+    /// The assignments to a variable that may already hold a value: those
+    /// after its first, on some path. (`let x;` then `x = 1;` initializes
+    /// it; a second assignment changes it.)
+    fn reassignments(
+        &self,
+        reachable: &[bool],
+        accesses: &HashMap<Loc, Vec<Access>>,
+    ) -> HashSet<(Loc, Local)> {
+        let n = self.body.blocks.len();
+        let preds = self.predecessors(reachable);
+        // Per block: the variables that may hold a value on entry.
+        let mut entry: Vec<Option<HashSet<Local>>> = vec![None; n];
+        let params: HashSet<Local> = (1..=self.body.arg_count).map(|i| Local(i as u32)).collect();
+        entry[0] = Some(params);
+        let mut out = HashSet::default();
+        // Runs block `b` from `state`, noting reassignments.
+        let run = |b: usize, mut state: HashSet<Local>, out: &mut HashSet<(Loc, Local)>| {
+            let len = self.body.blocks[b].statements.len();
+            for i in 0..=len {
+                for (l, _, _) in self
+                    .body
+                    .uninit
+                    .iter()
+                    .filter(|(_, bb, at)| bb.index() == b && *at == i)
+                {
+                    state.remove(l);
+                }
+                for a in accesses.get(&(b, i)).into_iter().flatten() {
+                    if a.kind == AccessKind::Write
+                        && a.place.projection.is_empty()
+                        && !state.insert(a.place.local)
+                    {
+                        out.insert(((b, i), a.place.local));
+                    }
+                }
+            }
+            state
+        };
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in 0..n {
+                if !reachable[b] {
+                    continue;
+                }
+                let mut state: HashSet<Local> = entry[b].clone().unwrap_or_default();
+                for p in &preds[b] {
+                    if let Some(e) = &entry[*p] {
+                        let exit = run(*p, e.clone(), &mut HashSet::default());
+                        state.extend(exit);
+                    }
+                }
+                if entry[b].as_ref() != Some(&state) {
+                    entry[b] = Some(state);
+                    changed = true;
+                }
+            }
+        }
+        for (b, e) in entry.iter().enumerate() {
+            if let Some(e) = e.clone() {
+                run(b, e, &mut out);
+            }
+        }
+        out
+    }
+
+    /// A variable declared without a value (`let x;`) can't be used on a
+    /// path where it isn't assigned yet (E0381).
+    fn check_initialized(&mut self, reachable: &[bool], accesses: &HashMap<Loc, Vec<Access>>) {
+        if self.body.uninit.is_empty() {
+            return;
+        }
+        let n = self.body.blocks.len();
+        let preds = self.predecessors(reachable);
+        // Runs block `b` from `state` (the variables that may be
+        // uninitialized), calling `used` for each use of one.
+        let run = |b: usize, mut state: HashSet<Local>, used: &mut dyn FnMut(&Access)| {
+            let len = self.body.blocks[b].statements.len();
+            for i in 0..=len {
+                for (l, _, _) in self
+                    .body
+                    .uninit
+                    .iter()
+                    .filter(|(_, bb, at)| bb.index() == b && *at == i)
+                {
+                    state.insert(*l);
+                }
+                for a in accesses.get(&(b, i)).into_iter().flatten() {
+                    if a.kind == AccessKind::Write && a.place.projection.is_empty() {
+                        state.remove(&a.place.local);
+                    } else if a.kind != AccessKind::Write && state.contains(&a.place.local) {
+                        used(a);
+                    }
+                }
+            }
+            state
+        };
+        let mut entry: Vec<Option<HashSet<Local>>> = vec![None; n];
+        entry[0] = Some(HashSet::default());
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for b in 0..n {
+                if !reachable[b] {
+                    continue;
+                }
+                let mut state: HashSet<Local> = entry[b].clone().unwrap_or_default();
+                for p in &preds[b] {
+                    if let Some(e) = &entry[*p] {
+                        state.extend(run(*p, e.clone(), &mut |_| {}));
+                    }
+                }
+                if entry[b].as_ref() != Some(&state) {
+                    entry[b] = Some(state);
+                    changed = true;
+                }
+            }
+        }
+        let mut uses: Vec<(Local, Span)> = Vec::new();
+        for (b, e) in entry.iter().enumerate() {
+            if let Some(e) = e {
+                run(b, e.clone(), &mut |a| uses.push((a.place.local, a.span)));
+            }
+        }
+        for (local, span) in uses {
+            let name = self.body.locals[local.index()]
+                .name
+                .clone()
+                .unwrap_or_default();
+            self.error(
+                Diagnostic::error(
+                    format!("used binding `{name}` is possibly-uninitialized"),
+                    span,
+                )
+                .with_code("E0381")
+                .with_help(format!(
+                    "assign `{name}` a value on every path before it's used"
+                )),
+            );
+        }
+    }
+
+    fn check_mutability(&mut self, reachable: &[bool], accesses: &HashMap<Loc, Vec<Access>>) {
+        let reassigned = self.reassignments(reachable, accesses);
+        let mut all: Vec<(&Loc, &Access)> = accesses
+            .iter()
+            .flat_map(|(loc, v)| v.iter().map(move |a| (loc, a)))
+            .collect();
+        all.sort_by_key(|(_, a)| a.span.start);
+        for (loc, a) in all {
             let changes = match a.kind {
                 AccessKind::Write => a.user,
                 AccessKind::Borrow { mutable: true, .. } => true,
@@ -387,6 +534,13 @@ impl Checker<'_> {
             }
             let decl = &self.body.locals[a.place.local.index()];
             if decl.mutable {
+                continue;
+            }
+            // The first assignment of `let x;` initializes it.
+            if a.kind == AccessKind::Write
+                && a.place.projection.is_empty()
+                && !reassigned.contains(&(*loc, a.place.local))
+            {
                 continue;
             }
             let name = decl.name.clone().unwrap_or_default();
@@ -626,6 +780,47 @@ impl Checker<'_> {
                 }
             }
         }
+
+        // A variable's borrow used after its scope ends (E0597).
+        for (local, block, at, end) in &self.body.dead {
+            let b = block.index();
+            if !reachable.get(b).copied().unwrap_or(false) {
+                continue;
+            }
+            // What's live just before its end: after the statement before
+            // it, or at the block's start what its first statement uses too.
+            let live_before: HashSet<Local> = if *at > 0 {
+                live.get(&(b, at - 1)).cloned().unwrap_or_default()
+            } else {
+                let mut l = live.get(&(b, 0)).cloned().unwrap_or_default();
+                l.extend(
+                    accesses
+                        .get(&(b, 0))
+                        .into_iter()
+                        .flatten()
+                        .map(|a| a.place.local),
+                );
+                l
+            };
+            for (l, loan) in loans.iter().enumerate() {
+                // (Returning it is reported as such.)
+                if loan.place.local != *local
+                    || carriers[l].contains(local)
+                    || carriers[l].contains(&Local::RETURN)
+                    || !carriers[l].iter().any(|c| live_before.contains(c))
+                {
+                    continue;
+                }
+                let what = self.describe(&Place::local(*local));
+                self.error(
+                    Diagnostic::error(format!("`{what}` does not live long enough"), loan.span)
+                        .with_code("E0597")
+                        .with_label(*end, format!("`{what}` is dropped here, while still borrowed"))
+                        .with_note(format!("the borrow is used later, after the end of the block `{what}` is declared in"))
+                        .with_help(format!("declare `{what}` in the outer block, so it lives as long as the borrow")),
+                );
+            }
+        }
     }
 
     /// For each loan, the locals that may hold it.
@@ -641,6 +836,67 @@ impl Checker<'_> {
             })
             .collect()
         };
+        // References made once, by `&x` of a local, or by reborrowing one
+        // (`&*r`, as a deref coercion does): the local each points into.
+        let mut pointee: HashMap<Local, Local> = HashMap::default();
+        let mut reborrows: Vec<(Local, Local)> = Vec::new();
+        let mut assigned: HashMap<Local, usize> = HashMap::default();
+        for block in &self.body.blocks {
+            for Statement::Assign(dest, rvalue) in &block.statements {
+                *assigned.entry(dest.local).or_default() += 1;
+                if let Rvalue::Ref(_, place) = rvalue
+                    && dest.projection.is_empty()
+                {
+                    if self.through_reference(place).is_none() {
+                        pointee.insert(dest.local, place.local);
+                    } else if place.projection.first() == Some(&Projection::Deref) {
+                        reborrows.push((dest.local, place.local));
+                    }
+                }
+            }
+            if let Some(d) = block.terminator.dest() {
+                *assigned.entry(d.local).or_default() += 1;
+            }
+        }
+        pointee.retain(|r, _| assigned.get(r) == Some(&1));
+        // A call returning a reference that borrows one argument
+        // (`as_str(&s)`, by elision) points where that argument does.
+        for block in &self.body.blocks {
+            if let Terminator::Call {
+                func, args, dest, ..
+            } = &block.terminator
+                && dest.projection.is_empty()
+                && matches!(self.body.local_ty(dest.local), Ty::Ref(..))
+            {
+                let borrows = self.types.result_borrows.get(func);
+                let from: Vec<Local> = args
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| borrows.is_none_or(|b| b.get(*i).copied().unwrap_or(true)))
+                    .filter_map(|(_, a)| match a {
+                        Operand::Copy(p) if p.projection.is_empty() => Some(p.local),
+                        _ => None,
+                    })
+                    .filter(|l| matches!(self.body.local_ty(*l), Ty::Ref(..)))
+                    .collect();
+                if let [one] = from.as_slice() {
+                    reborrows.push((dest.local, *one));
+                }
+            }
+        }
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (dest, from) in &reborrows {
+                if assigned.get(dest) == Some(&1)
+                    && !pointee.contains_key(dest)
+                    && let Some(p) = pointee.get(from).copied()
+                {
+                    pointee.insert(*dest, p);
+                    changed = true;
+                }
+            }
+        }
         for (b, block) in self.body.blocks.iter().enumerate() {
             if !reachable[b] {
                 continue;
@@ -665,6 +921,26 @@ impl Checker<'_> {
                 }
             }
             match &block.terminator {
+                // A reference argument whose lifetime isn't in the result's
+                // type (`next(&mut self) -> Option<Self::Item>`): the result
+                // holds what it points to holds, not the borrow itself.
+                Terminator::Call {
+                    func, args, dest, ..
+                } if let Some(borrows) = self.types.result_borrows.get(func) => {
+                    let mut from = Vec::new();
+                    for (i, a) in args.iter().enumerate() {
+                        if borrows.get(i).copied().unwrap_or(true) {
+                            from.extend(roots(&mut std::iter::once(a)));
+                        } else if let Some(local) = roots(&mut std::iter::once(a)).first() {
+                            match pointee.get(local) {
+                                Some(p) => from.push(*p),
+                                // Not known: what it holds, as before.
+                                None => from.push(*local),
+                            }
+                        }
+                    }
+                    flows.push((dest.local, from));
+                }
                 Terminator::Call { args, dest, .. }
                 | Terminator::CallClosure { args, dest, .. }
                 | Terminator::CallDyn { args, dest, .. }

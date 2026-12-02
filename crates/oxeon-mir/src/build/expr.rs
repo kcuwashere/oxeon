@@ -7,7 +7,7 @@ impl Builder<'_> {
     pub(super) fn block(&mut self, b: &ast::Block) -> Result<Operand> {
         let tail = b.tail().map(|e| e.span);
         let mut value = Operand::unit();
-        self.drop_scopes.push(Vec::new());
+        self.push_scope();
         for stmt in &b.stmts {
             // Statements made for it (like a `let` binding reading its
             // value) point at it.
@@ -17,7 +17,7 @@ impl Builder<'_> {
             // a reference in it holds).
             let own_scope = !matches!(stmt.kind, StmtKind::Let(_));
             if own_scope {
-                self.drop_scopes.push(Vec::new());
+                self.push_scope();
             }
             let r = self.stmt(stmt, tail, &mut value);
             if own_scope {
@@ -30,7 +30,31 @@ impl Builder<'_> {
             r?;
         }
         let (value, escaped) = self.escape(value);
+        // The value is read before the block's variables end (`doubled[1]`,
+        // `*v.iter().max().unwrap()`), as Rust computes it first.
+        let value = match value {
+            Operand::Copy(place)
+                if escaped.is_none()
+                    && (!place.projection.is_empty()
+                        || self
+                            .live_scopes
+                            .last()
+                            .is_some_and(|s| s.contains(&place.local))) =>
+            {
+                let ty = crate::place_ty_in(&self.locals, &place);
+                let t = self.new_local_unscoped(ty, None);
+                self.assign(Place::local(t), Rvalue::Use(Operand::Copy(place)));
+                Operand::Copy(Place::local(t))
+            }
+            v => v,
+        };
+        // The block's own variables end at its `}`.
+        let saved = std::mem::replace(
+            &mut self.span,
+            Span::new(b.span.end.saturating_sub(1), b.span.end),
+        );
         self.pop_scope();
+        self.span = saved;
         self.adopt(escaped);
         Ok(value)
     }
@@ -67,6 +91,10 @@ impl Builder<'_> {
                     None => None,
                 };
                 let local = self.bind(name)?;
+                if init.is_none() {
+                    let at = self.blocks[self.current.index()].statements.len();
+                    self.uninit.push((local, self.current, at));
+                }
                 if let Some(init) = init {
                     // Reading the value happens here: point at it.
                     if let Some(e) = &l.init {

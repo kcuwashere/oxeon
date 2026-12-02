@@ -54,6 +54,8 @@ impl<'a> Tables<'a> {
             fn_bounds: HashMap::default(),
             trait_bounds: HashMap::default(),
             supertraits: HashMap::default(),
+            adt_lifetimes: HashSet::default(),
+            result_borrows: HashMap::default(),
             proj_bounds: HashMap::default(),
             assoc_type_bounds: HashMap::default(),
             pending_proj: Vec::new(),
@@ -753,6 +755,10 @@ impl Collect<'_, '_> {
             generics.extend(self.tables.generics(&f.sig.generics));
             self.tables.record_fn_bounds(&f.sig.generics, Some(def));
             self.tables.record_self_bounds(def, &f.sig.generics);
+            let borrows = self.tables.result_borrows(&f.sig);
+            if borrows.iter().any(|b| !b) {
+                self.tables.result_borrows.insert(def, borrows);
+            }
             let info = FnInfo {
                 sig: f.sig.clone(),
                 self_ty: self.self_ty(),
@@ -999,6 +1005,13 @@ pub(super) fn adt_generics(items: &[ast::Item], tables: &mut Tables) {
         if let Some(def) = tables.named(name) {
             let g = tables.generics(generics);
             tables.adt_generics.insert(def, g);
+            if generics
+                .params
+                .iter()
+                .any(|p| matches!(p, ast::GenericParam::Lifetime { .. }))
+            {
+                tables.adt_lifetimes.insert(def);
+            }
         }
     }
 }

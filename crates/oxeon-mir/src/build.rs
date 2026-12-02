@@ -339,6 +339,12 @@ struct Builder<'a> {
     locals: Vec<LocalDecl>,
     blocks: Vec<PartialBlock>,
     current: BasicBlock,
+    /// Variables declared without a value, and where ([`Body::uninit`]).
+    uninit: Vec<(Local, BasicBlock, usize)>,
+    /// The variables declared in each open scope, alongside `drop_scopes`.
+    live_scopes: Vec<Vec<Local>>,
+    /// Where variables' scopes ended ([`Body::dead`]).
+    dead: Vec<(Local, BasicBlock, usize, Span)>,
     vars: HashMap<DefId, Local>,
     loops: Vec<LoopScope>,
     /// Constants being inlined, to stop runaway recursion.
@@ -379,6 +385,9 @@ impl<'a> Builder<'a> {
             }],
             blocks: vec![PartialBlock::default()],
             current: BasicBlock::ENTRY,
+            uninit: Vec::new(),
+            live_scopes: vec![Vec::new()],
+            dead: Vec::new(),
             vars: HashMap::default(),
             loops: Vec::new(),
             inlining: HashSet::default(),
@@ -402,6 +411,8 @@ impl<'a> Builder<'a> {
         Body {
             locals: self.locals,
             arg_count,
+            uninit: self.uninit,
+            dead: self.dead,
             blocks: self
                 .blocks
                 .into_iter()
@@ -449,6 +460,9 @@ impl Builder<'_> {
         let decl = &mut self.locals[local.index()];
         decl.mutable = d.mutable;
         decl.span = Some(d.name_span);
+        if let Some(scope) = self.live_scopes.last_mut() {
+            scope.push(local);
+        }
         local
     }
 
