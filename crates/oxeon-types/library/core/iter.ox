@@ -977,7 +977,44 @@ pub mod iter {
         }
     }
 
+    /// `(0..10).step_by(3).rev()`: from the last value a step lands on.
+    impl<I: DoubleEndedIterator + ExactSizeIterator> DoubleEndedIterator for StepBy<I> {
+        type Item = I::Item;
+        fn next_back(&mut self) -> Option<I::Item> {
+            let n = self.iter.len();
+            // Where the steps land, from the front: 0, step, 2 * step, ..
+            // before the first `next`, and step - 1, 2 * step - 1, .. after.
+            let base = if self.first { 0 } else { self.step - 1 };
+            if n <= base {
+                return None;
+            }
+            let mut skip = (n - 1 - base) % self.step;
+            while skip > 0 {
+                self.iter.next_back();
+                skip -= 1;
+            }
+            self.iter.next_back()
+        }
+    }
+
     pub struct Peekable<I, T> { pub iter: I, pub peeked: Option<Option<T>> }
+    /// From the back; a value peeked at the front comes last.
+    impl<I: DoubleEndedIterator<Item = T>, T> DoubleEndedIterator for Peekable<I, T> {
+        type Item = T;
+        fn next_back(&mut self) -> Option<T> {
+            match &self.peeked {
+                Some(None) => None,
+                Some(Some(_)) => match self.iter.next_back() {
+                    Some(v) => Some(v),
+                    None => match self.peeked.take() {
+                        Some(v) => v,
+                        None => None,
+                    },
+                },
+                None => self.iter.next_back(),
+            }
+        }
+    }
     impl<I: Iterator<Item = T>, T> Iterator for Peekable<I, T> {
         type Item = T;
         fn next(&mut self) -> Option<T> {
