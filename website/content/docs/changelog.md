@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `rev()` on `step_by` (of an iterator that knows its length, as in Rust) and on `peekable`: `(0..10).step_by(3).rev()` is 9, 6, 3, 0.
 - Widths and precisions from arguments in format strings: `{:1$}`, `{:w$}`, `{:.p$}` and `{:.*}` (which takes the precision, then the value, as in Rust), for numbers, text, `char` and `bool`.
 - Open-ended ranges are iterators: `for i in 5..`, `(1..).take(3)`, `(0u64..).step_by(2)`. Past the type's largest value it wraps, as all integer arithmetic does.
 - Lifetime bounds: `fn f<'a: 'b, 'b>(a: &'a str, b: &'b str) -> &'b str { a }` (or `where 'a: 'b`) compiles, as in Rust, and a caller's borrow passed for `'a` then lasts as long as the result.

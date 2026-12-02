@@ -40,3 +40,25 @@ fn ranges_without_an_end() {
                }\n";
     assert_eq!(run(src), "26 [1, 2, 3] [0, 2, 4] Some(14)\n");
 }
+
+/// `rev()` on `step_by` (over an exact-size iterator) and on `peekable`,
+/// fresh or partly used, as Rust's.
+#[test]
+fn rev_on_step_by_and_peekable() {
+    let src = "fn main() {\n\
+                   let a: Vec<i32> = (0..10).step_by(3).rev().collect();\n\
+                   let b: Vec<i32> = vec![1, 2, 3].into_iter().peekable().rev().collect();\n\
+                   let c: Vec<i32> = (0..=9).step_by(4).rev().collect();\n\
+                   let mut s = (0..10).step_by(3);\n\
+                   let first = s.next();\n\
+                   let back: Vec<i32> = s.rev().collect();\n\
+                   let mut p = vec![4, 5].into_iter().peekable();\n\
+                   let seen = p.peek().copied();\n\
+                   let r: Vec<i32> = p.rev().collect();\n\
+                   println!(\"{:?} {:?} {:?} {:?} {:?} {:?} {:?}\", a, b, c, first, back, seen, r);\n\
+               }\n";
+    assert_eq!(
+        run(src),
+        "[9, 6, 3, 0] [3, 2, 1] [8, 4, 0] Some(0) [9, 6, 3] Some(4) [5, 4]\n"
+    );
+}

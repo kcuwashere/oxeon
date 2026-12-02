@@ -55,7 +55,7 @@ Lifetimes in signatures (written, or elided by Rust's rules) decide what a call'
 Iterators work as in Rust, with most adapters and consumers (see [Closures and iterators](/book/closures-and-iterators/)). Missing so far:
 
 - `IntoIterator`: `for` works on your own iterators and the standard collections, but `flat_map`, `flatten` and `from_iter` take iterators, so a `Vec` needs `.into_iter()` there.
-- `unzip`, `cycle`, `eq`/`ne`, `rposition`, and `rev()` on `step_by` and `peekable`.
+- `unzip`, `cycle`, `eq`/`ne` and `rposition`.
 
 ## Vec
 
