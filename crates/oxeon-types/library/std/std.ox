@@ -2748,7 +2748,7 @@ pub mod std {
                 Some((fd, rest, _)) => Ok((fd, rest)),
                 None => Err(Error::new(
                     ErrorKind::PermissionDenied,
-                    format!("`{}` isn't in a directory the program can use (grant it with `fs` in `[sandbox]`)", path),
+                    "permission denied: outside the directories the program may use (grant one with `fs` in `[sandbox]`, or `oxeon run --fs-read` or `--fs-write`)",
                 )),
             }
         }
