@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Runtime</p>
       <h1>Runtime capabilities</h1>
       <p class="doc-lede">What a mod may do today, what the host controls, and the per-mod capability system that&rsquo;s planned.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#what-a-mod-can-do-today">What a mod can do today</a></li><li><a href="#runtime-configuration">Runtime configuration</a></li><li><a href="#capabilities-and-the-cli">Capabilities and the CLI</a></li><li><a href="#planned">Planned</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#what-a-mod-can-do-today">What a mod can do today</a></li><li><a href="#runtime-configuration">Runtime configuration</a></li><li><a href="#capabilities-and-the-cli">Capabilities and the CLI</a></li><li><a href="#the-operating-system-for-programs">The operating system, for programs</a></li><li><a href="#planned">Planned</a></li></ul></nav>
       <article class="prose">
 <h2 id="what-a-mod-can-do-today">What a mod can do today</h2>
 <div class="table-wrap"><table><thead><tr><th>Capability</th><th>How the mod gets it</th><th>Controlled by the game</th></tr></thead><tbody><tr><td>Read and change the game&rsquo;s components and resources</td><td><code>Query</code>, <code>Res</code>, <code>ResMut</code></td><td>Only types exposed with <code>expose_to_mods</code></td></tr><tr><td>Send and read the game&rsquo;s messages</td><td><code>MessageWriter</code>, <code>MessageReader</code></td><td>Only types exposed with <code>expose_message_to_mods</code></td></tr><tr><td>Spawn, insert, despawn</td><td><code>Commands</code></td><td>Applied by the host after the system returns</td></tr><tr><td>Its own components, resources and messages</td><td><code>#[derive(..)]</code> in the mod</td><td>Visible only to that mod (messages: to mods that declare them the same way)</td></tr><tr><td>Time</td><td><code>Res&lt;Time&gt;</code></td><td>The game&rsquo;s <code>Time</code></td></tr><tr><td>Random numbers</td><td><code>rand::random</code></td><td>Seeded by the host (<code>RuntimeConfig::random_seed</code>)</td></tr><tr><td>Logging</td><td><code>info!</code> and friends</td><td>Formatted by the host, as <code>ModLog</code> messages and Bevy logs</td></tr></tbody></table></div>
@@ -89,6 +89,25 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]</code></pre>
 </figure>
 <p><code>--stats</code> prints the settings and the fuel the call used.</p>
 <p><code>--frames N</code> and <code>--fps RATE</code> call the function again and again (until Ctrl-C, with only <code>--fps</code>). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. <code>--stats</code> then prints the most fuel one frame used.</p>
+<h2 id="the-operating-system-for-programs">The operating system, for programs</h2>
+<p>A program (never a mod) can reach the operating system through WASI, as far as its sandbox says. Each part is off unless granted:</p>
+<div class="table-wrap"><table><thead><tr><th>Capability</th><th>What it gives</th></tr></thead><tbody><tr><td><code>args</code></td><td>the program&rsquo;s arguments, <code>std::env::args()</code> (<code>oxeon run prog.ox -- a b</code>, or a built executable&rsquo;s command line); without it, only its name</td></tr><tr><td><code>env = ["HOME", ..]</code></td><td>those environment variables, <code>std::env::var</code> (<code>--env HOME</code>)</td></tr><tr><td><code>stdin</code></td><td>its input, <code>std::io::stdin()</code>; without it, the input is empty</td></tr><tr><td><code>clock</code></td><td><code>std::time::Instant</code> and <code>SystemTime</code></td></tr><tr><td><code>fs = { read = ["data"], write = ["out"] }</code></td><td>those directories (relative to the <code>Oxeon.toml</code>), read-only or read-write, through <code>std::fs</code> (<code>--fs-read DIR</code>, <code>--fs-write DIR</code>, from the current folder)</td></tr></tbody></table></div>
+<p>Output (<code>print!</code>, <code>std::io::stdout()</code>, <code>stderr()</code>) is always there.</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>[sandbox]
+allow = ["log", "stdin", "clock", "args"]
+env = ["HOME"]
+fs = { read = ["data"], write = ["out"] }</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
+<pre><code>oxeon run tool.ox --allow log,stdin,clock,args --env HOME -- input.txt</code></pre>
+</figure>
+<p>A program that uses what it isn&rsquo;t granted is refused before it runs, with what it needs:</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>error: the program isn't allowed what it uses: `clock`, which it needs for `std::time` and sleeping (grant it in `[sandbox]` or with `oxeon run --allow`)</code></pre>
+</figure>
+<p>A built executable (<code>oxeon build</code>) keeps its grants: it gets its own command line as its arguments, and reads the variables it&rsquo;s granted where it runs. A mod can&rsquo;t use any of this: the game refuses a module that imports the operating system, whatever its capabilities.</p>
+<p>In <code>std::fs</code> a program names files as it was granted them (<code>fs::read_to_string("data/in.txt")</code>). A path outside its directories, <code>..</code> included, or a write into a read-only one, is an <code>io::Error</code> with <code>PermissionDenied</code>, as the operating system would give. A built executable finds its directories from the folder it runs in. The network (<code>std::net</code>) is next.</p>
 <h2 id="planned">Planned</h2>
 <ul><li><strong>Per-mod capabilities:</strong> granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.</li><li><strong>Separate permission sets</strong> for game mods, editor tools and general-purpose programs, including controlled file and network access.</li></ul>
 <p>These are on the <a href="https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md">roadmap</a>.</p>

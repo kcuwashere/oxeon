@@ -11,7 +11,7 @@ authors.workspace = true
 [dependencies]
 oxeon-compiler.workspace = true
 oxeon-diagnostics.workspace = true
-oxeon-runtime.workspace = true
+oxeon-runtime = { workspace = true, features = ["wasi"] }
 oxeon-package.workspace = true
 oxeon-syntax.workspace = true
 clap.workspace = true

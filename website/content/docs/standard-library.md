@@ -174,6 +174,10 @@ info!("{s:?} {before:?} {cooldown:?}");
 
 `std::io` has Rust's `Read` (`read`, `read_to_end`, `read_to_string`, `read_exact`), `BufRead` (`read_line`, `lines`) and `Write` (`write`, `flush`, `write_all`), `Write` for `Vec<u8>`, `Cursor` over a `Vec<u8>`, `&[u8]` or `String`, and `io::Error` (`new`, `other`, `kind`, `ErrorKind`) with `io::Result`. The program's own input and output and files come with the operating system's part of `std`, for programs. Byte strings (`b"text\n"`, `br"raw"`, any byte with `\xNN`) are `&[u8; N]`, as in Rust. `write!` and `writeln!` write to an `io::Write` too, giving an `io::Result<()>`.
 
+## Files
+
+For programs, with directories granted in `[sandbox]` (see [Runtime capabilities](/docs/latest/capabilities/)): `std::fs::read_to_string`, `read`, `write` (text or bytes), `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, `metadata` (`is_file`, `is_dir`, `len`) and `exists`; `File::open`, `File::create` and `OpenOptions` (`read`, `write`, `append`, `create`, `truncate`), with `Read`, `Write` and `BufRead`; `io::BufReader` and `BufWriter`. Paths are text (`&str` or `String`): there's no `std::path` yet, nor `read_dir`.
+
 ## Rc, Cell and RefCell
 
 `std::rc::Rc` shares a value: `Rc::clone(&rc)` makes another owner, `Rc::strong_count` counts them, and the value is dropped with the last one. `std::cell::Cell` replaces a value through a shared reference (`get`, `set`, `replace`, `take`), and `RefCell` lends it out with Rust's rules checked as the program runs: any number of `borrow()`s or one `borrow_mut()`, and a conflict panics (`already mutably borrowed: BorrowError`). `Rc<RefCell<T>>` is shared, changeable state, as in Rust. `std::sync::Arc` is `Rc` while there's one thread. An `Rc`'s memory stays until the call that made it ends: there's no freeing allocator yet.

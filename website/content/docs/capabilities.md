@@ -60,6 +60,41 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 `--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used.
 
+## The operating system, for programs
+
+A program (never a mod) can reach the operating system through WASI, as far as its sandbox says. Each part is off unless granted:
+
+| Capability | What it gives |
+|---|---|
+| `args` | the program's arguments, `std::env::args()` (`oxeon run prog.ox -- a b`, or a built executable's command line); without it, only its name |
+| `env = ["HOME", ..]` | those environment variables, `std::env::var` (`--env HOME`) |
+| `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
+| `clock` | `std::time::Instant` and `SystemTime` |
+| `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder) |
+
+Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
+
+```text
+[sandbox]
+allow = ["log", "stdin", "clock", "args"]
+env = ["HOME"]
+fs = { read = ["data"], write = ["out"] }
+```
+
+```sh
+oxeon run tool.ox --allow log,stdin,clock,args --env HOME -- input.txt
+```
+
+A program that uses what it isn't granted is refused before it runs, with what it needs:
+
+```text
+error: the program isn't allowed what it uses: `clock`, which it needs for `std::time` and sleeping (grant it in `[sandbox]` or with `oxeon run --allow`)
+```
+
+A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
+
+In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A built executable finds its directories from the folder it runs in. The network (`std::net`) is next.
+
 ## Planned
 
 - **Per-mod capabilities:** granting each mod access to specific resources, messages, assets and host APIs, instead of one set for all mods.

@@ -73,7 +73,7 @@ Mods keep their game-facing APIs: time through `Res<Time>`, randomness through `
 
 ## How the OS is reached: WASI
 
-Rather than inventing host functions for files and sockets, Oxeon programs use **WASI** (0.2, and 0.3 when it's stable) through `wasmtime-wasi`:
+Rather than inventing host functions for files and sockets, Oxeon programs use **WASI** through `wasmtime-wasi`: for now Preview 1 (`wasi_snapshot_preview1`), which core WebAssembly modules import directly, as Oxeon's code generation makes them; 0.2 (and 0.3 when it's stable) with the component model. The library declares the functions it uses (`#[wasi] fn __wasi_fd_write(..);`) and code generation imports them:
 
 - **Scoped by design:**
   - A program sees only the directories it was given ("preopens"), resolved by `cap-std`, so `..` and symlinks can't escape them.
@@ -167,9 +167,9 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
 11. **Pure `std`** (done): `std::io`'s traits and types (`Read`, `Write`, `BufRead`, `Cursor`, `io::Error`).
 12. **A freeing allocator for programs.** Mods keep the per-call arena.
 13. **The operating system for programs (WASI):**
-    - capabilities and the mod-side refusals;
-    - `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}`;
-    - `std::fs`;
+    - capabilities and the mod-side refusals (done: `args`, `env`, `stdin`, `clock`, and the runtime's refusal);
+    - `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}` (done);
+    - `std::fs` (done, but `std::path` and `read_dir`);
     - `std::net` and `std::process::Command`;
     - `std::thread` and `std::sync` (see [THREADS.md](THREADS.md));
     - the browser shim.

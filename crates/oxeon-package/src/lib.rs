@@ -158,6 +158,24 @@ pub struct Sandbox {
     pub allow: Option<Vec<String>>,
     /// Not these capabilities.
     pub deny: Option<Vec<String>>,
+    /// The environment variables a program can read (`std::env::var`),
+    /// by name.
+    pub env: Option<Vec<String>>,
+    /// The directories a program can use (`std::fs`), relative to the
+    /// manifest's folder.
+    pub fs: Option<FsGrant>,
+}
+
+/// `fs = { read = ["data"], write = ["out"] }` in `[sandbox]`.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct FsGrant {
+    /// Directories it can read.
+    #[serde(default)]
+    pub read: Vec<String>,
+    /// Directories it can read and write.
+    #[serde(default)]
+    pub write: Vec<String>,
 }
 
 impl Manifest {

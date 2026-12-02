@@ -302,6 +302,7 @@ pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
                 wasm: compiled.wasm.clone(),
                 config,
                 log_sites: compiled.log_sites.clone(),
+                grants: crate::ProgramGrants::from(table, &Default::default()),
             };
             std::fs::create_dir_all(&target_dir)
                 .and_then(|()| crate::standalone::write(&out, &payload))
@@ -331,6 +332,7 @@ pub fn run(
     package: Option<&str>,
     sandbox: &crate::SandboxArgs,
     frames: &crate::FrameArgs,
+    program_args: &[String],
 ) -> ExitCode {
     let project = match find() {
         Ok(p) => p,
@@ -376,7 +378,20 @@ pub fn run(
     if sandbox.stats {
         crate::print_settings(&config, Some(&manifest_path));
     }
-    match crate::run(&compiled, "main", &[], config, sandbox.stats, frames) {
+    let grants = crate::ProgramGrants::from(table, sandbox);
+    let base = manifest_path
+        .parent()
+        .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
+    let os = grants.os_grants(&project.packages[index].name, program_args, &base);
+    match crate::run(
+        &compiled,
+        "main",
+        &[],
+        config,
+        Some(&os),
+        sandbox.stats,
+        frames,
+    ) {
         Ok(_) => ExitCode::SUCCESS,
         Err(stop) => stop.report("error: ", 1),
     }
