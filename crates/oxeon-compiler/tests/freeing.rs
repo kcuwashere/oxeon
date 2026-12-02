@@ -80,22 +80,22 @@ fn main() {
     assert_eq!(out, "4200000\n");
 }
 
-/// A box gives its block back once what it holds is dropped: 32 KiB a
-/// turn, 3,000 times.
+/// A box gives its block back once what it holds is dropped: 16 KiB a
+/// turn, 5,000 times.
 #[test]
 fn a_dropped_box_is_reused() {
     let out = run(r#"
 struct Big {
-    data: [u64; 4096],
+    data: [u64; 2048],
 }
 fn main() {
     let mut total = 0;
-    for i in 0..3000 {
-        let b = Box::new(Big { data: [i; 4096] });
-        total += b.data[4095];
+    for i in 0..5000 {
+        let b = Box::new(Big { data: [i; 2048] });
+        total += b.data[2047];
     }
     println!("{total}");
 }
 "#);
-    assert_eq!(out, "4498500\n");
+    assert_eq!(out, "12497500\n");
 }
