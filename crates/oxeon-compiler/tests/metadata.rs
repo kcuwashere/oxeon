@@ -81,3 +81,35 @@ fn inconsistent_metadata_is_refused() {
     let err = load(&embed(&compiled, ""), "").err().unwrap();
     assert!(err.contains("inconsistent"), "{err}");
 }
+
+/// A layout that contains itself (made up: the compiler never writes one),
+/// or nests too deep, is refused: the host walks layouts recursively.
+#[test]
+fn layouts_that_contain_themselves_are_refused() {
+    let mut compiled = oxeon_compiler::compile("fn main() {}\n").unwrap();
+    let field = |ty: &str| oxeon_compiler::FieldLayout {
+        name: "inner".to_owned(),
+        ty: ty.to_owned(),
+        offset: 0,
+    };
+    compiled.layouts.push(oxeon_compiler::Layout {
+        name: "Loop".to_owned(),
+        size: 4,
+        align: 4,
+        fields: vec![field("Loop")],
+    });
+    let err = load(&embed(&compiled, ""), "").err().unwrap();
+    assert!(err.contains("`Loop` contains itself"), "{err}");
+
+    let mut compiled = oxeon_compiler::compile("fn main() {}\n").unwrap();
+    for i in 0..40 {
+        compiled.layouts.push(oxeon_compiler::Layout {
+            name: format!("L{i}"),
+            size: 4,
+            align: 4,
+            fields: vec![field(&format!("L{}", i + 1))],
+        });
+    }
+    let err = load(&embed(&compiled, ""), "").err().unwrap();
+    assert!(err.contains("nests more than"), "{err}");
+}

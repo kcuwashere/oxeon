@@ -20,6 +20,11 @@ pub struct Runtime {
 }
 
 impl Runtime {
+    /// The settings it was made with.
+    pub fn config(&self) -> &RuntimeConfig {
+        &self.config
+    }
+
     pub fn new(config: RuntimeConfig) -> Result<Self, RuntimeError> {
         Ok(Self { config })
     }
