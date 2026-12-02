@@ -144,3 +144,20 @@ fn main() {
          panicked at 28:78: inner 1panicked: inner 1String: inner 1\n"
     );
 }
+
+/// A closure whose body never finishes (`|| { panic!(..); }`) returns
+/// `()`, as Rust's never-type fallback gives it.
+#[test]
+fn diverging_closures_return_unit() {
+    let out = run(r#"
+fn call<F: FnOnce() -> R, R>(f: F) -> Option<R> { if false { Some(f()) } else { None } }
+fn main() {
+    let a = call(|| { panic!("x"); });
+    let b = call(|| { let n = 1; if n > 0 { return; } });
+    println!("{:?} {:?}", a, b);
+    let r = std::panic::catch_unwind(|| { panic!("boom"); });
+    println!("{}", r.is_err());
+}
+"#);
+    assert_eq!(out, "None None\npanicked at 7:43: boomtrue\n");
+}

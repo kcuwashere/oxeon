@@ -227,6 +227,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             operator_methods: Vec::new(),
             overloaded_derefs: Vec::new(),
             io_writes: Vec::new(),
+            never_fallbacks: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
             dyn_coercions: Vec::new(),
@@ -397,6 +398,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.cause = self.return_cause();
         self.coerce(&body_ty, &ret, span);
         self.cause = None;
+        for ret in std::mem::take(&mut self.never_fallbacks) {
+            if matches!(self.shallow(&ret), Ty::Infer(_)) {
+                self.unify(&ret, &Ty::Unit);
+            }
+        }
     }
 
     pub(super) fn block(&mut self, block: &ast::Block) -> Ty {

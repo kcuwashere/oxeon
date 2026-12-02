@@ -102,6 +102,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let saved_loops = std::mem::take(&mut self.loops);
         let body = self.expr(&c.body);
         self.coerce(&body, &ret, c.body.span);
+        // `|| { panic!("x"); }`: a body that never finishes returns `()`
+        // if nothing else in the function says what (Rust's never-type
+        // fallback), decided once the function is checked.
+        if matches!(self.shallow(&body), Ty::Never) && matches!(self.shallow(&ret), Ty::Infer(_)) {
+            self.never_fallbacks.push(ret.clone());
+        }
         self.ret = saved_ret;
         self.loops = saved_loops;
         // Captures: variables used inside that are declared outside.
