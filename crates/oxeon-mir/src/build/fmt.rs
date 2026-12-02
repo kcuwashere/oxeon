@@ -72,7 +72,29 @@ impl Builder<'_> {
                     let (place, ty) = places
                         .get(*index)
                         .ok_or("logs an argument it wasn't given")?;
+                    // `{:1$}`, `{:.*}`: the width and precision, first.
+                    let from_args: Vec<usize> = [spec.width_arg, spec.precision_arg]
+                        .into_iter()
+                        .flatten()
+                        .collect();
+                    for i in &from_args {
+                        let (p, _) = places.get(*i).ok_or("logs an argument it wasn't given")?;
+                        out.operands.push(Operand::Copy(p.clone()));
+                        out.kinds.push(format::ArgKind::Usize);
+                    }
+                    let before = out.pieces.len();
                     self.log_value(place.clone(), ty, spec, 0, out)?;
+                    // (They apply to a value printed as one piece: a number,
+                    // text, a `char`, a `bool`.)
+                    if !from_args.is_empty()
+                        && (out.pieces.len() != before + 1
+                            || !matches!(out.pieces.last(), Some(format::Piece::Arg(_))))
+                    {
+                        return Err(format!(
+                            "formats a `{}` with a width or precision from an argument, which works for numbers, text, `char` and `bool` only yet",
+                            ty.display(self.res)
+                        ));
+                    }
                 }
             }
         }

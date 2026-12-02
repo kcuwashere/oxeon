@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Widths and precisions from arguments in format strings: `{:1$}`, `{:w$}`, `{:.p$}` and `{:.*}` (which takes the precision, then the value, as in Rust), for numbers, text, `char` and `bool`.
 - Open-ended ranges are iterators: `for i in 5..`, `(1..).take(3)`, `(0u64..).step_by(2)`. Past the type's largest value it wraps, as all integer arithmetic does.
 - Lifetime bounds: `fn f<'a: 'b, 'b>(a: &'a str, b: &'b str) -> &'b str { a }` (or `where 'a: 'b`) compiles, as in Rust, and a caller's borrow passed for `'a` then lasts as long as the result.
 - Parse errors at the mistake: a missing `;` at a line's end is reported right after the expression, with a fix that adds it; an unclosed `{` points at the brace, and at a `}` whose indentation suggests where one is missing; a mismatched closing delimiter points at where it was opened.

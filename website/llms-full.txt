@@ -1236,7 +1236,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **125 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **126 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1254,7 +1254,7 @@ Of 158 everyday uses of Rust's standard library, **125 work** today. The test su
 | `Rc`, `Cell`, `RefCell`, `Arc` | 1 of 5 |
 | `Default` and other traits | 3 of 9 |
 | `std::time` | 0 of 1 |
-| Formatting | 3 of 4 |
+| Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
@@ -1409,7 +1409,7 @@ let first = std::panic::catch_unwind(|| v[0]).unwrap_or(0.0);
 
 ### Logging
 
-`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision, fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.
+`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision (also from arguments: `{:1$}`, `{:w$}`, `{:.*}`, for numbers, text, `char` and `bool`), fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.
 
 ```rust
 let score = 42;
@@ -2308,6 +2308,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Widths and precisions from arguments in format strings: `{:1$}`, `{:w$}`, `{:.p$}` and `{:.*}` (which takes the precision, then the value, as in Rust), for numbers, text, `char` and `bool`.
 - Open-ended ranges are iterators: `for i in 5..`, `(1..).take(3)`, `(0u64..).step_by(2)`. Past the type's largest value it wraps, as all integer arithmetic does.
 - Lifetime bounds: `fn f<'a: 'b, 'b>(a: &'a str, b: &'b str) -> &'b str { a }` (or `where 'a: 'b`) compiles, as in Rust, and a caller's borrow passed for `'a` then lasts as long as the result.
 - Parse errors at the mistake: a missing `;` at a line's end is reported right after the expression, with a fix that adds it; an unclosed `{` points at the brace, and at a `}` whose indentation suggests where one is missing; a mismatched closing delimiter points at where it was opened.

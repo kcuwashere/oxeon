@@ -99,3 +99,18 @@ pub fn main() {
 "#);
     assert_eq!(out, "[3, 1, 4] Some(4) 16 [\"a\", \"b\"] 7.25\n");
 }
+
+/// Widths and precisions from arguments: `{:1$}`, `{:w$}`, `{:.*}` (the
+/// precision, then the value), `{:.p$}`, and named ones.
+#[test]
+fn widths_and_precisions_from_arguments() {
+    let src = "fn main() {\n\
+                   let w = 6;\n\
+                   let p = 2;\n\
+                   println!(\"[{:1$}]\", 42, 5);\n\
+                   println!(\"[{:.*}]\", 3, 1.5);\n\
+                   println!(\"[{:w$}] [{:>w$.p$}]\", 7, 2.25);\n\
+                   println!(\"[{:>width$}]\", \"ab\", width = 4);\n\
+               }\n";
+    assert_eq!(run(src), "[   42]\n[1.500]\n[     7] [  2.25]\n[  ab]\n");
+}
