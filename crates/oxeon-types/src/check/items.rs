@@ -53,6 +53,10 @@ impl<'a> Tables<'a> {
             adt_generics: HashMap::default(),
             fn_bounds: HashMap::default(),
             trait_bounds: HashMap::default(),
+            supertraits: HashMap::default(),
+            proj_bounds: HashMap::default(),
+            assoc_type_bounds: HashMap::default(),
+            pending_proj: Vec::new(),
             method_where: HashMap::default(),
             own_bounds: HashSet::default(),
             self_bounds: HashMap::default(),
@@ -369,6 +373,31 @@ impl<'a> Tables<'a> {
                     _ => None,
                 })
                 .map_or(Ty::Unknown, Ty::Dyn),
+            // `<I as Iterator>::Item`: the trait's (or a supertrait's)
+            // associated type, for the type.
+            TyKind::QualifiedPath {
+                self_ty: of,
+                trait_ref: Some(tr),
+                rest,
+            } if rest.len() == 1 => {
+                let Some(tr) = self
+                    .path_def(tr)
+                    .filter(|d| self.res.def(*d).kind == DefKind::Trait)
+                else {
+                    return Ty::Unknown;
+                };
+                let name = &rest[0].ident.name;
+                let decl = std::iter::once(tr)
+                    .chain(self.all_supertraits(tr))
+                    .find_map(|t| self.trait_assoc(t, name));
+                match decl {
+                    Some(decl) => {
+                        let of = self.lower(of, self_ty, allowed);
+                        self.normalize(&Ty::Assoc(Box::new(of), decl))
+                    }
+                    None => Ty::Unknown,
+                }
+            }
             _ => Ty::Unknown,
         }
     }
@@ -573,6 +602,97 @@ impl<'a> Tables<'a> {
             .collect()
     }
 
+    /// The traits among `bounds` (`Copy + Display + 'a`).
+    pub(super) fn bound_traits(&self, bounds: &[ast::GenericBound]) -> Vec<DefId> {
+        bounds
+            .iter()
+            .filter_map(|b| match b {
+                ast::GenericBound::Trait { path, .. } => self.path_def(path),
+                _ => None,
+            })
+            .filter(|d| self.res.def(*d).kind == DefKind::Trait)
+            .collect()
+    }
+
+    /// A trait's supertraits, theirs, and so on (not the trait itself).
+    pub(super) fn all_supertraits(&self, tr: DefId) -> Vec<DefId> {
+        let mut out: Vec<DefId> = Vec::new();
+        let mut todo = vec![tr];
+        while let Some(t) = todo.pop() {
+            for s in self.supertraits.get(&t).into_iter().flatten() {
+                if *s != tr && !out.contains(s) {
+                    out.push(*s);
+                    todo.push(*s);
+                }
+            }
+        }
+        out
+    }
+
+    /// Adds to each generic parameter's bounds their supertraits: `T:
+    /// Greeter` is `T: Named` too. Called once every trait is collected.
+    pub(super) fn close_bounds(&mut self) {
+        let params: Vec<DefId> = self.trait_bounds.keys().copied().collect();
+        for g in params {
+            let mut list = self.trait_bounds[&g].clone();
+            for tr in list.clone() {
+                for s in self.all_supertraits(tr) {
+                    if !list.contains(&s) {
+                        list.push(s);
+                    }
+                    if self.own_bounds.contains(&(g, tr)) {
+                        self.own_bounds.insert((g, s));
+                    }
+                }
+            }
+            self.trait_bounds.insert(g, list);
+        }
+        // `where I::Item: Named`: `Item` is the associated type of one of
+        // `I`'s traits (or of the one named, `<I as Iterator>::Item`).
+        for (g, name, named, bounds) in std::mem::take(&mut self.pending_proj) {
+            let traits = match named {
+                Some(tr) => std::iter::once(tr)
+                    .chain(self.all_supertraits(tr))
+                    .collect(),
+                None => self.trait_bounds.get(&g).cloned().unwrap_or_default(),
+            };
+            if let Some(decl) = traits.iter().find_map(|tr| self.trait_assoc(*tr, &name)) {
+                let list = self.proj_bounds.entry((g, decl)).or_default();
+                for b in bounds {
+                    if !list.contains(&b) {
+                        list.push(b);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The traits a type is known to implement from bounds: a parameter's,
+    /// and an associated type's (from its trait's declaration and `where`
+    /// clauses), with their supertraits.
+    pub(super) fn bounds_of(&self, ty: &Ty) -> Vec<DefId> {
+        let mut out: Vec<DefId> = match ty {
+            Ty::Param(g) => return self.trait_bounds.get(g).cloned().unwrap_or_default(),
+            Ty::Assoc(base, decl) => {
+                let mut v = self
+                    .assoc_type_bounds
+                    .get(decl)
+                    .cloned()
+                    .unwrap_or_default();
+                if let Ty::Param(g) = &**base {
+                    v.extend(self.proj_bounds.get(&(*g, *decl)).into_iter().flatten());
+                }
+                v
+            }
+            _ => return Vec::new(),
+        };
+        for tr in out.clone() {
+            out.extend(self.all_supertraits(tr));
+        }
+        out.dedup();
+        out
+    }
+
     pub(super) fn method(&self, owner: DefId, name: &str) -> Option<DefId> {
         let find = |parent: DefId| {
             self.methods_of.get(&parent)?.iter().copied().find(|d| {
@@ -580,13 +700,20 @@ impl<'a> Tables<'a> {
                 def.kind == DefKind::Method && def.name == name
             })
         };
-        find(owner).or_else(|| {
-            self.traits_of
-                .get(&owner)
-                .into_iter()
-                .flatten()
-                .find_map(|tr| find(*tr))
-        })
+        find(owner)
+            .or_else(|| {
+                self.traits_of
+                    .get(&owner)
+                    .into_iter()
+                    .flatten()
+                    .find_map(|tr| find(*tr))
+            })
+            // `self.name()` in a trait whose supertrait has `name`.
+            .or_else(|| {
+                (self.res.def(owner).kind == DefKind::Trait)
+                    .then(|| self.all_supertraits(owner).into_iter().find_map(find))
+                    .flatten()
+            })
     }
 }
 
@@ -801,6 +928,19 @@ impl Visitor for Collect<'_, '_> {
                 let own = self.tables.generics(&t.generics);
                 if let Some(tr) = trait_def {
                     self.tables.trait_generics.insert(tr, own.len());
+                    // `trait Greeter: Named`.
+                    let supers: Vec<DefId> = t
+                        .supertraits
+                        .iter()
+                        .filter_map(|b| match b {
+                            ast::GenericBound::Trait { path, .. } => self.tables.path_def(path),
+                            _ => None,
+                        })
+                        .filter(|d| self.tables.res.def(*d).kind == DefKind::Trait)
+                        .collect();
+                    if !supers.is_empty() {
+                        self.tables.supertraits.insert(tr, supers);
+                    }
                 }
                 generics.extend(own);
                 self.ctx.push(Ctx { self_ty, generics });
@@ -819,6 +959,22 @@ impl Visitor for Collect<'_, '_> {
             ast::AssocItemKind::Const { name, ty, .. } => {
                 if let Some(def) = self.tables.named(name) {
                     self.tables.consts.insert(def, (ty.clone(), self.self_ty()));
+                }
+            }
+            // `type Unit: Copy + Display;` in a trait.
+            ast::AssocItemKind::Type {
+                name,
+                bounds,
+                ty: None,
+                ..
+            } => {
+                if let Some(def) = self.tables.named(name)
+                    && self.tables.res.def(def).kind == DefKind::AssocType
+                {
+                    let traits = self.tables.bound_traits(bounds);
+                    if !traits.is_empty() {
+                        self.tables.assoc_type_bounds.insert(def, traits);
+                    }
                 }
             }
             _ => {}

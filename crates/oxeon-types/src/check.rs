@@ -523,6 +523,7 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
         ctx: Vec::new(),
     };
     collect.visit_file(file);
+    tables.close_bounds();
     check_bodies(file, &tables, own_len, None)
 }
 
@@ -588,6 +589,9 @@ pub struct CheckedLibrary {
     trait_impls: Vec<TraitImpl>,
     copy_params: HashSet<DefId>,
     bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
+    supertraits: HashMap<DefId, Vec<DefId>>,
+    proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
+    assoc_type_bounds: HashMap<DefId, Vec<DefId>>,
 }
 
 /// Collects the signatures of the library's module (`items`), resolved as
@@ -603,6 +607,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
     for item in items {
         collect.visit_item(item);
     }
+    tables.close_bounds();
     let mut refs: Vec<(u32, DefId)> = res
         .references
         .iter()
@@ -631,6 +636,9 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
         bound_args: tables.bound_args.clone(),
+        supertraits: tables.supertraits.clone(),
+        proj_bounds: tables.proj_bounds.clone(),
+        assoc_type_bounds: tables.assoc_type_bounds.clone(),
     }
 }
 
@@ -679,6 +687,12 @@ impl Tables<'_> {
         self.copy_params.extend(lib.copy_params.iter().cloned());
         self.bound_args
             .extend(lib.bound_args.iter().map(|(k, v)| (*k, v.clone())));
+        self.supertraits
+            .extend(lib.supertraits.iter().map(|(k, v)| (*k, v.clone())));
+        self.proj_bounds
+            .extend(lib.proj_bounds.iter().map(|(k, v)| (*k, v.clone())));
+        self.assoc_type_bounds
+            .extend(lib.assoc_type_bounds.iter().map(|(k, v)| (*k, v.clone())));
     }
 }
 
@@ -719,6 +733,7 @@ pub fn check_on(
     for item in after {
         collect.visit_item(item);
     }
+    tables.close_bounds();
     check_bodies(file, &tables, own_len, Some(library))
 }
 
@@ -772,8 +787,20 @@ struct Tables<'a> {
     /// Generic parameters bounded by `Fn(A, B) -> C` (or `FnMut`,
     /// `FnOnce`): the argument and result types.
     fn_bounds: HashMap<DefId, (Vec<ast::Ty>, Option<ast::Ty>)>,
-    /// The traits (defined in the file) each generic parameter is bounded by.
+    /// The traits (defined in the file) each generic parameter is bounded by,
+    /// with their supertraits ([`Tables::close_bounds`]).
     trait_bounds: HashMap<DefId, Vec<DefId>>,
+    /// Each trait's supertraits (`trait Greeter: Named`), as written.
+    supertraits: HashMap<DefId, Vec<DefId>>,
+    /// Bounds on a parameter's associated type, from a `where` clause
+    /// (`where I::Item: Named`), by (parameter, associated type).
+    proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
+    /// Bounds on an associated type in its trait (`type Unit: Display`).
+    assoc_type_bounds: HashMap<DefId, Vec<DefId>>,
+    /// `where I::Item: Named` as written, until the bounds on `I` are all
+    /// known: (parameter, associated type's name, the trait if named, the
+    /// bounds).
+    pending_proj: Vec<(DefId, String, Option<DefId>, Vec<DefId>)>,
     /// Bounds a method's `where` puts on its impl's parameters (`impl<T>
     /// Vec<T> { fn concat(&self) where T: Concat }`), by (parameter,
     /// trait): the methods that need them. Calls of the impl's other

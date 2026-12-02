@@ -37,7 +37,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Errors for duplicate definitions and unknown variants or local paths, with suggestions
 - [x] `mod name;` loading other files (`name.ox` or `name/mod.ox`, as in Rust), with diagnostics pointing into the file they're about (`oxeon_compiler::sources`)
 - [x] Crates: a program's dependencies are crates of their own (`crate::` is their root, and each module sees its crate's dependencies by name); in a program loaded from files, a path to an unknown crate is an error (E0433)
-- [ ] Type checking: supertraits, bounds on associated types, `<T as Trait>::Item`, `std`
+- [x] Type checking: supertraits (`trait B: A`, their methods through bounds and default methods, E0277 for a missing supertrait impl), bounds on associated types (in the trait and in `where`), `<T as Trait>::Item`
+- [ ] Conversions through bounds in generic code (`T: Into<i64>`, then `x.into()`): checked, not compiled yet
 - [ ] Resolving names from host bindings and `std`
 - [x] Type checking, first slice: local inference, primitives, structs, enums, tuples, references, arrays, methods and fields on types in the file, binding modes, coercions; unknown (external) types never cause errors
 - [x] Type checking: generic structs, enums and functions are instantiated at each use
@@ -93,7 +94,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
 - [x] The prelude's functions are type-checked as the program uses them (`check_with`): its own functions, then what they name, the methods code generation calls on the types its values have, and the impls of the trait methods it calls for those types
 - [x] Cache the parsed prelude across compiles (parsed once per host prelude, at a place past the program; a small mod's compile from about 10 ms to 6.5 ms)
-- [ ] Cache the resolved prelude too: compiling a mod takes about 6.6 ms, and resolving the prelude is about 3 ms of it (the resolver's state borrows the AST, its imports and globs hold references into it, and the program and prelude share the root module)
+- [x] Cache the resolved prelude too (the library resolved and checked once per process, M9)
 - [x] Text: `&str` (literals in the module's data segment) and the prelude's `String`; `str`, `String` and `char` methods in Oxeon; `format!` filled in by the host from a custom section of messages; text log arguments copied out of the mod's memory; `Debug` for `Vec`s
 - [x] Arrays (`[T; N]`, laid out like tuples): literals, `[x; N]` with constant lengths, bounds-checked indexing, `for` loops, patterns, `Debug`, comparison, `clone`, and `Vec`'s methods
 - [x] Slices (`&[T]`, `&mut [T]`): from `Vec`s and arrays, `&v[a..b]` and `&s[a..b]` with Rust's panics, indexing, `for`, patterns, printing, comparison, `split_at`, `windows`, `chunks`

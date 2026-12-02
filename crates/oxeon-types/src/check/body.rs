@@ -6,8 +6,10 @@ impl Visitor for Bodies<'_, '_> {
     fn visit_item(&mut self, item: &ast::Item) {
         match &item.kind {
             ast::ItemKind::Impl(i) => {
+                let self_ty = impl_self(self.tables, i);
+                self.check_supertraits(i, &self_ty);
                 self.ctx.push(Ctx {
-                    self_ty: impl_self(self.tables, i),
+                    self_ty,
                     generics: self.tables.generics(&i.generics),
                 });
                 visit::walk_item(self, item);
@@ -77,6 +79,38 @@ impl Visitor for Bodies<'_, '_> {
 }
 
 impl Bodies<'_, '_> {
+    /// `impl Greeter for P` needs `P: Named` when `trait Greeter: Named`
+    /// (E0277).
+    fn check_supertraits(&mut self, i: &ast::ImplItem, self_ty: &Ty) {
+        let (Some(tr), Ty::Adt(d, _)) = (
+            i.trait_ref.as_ref().and_then(|t| self.tables.path_def(t)),
+            self_ty,
+        ) else {
+            return;
+        };
+        let res = self.tables.res;
+        for s in self.tables.all_supertraits(tr) {
+            let implemented = res
+                .impls
+                .iter()
+                .any(|imp| imp.self_ty == Some(*d) && imp.trait_ == Some(s))
+                || (Some(s) == self.tables.debug_def && res.debug_types.contains(d));
+            if !implemented {
+                let (ty, name, sub) = (&res.def(*d).name, &res.def(s).name, &res.def(tr).name);
+                let span = i.trait_ref.as_ref().map_or(i.self_ty.span, |t| t.span);
+                self.out.diagnostics.push(
+                    Diagnostic::error(
+                        format!("the trait `{name}` isn't implemented for `{ty}`"),
+                        span,
+                    )
+                    .with_code("E0277")
+                    .with_note(format!("`{sub}` needs `{name}`: `trait {sub}: {name}`"))
+                    .with_help(format!("add `impl {name} for {ty} {{ ... }}`")),
+                );
+            }
+        }
+    }
+
     pub(super) fn check_const(&mut self, ty: &ast::Ty, value: Option<&ast::Expr>) {
         let Some(value) = value else { return };
         let self_ty = self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone());

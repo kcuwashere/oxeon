@@ -408,7 +408,7 @@ impl<A, E, V: FromIterator<A>> FromIterator<Result<A, E>> for Result<V, E> {
 
 /// An iterator that also gives its values from the end, as Rust's
 /// `DoubleEndedIterator`: `rev()` needs one.
-pub trait DoubleEndedIterator {
+pub trait DoubleEndedIterator: Iterator {
     type Item;
     /// The last value, or `None` when there are no more (from either end).
     fn next_back(&mut self) -> Option<Self::Item>;
@@ -417,7 +417,7 @@ pub trait DoubleEndedIterator {
 /// An iterator that knows how many values it has left, as Rust's
 /// `ExactSizeIterator`: `v.iter().len()`. `rev()` on `enumerate`, `zip`,
 /// `take` and `skip` needs one.
-pub trait ExactSizeIterator {
+pub trait ExactSizeIterator: Iterator {
     /// How many values are left.
     fn len(&self) -> usize;
 }

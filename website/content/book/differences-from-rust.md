@@ -34,7 +34,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **`Drop` runs as in Rust, with gaps.** A partly moved value's other fields aren't dropped, a panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
-- **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
+- **No blanket impls** (`impl<T: A> B for T`) or `impl Trait`. Supertraits and bounds on associated types work.
 
 ## Functions and closures
 
@@ -56,7 +56,6 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 - `IntoIterator`: `for` works on your own iterators and the standard collections, but `flat_map`, `flatten` and `from_iter` take iterators, so a `Vec` needs `.into_iter()` there.
 - `unzip`, `cycle`, `eq`/`ne`, `rposition`, and `rev()` on `step_by` and `peekable`.
-- `DoubleEndedIterator` and `ExactSizeIterator` aren't subtraits of `Iterator` (there are no supertraits yet), so a bound says each one it needs: `I: Iterator + DoubleEndedIterator`.
 
 ## Vec
 

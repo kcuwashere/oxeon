@@ -405,14 +405,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Ty::Param(tr) if self.t.res.def(tr).kind == DefKind::Trait => {
                         self.t.method(tr, &method.name)
                     }
-                    // `s.area()` on `T: Shape`: the bound's method.
-                    Ty::Param(g) => self
+                    // `s.area()` on `T: Shape`, or on `I::Item` bounded by
+                    // `Shape`: the bound's method.
+                    Ty::Param(_) | Ty::Assoc(..) => self
                         .t
-                        .trait_bounds
-                        .get(&g)
+                        .bounds_of(&base)
                         .into_iter()
-                        .flatten()
-                        .find_map(|tr| self.t.method(*tr, &method.name)),
+                        .find_map(|tr| self.t.method(tr, &method.name)),
                     _ => None,
                 };
                 match found {

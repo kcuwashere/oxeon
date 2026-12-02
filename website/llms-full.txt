@@ -150,7 +150,7 @@ When the compiler can't compile a function yet, it skips it with a note that say
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Traits: supertraits, blanket implementations (`impl<T: A> B for T`) and `impl Trait`
+- Traits: blanket implementations (`impl<T: A> B for T`) and `impl Trait`
 - Lifetimes in signatures. Until then, references returned from functions or stored in structs are checked conservatively
 - The rest of `std`, such as `HashMap`
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
@@ -1207,9 +1207,16 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call, and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field.
 - `a.cmp(&b)` and `a.partial_cmp(&b)` work for numbers (floats have only `partial_cmp`), `bool`, `char`, text, tuples, `Vec`s, slices and types that derive or implement the traits. `std::cmp::Ordering` has `reverse`, `then`, `then_with` and `is_lt`-style tests; `std::cmp::max` and `min` pick one of two values.
 
+### Supertraits and bounds on associated types
+
+- `trait Greeter: Named { .. }` makes `Named` a supertrait: a type implementing `Greeter` must implement `Named` too, `Greeter`'s default methods can call `Named`'s (`self.name()`), and a `T: Greeter` bound gives `Named`'s methods and satisfies `T: Named`.
+- An associated type can be bounded in its trait (`type Unit: Copy + fmt::Display;`) or in a `where` clause (`where I::Item: Named`, `where <I as Iterator>::Item: fmt::Display`): values of that type then have the bound's methods and print with `{}`.
+- `<I as Iterator>::Item` names an associated type with the trait spelled out.
+- `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
+
 ### Not yet
 
-Supertraits, blanket implementations (`impl<T: A> B for T`), `impl Trait`, bounds on associated types (`where T::Item: Copy`) and `<T as Trait>::Item` are planned.
+Blanket implementations (`impl<T: A> B for T`) and `impl Trait` are planned. A conversion through a bound (`fn f<T: Into<i64>>(x: T) -> i64 { x.into() }`) type-checks but doesn't compile yet.
 
 ## Standard library
 
@@ -2291,6 +2298,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- Supertraits: `trait Greeter: Named`, with `Named`'s methods through a `T: Greeter` bound and in `Greeter`'s default methods, and an error for an impl of `Greeter` without one of `Named`. `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust.
+- Bounds on associated types, in their trait (`type Unit: Display;`) and in `where` clauses (`where I::Item: Named`), and `<I as Iterator>::Item`.
 - Faster compiles: the standard library is resolved and type-checked once per process instead of with every program (each of its functions the first time a program uses it), so a small program compiles more than three times as fast (2.2 ms instead of 8 ms in one measurement). The first compile in a process is no slower.
 - A program's own items may have the names of the standard library's (`String`, `drop`, `Range`, ...): they shadow the library's, as Rust's prelude names are shadowed, where they used to be an error. The library is now a crate of its own.
 - The compiler finds what it needs in the standard library by `#[lang = ".."]` attributes on the library's items, and its built-in functions by `#[intrinsic]` declarations, not by their names. A program can't take one over: marking its own item with a lang item the library has is an error.
@@ -5661,7 +5670,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 - **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **`Drop` runs as in Rust, with gaps.** A partly moved value's other fields aren't dropped, a panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
-- **No supertraits** (`trait B: A`), blanket impls (`impl<T: A> B for T`), `impl Trait`, or bounds on associated types (`where T::Item: Copy`).
+- **No blanket impls** (`impl<T: A> B for T`) or `impl Trait`. Supertraits and bounds on associated types work.
 
 ### Functions and closures
 
@@ -5683,7 +5692,6 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 - `IntoIterator`: `for` works on your own iterators and the standard collections, but `flat_map`, `flatten` and `from_iter` take iterators, so a `Vec` needs `.into_iter()` there.
 - `unzip`, `cycle`, `eq`/`ne`, `rposition`, and `rev()` on `step_by` and `peekable`.
-- `DoubleEndedIterator` and `ExactSizeIterator` aren't subtraits of `Iterator` (there are no supertraits yet), so a bound says each one it needs: `I: Iterator + DoubleEndedIterator`.
 
 ### Vec
 

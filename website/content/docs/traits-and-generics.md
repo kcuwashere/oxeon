@@ -168,6 +168,13 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call, and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field.
 - `a.cmp(&b)` and `a.partial_cmp(&b)` work for numbers (floats have only `partial_cmp`), `bool`, `char`, text, tuples, `Vec`s, slices and types that derive or implement the traits. `std::cmp::Ordering` has `reverse`, `then`, `then_with` and `is_lt`-style tests; `std::cmp::max` and `min` pick one of two values.
 
+## Supertraits and bounds on associated types
+
+- `trait Greeter: Named { .. }` makes `Named` a supertrait: a type implementing `Greeter` must implement `Named` too, `Greeter`'s default methods can call `Named`'s (`self.name()`), and a `T: Greeter` bound gives `Named`'s methods and satisfies `T: Named`.
+- An associated type can be bounded in its trait (`type Unit: Copy + fmt::Display;`) or in a `where` clause (`where I::Item: Named`, `where <I as Iterator>::Item: fmt::Display`): values of that type then have the bound's methods and print with `{}`.
+- `<I as Iterator>::Item` names an associated type with the trait spelled out.
+- `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
+
 ## Not yet
 
-Supertraits, blanket implementations (`impl<T: A> B for T`), `impl Trait`, bounds on associated types (`where T::Item: Copy`) and `<T as Trait>::Item` are planned.
+Blanket implementations (`impl<T: A> B for T`) and `impl Trait` are planned. A conversion through a bound (`fn f<T: Into<i64>>(x: T) -> i64 { x.into() }`) type-checks but doesn't compile yet.
