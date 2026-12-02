@@ -4,9 +4,9 @@
 
 Oxeon's crates share one version. The VS Code extension has its own; each release below says which extension version goes with it. Install a release with `cargo add oxeon@<version>` and `cargo install oxeon-cli --version <version>`.
 
-## 0.0.13 (VS Code extension 0.0.12)
+## Unreleased
 
-A security release: upgrade if your game loads mods compiled ahead of time (`.wasm`) from anyone you don't trust.
+Merged, not yet released:
 
 - Security: the layouts the game copies values by are checked once, when a mod loads, into a type (`oxeon_compiler::layout::Layouts`) that the code copying values takes, with views of bytes checked to be the right size: none of it can be handed unchecked layouts or bytes. This closes two gaps in the checks of a mod compiled ahead of time: two different layouts with one name (one was checked, the other used, and could contain itself), and layouts nesting wide, which made the game take forever to load the mod. Layouts with a field of an unknown type are refused too.
 - **Breaking:** `ModType::value` takes the mod's `&Layouts` and returns an `Option` (`None` if the bytes are too few), and `ModTypes::layouts` returns `Option<&Layouts>`.
