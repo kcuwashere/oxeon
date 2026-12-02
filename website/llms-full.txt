@@ -2122,7 +2122,7 @@ The function uses something that type-checks but that code generation doesn't su
 |---|---|
 | `the mod ran out of fuel (it ran too long)` | A loop that doesn't end, or too much work in one call. Split work across frames, or raise `RuntimeConfig::fuel_per_instance` |
 | `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
-| `panicked: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`) |
+| `panicked at src/main.ox:4:13: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`), at that call |
 | `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
 | `stack overflow: the calls go too deep` | Recursion that doesn't stop |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
@@ -2308,6 +2308,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `#[track_caller]`: a panic in `unwrap`, `expect`, `unwrap_err` or `expect_err` says where it was called (`panicked at src/main.ox:4:13: ..`), and so does one in a program's own `#[track_caller]` function, through the ones it calls.
 - `rev()` on `step_by` (of an iterator that knows its length, as in Rust) and on `peekable`: `(0..10).step_by(3).rev()` is 9, 6, 3, 0.
 - Widths and precisions from arguments in format strings: `{:1$}`, `{:w$}`, `{:.p$}` and `{:.*}` (which takes the precision, then the value, as in Rust), for numbers, text, `char` and `bool`.
 - Open-ended ranges are iterators: `for i in 5..`, `(1..).take(3)`, `(0u64..).step_by(2)`. Past the type's largest value it wraps, as all integer arithmetic does.

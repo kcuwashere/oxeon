@@ -43,6 +43,7 @@ impl<T> Option<T> {
     /// Whether this is `None`.
     pub fn is_none(&self) -> bool { match self { Some(_) => false, None => true } }
     /// The value; stops the mod (traps) if this is `None`.
+    #[track_caller]
     pub fn unwrap(self) -> T { match self { Some(v) => v, None => panic!("called `Option::unwrap()` on a `None` value") } }
     /// The value, or `default` if this is `None`.
     pub fn unwrap_or(self, default: T) -> T { match self { Some(v) => v, None => default } }
@@ -63,6 +64,7 @@ impl<T> Option<T> {
     /// This, or `f()` if this is `None`.
     pub fn or_else<F: FnOnce() -> Option<T>>(self, f: F) -> Option<T> { match self { Some(v) => Some(v), None => f() } }
     /// The value; stops the program with `message` if this is `None`.
+    #[track_caller]
     pub fn expect(self, message: &str) -> T { match self { Some(v) => v, None => panic!("{}", message) } }
     /// `f(value)`, or `default()` if this is `None`.
     pub fn map_or_else<U, D: FnOnce() -> U, F: FnOnce(T) -> U>(self, default: D, f: F) -> U { match self { Some(v) => f(v), None => default() } }
@@ -156,12 +158,15 @@ impl<T, E> Result<T, E> {
     /// Whether this is `Err`.
     pub fn is_err(&self) -> bool { match self { Ok(_) => false, Err(_) => true } }
     /// The value; stops the mod (traps) if this is `Err`.
+    #[track_caller]
     pub fn unwrap(self) -> T { match self { Ok(v) => v, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
     /// The value, or `default` if this is `Err`.
     pub fn unwrap_or(self, default: T) -> T { match self { Ok(v) => v, Err(_) => default } }
     /// The error; stops the mod (traps) if this is `Ok`.
+    #[track_caller]
     pub fn unwrap_err(self) -> E { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
     /// The error; stops the mod with `message` if this is `Ok`.
+    #[track_caller]
     pub fn expect_err(self, message: &str) -> E { match self { Ok(_) => panic!("{}", message), Err(e) => e } }
     /// The value as an `Option`, dropping the error.
     pub fn ok(self) -> Option<T> { match self { Ok(v) => Some(v), Err(_) => None } }
@@ -217,6 +222,7 @@ impl<T, E> Result<T, E> {
 impl<T, E: crate::std::fmt::Debug> Result<T, E> {
     /// The value; stops the program with `message: {error:?}` if this is
     /// `Err`, as Rust says it.
+    #[track_caller]
     pub fn expect(self, message: &str) -> T { match self { Ok(v) => v, Err(e) => panic!("{}: {:?}", message, e) } }
 }
 

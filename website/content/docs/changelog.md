@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `#[track_caller]`: a panic in `unwrap`, `expect`, `unwrap_err` or `expect_err` says where it was called (`panicked at src/main.ox:4:13: ..`), and so does one in a program's own `#[track_caller]` function, through the ones it calls.
 - `rev()` on `step_by` (of an iterator that knows its length, as in Rust) and on `peekable`: `(0..10).step_by(3).rev()` is 9, 6, 3, 0.
 - Widths and precisions from arguments in format strings: `{:1$}`, `{:w$}`, `{:.p$}` and `{:.*}` (which takes the precision, then the value, as in Rust), for numbers, text, `char` and `bool`.
 - Open-ended ranges are iterators: `for i in 5..`, `(1..).take(3)`, `(0u64..).step_by(2)`. Past the type's largest value it wraps, as all integer arithmetic does.

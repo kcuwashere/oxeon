@@ -335,6 +335,7 @@ pub fn generate_with(
     let (bodies, compiled, imports, command_components, log_sites, table, indirect_types, strings) = loop {
         let calls = RefCell::new(Instances {
             res,
+            own_len,
             keys: Vec::new(),
             index: HashMap::default(),
             generic: generic_fns.keys().copied().collect(),
@@ -414,7 +415,7 @@ pub fn generate_with(
                     c.reports_err = true;
                     Ok(c)
                 }
-                Callee::Fn(def) => match generic_fns.get(&def) {
+                Callee::Fn(def) | Callee::Tracked(def, _) => match generic_fns.get(&def) {
                     Some(g) => {
                         let subst: HashMap<DefId, Ty> = g
                             .params
@@ -439,7 +440,19 @@ pub fn generate_with(
                         .clone()),
                 },
             };
-            match candidate.and_then(|c| compile_fn(&c, cx, &lcx, &calls).map(|f| (c, f))) {
+            // A `#[track_caller]` instance: its call site, for its panics,
+            // and a name of its own.
+            let caller = match key.0 {
+                Callee::Tracked(_, at) => Some(at),
+                _ => None,
+            };
+            let candidate = candidate.map(|mut c| {
+                if let Some(at) = caller {
+                    c.export_name = format!("{} @{}", c.export_name, at.start);
+                }
+                c
+            });
+            match candidate.and_then(|c| compile_fn(&c, cx, &lcx, &calls, caller).map(|f| (c, f))) {
                 Ok((c, f)) => {
                     compiled.push(c);
                     bodies.push(f);
@@ -680,7 +693,7 @@ pub fn generate_with(
         .collect();
     for ((callee, args), reason) in &skipped {
         let def = match callee {
-            Callee::Fn(def) => def,
+            Callee::Fn(def) | Callee::Tracked(def, _) => def,
             Callee::System(def) => {
                 notes.push(Diagnostic::note(
                     format!(
@@ -1841,6 +1854,9 @@ enum Callee {
     /// A function returning `Result<(), E>`, compiled as the system the
     /// host calls: it returns nothing, and reports an `Err`.
     System(DefId),
+    /// A `#[track_caller]` function, for the call at this place in the
+    /// program: its panics say they're there.
+    Tracked(DefId, oxeon_diagnostics::Span),
 }
 
 /// The functions in the module, in function-index order. Generic functions
@@ -1848,6 +1864,8 @@ enum Callee {
 /// needs it.
 struct Instances<'r> {
     res: &'r Resolution,
+    /// Where the program's own code ends.
+    own_len: usize,
     keys: Vec<Key>,
     index: HashMap<Key, u32>,
     /// Functions compiled per set of type arguments.
@@ -1976,7 +1994,7 @@ impl Instances<'_> {
                     self.res.def(m).name
                 ));
             }
-            slots.push(self.callee(m, std::slice::from_ref(ty))?);
+            slots.push(self.callee(m, std::slice::from_ref(ty), None)?);
         }
         let base = self.table.len() as u32;
         self.table.extend(slots);
@@ -1996,7 +2014,7 @@ impl Instances<'_> {
                         d.name
                     ));
                 }
-                self.callee(*def, args)?
+                self.callee(*def, args, None)?
             }
             Ty::Closure(id, generics) => {
                 let key = (Callee::ClosurePointer(*id), generics.clone());
@@ -2139,11 +2157,22 @@ impl Instances<'_> {
         }
     }
 
-    /// The function index to call for `def` with `args`.
-    fn callee(&mut self, def: DefId, args: &[Ty]) -> Result<u32> {
+    /// The function index to call for `def` with `args`, called at `at`
+    /// (the call site that a `#[track_caller]` function reports, if any).
+    fn callee(
+        &mut self,
+        def: DefId,
+        args: &[Ty],
+        at: Option<oxeon_diagnostics::Span>,
+    ) -> Result<u32> {
         let (def, args) = self.resolve_trait_method(def, args);
         let args = &args[..];
-        let key = (Callee::Fn(def), args.to_vec());
+        let key = match at {
+            Some(at) if self.res.track_caller.contains(&def) => {
+                (Callee::Tracked(def, at), args.to_vec())
+            }
+            _ => (Callee::Fn(def), args.to_vec()),
+        };
         let not_compiled = || {
             format!(
                 "calls `{}`, which isn't compiled yet",
@@ -2157,7 +2186,8 @@ impl Instances<'_> {
             return Ok(i);
         }
         if !args.is_empty() && self.generic.contains(&def)
-            || args.is_empty() && self.on_demand.contains(&def)
+            || args.is_empty()
+                && (self.on_demand.contains(&def) || matches!(key.0, Callee::Tracked(..)))
         {
             return Ok(self.add(key));
         }
@@ -2165,18 +2195,30 @@ impl Instances<'_> {
     }
 }
 
-/// Lowers a candidate to MIR and compiles that.
+/// Lowers a candidate to MIR and compiles that. `caller`: for a
+/// `#[track_caller]` instance, the call site its panics report.
 fn compile_fn(
     c: &Candidate,
     cx: &oxeon_mir::Context,
     lcx: &LayoutCx,
     calls: &RefCell<Instances>,
+    caller: Option<oxeon_diagnostics::Span>,
+) -> Result<emit::Emitted> {
+    oxeon_mir::build::for_caller(caller, || compile_fn_body(c, cx, lcx, calls, caller))
+}
+
+fn compile_fn_body(
+    c: &Candidate,
+    cx: &oxeon_mir::Context,
+    lcx: &LayoutCx,
+    calls: &RefCell<Instances>,
+    caller: Option<oxeon_diagnostics::Span>,
 ) -> Result<emit::Emitted> {
     let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
     if let Some(id) = c.closure {
         let mut mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
         oxeon_mir::passes::lower(cx, &mut mir)?;
-        return emit::function(&mir, &reprs, c.ret, lcx, calls);
+        return emit::function(&mir, &reprs, c.ret, lcx, calls, caller);
     }
     let item = c.item.expect("functions have items");
     let body = item.body.as_ref().expect("candidates have bodies");
@@ -2194,7 +2236,7 @@ fn compile_fn(
         oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?
     };
     oxeon_mir::passes::lower(cx, &mut mir)?;
-    emit::function(&mir, &reprs, c.ret, lcx, calls)
+    emit::function(&mir, &reprs, c.ret, lcx, calls, caller)
 }
 
 /// A closure body, compiled as a function: its environment (the closure

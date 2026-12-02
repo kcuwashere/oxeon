@@ -102,6 +102,9 @@ enum Access {
 }
 
 pub(crate) struct Emitter<'g, 'r> {
+    /// For a `#[track_caller]` instance: its call site, which the
+    /// `#[track_caller]` functions it calls report too.
+    caller: Option<oxeon_diagnostics::Span>,
     body: &'g Body,
     lcx: &'g LayoutCx<'g>,
     calls: &'g RefCell<Instances<'r>>,
@@ -130,8 +133,10 @@ pub(crate) fn function<'r>(
     ret: RetRepr,
     lcx: &LayoutCx,
     calls: &RefCell<Instances<'r>>,
+    caller: Option<oxeon_diagnostics::Span>,
 ) -> Result<Emitted> {
     let mut e = Emitter {
+        caller,
         body,
         lcx,
         calls,
@@ -692,7 +697,14 @@ impl Emitter<'_, '_> {
                 dest,
                 target,
             } => {
-                let index = self.calls.borrow_mut().callee(*func, type_args)?;
+                // The call site a `#[track_caller]` function reports: this
+                // one in the program, or the one this instance was called at.
+                let site = block.terminator_span;
+                let at = self.caller.or_else(|| {
+                    ((site.start as usize) < self.calls.borrow().own_len && site.end > site.start)
+                        .then_some(site)
+                });
+                let index = self.calls.borrow_mut().callee(*func, type_args, at)?;
                 self.call(index, args, dest)?;
                 match target {
                     Some(t) => self.branch(x, *t)?,
