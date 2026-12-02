@@ -1,3 +1,8 @@
+# Text files are checked out with LF line endings everywhere, Windows
+# included: tests compare generated files (the library's `*.gen.ox`, the
+# website) with what the generators write, byte for byte.
+* text=auto eol=lf
+
 # GitHub's Linguist maps `.ox` to the Ox econometrics language, and doesn't
 # know Oxeon yet (it only adds languages with wide public usage). Oxeon is a
 # Rust subset, so Rust highlighting is the closest fit for .ox files on GitHub.
