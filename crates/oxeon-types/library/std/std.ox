@@ -187,6 +187,12 @@ pub mod std {
             used: usize,
         }
 
+        impl<K, V> crate::Default for HashMap<K, V> {
+            fn default() -> HashMap<K, V> {
+                HashMap::new()
+            }
+        }
+
         impl<K, V> HashMap<K, V> {
             /// An empty map.
             pub fn new() -> HashMap<K, V> {
@@ -601,6 +607,12 @@ pub mod std {
             map: HashMap<T, bool>,
         }
 
+        impl<T> crate::Default for HashSet<T> {
+            fn default() -> HashSet<T> {
+                HashSet::new()
+            }
+        }
+
         impl<T> HashSet<T> {
             /// An empty set.
             pub fn new() -> HashSet<T> {
@@ -819,11 +831,37 @@ pub mod std {
         pub use crate::{Shl, ShlAssign, Shr, ShrAssign, Neg, Not, Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, RangeBounds};
         pub use crate::Drop;
     }
-    /// Values' memory: `drop` and `forget`.
+    /// Values' memory: `drop`, `forget`, `swap`, `replace` and `take`.
     pub mod mem {
         pub use crate::drop;
         /// Takes `t` without dropping it: its `drop` never runs.
         pub fn forget<T>(t: T) { crate::__forget(t); }
+        /// Swaps the values behind `a` and `b`.
+        pub fn swap<T>(a: &mut T, b: &mut T) {
+            let pa: usize = crate::__reinterpret::<&mut T, usize>(a);
+            let pb: usize = crate::__reinterpret::<&mut T, usize>(b);
+            let ta: T = crate::__read(pa);
+            let tb: T = crate::__read(pb);
+            crate::__write(pa, tb);
+            crate::__write(pb, ta);
+        }
+        /// Puts `src` behind `dest`, and gives back what was there.
+        pub fn replace<T>(dest: &mut T, src: T) -> T {
+            let at: usize = crate::__reinterpret::<&mut T, usize>(dest);
+            let old: T = crate::__read(at);
+            crate::__write(at, src);
+            old
+        }
+        /// How many bytes a `T` takes (on wasm32, as Oxeon lays it out).
+        pub fn size_of<T>() -> usize { crate::__size_of::<T>() }
+        /// The alignment a `T` needs, in bytes.
+        pub fn align_of<T>() -> usize { crate::__align_of::<T>() }
+        /// How many bytes `value` takes.
+        pub fn size_of_val<T>(value: &T) -> usize { crate::__size_of::<T>() }
+        /// Takes the value behind `dest`, leaving its default.
+        pub fn take<T: crate::Default>(dest: &mut T) -> T {
+            replace(dest, T::default())
+        }
     }
     /// `drop_in_place`, what a value going out of scope calls.
     pub mod ptr {
@@ -847,6 +885,8 @@ pub mod std {
         pub use crate::From;
         pub use crate::Into;
         pub use crate::{TryFrom, TryInto};
+        /// Its argument, unchanged.
+        pub fn identity<T>(x: T) -> T { x }
     }
 
     /// Errors: the `Error` trait, and `Box<dyn Error>`, which holds any
@@ -1083,6 +1123,187 @@ pub mod std {
         }
     }
 
+    /// Spans of time: `Duration`.
+    pub mod time {
+        /// A span of time, to the nanosecond (Rust's `Duration`).
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
+        pub struct Duration {
+            secs: u64,
+            nanos: u32,
+        }
+
+        impl Duration {
+            /// No time.
+            pub const ZERO: Duration = Duration { secs: 0, nanos: 0 };
+            /// The longest `Duration`.
+            pub const MAX: Duration = Duration { secs: u64::MAX, nanos: 999_999_999 };
+            /// One second.
+            pub const SECOND: Duration = Duration { secs: 1, nanos: 0 };
+            /// One millisecond.
+            pub const MILLISECOND: Duration = Duration { secs: 0, nanos: 1_000_000 };
+
+            /// `secs` seconds and `nanos` nanoseconds (which may be more than a
+            /// second).
+            pub fn new(secs: u64, nanos: u32) -> Duration {
+                let extra = (nanos / 1_000_000_000) as u64;
+                match secs.checked_add(extra) {
+                    Some(s) => Duration { secs: s, nanos: nanos % 1_000_000_000 },
+                    None => panic!("overflow in Duration::new"),
+                }
+            }
+            pub fn from_secs(secs: u64) -> Duration { Duration { secs: secs, nanos: 0 } }
+            pub fn from_millis(millis: u64) -> Duration {
+                Duration { secs: millis / 1000, nanos: ((millis % 1000) * 1_000_000) as u32 }
+            }
+            pub fn from_micros(micros: u64) -> Duration {
+                Duration { secs: micros / 1_000_000, nanos: ((micros % 1_000_000) * 1000) as u32 }
+            }
+            pub fn from_nanos(nanos: u64) -> Duration {
+                Duration { secs: nanos / 1_000_000_000, nanos: (nanos % 1_000_000_000) as u32 }
+            }
+            /// A number of seconds with a fraction; panics if it's negative,
+            /// not finite or too large.
+            pub fn from_secs_f64(secs: f64) -> Duration {
+                if !(secs >= 0.0) || secs >= 18446744073709551616.0 {
+                    panic!("cannot convert float seconds to Duration: value is negative or too big")
+                }
+                let whole = secs.trunc();
+                let nanos = ((secs - whole) * 1_000_000_000.0).round();
+                Duration::new(whole as u64, nanos as u32)
+            }
+            pub fn from_secs_f32(secs: f32) -> Duration { Duration::from_secs_f64(secs as f64) }
+
+            pub fn is_zero(&self) -> bool { self.secs == 0 && self.nanos == 0 }
+            pub fn as_secs(&self) -> u64 { self.secs }
+            pub fn as_secs_f64(&self) -> f64 { self.secs as f64 + self.nanos as f64 / 1_000_000_000.0 }
+            pub fn as_secs_f32(&self) -> f32 { self.as_secs_f64() as f32 }
+            pub fn subsec_millis(&self) -> u32 { self.nanos / 1_000_000 }
+            pub fn subsec_micros(&self) -> u32 { self.nanos / 1000 }
+            pub fn subsec_nanos(&self) -> u32 { self.nanos }
+
+            pub fn checked_add(self, other: Duration) -> Option<Duration> {
+                let mut nanos = self.nanos + other.nanos;
+                let mut carry = 0;
+                if nanos >= 1_000_000_000 {
+                    nanos -= 1_000_000_000;
+                    carry = 1;
+                }
+                match self.secs.checked_add(other.secs) {
+                    Some(s) => match s.checked_add(carry) {
+                        Some(s) => Some(Duration { secs: s, nanos: nanos }),
+                        None => None,
+                    },
+                    None => None,
+                }
+            }
+            pub fn checked_sub(self, other: Duration) -> Option<Duration> {
+                if self < other {
+                    return None;
+                }
+                if self.nanos >= other.nanos {
+                    Some(Duration { secs: self.secs - other.secs, nanos: self.nanos - other.nanos })
+                } else {
+                    Some(Duration {
+                        secs: self.secs - other.secs - 1,
+                        nanos: self.nanos + 1_000_000_000 - other.nanos,
+                    })
+                }
+            }
+            pub fn saturating_add(self, other: Duration) -> Duration {
+                match self.checked_add(other) { Some(d) => d, None => Duration::MAX }
+            }
+            pub fn saturating_sub(self, other: Duration) -> Duration {
+                match self.checked_sub(other) { Some(d) => d, None => Duration::ZERO }
+            }
+            pub fn mul_f64(self, rhs: f64) -> Duration { Duration::from_secs_f64(self.as_secs_f64() * rhs) }
+            pub fn mul_f32(self, rhs: f32) -> Duration { Duration::from_secs_f64(self.as_secs_f64() * rhs as f64) }
+            pub fn div_f64(self, rhs: f64) -> Duration { Duration::from_secs_f64(self.as_secs_f64() / rhs) }
+            pub fn div_f32(self, rhs: f32) -> Duration { Duration::from_secs_f64(self.as_secs_f64() / rhs as f64) }
+        }
+
+        impl crate::Add for Duration {
+            type Output = Duration;
+            fn add(self, other: Duration) -> Duration {
+                match self.checked_add(other) {
+                    Some(d) => d,
+                    None => panic!("overflow when adding durations"),
+                }
+            }
+        }
+
+        impl crate::Sub for Duration {
+            type Output = Duration;
+            fn sub(self, other: Duration) -> Duration {
+                match self.checked_sub(other) {
+                    Some(d) => d,
+                    None => panic!("overflow when subtracting durations"),
+                }
+            }
+        }
+
+        impl crate::AddAssign for Duration {
+            fn add_assign(&mut self, other: Duration) { *self = *self + other; }
+        }
+
+        impl crate::SubAssign for Duration {
+            fn sub_assign(&mut self, other: Duration) { *self = *self - other; }
+        }
+
+        impl crate::Mul<u32> for Duration {
+            type Output = Duration;
+            fn mul(self, rhs: u32) -> Duration {
+                let total = self.nanos as u64 * rhs as u64;
+                match self.secs.checked_mul(rhs as u64) {
+                    Some(s) => match s.checked_add(total / 1_000_000_000) {
+                        Some(s) => Duration { secs: s, nanos: (total % 1_000_000_000) as u32 },
+                        None => panic!("overflow when multiplying duration by scalar"),
+                    },
+                    None => panic!("overflow when multiplying duration by scalar"),
+                }
+            }
+        }
+
+        impl crate::Div<u32> for Duration {
+            type Output = Duration;
+            fn div(self, rhs: u32) -> Duration {
+                if rhs == 0 {
+                    panic!("divide by zero error when dividing duration by scalar")
+                }
+                let secs = self.secs / rhs as u64;
+                let carry = self.secs - secs * rhs as u64;
+                let nanos = (carry * 1_000_000_000 + self.nanos as u64) / rhs as u64;
+                Duration { secs: secs, nanos: nanos as u32 }
+            }
+        }
+
+        /// `int`, then `frac` (of `digits` digits) without its trailing
+        /// zeros, then `unit`: Rust's `Debug` for durations.
+        fn decimal(f: &mut super::fmt::Formatter, int: u64, frac: u32, digits: u32, unit: &str) -> super::fmt::Result {
+            if frac == 0 {
+                return write!(f, "{}{}", int, unit);
+            }
+            let mut text = format!("{:0w$}", frac, w = digits as usize);
+            while text.ends_with('0') {
+                text.pop();
+            }
+            write!(f, "{}.{}{}", int, text, unit)
+        }
+
+        impl super::fmt::Debug for Duration {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if self.secs > 0 {
+                    decimal(f, self.secs, self.nanos, 9, "s")
+                } else if self.nanos >= 1_000_000 {
+                    decimal(f, (self.nanos / 1_000_000) as u64, self.nanos % 1_000_000, 6, "ms")
+                } else if self.nanos >= 1000 {
+                    decimal(f, (self.nanos / 1000) as u64, self.nanos % 1000, 3, "µs")
+                } else {
+                    write!(f, "{}ns", self.nanos)
+                }
+            }
+        }
+    }
+
     /// The running program: `exit`.
     pub mod process {
         /// Ends the program now, with `code` as its exit status, as Rust's
@@ -1095,6 +1316,43 @@ pub mod std {
 
     /// Comparing: `Ordering`, what `cmp` and `partial_cmp` return.
     pub mod cmp {
+        /// A value that sorts the other way round: `v.sort_by_key(|x|
+        /// Reverse(*x))` sorts from largest to smallest.
+        #[derive(Debug, Clone, Copy)]
+        pub struct Reverse<T>(pub T);
+
+        impl<T: PartialEq> PartialEq for Reverse<T> {
+            fn eq(&self, other: &Reverse<T>) -> bool {
+                self.0 == other.0
+            }
+        }
+
+        impl<T: PartialOrd> PartialOrd for Reverse<T> {
+            fn partial_cmp(&self, other: &Reverse<T>) -> Option<Ordering> {
+                if other.0 < self.0 {
+                    Some(Ordering::Less)
+                } else if other.0 > self.0 {
+                    Some(Ordering::Greater)
+                } else if other.0 == self.0 {
+                    Some(Ordering::Equal)
+                } else {
+                    None
+                }
+            }
+        }
+
+        impl<T: Ord> Ord for Reverse<T> {
+            fn cmp(&self, other: &Reverse<T>) -> Ordering {
+                if other.0 < self.0 {
+                    Ordering::Less
+                } else if other.0 > self.0 {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            }
+        }
+
         /// How one value compares with another.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         #[lang = "ordering"]

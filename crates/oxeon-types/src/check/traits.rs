@@ -183,6 +183,73 @@ impl<'a> Tables<'a> {
 }
 
 impl<'t, 'a> FnCx<'t, 'a> {
+    /// `Cfg::default` where `Cfg` has no `default` of its own: the trait
+    /// function a blanket impl gives it (`impl<T> Default for T`), if the
+    /// type has the trait, with the type as `Self`.
+    pub(super) fn blanket_assoc_fn(&mut self, p: &ast::Path) -> Option<(DefId, Ty)> {
+        let [.., ty_seg, name] = p.segments.as_slice() else {
+            return None;
+        };
+        if self.t.res.use_at(name.ident.span.start).is_some() {
+            return None;
+        }
+        let owner = self.t.res.use_at(ty_seg.ident.span.start)?;
+        let self_ty = match self.t.res.def(owner).kind {
+            DefKind::Struct | DefKind::Enum => {
+                let n = self.t.adt_generics.get(&owner).map_or(0, Vec::len);
+                let args = (0..n).map(|_| self.fresh(VarKind::General)).collect();
+                Ty::Adt(owner, args)
+            }
+            DefKind::Primitive => {
+                let name = self.t.res.def(owner).name.as_str();
+                match name {
+                    "f32" => Ty::Float(FloatTy::F32),
+                    "f64" => Ty::Float(FloatTy::F64),
+                    "bool" => Ty::Bool,
+                    "char" => Ty::Char,
+                    n => Ty::Int(IntTy::from_name(n)?),
+                }
+            }
+            _ => return None,
+        };
+        let (tr, m) = self.t.trait_impls.iter().find_map(|imp| {
+            let Ty::Param(g) = &imp.self_ty else {
+                return None;
+            };
+            if !imp.generics.contains(g) {
+                return None;
+            }
+            let m = self.t.method(imp.trait_, &name.ident.name)?;
+            Some((imp.trait_, m))
+        })?;
+        self.implements(&self_ty, tr, 0).then_some((m, self_ty))
+    }
+
+    /// Whether `ty` has a default: numbers, `bool`, `char`, `()`, tuples of
+    /// them, types that derive `Default` or implement it, and generic types
+    /// bounded by it.
+    pub(super) fn defaultable(&self, ty: &Ty) -> bool {
+        let default = self.t.res.lang(LangItem::Default);
+        match self.deep(ty) {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit => true,
+            Ty::Infer(_) | Ty::Unknown | Ty::Never => true,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.defaultable(t)),
+            Ty::Adt(d, _) => {
+                self.t.res.default_types.contains(&d)
+                    || self
+                        .t
+                        .res
+                        .impls
+                        .iter()
+                        .any(|i| i.self_ty == Some(d) && i.trait_.is_some() && i.trait_ == default)
+            }
+            t @ (Ty::Param(_) | Ty::Assoc(..)) => {
+                default.is_some_and(|d| self.t.bounds_of(&t).contains(&d))
+            }
+            _ => false,
+        }
+    }
+
     /// The method `name` of a blanket impl (`impl<T: Display> Shout for
     /// T`) whose bounds `ty` meets.
     pub(super) fn blanket_method(&self, ty: &Ty, name: &str) -> Option<DefId> {
@@ -222,6 +289,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
             return false;
         }
         let ty = self.deep(ty);
+        // `Default`: what has a default (the library's blanket impl gives
+        // the built-in ones, but not to every type).
+        if self.t.res.lang(LangItem::Default) == Some(tr) {
+            return self.defaultable(&ty);
+        }
         let kind = if Some(tr) == self.t.debug_def {
             Some(format::Kind::Debug)
         } else if Some(tr) == self.t.display_def {

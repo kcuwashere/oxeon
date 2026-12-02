@@ -1236,12 +1236,12 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 158 everyday uses of Rust's standard library, **126 work** today. The test suite checks each one, so this table is always current:
+Of 158 everyday uses of Rust's standard library, **138 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
-| `Option` | 10 of 11 |
-| `Result` | 5 of 6 |
+| `Option` | 11 of 11 |
+| `Result` | 6 of 6 |
 | `Vec` and slices | 22 of 23 |
 | `str` | 17 of 17 |
 | `String` | 11 of 11 |
@@ -1249,11 +1249,11 @@ Of 158 everyday uses of Rust's standard library, **126 work** today. The test su
 | Numbers | 19 of 19 |
 | Iterators | 19 of 25 |
 | Collections | 2 of 9 |
-| `std::mem` | 0 of 4 |
-| `std::cmp` | 4 of 5 |
+| `std::mem` | 4 of 4 |
+| `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 1 of 5 |
-| `Default` and other traits | 3 of 9 |
-| `std::time` | 0 of 1 |
+| `Default` and other traits | 7 of 9 |
+| `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
 
@@ -1264,8 +1264,7 @@ What's missing in each area, and the order it comes in, is in the [standard libr
 `Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`) have Rust's methods:
 
 - `Option`: `is_some`, `is_none`, `is_some_and`, `is_none_or`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `map`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `xor`, `filter`, `zip`, `ok_or`, `ok_or_else`, `as_ref`, `as_mut`, `take`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `inspect`, `iter`, `iter_mut`, `into_iter` (and `for x in option`), `flatten`, `copied`, `cloned` and `transpose`.
-- `Result`: `is_ok`, `is_err`, `is_ok_and`, `is_err_and`, `unwrap`, `expect` (`message: {error:?}`, as Rust), `unwrap_err`, `expect_err`, `unwrap_or`, `unwrap_or_else`, `ok`, `err`, `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `as_ref`, `as_mut`, `inspect`, `inspect_err`, `iter`, `into_iter`, `copied`, `cloned` and `transpose`.
-- Not yet: `unwrap_or_default` (it needs `Default` calls).
+- `Result`: `is_ok`, `is_err`, `is_ok_and`, `is_err_and`, `unwrap`, `expect` (`message: {error:?}`, as Rust), `unwrap_err`, `expect_err`, `unwrap_or`, `unwrap_or_else`, `ok`, `err`, `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `as_ref`, `as_mut`, `inspect`, `inspect_err`, `iter`, `into_iter`, `copied`, `cloned` and `transpose`, and `unwrap_or_default` on both.
 
 The `?` operator converts errors with the function's error type's `From` impl.
 
@@ -1397,6 +1396,22 @@ let coin = rand::random_bool(0.5);
 ### Exiting
 
 `fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. In a mod, either is a failure the game reports.
+
+### Defaults, `std::mem` and `Duration`
+
+`Default` is Rust's: `T::default()` (with `T: Default`), `Default::default()`, and `Type::default()` for numbers (zero), `bool`, `char`, `()`, tuples, `String`, `Vec`, `Option`, `HashMap`, `HashSet`, types that derive it (each field's default, or an enum's `#[default]` variant) and types with their own `impl Default`.
+
+`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`); `as_millis` and the others giving a `u128` aren't there, as 128-bit integers aren't.
+
+```rust
+#[derive(Default, Debug)]
+struct Stats { kills: u32, name: String }
+let mut s = Stats::default();
+s.kills += 1;
+let before = std::mem::take(&mut s.name);
+let cooldown = std::time::Duration::from_millis(1500);
+info!("{s:?} {before:?} {cooldown:?}");
+```
 
 ### Errors
 
@@ -2384,6 +2399,9 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `Default`, as in Rust: `T::default()`, `Default::default()`, `Cfg::default()` for types that derive it (each field's default, or an enum's `#[default]` variant), implement it, or have a built-in one (numbers, `String`, `Vec`, `Option`, tuples, ...); `unwrap_or_default` on `Option` and `Result`.
+- `std::mem::swap`, `take`, `replace`, `size_of` and `align_of`; `std::cmp::Reverse`; `std::convert::identity`.
+- `std::time::Duration`, with Rust's methods and operators, printed as Rust prints it (`1.5s`).
 - Bevy's `Result`: with `use bevy::prelude::*`, a system can return `Result` (`Result<(), BevyError>`), and `?` and `into()` turn any error or text into a `BevyError`, whose message the game gets. Type aliases' parameters can have defaults (`type Result<T = (), E = BevyError> = ..`).
 - `std::error::Error` and `Box<dyn Error>`, as in Rust: `?` converts any error into a `Box<dyn Error>`, `into()` turns text into one (`Err("negative".into())`), and `{}`, `{:?}` and `to_string()` show the error it holds. `fn main() -> Result<(), Box<dyn Error>>` works. The library's errors implement `Error`, with Rust's messages (`invalid digit found in string`).
 - `ParseIntError` and `ParseFloatError` are structs with a `kind`, as Rust's: `{:?}` prints `ParseIntError { kind: InvalidDigit }` (it printed `InvalidDigit`), and `e.kind()` says what was wrong.
@@ -5779,7 +5797,6 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 ### Structs and traits
 
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
-- **No `Default::default()` or `T::default()` calls.** `#[derive(Default)]` is there for `init_resource`, which starts a resource at all zeros.
 - **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **No `impl Trait`.** Blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types work.

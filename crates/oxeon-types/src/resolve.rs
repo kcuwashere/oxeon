@@ -138,6 +138,8 @@ pub struct Reference {
 /// item's own name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LangItem {
+    /// `Default`.
+    Default,
     Option,
     Some,
     None,
@@ -184,6 +186,7 @@ pub enum LangItem {
 impl LangItem {
     /// Each lang item and the name the library gives it in `#[lang = ".."]`.
     pub const ALL: &[(&'static str, LangItem)] = &[
+        ("default", LangItem::Default),
         ("option", LangItem::Option),
         ("some", LangItem::Some),
         ("none", LangItem::None),
@@ -251,6 +254,7 @@ pub enum IntrinsicFn {
     StrPtr,
     StrLen,
     DynData,
+    Default,
     TypeId,
     StrFrom,
     SliceFrom,
@@ -296,6 +300,7 @@ impl IntrinsicFn {
         ("str_ptr", IntrinsicFn::StrPtr),
         ("str_len", IntrinsicFn::StrLen),
         ("dyn_data", IntrinsicFn::DynData),
+        ("default", IntrinsicFn::Default),
         ("type_id", IntrinsicFn::TypeId),
         ("str_from", IntrinsicFn::StrFrom),
         ("slice_from", IntrinsicFn::SliceFrom),
@@ -356,6 +361,8 @@ pub struct Resolution {
     pub debug_types: std::collections::HashSet<DefId>,
     /// The structs that derive `Default`.
     pub default_types: std::collections::HashSet<DefId>,
+    /// Each enum's `#[default]` variant (what `#[derive(Default)]` gives).
+    pub default_variants: std::collections::HashMap<DefId, DefId>,
     /// The structs and enums that derive `PartialEq` (or `Eq`): `==` and
     /// `!=` compare them field by field.
     pub eq_types: std::collections::HashSet<DefId>,
@@ -883,6 +890,23 @@ fn record_derives(item: &Item, source: &str, out: &mut Resolution) {
         if names.iter().any(|n| derives(n)) {
             set.insert(def);
         }
+    }
+    // `#[default] Idle`: the variant `Default::default()` gives.
+    if let ItemKind::Enum(e) = &item.kind
+        && let Some(v) = e.variants.iter().find(|v| {
+            v.attrs.iter().any(|a| {
+                a.path
+                    .segments
+                    .last()
+                    .is_some_and(|s| s.ident.name == "default")
+            })
+        })
+        && let Some(vdef) = out
+            .defs
+            .iter()
+            .position(|d| d.name_span == v.name.span && d.kind == DefKind::Variant)
+    {
+        out.default_variants.insert(def, DefId(vdef as u32));
     }
 }
 
@@ -1814,7 +1838,13 @@ impl<'a> Resolver<'a> {
             Res::Def(owner) => match self.members.get(&owner).and_then(|n| n.get(ns, name)) {
                 Some(def) => Res::Def(def),
                 // Traits implemented elsewhere (derives, std) may add members.
-                None if self.out.defs[owner.0 as usize].kind == DefKind::Enum => Res::NotFound,
+                // (A function a trait gives it, `Mode::default`, may be
+                // anything lowercase: the type checker looks.)
+                None if self.out.defs[owner.0 as usize].kind == DefKind::Enum
+                    && !name.starts_with(|c: char| c.is_ascii_lowercase()) =>
+                {
+                    Res::NotFound
+                }
                 None => Res::External,
             },
             Res::External | Res::NotFound => current,

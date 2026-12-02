@@ -245,16 +245,16 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 > Rust's `std` with Rust's paths; the operating system for programs, behind capabilities; mods stay sandboxed ([STD.md](STD.md)).
 
 - [x] `std::panic::catch_unwind` and `std::process::exit`
+- [x] `std::mem` (`swap`, `take`, `replace`, `size_of`), `cmp::Reverse` in sorts, `Default` (calls, `#[derive(Default)]` values, `Type::default()`), `std::time::Duration`
 - [x] `std::error::Error` (the library's errors implement it, with Rust's messages) and `Box<dyn Error>`: `?` and `into()` convert into it, and it prints
 - [x] A coverage test of everyday `std` use (158 uses, 53 working in 0.0.10), and its table on the standard library page
 - [x] Rust's paths for the prelude (`std::vec::Vec`, `core::option::Option`, `alloc::collections::HashMap`, ...) from any module and inside function bodies; a `std` path to what Oxeon doesn't have is an error (E0432); structs and enums declared in function bodies
-- [x] `Option` and `Result`: the rest of their methods (`expect`, `filter`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `zip`, `transpose`, `iter`, `copied`, ...), but `unwrap_or_default` (with `Default`, below)
+- [x] `Option` and `Result`: the rest of their methods (`expect`, `filter`, `flatten`, `as_ref`, `as_mut`, `replace`, `insert`, `zip`, `transpose`, `iter`, `copied`, `unwrap_or_default`, ...)
 - [x] Iterators: `flat_map`, `flatten`, `scan`, `map_while`, `fuse`, `reduce`, `find_map`, `partition`, `is_sorted`; `std::iter`'s constructors; `iter_mut()` as an iterator; ranges' `contains`, `is_empty`, `start`, `end`
 - [x] Numbers: `checked_*`, `saturating_*`, `overflowing_*`, `wrapping_*`, Euclidean division, `abs_diff`, `ilog2`/`ilog10`, `next_power_of_two`, byte conversions, `from_str_radix`, `total_cmp`, `mul_add`, `TryFrom`/`TryInto` between integers and for your own types
 - [x] `Vec` and slices: `drain`, `split_off`, `resize`, `extend_from_slice`, `fill`, `rotate_*`, `retain_mut`, `concat`, `join`, `chunks_exact`, ...; ranges as values (`..2`, `1..`, `..`)
 - [x] Text: a `Pattern` trait (`char`, `&str`, `&String`) and the missing `str`/`String` methods (`split_once`, `strip_prefix`, `char_indices`, `insert`, `retain`, `from_utf8`, ...); `fmt::Write` for `String`
 - [ ] Collections: set operations and `HashMap::extend`; `BTreeMap`, `BTreeSet`, `VecDeque`, `BinaryHeap`
-- [ ] `std::mem` (`swap`, `take`, `replace`), `cmp::Reverse` in sorts, `Default` calls and values, `std::time::Duration`
 - [ ] `Rc`, `Cell` and `RefCell` (`Drop` and blanket impls, M2, are done)
 - [ ] Closures as patterns (`s.split(|c: char| c == ',')`), with blanket impls
 - [ ] Iterators: `IntoIterator` (with blanket impls), `unzip`, `cycle`, `eq`/`ne`, `rposition`
