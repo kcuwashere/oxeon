@@ -1,0 +1,1 @@
+- The changelog's unreleased entries are files in `website/content/docs/changes/`, one per change, so pull requests don't conflict over them.

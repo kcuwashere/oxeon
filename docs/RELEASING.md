@@ -15,6 +15,10 @@ Every release updates **three things together**: the version, the changelog, and
 2. Update the website (see below).
 3. Merge, then run **Actions → Release VS Code extension → Run workflow**. It publishes to the Visual Studio Marketplace (Trusted Publishing) and Open VSX.
 
+## Changelog (every release)
+
+Unreleased entries are files in `website/content/docs/changes/`, one per change. Run `python3 scripts/fold-changes.py` to move them into `website/content/docs/changelog.md` (where its `{{unreleased}}` marker is), then turn the entries under "Unreleased" into the release's section, keeping the marker under an empty "Unreleased".
+
 ## Website (every release)
 
 In `website/index.html`:
