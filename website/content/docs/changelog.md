@@ -8,6 +8,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `std::fs` for programs, in the directories granted with `fs = { read = [..], write = [..] }` (or `--fs-read`, `--fs-write`): `read_to_string`, `read`, `write`, `create_dir_all`, `remove_file`, `rename`, `metadata`, `File`, `OpenOptions`, and `io::BufReader`/`BufWriter`. A path outside the granted directories is `PermissionDenied`.
 - Programs reach the operating system through WASI, each part granted in `[sandbox]` (`allow = ["args", "stdin", "clock"]`, `env = ["HOME"]`) or by `oxeon run`'s options (`--allow`, `--env`, and the program's arguments after `--`): `std::env::args`, `var` and `vars`, `std::io::stdin()` (with `lines()` and `read_line`), `stdout()` and `stderr()`, and `std::time::Instant` and `SystemTime`. A program that uses what it isn't granted is refused before it runs, naming what it needs. Built executables keep their grants. A mod can't import the operating system at all.
 - Fixed: a closure whose body never finishes (`catch_unwind(|| { panic!("boom"); })`) didn't compile; it returns `()` unless the rest of the function says otherwise, as Rust's never-type fallback gives it.
 - A bound fixing an associated type to `Self::Item` (`chain`'s `U: IntoIterator<Item = Self::Item>`) decides the argument's types: `iter::once(1).chain(iter::empty())` infers `empty()`'s items.

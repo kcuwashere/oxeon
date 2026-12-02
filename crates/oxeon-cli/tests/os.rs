@@ -120,3 +120,58 @@ fn granted_by_the_manifest() {
     );
     std::fs::remove_dir_all(d).unwrap();
 }
+
+const FILES: &str = r#"use std::fs::{self, File, OpenOptions};
+use std::io::{BufRead, BufReader, Write};
+fn main() -> std::io::Result<()> {
+    let text = fs::read_to_string("data/in.txt")?;
+    let count = BufReader::new(File::open("data/in.txt")?).lines().count();
+    fs::create_dir_all("out/sub/deeper")?;
+    fs::write("out/sub/a.txt", format!("{} lines\n", count))?;
+    let mut f = OpenOptions::new().append(true).open("out/sub/a.txt")?;
+    writeln!(f, "more")?;
+    drop(f);
+    let back = fs::read_to_string("out/sub/a.txt")?;
+    let meta = fs::metadata("out/sub/a.txt")?;
+    println!("{:?} {:?} {} {} {:?}", text, back, meta.is_file(), meta.len(), fs::exists("out/nope.txt"));
+    fs::rename("out/sub/a.txt", "out/b.txt")?;
+    fs::remove_file("out/b.txt")?;
+    println!("{:?}", fs::read_to_string("../secret.txt").unwrap_err().kind());
+    println!("{:?}", fs::write("data/x.txt", "no").unwrap_err().kind());
+    Ok(())
+}
+"#;
+
+/// `std::fs` in the directories `fs` maps in: reading, writing, appending,
+/// directories, metadata, renaming and removing; a path outside them, or a
+/// write into a read-only one, is `PermissionDenied`.
+#[test]
+fn files_in_the_granted_directories() {
+    let d = std::env::temp_dir().join(format!("oxeon-os-fs-{}", std::process::id()));
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    std::fs::create_dir_all(d.join("out")).unwrap();
+    std::fs::write(d.join("data/in.txt"), "line one\nline two\n").unwrap();
+    std::fs::write(d.join("fsprog.ox"), FILES).unwrap();
+    std::fs::write(
+        d.join("Oxeon.toml"),
+        "[sandbox]\nfs = { read = [\"data\"], write = [\"out\"] }\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .arg("run")
+        .arg(d.join("fsprog.ox"))
+        .output()
+        .expect("oxeon runs");
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr),
+    );
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        stdout,
+        "\"line one\\nline two\\n\" \"2 lines\\nmore\\n\" true 13 Ok(false)\nPermissionDenied\nPermissionDenied\n"
+    );
+    assert!(d.join("out/sub/deeper").is_dir());
+    assert!(!d.join("out/b.txt").exists());
+    std::fs::remove_dir_all(d).unwrap();
+}

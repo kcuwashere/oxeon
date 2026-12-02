@@ -2131,7 +2131,7 @@ pub mod std {
 
         /// Reads up to `buf.len()` bytes from the file descriptor `fd`
         /// (WASI): how many.
-        fn fd_read(fd: i32, buf: &mut [u8]) -> Result<usize> {
+        pub fn __fd_read(fd: i32, buf: &mut [u8]) -> Result<usize> {
             let len = buf.len();
             let data = crate::__alloc(len + 1, 1);
             let iov = crate::__alloc(12, 4);
@@ -2151,7 +2151,7 @@ pub mod std {
         }
 
         /// Writes `buf` to the file descriptor `fd` (WASI): how many bytes.
-        fn fd_write(fd: i32, buf: &[u8]) -> Result<usize> {
+        pub fn __fd_write(fd: i32, buf: &[u8]) -> Result<usize> {
             let len = buf.len();
             let data = crate::__alloc(len + 1, 1);
             let mut i = 0;
@@ -2205,7 +2205,7 @@ pub mod std {
 
         impl Read for Stdin {
             fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
-                fd_read(0, buf)
+                __fd_read(0, buf)
             }
         }
 
@@ -2228,7 +2228,7 @@ pub mod std {
 
         impl Write for Stdout {
             fn write(&mut self, buf: &[u8]) -> Result<usize> {
-                fd_write(1, buf)
+                __fd_write(1, buf)
             }
             fn flush(&mut self) -> Result<()> {
                 Ok(())
@@ -2246,10 +2246,62 @@ pub mod std {
 
         impl Write for Stderr {
             fn write(&mut self, buf: &[u8]) -> Result<usize> {
-                fd_write(2, buf)
+                __fd_write(2, buf)
             }
             fn flush(&mut self) -> Result<()> {
                 Ok(())
+            }
+        }
+
+        /// A reader of lines over another reader (Rust's `BufReader`):
+        /// `BufReader::new(File::open(path)?).lines()`.
+        pub struct BufReader<R> {
+            inner: R,
+        }
+
+        impl<R: Read> BufReader<R> {
+            pub fn new(inner: R) -> BufReader<R> {
+                BufReader { inner: inner }
+            }
+            pub fn get_ref(&self) -> &R {
+                &self.inner
+            }
+            pub fn into_inner(self) -> R {
+                self.inner
+            }
+        }
+
+        impl<R: Read> Read for BufReader<R> {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+                self.inner.read(buf)
+            }
+        }
+
+        impl<R: Read> BufRead for BufReader<R> {}
+
+        /// A writer over another writer (Rust's `BufWriter`).
+        pub struct BufWriter<W: Write> {
+            inner: W,
+        }
+
+        impl<W: Write> BufWriter<W> {
+            pub fn new(inner: W) -> BufWriter<W> {
+                BufWriter { inner: inner }
+            }
+            pub fn get_ref(&self) -> &W {
+                &self.inner
+            }
+            pub fn into_inner(self) -> crate::Result<W, Error> {
+                Ok(self.inner)
+            }
+        }
+
+        impl<W: Write> Write for BufWriter<W> {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                self.inner.write(buf)
+            }
+            fn flush(&mut self) -> Result<()> {
+                self.inner.flush()
             }
         }
 
@@ -2560,6 +2612,389 @@ pub mod std {
     /// programs have one thread).
     pub mod sync {
         pub use super::rc::Rc as Arc;
+    }
+
+    /// Files and directories (WASI; programs only), in the directories the
+    /// program's `fs` grant maps in.
+    pub mod fs {
+        use super::io::{self, BufRead, Error, ErrorKind, Read, Write};
+
+        /// What names a file: text, as `&str` or `String` (Rust takes any
+        /// `AsRef<Path>`; Oxeon has no `Path` yet).
+        pub trait FsPath {
+            fn fs_path(&self) -> &str;
+        }
+
+        impl<'a> FsPath for &'a str {
+            fn fs_path(&self) -> &str {
+                *self
+            }
+        }
+
+        impl FsPath for crate::String {
+            fn fs_path(&self) -> &str {
+                self.as_str()
+            }
+        }
+
+        impl<'a> FsPath for &'a crate::String {
+            fn fs_path(&self) -> &str {
+                self.as_str()
+            }
+        }
+
+        /// What `fs::write` takes: text or bytes.
+        pub trait FsBytes {
+            fn fs_bytes(&self) -> &[u8];
+        }
+
+        impl<'a> FsBytes for &'a str {
+            fn fs_bytes(&self) -> &[u8] {
+                self.as_bytes()
+            }
+        }
+
+        impl FsBytes for crate::String {
+            fn fs_bytes(&self) -> &[u8] {
+                self.as_bytes()
+            }
+        }
+
+        impl<'a> FsBytes for &'a crate::String {
+            fn fs_bytes(&self) -> &[u8] {
+                self.as_bytes()
+            }
+        }
+
+        impl<'a> FsBytes for &'a [u8] {
+            fn fs_bytes(&self) -> &[u8] {
+                *self
+            }
+        }
+
+        impl FsBytes for crate::Vec<u8> {
+            fn fs_bytes(&self) -> &[u8] {
+                self.as_slice()
+            }
+        }
+
+        impl<'a> FsBytes for &'a crate::Vec<u8> {
+            fn fs_bytes(&self) -> &[u8] {
+                self.as_slice()
+            }
+        }
+
+        /// `path` without `./` and with no trailing `/`.
+        fn clean(path: &str) -> &str {
+            let mut p = path;
+            while let Some(rest) = p.strip_prefix("./") {
+                p = rest;
+            }
+            while p.len() > 1 {
+                match p.strip_suffix('/') {
+                    Some(rest) => p = rest,
+                    None => break,
+                }
+            }
+            p
+        }
+
+        /// The directories mapped in: each one's handle and name.
+        fn preopens() -> crate::Vec<(i32, crate::String)> {
+            let mut out = crate::Vec::new();
+            let mut fd = 3;
+            loop {
+                let stat = crate::__alloc(8, 4);
+                if crate::__wasi_fd_prestat_get(fd, stat) != 0 {
+                    return out;
+                }
+                let len: u32 = crate::__read(stat + 4);
+                let buf = crate::__alloc(len as usize + 1, 1);
+                crate::__wasi_fd_prestat_dir_name(fd, buf, len as usize);
+                let name = crate::String::from(clean(crate::__str_from(buf, len as usize)));
+                out.push((fd, name));
+                fd += 1;
+            }
+        }
+
+        /// The mapped directory `path` is in, and the rest of it.
+        fn resolve(path: &str) -> io::Result<(i32, crate::String)> {
+            let path = clean(path);
+            let mut best: Option<(i32, crate::String, usize)> = None;
+            for (fd, name) in preopens() {
+                let rest = if name == "." {
+                    Some(path)
+                } else if path == name.as_str() {
+                    Some(".")
+                } else {
+                    match path.strip_prefix(name.as_str()) {
+                        Some(after) => after.strip_prefix('/'),
+                        None => None,
+                    }
+                };
+                if let Some(rest) = rest {
+                    let longer = match &best {
+                        Some((_, _, n)) => name.len() > *n,
+                        None => true,
+                    };
+                    if longer {
+                        best = Some((fd, crate::String::from(rest), name.len()));
+                    }
+                }
+            }
+            match best {
+                Some((fd, rest, _)) => Ok((fd, rest)),
+                None => Err(Error::new(
+                    ErrorKind::PermissionDenied,
+                    format!("`{}` isn't in a directory the program can use (grant it with `fs` in `[sandbox]`)", path),
+                )),
+            }
+        }
+
+        /// An error number as an `io::Error`, or `()`.
+        fn check(errno: i32) -> io::Result<()> {
+            if errno == 0 {
+                Ok(())
+            } else {
+                Err(io::wasi_error(errno))
+            }
+        }
+
+        /// How to open a file (Rust's `OpenOptions`).
+        #[derive(Clone, Debug)]
+        pub struct OpenOptions {
+            read: bool,
+            write: bool,
+            append: bool,
+            truncate: bool,
+            create: bool,
+            create_new: bool,
+        }
+
+        impl OpenOptions {
+            pub fn new() -> OpenOptions {
+                OpenOptions { read: false, write: false, append: false, truncate: false, create: false, create_new: false }
+            }
+            pub fn read(&mut self, read: bool) -> &mut OpenOptions {
+                self.read = read;
+                self
+            }
+            pub fn write(&mut self, write: bool) -> &mut OpenOptions {
+                self.write = write;
+                self
+            }
+            pub fn append(&mut self, append: bool) -> &mut OpenOptions {
+                self.append = append;
+                self
+            }
+            pub fn truncate(&mut self, truncate: bool) -> &mut OpenOptions {
+                self.truncate = truncate;
+                self
+            }
+            pub fn create(&mut self, create: bool) -> &mut OpenOptions {
+                self.create = create;
+                self
+            }
+            pub fn create_new(&mut self, create_new: bool) -> &mut OpenOptions {
+                self.create_new = create_new;
+                self
+            }
+            /// Opens `path` as these options say.
+            pub fn open<P: FsPath>(&self, path: P) -> io::Result<File> {
+                let (dir, rest) = resolve(path.fs_path())?;
+                let mut oflags: u32 = 0;
+                if self.create || self.create_new {
+                    oflags |= 1;
+                }
+                if self.create_new {
+                    oflags |= 4;
+                }
+                if self.truncate {
+                    oflags |= 8;
+                }
+                let mut rights: u64 = 0;
+                if self.read {
+                    rights |= 2;
+                }
+                if self.write || self.append {
+                    rights |= 64;
+                }
+                let fdflags: u32 = if self.append { 1 } else { 0 };
+                let out = crate::__alloc(4, 4);
+                check(crate::__wasi_path_open(
+                    dir,
+                    1,
+                    crate::__str_ptr(rest.as_str()),
+                    rest.len(),
+                    oflags,
+                    rights,
+                    rights,
+                    fdflags,
+                    out,
+                ))?;
+                let fd: i32 = crate::__read(out);
+                Ok(File { fd: fd })
+            }
+        }
+
+        /// An open file (Rust's `File`): closed when it's dropped.
+        pub struct File {
+            fd: i32,
+        }
+
+        impl File {
+            /// Opens `path` to read.
+            pub fn open<P: FsPath>(path: P) -> io::Result<File> {
+                OpenOptions::new().read(true).open(path)
+            }
+            /// Creates `path` (or empties it) to write.
+            pub fn create<P: FsPath>(path: P) -> io::Result<File> {
+                OpenOptions::new().write(true).create(true).truncate(true).open(path)
+            }
+            /// `OpenOptions::new()`.
+            pub fn options() -> OpenOptions {
+                OpenOptions::new()
+            }
+        }
+
+        impl Read for File {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                io::__fd_read(self.fd, buf)
+            }
+        }
+
+        impl BufRead for File {}
+
+        impl Write for File {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                io::__fd_write(self.fd, buf)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl crate::Drop for File {
+            fn drop(&mut self) {
+                crate::__wasi_fd_close(self.fd);
+            }
+        }
+
+        /// The whole file, as text.
+        pub fn read_to_string<P: FsPath>(path: P) -> io::Result<crate::String> {
+            let mut s = crate::String::new();
+            File::open(path)?.read_to_string(&mut s)?;
+            Ok(s)
+        }
+
+        /// The whole file, as bytes.
+        pub fn read<P: FsPath>(path: P) -> io::Result<crate::Vec<u8>> {
+            let mut v = crate::Vec::new();
+            File::open(path)?.read_to_end(&mut v)?;
+            Ok(v)
+        }
+
+        /// Writes `contents` (text or bytes) to `path`, creating it or
+        /// replacing what it held.
+        pub fn write<P: FsPath, C: FsBytes>(path: P, contents: C) -> io::Result<()> {
+            File::create(path)?.write_all(contents.fs_bytes())
+        }
+
+        /// Makes the directory `path`.
+        pub fn create_dir<P: FsPath>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(path.fs_path())?;
+            check(crate::__wasi_path_create_directory(dir, crate::__str_ptr(rest.as_str()), rest.len()))
+        }
+
+        /// Makes the directory `path`, and those it's in that aren't there.
+        pub fn create_dir_all<P: FsPath>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(path.fs_path())?;
+            let mut made = crate::String::new();
+            for part in rest.split('/') {
+                if part.is_empty() || part == "." {
+                    continue;
+                }
+                if !made.is_empty() {
+                    made.push('/');
+                }
+                made.push_str(part);
+                let errno = crate::__wasi_path_create_directory(dir, crate::__str_ptr(made.as_str()), made.len());
+                // (20: it's there already.)
+                if errno != 0 && errno != 20 {
+                    return Err(io::wasi_error(errno));
+                }
+            }
+            Ok(())
+        }
+
+        /// Removes the file `path`.
+        pub fn remove_file<P: FsPath>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(path.fs_path())?;
+            check(crate::__wasi_path_unlink_file(dir, crate::__str_ptr(rest.as_str()), rest.len()))
+        }
+
+        /// Removes the empty directory `path`.
+        pub fn remove_dir<P: FsPath>(path: P) -> io::Result<()> {
+            let (dir, rest) = resolve(path.fs_path())?;
+            check(crate::__wasi_path_remove_directory(dir, crate::__str_ptr(rest.as_str()), rest.len()))
+        }
+
+        /// Moves `from` to `to`.
+        pub fn rename<P: FsPath, Q: FsPath>(from: P, to: Q) -> io::Result<()> {
+            let (a, from) = resolve(from.fs_path())?;
+            let (b, to) = resolve(to.fs_path())?;
+            check(crate::__wasi_path_rename(
+                a,
+                crate::__str_ptr(from.as_str()),
+                from.len(),
+                b,
+                crate::__str_ptr(to.as_str()),
+                to.len(),
+            ))
+        }
+
+        /// What a file is (Rust's `Metadata`).
+        #[derive(Clone, Debug)]
+        pub struct Metadata {
+            kind: u8,
+            size: u64,
+        }
+
+        impl Metadata {
+            pub fn is_file(&self) -> bool {
+                self.kind == 4
+            }
+            pub fn is_dir(&self) -> bool {
+                self.kind == 3
+            }
+            pub fn len(&self) -> u64 {
+                self.size
+            }
+        }
+
+        /// What `path` is: a file or a directory, and its size.
+        pub fn metadata<P: FsPath>(path: P) -> io::Result<Metadata> {
+            let (dir, rest) = resolve(path.fs_path())?;
+            let stat = crate::__alloc(64, 8);
+            check(crate::__wasi_path_filestat_get(dir, 1, crate::__str_ptr(rest.as_str()), rest.len(), stat))?;
+            let kind: u8 = crate::__read(stat + 16);
+            let size: u64 = crate::__read(stat + 32);
+            Ok(Metadata { kind: kind, size: size })
+        }
+
+        /// Whether `path` is there (`Ok(false)` if it isn't).
+        pub fn exists<P: FsPath>(path: P) -> io::Result<bool> {
+            match metadata(path) {
+                Ok(_) => Ok(true),
+                Err(e) => {
+                    if e.kind() == ErrorKind::NotFound {
+                        Ok(false)
+                    } else {
+                        Err(e)
+                    }
+                }
+            }
+        }
     }
 
     /// The program's arguments and environment (WASI; programs only).

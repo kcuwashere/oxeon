@@ -979,6 +979,24 @@ pub fn __wasi_fd_write(fd: i32, iovs: usize, iovs_len: usize, written: usize) ->
 pub fn __wasi_fd_read(fd: i32, iovs: usize, iovs_len: usize, read: usize) -> i32;
 #[wasi]
 pub fn __wasi_clock_time_get(id: u32, precision: u64, time: usize) -> i32;
+#[wasi]
+pub fn __wasi_fd_prestat_get(fd: i32, prestat: usize) -> i32;
+#[wasi]
+pub fn __wasi_fd_prestat_dir_name(fd: i32, path: usize, len: usize) -> i32;
+#[wasi]
+pub fn __wasi_path_open(dirfd: i32, dirflags: u32, path: usize, path_len: usize, oflags: u32, rights_base: u64, rights_inheriting: u64, fdflags: u32, fd: usize) -> i32;
+#[wasi]
+pub fn __wasi_fd_close(fd: i32) -> i32;
+#[wasi]
+pub fn __wasi_path_create_directory(dirfd: i32, path: usize, path_len: usize) -> i32;
+#[wasi]
+pub fn __wasi_path_remove_directory(dirfd: i32, path: usize, path_len: usize) -> i32;
+#[wasi]
+pub fn __wasi_path_unlink_file(dirfd: i32, path: usize, path_len: usize) -> i32;
+#[wasi]
+pub fn __wasi_path_rename(dirfd: i32, path: usize, path_len: usize, new_dirfd: i32, new_path: usize, new_path_len: usize) -> i32;
+#[wasi]
+pub fn __wasi_path_filestat_get(dirfd: i32, flags: u32, path: usize, path_len: usize, filestat: usize) -> i32;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 #[intrinsic]
 pub fn __catch<F: FnOnce()>(f: F) -> bool;

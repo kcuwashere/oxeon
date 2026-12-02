@@ -362,7 +362,10 @@ fn main() -> ExitCode {
                 let name = file
                     .file_stem()
                     .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-                let os = grants.os_grants(&name, &program_args);
+                // `[sandbox]`'s directories are from its file's folder; the
+                // options' from here.
+                let base = program_base(file, &sandbox);
+                let os = grants.os_grants(&name, &program_args, &base);
                 match run(
                     &compiled,
                     function,
@@ -930,6 +933,12 @@ struct SandboxArgs {
     /// An environment variable the program can read (repeatable)
     #[arg(long = "env", value_name = "NAME")]
     env: Vec<String>,
+    /// A directory the program can read, from here (repeatable)
+    #[arg(long = "fs-read", value_name = "DIR")]
+    fs_read: Vec<String>,
+    /// A directory the program can read and write, from here (repeatable)
+    #[arg(long = "fs-write", value_name = "DIR")]
+    fs_write: Vec<String>,
     /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
@@ -989,6 +998,19 @@ fn sandbox_config(
         None => oxeon_package::Sandbox::default(),
     };
     sandbox_from(&from_file, path.as_deref(), args)
+}
+
+/// Where a file's `fs` grants are found from: its `Oxeon.toml`'s folder,
+/// or here.
+fn program_base(file: &std::path::Path, args: &SandboxArgs) -> PathBuf {
+    if !args.fs_read.is_empty() || !args.fs_write.is_empty() {
+        return PathBuf::from(".");
+    }
+    args.config
+        .clone()
+        .or_else(|| find_config(file))
+        .and_then(|p| p.parent().map(|p| p.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."))
 }
 
 /// A file's program grants: from the `[sandbox]` its settings come from
@@ -1095,6 +1117,11 @@ pub(crate) struct ProgramGrants {
     pub os: Vec<String>,
     /// The environment variables it can read.
     pub env: Vec<String>,
+    /// The directories it can read, and those it can also write, each as
+    /// the program names it and where it is (relative to the folder the
+    /// grants were made in, or where a built executable runs).
+    pub fs_read: Vec<String>,
+    pub fs_write: Vec<String>,
 }
 
 impl ProgramGrants {
@@ -1122,12 +1149,32 @@ impl ProgramGrants {
         let mut env = table.env.clone().unwrap_or_default();
         env.extend(args.env.iter().cloned());
         env.dedup();
-        ProgramGrants { os, env }
+        let fs = table.fs.clone().unwrap_or_default();
+        let (mut fs_read, mut fs_write) = (fs.read, fs.write);
+        fs_read.extend(args.fs_read.iter().cloned());
+        fs_write.extend(args.fs_write.iter().cloned());
+        ProgramGrants {
+            os,
+            env,
+            fs_read,
+            fs_write,
+        }
     }
 
     /// The grants for a run named `name` with `args` (its arguments, given
-    /// only with `args`), with the listed variables' values from here.
-    pub(crate) fn os_grants(&self, name: &str, args: &[String]) -> oxeon_runtime::OsGrants {
+    /// only with `args`), with the listed variables' values from here and
+    /// the directories found from `base`.
+    pub(crate) fn os_grants(
+        &self,
+        name: &str,
+        args: &[String],
+        base: &std::path::Path,
+    ) -> oxeon_runtime::OsGrants {
+        let dir = |d: &String, write: bool| oxeon_runtime::DirGrant {
+            host: base.join(d),
+            guest: d.trim_start_matches("./").trim_end_matches('/').to_owned(),
+            write,
+        };
         let has = |n: &str| self.os.iter().any(|o| o == n);
         let mut all_args = vec![name.to_owned()];
         if has("args") {
@@ -1142,7 +1189,12 @@ impl ProgramGrants {
                 .collect(),
             stdin: has("stdin"),
             clock: has("clock"),
-            dirs: Vec::new(),
+            dirs: self
+                .fs_read
+                .iter()
+                .map(|d| dir(d, false))
+                .chain(self.fs_write.iter().map(|d| dir(d, true)))
+                .collect(),
         }
     }
 }

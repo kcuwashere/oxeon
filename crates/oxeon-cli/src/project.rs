@@ -379,7 +379,10 @@ pub fn run(
         crate::print_settings(&config, Some(&manifest_path));
     }
     let grants = crate::ProgramGrants::from(table, sandbox);
-    let os = grants.os_grants(&project.packages[index].name, program_args);
+    let base = manifest_path
+        .parent()
+        .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
+    let os = grants.os_grants(&project.packages[index].name, program_args, &base);
     match crate::run(
         &compiled,
         "main",

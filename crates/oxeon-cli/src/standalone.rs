@@ -129,7 +129,10 @@ pub fn run(payload: Result<Payload, String>) -> ExitCode {
     let name = payload.name.clone();
     // Its arguments are this command line's.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let os = payload.grants.os_grants(&name, &args);
+    // Its directories are found from where it runs.
+    let os = payload
+        .grants
+        .os_grants(&name, &args, std::path::Path::new("."));
     let result = Runtime::new(payload.config)
         .and_then(|rt| {
             let module = rt.load_program(&payload.wasm, &os)?;
@@ -185,7 +188,12 @@ fn encode(p: &Payload) -> Vec<u8> {
         w.u8(level_code(site.level));
         write_pieces(&mut w, &site.pieces);
     }
-    for names in [&p.grants.os, &p.grants.env] {
+    for names in [
+        &p.grants.os,
+        &p.grants.env,
+        &p.grants.fs_read,
+        &p.grants.fs_write,
+    ] {
         w.u32(names.len() as u32);
         for name in names {
             w.str(name);
@@ -222,19 +230,24 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
             span: None,
         });
     }
-    let mut lists = [Vec::new(), Vec::new()];
+    let mut lists = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for list in &mut lists {
         for _ in 0..r.u32()? {
             list.push(r.str()?);
         }
     }
-    let [os, env] = lists;
+    let [os, env, fs_read, fs_write] = lists;
     r.0.is_empty().then_some(Payload {
         name,
         wasm,
         config,
         log_sites,
-        grants: crate::ProgramGrants { os, env },
+        grants: crate::ProgramGrants {
+            os,
+            env,
+            fs_read,
+            fs_write,
+        },
     })
 }
 
@@ -340,6 +353,8 @@ mod tests {
             grants: crate::ProgramGrants {
                 os: vec!["stdin".to_owned(), "args".to_owned()],
                 env: vec!["HOME".to_owned()],
+                fs_read: vec!["data".to_owned()],
+                fs_write: vec!["out".to_owned()],
             },
             log_sites: vec![Site {
                 level: Level::Warn,

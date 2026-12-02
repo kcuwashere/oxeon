@@ -70,6 +70,7 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `env = ["HOME", ..]` | those environment variables, `std::env::var` (`--env HOME`) |
 | `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
 | `clock` | `std::time::Instant` and `SystemTime` |
+| `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder) |
 
 Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
 
@@ -77,6 +78,7 @@ Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
 [sandbox]
 allow = ["log", "stdin", "clock", "args"]
 env = ["HOME"]
+fs = { read = ["data"], write = ["out"] }
 ```
 
 ```sh
@@ -91,7 +93,7 @@ error: the program isn't allowed what it uses: `clock`, which it needs for `std:
 
 A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
 
-Files (`std::fs`) and the network (`std::net`) are next.
+In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A built executable finds its directories from the folder it runs in. The network (`std::net`) is next.
 
 ## Planned
 
