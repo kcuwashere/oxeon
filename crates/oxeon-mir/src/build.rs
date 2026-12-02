@@ -372,6 +372,7 @@ struct Builder<'a> {
     adts: &'a AdtTable,
     traits: &'a HashMap<DefId, Vec<DefId>>,
     self_refs: &'a HashMap<DefId, Option<bool>>,
+    impl_refs: &'a HashMap<DefId, usize>,
     locals: Vec<LocalDecl>,
     blocks: Vec<PartialBlock>,
     current: BasicBlock,
@@ -419,6 +420,7 @@ impl<'a> Builder<'a> {
             adts: &cx.adts,
             traits: &cx.traits,
             self_refs: &cx.self_refs,
+            impl_refs: &cx.impl_refs,
             locals: vec![LocalDecl {
                 ty: ret,
                 name: None,
