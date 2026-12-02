@@ -263,7 +263,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
 - [x] WASI for programs (`wasmtime-wasi`, Preview 1 for core modules), with `args`, `env`, `stdin` and `clock` granted in `[sandbox]` or by `oxeon run`'s options, kept by built executables, and checked when a module loads
 - [x] `std::env`, `std::io::{stdin, stdout, stderr}`, `std::time::{Instant, SystemTime}`
-- [ ] `std::fs`, with `fs` grants mapping directories in
+- [x] `std::fs`, with `fs` grants mapping directories in (paths as text; `std::path` and `read_dir` to come)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
