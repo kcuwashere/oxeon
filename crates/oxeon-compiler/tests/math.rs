@@ -251,3 +251,98 @@ fn an_unknown_glob_import_does_not_hide_the_primitive_types() {
         .collect();
     assert!(notes.is_empty(), "{notes:#?}");
 }
+
+/// `mul_add` rounds once, as `libm`'s `fma` and `fmaf` do, and large
+/// arguments of `sin`, `cos` and `tan` are reduced as precisely as `libm`
+/// reduces them: the same bits, on thousands of inputs.
+#[test]
+fn fused_multiply_add_and_large_trigonometric_arguments() {
+    let src = "pub fn fma(x: f64, y: f64, z: f64) -> f64 { x.mul_add(y, z) }\n\
+               pub fn fma32(x: f32, y: f32, z: f32) -> f32 { x.mul_add(y, z) }\n\
+               pub fn sin(x: f64) -> f64 { x.sin() }\n\
+               pub fn cos(x: f64) -> f64 { x.cos() }\n\
+               pub fn tan(x: f64) -> f64 { x.tan() }\n";
+    let compiled = oxeon_compiler::compile(src).unwrap();
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let m = rt.load(&compiled.wasm).unwrap();
+    let mut inst = rt.instantiate(&m).unwrap();
+    let mut seed: u64 = 987654321;
+    let mut next = || {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        seed
+    };
+    let same = |a: f64, b: f64| a.to_bits() == b.to_bits() || (a.is_nan() && b.is_nan());
+    let mut failures = Vec::new();
+    for i in 0..4000 {
+        // Values of every size, some products that nearly cancel.
+        let pick = |r: u64| {
+            let mant = (r >> 12) as f64 / (1u64 << 52) as f64 + 1.0;
+            let exp = ((r & 0x7ff) as i32 % 300) - 150;
+            let v = mant * 2f64.powi(exp);
+            if r & 0x800 != 0 { -v } else { v }
+        };
+        let (x, y) = (pick(next()), pick(next()));
+        let z = if i % 3 == 0 { -(x * y) } else { pick(next()) };
+        inst.refuel().unwrap();
+        let got = match inst
+            .call("fma", &[Value::F64(x), Value::F64(y), Value::F64(z)])
+            .unwrap()[0]
+        {
+            Value::F64(v) => v,
+            _ => panic!(),
+        };
+        if !same(got, libm::fma(x, y, z)) {
+            failures.push(format!(
+                "fma({x:e}, {y:e}, {z:e}): {got:e}, libm {:e}",
+                libm::fma(x, y, z)
+            ));
+        }
+        let (a, b, c) = (
+            x as f32,
+            y as f32,
+            if i % 3 == 0 {
+                -(x as f32 * y as f32)
+            } else {
+                z as f32
+            },
+        );
+        inst.refuel().unwrap();
+        let got = match inst
+            .call("fma32", &[Value::F32(a), Value::F32(b), Value::F32(c)])
+            .unwrap()[0]
+        {
+            Value::F32(v) => v,
+            _ => panic!(),
+        };
+        let want = libm::fmaf(a, b, c);
+        if !(got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan())) {
+            failures.push(format!("fmaf({a:e}, {b:e}, {c:e}): {got:e}, libm {want:e}"));
+        }
+        // Large arguments, up to 1e300.
+        let r = next();
+        let big = ((r >> 11) as f64 / (1u64 << 53) as f64 + 1.0) * 10f64.powi((r % 300) as i32 + 6);
+        let big = if r & 1 == 0 { big } else { -big };
+        for (name, f) in [
+            ("sin", libm::sin as fn(f64) -> f64),
+            ("cos", libm::cos),
+            ("tan", libm::tan),
+        ] {
+            inst.refuel().unwrap();
+            let got = match inst.call(name, &[Value::F64(big)]).unwrap()[0] {
+                Value::F64(v) => v,
+                _ => panic!(),
+            };
+            if !same(got, f(big)) {
+                failures.push(format!("{name}({big:e}): {got:e}, libm {:e}", f(big)));
+            }
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "{} differ, first: {:#?}",
+        failures.len(),
+        &failures[..failures.len().min(5)]
+    );
+}

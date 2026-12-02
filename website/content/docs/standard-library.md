@@ -120,7 +120,7 @@ Integers have Rust's checked, saturating, overflowing and wrapping arithmetic (`
 
 `TryFrom` and `TryInto` convert between any two integer types, with `Err(TryFromIntError)` when the value doesn't fit: `u8::try_from(300)` and `let b: Result<u8, _> = 300.try_into();`. Your own `impl TryFrom<A> for B` works the same way, with its own `Error` type, and `a.try_into()` uses it.
 
-Floats have `total_cmp` (IEEE 754's total order, for `v.sort_by(|a, b| a.total_cmp(b))`) and `mul_add` (`self * a + b`, with the product's rounding error kept, as close as software gets to Rust's single rounding: WebAssembly has no fused multiply-add).
+Floats have `total_cmp` (IEEE 754's total order, for `v.sort_by(|a, b| a.total_cmp(b))`) and `mul_add` (`self * a + b` rounded once, as Rust's: in software, since WebAssembly has no fused multiply-add). Trigonometric functions reduce large arguments (above about 1.6 million radians, up to `1e308`) as precisely as Rust's.
 
 `f32` and `f64` have Rust's constants (`MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN`), and `std::f32::consts` and `std::f64::consts` have `PI`, `TAU`, `E`, `SQRT_2`, `LN_2` and the rest: `use std::f32::consts::PI;`.
 

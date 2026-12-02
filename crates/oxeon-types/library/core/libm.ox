@@ -6,11 +6,8 @@
 // provided that this notice is preserved."), as adapted by musl libc and
 // Rust's `libm` crate, and give exactly its results (tests/math.rs in
 // oxeon-compiler), except `exp2` and `cbrt`, within 1 ULP of it: `libm`'s
-// use a 256-entry table and fused multiply-add, which Oxeon doesn't compile
-// yet (arrays) or WebAssembly doesn't have (`fma`).
-//
-// One known difference from Rust: trigonometric arguments beyond about
-// 1.6 million radians are reduced less precisely than Rust does.
+// use a 256-entry table and fused multiply-add, which these versions don't
+// use yet.
 
 impl f64 {
     /// The sine (in radians).
@@ -1181,12 +1178,12 @@ impl f64 {
     /// `x` as `n * pi/2 + (y0 + y1)`, with `|y0 + y1| <= pi/4`.
     fn rem_pio2(x: f64) -> (i32, f64, f64) {
         let ix = f64::high_word(x) & 0x7fffffff;
-        let f = if ix < 0x413921fb {
-            // |x| < 2^20 * pi/2
-            x * 6.36619772367581382433e-01 + 6755399441055744.0 - 6755399441055744.0
-        } else {
-            (x * 6.36619772367581382433e-01).round_ties_even()
-        };
+        if ix >= 0x413921fb {
+            // |x| >= 2^20 * pi/2: Payne-Hanek, with pi/2's bits.
+            return f64::rem_pio2_large(x, ix);
+        }
+        // |x| < 2^20 * pi/2
+        let f = x * 6.36619772367581382433e-01 + 6755399441055744.0 - 6755399441055744.0;
         let n = (f - 4.0 * (f * 0.25).floor()) as i32;
         let mut r = x - f * 1.57079632673412561417e+00;
         let mut w = f * 6.07710050650619224932e-11;
@@ -1210,6 +1207,218 @@ impl f64 {
         }
         let y1 = (r - y0) - w;
         (n, y0, y1)
+    }
+
+    /// `rem_pio2` for large `|x|` (FreeBSD's `__rem_pio2_large`, for
+    /// double precision): `x` in 24-bit chunks against 2/pi's bits.
+    fn rem_pio2_large(x: f64, ix: u32) -> (i32, f64, f64) {
+        if ix >= 0x7ff00000 {
+            // inf or NaN
+            let y0 = x - x;
+            return (0, y0, y0);
+        }
+        let x1p24 = 16777216.0;
+        let x1p_24 = 5.9604644775390625e-8;
+        // z = scalbn(|x|, -ilogb(x) + 23), in three 24-bit chunks.
+        let mut ui = x.to_bits();
+        ui = ui & (18446744073709551615u64 >> 12);
+        ui = ui | ((0x3ff + 23) << 52);
+        let mut z = f64::from_bits(ui);
+        let mut tx = [0.0f64; 3];
+        let mut i = 0;
+        while i < 2 {
+            tx[i] = z as i32 as f64;
+            z = (z - tx[i]) * x1p24;
+            i += 1;
+        }
+        tx[2] = z;
+        let mut nx = 3;
+        while nx > 1 && tx[nx - 1] == 0.0 {
+            nx -= 1;
+        }
+        let e0 = ((ix as i32) >> 20) - (0x3ff + 23);
+        let mut f = [0.0f64; 20];
+        let mut fq = [0.0f64; 20];
+        let mut q = [0.0f64; 20];
+        let mut iq = [0i32; 20];
+        let jk: usize = 4;
+        let jp = jk;
+        let jx = nx - 1;
+        let mut jv = (e0 - 3) / 24;
+        if jv < 0 {
+            jv = 0;
+        }
+        let mut q0 = e0 - 24 * (jv + 1);
+        let jv = jv as usize;
+        let mut j = (jv as i32) - (jx as i32);
+        let m = jx + jk;
+        let mut i = 0;
+        while i <= m {
+            f[i] = if j < 0 { 0.0 } else { __REM_PIO2_IPIO2[j as usize] as f64 };
+            j += 1;
+            i += 1;
+        }
+        let mut i = 0;
+        while i <= jk {
+            let mut fw = 0.0;
+            let mut j = 0;
+            while j <= jx {
+                fw += tx[j] * f[jx + i - j];
+                j += 1;
+            }
+            q[i] = fw;
+            i += 1;
+        }
+        let mut jz = jk;
+        let mut n: i32;
+        let mut ih: i32;
+        loop {
+            // Distill q[] into iq[], reversed.
+            let mut i: i32 = 0;
+            z = q[jz];
+            let mut j = jz;
+            while j >= 1 {
+                let fw = (x1p_24 * z) as i32 as f64;
+                iq[i as usize] = (z - x1p24 * fw) as i32;
+                z = q[j - 1] + fw;
+                i += 1;
+                j -= 1;
+            }
+            z = f64::scalbn(z, q0);
+            z -= 8.0 * (z * 0.125).floor();
+            n = z as i32;
+            z -= n as f64;
+            ih = 0;
+            if q0 > 0 {
+                i = iq[jz - 1] >> (24 - q0);
+                n += i;
+                iq[jz - 1] -= i << (24 - q0);
+                ih = iq[jz - 1] >> (23 - q0);
+            } else if q0 == 0 {
+                ih = iq[jz - 1] >> 23;
+            } else if z >= 0.5 {
+                ih = 2;
+            }
+            if ih > 0 {
+                n += 1;
+                let mut carry = 0;
+                let mut i = 0;
+                while i < jz {
+                    let j = iq[i];
+                    if carry == 0 {
+                        if j != 0 {
+                            carry = 1;
+                            iq[i] = 0x1000000 - j;
+                        }
+                    } else {
+                        iq[i] = 0xffffff - j;
+                    }
+                    i += 1;
+                }
+                if q0 == 1 {
+                    iq[jz - 1] &= 0x7fffff;
+                } else if q0 == 2 {
+                    iq[jz - 1] &= 0x3fffff;
+                }
+                if ih == 2 {
+                    z = 1.0 - z;
+                    if carry != 0 {
+                        z -= f64::scalbn(1.0, q0);
+                    }
+                }
+            }
+            // Recompute with more terms if needed.
+            if z == 0.0 {
+                let mut j = 0;
+                let mut i = jz - 1;
+                while i >= jk {
+                    j |= iq[i];
+                    if i == 0 {
+                        break;
+                    }
+                    i -= 1;
+                }
+                if j == 0 {
+                    let mut k = 1;
+                    while iq[jk - k] == 0 {
+                        k += 1;
+                    }
+                    let mut i = jz + 1;
+                    while i <= jz + k {
+                        f[jx + i] = __REM_PIO2_IPIO2[jv + i] as f64;
+                        let mut fw = 0.0;
+                        let mut j = 0;
+                        while j <= jx {
+                            fw += tx[j] * f[jx + i - j];
+                            j += 1;
+                        }
+                        q[i] = fw;
+                        i += 1;
+                    }
+                    jz += k;
+                    continue;
+                }
+            }
+            break;
+        }
+        // Chop off zero terms.
+        if z == 0.0 {
+            jz -= 1;
+            q0 -= 24;
+            while iq[jz] == 0 {
+                jz -= 1;
+                q0 -= 24;
+            }
+        } else {
+            z = f64::scalbn(z, -q0);
+            if z >= x1p24 {
+                let fw = (x1p_24 * z) as i32 as f64;
+                iq[jz] = (z - x1p24 * fw) as i32;
+                jz += 1;
+                q0 += 24;
+                iq[jz] = fw as i32;
+            } else {
+                iq[jz] = z as i32;
+            }
+        }
+        // The integer chunks as floating point.
+        let mut fw = f64::scalbn(1.0, q0);
+        let mut i = jz as i32;
+        while i >= 0 {
+            q[i as usize] = fw * (iq[i as usize] as f64);
+            fw *= x1p_24;
+            i -= 1;
+        }
+        // PIo2[0..=jp] * q[jz..=0]
+        let mut i = jz as i32;
+        while i >= 0 {
+            let iu = i as usize;
+            let mut fw = 0.0;
+            let mut k = 0;
+            while k <= jp && k <= jz - iu {
+                fw += __REM_PIO2_PIO2[k] * q[iu + k];
+                k += 1;
+            }
+            fq[jz - iu] = fw;
+            i -= 1;
+        }
+        // Compress fq[] into y0, y1.
+        let mut fw = 0.0;
+        let mut i = jz as i32;
+        while i >= 0 {
+            fw += fq[i as usize];
+            i -= 1;
+        }
+        let y0 = if ih == 0 { fw } else { -fw };
+        fw = fq[0] - fw;
+        let mut i = 1;
+        while i <= jz {
+            fw += fq[i];
+            i += 1;
+        }
+        let y1 = if ih == 0 { fw } else { -fw };
+        let n = n & 7;
+        if x < 0.0 { (-n, -y0, -y1) } else { (n, y0, y1) }
     }
 
     /// The sine on `[-pi/4, pi/4]` of `x + y` (`y` the tail of `x`, used
@@ -1272,3 +1481,201 @@ impl f64 {
         }
     }
 }
+
+impl f64 {
+    /// `x * y + z`, rounded once (musl's `fma`): the product exactly, in
+    /// 128 bits, then the sum.
+    pub fn __fused_mul_add(x: f64, y: f64, z: f64) -> f64 {
+        let (mx, ex, nx) = f64::fma_norm(x);
+        let (my, ey, ny) = f64::fma_norm(y);
+        let (mz, ez, nz) = f64::fma_norm(z);
+        // Zero, infinity or NaN.
+        if ex >= 971 || ey >= 971 {
+            return x * y + z;
+        }
+        if ez >= 971 {
+            if ez > 971 {
+                return x * y;
+            }
+            return z;
+        }
+        let (mut rlo, mut rhi) = f64::mul_wide(mx, my);
+        let mut e = ex + ey;
+        let mut d = ez - e;
+        let zhi: u64;
+        let zlo: u64;
+        if d > 0 {
+            if d < 64 {
+                zlo = mz << d;
+                zhi = mz >> (64 - d);
+            } else {
+                zlo = 0;
+                zhi = mz;
+                d -= 64;
+                e = ez - 64;
+                if d == 0 {
+                } else if d < 64 {
+                    rlo = (rhi << (64 - d)) | (rlo >> d) | (((rlo << (64 - d)) != 0) as u64);
+                    rhi = rhi >> d;
+                } else {
+                    rlo = 1;
+                    rhi = 0;
+                }
+            }
+        } else {
+            zhi = 0;
+            d = -d;
+            if d == 0 {
+                zlo = mz;
+            } else if d < 64 {
+                zlo = (mz >> d) | (((mz << (64 - d)) != 0) as u64);
+            } else {
+                zlo = 1;
+            }
+        }
+        // The sum.
+        let mut neg = nx != ny;
+        let samesign = neg == nz;
+        let mut rhi_nonzero = true;
+        if samesign {
+            rlo = rlo.wrapping_add(zlo);
+            rhi = rhi.wrapping_add(zhi).wrapping_add((rlo < zlo) as u64);
+        } else {
+            let borrow = rlo < zlo;
+            rlo = rlo.wrapping_sub(zlo);
+            rhi = rhi.wrapping_sub(zhi.wrapping_add(borrow as u64));
+            if (rhi >> 63) != 0 {
+                rlo = 0u64.wrapping_sub(rlo);
+                rhi = 0u64.wrapping_sub(rhi).wrapping_sub((rlo != 0) as u64);
+                neg = !neg;
+            }
+            rhi_nonzero = rhi != 0;
+        }
+        // The result.
+        if rhi_nonzero {
+            e += 64;
+            d = rhi.leading_zeros() as i32 - 1;
+            rhi = (rhi << d) | (rlo >> (64 - d)) | (((rlo << d) != 0) as u64);
+        } else if rlo != 0 {
+            d = rlo.leading_zeros() as i32 - 1;
+            if d < 0 {
+                rhi = (rlo >> 1) | (rlo & 1);
+            } else {
+                rhi = rlo << d;
+            }
+        } else {
+            // Exact zero.
+            return x * y + z;
+        }
+        e -= d;
+        let mut i = rhi as i64;
+        if neg {
+            i = i.wrapping_neg();
+        }
+        let mut r = i as f64;
+        // Subnormal results, and their rounding.
+        if e < -1084 {
+            if e == -1085 {
+                let mut c = f64::from_bits(1086u64 << 52);
+                if neg {
+                    c = -c;
+                }
+                if r == c {
+                    return 2.2250738585072014e-308f64.copysign(r);
+                }
+                if (rhi << 53) != 0 {
+                    let iu = (rhi >> 1) | (rhi & 1) | (1u64 << 62);
+                    i = iu as i64;
+                    if neg {
+                        i = i.wrapping_neg();
+                    }
+                    r = i as f64;
+                    r = 2.0 * r - c;
+                }
+            } else {
+                let sticky = ((rhi << 54) != 0) as u64;
+                i = (((rhi >> 10) | sticky) << 10) as i64;
+                if neg {
+                    i = i.wrapping_neg();
+                }
+                r = i as f64;
+            }
+        }
+        f64::scalbn(r, e)
+    }
+
+    /// A finite value's significand (doubled, with its implicit bit), its
+    /// exponent, and its sign; an exponent of at least 971 for zero,
+    /// infinity and NaN (more than 971 for zero).
+    fn fma_norm(x: f64) -> (u64, i32, bool) {
+        let mut ix = x.to_bits();
+        let mut e = ((ix >> 52) & 0x7ff) as i32;
+        let neg = (ix >> 63) != 0;
+        if e == 0 {
+            let scaled = x * 9223372036854775808.0;
+            ix = scaled.to_bits();
+            e = ((ix >> 52) & 0x7ff) as i32;
+            e = if e == 0 { 1 << 11 } else { e - 63 };
+        }
+        e -= 1076;
+        ix = (ix & ((1u64 << 52) - 1)) | (1u64 << 52);
+        (ix << 1, e, neg)
+    }
+
+    /// `a * b` in 128 bits: (low half, high half).
+    fn mul_wide(a: u64, b: u64) -> (u64, u64) {
+        let (a0, a1) = (a & 0xffffffff, a >> 32);
+        let (b0, b1) = (b & 0xffffffff, b >> 32);
+        let p00 = a0 * b0;
+        let p01 = a0 * b1;
+        let p10 = a1 * b0;
+        let p11 = a1 * b1;
+        let mid = (p00 >> 32) + (p01 & 0xffffffff) + (p10 & 0xffffffff);
+        let lo = (p00 & 0xffffffff) | (mid << 32);
+        let hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+        (lo, hi)
+    }
+}
+
+impl f32 {
+    /// `x * y + z`, rounded once: exactly in `f64`, then rounded, with the
+    /// case where that rounds twice corrected (musl's `fmaf`).
+    pub fn __fused_mul_add(x: f32, y: f32, z: f32) -> f32 {
+        let xy = (x as f64) * (y as f64);
+        let result = xy + (z as f64);
+        let mut ui = result.to_bits();
+        let zb = z as f64;
+        // `f64` keeps 29 more bits than `f32`: only a halfway case can round
+        // wrong twice.
+        let excess = ui & ((1u64 << 29) - 1);
+        let re = (ui >> 52) & 0x7ff;
+        if excess != (1u64 << 28) || re == 0x7ff || (result - xy == zb && result - zb == xy) {
+            return result as f32;
+        }
+        let neg = (ui >> 63) != 0;
+        let err = if neg == (zb > xy) { xy - result + zb } else { zb - result + xy };
+        if neg == (err < 0.0) {
+            ui += 1;
+        } else {
+            ui -= 1;
+        }
+        f64::from_bits(ui) as f32
+    }
+}
+
+/// 2/pi's bits, 24 to an entry, for reducing large trigonometric arguments.
+const __REM_PIO2_IPIO2: [i32; 66] = [
+    0xA2F983, 0x6E4E44, 0x1529FC, 0x2757D1, 0xF534DD, 0xC0DB62, 0x95993C, 0x439041, 0xFE5163,
+    0xABDEBB, 0xC561B7, 0x246E3A, 0x424DD2, 0xE00649, 0x2EEA09, 0xD1921C, 0xFE1DEB, 0x1CB129,
+    0xA73EE8, 0x8235F5, 0x2EBB44, 0x84E99C, 0x7026B4, 0x5F7E41, 0x3991D6, 0x398353, 0x39F49C,
+    0x845F8B, 0xBDF928, 0x3B1FF8, 0x97FFDE, 0x05980F, 0xEF2F11, 0x8B5A0A, 0x6D1F6D, 0x367ECF,
+    0x27CB09, 0xB74F46, 0x3F669E, 0x5FEA2D, 0x7527BA, 0xC7EBE5, 0xF17B3D, 0x0739F7, 0x8A5292,
+    0xEA6BFB, 0x5FB11F, 0x8D5D08, 0x560330, 0x46FC7B, 0x6BABF0, 0xCFBC20, 0x9AF436, 0x1DA9E3,
+    0x91615E, 0xE61B08, 0x659985, 0x5F14A0, 0x68408D, 0xFFD880, 0x4D7327, 0x310606, 0x1556CA,
+    0x73A8C9, 0x60E27B, 0xC08C6B,
+];
+
+/// pi/2 in pieces of 24 bits.
+const __REM_PIO2_PIO2: [f64; 8] = [
+    1.57079625129699707031e+00, 7.54978941586159635335e-08, 5.39030252995776476554e-15, 3.28200341580791294123e-22, 1.27065575308067607349e-29, 1.22933308981111328932e-36, 2.73370053816464559624e-44, 2.16741683877804819444e-51,
+];

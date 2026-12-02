@@ -29,8 +29,8 @@ fn snap(x: f32, grid: f32) -> f32 {
 }
 
 /// `f32.mul` then `f32.add`: rounded after each. Rust's `f32::mul_add`
-/// rounds once, and WebAssembly has no instruction for that, so Oxeon
-/// doesn't offer `mul_add` yet.
+/// rounds once, and WebAssembly has no instruction for that, so Oxeon's
+/// `mul_add` does it in software.
 fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
     a * b + c
 }

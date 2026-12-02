@@ -155,7 +155,6 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - `async`/`.await`, with the host's executor doing the work
 - Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
 - `core::arch::wasm32`: SIMD and memory intrinsics, with Rust's names
-- `mul_add`, which must round once, so it needs a software version
 - Oxeon-only extensions: compile-time evaluation beyond `const fn`
 
 The [examples](/examples/) show what code using these features is meant to look like. Each one says which parts work today.

@@ -158,7 +158,6 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - `async`/`.await`, with the host's executor doing the work
 - Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
 - `core::arch::wasm32`: SIMD and memory intrinsics, with Rust's names
-- `mul_add`, which must round once, so it needs a software version
 - Oxeon-only extensions: compile-time evaluation beyond `const fn`
 
 The [examples](https://oxeon.dev/examples/) show what code using these features is meant to look like. Each one says which parts work today.
@@ -1369,7 +1368,7 @@ Integers have Rust's checked, saturating, overflowing and wrapping arithmetic (`
 
 `TryFrom` and `TryInto` convert between any two integer types, with `Err(TryFromIntError)` when the value doesn't fit: `u8::try_from(300)` and `let b: Result<u8, _> = 300.try_into();`. Your own `impl TryFrom<A> for B` works the same way, with its own `Error` type, and `a.try_into()` uses it.
 
-Floats have `total_cmp` (IEEE 754's total order, for `v.sort_by(|a, b| a.total_cmp(b))`) and `mul_add` (`self * a + b`, with the product's rounding error kept, as close as software gets to Rust's single rounding: WebAssembly has no fused multiply-add).
+Floats have `total_cmp` (IEEE 754's total order, for `v.sort_by(|a, b| a.total_cmp(b))`) and `mul_add` (`self * a + b` rounded once, as Rust's: in software, since WebAssembly has no fused multiply-add). Trigonometric functions reduce large arguments (above about 1.6 million radians, up to `1e308`) as precisely as Rust's.
 
 `f32` and `f64` have Rust's constants (`MAX`, `MIN`, `MIN_POSITIVE`, `EPSILON`, `INFINITY`, `NEG_INFINITY`, `NAN`), and `std::f32::consts` and `std::f64::consts` have `PI`, `TAU`, `E`, `SQRT_2`, `LN_2` and the rest: `use std::f32::consts::PI;`.
 
@@ -2319,6 +2318,8 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- `mul_add` rounds once, as Rust's does (a software fused multiply-add, the same bits as Rust's `libm`), for `f32` and `f64`.
+- Fixed: `sin`, `cos` and `tan` of arguments above about 1.6 million radians were wrong (`cos(1e22)` gave `-5.3e76`); they're now reduced as Rust's are, with the same results.
 - Mods compiled ahead of time: `oxeon build mod.ox --bindings oxeon-bindings.ox` writes a module whose `oxeon` custom section holds what the game needs to run it, and the plugin loads `.wasm` mods as it loads `.ox` ones, without compiling them. A module compiled against other bindings, or with inconsistent metadata, is refused.
 - `#[track_caller]`: a panic in `unwrap`, `expect`, `unwrap_err` or `expect_err` says where it was called (`panicked at src/main.ox:4:13: ..`), and so does one in a program's own `#[track_caller]` function, through the ones it calls.
 - `rev()` on `step_by` (of an iterator that knows its length, as in Rust) and on `peekable`: `(0..10).step_by(3).rev()` is 9, 6, 3, 0.
@@ -7853,7 +7854,7 @@ Status: Partly works today. Every function here compiles today except `add4`: `c
 
 Oxeon reaches WebAssembly instructions the way Rust does, so the code stays valid Rust and the type and borrow checkers cover it. Methods on the primitive types compile to one instruction each: `count_ones` is `i32.popcnt`, `sqrt` is `f32.sqrt`, `to_bits` is `i32.reinterpret_f32`.
 
-Where Rust's method and the instruction disagree, Rust wins. `f32::min` ignores a NaN argument, while `f32.min` returns NaN, so `min` checks for NaN first. `round` rounds halves away from zero, while `f32.nearest` rounds them to even, which is `round_ties_even`. `mul_add` must round once, and WebAssembly has no instruction for that, so `multiply_add` here is a multiply and an add, rounded twice.
+Where Rust's method and the instruction disagree, Rust wins. `f32::min` ignores a NaN argument, while `f32.min` returns NaN, so `min` checks for NaN first. `round` rounds halves away from zero, while `f32.nearest` rounds them to even, which is `round_ties_even`. `mul_add` must round once, and WebAssembly has no instruction for that, so Oxeon's `mul_add` is software, and `multiply_add` here is a multiply and an add, rounded twice.
 
 The rest, such as SIMD, is planned through `core::arch::wasm32`, with Rust's names and signatures.
 
@@ -7891,8 +7892,8 @@ fn snap(x: f32, grid: f32) -> f32 {
 }
 
 /// `f32.mul` then `f32.add`: rounded after each. Rust's `f32::mul_add`
-/// rounds once, and WebAssembly has no instruction for that, so Oxeon
-/// doesn't offer `mul_add` yet.
+/// rounds once, and WebAssembly has no instruction for that, so Oxeon's
+/// `mul_add` does it in software.
 fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
     a * b + c
 }
