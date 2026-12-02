@@ -44,12 +44,71 @@ pub fn parse(source: &str) -> Parse {
             .retain(|d| !d.message.ends_with("found end of file"));
     }
     diagnostics.append(&mut parser.diagnostics);
+    unclosed_delimiters(source, &parser.tokens, &mut diagnostics);
     diagnostics.sort_by_key(|d| d.span.start);
     Parse {
         file,
         tokens: parser.tokens,
         diagnostics,
     }
+}
+
+/// An error at the end of the file because a delimiter is never closed
+/// (`expected `}`, found end of file`) becomes rustc's: it points at the
+/// delimiter, and at a pair whose indentation suggests where the `}` went
+/// missing.
+fn unclosed_delimiters(source: &str, tokens: &[Token], diagnostics: &mut Vec<Diagnostic>) {
+    let Some(at) = diagnostics.iter().position(|d| {
+        d.message.ends_with("found end of file") && d.message.starts_with("expected")
+    }) else {
+        return;
+    };
+    // Pair the delimiters; what's left open, and the brace pairs.
+    let mut stack: Vec<(TokenKind, Span)> = Vec::new();
+    let mut pairs: Vec<(Span, Span)> = Vec::new();
+    for t in tokens {
+        match t.kind {
+            T::OpenParen | T::OpenBracket | T::OpenBrace => stack.push((t.kind, t.span)),
+            T::CloseParen | T::CloseBracket | T::CloseBrace => {
+                if let Some((open, span)) = stack.pop() {
+                    if open == T::OpenBrace && t.kind == T::CloseBrace {
+                        pairs.push((span, t.span));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    if stack.is_empty() {
+        return;
+    }
+    let end = diagnostics[at].span;
+    let mut d = Diagnostic::error("this file contains an unclosed delimiter", end);
+    for (_, span) in stack.iter().rev() {
+        d = d.with_label(*span, "unclosed delimiter");
+    }
+    // The indentation of the line a position is on.
+    let indent = |pos: u32| -> usize {
+        let line_start = source[..pos as usize].rfind('\n').map_or(0, |i| i + 1);
+        source[line_start..]
+            .chars()
+            .take_while(|c| *c == ' ' || *c == '\t')
+            .count()
+    };
+    // A `}` indented less than its `{`'s line: the `}` meant for an outer
+    // block closed this one, so this one's own `}` is what's missing.
+    if let Some((open, close)) = pairs
+        .iter()
+        .find(|(open, close)| indent(close.start) < indent(open.start))
+    {
+        d = d
+            .with_label(*open, "this delimiter might not be properly closed...")
+            .with_label(
+                *close,
+                "...as it matches this, but it has different indentation",
+            );
+    }
+    diagnostics[at] = d;
 }
 
 pub(crate) struct Parser<'src> {
@@ -112,9 +171,40 @@ impl<'src> Parser<'src> {
         matched
     }
 
+    /// A missing `;`. When the next token starts a new line (`let a = 1`
+    /// then `let b`), it's missing right after the previous token, with a
+    /// fix to add it.
+    fn missing_semi(&mut self) {
+        if self.pos > 0
+            && self.source[self.prev_end as usize..self.start() as usize].contains('\n')
+            && self.last_error_pos != Some(self.pos)
+        {
+            let found = match self.peek() {
+                Some(T::Ident) => format!("`{}`", self.current_text()),
+                Some(k) => k.describe().to_owned(),
+                None => "end of file".to_owned(),
+            };
+            let at = Span::new(self.prev_end, self.prev_end);
+            let next = self.current_span();
+            self.last_error_pos = Some(self.pos);
+            self.diagnostics.push(
+                Diagnostic::error(format!("expected `;`, found {found}"), at)
+                    .with_label(next, "unexpected token")
+                    .with_help("add `;` here")
+                    .with_fix("Add `;`", at, ";".to_owned()),
+            );
+            return;
+        }
+        self.error_expected("`;`");
+    }
+
     fn expect(&mut self, kind: TokenKind) -> Option<Span> {
         if self.at(kind) {
             return Some(self.bump().span);
+        }
+        if kind == T::Semi {
+            self.missing_semi();
+            return None;
         }
         self.error_expected(kind.describe());
         None
@@ -297,22 +387,31 @@ impl<'src> Parser<'src> {
                 return None;
             }
         };
-        self.bump();
+        let opened = self.bump().span;
         let first = self.pos as u32;
-        let mut stack = vec![close];
+        let mut stack = vec![(close, opened)];
         while let Some(kind) = self.peek() {
+            let here = self.current_span();
             match kind {
-                T::OpenParen => stack.push(T::CloseParen),
-                T::OpenBracket => stack.push(T::CloseBracket),
-                T::OpenBrace => stack.push(T::CloseBrace),
+                T::OpenParen => stack.push((T::CloseParen, here)),
+                T::OpenBracket => stack.push((T::CloseBracket, here)),
+                T::OpenBrace => stack.push((T::CloseBrace, here)),
                 T::CloseParen | T::CloseBracket | T::CloseBrace => {
-                    let expected = stack.pop().expect("stack is non-empty inside the loop");
+                    let (expected, open) = stack.pop().expect("stack is non-empty inside the loop");
                     if kind != expected {
-                        let span = self.current_span();
-                        self.error(
-                            format!("mismatched delimiter: expected {}", expected.describe()),
-                            span,
-                        );
+                        if self.last_error_pos != Some(self.pos) {
+                            self.last_error_pos = Some(self.pos);
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!(
+                                        "mismatched closing delimiter: expected {}",
+                                        expected.describe()
+                                    ),
+                                    here,
+                                )
+                                .with_label(open, "the delimiter opened here"),
+                            );
+                        }
                         return None;
                     }
                     if stack.is_empty() {

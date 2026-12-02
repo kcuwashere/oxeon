@@ -57,7 +57,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed, where a borrow is used later); follow-on errors not reported (unknown types absorb them)
 - [x] Diagnostics: fixes for the common mistakes (`.to_string()`, `&`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
 - [x] Unknown methods on the prelude's types as errors in lone files (`str` too); E0618, `overflowing_literals`, E0317
-- [ ] Parser diagnostics: a missing `;` after the expression, unclosed and mismatched delimiters at their opening, recovery at statement and item boundaries
+- [x] Parser diagnostics: a missing `;` after the expression, unclosed and mismatched delimiters at their opening, recovery at statement and item boundaries
 - [ ] Lifetime bounds (`'a: 'b`, `T: 'a`) and higher-ranked bounds (`for<'a>`)
 
 ## M3: Codegen
