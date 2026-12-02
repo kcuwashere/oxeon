@@ -106,6 +106,47 @@ fn refused_before_it_runs() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// A program that may read files runs without any granted: there's
+/// nothing to open, so a file is `PermissionDenied`, saying how to grant it.
+#[test]
+fn files_without_a_grant_are_denied_when_used() {
+    let d = std::env::temp_dir().join(format!("oxeon-os-nofs-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(d.join("in.txt"), "secret").unwrap();
+    std::fs::write(
+        d.join("nofs.ox"),
+        r#"use std::io::Read;
+fn main() {
+    let mut text = String::new();
+    std::io::stdin().read_to_string(&mut text).unwrap();
+    println!("stdin {}", text.len());
+    match std::fs::read_to_string("in.txt") {
+        Ok(t) => println!("read {t}"),
+        Err(e) => println!("{:?}: {e}", e.kind()),
+    }
+}
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .current_dir(&d)
+        .args(["run", "nofs.ox", "--allow", "log,stdin"])
+        .output()
+        .expect("oxeon runs");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        stdout.starts_with("stdin 0\nPermissionDenied: permission denied"),
+        "{stdout}"
+    );
+    assert!(stdout.contains("--fs-read"), "{stdout}");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 #[test]
 fn granted_by_the_manifest() {
     let d = dir(

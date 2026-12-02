@@ -2119,7 +2119,7 @@ fs = { read = ["data"], write = ["out"] }
 oxeon run tool.ox --allow log,stdin,clock,args --env HOME -- input.txt
 ```
 
-A program that uses what it isn't granted is refused before it runs, with what it needs:
+A program that uses the clock without being granted it is refused before it runs, with what it needs:
 
 ```text
 error: the program isn't allowed what it uses: `clock`, which it needs for `std::time` and sleeping (grant it in `[sandbox]` or with `oxeon run --allow`)
@@ -2127,7 +2127,7 @@ error: the program isn't allowed what it uses: `clock`, which it needs for `std:
 
 A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
 
-In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A built executable finds its directories from the folder it runs in. The network (`std::net`) is next.
+In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. The network (`std::net`) is next.
 
 ### Planned
 
@@ -2463,6 +2463,7 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+- A program that uses `std::fs` runs without a directory granted, as one that may read files but needn't (a `wc` reading its input): each file it tries is `PermissionDenied`, with a message saying how to grant a directory (`fs` in `[sandbox]`, or `--fs-read`/`--fs-write`). It used to be refused before it ran, with a message pointing at `--allow`, which doesn't grant directories. The clock is still refused up front.
 - Fixed: a method of an impl on a reference (`impl Q for &i32`, `impl L for &String`) got the reference itself as its `&self`, not a reference to it, and read the wrong memory: `(&x).q()` gave 0, and a generic call with `T = &String` read garbage. `fs::read_to_string(&path)` with a `String` path crashed with an out-of-bounds access through it. Called directly, by value or through a generic parameter, such methods now get what Rust gives them.
 - `std::fs` takes any reference to a path, as Rust's `AsRef<Path>` does: `&str`, `String`, `&String`, `&&str`, ... (`fs::read_to_string(&name)`). Trait impls for every reference to a type that has the trait (`impl<T: Tr + ?Sized> Tr for &T`) work.
 - Security: the layouts the game copies values by are checked once, when a mod loads, into a type (`oxeon_compiler::layout::Layouts`) that the code copying values takes, with views of bytes checked to be the right size: none of it can be handed unchecked layouts or bytes. This closes two gaps in the checks of a mod compiled ahead of time: two different layouts with one name (one was checked, the other used, and could contain itself), and layouts nesting wide, which made the game take forever to load the mod. Layouts with a field of an unknown type are refused too.
