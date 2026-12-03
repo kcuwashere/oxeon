@@ -544,6 +544,11 @@ impl Layout<'_> {
         {
             return s;
         }
+        self.list_broken(g, shape)
+    }
+
+    /// [`Self::list`] when it doesn't stay on one line.
+    pub(super) fn list_broken(&self, g: &Group, shape: Shape) -> String {
         let elems = self.elements(&g.children, g.kind);
         let (open, close) = (self.text(g.open), self.text(g.close));
         let body = |e: &Elem| -> Vec<&Node> { g.children[e.body.clone()].iter().collect() };
@@ -621,7 +626,14 @@ impl Layout<'_> {
         }
         lines.push(format!("{},", items[n]));
         lines.push(format!("{after}{comma}"));
-        if lines.iter().any(|l| inner + width(l) > MAX_WIDTH) {
+        // (The format string can't break: a longer one keeps its line, as
+        // rustfmt's does.)
+        let string = lines.len() - 2;
+        if lines
+            .iter()
+            .enumerate()
+            .any(|(k, l)| k != string && inner + width(l) > MAX_WIDTH)
+        {
             return None;
         }
         let (open, close) = (self.text(g.open), self.text(g.close));
@@ -701,14 +713,34 @@ impl Layout<'_> {
         }
         let (open, close) = (self.text(g.open), self.text(g.close));
         let col = shape.col + width(open) + width(&prefix);
-        let text = self.run(
-            &last,
-            Shape {
-                indent: shape.indent,
-                col,
-                tail: shape.tail + width(close),
-            },
-        );
+        let last_shape = Shape {
+            indent: shape.indent,
+            col,
+            tail: shape.tail + width(close),
+        };
+        let mut text = self.run(&last, last_shape);
+        // `Err(format!(..))` too wide for one call's width, though it would
+        // fit the line: as rustfmt, the last argument's own arguments break
+        // (`Err(format!(` then each on a line). A tuple stays whole.
+        if !text.contains('\n')
+            && n == 1
+            && width(&text) > g.kind.limit()
+            && let Some((Node::Group(inner), before)) = last.split_last()
+            && inner.kind == Kind::Args
+            && !inner.tuple
+            && !before.is_empty()
+            && !inner.children.is_empty()
+            && let Some(head) = self.flat_nodes(before)
+        {
+            text = head.clone()
+                + &self.list_broken(
+                    inner,
+                    Shape {
+                        col: col + width(&head),
+                        ..last_shape
+                    },
+                );
+        }
         if !text.contains('\n') || width(&prefix) + width(first_line(&text)) > g.kind.limit() {
             return None;
         }

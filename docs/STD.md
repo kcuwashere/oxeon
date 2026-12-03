@@ -81,6 +81,7 @@ Rather than inventing host functions for files and sockets, Oxeon programs use *
 - **Rust's `std` behind it:** `wasmtime-wasi` implements it with Rust's `std` and `tokio`, already reviewed and maintained for exactly this.
 - **Small Oxeon library code:** `std::fs::File`, `std::env::args` and the rest are written in Oxeon over WASI's imports, the way Rust's own `std` is written over them on `wasm32-wasip2`.
 - **In the browser:** a small shim provides what a page can (stdout to the console, an in-memory file system, `Instant` from `performance.now()`). Everything else is refused when the module loads, with the capability named.
+- **The network, outside WASI for now.** Preview 1 can't open a connection (wasmtime-wasi 51's `sock_accept`, `sock_recv`, `sock_send` and `sock_shutdown` work only on descriptors the host opened, and log "not implemented"), and Preview 2's `wasi:sockets` and `wasi:http` exist only for components, which Oxeon doesn't emit. So `std::net` calls host functions of Oxeon's own, imported from `oxeon_net` (`tcp_connect`, `tcp_read`, `tcp_write`, `tcp_shutdown`, `tcp_close`, `tcp_set_timeout`, `tcp_addr`), declared in the library with `#[net]` as WASI's are with `#[wasi]`. They return WASI error numbers, so errors read as on Linux (`Connection refused (os error 111)`). The host connects with Rust's `std::net`, only where the grants list (`net = { connect = ["example.com:80"] }`), checked by name before anything is looked up. Once Oxeon emits components, `std::net` moves to `wasi:sockets` and programs don't change.
 
 ## Capabilities for programs
 
@@ -169,7 +170,8 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
     - capabilities and the mod-side refusals (done: `args`, `env`, `stdin`, `clock`, and the runtime's refusal);
     - `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}`, `std::thread::sleep` (done);
     - `std::fs` and `std::path` (done);
-    - `std::net` and `std::process::Command`;
+    - `std::net`: `TcpStream` going out, with `net` grants, and the addresses (done); `TcpListener`, then `UdpSocket`;
+    - `std::process::Command`;
     - `std::thread` and `std::sync` (see [THREADS.md](THREADS.md));
     - the browser shim.
 

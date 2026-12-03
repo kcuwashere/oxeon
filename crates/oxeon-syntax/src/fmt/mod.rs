@@ -636,6 +636,8 @@ impl<'a> Formatter<'a> {
             T::Pound => Class::Pound,
             T::Dollar => Class::Dollar,
             T::DotDot | T::DotDotEq | T::DotDotDot => Class::Range,
+            // `-> !`: the never type, a type like any other.
+            T::Not if prev.is_some_and(|p| p.kind == Some(T::RArrow)) => Class::Word,
             T::Not => {
                 let after_word = prev.is_some_and(|p| p.kind == Some(T::Ident));
                 let delimiter = matches!(next, Some(T::OpenParen | T::OpenBracket | T::OpenBrace));
@@ -893,6 +895,26 @@ mod tests {
         check(
             "fn f() {\n    println!(\"totals of everything, and all of it: {} {} {}\", stats.done, stats.bytes[0], &stats.checksum);\n    println!(\"totals of everything, and all of it: {} {}\", stats.done, service.closed.get());\n    println!(\"totals of everything, and all of it: {} {}\", ticks, start.elapsed() >= tick);\n}\n",
             "fn f() {\n    println!(\n        \"totals of everything, and all of it: {} {} {}\",\n        stats.done, stats.bytes[0], &stats.checksum\n    );\n    println!(\n        \"totals of everything, and all of it: {} {}\",\n        stats.done,\n        service.closed.get()\n    );\n    println!(\n        \"totals of everything, and all of it: {} {}\",\n        ticks,\n        start.elapsed() >= tick\n    );\n}\n",
+        );
+    }
+
+    /// A call too wide for a call's width breaks its last argument's
+    /// arguments, a tuple excepted; a format string wider than the line
+    /// keeps the arguments after it together (rustfmt's output).
+    #[test]
+    fn calls_in_calls_and_long_format_strings() {
+        check(
+            "fn f() {\n    return Err(format!(\"the body ended after {} of {} bytes\", rest.len(), length));\n    commands.spawn((Health { current: max, max }, Regen { per_sec: 1.0 }, Minion));\n    let text = format!(\"GET {} HTTP/1.1\\r\\nHost: {}\\r\\nUser-Agent: fetch/1.0\\r\\nAccept: */*\\r\\nConnection: close\\r\\n\\r\\n\", request.path, host);\n}\n",
+            "fn f() {\n    return Err(format!(\n        \"the body ended after {} of {} bytes\",\n        rest.len(),\n        length\n    ));\n    commands.spawn((Health { current: max, max }, Regen { per_sec: 1.0 }, Minion));\n    let text = format!(\n        \"GET {} HTTP/1.1\\r\\nHost: {}\\r\\nUser-Agent: fetch/1.0\\r\\nAccept: */*\\r\\nConnection: close\\r\\n\\r\\n\",\n        request.path, host\n    );\n}\n",
+        );
+    }
+
+    /// `-> !` is spaced as any return type is (rustfmt's output).
+    #[test]
+    fn the_never_type() {
+        check(
+            "fn f()->!{loop{}}\nfn g(code:i32)->! {std::process::exit(code)}\n",
+            "fn f() -> ! {\n    loop {}\n}\nfn g(code: i32) -> ! {\n    std::process::exit(code)\n}\n",
         );
     }
 

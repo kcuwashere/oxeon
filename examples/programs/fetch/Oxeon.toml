@@ -1,0 +1,6 @@
+# Where it may connect: the hosts its tests serve on. Add the sites you
+# fetch from (`"example.com:80"`), or run it with `--net-connect`.
+[sandbox]
+allow = ["log", "args"]
+net = { connect = ["localhost:*", "127.0.0.1:*"] }
+fs = { write = ["out"] }

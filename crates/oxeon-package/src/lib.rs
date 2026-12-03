@@ -337,6 +337,8 @@ pub struct Sandbox {
     /// The directories a program can use (`std::fs`), relative to the
     /// manifest's folder.
     pub fs: Option<FsGrant>,
+    /// Where a program can connect (`std::net`).
+    pub net: Option<NetGrant>,
 }
 
 /// `fuel` in `[sandbox]` (and `oxeon run --fuel`): how many instructions,
@@ -415,10 +417,53 @@ pub struct FsGrant {
     pub write: Vec<String>,
 }
 
+/// `net = { connect = ["example.com:80", "localhost:*"] }` in `[sandbox]`.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct NetGrant {
+    /// Where it can connect: `host:port`, or `host:*` for any port. A
+    /// name is granted as itself, an address (`127.0.0.1:80`,
+    /// `[::1]:80`) as itself.
+    #[serde(default)]
+    pub connect: Vec<String>,
+}
+
+impl NetGrant {
+    /// Each address is `host:port` (or `host:*`).
+    pub fn check(&self) -> Result<(), String> {
+        for addr in &self.connect {
+            check_connect(addr)?;
+        }
+        Ok(())
+    }
+}
+
+/// Whether `addr` can be in `net`'s `connect`: `host:port` or `host:*`.
+pub fn check_connect(addr: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("`{addr}` in `net.connect`: {why}"));
+    let Some((host, port)) = addr.rsplit_once(':') else {
+        return bad("give it a port (`host:port`, or `host:*` for any)");
+    };
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    if host.is_empty() || host.contains(['/', ' ', '[', ']']) {
+        return bad("the host is missing or isn't a name or an address");
+    }
+    if port != "*" && port.parse::<u16>().is_err() {
+        return bad("the port is a number from 0 to 65535, or `*`");
+    }
+    Ok(())
+}
+
 impl Manifest {
     /// Parses and checks an `Oxeon.toml`.
     pub fn parse(text: &str) -> Result<Manifest, String> {
         let manifest: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
+        if let Some(net) = &manifest.sandbox.net {
+            net.check()?;
+        }
         if let Some(package) = &manifest.package {
             check_name(&package.name)?;
         }
@@ -1097,6 +1142,26 @@ pub fn template(name: &str, lib: bool) -> Vec<(&'static str, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `net.connect` lists `host:port` or `host:*`, names and addresses.
+    #[test]
+    fn net_grants_name_a_host_and_a_port() {
+        let net = |toml: &str| Manifest::parse(toml).map(|m| m.sandbox.net);
+        assert_eq!(
+            net("[sandbox]\nnet = { connect = [\"example.com:443\", \"localhost:*\", \"[::1]:80\"] }\n")
+                .unwrap()
+                .unwrap()
+                .connect,
+            ["example.com:443", "localhost:*", "[::1]:80"]
+        );
+        let error = |toml: &str| net(toml).unwrap_err();
+        assert!(
+            error("[sandbox]\nnet = { connect = [\"example.com\"] }\n").contains("give it a port")
+        );
+        assert!(error("[sandbox]\nnet = { connect = [\":80\"] }\n").contains("host is missing"));
+        assert!(error("[sandbox]\nnet = { connect = [\"a:99999\"] }\n").contains("0 to 65535"));
+        assert!(error("[sandbox]\nnet = { listen = [\"a:1\"] }\n").contains("listen"));
+    }
 
     /// A fresh folder with `files` in it.
     /// `fuel` is a number of instructions or `"unlimited"`; 0 is refused.

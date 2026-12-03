@@ -174,13 +174,15 @@ impl Runtime {
                 .filter(|i| i.module() == "oxeon")
                 .map(|i| i.name()),
         )?;
-        crate::check_wasi(
-            module
-                .imports()
-                .filter(|i| i.module() == crate::WASI_MODULE)
-                .map(|i| i.name()),
-            grants,
-        )?;
+        let os: Vec<String> = module
+            .imports()
+            .filter_map(|i| match i.module() {
+                crate::WASI_MODULE => Some(i.name().to_owned()),
+                crate::NET_MODULE => Some(format!("{}/{}", crate::NET_MODULE, i.name())),
+                _ => None,
+            })
+            .collect();
+        crate::check_wasi(os.iter().map(String::as_str), grants)?;
         Ok(LoadedModule {
             module,
             format_sites: std::sync::Arc::new(crate::format_sites(wasm)),
@@ -227,7 +229,9 @@ impl Runtime {
                     ))
                 })?;
         }
-        self.instantiate_with(module, Some(wasi.build_p1()))
+        let mut instance = self.instantiate_with(module, Some(wasi.build_p1()))?;
+        instance.store.data_mut().net.connect = grants.connect.clone();
+        Ok(instance)
     }
 
     /// Creates an isolated instance with its own memory and fuel budget.
@@ -303,6 +307,8 @@ impl Runtime {
                 .func_wrap("wasi_snapshot_preview1", "poll_oneoff", poll_oneoff)
                 .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
             linker.allow_shadowing(false);
+            crate::net::add_to_linker(&mut linker)
+                .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
         }
         let instance = linker
             .instantiate(&mut store, &module.module)
@@ -655,6 +661,9 @@ pub struct HostState {
     /// A program's operating system, through WASI; a mod's is `None`.
     #[cfg(feature = "wasi")]
     wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
+    /// A program's connections, and where it may connect.
+    #[cfg(feature = "wasi")]
+    pub(crate) net: crate::net::NetState,
     /// What the call has recorded so far, against its limits.
     recorded: crate::Recorded,
 }

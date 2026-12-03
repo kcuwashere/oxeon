@@ -565,7 +565,11 @@ pub fn generate_with_options(
         if let Some(wasi) = name.strip_prefix("wasi:") {
             let (params, results) = wasi_signature(wasi).expect("checked when called");
             let t = type_of(params, results, &mut type_section);
-            import_section.import(oxeon_runtime_wasi_module(), wasi, EntityType::Function(t));
+            // (`oxeon_net/tcp_connect`: Oxeon's own, from its module.)
+            let (module, function) = wasi
+                .split_once('/')
+                .unwrap_or((oxeon_runtime_wasi_module(), wasi));
+            import_section.import(module, function, EntityType::Function(t));
             continue;
         }
         let (params, results) = match *name {
@@ -1238,6 +1242,13 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         "path_filestat_get" => (vec![I32, I32, I32, I32, I32], vec![I32]),
         "path_rename" => (vec![I32, I32, I32, I32, I32, I32], vec![I32]),
         "proc_exit" => (vec![I32], vec![]),
+        // A program's connections (`oxeon-runtime`'s `net.rs`).
+        "oxeon_net/tcp_connect" => (vec![I32, I32, I32], vec![I32]),
+        "oxeon_net/tcp_read" | "oxeon_net/tcp_write" => (vec![I32, I32, I32, I32], vec![I32]),
+        "oxeon_net/tcp_shutdown" => (vec![I32, I32], vec![I32]),
+        "oxeon_net/tcp_close" => (vec![I32], vec![I32]),
+        "oxeon_net/tcp_set_timeout" => (vec![I32, I32, I64], vec![I32]),
+        "oxeon_net/tcp_addr" => (vec![I32, I32, I32, I32, I32], vec![I32]),
         _ => return None,
     })
 }

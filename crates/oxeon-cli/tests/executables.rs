@@ -452,7 +452,7 @@ fn inspect_shows_the_program_and_its_sandbox() {
     let alone = d.0.join("alone").join(oxeon.file_name().unwrap());
     std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
     std::fs::copy(&oxeon, &alone).unwrap();
-    let sandbox = "fuel = \"unlimited\"\nmax_memory = \"16MiB\"\nseed = 42\nallow = [\"log\", \"args\", \"clock\"]\nenv = [\"HOME\"]\nfs = { read = [\"assets\"], write = [\"data\"] }\n";
+    let sandbox = "fuel = \"unlimited\"\nmax_memory = \"16MiB\"\nseed = 42\nallow = [\"log\", \"args\", \"clock\"]\nenv = [\"HOME\"]\nfs = { read = [\"assets\"], write = [\"data\"] }\nnet = { connect = [\"example.com:443\", \"localhost:*\"] }\n";
     // It would print, and fail without `assets`: neither happens.
     let pkg = package(
         &d.0,
@@ -501,6 +501,7 @@ fn inspect_shows_the_program_and_its_sandbox() {
                 "  allow:  log, args, clock",
                 "  env:    HOME",
                 "  fs:     assets (read), data (read and write)",
+                "  net:    example.com:443 (connect), localhost:* (connect)",
             ],
             "{text}"
         );

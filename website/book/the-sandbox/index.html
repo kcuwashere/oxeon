@@ -62,11 +62,11 @@
 <pre><code>$ oxeon run --deny random
 error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends</code></pre>
 </figure>
-<p>A program (never a mod) can also be granted parts of the operating system: its command-line arguments (<code>args</code>), its input (<code>stdin</code>), the clock (<code>clock</code>), environment variables by name, and directories to read or write with <code>std::fs</code>. Each is off unless granted, in <code>Oxeon.toml</code> or with <code>oxeon run</code>&rsquo;s options:</p>
+<p>A program (never a mod) can also be granted parts of the operating system: its command-line arguments (<code>args</code>), its input (<code>stdin</code>), the clock (<code>clock</code>), environment variables by name, directories to read or write with <code>std::fs</code>, and hosts to connect to with <code>std::net</code>. Each is off unless granted, in <code>Oxeon.toml</code> or with <code>oxeon run</code>&rsquo;s options:</p>
 <figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
 <pre><code>oxeon run tool.ox --allow log,stdin,args --fs-read data -- data/in.txt</code></pre>
 </figure>
-<p>A path outside the granted directories is <code>PermissionDenied</code>, as the operating system would say. <a href="/docs/latest/capabilities/#the-operating-system-for-programs">Runtime capabilities</a> lists them all.</p>
+<p>A path outside the granted directories is <code>PermissionDenied</code>, as the operating system would say, and so is a connection to a host the sandbox doesn&rsquo;t list. <a href="/docs/latest/capabilities/#the-operating-system-for-programs">Runtime capabilities</a> lists them all.</p>
 <h2 id="limits">Limits</h2>
 <p>Two limits stop a program from taking over the machine it runs on.</p>
 <p><strong>Fuel.</strong> Each instruction the program runs uses fuel. When the fuel is gone, the program is stopped. An infinite loop ends instead of hanging, and a mod can&rsquo;t freeze its game. A mod gets fresh fuel for every system call, and a program gets it for one run of <code>main</code>. The default is 10,000,000, which is plenty for most programs.</p>
@@ -117,7 +117,8 @@ max_memory = "16MiB"
 seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]
 env = ["HOME"]               # environment variables it may read
-fs = { read = ["data"], write = ["out"] }</code></pre>
+fs = { read = ["data"], write = ["out"] }
+net = { connect = ["example.com:80"] }  # where it may connect</code></pre>
 </figure>
 <p><code>oxeon run</code> and the executable from <code>oxeon build</code> both use it. Options on the command line override it for one run. In a workspace, a <code>[sandbox]</code> in the workspace&rsquo;s <code>Oxeon.toml</code> applies to every member that doesn&rsquo;t have its own.</p>
 <p>A game sets its mods&rsquo; sandbox in Rust, with <code>RuntimeConfig</code> (see <a href="/docs/latest/capabilities/">Runtime capabilities</a>).</p>

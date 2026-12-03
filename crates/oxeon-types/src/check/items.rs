@@ -884,6 +884,8 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
         {
             Ty::Ref(m, inner)
         }
+        // `impl ToSocketAddrs for (&str, u16)`: a trait for a tuple.
+        Ty::Tuple(ts) if item.trait_ref.is_some() && !ts.is_empty() => Ty::Tuple(ts),
         _ => Ty::Unknown,
     }
 }

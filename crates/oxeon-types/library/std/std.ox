@@ -1882,6 +1882,13 @@ pub mod std {
             PermissionDenied,
             ConnectionRefused,
             ConnectionReset,
+            HostUnreachable,
+            NetworkUnreachable,
+            ConnectionAborted,
+            NotConnected,
+            AddrInUse,
+            AddrNotAvailable,
+            BrokenPipe,
             AlreadyExists,
             WouldBlock,
             InvalidInput,
@@ -1903,6 +1910,13 @@ pub mod std {
                     ErrorKind::PermissionDenied => "permission denied",
                     ErrorKind::ConnectionRefused => "connection refused",
                     ErrorKind::ConnectionReset => "connection reset",
+                    ErrorKind::HostUnreachable => "host unreachable",
+                    ErrorKind::NetworkUnreachable => "network unreachable",
+                    ErrorKind::ConnectionAborted => "connection aborted",
+                    ErrorKind::NotConnected => "not connected",
+                    ErrorKind::AddrInUse => "address in use",
+                    ErrorKind::AddrNotAvailable => "address not available",
+                    ErrorKind::BrokenPipe => "broken pipe",
                     ErrorKind::AlreadyExists => "entity already exists",
                     ErrorKind::WouldBlock => "operation would block",
                     ErrorKind::InvalidInput => "invalid input parameter",
@@ -2236,7 +2250,25 @@ pub mod std {
             // number and message there.
             let (kind, code, text) = match errno {
                 2 => (ErrorKind::PermissionDenied, 13, "Permission denied"),
+                3 => (ErrorKind::AddrInUse, 98, "Address already in use"),
+                4 => (ErrorKind::AddrNotAvailable, 99, "Cannot assign requested address"),
+                6 => (ErrorKind::WouldBlock, 11, "Resource temporarily unavailable"),
                 8 => (ErrorKind::InvalidInput, 9, "Bad file descriptor"),
+                13 => (ErrorKind::ConnectionAborted, 103, "Software caused connection abort"),
+                14 => (ErrorKind::ConnectionRefused, 111, "Connection refused"),
+                15 => (ErrorKind::ConnectionReset, 104, "Connection reset by peer"),
+                23 => (ErrorKind::HostUnreachable, 113, "No route to host"),
+                40 => (ErrorKind::NetworkUnreachable, 101, "Network is unreachable"),
+                53 => (ErrorKind::NotConnected, 107, "Transport endpoint is not connected"),
+                64 => (ErrorKind::BrokenPipe, 32, "Broken pipe"),
+                73 => (ErrorKind::TimedOut, 110, "Connection timed out"),
+                // (Not WASI's: a name the host couldn't look up.)
+                1000 => {
+                    return Error::new(
+                        ErrorKind::Other,
+                        "failed to lookup address information: Name or service not known",
+                    );
+                }
                 20 => (ErrorKind::AlreadyExists, 17, "File exists"),
                 28 => (ErrorKind::InvalidInput, 22, "Invalid argument"),
                 29 => (ErrorKind::Other, 5, "Input/output error"),
@@ -3986,6 +4018,490 @@ pub mod std {
                 }
             }
             Err(VarError::NotPresent)
+        }
+    }
+
+    /// TCP connections (`std::net`), for a program whose sandbox lists
+    /// where it may connect (`net = { connect = ["example.com:80"] }`):
+    /// the host connects, and refuses an address the grants don't list with
+    /// `PermissionDenied`.
+    pub mod net {
+        use super::io::{self, Read, Write};
+        use super::time::Duration;
+        use crate::String;
+
+        /// Which halves of a connection `TcpStream::shutdown` closes.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum Shutdown {
+            Read,
+            Write,
+            Both,
+        }
+
+        /// An IPv4 address.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Ipv4Addr {
+            octets: [u8; 4],
+        }
+
+        impl Ipv4Addr {
+            pub const LOCALHOST: Ipv4Addr = Ipv4Addr { octets: [127, 0, 0, 1] };
+            pub const UNSPECIFIED: Ipv4Addr = Ipv4Addr { octets: [0, 0, 0, 0] };
+            pub fn new(a: u8, b: u8, c: u8, d: u8) -> Ipv4Addr {
+                Ipv4Addr { octets: [a, b, c, d] }
+            }
+            pub fn octets(&self) -> [u8; 4] {
+                self.octets
+            }
+            pub fn is_loopback(&self) -> bool {
+                self.octets[0] == 127
+            }
+        }
+
+        impl super::fmt::Display for Ipv4Addr {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "{}.{}.{}.{}", self.octets[0], self.octets[1], self.octets[2], self.octets[3])
+            }
+        }
+
+        /// An IPv6 address.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct Ipv6Addr {
+            segments: [u16; 8],
+        }
+
+        impl Ipv6Addr {
+            pub const LOCALHOST: Ipv6Addr = Ipv6Addr { segments: [0, 0, 0, 0, 0, 0, 0, 1] };
+            pub fn segments(&self) -> [u16; 8] {
+                self.segments
+            }
+            pub fn is_loopback(&self) -> bool {
+                self.segments == [0, 0, 0, 0, 0, 0, 0, 1]
+            }
+        }
+
+        impl super::fmt::Display for Ipv6Addr {
+            // As Rust writes it (RFC 5952): the longest run of two or more
+            // zero groups, the first if two are as long, becomes `::`.
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let s = self.segments;
+                let (mut best, mut best_len) = (8, 0);
+                let mut i = 0;
+                while i < 8 {
+                    if s[i] == 0 {
+                        let mut j = i;
+                        while j < 8 && s[j] == 0 {
+                            j += 1;
+                        }
+                        if j - i > best_len {
+                            best = i;
+                            best_len = j - i;
+                        }
+                        i = j;
+                    } else {
+                        i += 1;
+                    }
+                }
+                if best_len < 2 {
+                    best = 8;
+                }
+                let mut i = 0;
+                while i < 8 {
+                    if i == best {
+                        f.write_str("::")?;
+                        i += best_len;
+                        continue;
+                    }
+                    if i > 0 && i != best + best_len {
+                        f.write_str(":")?;
+                    }
+                    write!(f, "{:x}", s[i])?;
+                    i += 1;
+                }
+                Ok(())
+            }
+        }
+
+        /// An IP address, of either version.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum IpAddr {
+            V4(Ipv4Addr),
+            V6(Ipv6Addr),
+        }
+
+        impl IpAddr {
+            pub fn is_loopback(&self) -> bool {
+                match self {
+                    IpAddr::V4(a) => a.is_loopback(),
+                    IpAddr::V6(a) => a.is_loopback(),
+                }
+            }
+            pub fn is_ipv4(&self) -> bool {
+                matches!(self, IpAddr::V4(_))
+            }
+            pub fn is_ipv6(&self) -> bool {
+                matches!(self, IpAddr::V6(_))
+            }
+        }
+
+        impl super::fmt::Display for IpAddr {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match self {
+                    IpAddr::V4(a) => write!(f, "{}", a),
+                    IpAddr::V6(a) => write!(f, "{}", a),
+                }
+            }
+        }
+
+        /// An IP address and a port.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct SocketAddr {
+            ip: IpAddr,
+            port: u16,
+        }
+
+        impl SocketAddr {
+            pub fn new(ip: IpAddr, port: u16) -> SocketAddr {
+                SocketAddr { ip: ip, port: port }
+            }
+            pub fn ip(&self) -> IpAddr {
+                self.ip
+            }
+            pub fn port(&self) -> u16 {
+                self.port
+            }
+            pub fn is_ipv4(&self) -> bool {
+                self.ip.is_ipv4()
+            }
+            pub fn is_ipv6(&self) -> bool {
+                self.ip.is_ipv6()
+            }
+        }
+
+        impl super::fmt::Display for SocketAddr {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match self.ip {
+                    IpAddr::V4(a) => write!(f, "{}:{}", a, self.port),
+                    IpAddr::V6(a) => write!(f, "[{}]:{}", a, self.port),
+                }
+            }
+        }
+
+        /// `a.b.c.d`, or `None`.
+        fn parse_v4(text: &str) -> Option<Ipv4Addr> {
+            let mut octets = [0u8; 4];
+            let mut n = 0;
+            for part in text.split('.') {
+                if n == 4 || part.is_empty() || part.len() > 3 {
+                    return None;
+                }
+                octets[n] = part.parse::<u8>().ok()?;
+                n += 1;
+            }
+            if n == 4 { Some(Ipv4Addr { octets: octets }) } else { None }
+        }
+
+        /// Eight groups, or fewer around one `::`, or `None`.
+        fn parse_v6(text: &str) -> Option<Ipv6Addr> {
+            let mut segments = [0u16; 8];
+            let (head, tail) = match text.find("::") {
+                Some(at) => (&text[..at], Some(&text[at + 2..])),
+                None => (text, None),
+            };
+            let group = |g: &str| -> Option<u16> {
+                if g.is_empty() || g.len() > 4 {
+                    return None;
+                }
+                u16::from_str_radix(g, 16).ok()
+            };
+            let mut front = 0;
+            if !head.is_empty() {
+                for g in head.split(':') {
+                    if front == 8 {
+                        return None;
+                    }
+                    segments[front] = group(g)?;
+                    front += 1;
+                }
+            }
+            match tail {
+                None => {
+                    if front != 8 {
+                        return None;
+                    }
+                }
+                Some(tail) => {
+                    let mut back: crate::Vec<u16> = crate::Vec::new();
+                    if !tail.is_empty() {
+                        for g in tail.split(':') {
+                            back.push(group(g)?);
+                        }
+                    }
+                    if front + back.len() > 7 {
+                        return None;
+                    }
+                    let start = 8 - back.len();
+                    for (i, g) in back.iter().enumerate() {
+                        segments[start + i] = *g;
+                    }
+                }
+            }
+            Some(Ipv6Addr { segments: segments })
+        }
+
+        /// The error parsing an address gives (`"x".parse::<SocketAddr>()`).
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct AddrParseError {
+            what: &'static str,
+        }
+
+        impl super::fmt::Display for AddrParseError {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "invalid {} syntax", self.what)
+            }
+        }
+
+        impl super::error::Error for AddrParseError {}
+
+        impl crate::FromStr for Ipv4Addr {
+            type Err = AddrParseError;
+            fn from_str(s: &str) -> crate::Result<Ipv4Addr, AddrParseError> {
+                parse_v4(s).ok_or(AddrParseError { what: "IPv4 address" })
+            }
+        }
+
+        impl crate::FromStr for Ipv6Addr {
+            type Err = AddrParseError;
+            fn from_str(s: &str) -> crate::Result<Ipv6Addr, AddrParseError> {
+                parse_v6(s).ok_or(AddrParseError { what: "IPv6 address" })
+            }
+        }
+
+        impl crate::FromStr for IpAddr {
+            type Err = AddrParseError;
+            fn from_str(s: &str) -> crate::Result<IpAddr, AddrParseError> {
+                match parse_v4(s) {
+                    Some(a) => Ok(IpAddr::V4(a)),
+                    None => match parse_v6(s) {
+                        Some(a) => Ok(IpAddr::V6(a)),
+                        None => Err(AddrParseError { what: "IP address" }),
+                    },
+                }
+            }
+        }
+
+        impl crate::FromStr for SocketAddr {
+            type Err = AddrParseError;
+            fn from_str(s: &str) -> crate::Result<SocketAddr, AddrParseError> {
+                let bad = AddrParseError { what: "socket address" };
+                let at = match s.rfind(':') {
+                    Some(at) => at,
+                    None => return Err(bad),
+                };
+                let port = match s[at + 1..].parse::<u16>() {
+                    Ok(p) => p,
+                    Err(_) => return Err(bad),
+                };
+                let host = &s[..at];
+                if host.starts_with('[') && host.ends_with(']') {
+                    return match parse_v6(&host[1..host.len() - 1]) {
+                        Some(a) => Ok(SocketAddr { ip: IpAddr::V6(a), port: port }),
+                        None => Err(bad),
+                    };
+                }
+                match parse_v4(host) {
+                    Some(a) => Ok(SocketAddr { ip: IpAddr::V4(a), port: port }),
+                    None => Err(bad),
+                }
+            }
+        }
+
+        /// What `TcpStream::connect` takes: `"host:port"`, `("host", port)`
+        /// or a `SocketAddr`. The host looks the name up.
+        pub trait ToSocketAddrs {
+            /// The address as `host:port`, as the host checks it.
+            fn __socket_text(&self) -> String;
+        }
+
+        impl<'a, T: ToSocketAddrs + ?Sized> ToSocketAddrs for &'a T {
+            fn __socket_text(&self) -> String {
+                (**self).__socket_text()
+            }
+        }
+
+        impl ToSocketAddrs for str {
+            fn __socket_text(&self) -> String {
+                self.to_string()
+            }
+        }
+
+        impl ToSocketAddrs for String {
+            fn __socket_text(&self) -> String {
+                self.clone()
+            }
+        }
+
+        impl ToSocketAddrs for (&str, u16) {
+            fn __socket_text(&self) -> String {
+                if self.0.contains(':') {
+                    format!("[{}]:{}", self.0, self.1)
+                } else {
+                    format!("{}:{}", self.0, self.1)
+                }
+            }
+        }
+
+        impl ToSocketAddrs for (String, u16) {
+            fn __socket_text(&self) -> String {
+                (self.0.as_str(), self.1).__socket_text()
+            }
+        }
+
+        impl ToSocketAddrs for (IpAddr, u16) {
+            fn __socket_text(&self) -> String {
+                SocketAddr { ip: self.0, port: self.1 }.to_string()
+            }
+        }
+
+        impl ToSocketAddrs for SocketAddr {
+            fn __socket_text(&self) -> String {
+                self.to_string()
+            }
+        }
+
+        fn check(errno: i32) -> io::Result<()> {
+            if errno == 0 { Ok(()) } else { Err(io::wasi_error(errno)) }
+        }
+
+        /// A TCP connection: what it reads and writes goes to the other
+        /// end. Closed when it's dropped.
+        #[derive(Debug)]
+        pub struct TcpStream {
+            handle: u32,
+        }
+
+        impl TcpStream {
+            /// Connects to `addr`, if the sandbox lists it.
+            pub fn connect<A: ToSocketAddrs>(addr: A) -> io::Result<TcpStream> {
+                let text = addr.__socket_text();
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_connect(crate::__str_ptr(text.as_str()), text.len(), out);
+                let handle: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(TcpStream { handle: handle })
+            }
+
+            /// Closes reading, writing or both.
+            pub fn shutdown(&self, how: Shutdown) -> io::Result<()> {
+                let how = match how {
+                    Shutdown::Read => 0,
+                    Shutdown::Write => 1,
+                    Shutdown::Both => 2,
+                };
+                check(crate::__net_tcp_shutdown(self.handle, how))
+            }
+
+            fn set_timeout(&self, which: i32, dur: Option<Duration>) -> io::Result<()> {
+                let nanos = match dur {
+                    None => 0,
+                    Some(d) if d.is_zero() => {
+                        return Err(io::Error::new(
+                            io::ErrorKind::InvalidInput,
+                            "cannot set a 0 duration timeout",
+                        ));
+                    }
+                    Some(d) => d.as_secs() * 1_000_000_000 + d.subsec_nanos() as u64,
+                };
+                check(crate::__net_tcp_set_timeout(self.handle, which, nanos))
+            }
+
+            /// How long a read waits before it fails (`WouldBlock`); `None`
+            /// for as long as it takes.
+            pub fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+                self.set_timeout(0, dur)
+            }
+
+            pub fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+                self.set_timeout(1, dur)
+            }
+
+            fn addr(&self, peer: i32) -> io::Result<SocketAddr> {
+                let buf = crate::__alloc(64, 1);
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_addr(self.handle, peer, buf, 64, out);
+                let len: u32 = crate::__read(out);
+                let text = crate::__str_from(buf, len as usize).to_string();
+                crate::__free(out, 4, 4);
+                crate::__free(buf, 64, 1);
+                check(errno)?;
+                match text.parse::<SocketAddr>() {
+                    Ok(a) => Ok(a),
+                    Err(_) => Err(io::Error::new(io::ErrorKind::Other, "an address the host gave")),
+                }
+            }
+
+            /// The address of the other end.
+            pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+                self.addr(1)
+            }
+
+            /// This end's address.
+            pub fn local_addr(&self) -> io::Result<SocketAddr> {
+                self.addr(0)
+            }
+        }
+
+        impl Read for TcpStream {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let len = buf.len();
+                let data = crate::__alloc(len + 1, 1);
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_read(self.handle, data, len, out);
+                let n: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                if errno != 0 {
+                    crate::__free(data, len + 1, 1);
+                    return Err(io::wasi_error(errno));
+                }
+                let mut i = 0;
+                while i < n as usize {
+                    buf[i] = crate::__read(data + i);
+                    i += 1;
+                }
+                crate::__free(data, len + 1, 1);
+                Ok(n as usize)
+            }
+        }
+
+        impl io::BufRead for TcpStream {}
+
+        impl Write for TcpStream {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let len = buf.len();
+                let data = crate::__alloc(len + 1, 1);
+                let mut i = 0;
+                while i < len {
+                    crate::__write(data + i, buf[i]);
+                    i += 1;
+                }
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_write(self.handle, data, len, out);
+                let n: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                crate::__free(data, len + 1, 1);
+                check(errno)?;
+                Ok(n as usize)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl crate::Drop for TcpStream {
+            fn drop(&mut self) {
+                crate::__net_tcp_close(self.handle);
+            }
         }
     }
 

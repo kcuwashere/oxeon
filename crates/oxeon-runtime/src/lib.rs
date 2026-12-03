@@ -18,6 +18,8 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod net;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{LoadedModule, ModInstance, Runtime};
 
@@ -238,6 +240,11 @@ impl Capabilities {
 /// The module WASI Preview 1's functions are imported from.
 pub const WASI_MODULE: &str = "wasi_snapshot_preview1";
 
+/// The module a program's network functions (`std::net`) are imported
+/// from: Oxeon's own, as WASI Preview 1 can't open a connection. Checked
+/// with WASI's, as `oxeon_net/<function>`.
+pub const NET_MODULE: &str = "oxeon_net";
+
 /// What a program may reach of the operating system, through WASI: given
 /// per run (`[sandbox]` and `oxeon run`'s options), never to mods.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -252,6 +259,36 @@ pub struct OsGrants {
     pub clock: bool,
     /// Directories mapped in (`std::fs`), each where the program sees it.
     pub dirs: Vec<DirGrant>,
+    /// Where it may connect (`std::net::TcpStream::connect`): `host:port`,
+    /// or `host:*` for any port.
+    pub connect: Vec<String>,
+}
+
+/// Whether `addr`, as a program asked to connect to it (`host:port`), is
+/// one `grants` lists (`host:port` or `host:*`). The host is compared
+/// without case, before any name is looked up: a name is granted as
+/// itself, and an address only as itself.
+pub fn connect_allowed(addr: &str, grants: &[String]) -> bool {
+    let Some((host, port)) = split_host_port(addr) else {
+        return false;
+    };
+    if port.parse::<u16>().is_err() {
+        return false;
+    }
+    grants.iter().any(|g| {
+        split_host_port(g)
+            .is_some_and(|(h, p)| h.eq_ignore_ascii_case(host) && (p == "*" || p == port))
+    })
+}
+
+/// `host` and `port` of `host:port` (`[::1]:80` for IPv6).
+fn split_host_port(addr: &str) -> Option<(&str, &str)> {
+    let (host, port) = addr.rsplit_once(':')?;
+    let host = host
+        .strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host);
+    (!host.is_empty() && !port.is_empty()).then_some((host, port))
 }
 
 /// A directory a program can use, read-only or read-write.
@@ -290,7 +327,8 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
         {
             return None;
         }
-        n if n.starts_with("sock_") => ("net", false, "`std::net` (not available yet)"),
+        n if n.starts_with("sock_") => ("net", false, "WASI's sockets (not available)"),
+        n if n.starts_with("oxeon_net/") => ("net", !grants.connect.is_empty(), "`std::net`"),
         _ => (
             "an unknown part of the operating system",
             false,
@@ -309,8 +347,12 @@ pub(crate) fn check_wasi<'a>(
     let mut denied: Vec<String> = Vec::new();
     for name in imports {
         let Some(grants) = grants else {
+            let import = match name.split_once('/') {
+                Some((module, f)) => format!("{module}.{f}"),
+                None => format!("{WASI_MODULE}.{name}"),
+            };
             return Err(RuntimeError::Denied(format!(
-                "the mod uses the operating system (`{WASI_MODULE}.{name}`), which mods can't: \
+                "the mod uses the operating system (`{import}`), which mods can't: \
                  they reach the game only through its systems"
             )));
         };

@@ -23,8 +23,9 @@ use oxeon_syntax::format::{Level, Piece, Site};
 const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// The payload's format. 3: the code compiled ahead of time, after the
 /// module. 4: first, the version of oxeon that built it and the platform.
-/// 5: last, its `[run]` frames.
-pub const VERSION: u32 = 5;
+/// 5: last, its `[run]` frames. 6: where it can connect, after its
+/// directories.
+pub const VERSION: u32 = 6;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -32,7 +33,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 5\n"
+    " format 6\n"
 );
 
 /// The version and payload format of the runner whose file is `bytes`, if
@@ -483,7 +484,18 @@ impl std::fmt::Display for Inspection {
                     .map(|d| format!("{} (read and write)", text(d))),
             )
             .collect();
-        writeln!(f, "  fs:     {}", list(dirs))
+        writeln!(f, "  fs:     {}", list(dirs))?;
+        writeln!(
+            f,
+            "  net:    {}",
+            list(
+                p.grants
+                    .net_connect
+                    .iter()
+                    .map(|a| format!("{} (connect)", text(a)))
+                    .collect()
+            )
+        )
     }
 }
 
@@ -699,6 +711,8 @@ pub struct ProgramGrants {
     /// grants were made in, or where a built executable runs).
     pub fs_read: Vec<String>,
     pub fs_write: Vec<String>,
+    /// Where it can connect: `host:port` or `host:*`.
+    pub net_connect: Vec<String>,
 }
 
 impl ProgramGrants {
@@ -736,6 +750,7 @@ impl ProgramGrants {
                 .map(|d| dir(d, false))
                 .chain(self.fs_write.iter().map(|d| dir(d, true)))
                 .collect(),
+            connect: self.net_connect.clone(),
         }
     }
 }
@@ -777,6 +792,7 @@ fn encode(p: &Payload) -> Vec<u8> {
         &p.grants.env,
         &p.grants.fs_read,
         &p.grants.fs_write,
+        &p.grants.net_connect,
     ] {
         w.u32(names.len() as u32);
         for name in names {
@@ -834,13 +850,13 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
             span: None,
         });
     }
-    let mut lists = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut lists = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
     for list in &mut lists {
         for _ in 0..r.u32()? {
             list.push(r.str()?);
         }
     }
-    let [os, env, fs_read, fs_write] = lists;
+    let [os, env, fs_read, fs_write, net_connect] = lists;
     let frames = match r.u8()? {
         0 => None,
         1 => {
@@ -882,6 +898,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 env,
                 fs_read,
                 fs_write,
+                net_connect,
             },
             frames,
         },
@@ -996,6 +1013,7 @@ mod tests {
                 env: vec!["HOME".to_owned()],
                 fs_read: vec!["data".to_owned()],
                 fs_write: vec!["out".to_owned()],
+                net_connect: vec!["example.com:443".to_owned()],
             },
             frames: Some(Frames {
                 function: "frame".to_owned(),
@@ -1144,6 +1162,7 @@ mod tests {
             log_sites: Vec::new(),
             grants: ProgramGrants {
                 env: vec!["A\nB".to_owned()],
+                net_connect: vec!["x\u{1b}[2J:1".to_owned()],
                 ..ProgramGrants::default()
             },
             frames: Some(Frames {
@@ -1158,6 +1177,10 @@ mod tests {
         let text = shown.to_string();
         assert!(text.starts_with("program:  evil\\u{1b}[2J\n"), "{text}");
         assert!(text.contains("  env:    A\\nB\n"), "{text}");
+        assert!(
+            text.contains("  net:    x\\u{1b}[2J:1 (connect)\n"),
+            "{text}"
+        );
         assert!(
             text.contains("runs:     `frame\\u{7}` 10 times a second, until it's stopped\n"),
             "{text}"

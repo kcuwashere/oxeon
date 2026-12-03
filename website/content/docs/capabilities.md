@@ -73,6 +73,7 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
 | `clock` | `std::time::Instant` and `SystemTime`, and `std::thread::sleep` |
 | `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder) |
+| `net = { connect = ["example.com:80", "localhost:*"] }` | connections to those hosts and ports (`*` for any port), through `std::net::TcpStream` (`--net-connect HOST:PORT`) |
 
 Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
 
@@ -95,7 +96,9 @@ error: the program isn't allowed what it uses: `clock`, which it needs for `std:
 
 A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs, and `oxeon inspect` lists what it was granted. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
 
-In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. `std::path` (`Path`, `PathBuf`, `join`, `parent`, `extension`, ...) and `fs::read_dir` work as in Rust, with `/` between a path's parts, and errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`). The network (`std::net`) is next.
+In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. `std::path` (`Path`, `PathBuf`, `join`, `parent`, `extension`, ...) and `fs::read_dir` work as in Rust, with `/` between a path's parts, and errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`).
+
+`std::net::TcpStream::connect(addr)` connects where `net`'s `connect` lists: `addr` is `"host:port"`, `("host", port)` or a `SocketAddr`, and the host checks it against the grants by name before it looks anything up. A name is granted as itself and an address only as itself, so granting `localhost:*` doesn't grant `127.0.0.1`. Anything else is an `io::Error` with `PermissionDenied`. The stream reads and writes as Rust's does (`Read`, `Write`, `BufRead`), with `set_read_timeout`, `set_write_timeout`, `shutdown`, `peer_addr` and `local_addr`, and closes when it's dropped. A program that uses `std::net` without any `net` grant is refused before it runs. `SocketAddr`, `IpAddr`, `Ipv4Addr` and `Ipv6Addr` parse and print as in Rust. Listening (`TcpListener`) and TLS come next.
 
 ## Planned
 

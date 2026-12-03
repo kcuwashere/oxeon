@@ -114,8 +114,14 @@ pub(crate) fn collect_fns<'a>(
                     self_ty = ty;
                     refs.push('&');
                 }
-                // `impl Pattern for &[char]`: named after the slice.
-                if let ast::TyKind::Slice(_) | ast::TyKind::Array { .. } = &self_ty.kind {
+                // `impl Pattern for &[char]`: named after the slice; `impl
+                // ToSocketAddrs for (&str, u16)`, after the tuple.
+                let shape = match &self_ty.kind {
+                    ast::TyKind::Slice(_) | ast::TyKind::Array { .. } => Some("[_]"),
+                    ast::TyKind::Tuple(_) => Some("(_)"),
+                    _ => None,
+                };
+                if let Some(shape) = shape {
                     let impl_generics: Vec<DefId> = i
                         .generics
                         .params
@@ -130,7 +136,7 @@ pub(crate) fn collect_fns<'a>(
                         if let ast::AssocItemKind::Fn(f) = &assoc.kind {
                             add_fn(
                                 f,
-                                format!("{prefix}{refs}[_]::"),
+                                format!("{prefix}{refs}{shape}::"),
                                 &impl_generics,
                                 cx,
                                 out,

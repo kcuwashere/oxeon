@@ -1004,6 +1004,9 @@ struct SandboxArgs {
     /// A directory the program can read and write, from here (repeatable)
     #[arg(long = "fs-write", value_name = "DIR")]
     fs_write: Vec<String>,
+    /// Where the program can connect: `host:port`, or `host:*` (repeatable)
+    #[arg(long = "net-connect", value_name = "HOST:PORT", value_parser = net_connect_arg)]
+    net_connect: Vec<String>,
     /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
@@ -1208,12 +1211,21 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
     let (mut fs_read, mut fs_write) = (fs.read, fs.write);
     fs_read.extend(args.fs_read.iter().cloned());
     fs_write.extend(args.fs_write.iter().cloned());
+    let mut net_connect = table.net.clone().unwrap_or_default().connect;
+    net_connect.extend(args.net_connect.iter().cloned());
+    net_connect.dedup();
     ProgramGrants {
         os,
         env,
         fs_read,
         fs_write,
+        net_connect,
     }
+}
+
+/// `--net-connect`'s value, checked as `net.connect`'s are.
+fn net_connect_arg(addr: &str) -> Result<String, String> {
+    oxeon_package::check_connect(addr).map(|()| addr.to_owned())
 }
 
 /// `--stats`: the sandbox's settings, on stderr.

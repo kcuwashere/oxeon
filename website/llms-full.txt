@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 183 everyday uses of Rust's standard library, **181 work** today. The test suite checks each one, so this table is always current:
+Of 186 everyday uses of Rust's standard library, **184 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1361,6 +1361,7 @@ Of 183 everyday uses of Rust's standard library, **181 work** today. The test su
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
+| `std::net` | 3 of 3 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
 
@@ -2220,6 +2221,7 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
 | `clock` | `std::time::Instant` and `SystemTime`, and `std::thread::sleep` |
 | `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder) |
+| `net = { connect = ["example.com:80", "localhost:*"] }` | connections to those hosts and ports (`*` for any port), through `std::net::TcpStream` (`--net-connect HOST:PORT`) |
 
 Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
 
@@ -2242,7 +2244,9 @@ error: the program isn't allowed what it uses: `clock`, which it needs for `std:
 
 A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs, and `oxeon inspect` lists what it was granted. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
 
-In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. `std::path` (`Path`, `PathBuf`, `join`, `parent`, `extension`, ...) and `fs::read_dir` work as in Rust, with `/` between a path's parts, and errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`). The network (`std::net`) is next.
+In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. `std::path` (`Path`, `PathBuf`, `join`, `parent`, `extension`, ...) and `fs::read_dir` work as in Rust, with `/` between a path's parts, and errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`).
+
+`std::net::TcpStream::connect(addr)` connects where `net`'s `connect` lists: `addr` is `"host:port"`, `("host", port)` or a `SocketAddr`, and the host checks it against the grants by name before it looks anything up. A name is granted as itself and an address only as itself, so granting `localhost:*` doesn't grant `127.0.0.1`. Anything else is an `io::Error` with `PermissionDenied`. The stream reads and writes as Rust's does (`Read`, `Write`, `BufRead`), with `set_read_timeout`, `set_write_timeout`, `shutdown`, `peer_addr` and `local_addr`, and closes when it's dropped. A program that uses `std::net` without any `net` grant is refused before it runs. `SocketAddr`, `IpAddr`, `Ipv4Addr` and `Ipv6Addr` parse and print as in Rust. Listening (`TcpListener`) and TLS come next.
 
 ### Planned
 
@@ -2628,6 +2632,12 @@ Merged, not yet released:
 - In the editor, **Run test** above each `#[test]` in a package's files runs that test alone with `oxeon test` (an `#[ignore]`d one too), and **Run tests** above a module runs its tests. In VS Code, **Oxeon: Test Package** runs them all.
 - **Panics unwind.** A panic drops what the functions it leaves hold (their variables, a `Vec`'s elements, a closure's captures), innermost first, up to the `catch_unwind` that catches it, as in Rust. A panic nothing catches drops what `main` holds before the program ends. Dividing by zero unwinds too.
 - A program that catches panics no longer leaks: each catch used to keep the memory its panicking functions held, and the text of a panic message without arguments.
+- **`std::net::TcpStream`** for programs: `connect`, reading and writing (`Read`, `Write`, `BufRead`), timeouts, `shutdown`, `peer_addr` and `local_addr`, as in Rust. It connects only where the sandbox lists: `net = { connect = ["example.com:80", "localhost:*"] }` in `[sandbox]`, or `oxeon run --net-connect HOST:PORT`. A host or an address it doesn't list is `PermissionDenied`, and a program that uses `std::net` without any grant is refused before it runs. `oxeon inspect` shows the grants.
+- `SocketAddr`, `IpAddr`, `Ipv4Addr` and `Ipv6Addr` parse and print as in Rust.
+- A trait can be implemented for a tuple (`impl ToSocketAddrs for (&str, u16)`).
+- `Oxeon.toml`'s `env`, `fs` and `net` keys have completion and hover in the editor.
+- A new reference program, `examples/programs/fetch`, fetches a page over `http://`.
+- `oxeon fmt` matches rustfmt on `-> !`, on a call in a call too wide for one (`return Err(format!(..))`), and on a format string longer than the line.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -5529,13 +5539,13 @@ $ oxeon run --deny random
 error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
-A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, and directories to read or write with `std::fs`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
+A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, directories to read or write with `std::fs`, and hosts to connect to with `std::net`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
 
 ```sh
 oxeon run tool.ox --allow log,stdin,args --fs-read data -- data/in.txt
 ```
 
-A path outside the granted directories is `PermissionDenied`, as the operating system would say. [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/#the-operating-system-for-programs) lists them all.
+A path outside the granted directories is `PermissionDenied`, as the operating system would say, and so is a connection to a host the sandbox doesn't list. [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/#the-operating-system-for-programs) lists them all.
 
 ### Limits
 
@@ -5612,6 +5622,7 @@ seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]
 env = ["HOME"]               # environment variables it may read
 fs = { read = ["data"], write = ["out"] }
+net = { connect = ["example.com:80"] }  # where it may connect
 ```
 
 `oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `Oxeon.toml` applies to every member that doesn't have its own.
@@ -6130,7 +6141,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Different on purpose
 
 - **No `unsafe`, no raw pointers, no FFI.** Everything a program can do goes through the sandbox.
-- **The operating system only as far as it's granted.** A program has `std::env`, `std::io::stdin`, `std::fs` and the clocks only when its `Oxeon.toml` (or `oxeon run`'s options) grants them; there's no `std::net`, `std::thread` or `std::process`. A mod reaches the outside only through the game (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
+- **The operating system only as far as it's granted.** A program has `std::env`, `std::io::stdin`, `std::fs`, the clocks and outgoing connections (`std::net::TcpStream`) only when its `Oxeon.toml` (or `oxeon run`'s options) grants them; there's no `TcpListener`, `std::thread` or `std::process` yet. A mod reaches the outside only through the game (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
 - **Random numbers come from the host**, through `rand::random` and friends, which are always in scope.
 - **Mods can name the game's types without importing them.** The game's exposed components, resources and messages, Bevy's math types and `Time` are in scope in every mod. A mod can also import them as a module of the game would (`use bevy::prelude::*;`, `use crate::Health;`), and then it compiles with rustc as part of the game too (see [Mods](https://oxeon.dev/book/mods/#a-mod-is-rust-too)).
 
