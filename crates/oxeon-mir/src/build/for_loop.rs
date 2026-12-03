@@ -118,12 +118,6 @@ impl Builder<'_> {
         iter: &ast::Expr,
         body: &ast::Block,
     ) -> Result<Operand> {
-        let PatKind::Ident {
-            name, sub: None, ..
-        } = &pat.kind
-        else {
-            return Err("uses a pattern in a `for` loop over a `Vec`".to_owned());
-        };
         let iter_ty = self.ty(iter)?;
         let elem = self.vec_elem(&iter_ty).expect("checked by the caller");
         let mutable = matches!(iter_ty, Ty::Ref(true, _));
@@ -156,17 +150,31 @@ impl Builder<'_> {
             otherwise: body_bb,
         });
         self.current = body_bb;
-        let x = self.bind(name)?;
+        let r_ty = Ty::Ref(mutable, Box::new(elem.clone()));
         let element = self.intrinsic_call(
-            Intrinsic::ElementRef(elem.clone()),
+            Intrinsic::ElementRef(elem),
             vec![Self::vec_field(r, "ptr"), Operand::Copy(Place::local(i))],
-            Ty::Ref(mutable, Box::new(elem)),
+            r_ty.clone(),
         );
-        self.assign_as(
-            Place::local(x),
-            Rvalue::Use(element),
-            StatementKind::Binding,
-        );
+        match &pat.kind {
+            PatKind::Ident {
+                name, sub: None, ..
+            } => {
+                let x = self.bind(name)?;
+                self.assign_as(
+                    Place::local(x),
+                    Rvalue::Use(element),
+                    StatementKind::Binding,
+                );
+            }
+            // `for (name, list) in &pairs`: the pattern, through the
+            // reference (its bindings are references too).
+            _ => {
+                let e = self.temp(r_ty.clone());
+                self.assign(Place::local(e), Rvalue::Use(element));
+                self.bind_pat(pat, Place::local(e), r_ty)?;
+            }
+        }
         self.loops.push(LoopScope {
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),

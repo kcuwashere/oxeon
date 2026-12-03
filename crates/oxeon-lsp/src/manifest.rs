@@ -9,7 +9,7 @@ use lsp_types::{
 };
 use oxeon_diagnostics::{Diagnostic, Span};
 use oxeon_package::schema::{self, CAPABILITIES, DEPENDENCY_KEYS, TABLES};
-use oxeon_package::{Dependency, DependencyTable, MANIFEST, Manifest, OLD_MANIFEST, manifest_in};
+use oxeon_package::{DependencySource, MANIFEST, Manifest, OLD_MANIFEST, manifest_in};
 use oxeon_types::features::FEATURES;
 
 use crate::line_index::LineIndex;
@@ -154,22 +154,29 @@ pub fn diagnostics(text: &str, path: Option<&Path>) -> Vec<Diagnostic> {
     let dir = path.and_then(Path::parent);
     for (name, dep) in &manifest.dependencies {
         let span = key_span(text, "dependencies", name).unwrap_or(whole);
-        let path = match dep {
-            Dependency::Detailed(DependencyTable {
-                path: Some(path), ..
-            }) => path,
-            _ => {
-                out.push(Diagnostic::error(
-                    format!(
-                        "only `path` dependencies are supported for now: `{name} = {{ path = \"../{name}\" }}`"
-                    ),
-                    span,
-                ));
+        let path = match dep.source(name) {
+            Ok(DependencySource::Path(path)) => path,
+            // The language server never fetches: it says when `oxeon`
+            // hasn't yet.
+            Ok(DependencySource::Git(source)) => {
+                if !oxeon_package::git::is_fetched(name, &source.url) {
+                    out.push(Diagnostic::warning(
+                        format!(
+                            "`{}` isn't fetched yet: run `oxeon check` to fetch it",
+                            source.url
+                        ),
+                        span,
+                    ));
+                }
+                continue;
+            }
+            Err(message) => {
+                out.push(Diagnostic::error(message, span));
                 continue;
             }
         };
         if let Some(dir) = dir {
-            let folder = dir.join(path);
+            let folder = dir.join(&path);
             if !matches!(manifest_in(&folder), Ok(Some(_))) {
                 out.push(Diagnostic::error(
                     format!("there's no `{MANIFEST}` in `{path}`"),
@@ -425,7 +432,7 @@ mod tests {
             [
                 "`2d` isn't a valid package name: use letters, digits, `-` and `_`, starting with a letter [\"2d\"]",
                 "unknown feature `warp` [warp]",
-                "only `path` dependencies are supported for now: `physics = { path = \"../physics\" }` [physics]",
+                "dependencies from a registry aren't supported yet: give its `path` or `git`, like `physics = { git = \"https://..\" }` [physics]",
                 "unknown capability `files` (known: log, random, commands, messages, resources) [files]",
                 "`16 parsecs` has an unknown unit (use KiB, MiB or GiB) [\"16 parsecs\"]",
             ]
@@ -463,6 +470,21 @@ mod tests {
         );
     }
 
+    /// A git dependency that `oxeon` hasn't fetched is a warning (the
+    /// language server never fetches), and one that can't be fetched as
+    /// written is an error.
+    #[test]
+    fn git_dependencies() {
+        let text = "[package]\nname = \"app\"\n\n[dependencies]\nsemver = { git = \"https://example.invalid/semver\", tag = \"v1\" }\nboth = { git = \"https://example.invalid/b\", branch = \"a\", rev = \"b\" }\n";
+        assert_eq!(
+            messages(text, None),
+            [
+                "give one of `branch`, `tag` and `rev` [both]",
+                "`https://example.invalid/semver` isn't fetched yet: run `oxeon check` to fetch it [semver]",
+            ]
+        );
+    }
+
     fn labels(text: &str, line: u32, character: u32) -> Vec<String> {
         completions(text, Position { line, character })
             .into_iter()
@@ -494,7 +516,10 @@ mod tests {
             ["log", "random", "commands", "messages", "resources"]
         );
         let text = "[dependencies]\nphysics = { ";
-        assert_eq!(labels(text, 1, 12), ["path", "version", "git"]);
+        assert_eq!(
+            labels(text, 1, 12),
+            ["path", "version", "git", "branch", "tag", "rev"]
+        );
     }
 
     #[test]

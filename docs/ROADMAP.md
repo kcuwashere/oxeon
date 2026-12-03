@@ -72,7 +72,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 - [x] Code generation from MIR, with structured control flow rebuilt from the graph (Ramsey's "Beyond Relooper")
 - [x] Structs, enums and tuples by value (a shadow stack in linear memory); references
-- [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms, `|` alternatives that bind variables (`A(x) | B(x) => x`) included; guards
+- [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms, `|` alternatives that bind variables (`A(x) | B(x) => x`, each binding the same ones, E0408) included; patterns in `for` loops (`for (k, v) in &pairs`); guards
 - [x] Exhaustiveness checking: `match` (E0004) and `let` (E0005), with the missing patterns in the error (enums, structs, tuples, bools, integer and char ranges, slices; guards don't count)
 - [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?`
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
@@ -195,7 +195,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The book's programs run in the page (Run, with editable code), on the compiler and the browser runtime in a Web Worker; the book's tests and the page share `oxeon-runner`
 - [x] The Oxeon book (oxeon.dev/book/): the language, programs and modding, from the start; every example is compiled, and every program's output checked, by `cargo test`
 - [ ] Programs' command-line arguments, and terminal input (keys, cursor) for `oxeon run`, behind a capability
-- [ ] Dependencies from a registry or git
+- [x] Dependencies from git (`git`, with a `branch`, `tag` or `rev`), fetched with the `git` command into `~/.oxeon`, locked to a commit in `Oxeon.lock`, moved by `oxeon update`; the language server reads them without fetching
+- [ ] Dependencies from a registry
 - [x] The language server analyzes a package (or a mod with `mod name;`) as a whole, each file a window of the program's text (`Layout::Contiguous`): diagnostics for every file, definition, references, implementations, rename and hover across files, with open documents' unsaved text
 - [x] Quick fixes: missing struct fields and missing match arms, filled in with `todo!()`
 - [x] Workspace symbols, the call hierarchy, Run/Check code lenses above a package's `main` (the VS Code extension runs the CLI), and an import quick fix for names defined elsewhere in the program
@@ -224,7 +225,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
-- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, and a library with tests (`semver`, whose `oxeon test` output is compared with `cargo test`'s) done; the library's dependency from git, an HTTP client, a chat server, a service, a terminal game and a Bevy game to come
+- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, and libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, done; an HTTP client, a chat server, a service, a terminal game and a Bevy game to come
 - [ ] Backtraces on panic (function names and lines), and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)

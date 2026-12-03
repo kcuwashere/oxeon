@@ -12,6 +12,7 @@
 //!
 //! [dependencies]
 //! physics = { path = "../physics" }
+//! semver = { git = "https://github.com/x/semver", tag = "v1.2.0" }
 //!
 //! [sandbox]
 //! fuel = 50_000_000
@@ -28,7 +29,12 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+pub mod git;
+pub mod lock;
 pub mod schema;
+
+pub use git::{GitRef, GitSource};
+pub use lock::{LOCK, Lock, Locked};
 
 /// The file name of a package's or workspace's settings, as Cargo's
 /// `Cargo.toml`.
@@ -111,7 +117,8 @@ pub struct Package {
     pub experimental: Vec<String>,
 }
 
-/// A dependency: `name = { path = "../name" }`.
+/// A dependency: `name = { path = "../name" }`, or `name = { git = ".." }`
+/// (with a `branch`, `tag` or `rev`).
 #[derive(Deserialize, Debug, Clone, PartialEq)]
 #[serde(untagged)]
 pub enum Dependency {
@@ -127,8 +134,106 @@ pub struct DependencyTable {
     pub path: Option<String>,
     /// From a registry (not supported yet).
     pub version: Option<String>,
-    /// From a git repository (not supported yet).
+    /// A git repository's URL: the package of the dependency's name in it.
     pub git: Option<String>,
+    /// With `git`: the branch (instead of the default one), ...
+    pub branch: Option<String>,
+    /// ... a tag, ...
+    pub tag: Option<String>,
+    /// ... or a commit.
+    pub rev: Option<String>,
+}
+
+/// Where a dependency comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DependencySource {
+    /// A folder, relative to the depending package's.
+    Path(String),
+    Git(GitSource),
+}
+
+impl Dependency {
+    /// Where the dependency `name` comes from, or what's wrong with it.
+    pub fn source(&self, name: &str) -> Result<DependencySource, String> {
+        let registry = format!(
+            "dependencies from a registry aren't supported yet: give its `path` or `git`, like `{name} = {{ git = \"https://..\" }}`"
+        );
+        let t = match self {
+            Dependency::Version(_) => return Err(registry),
+            Dependency::Detailed(t) => t,
+        };
+        let refs: Vec<(&str, &String)> = [("branch", &t.branch), ("tag", &t.tag), ("rev", &t.rev)]
+            .into_iter()
+            .filter_map(|(k, v)| v.as_ref().map(|v| (k, v)))
+            .collect();
+        match (&t.path, &t.git) {
+            (Some(_), Some(_)) => Err("give its `path` or its `git`, not both".to_owned()),
+            (Some(path), None) => match refs.first() {
+                Some((key, _)) => Err(format!("`{key}` is for a `git` dependency")),
+                None if t.version.is_some() => Err(registry),
+                None => Ok(DependencySource::Path(path.clone())),
+            },
+            (None, Some(url)) => {
+                git::check_url(url)?;
+                if t.version.is_some() {
+                    return Err(registry);
+                }
+                let reference = match refs.as_slice() {
+                    [] => GitRef::DefaultBranch,
+                    [("branch", b)] => GitRef::Branch((*b).clone()),
+                    [("tag", t)] => GitRef::Tag((*t).clone()),
+                    [(_, r)] => GitRef::Rev((*r).clone()),
+                    _ => return Err("give one of `branch`, `tag` and `rev`".to_owned()),
+                };
+                Ok(DependencySource::Git(GitSource {
+                    url: url.clone(),
+                    reference,
+                }))
+            }
+            (None, None) if t.version.is_some() => Err(registry),
+            (None, None) => Err(format!(
+                "give its `path` (`{name} = {{ path = \"../{name}\" }}`) or its `git`"
+            )),
+        }
+    }
+}
+
+/// Whether loading a project may fetch git dependencies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fetch {
+    /// Only what's in the cache, never the network, and `Oxeon.lock` isn't
+    /// written (the language server).
+    Offline,
+    /// What isn't cached is fetched, and new dependencies are locked.
+    Allowed,
+}
+
+/// How [`Project::find_with`] loads a project.
+pub struct LoadOptions<'a> {
+    pub fetch: Fetch,
+    /// Git dependencies to move to their branch's or tag's newest commit
+    /// (`oxeon update`): those named, or all with an empty list.
+    pub update: Option<Vec<String>>,
+    /// Told what's happening, as a verb and what to: (`Fetching`, a URL),
+    /// (`Locking`, `semver to 4f1c..`).
+    pub progress: &'a dyn Fn(&str, &str),
+}
+
+impl Default for LoadOptions<'_> {
+    fn default() -> Self {
+        LoadOptions {
+            fetch: Fetch::Offline,
+            update: None,
+            progress: &|_, _| {},
+        }
+    }
+}
+
+/// A package from a git repository.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitOrigin {
+    pub url: String,
+    pub commit: String,
 }
 
 /// `[workspace]`.
@@ -336,6 +441,8 @@ pub struct PackageInfo {
     /// Its dependencies: the name its code uses for each, and the
     /// package's index in [`Project::packages`].
     pub deps: Vec<(String, usize)>,
+    /// Where it was checked out from, for a git dependency.
+    pub git: Option<GitOrigin>,
 }
 
 impl PackageInfo {
@@ -404,7 +511,15 @@ impl Project {
         out
     }
 
+    /// [`Project::find_with`] without fetching: git dependencies must be
+    /// cached and locked already.
     pub fn find(start: &Path) -> Result<Project, Error> {
+        Project::find_with(start, &LoadOptions::default())
+    }
+
+    /// The project `start` is in ([`Project::find`]), loaded as `options`
+    /// say: git dependencies fetched or not, and moved or not.
+    pub fn find_with(start: &Path, options: &LoadOptions) -> Result<Project, Error> {
         let start =
             canonical(start).map_err(|e| Error::at(start, format!("could not open it: {e}")))?;
         let mut nearest = None;
@@ -423,7 +538,7 @@ impl Project {
         let manifest = Manifest::read(&nearest)?;
         let dir = nearest.parent().expect("a file's folder").to_owned();
         if manifest.workspace.is_some() {
-            return Project::load(&dir, manifest);
+            return Project::load_with(&dir, manifest, options);
         }
         if manifest.package.is_none() {
             return Err(Error::at(
@@ -442,14 +557,26 @@ impl Project {
             if let Some(ws) = &outer.workspace
                 && members(above, ws)?.iter().any(|m| m == &dir)
             {
-                return Project::load(above, outer);
+                return Project::load_with(above, outer, options);
             }
         }
-        Project::load(&dir, manifest)
+        Project::load_with(&dir, manifest, options)
     }
 
-    /// The project whose `Oxeon.toml` (already read) is in `root`.
+    /// The project whose `Oxeon.toml` (already read) is in `root`, without
+    /// fetching ([`Project::load_with`]).
     pub fn load(root: &Path, manifest: Manifest) -> Result<Project, Error> {
+        Project::load_with(root, manifest, &LoadOptions::default())
+    }
+
+    /// The project whose `Oxeon.toml` (already read) is in `root`, its git
+    /// dependencies at the commits `Oxeon.lock` names (and, as `options`
+    /// allow, fetched, locked or moved).
+    pub fn load_with(
+        root: &Path,
+        manifest: Manifest,
+        options: &LoadOptions,
+    ) -> Result<Project, Error> {
         let mut dirs = Vec::new();
         if manifest.package.is_some() {
             dirs.push(root.to_owned());
@@ -476,6 +603,9 @@ impl Project {
             project.add(d, m)?;
         }
         project.members = project.packages.len();
+        let lock_path = root.join(LOCK);
+        let lock = Lock::read(&lock_path)?;
+        let mut locked: Vec<Locked> = Vec::new();
         // Their dependencies, and theirs.
         let mut i = 0;
         while i < project.packages.len() {
@@ -483,30 +613,29 @@ impl Project {
             let dir = project.packages[i].dir.clone();
             let manifest_path = project.packages[i].manifest_path();
             for (alias, dep) in deps {
-                let path = match dep {
-                    Dependency::Detailed(DependencyTable {
-                        path: Some(path), ..
-                    }) => path,
-                    _ => {
-                        return Err(Error::at(
-                            &manifest_path,
-                            format!(
-                                "dependency `{alias}`: only `path` dependencies are supported for now, like `{alias} = {{ path = \"../{alias}\" }}`"
-                            ),
-                        ));
+                let at = |message: String| {
+                    Error::at(&manifest_path, format!("dependency `{alias}`: {message}"))
+                };
+                let (dep_dir, origin) = match dep.source(&alias).map_err(at)? {
+                    DependencySource::Path(path) => {
+                        let dep_dir =
+                            canonical(dir.join(&path)).map_err(|e| at(format!("`{path}`: {e}")))?;
+                        (dep_dir, None)
+                    }
+                    DependencySource::Git(source) => {
+                        let (dep_dir, origin, entry) =
+                            git_dependency(&alias, &source, &lock, options).map_err(at)?;
+                        locked.push(entry);
+                        (dep_dir, Some(origin))
                     }
                 };
-                let dep_dir = canonical(dir.join(&path)).map_err(|e| {
-                    Error::at(
-                        &manifest_path,
-                        format!("dependency `{alias}`: `{path}`: {e}"),
-                    )
-                })?;
                 let index = match project.packages.iter().position(|p| p.dir == dep_dir) {
                     Some(index) => index,
                     None => {
                         let m = Manifest::read(&manifest_file(&dep_dir)?)?;
-                        project.add(&dep_dir, m)?
+                        let index = project.add(&dep_dir, m)?;
+                        project.packages[index].git = origin;
+                        index
                     }
                 };
                 let dep = &project.packages[index];
@@ -524,6 +653,24 @@ impl Project {
                     .push((alias.replace('-', "_"), index));
             }
             i += 1;
+        }
+        // The lock, kept up to date: what's used now, nothing else.
+        let now = Lock::new(locked);
+        if options.fetch == Fetch::Allowed
+            && now != lock
+            && (lock_path.is_file() || !now.packages.is_empty())
+        {
+            std::fs::write(&lock_path, now.to_text())
+                .map_err(|e| Error::at(&lock_path, format!("could not write it: {e}")))?;
+        }
+        if let Some(names) = &options.update
+            && let Some(missing) = names
+                .iter()
+                .find(|n| !now.packages.iter().any(|p| &&p.name == n))
+        {
+            return Err(Error::new(format!(
+                "no git dependency is named `{missing}`"
+            )));
         }
         Ok(project)
     }
@@ -559,6 +706,7 @@ impl Project {
             lib,
             bin,
             deps: Vec::new(),
+            git: None,
         });
         Ok(self.packages.len() - 1)
     }
@@ -687,6 +835,116 @@ impl Project {
         crates[me].deps = deps;
         done[index] = Some(me);
         Ok(me)
+    }
+}
+
+/// The git dependency `name` from `source`: its package's folder, where it
+/// came from, and its entry for `Oxeon.lock`. The commit is the one `lock`
+/// names, unless it's being updated or there's none: then (if fetching is
+/// allowed) the newest its reference names.
+fn git_dependency(
+    name: &str,
+    source: &GitSource,
+    lock: &Lock,
+    options: &LoadOptions,
+) -> Result<(PathBuf, GitOrigin, Locked), String> {
+    let key = source.key();
+    let updating = options
+        .update
+        .as_ref()
+        .is_some_and(|names| names.is_empty() || names.iter().any(|n| n == name));
+    let locked = lock.commit(name, &key).filter(|_| !updating);
+    let offline = options.fetch == Fetch::Offline;
+    let not_fetched = || {
+        format!(
+            "`{}` isn't fetched yet: run `oxeon check` to fetch it",
+            source.url
+        )
+    };
+    let home = git::oxeon_home()?;
+    let db = git::db_dir(&home, name, &source.url);
+    let commit = match locked {
+        Some(commit) => {
+            if git::checked_out(&home, name, &source.url, commit).is_none()
+                && !git::has_commit(&db, commit)
+            {
+                if offline {
+                    return Err(not_fetched());
+                }
+                (options.progress)("Fetching", &source.url);
+                git::fetch(&db, source)?;
+                if !git::has_commit(&db, commit) {
+                    return Err(format!(
+                        "`{}` has no commit {commit}, which `{LOCK}` names: run `oxeon update {name}`",
+                        source.url
+                    ));
+                }
+            }
+            commit.to_owned()
+        }
+        None => {
+            if offline {
+                return Err(not_fetched());
+            }
+            (options.progress)("Fetching", &source.url);
+            git::fetch(&db, source)?;
+            let commit = git::resolve(&db, &source.reference)
+                .map_err(|e| format!("`{}`: {e}", source.url))?;
+            (options.progress)("Locking", &format!("{name} to {}", &commit[..12]));
+            commit
+        }
+    };
+    let checkout = git::checkout(&home, name, &source.url, &db, &commit)?;
+    let dir = package_in(&checkout, name).map_err(|e| format!("`{}`: {e}", source.url))?;
+    let dir = canonical(&dir).map_err(|e| e.to_string())?;
+    Ok((
+        dir,
+        GitOrigin {
+            url: source.url.clone(),
+            commit: commit.clone(),
+        },
+        Locked {
+            name: name.to_owned(),
+            source: key,
+            commit,
+        },
+    ))
+}
+
+/// The folder of the package named `name` in the repository checked out in
+/// `root`: the one `Oxeon.toml` (outside `.git` and `target`) whose
+/// `[package]` has that name, as Cargo finds a package in a repository.
+fn package_in(root: &Path, name: &str) -> Result<PathBuf, String> {
+    let mut found = Vec::new();
+    let mut dirs = vec![root.to_owned()];
+    while let Some(dir) = dirs.pop() {
+        if let Ok(Some(path)) = manifest_in(&dir)
+            && let Ok(m) = Manifest::read(&path)
+            && m.package.is_some_and(|p| p.name == name)
+        {
+            found.push(dir.clone());
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && file_name != ".git"
+                && file_name != "target"
+            {
+                dirs.push(entry.path());
+            }
+        }
+    }
+    found.sort();
+    match found.as_slice() {
+        [one] => Ok(one.clone()),
+        [] => Err(format!("the repository has no package named `{name}`")),
+        more => Err(format!(
+            "the repository has {} packages named `{name}`",
+            more.len()
+        )),
     }
 }
 
@@ -880,6 +1138,86 @@ mod tests {
         assert_eq!(e.message, "cyclic dependency: a -> b -> c -> b");
     }
 
+    /// A dependency's `path`, or its `git` with at most one of `branch`,
+    /// `tag` and `rev`.
+    #[test]
+    fn dependency_sources() {
+        let source = |toml: &str| {
+            let m = Manifest::parse(&format!("[dependencies]\nd = {toml}\n")).unwrap();
+            m.dependencies["d"].source("d")
+        };
+        let git = |reference| {
+            Ok(DependencySource::Git(GitSource {
+                url: "https://x/d".to_owned(),
+                reference,
+            }))
+        };
+        assert_eq!(
+            source("{ path = \"../d\" }"),
+            Ok(DependencySource::Path("../d".to_owned()))
+        );
+        assert_eq!(
+            source("{ git = \"https://x/d\" }"),
+            git(GitRef::DefaultBranch)
+        );
+        assert_eq!(
+            source("{ git = \"https://x/d\", branch = \"dev\" }"),
+            git(GitRef::Branch("dev".to_owned()))
+        );
+        assert_eq!(
+            source("{ git = \"https://x/d\", tag = \"v1\" }"),
+            git(GitRef::Tag("v1".to_owned()))
+        );
+        assert_eq!(
+            source("{ git = \"https://x/d\", rev = \"4f1c\" }"),
+            git(GitRef::Rev("4f1c".to_owned()))
+        );
+        let err = |toml: &str| source(toml).unwrap_err();
+        assert_eq!(
+            err("{ git = \"https://x/d\", path = \"d\" }"),
+            "give its `path` or its `git`, not both"
+        );
+        assert_eq!(
+            err("{ git = \"https://x/d\", branch = \"a\", tag = \"b\" }"),
+            "give one of `branch`, `tag` and `rev`"
+        );
+        assert_eq!(
+            err("{ path = \"d\", rev = \"a\" }"),
+            "`rev` is for a `git` dependency"
+        );
+        assert_eq!(
+            err("{ git = \"--upload-pack=x\" }"),
+            "`--upload-pack=x` isn't a repository's URL"
+        );
+        assert!(err("\"1.0\"").contains("from a registry"));
+        assert!(err("{ version = \"1.0\" }").contains("from a registry"));
+        assert!(err("{}").starts_with("give its `path`"));
+    }
+
+    /// A package is found in a repository by its name, as Cargo finds one,
+    /// outside `.git` and `target`.
+    #[test]
+    fn packages_in_a_repository() {
+        let dir = tree(&[
+            ("Oxeon.toml", "[workspace]\nmembers = [\"crates/*\"]\n"),
+            ("crates/a/Oxeon.toml", "[package]\nname = \"a\"\n"),
+            ("crates/b/Oxeon.toml", "[package]\nname = \"b\"\n"),
+            ("target/x/Oxeon.toml", "[package]\nname = \"b\"\n"),
+            (".git/y/Oxeon.toml", "[package]\nname = \"b\"\n"),
+            ("one/Oxeon.toml", "[package]\nname = \"twice\"\n"),
+            ("two/Oxeon.toml", "[package]\nname = \"twice\"\n"),
+        ]);
+        assert_eq!(package_in(&dir, "b"), Ok(dir.join("crates/b")));
+        assert_eq!(
+            package_in(&dir, "c"),
+            Err("the repository has no package named `c`".to_owned())
+        );
+        assert_eq!(
+            package_in(&dir, "twice"),
+            Err("the repository has 2 packages named `twice`".to_owned())
+        );
+    }
+
     #[test]
     fn problems_name_their_file() {
         let dir = tree(&[
@@ -891,7 +1229,11 @@ mod tests {
         ]);
         let e = Project::find(&dir).unwrap_err();
         assert_eq!(e.path.as_deref(), Some(dir.join("Oxeon.toml").as_path()));
-        assert!(e.message.contains("only `path` dependencies"), "{e}");
+        assert!(
+            e.message
+                .contains("dependency `y`: dependencies from a registry aren't supported yet"),
+            "{e}"
+        );
 
         let dir = tree(&[("Oxeon.toml", "[package]\nname = \"x\"\nbogus = 1\n")]);
         let e = Project::find(&dir).unwrap_err();

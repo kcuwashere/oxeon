@@ -258,3 +258,34 @@ fn type_arguments_on_a_types_path() {
     let e = errors("fn main() { let _w: Vec<u16> = Vec::<u8>::new(); }\n");
     assert!(e.iter().any(|m| m.contains("mismatched types")), "{e:?}");
 }
+
+/// A `for` loop over a `Vec` (by value, `&` or `&mut`) takes any pattern,
+/// not only a name.
+#[test]
+fn for_loops_over_vecs_take_patterns() {
+    let src = r#"
+struct P { x: i32, y: i32 }
+fn main() {
+    let pairs = vec![(String::from("a"), 1), (String::from("b"), 2)];
+    for (name, n) in &pairs {
+        println!("{} {}", name, n);
+    }
+    let mut counts = vec![(1, 10), (2, 20)];
+    for (k, v) in &mut counts {
+        *v += *k;
+    }
+    for &(k, _) in &counts {
+        print!("{} ", k);
+    }
+    for (_, v) in counts {
+        print!("{} ", v);
+    }
+    let points = vec![P { x: 1, y: 2 }, P { x: 3, y: 4 }];
+    for P { x, y } in points {
+        print!("({},{})", x, y);
+    }
+    println!();
+}
+"#;
+    assert_eq!(run(src), "a 1\nb 2\n1 2 11 22 (1,2)(3,4)\n");
+}

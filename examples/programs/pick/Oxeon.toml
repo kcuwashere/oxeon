@@ -1,0 +1,9 @@
+[package]
+name = "pick"
+version = "0.1.0"
+
+# `semver` is in this repository, as examples/programs/semver: found by
+# its name, as Cargo finds a package in a repository. (The test that runs
+# this package points it at a copy instead.)
+[dependencies]
+semver = { git = "https://github.com/kcuwashere/oxeon" }

@@ -554,18 +554,31 @@ A package can have both `src/main.ox` and `src/lib.ox`. The program uses the lib
 
 ### Dependencies
 
-A package uses other packages listed under `[dependencies]` by their folder, relative to its `Oxeon.toml`:
+A package uses other packages listed under `[dependencies]`: by their folder, relative to its `Oxeon.toml`, or from a git repository:
 
 ```toml
 [dependencies]
 physics = { path = "../physics" }
+semver = { git = "https://github.com/someone/semver", tag = "v1.2.0" }
 ```
 
 Each dependency is a crate of its own, as in Rust: every module of the package can name it (`physics::step(..)`, `use physics::Body;`), `crate::` inside it means its own root, and only its `pub` items are visible. A package sees its own dependencies, not theirs. A dependency must have a `src/lib.ox`.
 
 In a package, every crate and name must be known: a path to a crate that isn't a dependency is an error (E0433), and so is a name that isn't defined (E0425 for values, E0412 for types), with a suggestion when a similar name exists. (A lone file is checked as a mod is: its game may define names it doesn't, so those aren't errors.)
 
-Dependencies from a registry or a git repository aren't supported yet.
+### Git dependencies
+
+A git dependency is the package of its name in the repository, found in any of its folders as Cargo finds one. It comes from the repository's default branch, or the `branch`, `tag` or `rev` (a commit) given. `oxeon` fetches it with the `git` command the first time a command needs it, and keeps it in `~/.oxeon/git` (or `$OXEON_HOME/git`) for every project:
+
+```text
+$ oxeon run
+    Fetching https://github.com/someone/semver
+     Locking semver to 4f1c2a9e07b3
+```
+
+The commit is written to `Oxeon.lock`, next to the project's `Oxeon.toml`, as Cargo writes `Cargo.lock`: commit it, and every build of the project uses the same code, without the network once it's fetched. A dependency stays at its locked commit until `oxeon update` (or `oxeon update semver`) moves it to what its branch or tag names now. A dependency's own `[sandbox]` doesn't apply: a program's sandbox is its own package's.
+
+The language server never fetches: it reads what `oxeon` fetched, and says when a dependency hasn't been yet. Dependencies from a registry (`semver = "1.0"`) aren't supported yet.
 
 ### Workspaces
 
@@ -1304,13 +1317,13 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 180 everyday uses of Rust's standard library, **178 work** today. The test suite checks each one, so this table is always current:
+Of 183 everyday uses of Rust's standard library, **181 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
-| `Result` | 6 of 6 |
-| `Vec` and slices | 27 of 28 |
+| `Result` | 7 of 7 |
+| `Vec` and slices | 29 of 30 |
 | `str` | 18 of 18 |
 | `String` | 13 of 13 |
 | `char` | 6 of 6 |
@@ -2575,6 +2588,11 @@ Merged, not yet released:
 - `oxeon test` prints `test name - should panic ... ok` for `#[should_panic]` tests, as `cargo test` does, and takes its options after `--` too (`oxeon test -- --include-ignored`, `--test-threads=1`).
 - A new reference program, `examples/programs/semver`: a library with tests, whose `oxeon test` output is checked against `cargo test`'s on the same source.
 - `oxeon fmt` lays out a `|` pattern that doesn't fit as rustfmt does, one alternative per line starting with `|`, and puts an `if` or `match` after a binary operator on a line of its own (`a\n    && if c { .. }`).
+- Dependencies from git: `semver = { git = "https://..", tag = "v1" }` (or a `branch` or `rev`), fetched with the `git` command into `~/.oxeon` (or `$OXEON_HOME`) and locked to a commit in a new `Oxeon.lock`, as Cargo does. `oxeon update` moves them; the language server reads them without fetching.
+- `for` loops over a `Vec` take any pattern: `for (name, n) in &pairs`.
+- `|` alternatives must bind the same variables (E0408), as in Rust.
+- `Result::unwrap` panics with the error's `Debug` text, as Rust's does; `unwrap_err` and `expect_err` are new.
+- A second library with tests, `examples/programs/pick`, depends on `semver` from git; its `oxeon test` output is compared with `cargo test`'s.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6137,6 +6155,7 @@ The oxeon command, the language server and the VS Code extension, the formatter,
 | `oxeon check` | Reports errors and notes, and writes nothing |
 | `oxeon run` | Compiles the program and runs `main` in the sandbox |
 | `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
+| `oxeon update` | Moves git dependencies to the newest commits of their branches or tags, in `Oxeon.lock` |
 | `oxeon inspect FILE` | Says what an executable from `oxeon build` carries: the program, who built it, the runner and the sandbox, without running it |
 | `oxeon test` | Runs the `#[test]` functions, as `cargo test` does (a filter picks some by name) |
 | `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |

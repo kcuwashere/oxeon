@@ -152,14 +152,23 @@ oxeon test lib.ox      # a file's tests</code></pre>
 <h2 id="a-program-and-its-library">A program and its library</h2>
 <p>A package can have both <code>src/main.ox</code> and <code>src/lib.ox</code>. The program uses the library by the package&rsquo;s name, with <code>-</code> as <code>_</code>: in a package named <code>space-game</code>, that&rsquo;s <code>space_game::</code>.</p>
 <h2 id="dependencies">Dependencies</h2>
-<p>A package uses other packages listed under <code>[dependencies]</code> by their folder, relative to its <code>Oxeon.toml</code>:</p>
+<p>A package uses other packages listed under <code>[dependencies]</code>: by their folder, relative to its <code>Oxeon.toml</code>, or from a git repository:</p>
 <figure class="code-window code-small" aria-label="Code example">
 <pre><code>[dependencies]
-physics = { path = "../physics" }</code></pre>
+physics = { path = "../physics" }
+semver = { git = "https://github.com/someone/semver", tag = "v1.2.0" }</code></pre>
 </figure>
 <p>Each dependency is a crate of its own, as in Rust: every module of the package can name it (<code>physics::step(..)</code>, <code>use physics::Body;</code>), <code>crate::</code> inside it means its own root, and only its <code>pub</code> items are visible. A package sees its own dependencies, not theirs. A dependency must have a <code>src/lib.ox</code>.</p>
 <p>In a package, every crate and name must be known: a path to a crate that isn&rsquo;t a dependency is an error (E0433), and so is a name that isn&rsquo;t defined (E0425 for values, E0412 for types), with a suggestion when a similar name exists. (A lone file is checked as a mod is: its game may define names it doesn&rsquo;t, so those aren&rsquo;t errors.)</p>
-<p>Dependencies from a registry or a git repository aren&rsquo;t supported yet.</p>
+<h3 id="git-dependencies">Git dependencies</h3>
+<p>A git dependency is the package of its name in the repository, found in any of its folders as Cargo finds one. It comes from the repository&rsquo;s default branch, or the <code>branch</code>, <code>tag</code> or <code>rev</code> (a commit) given. <code>oxeon</code> fetches it with the <code>git</code> command the first time a command needs it, and keeps it in <code>~/.oxeon/git</code> (or <code>$OXEON_HOME/git</code>) for every project:</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>$ oxeon run
+    Fetching https://github.com/someone/semver
+     Locking semver to 4f1c2a9e07b3</code></pre>
+</figure>
+<p>The commit is written to <code>Oxeon.lock</code>, next to the project&rsquo;s <code>Oxeon.toml</code>, as Cargo writes <code>Cargo.lock</code>: commit it, and every build of the project uses the same code, without the network once it&rsquo;s fetched. A dependency stays at its locked commit until <code>oxeon update</code> (or <code>oxeon update semver</code>) moves it to what its branch or tag names now. A dependency&rsquo;s own <code>[sandbox]</code> doesn&rsquo;t apply: a program&rsquo;s sandbox is its own package&rsquo;s.</p>
+<p>The language server never fetches: it reads what <code>oxeon</code> fetched, and says when a dependency hasn&rsquo;t been yet. Dependencies from a registry (<code>semver = "1.0"</code>) aren&rsquo;t supported yet.</p>
 <h2 id="workspaces">Workspaces</h2>
 <p>A workspace is a folder whose <code>Oxeon.toml</code> lists packages that are built together:</p>
 <figure class="code-window code-small" aria-label="Code example">

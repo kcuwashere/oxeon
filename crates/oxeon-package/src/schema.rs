@@ -59,7 +59,7 @@ pub const TABLES: &[Table] = &[
     },
     Table {
         name: "dependencies",
-        doc: "Packages this one uses, by the name its code calls them: `physics = { path = \"../physics\" }`. Each is a crate of its own, and must have a `src/lib.ox`.",
+        doc: "Packages this one uses, by the name its code calls them: `physics = { path = \"../physics\" }`, or from a git repository, `semver = { git = \"https://..\", tag = \"v1.0\" }` (locked to a commit in `Oxeon.lock`). Each is a crate of its own, and must have a `src/lib.ox`.",
         keys: &[],
     },
     Table {
@@ -120,12 +120,27 @@ pub const DEPENDENCY_KEYS: &[Key] = &[
     },
     Key {
         name: "version",
-        doc: "A version from a registry. Not supported yet: use `path`.",
+        doc: "A version from a registry. Not supported yet: use `path` or `git`.",
         snippet: "\"$1\"",
     },
     Key {
         name: "git",
-        doc: "A git repository. Not supported yet: use `path`.",
+        doc: "A git repository's URL: the package of the dependency's name in it, at its default branch (or `branch`, `tag` or `rev`). `oxeon` fetches it and locks the commit in `Oxeon.lock`; `oxeon update` moves it.",
+        snippet: "\"https://$1\"",
+    },
+    Key {
+        name: "branch",
+        doc: "With `git`: the branch to use instead of the default one.",
+        snippet: "\"$1\"",
+    },
+    Key {
+        name: "tag",
+        doc: "With `git`: the tag to use.",
+        snippet: "\"$1\"",
+    },
+    Key {
+        name: "rev",
+        doc: "With `git`: the commit to use.",
         snippet: "\"$1\"",
     },
 ];
