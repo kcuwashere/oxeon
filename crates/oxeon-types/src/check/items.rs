@@ -41,6 +41,7 @@ impl<'a> Tables<'a> {
             }
         }
         Self {
+            opaque: Default::default(),
             res,
             def_named,
             methods_of,
@@ -527,6 +528,19 @@ impl<'a> Tables<'a> {
             );
             let ret = if info.is_async {
                 Ty::Unknown
+            } else if let Some(t) = super::returns_impl_trait(&info.sig)
+                .then(|| {
+                    self.opaque
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .returns
+                        .get(&def)
+                        .cloned()
+                })
+                .flatten()
+            {
+                // `-> impl Trait`: the type its body returns.
+                t
             } else {
                 info.sig
                     .ret

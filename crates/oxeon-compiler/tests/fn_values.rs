@@ -280,3 +280,58 @@ fn main() { println!("{}", L.twice(1, "two")); }
     );
     assert_eq!(e, ["the trait `Display` isn't implemented for `V`"]);
 }
+
+/// `-> impl Trait` is the type the body returns: a closure (`impl Fn`,
+/// `impl FnMut` keeping its state), an iterator chain, one built on
+/// another, generic, and from a method. A `FnMut` closure changes itself,
+/// not a copy.
+#[test]
+fn impl_trait_returns() {
+    assert_eq!(
+        run(r#"
+use std::fmt::Display;
+fn adder(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n }
+fn shout(s: &str) -> impl Display { s.to_uppercase() }
+fn evens(limit: u32) -> impl Iterator<Item = u32> { (0..limit).filter(|x| x % 2 == 0) }
+fn doubled(limit: u32) -> impl Iterator<Item = u32> { evens(limit).map(|x| x * 2) }
+fn counter() -> impl FnMut() -> u32 { let mut c = 0; move || { c += 1; c } }
+fn pick<T: Clone>(v: &[T]) -> impl Iterator<Item = T> + '_ { v.iter().cloned() }
+struct Bag { items: Vec<String> }
+impl Bag { fn names(&self) -> impl Iterator<Item = &String> { self.items.iter() } }
+fn main() {
+    println!("{}", adder(2)(3));
+    let f = adder(10);
+    println!("{} {}", f(1), f(2));
+    println!("{}", shout("hey"));
+    println!("{:?}", evens(10).collect::<Vec<_>>());
+    println!("{}", doubled(10).sum::<u32>());
+    let mut c = counter();
+    c();
+    println!("{}", c());
+    let v: Vec<String> = pick(&[String::from("a"), String::from("b")]).collect();
+    println!("{:?}", v);
+    let b = Bag { items: vec![String::from("x"), String::from("y")] };
+    for n in b.names() { print!("{} ", n); }
+    println!();
+    println!("{}", evens(7).count());
+}
+"#),
+        concat!(
+            "5\n",
+            "11 12\n",
+            "HEY\n",
+            "[0, 2, 4, 6, 8]\n",
+            "40\n",
+            "2\n",
+            "[\"a\", \"b\"]\n",
+            "x y \n",
+            "4\n",
+        )
+    );
+    assert_eq!(
+        run(
+            "fn main() { let mut c = 0; let mut inc = move || { c += 1; c }; inc(); println!(\"{} {}\", inc(), c); }\n"
+        ),
+        "2 0\n"
+    );
+}
