@@ -112,3 +112,58 @@ fn main() {
         "2 6 [1, 2, 3]\n[9] false\nhi there 2 true\nstill 5\ndrop 5\n6\npanicked at 31:17: already mutably borrowed: BorrowError"
     );
 }
+
+/// `Weak`: `downgrade` and `upgrade`, the counts, `upgrade` giving `None`
+/// once the last `Rc` is dropped (and the value dropped then, not when the
+/// last `Weak` is), `Weak::new()`; `try_unwrap`, `into_inner` and
+/// `make_mut`.
+#[test]
+fn weak_and_unwrapping() {
+    let out = run(r#"
+use std::rc::{Rc, Weak};
+struct Noisy(i32);
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn main() {
+    let a = Rc::new(Noisy(1));
+    let w = Rc::downgrade(&a);
+    let w2 = w.clone();
+    println!("{} {} {}", Rc::strong_count(&a), Rc::weak_count(&a), w.upgrade().map(|r| r.0).unwrap_or(0));
+    drop(a);
+    println!("{} {} {}", w.upgrade().is_none(), w2.strong_count(), w2.weak_count());
+    let empty: Weak<i32> = Weak::new();
+    println!("{}", empty.upgrade().is_none());
+    let b = Rc::new(String::from("b"));
+    let c = Rc::clone(&b);
+    let b = Rc::try_unwrap(b).unwrap_err();
+    drop(c);
+    println!("{}", Rc::into_inner(b).unwrap());
+    let mut d = Rc::new(vec![1]);
+    let e = Rc::clone(&d);
+    Rc::make_mut(&mut d).push(2);
+    println!("{:?} {:?} {}", d, e, Rc::ptr_eq(&d, &e));
+}
+"#);
+    assert_eq!(out, "1 2 1\ndrop 1\ntrue 0 0\ntrue\nb\n[1, 2] [1] false\n");
+}
+
+/// Through `Rc<RefCell<..>>`: a field changed by a `&mut self` method
+/// (`deref_mut` on the guard, `deref` on the `Rc`), an element indexed
+/// through the guard, and an assignment through `*rc.field.borrow_mut()`.
+#[test]
+fn fields_and_indexes_through_guards() {
+    let out = run(r#"
+use std::cell::RefCell;
+use std::rc::Rc;
+struct State { items: Vec<String>, best: RefCell<i32> }
+fn main() {
+    let s = Rc::new(RefCell::new(State { items: Vec::new(), best: RefCell::new(0) }));
+    s.borrow_mut().items.push(String::from("a"));
+    s.borrow_mut().items.push(String::from("b"));
+    let v = Rc::new(RefCell::new(vec![10, 20]));
+    v.borrow_mut()[1] += 5;
+    *s.borrow().best.borrow_mut() = v.borrow()[1];
+    println!("{} {} {}", s.borrow().items[1], v.borrow()[0], s.borrow().best.borrow());
+}
+"#);
+    assert_eq!(out, "b 10 25\n");
+}

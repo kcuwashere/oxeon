@@ -782,7 +782,7 @@ impl Builder<'_> {
                 let receiver_op = if let Some(steps) = through
                     && let Some(last) = steps.last().cloned()
                 {
-                    let mut place = self.place_or_temp(receiver)?;
+                    let mut place = self.receiver_place(receiver, by_ref == Some(true))?;
                     for _ in &layers {
                         place.projection.push(Projection::Deref);
                     }
@@ -803,7 +803,7 @@ impl Builder<'_> {
                         ([Ty::Ref(..)], Some(_)) => self.expr(receiver)?,
                         ([], None) => self.expr(receiver)?,
                         (_, by_ref) => {
-                            let mut place = self.place_or_temp(receiver)?;
+                            let mut place = self.receiver_place(receiver, by_ref == Some(true))?;
                             for _ in &layers {
                                 place.projection.push(Projection::Deref);
                             }
@@ -1631,7 +1631,7 @@ fn binds_by_ref(p: &ast::Pat) -> bool {
     }
 }
 
-fn strip_parens(mut e: &ast::Expr) -> &ast::Expr {
+pub(super) fn strip_parens(mut e: &ast::Expr) -> &ast::Expr {
     while let ExprKind::Paren(inner) = &e.kind {
         e = inner;
     }
