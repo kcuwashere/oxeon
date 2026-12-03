@@ -174,10 +174,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     ret.subst(&map),
                 ))
             }
-            Ty::Closure(id, _) => {
-                let info = self.closures.get(id)?;
-                Some((info.params.clone(), info.ret.clone()))
-            }
+            Ty::Closure(id, args) => self.closure_signature(*id, args),
             _ => None,
         }
     }
@@ -283,6 +280,53 @@ impl<'t, 'a> FnCx<'t, 'a> {
         match args.as_slice() {
             [Ty::Tuple(ps), r] => Some((ps.clone(), r.clone())),
             _ => None,
+        }
+    }
+
+    /// A closure's parameter and result types: one in this body, or one a
+    /// function returning `impl Fn` returns (for its generic arguments).
+    pub(super) fn closure_signature(&self, id: u32, args: &[Ty]) -> Option<(Vec<Ty>, Ty)> {
+        if let Some(info) = self.closures.get(&id) {
+            return Some((info.params.clone(), info.ret.clone()));
+        }
+        let opaque = self.t.opaque.lock().unwrap_or_else(|e| e.into_inner());
+        let info = opaque.closures.get(&id)?;
+        let map: HashMap<DefId, Ty> = info
+            .generics
+            .iter()
+            .copied()
+            .zip(args.iter().cloned())
+            .collect();
+        Some((
+            info.params.iter().map(|t| t.subst(&map)).collect(),
+            info.ret.subst(&map),
+        ))
+    }
+
+    /// A closure returned as `impl Fn(A) -> R`: its signature is that.
+    pub(super) fn fit_fn_bounds(&mut self, ret: &Ty, bounds: &[ast::GenericBound]) {
+        let ty = self.deep(ret);
+        let Some((params, result)) = self.fn_like_signature(&ty) else {
+            return;
+        };
+        for b in bounds {
+            let ast::GenericBound::Trait { path, .. } = b else {
+                continue;
+            };
+            let Some(seg) = path.segments.last() else {
+                continue;
+            };
+            if let Some(ast::GenericArgs::Parenthesized { inputs, output, .. }) = &seg.args
+                && matches!(seg.ident.name.as_str(), "Fn" | "FnMut" | "FnOnce")
+                && inputs.len() == params.len()
+            {
+                for (p, t) in params.iter().zip(inputs) {
+                    let t = self.lower(t);
+                    self.unify(p, &t);
+                }
+                let r = output.as_ref().map_or(Ty::Unit, |t| self.lower(t));
+                self.unify(&result, &r);
+            }
         }
     }
 }

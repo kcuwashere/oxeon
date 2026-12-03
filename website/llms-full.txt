@@ -821,6 +821,8 @@ pub fn pick(big: bool) -> i32 {
 }
 ```
 
+A function returns a closure as `impl Fn(i32) -> i32` (`fn adder(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n }`), and a `FnMut` closure keeps what it changes from call to call (`fn counter() -> impl FnMut() -> u32`).
+
 Closures of different types go together as `Box<dyn Fn(i32) -> i32>` (or `&dyn Fn`, `dyn FnMut`, `dyn FnOnce`): in a `Vec`, a struct field or a `HashMap`, or returned from a function. They're called as any function, through a method table, even straight from a call (`make_adder(2)(3)`).
 
 ```rust
@@ -836,7 +838,7 @@ pub fn adders() -> i32 {
 
 ### Not yet
 
-Returning closures as `impl Fn` is planned. Dropping a `Box<dyn Fn>` doesn't drop what its closure captured yet. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
+A closure doesn't drop what it captured by value yet (a `move` closure's `String`s stay until the call ends). Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
 
 ## Structs and enums
 
@@ -1235,10 +1237,7 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
 - Blanket implementations: `impl<T: Display> Shout for T` gives `shout` to every type that meets the bound, numbers, `str` and your own types alike, and those types then meet `S: Shout` bounds. A type's own impl beside a blanket one (for a type the bound doesn't cover) is the one called, as in Rust.
 - `impl Trait` in a parameter (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`) is a type parameter of its own, bounded by the trait, as in Rust.
-
-### Not yet
-
-`impl Trait` in a return type is planned.
+- `impl Trait` in a return type (`fn evens(n: u32) -> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`, `-> impl Display`) is the type the body returns, which the caller uses only through the trait.
 
 ## Standard library
 
@@ -1250,7 +1249,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 174 everyday uses of Rust's standard library, **172 work** today. The test suite checks each one, so this table is always current:
+Of 174 everyday uses of Rust's standard library, **173 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1266,7 +1265,7 @@ Of 174 everyday uses of Rust's standard library, **172 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 5 of 5 |
-| `Default` and other traits | 13 of 15 |
+| `Default` and other traits | 14 of 15 |
 | `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2519,6 +2518,8 @@ Merged, not yet released:
 - `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.
 - `impl Trait` in a function's parameters (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`, `items: impl Iterator<Item = u32>`, `&[impl AsRef<str>]`), in functions, methods and traits: each is a type parameter of its own, bounded by the trait, as in Rust. Before, such a function didn't compile.
 - A closure passed as `&mut |x| ..` to a parameter `&mut F` with an `F: FnMut(u8)` bound takes the bound's parameter types.
+- `impl Trait` in a function's return type (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`, `-> impl Display`) is the type its body returns, as in Rust: iterator chains, closures (a returned `move |x| x + n` takes `i32` from the `Fn` bound) and one such function built on another. Before, such a function didn't compile.
+- A `move` closure that changes what it captured keeps the change from call to call (`let mut inc = move || { c += 1; c };` gives 1, then 2). Before, each call changed a copy.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
@@ -7557,7 +7558,7 @@ fn nested(pair: (Option<u8>, Result<u8, String>)) {
 
 Page: https://oxeon.dev/examples/traits-generics/
 
-Status: Partly works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Not yet: returning `impl Trait` (`evens`).
+Status: Works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Returning `impl Trait` (`evens`) works too.
 
 A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
 
@@ -7719,7 +7720,7 @@ impl Drop for Guard {
 
 Page: https://oxeon.dev/examples/closures-iterators/
 
-Status: Partly works today. Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Iterator chains such as `map(..).collect()` and `String` work too. Not yet: returning `impl Fn` (`make_multiplier`), and `closures`, which takes apart a value of a type a closure can't bind yet.
+Status: Works today. Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Iterator chains such as `map(..).collect()` and `String` work too, and so do returning `impl Fn` (`make_multiplier`) and `Box<dyn FnMut()>` (`boxed_callbacks`).
 
 Closures capture variables from their surroundings. `add_offset` borrows `offset`, `bump` borrows `count` mutably, and a `move` closure takes ownership of what it captures.
 

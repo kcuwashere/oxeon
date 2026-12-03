@@ -277,7 +277,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Calling `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values behind a `Box` or a reference (`f()()` on a returned `Box<dyn Fn>`, `fs[i](x)`), through their method table; `dyn Fn(A) -> R` keeps its signature
 - [ ] A `Box<dyn Trait>` dropping its value (and freeing it): a drop slot in the method table
 - [x] `impl Trait` in arguments (`f: impl Fn(i32) -> i32`, `x: impl Display`, `&mut impl FnMut(u8)`), as an anonymous type parameter
-- [ ] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
+- [x] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)

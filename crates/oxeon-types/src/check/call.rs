@@ -191,13 +191,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             // The closure's signature decides the bound's types (`U` in
             // `map<U, F: FnOnce(T) -> U>`).
-            if let (Some((bparams, bret)), Ty::Closure(id, _)) = (&bound, self.deep(&t))
-                && let Some(info) = self.closures.get(&id).cloned()
+            if let (Some((bparams, bret)), Ty::Closure(id, cargs)) = (&bound, self.deep(&t))
+                && let Some((cparams, cret)) = self.closure_signature(id, &cargs)
             {
-                for (a, b) in info.params.iter().zip(bparams) {
+                for (a, b) in cparams.iter().zip(bparams) {
                     self.unify(a, b);
                 }
-                self.unify(&info.ret, bret);
+                self.unify(&cret, bret);
             }
             // So does a function's, or a function pointer's: `map(i32::abs)`.
             if let Some((bparams, bret)) = &bound {

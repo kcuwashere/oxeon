@@ -151,7 +151,7 @@ traits	ok		let v: Vec<i32> = Vec::default(); let _ = v.len();
 traits	ok	#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] struct P(i32);	let _ = P(1) < P(2);
 traits	ok	use std::str::FromStr;	let _ = i32::from_str("1");
 traits	ok		let _: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1);
-traits	missing	fn f() -> impl Fn(i32) -> i32 { |x| x }	let _ = f()(1);
+traits	ok	fn f() -> impl Fn(i32) -> i32 { |x| x }	let _ = f()(1);
 traits	ok		let _ = std::convert::identity(1);
 time	ok		let _ = std::time::Duration::from_millis(5).as_secs_f32();
 fmt	ok		let _ = format!("{:08.3} {:+} {:#x} {:#b} {:e}", 1.5, 2, 255, 5, 1500.0);

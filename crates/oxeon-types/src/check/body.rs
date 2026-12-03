@@ -45,6 +45,9 @@ impl Visitor for Bodies<'_, '_> {
         if self.own_len.is_some_and(|n| f.sig.name.span.start >= n) {
             return;
         }
+        if self.only_opaque && !super::returns_impl_trait(&f.sig) {
+            return;
+        }
         if let Some(body) = &f.body {
             let ctx = self.ctx.last().cloned().unwrap_or(Ctx {
                 self_ty: Ty::Unknown,
@@ -388,6 +391,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         self.ret = if f.sig.is_async {
             Ty::Unknown
+        } else if super::returns_impl_trait(&f.sig) {
+            // `-> impl Trait`: what the body returns.
+            self.fresh(VarKind::General)
         } else {
             f.sig.ret.as_ref().map_or(Ty::Unit, |r| self.lower(r))
         };
@@ -402,6 +408,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.cause = self.return_cause();
         self.coerce(&body_ty, &ret, span);
         self.cause = None;
+        // `-> impl Fn(i32) -> i32` returning a closure: its signature is that.
+        if let Some(ast::Ty {
+            kind: ast::TyKind::ImplTrait(bounds),
+            ..
+        }) = &f.sig.ret
+        {
+            self.fit_fn_bounds(&ret, bounds);
+        }
         for ret in std::mem::take(&mut self.never_fallbacks) {
             if matches!(self.shallow(&ret), Ty::Infer(_)) {
                 self.unify(&ret, &Ty::Unit);

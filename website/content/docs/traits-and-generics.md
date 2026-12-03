@@ -177,7 +177,4 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
 - Blanket implementations: `impl<T: Display> Shout for T` gives `shout` to every type that meets the bound, numbers, `str` and your own types alike, and those types then meet `S: Shout` bounds. A type's own impl beside a blanket one (for a type the bound doesn't cover) is the one called, as in Rust.
 - `impl Trait` in a parameter (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`) is a type parameter of its own, bounded by the trait, as in Rust.
-
-## Not yet
-
-`impl Trait` in a return type is planned.
+- `impl Trait` in a return type (`fn evens(n: u32) -> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`, `-> impl Display`) is the type the body returns, which the caller uses only through the trait.
