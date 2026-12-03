@@ -1,1 +1,0 @@
-- `HashMap` and `HashSet` drop their entries when they're dropped, and `remove`, `clear`, `retain`, `entry` and `into_iter` drop what they don't keep or hand out, in Rust's order. A map gives back its slots when it's dropped and the old ones when it grows.

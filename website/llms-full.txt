@@ -1,7 +1,7 @@
 # Oxeon documentation
 
 Source: https://oxeon.dev/ . This file is generated from the pages of oxeon.dev, for AI tools and offline reading.
-Version: Oxeon 0.0.12 (the `oxeon` crates), VS Code extension 0.0.12. Repository: https://github.com/kcuwashere/oxeon
+Version: Oxeon 0.0.13 (the `oxeon` crates), VS Code extension 0.0.12. Repository: https://github.com/kcuwashere/oxeon
 
 Oxeon is a scripting language for modding games made with the [Bevy](https://bevyengine.org) game engine. It uses Rust's syntax and semantics. Mods are `.ox` files: the game loads them as Bevy assets, the Oxeon compiler turns them into WebAssembly, and they run sandboxed in [Wasmtime](https://wasmtime.dev) inside the game's process. A mod's systems use Bevy's own ECS, with the same `Query`, `Res` and schedules as the game's Rust code.
 
@@ -150,8 +150,7 @@ When the compiler can't compile a function yet, it skips it with a note that say
 
 These parts of the design are planned. Code that uses them parses and gets editor support, but doesn't compile to WebAssembly yet:
 
-- Traits: `impl Trait`
-- The rest of `std`, such as `HashMap`
+- The rest of `std`, such as networking (`std::net`), processes and threads
 - In Bevy: components, resources and messages with fields that are enums, strings, `Vec`s, boxes or references; run conditions (`.run_if(..)` is accepted but ignored)
 - Sandbox: per-mod capabilities
 - Mod state carried across hot reloads, through reflection
@@ -201,7 +200,7 @@ The compiler is a set of crates that don't depend on Bevy: `oxeon-syntax` (a lex
 
 **Is it ready for use?** Not yet. Mods run in Bevy today with the subset of the language described in [What works today](#what-works-today). The [roadmap](https://github.com/kcuwashere/oxeon/blob/main/docs/ROADMAP.md) tracks the rest.
 
-# Documentation (Oxeon 0.0.12)
+# Documentation (Oxeon 0.0.13)
 
 ## Introduction to Oxeon
 
@@ -270,7 +269,7 @@ Oxeon has two sides: the game, a Bevy app written in Rust that adds the `oxeon` 
 
 ```sh
 cargo add bevy@0.20
-cargo add oxeon@0.0.12
+cargo add oxeon@0.0.13
 ```
 
 Add the plugin, and choose what mods may see. A component, resource or message is only visible to mods if the game exposes it, and it needs `#[derive(Reflect)]` so Oxeon can generate its bindings. These are the types the examples in these docs use: two components, a resource and a message.
@@ -382,7 +381,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 
 ### Hot reload
 
-Enable the `hot-reload` feature (`cargo add oxeon@0.0.12 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
+Enable the `hot-reload` feature (`cargo add oxeon@0.0.13 --features hot-reload`): editing a `.ox` file recompiles the mod while the game runs. A version with errors leaves the previous one running.
 
 ### Give editors the game's types
 
@@ -2069,7 +2068,7 @@ Everything a mod can reach is listed here. It has no file system, network or oth
 
 ### Runtime configuration
 
-`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.12`):
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.13`):
 
 ```rust
 use oxeon_runtime::RuntimeConfig;
@@ -2505,6 +2504,12 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 
 Merged, not yet released:
 
+
+
+### 0.0.13 (VS Code extension 0.0.12)
+
+Programs that run for long: memory is given back (collections drop their elements, a free-list allocator for `fuel = "unlimited"`), `impl Trait` and `dyn Fn` work, the stack is 1 MiB, and reference programs 1 to 3 (`wc`, `grep`, a to-do list) give what rustc's builds give. Upgrade if your game loads mods compiled ahead of time (`.wasm`) from anyone you don't trust: this release includes three security fixes, marked below.
+
 - The changelog's unreleased entries are files in `website/content/docs/changes/`, one per change, so pull requests don't conflict over them.
 - `oxeon build <file> --wat` prints the module as WebAssembly text, and `OXEON_DEBUG_SKIPS=1` makes code generation say why it left out each function it couldn't compile, the library's included.
 - Fuel follows the code that runs more closely: a long arm of an `if` charges when it runs, so the code after a loop is no longer charged on each of its turns (a typical program uses about a quarter less).
@@ -2528,7 +2533,7 @@ Merged, not yet released:
 - Security: in the browser, a module whose allocator called the host while `format!` stored its text (a program out of memory, or a made-up `.wasm` mod on purpose) made the runtime panic, which stopped the game's own WebAssembly. The allocator now runs with the runtime's state released, as `catch_unwind`'s closure already did.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
-- Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
+- Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns).
 - "ran out of fuel (it ran too long)" no longer says "the mod" when it's a program.
 - `matches!(value, pattern)`, with `|` patterns, ranges and an `if` guard.
 - A match guard sees the arm's variables without moving the value out of what's matched: when it fails, the next arm can still take it (before, `Err(e) if .. =>` followed by `Err(e) =>` was refused as a use of a moved value), and each value is dropped once.
@@ -6015,13 +6020,13 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 ### Structs and traits
 
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
-- **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
+- **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and a closure in a `Box<dyn Fn>` doesn't drop what it captured. Collections drop their elements, and a `Box<dyn Trait>` its value.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
-- **No `impl Trait`.** Blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types work.
+- **`impl Trait` works in arguments and returns** (`f: impl Fn(i32) -> i32`, `-> impl Iterator<Item = u32>`), as do blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types.
 
 ### Functions and closures
 
-- **No returning closures.**
+- **Closures are returned** as `impl Fn(..)` or `Box<dyn Fn(..)>`, and called straight from the call (`make_adder(2)(3)`).
 - **No `macro_rules!`**, `async` or `.await`.
 - **No `static` items.** `const` works.
 
@@ -6042,7 +6047,7 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ### Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)). Missing so far: `drain`, `split_off`, and `join`.
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search`, `drain`, `split_off`, `join` and more; see the [Standard library](https://oxeon.dev/docs/latest/standard-library/)).
 
 ## 24. Tools
 

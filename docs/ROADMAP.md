@@ -241,14 +241,13 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A free-list allocator for long-running programs (`fuel = "unlimited"`), chosen per module, which the host allocates through too; mods keep the per-call arena ([MEMORY.md](MEMORY.md) step 4)
 - [x] Fuel charged by what a loop's turn runs: a long arm of an `if` (a loop's way out among them) charges when it runs, not on each turn
 - [x] `format!` and `print!` of text over 8 KiB and lists of any length, as Rust makes them: what the host can't take in one message is made in the module; `{:?}` of text and `char` ignores the width, as in Rust
-- [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
 - [x] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`, `W::<u8>::make()`)
-- [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
 - [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
 - [x] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
 - [x] A 1 MiB stack, as Rust's on wasm32 (it was 64 KiB, so a `[u64; 4096]` overflowed it), and an overflow named as one (not an out-of-bounds access) and undone for the host's next call
+- [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
 - [ ] Arrays of more than 65536 elements (`[u8; 100_000]`): an array is laid out element by element
-- [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
+- [ ] `Rc` and `Arc` freeing their block with the last reference (the value is dropped, but the block stays: a leak in long-running programs)
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks

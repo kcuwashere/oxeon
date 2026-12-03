@@ -1,1 +1,0 @@
-- Security: in the browser, a module whose allocator called the host while `format!` stored its text (a program out of memory, or a made-up `.wasm` mod on purpose) made the runtime panic, which stopped the game's own WebAssembly. The allocator now runs with the runtime's state released, as `catch_unwind`'s closure already did.

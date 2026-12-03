@@ -9,9 +9,35 @@ Oxeon's crates share one version. The VS Code extension has its own; each releas
 Merged, not yet released:
 
 {{unreleased}}
+
+## 0.0.13 (VS Code extension 0.0.12)
+
+Programs that run for long: memory is given back (collections drop their elements, a free-list allocator for `fuel = "unlimited"`), `impl Trait` and `dyn Fn` work, the stack is 1 MiB, and reference programs 1 to 3 (`wc`, `grep`, a to-do list) give what rustc's builds give. Upgrade if your game loads mods compiled ahead of time (`.wasm`) from anyone you don't trust: this release includes three security fixes, marked below.
+
+- The changelog's unreleased entries are files in `website/content/docs/changes/`, one per change, so pull requests don't conflict over them.
+- `oxeon build <file> --wat` prints the module as WebAssembly text, and `OXEON_DEBUG_SKIPS=1` makes code generation say why it left out each function it couldn't compile, the library's included.
+- Fuel follows the code that runs more closely: a long arm of an `if` charges when it runs, so the code after a loop is no longer charged on each of its turns (a typical program uses about a quarter less).
+- `format!`, `print!` and `println!` make the whole text, however long its text and lists are (they were cut at 8 KiB of text, or 4,096 parts): what the host can't take in one message is made in the module.
+- `{:?}` of text and of a `char` ignores the width and precision, as in Rust (`format!("{:>8?}", "a")` is `"a"`).
+- `Vec::reserve`, `Vec::reserve_exact`, `String::reserve` and `String::reserve_exact`; `push_str` and `repeat` copy their text at once, so they cost much less fuel.
+- `==` and `!=` between different types call your `impl PartialEq<U> for T` (`Meters(3.0) == Feet(9.84)`), as Rust's `PartialEq<Rhs>`; `os_str == "txt"` and `"txt" == os_str` work, as do `OsString` with `str`. A type with more than one `eq` gets the right one for each comparison.
+- `Vec` drops its elements when it's dropped, and `truncate`, `clear`, `retain`, `dedup`, `resize`, `fill`, `drain` and `into_iter` drop exactly the elements they don't hand out, as in Rust; so do `VecDeque` and `BTreeMap`, which keep theirs in a `Vec`. A `Vec<String>` now gives its strings' memory back.
+- `v[i] = x` and `*r = x` drop the old value first, as Rust does.
+- `HashMap` and `HashSet` drop their entries when they're dropped, and `remove`, `clear`, `retain`, `entry` and `into_iter` drop what they don't keep or hand out, in Rust's order. A map gives back its slots when it's dropped and the old ones when it grows.
+- A `let`'s temporaries are dropped at the end of the statement, as in Rust, not at the end of the block: `let n = cell.borrow().len();` no longer keeps the `RefCell` borrowed (a later `borrow_mut()` panicked). What Rust keeps as long as the variable (`let s = &make();`, `Some(&make())`, `&make()[..]`, through tuples, blocks, `if` and `match`, and a `ref` pattern's value) is kept too.
+- Borrowing a `let`'s temporary past its statement (`let s = String::from("a").as_str();`) is an error, E0716, as in Rust.
+- Type arguments on a type's path are the impl's: `W::<u8>::make()` makes a `W<u8>`, and `Vec::<u32>::with_capacity(4)` needs nothing else to know its type.
+- `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.
+- A `Box<dyn Trait>` (`Box<dyn Error>`, `Box<dyn Fn()>`) drops its value when it's dropped, and gives back its block. Before, neither happened: what it held stayed until the call ended. Printing a `Box<dyn Error>` no longer counts as moving it, so it's dropped afterwards too.
+- `impl Trait` in a function's parameters (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`, `items: impl Iterator<Item = u32>`, `&[impl AsRef<str>]`), in functions, methods and traits: each is a type parameter of its own, bounded by the trait, as in Rust. Before, such a function didn't compile.
+- A closure passed as `&mut |x| ..` to a parameter `&mut F` with an `F: FnMut(u8)` bound takes the bound's parameter types.
+- `impl Trait` in a function's return type (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`, `-> impl Display`) is the type its body returns, as in Rust: iterator chains, closures (a returned `move |x| x + n` takes `i32` from the `Fn` bound) and one such function built on another. Before, such a function didn't compile.
+- A `move` closure that changes what it captured keeps the change from call to call (`let mut inc = move || { c += 1; c };` gives 1, then 2). Before, each call changed a copy.
+- The stack is 1 MiB, as Rust's is on wasm32 (it was 64 KiB, so a `[u64; 4096]` passed by value overflowed it). An overflow says `stack overflow: the calls go too deep, or their values are too big` instead of `out-of-bounds memory access`, and the stack is put back after any trap, so a mod's next call starts with all of it.
+- Security: in the browser, a module whose allocator called the host while `format!` stored its text (a program out of memory, or a made-up `.wasm` mod on purpose) made the runtime panic, which stopped the game's own WebAssembly. The allocator now runs with the runtime's state released, as `catch_unwind`'s closure already did.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
-- Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
+- Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns).
 - "ran out of fuel (it ran too long)" no longer says "the mod" when it's a program.
 - `matches!(value, pattern)`, with `|` patterns, ranges and an `if` guard.
 - A match guard sees the arm's variables without moving the value out of what's matched: when it fails, the next arm can still take it (before, `Err(e) if .. =>` followed by `Err(e) =>` was refused as a use of a moved value), and each value is dropped once.

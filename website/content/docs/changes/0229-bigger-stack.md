@@ -1,1 +1,0 @@
-- The stack is 1 MiB, as Rust's is on wasm32 (it was 64 KiB, so a `[u64; 4096]` passed by value overflowed it). An overflow says `stack overflow: the calls go too deep, or their values are too big` instead of `out-of-bounds memory access`, and the stack is put back after any trap, so a mod's next call starts with all of it.

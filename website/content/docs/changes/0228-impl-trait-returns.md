@@ -1,2 +1,0 @@
-- `impl Trait` in a function's return type (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`, `-> impl Display`) is the type its body returns, as in Rust: iterator chains, closures (a returned `move |x| x + n` takes `i32` from the `Fn` bound) and one such function built on another. Before, such a function didn't compile.
-- A `move` closure that changes what it captured keeps the change from call to call (`let mut inc = move || { c += 1; c };` gives 1, then 2). Before, each call changed a copy.

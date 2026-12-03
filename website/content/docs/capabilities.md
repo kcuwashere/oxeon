@@ -18,7 +18,7 @@ Everything a mod can reach is listed here. It has no file system, network or oth
 
 ## Runtime configuration
 
-`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.12`):
+`OxeonPlugin { runtime: RuntimeConfig { .. }, .. }`. `RuntimeConfig` is in the `oxeon-runtime` crate (`cargo add oxeon-runtime@0.0.13`):
 
 ```rust
 use oxeon_runtime::RuntimeConfig;
