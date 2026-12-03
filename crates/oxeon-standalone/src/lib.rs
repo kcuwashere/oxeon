@@ -9,7 +9,7 @@
 //! .. the runner ..
 //! payload: the oxeon that built it and the platform its code is for, the
 //!          module, its code compiled ahead of time, then the metadata
-//!          (name, sandbox, log sites, grants)
+//!          (name, sandbox, log sites, grants, frames)
 //! trailer: payload length (u64 LE), format version (u32 LE), MAGIC (8 bytes)
 //! ```
 
@@ -23,7 +23,8 @@ use oxeon_syntax::format::{Level, Piece, Site};
 const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// The payload's format. 3: the code compiled ahead of time, after the
 /// module. 4: first, the version of oxeon that built it and the platform.
-pub const VERSION: u32 = 4;
+/// 5: last, its `[run]` frames.
+pub const VERSION: u32 = 5;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -31,7 +32,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 4\n"
+    " format 5\n"
 );
 
 /// The version and payload format of the runner whose file is `bytes`, if
@@ -64,6 +65,152 @@ pub struct Payload {
     pub log_sites: Vec<Site>,
     /// What it may reach of the operating system, by name.
     pub grants: ProgramGrants,
+    /// Its `[run]`: a function called frame after frame, instead of `main`
+    /// once.
+    pub frames: Option<Frames>,
+}
+
+/// A function called frame after frame (`[run]`, or `oxeon run --frames`
+/// and `--fps`), as a game calls a system: each frame with the whole fuel
+/// budget, and a fresh heap unless the program keeps its memory (unlimited
+/// fuel, with the freeing allocator).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frames {
+    pub function: String,
+    /// The type of its last parameter, the frame number (`u32`, `i64`,
+    /// ..), if it takes one.
+    pub frame_param: Option<String>,
+    /// Frames a second, or as fast as they run.
+    pub fps: Option<f64>,
+    /// How many frames, or until it's stopped.
+    pub count: Option<u64>,
+}
+
+impl std::fmt::Display for Frames {
+    /// `` `frame` 30 times a second, until it's stopped ``.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "`{}`", text(&self.function))?;
+        match self.fps {
+            Some(fps) => write!(f, " {fps} times a second")?,
+            None => write!(f, " as often as it runs")?,
+        }
+        match self.count {
+            Some(1) => write!(f, ", once"),
+            Some(n) => write!(f, ", {n} times"),
+            None => write!(f, ", until it's stopped"),
+        }
+    }
+}
+
+/// The integer types a frame number can be passed as.
+pub const FRAME_TYPES: [&str; 10] = [
+    "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+];
+
+/// The frame number `n` as an argument of type `ty`, one of
+/// [`FRAME_TYPES`].
+fn frame_arg(n: u64, ty: &str) -> Result<oxeon_runtime::Value, String> {
+    use oxeon_runtime::Value;
+    let most = match ty {
+        "u8" => u64::from(u8::MAX),
+        "i8" => i8::MAX as u64,
+        "u16" => u64::from(u16::MAX),
+        "i16" => i16::MAX as u64,
+        "u32" | "usize" => u64::from(u32::MAX),
+        "i32" | "isize" => i32::MAX as u64,
+        "i64" => i64::MAX as u64,
+        "u64" => u64::MAX,
+        _ => return Err(format!("a frame number can't be a `{ty}`")),
+    };
+    if n > most {
+        return Err(format!("frame {n} doesn't fit in a `{ty}`"));
+    }
+    Ok(match ty {
+        "u64" | "i64" => Value::I64(n as i64),
+        _ => Value::I32(n as u32 as i32),
+    })
+}
+
+/// What a frame loop ran: its frames, the most fuel one used, and whether
+/// Ctrl-C stopped it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FramesRan {
+    pub frames: u64,
+    pub most_fuel: u64,
+    pub interrupted: bool,
+}
+
+/// Calls `frames.function` (with `args`, then the frame number if it takes
+/// one) frame after frame, at its rate, until it has run its count, Ctrl-C
+/// stops it between frames, or a frame fails. `budget` is each frame's
+/// fuel.
+pub fn run_frames(
+    instance: &mut oxeon_runtime::ModInstance,
+    sites: &[Site],
+    frames: &Frames,
+    args: &[oxeon_runtime::Value],
+    budget: u64,
+) -> Result<FramesRan, Stop> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::{Duration, Instant};
+    // The heap starts where it started for the first frame (but a program
+    // with the free-list allocator keeps its memory).
+    let heap = if instance.keeps_heap() {
+        None
+    } else {
+        instance.global_i32("oxeon_heap")
+    };
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    // Without a handler (one is set already), Ctrl-C ends the process.
+    let _ = ctrlc::set_handler(move || s.store(true, Ordering::SeqCst));
+    let period = frames.fps.map(|fps| Duration::from_secs_f64(1.0 / fps));
+    let start = Instant::now();
+    let mut ran = FramesRan {
+        frames: 0,
+        most_fuel: 0,
+        interrupted: false,
+    };
+    while frames.count.is_none_or(|n| ran.frames < n) {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let frame = ran.frames;
+        if frame > 0 {
+            instance.refuel().map_err(|e| e.to_string())?;
+            if let Some(heap) = heap {
+                instance.set_global_i32("oxeon_heap", heap);
+            }
+        }
+        let mut values = args.to_vec();
+        if let Some(ty) = &frames.frame_param {
+            values.push(frame_arg(frame, ty)?);
+        }
+        let results = instance.call(&frames.function, &values);
+        ran.most_fuel = ran
+            .most_fuel
+            .max(budget.saturating_sub(instance.remaining_fuel()));
+        let calls = instance.take_host_calls();
+        outcome(results, &calls, sites).map_err(|stop| match stop {
+            Stop::Failed(m) => Stop::Failed(format!("frame {frame}: {m}")),
+            other => other,
+        })?;
+        ran.frames += 1;
+        if let Some(period) = period {
+            let due = start + period.mul_f64(ran.frames as f64);
+            let now = Instant::now();
+            if due > now && !stop.load(Ordering::SeqCst) {
+                std::thread::sleep(due - now);
+            }
+        }
+    }
+    ran.interrupted = stop.load(Ordering::SeqCst);
+    if ran.interrupted && std::io::IsTerminal::is_terminal(&std::io::stdout()) {
+        // Undo colors and a hidden cursor, which animations often leave.
+        println!("\x1b[0m\x1b[?25h");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+    }
+    Ok(ran)
 }
 
 /// This platform, as a payload names the one its code is for:
@@ -276,6 +423,9 @@ impl std::fmt::Display for Inspection {
             text(&p.platform)
         )?;
         writeln!(f, "runner:   {runner}")?;
+        if let Some(frames) = &p.frames {
+            writeln!(f, "runs:     {frames}")?;
+        }
         writeln!(
             f,
             "size:     {} ({} module, {} compiled code)",
@@ -420,9 +570,21 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
                     print_log(site, args);
                 }
             })));
-            let result = instance.call("main", &[]);
-            let calls = instance.take_host_calls();
-            outcome(result, &calls, &sites)
+            match &payload.frames {
+                Some(frames) => run_frames(
+                    &mut instance,
+                    &sites,
+                    frames,
+                    &[],
+                    payload.config.fuel_per_instance,
+                )
+                .map(|_| Vec::new()),
+                None => {
+                    let result = instance.call("main", &[]);
+                    let calls = instance.take_host_calls();
+                    outcome(result, &calls, &sites)
+                }
+            }
         });
     match result {
         Ok(_) => ExitCode::SUCCESS,
@@ -621,6 +783,16 @@ fn encode(p: &Payload) -> Vec<u8> {
             w.str(name);
         }
     }
+    match &p.frames {
+        None => w.u8(0),
+        Some(frames) => {
+            w.u8(1);
+            w.str(&frames.function);
+            w.str(frames.frame_param.as_deref().unwrap_or(""));
+            w.u64(frames.fps.map_or(0, f64::to_bits));
+            w.u64(frames.count.unwrap_or(0));
+        }
+    }
     w.0
 }
 
@@ -669,6 +841,33 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         }
     }
     let [os, env, fs_read, fs_write] = lists;
+    let frames = match r.u8()? {
+        0 => None,
+        1 => {
+            let function = r.str()?;
+            let param = r.str()?;
+            let frame_param = if param.is_empty() {
+                None
+            } else if FRAME_TYPES.contains(&param.as_str()) {
+                Some(param)
+            } else {
+                return None;
+            };
+            let fps = match f64::from_bits(r.u64()?) {
+                0.0 => None,
+                fps if fps > 0.0 && fps <= 1000.0 => Some(fps),
+                _ => return None,
+            };
+            let count = Some(r.u64()?).filter(|n| *n > 0);
+            Some(Frames {
+                function,
+                frame_param,
+                fps,
+                count,
+            })
+        }
+        _ => return None,
+    };
     r.0.is_empty().then_some((
         Payload {
             built_by,
@@ -684,6 +883,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 fs_read,
                 fs_write,
             },
+            frames,
         },
         sizes,
     ))
@@ -797,6 +997,12 @@ mod tests {
                 fs_read: vec!["data".to_owned()],
                 fs_write: vec!["out".to_owned()],
             },
+            frames: Some(Frames {
+                function: "frame".to_owned(),
+                frame_param: Some("u32".to_owned()),
+                fps: Some(29.97),
+                count: Some(300),
+            }),
             log_sites: vec![Site {
                 level: Level::Warn,
                 pieces: vec![
@@ -826,6 +1032,7 @@ mod tests {
         };
         let encoded = encode(&payload);
         assert_eq!(decode(&encoded, true), Some((payload.clone(), (8, 3))));
+        let whole = payload.clone();
         // Without its module and code.
         let (without, sizes) = decode(&encoded, false).unwrap();
         assert_eq!(sizes, (8, 3));
@@ -839,6 +1046,55 @@ mod tests {
         );
         // Damage is noticed.
         assert_eq!(decode(&encoded[..encoded.len() - 1], true), None);
+        // Without frames, and with only some of their settings.
+        for frames in [
+            None,
+            Some(Frames {
+                function: "main".to_owned(),
+                frame_param: None,
+                fps: None,
+                count: None,
+            }),
+        ] {
+            let p = Payload {
+                frames,
+                ..whole.clone()
+            };
+            assert_eq!(decode(&encode(&p), true), Some((p, (8, 3))));
+        }
+    }
+
+    /// Frame numbers are passed as the type the function takes, if they
+    /// fit, and `oxeon inspect` says how the frames run.
+    #[test]
+    fn frames() {
+        use oxeon_runtime::Value;
+        assert_eq!(frame_arg(7, "u8"), Ok(Value::I32(7)));
+        assert_eq!(frame_arg(1 << 40, "u64"), Ok(Value::I64(1 << 40)));
+        assert_eq!(frame_arg(u64::from(u32::MAX), "u32"), Ok(Value::I32(-1)));
+        assert_eq!(
+            frame_arg(256, "u8"),
+            Err("frame 256 doesn't fit in a `u8`".to_owned())
+        );
+        assert!(frame_arg(1, "f32").is_err());
+        let frames = |fps, count| Frames {
+            function: "tick".to_owned(),
+            frame_param: None,
+            fps,
+            count,
+        };
+        assert_eq!(
+            frames(Some(30.0), None).to_string(),
+            "`tick` 30 times a second, until it's stopped"
+        );
+        assert_eq!(
+            frames(None, Some(100)).to_string(),
+            "`tick` as often as it runs, 100 times"
+        );
+        assert_eq!(
+            frames(Some(0.5), Some(1)).to_string(),
+            "`tick` 0.5 times a second, once"
+        );
     }
 
     #[test]
@@ -890,12 +1146,22 @@ mod tests {
                 env: vec!["A\nB".to_owned()],
                 ..ProgramGrants::default()
             },
+            frames: Some(Frames {
+                function: "frame\u{7}".to_owned(),
+                frame_param: None,
+                fps: Some(10.0),
+                count: None,
+            }),
         };
         let shown = inspect(&file("evil", VERSION, &encode(&payload))).unwrap();
         assert_eq!((shown.module_bytes, shown.code_bytes), (10, 3000));
         let text = shown.to_string();
         assert!(text.starts_with("program:  evil\\u{1b}[2J\n"), "{text}");
         assert!(text.contains("  env:    A\\nB\n"), "{text}");
+        assert!(
+            text.contains("runs:     `frame\\u{7}` 10 times a second, until it's stopped\n"),
+            "{text}"
+        );
         assert!(!text.contains('\u{1b}'), "{text}");
         assert!(
             text.contains("(10 bytes module, 2.9 KiB compiled code)"),

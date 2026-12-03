@@ -90,6 +90,12 @@ error: ran out of fuel (it ran too long)</code></pre>
 <pre><code>oxeon run spinner.ox frame --fps 10      # until Ctrl-C
 oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run</code></pre>
 </figure>
+<p>A package writes these down in its <code>Oxeon.toml</code>, for <code>oxeon run</code> and for the executable <code>oxeon build</code> makes:</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>[run]
+function = "frame"
+fps = 10</code></pre>
+</figure>
 <p>What a program prints shows as it prints it, frames or not.</p>
 <h2 id="when-a-program-fails">When a program fails</h2>
 <p>A program fails when it panics (<code>panic!</code>, <code>unwrap()</code> on <code>None</code>, an index past the end of a <code>Vec</code>, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust&rsquo;s words:</p>

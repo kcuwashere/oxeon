@@ -1110,7 +1110,7 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         "args_get" | "args_sizes_get" | "environ_get" | "environ_sizes_get" | "fd_prestat_get"
         | "fd_filestat_get" => (vec![I32, I32], vec![I32]),
         "clock_time_get" => (vec![I32, I64, I32], vec![I32]),
-        "fd_write" | "fd_read" => (vec![I32, I32, I32, I32], vec![I32]),
+        "fd_write" | "fd_read" | "poll_oneoff" => (vec![I32, I32, I32, I32], vec![I32]),
         "fd_close" | "fd_sync" => (vec![I32], vec![I32]),
         "fd_seek" => (vec![I32, I64, I32, I32], vec![I32]),
         "fd_prestat_dir_name"

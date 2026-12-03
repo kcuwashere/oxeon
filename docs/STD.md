@@ -167,7 +167,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
 12. **A freeing allocator for programs.** Mods keep the per-call arena.
 13. **The operating system for programs (WASI):**
     - capabilities and the mod-side refusals (done: `args`, `env`, `stdin`, `clock`, and the runtime's refusal);
-    - `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}` (done);
+    - `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}`, `std::thread::sleep` (done);
     - `std::fs` and `std::path` (done);
     - `std::net` and `std::process::Command`;
     - `std::thread` and `std::sync` (see [THREADS.md](THREADS.md));

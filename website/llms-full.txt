@@ -481,6 +481,25 @@ sandbox:
 
 The file isn't signed: anyone can put another program on a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file holds.
 
+### Frame loops
+
+A program that runs frame after frame, like a game, an animation or a dashboard, says so in `[run]`: `oxeon run` and its executable then call `function` again and again, `fps` times a second, as `oxeon run --frames` and `--fps` do.
+
+```toml
+[run]
+function = "frame"   # default: main
+fps = 30             # default: as fast as frames run
+frames = 900         # default: until it's stopped
+```
+
+```rust
+fn frame(n: u64) {
+    print!("\rframe {n}");
+}
+```
+
+The function takes nothing, or the frame number (any integer type). Each frame gets the whole fuel budget and, unless fuel is unlimited, a fresh heap, as each system call of a mod does. Ctrl-C stops it between frames (status 0), `std::process::exit` at once, and a frame that fails stops it as `main` failing would, naming the frame. `oxeon run`'s `--fps` and `--frames` replace the table's, and `oxeon inspect` shows the loop (`runs:     \`frame\` 30 times a second, 900 times`). A program can also run its own loop, with `std::thread::sleep` and `std::time::Instant` and the `clock` capability: `examples/programs/service` does.
+
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
 ### Tests
@@ -617,13 +636,17 @@ fuel = 50_000_000
 max_memory = "16MiB"
 seed = 42
 allow = ["log", "random"]    # or: deny = ["random"]
+
+[run]                        # frame after frame, instead of `main` once
+function = "frame"
+fps = 30
 ```
 
 In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
-Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/); a workspace's applies to members that don't have their own.
+Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)).
 
 ## Language syntax
 
@@ -1505,6 +1528,10 @@ info!("{s:?} {before:?} {cooldown:?}");
 
 `std::io` has Rust's `Read` (`read`, `read_to_end`, `read_to_string`, `read_exact`), `BufRead` (`read_line`, `lines`) and `Write` (`write`, `flush`, `write_all`), `Write` for `Vec<u8>`, `Cursor` over a `Vec<u8>`, `&[u8]` or `String`, and `io::Error` (`new`, `other`, `kind`, `ErrorKind`) with `io::Result`. The program's own input and output and files come with the operating system's part of `std`, for programs. Byte strings (`b"text\n"`, `br"raw"`, any byte with `\xNN`) are `&[u8; N]`, as in Rust. `write!` and `writeln!` write to an `io::Write` too, giving an `io::Result<()>`.
 
+### Time
+
+For programs with the `clock` capability: `std::time::Instant` (`now`, `elapsed`, `duration_since`, `+` and `-`), `SystemTime` (`now`, `duration_since(UNIX_EPOCH)`, `elapsed`) and `std::thread::sleep(Duration)`, which waits as long as Rust's does (a 1 ms sleep takes about 1.05 ms). A program that ticks can sleep in its own loop, or let `[run]` call a function each frame ([Frame loops](https://oxeon.dev/docs/latest/packages/#frame-loops)).
+
 ### Files
 
 For programs, with directories granted in `[sandbox]` (see [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/)): `std::fs::read_to_string`, `read`, `write` (text or bytes), `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, `metadata` (`is_file`, `is_dir`, `len`) and `exists`; `File::open`, `File::create` and `OpenOptions` (`read`, `write`, `append`, `create`, `truncate`), with `Read`, `Write` and `BufRead`; `io::BufReader` and `BufWriter`. Paths are text (`&str` or `String`): there's no `std::path` yet, nor `read_dir`.
@@ -2180,7 +2207,7 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 `fuel = "unlimited"` (or `--fuel unlimited`) is for programs that run until they're done: a server, a service, a long computation. Such a program's memory comes from a free-list allocator, which reuses what's freed in any order and is kept from call to call, in place of the per-call arena (where only the last block freed is reused). `fuel = 0` is refused. Mods don't read `[sandbox]`: their limits are the game's.
 
-`--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used.
+`--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used. A package can write them down in `[run]` (`function`, `fps`, `frames`), for `oxeon run` and its executable ([Frame loops](https://oxeon.dev/docs/latest/packages/#frame-loops)).
 
 ### The operating system, for programs
 
@@ -2191,7 +2218,7 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `args` | the program's arguments, `std::env::args()` (`oxeon run prog.ox -- a b`, or a built executable's command line); without it, only its name |
 | `env = ["HOME", ..]` | those environment variables, `std::env::var` (`--env HOME`) |
 | `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
-| `clock` | `std::time::Instant` and `SystemTime` |
+| `clock` | `std::time::Instant` and `SystemTime`, and `std::thread::sleep` |
 | `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder) |
 
 Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.
@@ -2593,6 +2620,11 @@ Merged, not yet released:
 - `|` alternatives must bind the same variables (E0408), as in Rust.
 - `Result::unwrap` panics with the error's `Debug` text, as Rust's does; `unwrap_err` and `expect_err` are new.
 - A second library with tests, `examples/programs/pick`, depends on `semver` from git; its `oxeon test` output is compared with `cargo test`'s.
+- `[run]` in `Oxeon.toml` (`function`, `fps`, `frames`): a program that runs frame after frame, as `oxeon run --frames` and `--fps` do, for `oxeon run` and for the executables `oxeon build` makes; `oxeon inspect` shows it, and Ctrl-C stops it between frames. Executables' payload format is 5.
+- `std::thread::sleep`, with the `clock` capability, as precise as Rust's (a 1 ms sleep takes about 1.05 ms).
+- `std`'s calls into the operating system (the clocks, arguments, files, directories, input and output) free their buffers: a long-running program that asks the time or reads files again and again no longer grows.
+- A new reference program, `examples/programs/service`: a service that ticks, keeps its clients and jobs in `Rc`, `Weak` and `RefCell`, and moves 198 MB through 4 MiB in 40,000 ticks, printing what rustc's build prints.
+- `oxeon fmt` puts a format macro's arguments on one line only when each is simple (a name, a literal, a field), and doesn't join a short root to its chain after `x = `, as rustfmt does.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -5533,6 +5565,14 @@ pub fn frame(n: u32) {
 ```sh
 oxeon run spinner.ox frame --fps 10      # until Ctrl-C
 oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run
+```
+
+A package writes these down in its `Oxeon.toml`, for `oxeon run` and for the executable `oxeon build` makes:
+
+```toml
+[run]
+function = "frame"
+fps = 10
 ```
 
 What a program prints shows as it prints it, frames or not.

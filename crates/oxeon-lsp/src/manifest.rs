@@ -190,6 +190,18 @@ pub fn diagnostics(text: &str, path: Option<&Path>) -> Vec<Diagnostic> {
             }
         }
     }
+    if let Some(run) = &manifest.run {
+        if manifest.package.is_none() {
+            out.push(Diagnostic::error(
+                "`[run]` is for a package's program: it needs a `[package]`",
+                header_span(text, "run").unwrap_or(whole),
+            ));
+        }
+        for (key, message) in run.problems() {
+            let span = value_span(text, "run", key).unwrap_or(whole);
+            out.push(Diagnostic::error(message, span));
+        }
+    }
     let sandbox = &manifest.sandbox;
     for (key, names) in [("allow", &sandbox.allow), ("deny", &sandbox.deny)] {
         let list = value_span(text, "sandbox", key).unwrap_or(whole);
@@ -474,6 +486,29 @@ mod tests {
     /// language server never fetches), and one that can't be fetched as
     /// written is an error.
     #[test]
+    fn run_tables() {
+        assert_eq!(
+            messages(
+                "[package]\nname = \"p\"\n[run]\nfunction = \"frame\"\nfps = 30\n",
+                None
+            ),
+            Vec::<String>::new()
+        );
+        let text = "[package]\nname = \"p\"\n[run]\nfps = 0\nframes = 0\n";
+        assert_eq!(
+            messages(text, None),
+            [
+                "`[run] fps` is a rate from more than 0 to 1000 frames a second, not 0 [0]",
+                "`[run] frames` is at least 1 [0]"
+            ]
+        );
+        assert_eq!(
+            messages("[run]\nfps = 1\n", None),
+            ["`[run]` is for a package's program: it needs a `[package]` [[run]]"]
+        );
+    }
+
+    #[test]
     fn git_dependencies() {
         let text = "[package]\nname = \"app\"\n\n[dependencies]\nsemver = { git = \"https://example.invalid/semver\", tag = \"v1\" }\nboth = { git = \"https://example.invalid/b\", branch = \"a\", rev = \"b\" }\n";
         assert_eq!(
@@ -496,7 +531,7 @@ mod tests {
     fn completes_tables_keys_and_values() {
         assert_eq!(
             labels("[", 0, 1),
-            ["package", "dependencies", "workspace", "sandbox"]
+            ["package", "dependencies", "workspace", "sandbox", "run"]
         );
         // Keys not yet there.
         let text = "[package]\nname = \"x\"\n\n";

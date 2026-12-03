@@ -60,6 +60,25 @@ sandbox:
 
 The file isn't signed: anyone can put another program on a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file holds.
 
+### Frame loops
+
+A program that runs frame after frame, like a game, an animation or a dashboard, says so in `[run]`: `oxeon run` and its executable then call `function` again and again, `fps` times a second, as `oxeon run --frames` and `--fps` do.
+
+```toml
+[run]
+function = "frame"   # default: main
+fps = 30             # default: as fast as frames run
+frames = 900         # default: until it's stopped
+```
+
+```oxeon,ignore
+fn frame(n: u64) {
+    print!("\rframe {n}");
+}
+```
+
+The function takes nothing, or the frame number (any integer type). Each frame gets the whole fuel budget and, unless fuel is unlimited, a fresh heap, as each system call of a mod does. Ctrl-C stops it between frames (status 0), `std::process::exit` at once, and a frame that fails stops it as `main` failing would, naming the frame. `oxeon run`'s `--fps` and `--frames` replace the table's, and `oxeon inspect` shows the loop (`runs:     \`frame\` 30 times a second, 900 times`). A program can also run its own loop, with `std::thread::sleep` and `std::time::Instant` and the `clock` capability: `examples/programs/service` does.
+
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
 ## Tests
@@ -196,10 +215,14 @@ fuel = 50_000_000
 max_memory = "16MiB"
 seed = 42
 allow = ["log", "random"]    # or: deny = ["random"]
+
+[run]                        # frame after frame, instead of `main` once
+function = "frame"
+fps = 30
 ```
 
 In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
-Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own.
+Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)).

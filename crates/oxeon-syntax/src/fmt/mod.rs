@@ -167,6 +167,23 @@ fn format_args_before(name: &str) -> Option<usize> {
     })
 }
 
+/// Whether rustfmt counts `e` as simple (its `is_simple_expr`): a format
+/// macro's arguments share a line only when each one is.
+fn is_simple_expr(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Lit(_) => true,
+        ExprKind::Path(p) => p.segments.len() <= 1,
+        ExprKind::Ref { expr, .. }
+        | ExprKind::Cast { expr, .. }
+        | ExprKind::Field { expr, .. }
+        | ExprKind::Try(expr)
+        | ExprKind::Unary { expr, .. } => is_simple_expr(expr),
+        ExprKind::Index { expr, index } => is_simple_expr(expr) && is_simple_expr(index),
+        ExprKind::ArrayRepeat { value, count } => is_simple_expr(value) && is_simple_expr(count),
+        _ => false,
+    }
+}
+
 /// What the syntax tree says about tokens, by where they start or end.
 #[derive(Default)]
 struct Roles {
@@ -409,7 +426,16 @@ impl Visitor for Roles {
             if mac.body.delimiter == Delimiter::Paren {
                 self.macro_args.insert(close);
                 let name = mac.path.segments.last().map(|s| s.ident.name.as_str());
-                if let Some(n) = name.and_then(format_args_before) {
+                // Its arguments share a line only if each is simple (those
+                // of the macros whose arguments aren't parsed are taken to
+                // be).
+                let simple = match &mac.args {
+                    Some(MacroArgs::Format(f)) => f.args.iter().all(is_simple_expr),
+                    _ => true,
+                };
+                if let Some(n) = name.and_then(format_args_before)
+                    && simple
+                {
                     self.format_macros.insert(close, n);
                 }
             }
@@ -843,6 +869,16 @@ mod tests {
         );
     }
 
+    /// A broken chain's short root (`self`) keeps its first link at the
+    /// start of a line, and not after `x = `, as rustfmt does.
+    #[test]
+    fn short_chain_roots() {
+        check(
+            "impl Lcg {\n    fn next(&mut self) -> u64 {\n        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);\n        self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407).count()\n    }\n}\n",
+            "impl Lcg {\n    fn next(&mut self) -> u64 {\n        self.0 = self\n            .0\n            .wrapping_mul(6364136223846793005)\n            .wrapping_add(1442695040888963407);\n        self.0\n            .wrapping_mul(6364136223846793005)\n            .wrapping_add(1442695040888963407)\n            .count()\n    }\n}\n",
+        );
+    }
+
     /// Format-like macros whose arguments don't fit on one line: the
     /// arguments before the format string on one line, the format string,
     /// then the rest on one line, as rustfmt does.
@@ -851,6 +887,12 @@ mod tests {
         check(
             "fn f() {\n    println!(\"{} {} {} the totals of everything, all of it\", alpha_value, beta_value, gamma_value);\n    assert_eq!(alpha_value, beta_value, \"the values should match: {} {}\", alpha_value, beta_value);\n}\n",
             "fn f() {\n    println!(\n        \"{} {} {} the totals of everything, all of it\",\n        alpha_value, beta_value, gamma_value\n    );\n    assert_eq!(\n        alpha_value, beta_value,\n        \"the values should match: {} {}\",\n        alpha_value, beta_value\n    );\n}\n",
+        );
+        // Only when each one is simple (a name, a literal, a field, ..):
+        // a call or an operator puts each on a line of its own.
+        check(
+            "fn f() {\n    println!(\"totals of everything, and all of it: {} {} {}\", stats.done, stats.bytes[0], &stats.checksum);\n    println!(\"totals of everything, and all of it: {} {}\", stats.done, service.closed.get());\n    println!(\"totals of everything, and all of it: {} {}\", ticks, start.elapsed() >= tick);\n}\n",
+            "fn f() {\n    println!(\n        \"totals of everything, and all of it: {} {} {}\",\n        stats.done, stats.bytes[0], &stats.checksum\n    );\n    println!(\n        \"totals of everything, and all of it: {} {}\",\n        stats.done,\n        service.closed.get()\n    );\n    println!(\n        \"totals of everything, and all of it: {} {}\",\n        ticks,\n        start.elapsed() >= tick\n    );\n}\n",
         );
     }
 

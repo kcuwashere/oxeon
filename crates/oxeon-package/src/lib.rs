@@ -97,6 +97,74 @@ pub struct Manifest {
     pub workspace: Option<Workspace>,
     #[serde(default)]
     pub sandbox: Sandbox,
+    /// How its program runs, if not by calling `main` once.
+    pub run: Option<Run>,
+}
+
+/// `[run]`: a program that runs frame after frame, as a game does: a
+/// function called again and again, at a rate (`oxeon run --frames` and
+/// `--fps`, written down for `oxeon run` and the executables `oxeon build`
+/// makes).
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields)]
+pub struct Run {
+    /// The function called each frame. Default: `main`.
+    pub function: Option<String>,
+    /// Frames a second. Default: as fast as they run.
+    pub fps: Option<f64>,
+    /// How many frames. Default: until it's stopped (Ctrl-C, or
+    /// `std::process::exit`).
+    pub frames: Option<u64>,
+}
+
+impl Run {
+    /// The function called each frame.
+    pub fn function(&self) -> &str {
+        self.function.as_deref().unwrap_or("main")
+    }
+
+    /// Checks its values: a function's name, and a rate and a count
+    /// `oxeon run`'s options would take.
+    pub fn check(&self) -> Result<(), String> {
+        match self.problems().into_iter().next() {
+            Some((_, message)) => Err(message),
+            None => Ok(()),
+        }
+    }
+
+    /// What's wrong with its values, each with its key.
+    pub fn problems(&self) -> Vec<(&'static str, String)> {
+        let mut out = Vec::new();
+        if let Some(f) = &self.function {
+            let mut chars = f.chars();
+            let valid = chars
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+            if !valid {
+                out.push((
+                    "function",
+                    format!(
+                        "`[run] function` is a function's name, like \"frame\": `{f}` isn't one"
+                    ),
+                ));
+            }
+        }
+        if let Some(fps) = self.fps
+            && !(fps > 0.0 && fps <= 1000.0)
+        {
+            out.push((
+                "fps",
+                format!(
+                    "`[run] fps` is a rate from more than 0 to 1000 frames a second, not {fps}"
+                ),
+            ));
+        }
+        if self.frames == Some(0) {
+            out.push(("frames", "`[run] frames` is at least 1".to_owned()));
+        }
+        out
+    }
 }
 
 /// `[package]`.
@@ -353,6 +421,12 @@ impl Manifest {
         let manifest: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
         if let Some(package) = &manifest.package {
             check_name(&package.name)?;
+        }
+        if let Some(run) = &manifest.run {
+            if manifest.package.is_none() {
+                return Err("`[run]` is for a package's program: it needs a `[package]`".to_owned());
+            }
+            run.check()?;
         }
         Ok(manifest)
     }
@@ -1042,6 +1116,32 @@ mod tests {
         assert_eq!("unlimited".parse(), Ok(Fuel::Unlimited));
         assert_eq!("1_000".parse(), Ok(Fuel::Limit(1000)));
         assert!("0".parse::<Fuel>().is_err());
+    }
+
+    /// `[run]`: a function's name, a rate and a count, checked.
+    #[test]
+    fn run_tables() {
+        let run = |toml: &str| {
+            Manifest::parse(&format!("[package]\nname = \"p\"\n[run]\n{toml}"))
+                .map(|m| m.run.unwrap())
+        };
+        let r = run("function = \"frame\"\nfps = 30\nframes = 100\n").unwrap();
+        assert_eq!(
+            (r.function(), r.fps, r.frames),
+            ("frame", Some(30.0), Some(100))
+        );
+        assert_eq!(run("fps = 0.5\n").unwrap().function(), "main");
+        let err = |toml: &str| run(toml).unwrap_err();
+        assert!(err("fps = 0\n").contains("from more than 0 to 1000"));
+        assert!(err("fps = 5000\n").contains("from more than 0 to 1000"));
+        assert!(err("frames = 0\n").contains("at least 1"));
+        assert!(err("function = \"a b\"\n").contains("isn't one"));
+        assert!(err("speed = 1\n").contains("unknown field `speed`"));
+        assert!(
+            Manifest::parse("[workspace]\nmembers = []\n[run]\nfps = 1\n")
+                .unwrap_err()
+                .contains("needs a `[package]`")
+        );
     }
 
     fn tree(files: &[(&str, &str)]) -> PathBuf {

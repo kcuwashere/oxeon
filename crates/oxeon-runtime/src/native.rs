@@ -287,6 +287,13 @@ impl Runtime {
                 s.wasi.as_mut().expect("a program's instance has WASI")
             })
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+            // Wasmtime's waits on a timer that ticks each millisecond: a
+            // 1 ms sleep took 2 ms. This one sleeps the thread.
+            linker.allow_shadowing(true);
+            linker
+                .func_wrap("wasi_snapshot_preview1", "poll_oneoff", poll_oneoff)
+                .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+            linker.allow_shadowing(false);
         }
         let instance = linker
             .instantiate(&mut store, &module.module)
@@ -300,6 +307,96 @@ impl Runtime {
         instance.refuel()?;
         Ok(instance)
     }
+}
+
+/// WASI's `poll_oneoff` for clocks (what `std::thread::sleep` uses):
+/// waits for the soonest of the `count` subscriptions at `subs`, by
+/// sleeping the thread, and writes an event at `events` for each that's
+/// due, and their number at `written`. Each clock's time is relative, or,
+/// for the wall clock, absolute. Waiting on files isn't supported
+/// (`ENOTSUP`).
+#[cfg(feature = "wasi")]
+fn poll_oneoff(
+    mut caller: Caller<'_, HostState>,
+    subs: i32,
+    events: i32,
+    count: i32,
+    written: i32,
+) -> i32 {
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+    const EFAULT: i32 = 21;
+    const EINVAL: i32 = 28;
+    const ENOTSUP: i32 = 58;
+    let Some(memory) = caller
+        .get_export("memory")
+        .and_then(wasmtime::Extern::into_memory)
+    else {
+        return EFAULT;
+    };
+    let count = count as u32 as usize;
+    if count == 0 || count > 1024 {
+        return EINVAL;
+    }
+    let mut table = vec![0u8; count * 48];
+    if memory
+        .read(&caller, subs as u32 as usize, &mut table)
+        .is_err()
+    {
+        return EFAULT;
+    }
+    let start = Instant::now();
+    let u64_at =
+        |s: &[u8], at: usize| u64::from_le_bytes(s[at..at + 8].try_into().expect("8 bytes"));
+    // Each subscription's user data and when it's due.
+    let mut due = Vec::with_capacity(count);
+    for sub in table.as_chunks::<48>().0 {
+        // Tag 0: a clock. 1 and 2 wait on files.
+        if sub[8] != 0 {
+            return ENOTSUP;
+        }
+        let clock = u32::from_le_bytes(sub[16..20].try_into().expect("4 bytes"));
+        let timeout = u64_at(sub, 24);
+        let absolute = sub[40] & 1 != 0;
+        let wait = match (clock, absolute) {
+            (0..=3, false) => Duration::from_nanos(timeout),
+            // The wall clock's time.
+            (0, true) => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default();
+                Duration::from_nanos(timeout).saturating_sub(now)
+            }
+            _ => return EINVAL,
+        };
+        due.push((u64_at(sub, 0), start + wait));
+    }
+    let soonest = due.iter().map(|d| d.1).min().expect("a subscription");
+    let now = Instant::now();
+    if soonest > now {
+        std::thread::sleep(soonest - now);
+    }
+    // An event for each subscription that's due: its user data, no error,
+    // and the type 0 (a clock).
+    let now = Instant::now();
+    let mut out = Vec::new();
+    for (data, when) in &due {
+        if *when <= now {
+            let mut event = [0u8; 32];
+            event[..8].copy_from_slice(&data.to_le_bytes());
+            out.extend_from_slice(&event);
+        }
+    }
+    let n = (out.len() / 32) as u32;
+    if memory
+        .write(&mut caller, events as u32 as usize, &out)
+        .is_err()
+        || memory
+            .write(&mut caller, written as u32 as usize, &n.to_le_bytes())
+            .is_err()
+    {
+        return EFAULT;
+    }
+    0
 }
 
 pub struct LoadedModule {

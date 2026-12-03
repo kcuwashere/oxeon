@@ -723,61 +723,19 @@ fn run(
             _ => None,
         });
     }
-    // Frames: the heap starts where it started for the first call (but a
-    // program with the free-list allocator keeps its memory).
-    let heap = if instance.keeps_heap() {
-        None
-    } else {
-        instance.global_i32("oxeon_heap")
+    let frames = oxeon_standalone::Frames {
+        function: function.to_owned(),
+        frame_param,
+        fps: frames.fps,
+        count: frames.frames,
     };
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let s = stop.clone();
-    // Without a handler (one is set already), Ctrl-C ends the process.
-    let _ = ctrlc::set_handler(move || s.store(true, std::sync::atomic::Ordering::SeqCst));
-    let period = frames
-        .fps
-        .map(|fps| std::time::Duration::from_secs_f64(1.0 / fps));
-    let start = std::time::Instant::now();
-    let mut most = 0;
-    let mut frame: u64 = 0;
-    while frames.frames.is_none_or(|n| frame < n) {
-        if stop.load(std::sync::atomic::Ordering::SeqCst) {
-            break;
-        }
-        if frame > 0 {
-            instance.refuel().map_err(|e| e.to_string())?;
-            if let Some(heap) = heap {
-                instance.set_global_i32("oxeon_heap", heap);
-            }
-        }
-        let mut values = values.clone();
-        if let Some(ty) = &frame_param {
-            values.push(parse_value(&frame.to_string(), ty)?);
-        }
-        let results = instance.call(function, &values);
-        most = most.max(budget.saturating_sub(instance.remaining_fuel()));
-        let calls = instance.take_host_calls();
-        outcome(results, &calls, &compiled.log_sites).map_err(|stop| match stop {
-            Stop::Failed(m) => Stop::Failed(format!("frame {frame}: {m}")),
-            other => other,
-        })?;
-        frame += 1;
-        if let Some(period) = period {
-            let due = start + period.mul_f64(frame as f64);
-            let now = std::time::Instant::now();
-            if due > now && !stop.load(std::sync::atomic::Ordering::SeqCst) {
-                std::thread::sleep(due - now);
-            }
-        }
-    }
-    if stop.load(std::sync::atomic::Ordering::SeqCst) && std::io::stdout().is_terminal() {
-        // Undo colors and a hidden cursor, which animations often leave.
-        println!("\x1b[0m\x1b[?25h");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
-    }
+    let ran =
+        oxeon_standalone::run_frames(&mut instance, &compiled.log_sites, &frames, &values, budget)?;
     if stats {
         eprintln!(
-            "frames: {frame}; most fuel in one frame: {most} of {}",
+            "frames: {}; most fuel in one frame: {} of {}",
+            ran.frames,
+            ran.most_fuel,
             fuel_text(budget)
         );
     }
@@ -786,10 +744,7 @@ fn run(
 
 /// Whether an Oxeon type name is an integer's.
 fn is_integer(ty: &str) -> bool {
-    matches!(
-        ty,
-        "i8" | "i16" | "i32" | "i64" | "isize" | "u8" | "u16" | "u32" | "u64" | "usize"
-    )
+    oxeon_standalone::FRAME_TYPES.contains(&ty)
 }
 
 fn parse_value(arg: &str, ty: &str) -> Result<oxeon_runtime::Value, String> {
@@ -1067,11 +1022,14 @@ struct FrameArgs {
     /// Call the function this many times a second [default: as fast as it runs, with --frames]
     #[arg(long, value_name = "RATE", value_parser = parse_fps)]
     fps: Option<f64>,
+    /// Frames even without either: a package's `[run]`.
+    #[arg(skip)]
+    always: bool,
 }
 
 impl FrameArgs {
     fn enabled(&self) -> bool {
-        self.frames.is_some() || self.fps.is_some()
+        self.always || self.frames.is_some() || self.fps.is_some()
     }
 }
 
