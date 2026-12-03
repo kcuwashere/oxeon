@@ -119,6 +119,7 @@ oxeon test lib.ox      # a file's tests
 - `#[should_panic]` expects a panic, whose message contains `expected` if it's given. `#[ignore]` (or `#[ignore = "why"]`) skips a test; `--ignored` runs only those, `--include-ignored` all of them.
 - The options can also come after `--`, as `cargo test -- --include-ignored` passes them to the test harness; `--test-threads` is accepted there, and tests run one at a time.
 - The exit status is 101 if any test fails. Only the package's own tests run, not its dependencies'.
+- In the editor, **Run test** above a `#[test]` runs `oxeon test -p <package> <path> --exact` in a terminal, and **Run tests** above a module runs the tests whose paths contain its own (`tests::`); **Oxeon: Test Package** runs them all.
 
 ## Modules in files
 
@@ -221,7 +222,7 @@ function = "frame"
 fps = 30
 ```
 
-In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
+In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal, and above each `#[test]` in the package's files **Run test** runs `oxeon test` for that test alone (an `#[ignore]`d one too), as **Run tests** does for a module of them; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 

@@ -95,6 +95,11 @@
         "command": "oxeon.check",
         "title": "Check Package",
         "category": "Oxeon"
+      },
+      {
+        "command": "oxeon.test",
+        "title": "Test Package",
+        "category": "Oxeon"
       }
     ],
     "configuration": {

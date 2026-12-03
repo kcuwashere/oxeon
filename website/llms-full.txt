@@ -540,6 +540,7 @@ oxeon test lib.ox      # a file's tests
 - `#[should_panic]` expects a panic, whose message contains `expected` if it's given. `#[ignore]` (or `#[ignore = "why"]`) skips a test; `--ignored` runs only those, `--include-ignored` all of them.
 - The options can also come after `--`, as `cargo test -- --include-ignored` passes them to the test harness; `--test-threads` is accepted there, and tests run one at a time.
 - The exit status is 101 if any test fails. Only the package's own tests run, not its dependencies'.
+- In the editor, **Run test** above a `#[test]` runs `oxeon test -p <package> <path> --exact` in a terminal, and **Run tests** above a module runs the tests whose paths contain its own (`tests::`); **Oxeon: Test Package** runs them all.
 
 ### Modules in files
 
@@ -642,7 +643,7 @@ function = "frame"
 fps = 30
 ```
 
-In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
+In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal, and above each `#[test]` in the package's files **Run test** runs `oxeon test` for that test alone (an `#[ignore]`d one too), as **Run tests** does for a module of them; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
@@ -2625,6 +2626,7 @@ Merged, not yet released:
 - `std`'s calls into the operating system (the clocks, arguments, files, directories, input and output) free their buffers: a long-running program that asks the time or reads files again and again no longer grows.
 - A new reference program, `examples/programs/service`: a service that ticks, keeps its clients and jobs in `Rc`, `Weak` and `RefCell`, and moves 198 MB through 4 MiB in 40,000 ticks, printing what rustc's build prints.
 - `oxeon fmt` puts a format macro's arguments on one line only when each is simple (a name, a literal, a field), and doesn't join a short root to its chain after `x = `, as rustfmt does.
+- In the editor, **Run test** above each `#[test]` in a package's files runs that test alone with `oxeon test` (an `#[ignore]`d one too), and **Run tests** above a module runs its tests. In VS Code, **Oxeon: Test Package** runs them all.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -3111,7 +3113,7 @@ If you don't have `cargo`, install Rust from [rustup.rs](https://rustup.rs) firs
 
 ### Editor support
 
-The Oxeon extension for VS Code (`oxeon.oxeon`, on the Marketplace and Open VSX) gives you errors as you type, completion, go to definition, rename, hover with types and docs, formatting on save, and **Run** and **Check** buttons above `main`. It includes the language server, so there's nothing else to install. Other editors can use the same language server, `oxeon-lsp` (`cargo install oxeon-lsp`).
+The Oxeon extension for VS Code (`oxeon.oxeon`, on the Marketplace and Open VSX) gives you errors as you type, completion, go to definition, rename, hover with types and docs, formatting on save, **Run** and **Check** buttons above `main`, and **Run test** above each test. It includes the language server, so there's nothing else to install. Other editors can use the same language server, `oxeon-lsp` (`cargo install oxeon-lsp`).
 
 Shell completion for `oxeon`: `source <(oxeon completions bash)` (or `zsh`, `fish`, `powershell`).
 
@@ -6216,7 +6218,7 @@ It knows a whole package at once, and a mod's game:
 - Go to definition, find references, rename and go to implementation, across files.
 - Symbol search across the workspace, the outline, and the call hierarchy.
 - Quick fixes: a misspelled name, an unused variable, an import for a name defined elsewhere, a struct literal's missing fields, a `match`'s missing variants.
-- **Run** and **Check** above a package's `main`, which run the `oxeon` command in a terminal.
+- **Run** and **Check** above a package's `main`, and **Run test** above each `#[test]` (**Run tests** above a module of them), which run the `oxeon` command in a terminal.
 - `Oxeon.toml`: problems as you type, completion of its tables, keys and values, and each key's docs on hover.
 
 ### The formatter

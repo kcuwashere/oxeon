@@ -34,7 +34,7 @@ It knows a whole package at once, and a mod's game:
 - Go to definition, find references, rename and go to implementation, across files.
 - Symbol search across the workspace, the outline, and the call hierarchy.
 - Quick fixes: a misspelled name, an unused variable, an import for a name defined elsewhere, a struct literal's missing fields, a `match`'s missing variants.
-- **Run** and **Check** above a package's `main`, which run the `oxeon` command in a terminal.
+- **Run** and **Check** above a package's `main`, and **Run test** above each `#[test]` (**Run tests** above a module of them), which run the `oxeon` command in a terminal.
 - `Oxeon.toml`: problems as you type, completion of its tables, keys and values, and each key's docs on hover.
 
 ## The formatter

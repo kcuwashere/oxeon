@@ -135,6 +135,13 @@ describe("Oxeon extension", () => {
     assert.match(tree.getText(), /name: "regen"/);
   });
 
+  it("has the commands the server's lenses run", async () => {
+    const commands = await vscode.commands.getCommands(true);
+    for (const name of ["oxeon.run", "oxeon.check", "oxeon.test"]) {
+      assert.ok(commands.includes(name), `${name} is registered`);
+    }
+  });
+
   it("provides snippets", async () => {
     // Snippets are offered where a new word starts, as on an empty line.
     const doc = await vscode.workspace.openTextDocument({ language: "oxeon", content: "" });
