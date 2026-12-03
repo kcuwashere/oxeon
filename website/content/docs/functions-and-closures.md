@@ -96,6 +96,21 @@ pub fn pick(big: bool) -> i32 {
 }
 ```
 
+A function returns a closure as `impl Fn(i32) -> i32` (`fn adder(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n }`), and a `FnMut` closure keeps what it changes from call to call (`fn counter() -> impl FnMut() -> u32`).
+
+Closures of different types go together as `Box<dyn Fn(i32) -> i32>` (or `&dyn Fn`, `dyn FnMut`, `dyn FnOnce`): in a `Vec`, a struct field or a `HashMap`, or returned from a function. They're called as any function, through a method table, even straight from a call (`make_adder(2)(3)`).
+
+```oxeon
+fn make_adder(n: i32) -> Box<dyn Fn(i32) -> i32> {
+    Box::new(move |x| x + n)
+}
+
+pub fn adders() -> i32 {
+    let fs = vec![make_adder(1), make_adder(10)];
+    fs.iter().map(|f| f(5)).sum::<i32>() + make_adder(2)(3)
+}
+```
+
 ## Not yet
 
-Returning closures (`impl Fn`) is planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).
+A closure doesn't drop what it captured by value yet (a `move` closure's `String`s stay until the call ends). Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).

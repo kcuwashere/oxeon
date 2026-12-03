@@ -668,7 +668,7 @@ impl Emitter<'_, '_> {
                 target,
             } => {
                 let index = self.calls.borrow_mut().closure(*closure, generics)?;
-                self.call(index, args, dest)?;
+                self.call_closure(index, args, dest)?;
                 next = self.tail_branch(x, *target)?;
             }
             Terminator::HostCall {
@@ -810,6 +810,37 @@ impl Emitter<'_, '_> {
             self.push_address(base, offset);
         }
         for a in args {
+            self.argument(a)?;
+        }
+        self.emit(I::Call(index));
+        if let Class::Scalar(s) = dest_class {
+            self.store_result(dest, s)?;
+        }
+        Ok(())
+    }
+
+    /// A closure's body called with the closure itself, by its address
+    /// (as Rust's `&self` or `&mut self`), not a copy: what a `FnMut`
+    /// changes in it stays changed.
+    fn call_closure(&mut self, index: u32, args: &[Operand], dest: &Place) -> Result<()> {
+        let Some((Operand::Copy(closure), rest)) = args.split_first() else {
+            return self.call(index, args, dest);
+        };
+        let Class::Memory(_) = self.class(&self.body.place_ty(closure))? else {
+            return self.call(index, args, dest);
+        };
+        let Access::Memory { base, offset, .. } = self.access(closure)? else {
+            return self.call(index, args, dest);
+        };
+        let dest_class = self.class(&self.body.place_ty(dest))?;
+        if let Class::Memory(_) = dest_class {
+            let Access::Memory { base, offset, .. } = self.access(dest)? else {
+                return Err("returns a struct into a place it can't address".to_owned());
+            };
+            self.push_address(base, offset);
+        }
+        self.push_address(base, offset);
+        for a in rest {
             self.argument(a)?;
         }
         self.emit(I::Call(index));
@@ -1221,7 +1252,13 @@ impl Emitter<'_, '_> {
         // The slot: the table's start for this type, plus the method.
         self.emit(I::LocalGet(fat));
         self.load(POINTER, fat_offset + 4);
-        self.emit(I::I32Const(method as i32));
+        // (Slot 0 drops a boxed one; the methods follow.)
+        let slot = if method == oxeon_mir::DYN_DROP {
+            0
+        } else {
+            method + 1
+        };
+        self.emit(I::I32Const(slot as i32));
         self.emit(I::I32Add);
         let type_index = self.calls.borrow_mut().indirect_type(params, results);
         self.emit(I::CallIndirect {

@@ -133,8 +133,20 @@
     <span class="f">op</span>(<span class="n">6</span>, <span class="n">7</span>)
 }</code></pre>
 </figure>
+<p>A function returns a closure as <code>impl Fn(i32) -&gt; i32</code> (<code>fn adder(n: i32) -&gt; impl Fn(i32) -&gt; i32 { move |x| x + n }</code>), and a <code>FnMut</code> closure keeps what it changes from call to call (<code>fn counter() -&gt; impl FnMut() -&gt; u32</code>).</p>
+<p>Closures of different types go together as <code>Box&lt;dyn Fn(i32) -&gt; i32&gt;</code> (or <code>&amp;dyn Fn</code>, <code>dyn FnMut</code>, <code>dyn FnOnce</code>): in a <code>Vec</code>, a struct field or a <code>HashMap</code>, or returned from a function. They&rsquo;re called as any function, through a method table, even straight from a call (<code>make_adder(2)(3)</code>).</p>
+<figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">fn</span> <span class="f">make_adder</span>(n: <span class="t">i32</span>) -&gt; <span class="t">Box</span>&lt;<span class="k">dyn</span> <span class="t">Fn</span>(<span class="t">i32</span>) -&gt; <span class="t">i32</span>&gt; {
+    <span class="t">Box</span>::<span class="f">new</span>(<span class="k">move</span> |x| x + n)
+}
+
+<span class="k">pub</span> <span class="k">fn</span> <span class="f">adders</span>() -&gt; <span class="t">i32</span> {
+    <span class="k">let</span> fs = <span class="f">vec!</span>[<span class="f">make_adder</span>(<span class="n">1</span>), <span class="f">make_adder</span>(<span class="n">10</span>)];
+    fs.<span class="f">iter</span>().<span class="f">map</span>(|f| <span class="f">f</span>(<span class="n">5</span>)).<span class="f">sum</span>::&lt;<span class="t">i32</span>&gt;() + <span class="f">make_adder</span>(<span class="n">2</span>)(<span class="n">3</span>)
+}</code></pre>
+</figure>
 <h2 id="not-yet">Not yet</h2>
-<p>Returning closures (<code>impl Fn</code>) is planned. Closures with iterators (<code>.map(|x| x * 2)</code>) are in the <a href="/docs/latest/standard-library/">Standard library</a>.</p>
+<p>A closure doesn&rsquo;t drop what it captured by value yet (a <code>move</code> closure&rsquo;s <code>String</code>s stay until the call ends). Closures with iterators (<code>.map(|x| x * 2)</code>) are in the <a href="/docs/latest/standard-library/">Standard library</a>.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/variables-and-types/">&larr; Variables and types</a><a href="/docs/latest/structs-and-enums/">Structs and enums &rarr;</a></nav>
       </div>

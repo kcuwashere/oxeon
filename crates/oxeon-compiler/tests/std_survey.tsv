@@ -151,7 +151,7 @@ traits	ok		let v: Vec<i32> = Vec::default(); let _ = v.len();
 traits	ok	#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)] struct P(i32);	let _ = P(1) < P(2);
 traits	ok	use std::str::FromStr;	let _ = i32::from_str("1");
 traits	ok		let _: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1);
-traits	missing	fn f() -> impl Fn(i32) -> i32 { |x| x }	let _ = f()(1);
+traits	ok	fn f() -> impl Fn(i32) -> i32 { |x| x }	let _ = f()(1);
 traits	ok		let _ = std::convert::identity(1);
 time	ok		let _ = std::time::Duration::from_millis(5).as_secs_f32();
 fmt	ok		let _ = format!("{:08.3} {:+} {:#x} {:#b} {:e}", 1.5, 2, 255, 5, 1500.0);
@@ -174,3 +174,9 @@ vec	ok		let v: &[u8] = b"hello"; let _ = v.starts_with(b"he") && v.ends_with(b"l
 vec	ok		let mut v: Vec<i32> = Vec::new(); v.reserve(10); v.reserve_exact(2); let _ = v.capacity();
 traits	ok	enum E { A(i32), B }	let e = E::A(3); let _ = matches!(e, E::A(n) if n > 1) || matches!(e, E::B);
 path	ok	use std::path::Path;	let _ = Path::new("a.txt").extension().is_some_and(|e| e == "txt");
+traits	ok		let f: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1); let _ = f(1);
+traits	ok	fn g(n: i32) -> Box<dyn Fn(i32) -> i32> { Box::new(move |x| x * n) }	let _ = g(2)(3);
+vec	ok		let v = Vec::<u32>::with_capacity(4); let _ = v.capacity();
+vec	ok	struct W<T> { v: T } impl<T: Default> W<T> { fn make() -> W<T> { W { v: T::default() } } }	let w = W::<u8>::make(); let _ = w.v;
+vec	missing		let v: Vec<u8> = Vec::from([1, 2]); let _ = v.len();
+traits	ok	fn show(x: impl std::fmt::Display) -> String { format!("{}", x) }	let _ = show(3);

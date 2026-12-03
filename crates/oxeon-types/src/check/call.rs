@@ -16,6 +16,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let explicit = std::mem::take(&mut self.explicit_type_args);
         let explicit_self = self.explicit_self.take();
         let explicit_trait_args = std::mem::take(&mut self.explicit_trait_args);
+        let explicit_owner = self.explicit_owner.take();
         let raw_params = self.t.signature(def).map(|s| s.0).unwrap_or_default();
         let is_method = receiver.is_some();
         let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
@@ -36,6 +37,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let v = map[g].clone();
                 self.unify(&v, t);
             }
+        }
+        // `W::<u8>::make()`: the impl is for `W<u8>`.
+        if let (Some(owner), Some(info)) = (&explicit_owner, self.t.fns.get(&def)) {
+            let st = info.self_ty.subst(&map);
+            self.unify(&st, owner);
         }
         // The function's own parameters, in order (after the impl's).
         let own_count = self
@@ -132,8 +138,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
         // argument gets the bound's signature.
         let skip = usize::from(is_method && has_self);
         let bound_of = |cx: &mut Self, i: usize| -> Option<(Vec<Ty>, Ty)> {
-            let Ty::Param(g) = raw_params.get(i + skip)? else {
-                return None;
+            // (`f: F`, or `f: &mut F` for a `&mut |x| ..`.)
+            let g = match raw_params.get(i + skip)? {
+                Ty::Param(g) => g,
+                Ty::Ref(_, inner) => match inner.as_ref() {
+                    Ty::Param(g) => g,
+                    _ => return None,
+                },
+                _ => return None,
             };
             let (inputs, output) = cx.t.fn_bounds.get(g)?.clone();
             let info = cx.t.fns.get(&def)?;
@@ -159,7 +171,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let bound = bound_of(self, i);
             // Only a closure written right there takes the expected
             // signature, not one nested inside the argument.
-            if matches!(arg.kind, ExprKind::Closure(_)) {
+            let closure = match &arg.kind {
+                ExprKind::Ref { expr, .. } => &expr.kind,
+                k => k,
+            };
+            if matches!(closure, ExprKind::Closure(_)) {
                 self.expected_closure = bound.clone();
             }
             if let Some(p) = params.get(i) {
@@ -181,13 +197,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             // The closure's signature decides the bound's types (`U` in
             // `map<U, F: FnOnce(T) -> U>`).
-            if let (Some((bparams, bret)), Ty::Closure(id, _)) = (&bound, self.deep(&t))
-                && let Some(info) = self.closures.get(&id).cloned()
+            if let (Some((bparams, bret)), Ty::Closure(id, cargs)) = (&bound, self.deep(&t))
+                && let Some((cparams, cret)) = self.closure_signature(id, &cargs)
             {
-                for (a, b) in info.params.iter().zip(bparams) {
+                for (a, b) in cparams.iter().zip(bparams) {
                     self.unify(a, b);
                 }
-                self.unify(&info.ret, bret);
+                self.unify(&cret, bret);
             }
             // So does a function's, or a function pointer's: `map(i32::abs)`.
             if let Some((bparams, bret)) = &bound {
@@ -402,5 +418,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .collect();
         self.for_iter_methods.push((span, m, type_args, ret));
         Some(item)
+    }
+
+    /// For a path like `W::<u8>::make` whose type segment has type
+    /// arguments, the type it names (`W<u8>`).
+    pub(super) fn path_owner_with_args(&mut self, p: &ast::Path) -> Option<Ty> {
+        let [.., ty_seg, _] = p.segments.as_slice() else {
+            return None;
+        };
+        if !matches!(ty_seg.args, Some(ast::GenericArgs::AngleBracketed { .. })) {
+            return None;
+        }
+        let owner = self.t.res.use_at(ty_seg.ident.span.start)?;
+        if !matches!(self.t.res.def(owner).kind, DefKind::Struct | DefKind::Enum) {
+            return None;
+        }
+        let n = p.segments.len() - 1;
+        let ty = ast::Ty {
+            kind: ast::TyKind::Path(ast::Path {
+                global: p.global,
+                segments: p.segments[..n].to_vec(),
+                span: p.span,
+            }),
+            span: p.span,
+        };
+        Some(self.lower(&ty))
     }
 }

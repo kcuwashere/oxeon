@@ -662,6 +662,10 @@ pub enum AggregateKind {
     Variant(DefId, usize),
 }
 
+/// The method number of a [`Terminator::CallDyn`] that drops a
+/// `Box<dyn Trait>`'s value and frees its block.
+pub const DYN_DROP: usize = usize::MAX;
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Terminator {
     Goto(BasicBlock),
@@ -673,7 +677,8 @@ pub enum Terminator {
         otherwise: BasicBlock,
     },
     /// Calls method number `method` of `trait_def` through a `&dyn Trait`
-    /// (the first argument): the slot `method` of its method table.
+    /// (the first argument): the slot `method` of its method table, or,
+    /// for [`DYN_DROP`], what drops the value and frees its box.
     CallDyn {
         trait_def: DefId,
         method: usize,

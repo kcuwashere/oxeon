@@ -202,6 +202,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.explicit_self = Some(self_ty);
                     return self.call(m, args, None, e.span);
                 }
+                // `W::<u8>::make()`: the type, with the arguments given.
+                let owner = match &func.kind {
+                    ExprKind::Path(p) => self.path_owner_with_args(p),
+                    _ => None,
+                };
                 self.callee_path = matches!(func.kind, ExprKind::Path(_));
                 let callee = self.expr(func);
                 self.callee_path = false;
@@ -260,6 +265,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     Ty::FnDef(def, fargs) if fargs.is_empty() => {
                         self.explicit_type_args = explicit;
+                        self.explicit_owner = owner;
                         self.call(def, args, None, e.span)
                     }
                     // A generic function stored in a variable: its own
@@ -274,11 +280,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         }
                     },
                     Ty::FnPtr(params, ret) => self.call_with(&params, *ret, args, e.span),
-                    Ty::Closure(id, _) => {
-                        let (params, ret) = match self.closures.get(&id) {
-                            Some(info) => (info.params.clone(), info.ret.clone()),
-                            None => (Vec::new(), Ty::Unknown),
-                        };
+                    // `f(x)` on a `Box<dyn Fn(A) -> R>` or a `&dyn Fn(A) -> R`:
+                    // through its method table.
+                    t if self.dyn_fn_signature(&t).is_some() => {
+                        let (params, ret) = self.dyn_fn_signature(&t).expect("checked");
+                        self.dyn_fn_calls.push(e.span);
+                        self.call_with(&params, ret, args, e.span)
+                    }
+                    Ty::Closure(id, cargs) => {
+                        let (params, ret) = self
+                            .closure_signature(id, &cargs)
+                            .unwrap_or((Vec::new(), Ty::Unknown));
                         self.call_with(&params, ret, args, e.span)
                     }
                     Ty::Param(g) if self.t.fn_bounds.contains_key(&g) => {
@@ -535,7 +547,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let found = match base {
                     Ty::Adt(d, _) => self.t.method(d, &method.name),
                     // A trait's method, or `impl dyn Any`'s.
-                    Ty::Dyn(tr) => self.t.method(tr, &method.name).or_else(|| {
+                    Ty::Dyn(tr, _) => self.t.method(tr, &method.name).or_else(|| {
                         let owner = self.t.res.dyn_owners.get(&tr)?;
                         self.t.method(*owner, &method.name)
                     }),
@@ -568,7 +580,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 .or_else(|| self.blanket_method(&base, &method.name))
                 // `e.to_string()` on a `dyn Error`: its `Display` text.
                 .or_else(|| match &base {
-                    Ty::Dyn(tr) if method.name == "to_string" && args.is_empty() => {
+                    Ty::Dyn(tr, _) if method.name == "to_string" && args.is_empty() => {
                         self.t.method(*tr, "__display")
                     }
                     _ => None,
