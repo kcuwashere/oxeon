@@ -19,7 +19,7 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 - **Outline and breadcrumbs** for structs, enums, traits, impls and functions, and **workspace symbol search** (Ctrl+T)
 - **Call hierarchy**: who calls a function, and what it calls
 - **Quick fixes** that import a name defined elsewhere in the program, fill in a struct literal's missing fields, and add a `match`'s missing variants
-- **Run** and **Check** above a package's `main`, which run `oxeon run` and `oxeon check` in a terminal
+- **Run** and **Check** above a package's `main`, which run `oxeon run` and `oxeon check` in a terminal, and **Run test** above each `#[test]` (**Run tests** above a module of them), which runs `oxeon test` for it
 - **Code folding** for items and groups of `use` declarations
 - **Packages**: analyzed as a whole, with go to definition, references and rename across files; **Run** and **Check** above `main`; workspace symbol search; the call hierarchy; and a quick fix that adds the `use` for a name defined elsewhere
 - **`Oxeon.toml`**: problems as you type, completion of tables, keys, capabilities and features, and docs on hover
@@ -46,7 +46,7 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 |---|---|
 | `oxeon.server.path` | Path to the `oxeon-lsp` executable. Relative paths resolve against the workspace folder. |
 | `oxeon.server.extraEnv` | Extra environment variables for the server |
-| `oxeon.cli.path` | The `oxeon` command, for **Run** and **Check** (install it with `cargo install oxeon-cli`) |
+| `oxeon.cli.path` | The `oxeon` command, for **Run**, **Check** and **Run test** (install it with `cargo install oxeon-cli`) |
 | `oxeon.trace.server` | Log LSP messages to the output panel (`off`, `messages`, `verbose`) |
 
 ## Commands

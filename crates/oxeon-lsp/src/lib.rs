@@ -595,7 +595,10 @@ impl LanguageServer {
             lsp_types::request::CodeLensRequest::METHOD => self
                 .respond::<lsp_types::request::CodeLensRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    Some(run_lenses(doc, &params.text_document.uri))
+                    let uri = &params.text_document.uri;
+                    let mut lenses = run_lenses(doc, uri);
+                    lenses.extend(test_lenses(doc, uri));
+                    Some(lenses)
                 }),
             lsp_types::request::GotoImplementation::METHOD => {
                 self.respond::<lsp_types::request::GotoImplementation>(request, |s, params| {
@@ -1010,6 +1013,107 @@ fn run_lenses(doc: &Document, uri: &Uri) -> Vec<lsp_types::CodeLens> {
         .collect()
 }
 
+/// "Run test" above each `#[test]` function in a package's files, and "Run
+/// tests" above a module of them (`#[cfg(test)] mod tests`), for the editor
+/// to run `oxeon test` in the package's folder. Each lens's arguments: the
+/// folder, the package's name, the filter (the test's path, as `oxeon test`
+/// names it), whether it's exact, and whether to include ignored tests.
+fn test_lenses(doc: &Document, uri: &Uri) -> Vec<lsp_types::CodeLens> {
+    let Some(path) = file_path(uri) else {
+        return Vec::new();
+    };
+    // The package whose `src/` the file is in, and the file's module path.
+    let Some((package, prefix)) = path.ancestors().skip(1).find_map(|dir| {
+        if dir.file_name()? != "src" {
+            return None;
+        }
+        let package = dir.parent()?;
+        let manifest = oxeon_package::manifest_in(package).ok()??;
+        let name = oxeon_package::Manifest::read(&manifest).ok()?.package?.name;
+        let rel = path.strip_prefix(dir).ok()?;
+        let mut parts: Vec<String> = rel
+            .iter()
+            .map(|c| c.to_string_lossy().into_owned())
+            .collect();
+        let file = parts.pop()?;
+        let stem = file.strip_suffix(".ox")?;
+        if !(parts.is_empty() && matches!(stem, "lib" | "main") || stem == "mod") {
+            parts.push(stem.to_owned());
+        }
+        let prefix: String = parts.iter().map(|p| format!("{p}::")).collect();
+        Some(((package.to_path_buf(), name), prefix))
+    }) else {
+        return Vec::new();
+    };
+    let parsed = oxeon_syntax::parse(&doc.text);
+    let index = LineIndex::new(&doc.text);
+    let mut out = Vec::new();
+    test_lenses_in(&parsed.file.items, &prefix, &package, &index, &mut out);
+    out
+}
+
+/// The lenses for the tests in `items`, whose paths start with `prefix`;
+/// `true` if there are any.
+fn test_lenses_in(
+    items: &[oxeon_syntax::ast::Item],
+    prefix: &str,
+    package: &(std::path::PathBuf, String),
+    index: &LineIndex,
+    out: &mut Vec<lsp_types::CodeLens>,
+) -> bool {
+    use oxeon_syntax::ast::ItemKind;
+    let has = |item: &oxeon_syntax::ast::Item, name: &str| {
+        item.attrs
+            .iter()
+            .any(|a| a.path.segments.len() == 1 && a.path.segments[0].ident.name == name)
+    };
+    let lens =
+        |span, title: &str, filter: String, exact: bool, ignored: bool| lsp_types::CodeLens {
+            range: index.range(span),
+            command: Some(lsp_types::Command {
+                title: title.to_owned(),
+                command: "oxeon.test".to_owned(),
+                arguments: Some(vec![
+                    serde_json::Value::String(package.0.display().to_string()),
+                    serde_json::Value::String(package.1.clone()),
+                    serde_json::Value::String(filter),
+                    serde_json::Value::Bool(exact),
+                    serde_json::Value::Bool(ignored),
+                ]),
+            }),
+            data: None,
+        };
+    let mut any = false;
+    for item in items {
+        match &item.kind {
+            ItemKind::Fn(f) if has(item, "test") => {
+                let name = format!("{prefix}{}", f.sig.name.name);
+                out.push(lens(
+                    f.sig.name.span,
+                    "▶ Run test",
+                    name,
+                    true,
+                    has(item, "ignore"),
+                ));
+                any = true;
+            }
+            ItemKind::Mod(m) => {
+                let Some(inner) = &m.items else {
+                    continue;
+                };
+                let at = out.len();
+                let path = format!("{prefix}{}::", m.name.name);
+                if test_lenses_in(inner, &path, package, index, out) {
+                    out.insert(at, lens(m.name.span, "▶ Run tests", path, false, false));
+                    any = true;
+                }
+            }
+            _ => {}
+        }
+    }
+    any
+}
+
 pub(crate) fn to_lsp_diagnostic(
     d: &oxeon_diagnostics::Diagnostic,
     index: &LineIndex,
@@ -1108,6 +1212,76 @@ mod tests {
                 (name, messages)
             })
             .collect()
+    }
+
+    /// "Run test" above each `#[test]` and "Run tests" above a module of
+    /// them, in the package's files: each names the test as `oxeon test`
+    /// does (`tests::adds`, `shapes::tests::area`).
+    #[test]
+    fn tests_have_run_lenses() {
+        let dir = std::env::temp_dir().join(format!("oxeon-lsp-tests-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("Oxeon.toml"), "[package]\nname = \"calc\"\n").unwrap();
+        let lib = "mod shapes;\n\npub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[test]\nfn at_the_root() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(1, 2), 3);\n    }\n\n    #[test]\n    #[ignore]\n    fn slow() {}\n\n    mod deeper {\n        #[test]\n        fn deep() {}\n    }\n\n    fn helper() {}\n}\n\nmod empty {\n    fn f() {}\n}\n";
+        let shapes = "#[cfg(test)]\nmod tests {\n    #[test]\n    fn area() {}\n}\n";
+        std::fs::write(dir.join("src/lib.ox"), lib).unwrap();
+        std::fs::write(dir.join("src/shapes.ox"), shapes).unwrap();
+        let dir = oxeon_package::canonical(&dir).unwrap();
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let lenses = |server: &mut LanguageServer, file: &str, text: &str| {
+            let uri = program::file_uri(&dir.join(file)).unwrap().to_string();
+            open(server, &uri, text);
+            let out = send(
+                server,
+                serde_json::json!({"jsonrpc": "2.0", "id": 2, "method": "textDocument/codeLens", "params": {"textDocument": {"uri": uri}}}),
+            )
+            .into_iter()
+            .find(|m| m["id"] == 2)
+            .unwrap()["result"]
+                .clone();
+            out.as_array()
+                .unwrap()
+                .iter()
+                .map(|l| {
+                    let c = &l["command"];
+                    assert_eq!(c["command"], "oxeon.test");
+                    assert_eq!(c["arguments"][0], dir.display().to_string());
+                    assert_eq!(c["arguments"][1], "calc");
+                    format!(
+                        "{} {} {} exact={} ignored={}",
+                        l["range"]["start"]["line"],
+                        c["title"].as_str().unwrap(),
+                        c["arguments"][2].as_str().unwrap(),
+                        c["arguments"][3],
+                        c["arguments"][4]
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            lenses(&mut server, "src/lib.ox", lib),
+            [
+                "7 ▶ Run test at_the_root exact=true ignored=false",
+                "10 ▶ Run tests tests:: exact=false ignored=false",
+                "12 ▶ Run test tests::adds exact=true ignored=false",
+                "18 ▶ Run test tests::slow exact=true ignored=true",
+                "20 ▶ Run tests tests::deeper:: exact=false ignored=false",
+                "22 ▶ Run test tests::deeper::deep exact=true ignored=false",
+            ]
+        );
+        assert_eq!(
+            lenses(&mut server, "src/shapes.ox", shapes),
+            [
+                "1 ▶ Run tests shapes::tests:: exact=false ignored=false",
+                "3 ▶ Run test shapes::tests::area exact=true ignored=false",
+            ]
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

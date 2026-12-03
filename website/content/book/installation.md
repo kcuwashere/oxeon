@@ -15,7 +15,7 @@ If you don't have `cargo`, install Rust from [rustup.rs](https://rustup.rs) firs
 
 ## Editor support
 
-The Oxeon extension for VS Code (`oxeon.oxeon`, on the Marketplace and Open VSX) gives you errors as you type, completion, go to definition, rename, hover with types and docs, formatting on save, and **Run** and **Check** buttons above `main`. It includes the language server, so there's nothing else to install. Other editors can use the same language server, `oxeon-lsp` (`cargo install oxeon-lsp`).
+The Oxeon extension for VS Code (`oxeon.oxeon`, on the Marketplace and Open VSX) gives you errors as you type, completion, go to definition, rename, hover with types and docs, formatting on save, **Run** and **Check** buttons above `main`, and **Run test** above each test. It includes the language server, so there's nothing else to install. Other editors can use the same language server, `oxeon-lsp` (`cargo install oxeon-lsp`).
 
 Shell completion for `oxeon`: `source <(oxeon completions bash)` (or `zsh`, `fish`, `powershell`).
 

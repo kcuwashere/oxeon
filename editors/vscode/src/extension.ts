@@ -39,6 +39,13 @@ export async function activate(context: vscode.ExtensionContext): Promise<OxeonA
     // `main`: the CLI, in a terminal in the package's folder.
     vscode.commands.registerCommand("oxeon.run", (folder?: string) => runCli("run", folder)),
     vscode.commands.registerCommand("oxeon.check", (folder?: string) => runCli("check", folder)),
+    // "Run test" above a `#[test]` and "Run tests" above a module of them:
+    // `oxeon test` with the test's path, in its package.
+    vscode.commands.registerCommand(
+      "oxeon.test",
+      (folder?: string, pkg?: string, filter?: string, exact?: boolean, ignored?: boolean) =>
+        runCli("test", folder, testArgs(pkg, filter, exact, ignored)),
+    ),
     vscode.window.onDidChangeActiveTextEditor(() => status?.updateVisibility()),
     vscode.workspace.onDidChangeConfiguration(async (event) => {
       if (event.affectsConfiguration("oxeon.server")) {
@@ -117,13 +124,36 @@ async function stopClient(): Promise<void> {
   }
 }
 
-/** Runs `oxeon <command>` in a terminal, in `folder` (a package's). */
-function runCli(command: string, folder?: string): void {
+/** Runs `oxeon <command> <args>` in a terminal, in `folder` (a package's). */
+function runCli(command: string, folder?: string, args: string[] = []): void {
   const cli = vscode.workspace.getConfiguration("oxeon").get<string>("cli.path") || "oxeon";
   const cwd = folder ?? vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   const terminal = vscode.window.createTerminal({ name: `oxeon ${command}`, cwd });
   terminal.show();
-  terminal.sendText(`${quoted(cli)} ${command}`);
+  terminal.sendText([quoted(cli), command, ...args].join(" "));
+}
+
+/**
+ * `oxeon test`'s arguments for a lens: the package, the test's path (only
+ * names and `::`, so nothing a shell would read), `--exact` for one test,
+ * and `--include-ignored` for an `#[ignore]`d one.
+ */
+export function testArgs(pkg?: string, filter?: string, exact?: boolean, ignored?: boolean): string[] {
+  const safe = (s?: string) => s !== undefined && /^[A-Za-z0-9_:-]+$/.test(s);
+  const args: string[] = [];
+  if (safe(pkg)) {
+    args.push("-p", pkg!);
+  }
+  if (safe(filter)) {
+    args.push(filter!);
+    if (exact) {
+      args.push("--exact");
+    }
+  }
+  if (ignored) {
+    args.push("--include-ignored");
+  }
+  return args;
 }
 
 /** `path` quoted for a shell when it has spaces. */
