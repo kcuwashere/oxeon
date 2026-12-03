@@ -315,13 +315,14 @@ impl<T> DerefMut for Vec<T> {
     fn deref_mut(&mut self) -> &mut [T] { self.as_mut_slice() }
 }
 
-/// A `Vec` gives back its buffer when it's dropped (one with `cap` 0, which
-/// the compiler makes to view an array's or slice's elements, owns none).
-/// (Its elements aren't dropped yet: what they own stays until the call
-/// ends.)
+/// A `Vec` drops its elements, in order, and gives back its buffer when
+/// it's dropped (one with `cap` 0, which the compiler makes to view an
+/// array's or slice's elements, owns neither).
 impl<T> Drop for Vec<T> {
     fn drop(&mut self) {
         if self.cap > 0 {
+            let len = self.len;
+            self.__drop_range(0, len);
             __free(self.ptr, __array_bytes::<T>(self.cap), __align_of::<T>());
         }
     }
@@ -368,7 +369,18 @@ impl<T> Vec<T> {
     /// The last element, if there is one.
     pub fn last(&self) -> Option<&T> { if self.len == 0 { None } else { self.get(self.len - 1) } }
     /// Removes every element.
-    pub fn clear(&mut self) { self.len = 0; }
+    pub fn clear(&mut self) { self.truncate(0); }
+    /// Drops the elements from `from` up to `to`, in order (which the list
+    /// no longer counts).
+    pub fn __drop_range(&mut self, from: usize, to: usize) {
+        if !__needs_drop::<T>() { return; }
+        let size = __size_of::<T>();
+        let mut i = from;
+        while i < to {
+            __drop_glue(__mut::<T>(self.ptr + i * size));
+            i += 1;
+        }
+    }
     /// An iterator over references to the elements.
     pub fn iter(&self) -> iter::Iter<T> { iter::Iter { v: self, i: 0, end: self.len } }
     /// The element at `index`, read out (for `IntoIter`).
@@ -490,7 +502,13 @@ impl<T> Vec<T> {
         }
     }
     /// Keeps the first `len` elements, dropping the rest.
-    pub fn truncate(&mut self, len: usize) { if len < self.len { self.len = len; } }
+    pub fn truncate(&mut self, len: usize) {
+        if len < self.len {
+            let old = self.len;
+            self.len = len;
+            self.__drop_range(len, old);
+        }
+    }
     /// Reverses the order of the elements.
     pub fn reverse(&mut self) {
         let n = self.len;
@@ -506,6 +524,8 @@ impl<T> Vec<T> {
             if f(__ref(self.ptr + i * size)) {
                 if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
                 kept += 1;
+            } else {
+                self.__drop_range(i, i + 1);
             }
             i += 1;
         }
@@ -544,6 +564,8 @@ impl<T> Vec<T> {
             if *e != *last {
                 if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
                 kept += 1;
+            } else {
+                self.__drop_range(i, i + 1);
             }
             i += 1;
         }
@@ -642,12 +664,12 @@ impl<T> Vec<T> {
     /// Makes the list `new_len` long: shorter by dropping the end, or longer
     /// with clones of `value`.
     pub fn resize(&mut self, new_len: usize, value: T) where T: Clone {
-        if new_len <= self.len { self.len = new_len; return; }
+        if new_len <= self.len { self.truncate(new_len); return; }
         while self.len < new_len { self.push(value.clone()); }
     }
     /// Makes the list `new_len` long, with what `f` makes for new elements.
     pub fn resize_with<F: FnMut() -> T>(&mut self, new_len: usize, mut f: F) {
-        if new_len <= self.len { self.len = new_len; return; }
+        if new_len <= self.len { self.truncate(new_len); return; }
         while self.len < new_len { self.push(f()); }
     }
     /// Adds clones of a slice's elements at the end.
@@ -658,13 +680,23 @@ impl<T> Vec<T> {
     pub fn fill(&mut self, value: T) where T: Clone {
         let size = __size_of::<T>();
         let mut i = 0;
-        while i < self.len { __write(self.ptr + i * size, value.clone()); i += 1; }
+        while i < self.len {
+            let new = value.clone();
+            self.__drop_range(i, i + 1);
+            __write(self.ptr + i * size, new);
+            i += 1;
+        }
     }
     /// Sets every element to what `f` makes.
     pub fn fill_with<F: FnMut() -> T>(&mut self, mut f: F) {
         let size = __size_of::<T>();
         let mut i = 0;
-        while i < self.len { __write(self.ptr + i * size, f()); i += 1; }
+        while i < self.len {
+            let new = f();
+            self.__drop_range(i, i + 1);
+            __write(self.ptr + i * size, new);
+            i += 1;
+        }
     }
     /// Reverses the elements from `a` up to `b`.
     fn reverse_part(&mut self, a: usize, b: usize) {
@@ -697,6 +729,8 @@ impl<T> Vec<T> {
             if f(__mut(self.ptr + i * size)) {
                 if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
                 kept += 1;
+            } else {
+                self.__drop_range(i, i + 1);
             }
             i += 1;
         }
@@ -763,6 +797,8 @@ impl<T> Vec<T> {
                 if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
                 kept += 1;
                 last = k;
+            } else {
+                self.__drop_range(i, i + 1);
             }
             i += 1;
         }
@@ -1065,6 +1101,10 @@ pub fn __catch<F: FnOnce()>(f: F) -> bool;
 pub fn __exit(code: i32);
 #[intrinsic]
 pub fn __size_of<T>() -> usize;
+/// Whether dropping a `T` does anything (it, or something in it, has an
+/// `impl Drop`), known when compiling.
+#[intrinsic]
+pub fn __needs_drop<T>() -> bool;
 #[intrinsic]
 pub fn __align_of<T>() -> usize;
 /// The size of `count` values of `T`; too many to address traps.
