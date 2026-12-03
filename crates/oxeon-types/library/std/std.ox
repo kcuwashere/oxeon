@@ -1993,21 +1993,23 @@ pub mod std {
             /// Reads into `buf`: how many bytes, 0 at the end.
             fn read(&mut self, buf: &mut [u8]) -> Result<usize>;
 
-            /// Reads every remaining byte onto the end of `buf`.
+            /// Reads every remaining byte onto the end of `buf`: into the
+            /// list's own room, in chunks that grow as they fill (to 1 MiB).
             fn read_to_end(&mut self, buf: &mut crate::Vec<u8>) -> Result<usize> {
-                let mut chunk = [0u8; 64];
-                let mut total = 0;
+                let start = buf.len();
+                let mut chunk = 8192;
                 loop {
-                    let n = self.read(&mut chunk)?;
+                    let len = buf.len();
+                    buf.reserve(chunk);
+                    let room = crate::__slice_from_mut::<u8>(buf.__addr() + len, chunk);
+                    let n = self.read(room)?;
                     if n == 0 {
-                        return Ok(total);
+                        return Ok(len - start);
                     }
-                    let mut i = 0;
-                    while i < n {
-                        buf.push(chunk[i]);
-                        i += 1;
+                    buf.__set_len(len + n.min(chunk));
+                    if n == chunk && chunk < 1 << 20 {
+                        chunk *= 2;
                     }
-                    total += n;
                 }
             }
 
@@ -2201,43 +2203,28 @@ pub mod std {
         /// Reads up to `buf.len()` bytes from the file descriptor `fd`
         /// (WASI): how many.
         pub fn __fd_read(fd: i32, buf: &mut [u8]) -> Result<usize> {
-            let len = buf.len();
-            let data = crate::__alloc(len + 1, 1);
+            // The host writes into `buf` itself.
             let iov = crate::__alloc(12, 4);
-            crate::__write(iov, data as u32);
-            crate::__write(iov + 4, len as u32);
+            crate::__write(iov, buf.__addr() as u32);
+            crate::__write(iov + 4, buf.len() as u32);
             let errno = crate::__wasi_fd_read(fd, iov, 1, iov + 8);
             let n: u32 = crate::__read(iov + 8);
             crate::__free(iov, 12, 4);
             if errno != 0 {
-                crate::__free(data, len + 1, 1);
                 return Err(wasi_error(errno));
             }
-            let mut i = 0;
-            while i < n as usize {
-                buf[i] = crate::__read(data + i);
-                i += 1;
-            }
-            crate::__free(data, len + 1, 1);
             Ok(n as usize)
         }
 
         /// Writes `buf` to the file descriptor `fd` (WASI): how many bytes.
         pub fn __fd_write(fd: i32, buf: &[u8]) -> Result<usize> {
-            let len = buf.len();
-            let data = crate::__alloc(len + 1, 1);
-            let mut i = 0;
-            while i < len {
-                crate::__write(data + i, buf[i]);
-                i += 1;
-            }
+            // The host reads `buf` itself.
             let iov = crate::__alloc(12, 4);
-            crate::__write(iov, data as u32);
-            crate::__write(iov + 4, len as u32);
+            crate::__write(iov, buf.__addr() as u32);
+            crate::__write(iov + 4, buf.len() as u32);
             let errno = crate::__wasi_fd_write(fd, iov, 1, iov + 8);
             let n: u32 = crate::__read(iov + 8);
             crate::__free(iov, 12, 4);
-            crate::__free(data, len + 1, 1);
             if errno != 0 {
                 return Err(wasi_error(errno));
             }
@@ -4454,22 +4441,12 @@ pub mod std {
 
         impl Read for TcpStream {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let len = buf.len();
-                let data = crate::__alloc(len + 1, 1);
+                // The host writes into `buf` itself.
                 let out = crate::__alloc(4, 4);
-                let errno = crate::__net_tcp_read(self.handle, data, len, out);
+                let errno = crate::__net_tcp_read(self.handle, buf.__addr(), buf.len(), out);
                 let n: u32 = crate::__read(out);
                 crate::__free(out, 4, 4);
-                if errno != 0 {
-                    crate::__free(data, len + 1, 1);
-                    return Err(io::wasi_error(errno));
-                }
-                let mut i = 0;
-                while i < n as usize {
-                    buf[i] = crate::__read(data + i);
-                    i += 1;
-                }
-                crate::__free(data, len + 1, 1);
+                check(errno)?;
                 Ok(n as usize)
             }
         }
@@ -4478,18 +4455,11 @@ pub mod std {
 
         impl Write for TcpStream {
             fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-                let len = buf.len();
-                let data = crate::__alloc(len + 1, 1);
-                let mut i = 0;
-                while i < len {
-                    crate::__write(data + i, buf[i]);
-                    i += 1;
-                }
+                // The host reads `buf` itself.
                 let out = crate::__alloc(4, 4);
-                let errno = crate::__net_tcp_write(self.handle, data, len, out);
+                let errno = crate::__net_tcp_write(self.handle, buf.__addr(), buf.len(), out);
                 let n: u32 = crate::__read(out);
                 crate::__free(out, 4, 4);
-                crate::__free(data, len + 1, 1);
                 check(errno)?;
                 Ok(n as usize)
             }
