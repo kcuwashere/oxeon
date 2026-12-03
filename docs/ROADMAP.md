@@ -243,6 +243,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
 - [x] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`, `W::<u8>::make()`)
 - [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
+- [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
+- [ ] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
+- [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
 - [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`

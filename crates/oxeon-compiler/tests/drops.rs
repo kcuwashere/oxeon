@@ -228,6 +228,116 @@ fn the_rest_of_a_partly_moved_value_is_dropped() {
     );
 }
 
+/// A `Vec` drops its elements with it, and `truncate`, `clear`,
+/// `retain`, `drain`, `dedup`, `resize`, `IntoIter` and the rest drop
+/// exactly what they don't hand out; `v[i] = x` and `*r = x` drop the old
+/// value.
+#[test]
+fn vec_drops_its_elements() {
+    let out = run(r#"
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+fn main() {
+    {
+        let v = vec![D("a"), D("b")];
+        println!("scope end {}", v.len());
+    }
+    let mut v = vec![D("c"), D("d"), D("e"), D("f")];
+    v.truncate(2);
+    println!("truncated");
+    let last = v.pop();
+    println!("popped");
+    drop(last);
+    v.clear();
+    println!("cleared");
+    let mut w = vec![D("g"), D("h"), D("i")];
+    let d: Vec<D> = w.drain(..2).collect();
+    println!("drained {}", d.len());
+    drop(d);
+    w.retain(|x| x.0 != "i");
+    println!("retained {}", w.len());
+    let mut it = vec![D("j"), D("k"), D("l")].into_iter();
+    let j = it.next();
+    println!("took one");
+    drop(it);
+    println!("iter dropped");
+    drop(j);
+    let mut x = vec![D("m"), D("n")];
+    x[0] = D("o");
+    println!("assigned");
+    x.remove(0);
+    println!("removed");
+    x.insert(0, D("p"));
+    x.swap_remove(1);
+    println!("swap removed");
+    let mut y = vec![D("q"), D("r"), D("s")];
+    y.dedup_by_key(|_| 1);
+    println!("deduped {}", y.len());
+    y.resize_with(3, || D("t"));
+    y.resize_with(1, || D("u"));
+    println!("resized");
+    let mut z = vec![D("v")];
+    z.extend(vec![D("w")]);
+    z[0] = D("x");
+    println!("assigned again");
+    let mut s = D("y");
+    let r = &mut s;
+    *r = D("z");
+    println!("through a reference");
+    println!("end");
+}
+"#);
+    assert_eq!(
+        out,
+        concat!(
+            "scope end 2\n",
+            "drop a\n",
+            "drop b\n",
+            "drop e\n",
+            "drop f\n",
+            "truncated\n",
+            "popped\n",
+            "drop d\n",
+            "drop c\n",
+            "cleared\n",
+            "drained 2\n",
+            "drop g\n",
+            "drop h\n",
+            "drop i\n",
+            "retained 0\n",
+            "took one\n",
+            "drop k\n",
+            "drop l\n",
+            "iter dropped\n",
+            "drop j\n",
+            "drop m\n",
+            "assigned\n",
+            "drop o\n",
+            "removed\n",
+            "drop n\n",
+            "swap removed\n",
+            "drop r\n",
+            "drop s\n",
+            "deduped 1\n",
+            "drop t\n",
+            "drop t\n",
+            "resized\n",
+            "drop v\n",
+            "assigned again\n",
+            "drop y\n",
+            "through a reference\n",
+            "end\n",
+            "drop z\n",
+            "drop x\n",
+            "drop w\n",
+            "drop q\n",
+            "drop p\n",
+        )
+    );
+}
+
 /// Rust's errors for `Drop`.
 #[test]
 fn drop_errors() {

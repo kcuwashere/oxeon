@@ -172,8 +172,8 @@ fn terminator_dest(t: &mut Terminator) -> Option<(&Place, &mut BasicBlock)> {
 }
 
 /// The statements after one that needs a drop first, the place to drop,
-/// and its flag.
-type Split = (Vec<(Statement, StatementInfo)>, Place, Local);
+/// and its flag (none when it's always there to drop).
+type Split = (Vec<(Statement, StatementInfo)>, Place, Option<Local>);
 
 /// Turns a function's [`Terminator::Drop`]s into drop flags and calls of
 /// `drop_in_place`. Its types must all be known (an instance, not generic
@@ -205,7 +205,20 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             }
         }
     }
-    if flags.is_empty() {
+    // `*r = x` (and `v[i] = x`), written by the user: the old value is
+    // always there, and dropped first.
+    let through_ref = |body: &Body, place: &Place, sinfo: &StatementInfo| {
+        sinfo.kind == StatementKind::User
+            && place.projection.contains(&Projection::Deref)
+            && dcx.needs_drop(&body.place_ty(place), false)
+    };
+    let assigns_through_ref = body.blocks.iter().any(|b| {
+        b.statements
+            .iter()
+            .zip(&b.info)
+            .any(|(Statement::Assign(p, _), i)| through_ref(body, p, i))
+    });
+    if flags.is_empty() && !assigns_through_ref {
         return Ok(());
     }
     let drop_in_place = drop_in_place(cx.res).ok_or("needs `drop_in_place`, which is missing")?;
@@ -320,12 +333,13 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             start_info.push(info(span0));
         }
     }
-    // A drop of `place` when `flag` (its local's) is set, then on to
+    // A drop of `place` when `flag` (its local's) is set (or always, with
+    // none), then on to
     // `then`: the blocks it takes, added to the body. Dropping the whole
     // local clears the flag; dropping a field's old value doesn't.
     let add_drop = |body: &mut Body,
                     place: Place,
-                    flag: Local,
+                    flag: Option<Local>,
                     then: BasicBlock,
                     span: oxeon_diagnostics::Span|
      -> Terminator {
@@ -346,7 +360,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         });
         let unit = Local(body.locals.len() as u32 - 1);
         let mut statements = Vec::new();
-        if whole {
+        if whole && let Some(flag) = flag {
             statements.push(set_flag(flag, false));
         }
         statements.push(Statement::Assign(Place::local(r), Rvalue::Ref(true, place)));
@@ -364,10 +378,13 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             terminator_span: span,
         });
         let dropping = BasicBlock(body.blocks.len() as u32 - 1);
-        Terminator::SwitchInt {
-            discr: Operand::Copy(Place::local(flag)),
-            targets: vec![(0, then)],
-            otherwise: dropping,
+        match flag {
+            Some(flag) => Terminator::SwitchInt {
+                discr: Operand::Copy(Place::local(flag)),
+                targets: vec![(0, then)],
+                otherwise: dropping,
+            },
+            None => Terminator::Goto(dropping),
         }
     };
     let mut i = 0;
@@ -418,7 +435,13 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             {
                 let mut tail: Vec<(Statement, StatementInfo)> = vec![(stmt.clone(), sinfo)];
                 tail.extend(rest.by_ref());
-                split = Some((tail, place.clone(), flag));
+                split = Some((tail, place.clone(), Some(flag)));
+                break;
+            }
+            if through_ref(body, place, &sinfo) {
+                let mut tail: Vec<(Statement, StatementInfo)> = vec![(stmt.clone(), sinfo)];
+                tail.extend(rest.by_ref());
+                split = Some((tail, place.clone(), None));
                 break;
             }
             let whole = place.projection.is_empty();
@@ -510,7 +533,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                             name: name.clone(),
                             ty,
                         });
-                        let t = add_drop(body, field, *flag, then, terminator_span);
+                        let t = add_drop(body, field, Some(*flag), then, terminator_span);
                         body.blocks.push(BlockData {
                             statements: Vec::new(),
                             info: Vec::new(),
@@ -521,7 +544,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                     }
                     Terminator::Goto(then)
                 }
-                (_, Some(&flag)) => add_drop(body, place, flag, target, terminator_span),
+                (_, Some(&flag)) => add_drop(body, place, Some(flag), target, terminator_span),
                 (_, None) => Terminator::Goto(target),
             };
         }
