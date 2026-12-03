@@ -13,6 +13,7 @@ pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
 pub mod layout;
 pub mod metadata;
 pub mod sources;
+pub mod testing;
 use oxeon_syntax::ast;
 pub use oxeon_syntax::{Token, TokenKind};
 
@@ -42,6 +43,8 @@ pub struct Compiled {
     /// `bool`, `char` and structs of those): their derives, docs and
     /// layouts, for reflection, inspectors and saving.
     pub types: Vec<TypeInfo>,
+    /// The `#[test]` functions, when compiled for tests ([`Options::test`]).
+    pub tests: Vec<testing::Test>,
 }
 
 /// A struct a mod declares, as the host sees it.
@@ -201,6 +204,10 @@ pub struct Options {
     /// program that runs for long (`fuel = "unlimited"`, frame loops), in
     /// place of the per-call arena (see [`oxeon_codegen::CodegenOptions`]).
     pub free_list: bool,
+    /// Compiles for `oxeon test`: with the `#[cfg(test)]` items, and the
+    /// `#[test]` functions listed in [`Compiled::tests`]. Otherwise both
+    /// are left out, as Rust leaves them out.
+    pub test: bool,
 }
 
 /// [`compile_with_prelude`], with options.
@@ -507,9 +514,17 @@ fn compile_parts(
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let base = prelude_base(source.len());
     let (prelude_items, prelude_diagnostics) = take_preludes(base, prelude);
-    let parsed = oxeon_syntax::parse(source);
+    let mut parsed = oxeon_syntax::parse(source);
+    // `#[cfg(test)]` items only in tests, and the tests themselves.
+    testing::strip(&mut parsed.file.items, source, options.test);
+    let mut tests = Vec::new();
+    let mut test_errors = Vec::new();
+    if options.test {
+        testing::collect(&parsed.file.items, source, "", &mut tests, &mut test_errors);
+    }
     let own_items = parsed.file.items.len();
     let mut diagnostics = parsed.diagnostics;
+    diagnostics.extend(test_errors);
     diagnostics.extend(prelude_diagnostics.iter().cloned());
     // The program's items, then the preludes'.
     let mut items = prelude_items;
@@ -532,7 +547,18 @@ fn compile_parts(
             file.items.get(own_items..=own_items).unwrap_or(&[]),
             &text,
         );
-        compile_file(&file, &text, source.len(), options, library.as_deref())
+        compile_file(
+            &file,
+            &text,
+            source.len(),
+            options,
+            &tests,
+            library.as_deref(),
+        )
+        .map(|mut compiled| {
+            compiled.tests = tests;
+            compiled
+        })
     } else {
         Err(diagnostics
             .into_iter()
@@ -606,6 +632,7 @@ fn compile_file(
     source: &str,
     own_len: usize,
     options: &Options,
+    tests: &[testing::Test],
     library: Option<&Library>,
 ) -> Result<Compiled, Vec<Diagnostic>> {
     let resolution = match library {
@@ -654,6 +681,7 @@ fn compile_file(
         own_len,
         oxeon_codegen::CodegenOptions {
             free_list: options.free_list,
+            tests: tests.iter().map(|t| t.name.clone()).collect(),
         },
     );
     let mut declared = Vec::new();
@@ -676,6 +704,7 @@ fn compile_file(
         command_components: output.command_components,
         log_sites: output.log_sites,
         types: declared,
+        tests: Vec::new(),
     })
 }
 

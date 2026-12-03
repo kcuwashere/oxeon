@@ -37,6 +37,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Running for long:** `fuel = "unlimited"` (never a mod's), with memory from a free-list allocator that reuses what's freed (MEMORY.md step 4).
 - **Shared state:** `Rc`, `Weak`, `Arc`, `Cell` and `RefCell`. An `Rc`'s block is freed with its last reference, so a loop that makes and drops `Rc<RefCell<..>>`s doesn't grow memory.
 - **The operating system, as granted:** arguments, the environment, standard input, the clocks, files (`std::fs`, `read_dir`) and `std::path`.
+- **`oxeon test`** runs `#[test]` functions (`#[cfg(test)]`, `#[ignore]`, `#[should_panic]`, tests returning `Result`), each in an instance of its own in the package's sandbox, and reports them as `cargo test` does.
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
 
 **Missing:**
@@ -49,7 +50,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
 - **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
-- **Tooling:** no `oxeon test`, no debugger support; a panic says where, but there's no backtrace.
+- **Tooling:** no debugger support, and no "Run test" in the editor; a panic says where, but there's no backtrace.
 
 ## Goals
 
@@ -135,9 +136,9 @@ Program 8: a whole Bevy game in Oxeon, without writing Rust.
 ### 9. Tooling (M6)
 
 - **`oxeon test`:**
-  - `#[test]` and `#[cfg(test)] mod tests`, each test in its own instance;
-  - `#[should_panic]` and `#[ignore]`;
-  - output captured as `cargo test` captures it;
+  - `#[test]` and `#[cfg(test)] mod tests`, each test in its own instance (done);
+  - `#[should_panic]` and `#[ignore]` (done);
+  - output captured as `cargo test` captures it (done);
   - "Run test" in the editor.
 - **`oxeon bench`,** later: timing in the sandbox, with fuel as a stable measure next to wall-clock time.
 - **Backtraces:** a panic prints the stack, by function name and line, from the module's name section and a line table Oxeon emits.
@@ -160,7 +161,7 @@ A built program is a sandbox whose limits are fixed when it's built:
 The reference programs, in the order they can work:
 
 1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code (done). With it, `oxeon inspect`.
-2. **Program 9: tests and packages.** `oxeon test`; dependencies from git, then a registry.
+2. **Program 9: tests and packages.** `oxeon test` (done); dependencies from git, then a registry.
 3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics.
 4. **Programs 4–5: the network and threads.** WASI sockets and HTTP; THREADS.md's `std::thread` and `std::sync`.
 5. **Program 7: the terminal.** Raw terminal input as a capability.

@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Getting started</p>
       <h1>Packages and workspaces</h1>
       <p class="doc-lede">Programs and libraries of several files: Oxeon.toml, src/main.ox and src/lib.ox, path dependencies, workspaces, and the commands that build and run them.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#create-a-package">Create a package</a></li><li><a href="#standalone-programs">Standalone programs</a></li><li><a href="#modules-in-files">Modules in files</a></li><li><a href="#a-program-and-its-library">A program and its library</a></li><li><a href="#dependencies">Dependencies</a></li><li><a href="#workspaces">Workspaces</a></li><li><a href="#oxeon-toml">Oxeon.toml</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#create-a-package">Create a package</a></li><li><a href="#standalone-programs">Standalone programs</a></li><li><a href="#tests">Tests</a></li><li><a href="#modules-in-files">Modules in files</a></li><li><a href="#a-program-and-its-library">A program and its library</a></li><li><a href="#dependencies">Dependencies</a></li><li><a href="#workspaces">Workspaces</a></li><li><a href="#oxeon-toml">Oxeon.toml</a></li></ul></nav>
       <article class="prose">
 <p>A package is a folder with an <code>Oxeon.toml</code> and a <code>src</code> folder, laid out as a Cargo package is. The <code>oxeon</code> command is its package manager.</p>
 <h2 id="create-a-package">Create a package</h2>
@@ -83,6 +83,36 @@ oxeon fmt      # format every .ox file in src/ (--check to only list them)</code
 </figure>
 <p>The executable is <code>oxeon-standalone</code>, a runner with the sandbox but without the compiler (about 6 MB), with your program appended, compiled ahead of time: it starts without compiling. It&rsquo;s found next to <code>oxeon</code> (<code>cargo install oxeon-standalone</code>), or given with <code>--runner &lt;path&gt;</code>, and must be the same version as <code>oxeon</code>. Without it, the executable is a copy of <code>oxeon</code> (about 36 MB), and <code>oxeon build</code> says so. The compiled code runs on any machine of the platform it was built on. What the program prints with <code>println!</code> goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if <code>main</code> returns <code>Err</code>, it prints <code>Error: </code> and the error&rsquo;s <code>Debug</code> text and exits with status 1; <code>std::process::exit(code)</code> exits with <code>code</code>. <code>oxeon run</code> ends the same way, except that a failure&rsquo;s status is 1. <a href="https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md">PROGRAMS.md</a> plans what&rsquo;s next for standalone programs.</p>
 <p><code>oxeon build --wasm</code> writes the WebAssembly module, <code>target/&lt;name&gt;.wasm</code>, instead.</p>
+<h2 id="tests">Tests</h2>
+<p><code>oxeon test</code> runs a package&rsquo;s tests, as <code>cargo test</code> does: the functions marked <code>#[test]</code>, in the library and in the program. Code in <code>#[cfg(test)]</code> is compiled only for tests, so a <code>tests</code> module goes next to the code it tests:</p>
+<figure class="code-window code-small" aria-label="Rust"><div class="code-bar"><span class="code-file">Rust</span></div>
+<pre><code><span class="k">pub</span> <span class="k">fn</span> <span class="f">add</span>(a: <span class="t">i32</span>, b: <span class="t">i32</span>) -&gt; <span class="t">i32</span> {
+    a + b
+}
+
+<span class="a">#[cfg(test)]</span>
+<span class="k">mod</span> tests {
+    <span class="k">use</span> <span class="k">super</span>::*;
+
+    <span class="a">#[test]</span>
+    <span class="k">fn</span> <span class="f">adds</span>() {
+        <span class="f">assert_eq!</span>(<span class="f">add</span>(<span class="n">2</span>, <span class="n">2</span>), <span class="n">4</span>);
+    }
+
+    <span class="a">#[test]</span>
+    <span class="a">#[should_panic(expected = "index out of bounds")]</span>
+    <span class="k">fn</span> <span class="f">out_of_bounds</span>() {
+        <span class="k">let</span> v = <span class="f">vec!</span>[<span class="f">add</span>(<span class="n">1</span>, <span class="n">1</span>)];
+        <span class="f">println!</span>(<span class="s">"{}"</span>, v[<span class="n">1</span>]);
+    }
+}</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
+<pre><code>oxeon test             # every test
+oxeon test adds        # those whose names contain `adds`
+oxeon test lib.ox      # a file's tests</code></pre>
+</figure>
+<ul><li>Each test runs in an instance of its own, in the package&rsquo;s sandbox (<code>[sandbox]</code>, and the same options as <code>oxeon run</code>). What it prints is shown only if it fails, unless <code>--nocapture</code> is given.</li><li>A test fails when it panics or runs out of fuel or memory, and, if it returns <code>Result</code>, when it returns <code>Err</code>.</li><li><code>#[should_panic]</code> expects a panic, whose message contains <code>expected</code> if it&rsquo;s given. <code>#[ignore]</code> (or <code>#[ignore = "why"]</code>) skips a test; <code>--ignored</code> runs only those, <code>--include-ignored</code> all of them.</li><li>The exit status is 101 if any test fails. Only the package&rsquo;s own tests run, not its dependencies&rsquo;.</li></ul>
 <h2 id="modules-in-files">Modules in files</h2>
 <p><code>mod name;</code> loads the module from another file, as in Rust: <code>src/name.ox</code>, or <code>src/name/mod.ox</code>. A module&rsquo;s own modules are in a folder named after it.</p>
 <figure class="code-window code-small" aria-label="Code example">

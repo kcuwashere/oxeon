@@ -465,6 +465,44 @@ The executable is `oxeon-standalone`, a runner with the sandbox but without the 
 
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
+### Tests
+
+`oxeon test` runs a package's tests, as `cargo test` does: the functions marked `#[test]`, in the library and in the program. Code in `#[cfg(test)]` is compiled only for tests, so a `tests` module goes next to the code it tests:
+
+```rust
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(2, 2), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn out_of_bounds() {
+        let v = vec![add(1, 1)];
+        println!("{}", v[1]);
+    }
+}
+```
+
+```sh
+oxeon test             # every test
+oxeon test adds        # those whose names contain `adds`
+oxeon test lib.ox      # a file's tests
+```
+
+- Each test runs in an instance of its own, in the package's sandbox (`[sandbox]`, and the same options as `oxeon run`). What it prints is shown only if it fails, unless `--nocapture` is given.
+- A test fails when it panics or runs out of fuel or memory, and, if it returns `Result`, when it returns `Err`.
+- `#[should_panic]` expects a panic, whose message contains `expected` if it's given. `#[ignore]` (or `#[ignore = "why"]`) skips a test; `--ignored` runs only those, `--include-ignored` all of them.
+- The exit status is 101 if any test fails. Only the package's own tests run, not its dependencies'.
+
 ### Modules in files
 
 `mod name;` loads the module from another file, as in Rust: `src/name.ox`, or `src/name/mod.ox`. A module's own modules are in a folder named after it.
@@ -2508,6 +2546,8 @@ Merged, not yet released:
 - `std::rc::Weak` (and `std::sync::Weak`): `Rc::downgrade`, `upgrade`, `weak_count`; also `Rc::into_inner`, `make_mut` and `unwrap_or_clone`.
 - Through `Rc<RefCell<..>>`: `cell.borrow()[i]` indexes through the guard, `cell.borrow_mut().field.push(x)` changes a field through it, and `*rc.field.borrow_mut() = x` no longer asks for `mut rc`.
 - `oxeon build` puts programs on `oxeon-standalone`, a runner without the compiler (`cargo install oxeon-standalone`), with their code compiled ahead of time: executables are about 6 MB instead of 36 MB, and start without compiling (the to-do example: 2 ms instead of 19 ms). `--runner <path>` names the runner; without one installed, an executable is a copy of `oxeon`, as before.
+- `oxeon test` runs `#[test]` functions as `cargo test` does: each in an instance of its own in the sandbox, with `#[ignore]`, `#[should_panic(expected = "..")]`, tests that return `Result`, a name filter, `--exact`, `--ignored`, `--include-ignored` and `--nocapture`. What a test prints is shown only if it fails.
+- `#[cfg(test)]` items are compiled only for tests, and `#[cfg(not(test))]` ones only outside them, as in Rust (before, both were always compiled).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6070,12 +6110,13 @@ The oxeon command, the language server and the VS Code extension, the formatter,
 | `oxeon check` | Reports errors and notes, and writes nothing |
 | `oxeon run` | Compiles the program and runs `main` in the sandbox |
 | `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
+| `oxeon test` | Runs the `#[test]` functions, as `cargo test` does (a filter picks some by name) |
 | `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |
 | `oxeon completions SHELL` | Prints the script for Tab completion in `bash`, `zsh`, `fish` or `powershell` |
 
 In a package, the commands need no file. In a workspace, they work on every member, and `-p NAME` picks one. Given a file instead, they work on that file and the modules it declares: `oxeon check mods/regen.ox` checks a mod, and `oxeon run math.ox fib 10` calls `fib(10)` and prints what it returns.
 
-`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--env`, `--fs-read`, `--fs-write`, `--stats`), arguments after `--` go to the program, `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
+`oxeon run` and `oxeon test` take the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--env`, `--fs-read`, `--fs-write`, `--stats`), arguments after `--` go to the program, `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
 
 ### The editor
 

@@ -210,7 +210,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] LSP, needs more of the type checker: go to type definition, refactoring assists
 - [x] The extension is published to the VS Code Marketplace and Open VSX by a release workflow
 - [ ] Formatter: a method chain after a call whose last argument breaks over lines (`app.insert_resource(S {\n ..\n})\n.add_systems(..)`) is indented, where rustfmt doesn't indent it
-- [ ] Test runner
+- [x] `oxeon test`: `#[test]` functions, each in an instance of its own in the sandbox, with `#[cfg(test)]`, `#[ignore]`, `#[should_panic]`, tests returning `Result`, and output kept as `cargo test` keeps it
+- [ ] "Run test" in the editor: the language server's code lenses on `#[test]`s
 - [ ] Deterministic execution profile
 - [ ] `oxeon inspect <executable>`: the program, the version that built it, and its sandbox, without running it
 - [x] A runner binary without the compiler for `oxeon build` (`oxeon-standalone`), carrying Wasmtime's ahead-of-time compiled code so programs start without compiling

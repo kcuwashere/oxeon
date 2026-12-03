@@ -13,6 +13,7 @@ use oxeon_diagnostics::RenderOptions;
 
 mod project;
 mod standalone;
+mod test;
 use oxeon_standalone::{ProgramGrants, Stop, outcome, print_log};
 
 #[derive(Parser)]
@@ -176,6 +177,27 @@ enum Command {
         #[arg(last = true, value_name = "PROGRAM_ARGS")]
         program_args: Vec<String>,
     },
+    /// Run the package's tests, or a file's
+    ///
+    /// Compiles with the `#[cfg(test)]` items and runs each `#[test]`
+    /// function in an instance of its own, in the sandbox (the `[sandbox]`
+    /// table and the options), as `cargo test` does: what a test prints is
+    /// shown if it fails. `#[ignore]` skips a test, `#[should_panic]`
+    /// expects it to panic, and a test that returns `Err` fails. The exit
+    /// status is 101 if any test fails.
+    Test {
+        /// A file to test instead of the package (a path ending in `.ox`),
+        /// then FILTER: only the tests whose names contain it.
+        #[arg(value_name = "[FILE] FILTER", num_args = 0..=2)]
+        args: Vec<String>,
+        /// The package to test, in a workspace [default: all of them].
+        #[arg(short, long, value_name = "NAME")]
+        package: Option<String>,
+        #[command(flatten)]
+        tests: test::TestArgs,
+        #[command(flatten)]
+        sandbox: SandboxArgs,
+    },
     /// Format the package's files, or the given ones, in place (only whitespace changes)
     ///
     /// With `--check`, nothing is written: the files that aren't formatted
@@ -261,6 +283,12 @@ fn oxeon() -> ExitCode {
             program_args,
             ..
         } => return project::run(package.as_deref(), sandbox, frames, program_args),
+        Command::Test {
+            args,
+            package,
+            tests,
+            sandbox,
+        } => return test_command(args, package.as_deref(), tests, sandbox),
         _ => {}
     }
     let file = match &cli.command {
@@ -815,14 +843,83 @@ type CompileResult = Result<
 
 /// Loads and compiles `file`.
 fn compile_file(file: &std::path::Path, free_list: bool) -> CompileResult {
+    compile_file_with(file, free_list, false)
+}
+
+/// [`compile_file`], for tests with `test`.
+fn compile_file_with(file: &std::path::Path, free_list: bool, test: bool) -> CompileResult {
     let program = load(file);
     let options = oxeon_compiler::Options {
         free_list,
+        test,
         ..options(&[])
     };
     match oxeon_compiler::compile_program_with(&program, "", &options) {
         Ok(compiled) => Ok((program, compiled)),
         Err(errors) => Err((program, errors)),
+    }
+}
+
+/// `oxeon test`: a file's tests (when the first argument ends in `.ox`),
+/// or the project's.
+fn test_command(
+    args: &[String],
+    package: Option<&str>,
+    tests: &test::TestArgs,
+    sandbox: &SandboxArgs,
+) -> ExitCode {
+    let file = args
+        .first()
+        .filter(|a| a.ends_with(".ox"))
+        .map(PathBuf::from);
+    let filter = args.get(usize::from(file.is_some())).map(String::as_str);
+    let Some(file) = file else {
+        return project::test(package, filter, tests, sandbox);
+    };
+    if package.is_some() {
+        eprintln!("error: `--package` tests a package, not a file");
+        return ExitCode::FAILURE;
+    }
+    let (config, _) = match sandbox_config(&file, sandbox) {
+        Ok(c) => c,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let free_list = config.fuel_per_instance == oxeon_runtime::UNLIMITED_FUEL;
+    let compiled = match compile_file_with(&file, free_list, true) {
+        Ok((program, compiled)) => {
+            print_program_diagnostics(&program, &compiled.warnings);
+            compiled
+        }
+        Err((program, errors)) => return report_program(&program, &errors),
+    };
+    let grants = match program_grants(&file, sandbox) {
+        Ok(g) => g,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let name = file
+        .file_stem()
+        .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
+    let os = grants.os_grants(&name, &[], &program_base(&file, sandbox));
+    match test::run(
+        &project::shown(&file),
+        &compiled,
+        config,
+        &os,
+        filter,
+        tests,
+    ) {
+        Ok(counts) if counts.failed == 0 => ExitCode::SUCCESS,
+        Ok(_) => ExitCode::from(101),
+        Err(message) => {
+            eprintln!("error: {message}");
+            ExitCode::FAILURE
+        }
     }
 }
 
