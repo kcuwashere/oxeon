@@ -1143,31 +1143,11 @@ impl Builder<'_> {
                 let write_str = self.method_of(owner, "write_str")?;
                 Ok(self.call_with(write_str, Vec::new(), vec![dest, s], ty))
             }
-            // `format!`: the host fills in the message and puts the text on
-            // the heap; it becomes a `String`.
+            // `format!`: the text, made in the module, as a `String`.
             ExprKind::MacroCall(ast::MacroCall {
                 args: Some(ast::MacroArgs::Format(f)),
                 ..
-            }) if f.level == format::Level::Format => {
-                let mut out = LogArgs::default();
-                self.format_pieces(&f.pieces, &f.args, &mut out)?;
-                let site = format::Site {
-                    level: format::Level::Format,
-                    pieces: out.pieces,
-                    span: None,
-                };
-                let kinds = out.kinds;
-                let bits = self.host_call(
-                    HostFn::Log { site, kinds },
-                    out.operands,
-                    Ty::Int(IntTy::U64),
-                );
-                let Ty::Adt(string_def, _) = &ty else {
-                    return Err("uses `format!` without `String`".to_owned());
-                };
-                let from = self.method_of(*string_def, "from_host_text")?;
-                Ok(self.call_with(from, Vec::new(), vec![bits], ty))
-            }
+            }) if f.level == format::Level::Format => self.format_string(&f.pieces, &f.args),
             ExprKind::MacroCall(ast::MacroCall {
                 path,
                 args: Some(ast::MacroArgs::Format(f)),

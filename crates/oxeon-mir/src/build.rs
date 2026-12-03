@@ -169,13 +169,7 @@ pub fn build_fallible_system(
         ..format::Spec::default()
     };
     b.log_value(error, &err_ty, &spec, 0, &mut out)?;
-    let site = format::Site {
-        level: format::Level::Failure,
-        pieces: out.pieces,
-        span: None,
-    };
-    let kinds = out.kinds;
-    b.host_call(HostFn::Log { site, kinds }, out.operands, Ty::Unit);
+    b.host_log(format::Level::Failure, None, out, Ty::Unit);
     b.goto(done);
     b.current = done;
     Ok(b.finish(Operand::unit(), &Ty::Unit, params.len()))
@@ -378,6 +372,10 @@ struct Builder<'a> {
     current: BasicBlock,
     /// Built for the borrow checker ([`checking`]).
     checking: bool,
+    /// The `String` text made in the module goes into, while nothing has
+    /// been put in it yet: the first text the host formats becomes it,
+    /// without a copy (see `fmt::LogArgs::module`).
+    unset_text: Option<Local>,
     /// For a `#[track_caller]` function: where it was called ([`for_caller`]).
     caller: Option<Span>,
     /// Variables declared without a value, and where ([`Body::uninit`]).
@@ -414,6 +412,7 @@ impl<'a> Builder<'a> {
     fn new(cx: &'a Context, ret: Ty, subst: &HashMap<DefId, Ty>) -> Self {
         Builder {
             checking: CHECKING.with(|c| c.get()),
+            unset_text: None,
             caller: CALLER.with(|c| c.get()),
             res: cx.res,
             subst: subst.clone(),

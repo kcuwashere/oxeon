@@ -204,3 +204,74 @@ fn main() {
         "[104, 105, 10] 3 [97, 92, 98] [255, 0, 65] ok hi\n\ntrue\n"
     );
 }
+
+/// `format!` makes its text in the module, so text of any length comes out
+/// whole, and `{:?}` of text escapes as Rust does (ignoring the width).
+#[test]
+fn format_makes_long_text_whole() {
+    let out = run(r#"
+fn main() {
+    let s = "x".repeat(20000);
+    let t = format!("[{}]", s);
+    let d = format!("{:?}", "a\"b".repeat(3000));
+    let w = format!("{:>9000}|{:.3}", "hi", "abcdef");
+    let v: Vec<String> = vec![s.clone(), "y".repeat(9000)];
+    let l = format!("{:?}", v);
+    println!("{} {} {} {} {}", t.len(), d.len(), w.len(), &w[8990..], l.len());
+    println!("[{:>10?}] [{:05}] [{:.2?}] [{:^7.2}] [{:*<6}]", "a", "ab", "abc", "abcdef", "é");
+    println!("{:?}", "é\u{301}\0\x7f'\"\t\x1b\u{200b}x");
+    println!("[{:>8?}] [{:8?}]", 'a', "ab".to_string());
+    let n: Option<&str> = None;
+    println!("{:?} {:?} {:#?}", Some("q\n"), n, vec!["a", "b"]);
+}
+"#);
+    assert_eq!(
+        out,
+        "20002 12002 9004         hi|abc 29008\n\
+         [\"a\"] [ab   ] [\"abc\"] [  ab   ] [é*****]\n\
+         \"é\\u{301}\\0\\u{7f}'\\\"\\t\\u{1b}\\u{200b}x\"\n\
+         ['a'] [\"ab\"]\n\
+         Some(\"q\\n\") None [\n    \"a\",\n    \"b\",\n]\n"
+    );
+}
+
+/// `print!` sends text of any length, in parts the host takes.
+#[test]
+fn print_sends_long_text_whole() {
+    let out = run(r#"
+fn main() {
+    let s = "é".repeat(10000);
+    print!("{}", s);
+    println!("|{}", 1);
+}
+"#);
+    assert_eq!(out, format!("{}|1\n", "é".repeat(10000)));
+}
+
+/// What the host can't take in one message (a long list, long text in an
+/// enum or a struct) is made in the module, as Rust makes it.
+#[test]
+fn format_makes_long_lists_and_fields_whole() {
+    let out = run(r#"
+#[derive(Debug)]
+struct Doc { id: u32, body: String }
+#[derive(Debug)]
+enum Msg { Text(String), Num(i64) }
+fn main() {
+    let v: Vec<u32> = (0..5000).collect();
+    let a = format!("{:?}", v);
+    let o = Some("z".repeat(9000));
+    let b = format!("{:?}", o);
+    let d = Doc { id: 7, body: "w".repeat(10000) };
+    let c = format!("{:?}", d);
+    let m = vec![Msg::Text("hi".to_string()), Msg::Num(-3)];
+    println!("{} {} {} {} {:?}", a.len(), &a[a.len() - 12..], b.len(), c.len(), m);
+    println!("{:#?}", Doc { id: 1, body: "x\ty".to_string() });
+}
+"#);
+    assert_eq!(
+        out,
+        "28890  4998, 4999] 9008 10023 [Text(\"hi\"), Num(-3)]\n\
+         Doc {\n    id: 1,\n    body: \"x\\ty\",\n}\n"
+    );
+}
