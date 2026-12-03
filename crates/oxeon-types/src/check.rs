@@ -536,8 +536,11 @@ pub struct TypeckResults {
     pub trait_impls: Vec<TraitImpl>,
     /// The prelude's functions that were checked, because the program uses
     /// them: only those can be compiled (the program's own are all
-    /// checked).
+    /// checked). Unused when [`Self::all_checked`].
     pub checked_fns: HashSet<DefId>,
+    /// Every function was checked, the library's too ([`check`], for an
+    /// editor), not only those a program uses.
+    pub all_checked: bool,
     pub diagnostics: Vec<Diagnostic>,
 }
 
@@ -592,6 +595,7 @@ fn check_bodies(
         result_via: tables.result_via.clone(),
         store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
+        all_checked: own_len.is_none(),
         ..TypeckResults::default()
     };
     let mut bodies = Bodies {
@@ -1023,6 +1027,9 @@ struct FnCx<'t, 'a> {
     eq_methods: Vec<(Span, DefId)>,
     overloaded_derefs: Vec<(Span, Vec<Ty>)>,
     io_writes: Vec<(Span, Ty)>,
+    /// It makes text in the module (`format!`, `print!`, `write!`), in a
+    /// `String`, whose methods code generation calls.
+    makes_text: bool,
     /// What closures whose bodies never finish return: `()`, unless the
     /// rest of the function decides it.
     never_fallbacks: Vec<Ty>,

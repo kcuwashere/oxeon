@@ -30,17 +30,19 @@ impl String {
         t.push_str(s);
         t
     }
+    /// Makes room for at least `additional` more bytes.
+    pub fn reserve(&mut self, additional: usize) { self.vec.reserve(additional); }
+    /// Makes room for `additional` more bytes, and no more.
+    pub fn reserve_exact(&mut self, additional: usize) { self.vec.reserve_exact(additional); }
     /// The text, borrowed.
     pub fn as_str(&self) -> &str { __str_from(self.vec.ptr, self.vec.len) }
     /// Adds `s` at the end.
     pub fn push_str(&mut self, s: &str) {
-        let p = __str_ptr(s);
         let n = __str_len(s);
-        let mut i = 0;
-        while i < n {
-            self.vec.push(__read(p + i));
-            i += 1;
-        }
+        if n == 0 { return; }
+        if self.vec.cap - self.vec.len < n { self.vec.reserve(n); }
+        __copy(self.vec.ptr + self.vec.len, __str_ptr(s), n);
+        self.vec.len += n;
     }
     /// Adds a character at the end (its UTF-8 bytes).
     pub fn push(&mut self, c: char) {
@@ -185,6 +187,131 @@ impl String {
     pub fn from_host_text(bits: u64) -> String {
         let len = (bits >> 32) as usize;
         String { vec: Vec { ptr: (bits & 0xFFFFFFFF) as usize, len: len, cap: len } }
+    }
+    /// `format!`: adds the text the host formatted for some of its
+    /// placeholders (`address | length << 32`), and frees it.
+    pub fn __push_host_text(&mut self, bits: u64) {
+        let t = String::from_host_text(bits);
+        self.push_str(t.as_str());
+    }
+    /// `format!`: adds `s` as `{}` with a width or precision formats it:
+    /// cut to the precision (in `char`s), then padded to the width with
+    /// `fill` (`align`: 1 left, 2 center, 3 right, 0 unsaid, which is
+    /// left). A width or precision of `usize::MAX` is none.
+    pub fn __push_formatted(&mut self, s: &str, width: usize, precision: usize, fill: char, align: u8) {
+        let mut count = 0;
+        let mut end = 0;
+        for c in s.chars() {
+            if count == precision {
+                break;
+            }
+            end += c.len_utf8();
+            count += 1;
+        }
+        let missing = if width != usize::MAX && width > count { width - count } else { 0 };
+        let (before, after) = match align {
+            2 => (missing / 2, missing - missing / 2),
+            3 => (missing, 0),
+            _ => (0, missing),
+        };
+        self.__push_fill(fill, before);
+        self.push_str(__str_from(__str_ptr(s), end));
+        self.__push_fill(fill, after);
+    }
+    /// `{:?}` of text: in quotes, with `"`, `\` and control characters
+    /// escaped, and the characters Rust's `Debug` for `char` escapes
+    /// (combining marks, unprintable ones) escaped as it does.
+    pub fn __push_debug(&mut self, s: &str) {
+        self.push_str("\"");
+        let p = __str_ptr(s);
+        let n = __str_len(s);
+        // Each run of characters written as they are is copied at once.
+        let mut run = 0;
+        let mut i = 0;
+        while i < n {
+            // (A loop of its own, so its turns cost only the check.)
+            while i < n {
+                let b: u8 = __read(p + i);
+                if b < 0x20 || b >= 0x7F || b == b'"' || b == b'\\' {
+                    break;
+                }
+                i += 1;
+            }
+            if i == n {
+                break;
+            }
+            self.push_str(__str_from(p + run, i - run));
+            i += self.__push_escaped(__str_from(p + i, n - i));
+            run = i;
+        }
+        self.push_str(__str_from(p + run, n - run));
+        self.push_str("\"");
+    }
+    /// `{:?}` of text: the escape for the character `s` starts with, which
+    /// isn't written as it is; how many bytes it takes up.
+    fn __push_escaped(&mut self, s: &str) -> usize {
+        let c = s.chars().next().unwrap();
+        if c == '"' {
+            self.push_str("\\\"");
+        } else if c == '\\' {
+            self.push_str("\\\\");
+        } else if c == '\n' {
+            self.push_str("\\n");
+        } else if c == '\r' {
+            self.push_str("\\r");
+        } else if c == '\t' {
+            self.push_str("\\t");
+        } else if c == '\0' {
+            self.push_str("\\0");
+        } else {
+            // (Apart, so the common escapes above don't pay for these.)
+            self.__push_char_escape(c);
+        }
+        c.len_utf8()
+    }
+    fn __push_char_escape(&mut self, c: char) {
+        if (c as u32) < 0x80 {
+            let hex = format!("\\u{{{:x}}}", c as u32);
+            self.push_str(hex.as_str());
+        } else {
+            // As `{:?}` writes it for a `char`, without its quotes.
+            let t = format!("{:?}", c);
+            self.push_str(__str_from(__str_ptr(t.as_str()) + 1, t.len() - 2));
+        }
+    }
+    /// `count` of the character `fill`, for padding.
+    fn __push_fill(&mut self, fill: char, count: usize) {
+        if count == 0 {
+            return;
+        }
+        if (fill as u32) >= 0x80 {
+            let mut j = 0;
+            while j < count {
+                self.push(fill);
+                j += 1;
+            }
+            return;
+        }
+        self.vec.reserve(count);
+        let at = self.vec.ptr + self.vec.len;
+        let mut i = 0;
+        while i < count {
+            __write(at + i, fill as u8);
+            i += 1;
+        }
+        self.vec.len += count;
+    }
+    /// `print!`: the part of this text that starts at byte `start`, as
+    /// `address | length << 32`: at most 8 KiB (what the host takes in one
+    /// message), ending at a `char`'s boundary; a length of 0 at its end.
+    pub fn __print_part(&self, start: usize) -> u64 {
+        let len = self.len();
+        let mut end = if len - start > 8192 { start + 8192 } else { len };
+        while end < len && !self.as_str().is_char_boundary(end) {
+            end -= 1;
+        }
+        let ptr = __str_ptr(self.as_str()) + start;
+        (ptr as u64) | (((end - start) as u64) << 32)
     }
 }
 
@@ -640,12 +767,15 @@ impl str {
     pub fn to_ascii_lowercase(&self) -> String { text::map_ascii(self, false) }
     /// The text `n` times over.
     pub fn repeat(&self, n: usize) -> String {
-        let mut t = String::with_capacity(__str_len(self) * n);
+        let len = __str_len(self);
+        let mut t = String::with_capacity(len * n);
+        let from = __str_ptr(self);
         let mut i = 0;
         while i < n {
-            t.push_str(self);
+            __copy(t.vec.ptr + i * len, from, len);
             i += 1;
         }
+        t.vec.len = len * n;
         t
     }
     /// A copy with every match of `from` replaced by `to`.

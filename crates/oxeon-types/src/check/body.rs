@@ -228,6 +228,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             eq_methods: Vec::new(),
             overloaded_derefs: Vec::new(),
             io_writes: Vec::new(),
+            makes_text: false,
             never_fallbacks: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
@@ -503,6 +504,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             if let Some(Ok((def, _))) = self.try_conversion(src, target) {
                 u.defs.push(def);
             }
+        }
+        // `format!`, `print!` and `write!` make their text in a `String`.
+        if self.makes_text {
+            u.owners.extend(self.t.string_def);
         }
         // `write!` into an `io::Write`: the text's bytes, written whole.
         if !self.io_writes.is_empty() {

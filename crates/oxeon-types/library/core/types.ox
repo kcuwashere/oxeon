@@ -822,8 +822,24 @@ impl<T> Vec<T> {
         if src != self.ptr { __copy(self.ptr, src, n * size); }
         __free(buf, __array_bytes::<T>(n), __align_of::<T>());
     }
+    /// Makes room for at least `additional` more elements (more, so that
+    /// adding one at a time stays cheap).
+    pub fn reserve(&mut self, additional: usize) {
+        let need = self.len + additional;
+        if need <= self.cap { return; }
+        let doubled = if self.cap == 0 { 4 } else { self.cap * 2 };
+        self.grow_to(if need > doubled { need } else { doubled });
+    }
+    /// Makes room for `additional` more elements, and no more.
+    pub fn reserve_exact(&mut self, additional: usize) {
+        let need = self.len + additional;
+        if need > self.cap { self.grow_to(need); }
+    }
     fn grow(&mut self) {
         let cap = if self.cap == 0 { 4 } else { self.cap * 2 };
+        self.grow_to(cap);
+    }
+    fn grow_to(&mut self, cap: usize) {
         let ptr = if self.cap == 0 {
             __alloc(__array_bytes::<T>(cap), __align_of::<T>())
         } else {

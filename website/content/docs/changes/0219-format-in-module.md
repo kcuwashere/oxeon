@@ -1,0 +1,3 @@
+- `format!`, `print!` and `println!` make the whole text, however long its text and lists are (they were cut at 8 KiB of text, or 4,096 parts): what the host can't take in one message is made in the module.
+- `{:?}` of text and of a `char` ignores the width and precision, as in Rust (`format!("{:>8?}", "a")` is `"a"`).
+- `Vec::reserve`, `Vec::reserve_exact`, `String::reserve` and `String::reserve_exact`; `push_str` and `repeat` copy their text at once, so they cost much less fuel.

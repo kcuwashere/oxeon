@@ -1236,15 +1236,15 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 169 everyday uses of Rust's standard library, **167 work** today. The test suite checks each one, so this table is always current:
+Of 171 everyday uses of Rust's standard library, **169 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 6 of 6 |
-| `Vec` and slices | 24 of 24 |
+| `Vec` and slices | 25 of 25 |
 | `str` | 18 of 18 |
-| `String` | 12 of 12 |
+| `String` | 13 of 13 |
 | `char` | 6 of 6 |
 | Numbers | 19 of 19 |
 | Iterators | 25 of 25 |
@@ -1317,7 +1317,7 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 - `String`: `new`, `with_capacity`, `from`, `as_str`, `push_str`, `push`, `pop`, `len` (in bytes), `is_empty`, `capacity`, `clear`, `truncate`, `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes`, `from_utf8` (with Rust's `FromUtf8Error` and `Utf8Error`), `clone`; `+` and `+=` add a `&str`, and `write!(s, ..)` writes into it (`use std::fmt::Write`; `write_str` and `write_char` too). A `&String` passes as a `&str`, and a `String` has `str`'s methods.
 - `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `split_whitespace`, `lines`, `find`, `rfind`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `trim_matches`, `trim_start_matches`, `trim_end_matches`, `matches`, `match_indices`, `replace` and `replacen` (each with a pattern, as Rust's `Pattern`: a `char`, a `&str`, a `&String`, a `&[char]` of characters to match any of, or a closure or function deciding for each character, `|c: char| c == ','` or `char::is_numeric`; not yet an array `[',', ';']`), `char_indices`, `is_char_boundary`, `as_bytes`, `get(a..b)` (`None` off the text or inside a character), `eq_ignore_ascii_case`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`, whose `kind()` is `Empty`, `InvalidDigit`, `PosOverflow` or `NegOverflow`), floats (`ParseFloatError`) and `bool`, with Rust's messages (`invalid digit found in string`).
 - `char`: `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`, `is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_whitespace`, `is_ascii_punctuation`, `is_ascii`, `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` (these know ASCII so far), `to_ascii_uppercase`, `to_ascii_lowercase`, `to_digit`, `len_utf8`, `char::from_digit`, `char::from_u32`.
-- `format!("..", ..)` gives a `String`, filled in as `println!` prints (the host formats it). Numbers, `bool` and `char` have `to_string()`.
+- `format!("..", ..)` gives a `String`, filled in as `println!` prints, as Rust fills it in, however long its text and lists are. Numbers, `bool` and `char` have `to_string()`. (A log message, `info!` and the rest, and a panic's message show at most 8 KiB of each text in them.)
 
 `Box<T>` and `Box<dyn Trait>`: see [Ownership and borrowing](https://oxeon.dev/docs/latest/ownership-and-borrowing/).
 
@@ -2496,6 +2496,9 @@ Merged, not yet released:
 - The changelog's unreleased entries are files in `website/content/docs/changes/`, one per change, so pull requests don't conflict over them.
 - `oxeon build <file> --wat` prints the module as WebAssembly text, and `OXEON_DEBUG_SKIPS=1` makes code generation say why it left out each function it couldn't compile, the library's included.
 - Fuel follows the code that runs more closely: a long arm of an `if` charges when it runs, so the code after a loop is no longer charged on each of its turns (a typical program uses about a quarter less).
+- `format!`, `print!` and `println!` make the whole text, however long its text and lists are (they were cut at 8 KiB of text, or 4,096 parts): what the host can't take in one message is made in the module.
+- `{:?}` of text and of a `char` ignores the width and precision, as in Rust (`format!("{:>8?}", "a")` is `"a"`).
+- `Vec::reserve`, `Vec::reserve_exact`, `String::reserve` and `String::reserve_exact`; `push_str` and `repeat` copy their text at once, so they cost much less fuel.
 - `==` and `!=` between different types call your `impl PartialEq<U> for T` (`Meters(3.0) == Feet(9.84)`), as Rust's `PartialEq<Rhs>`; `os_str == "txt"` and `"txt" == os_str` work, as do `OsString` with `str`. A type with more than one `eq` gets the right one for each comparison.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).

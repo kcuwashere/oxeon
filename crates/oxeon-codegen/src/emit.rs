@@ -557,6 +557,19 @@ impl Emitter<'_, '_> {
 
     /// The code for `x` and the blocks it dominates.
     fn do_tree(&mut self, x: BasicBlock) -> Result<()> {
+        // A tree continues into the next one (code that only it leads to,
+        // or that follows a merge point) in this loop, not by recursion, so
+        // a long function's straight-line code doesn't nest calls.
+        let mut next = Some(x);
+        while let Some(x) = next {
+            next = self.tree_step(x)?;
+        }
+        Ok(())
+    }
+
+    /// The code for `x` and the blocks it dominates, but for the tree to
+    /// continue with after it, which it returns.
+    fn tree_step(&mut self, x: BasicBlock) -> Result<Option<BasicBlock>> {
         let mut merges: Vec<BasicBlock> = self.dom_children[x.index()]
             .iter()
             .copied()
@@ -567,30 +580,42 @@ impl Emitter<'_, '_> {
         if self.loop_header[x.index()] {
             self.emit(I::Loop(BlockType::Empty));
             self.ctx.push(Ctx::LoopHeadedBy(x));
-            self.node_within(x, &merges)?;
+            self.within(x, &merges)?;
             self.ctx.pop();
             self.emit(I::End);
+            Ok(None)
         } else {
-            self.node_within(x, &merges)?;
+            self.node_within(x, &merges)
+        }
+    }
+
+    /// `node_within`, and the trees it continues with.
+    fn within(&mut self, x: BasicBlock, merges: &[BasicBlock]) -> Result<()> {
+        let mut next = self.node_within(x, merges)?;
+        while let Some(b) = next {
+            next = self.tree_step(b)?;
         }
         Ok(())
     }
 
-    fn node_within(&mut self, x: BasicBlock, merges: &[BasicBlock]) -> Result<()> {
+    /// The code for `x` inside `block`s for its merge points, which follow
+    /// them; returns the tree to continue with.
+    fn node_within(&mut self, x: BasicBlock, merges: &[BasicBlock]) -> Result<Option<BasicBlock>> {
         if let Some((&y, rest)) = merges.split_first() {
             self.emit(I::Block(BlockType::Empty));
             self.ctx.push(Ctx::BlockFollowedBy(y));
-            self.node_within(x, rest)?;
+            self.within(x, rest)?;
             self.ctx.pop();
             self.emit(I::End);
-            return self.do_tree(y);
+            return Ok(Some(y));
         }
+        let mut next = None;
         let block = &self.body.blocks[x.index()];
         for Statement::Assign(place, rvalue) in &block.statements {
             self.assign(place, rvalue)?;
         }
         match &block.terminator {
-            Terminator::Goto(t) => self.branch(x, *t)?,
+            Terminator::Goto(t) => next = self.tail_branch(x, *t)?,
             Terminator::SwitchInt {
                 discr,
                 targets,
@@ -614,7 +639,7 @@ impl Emitter<'_, '_> {
                 target,
             } => {
                 self.intrinsic(kind, args, dest)?;
-                self.branch(x, *target)?;
+                next = self.tail_branch(x, *target)?;
             }
             Terminator::CallDyn {
                 method,
@@ -624,7 +649,7 @@ impl Emitter<'_, '_> {
                 ..
             } => {
                 self.call_dyn(*method, args, dest)?;
-                self.branch(x, *target)?;
+                next = self.tail_branch(x, *target)?;
             }
             Terminator::CallPointer {
                 func,
@@ -633,7 +658,7 @@ impl Emitter<'_, '_> {
                 target,
             } => {
                 self.call_pointer(func, args, dest)?;
-                self.branch(x, *target)?;
+                next = self.tail_branch(x, *target)?;
             }
             Terminator::CallClosure {
                 closure,
@@ -644,7 +669,7 @@ impl Emitter<'_, '_> {
             } => {
                 let index = self.calls.borrow_mut().closure(*closure, generics)?;
                 self.call(index, args, dest)?;
-                self.branch(x, *target)?;
+                next = self.tail_branch(x, *target)?;
             }
             Terminator::HostCall {
                 func,
@@ -747,7 +772,7 @@ impl Emitter<'_, '_> {
                         }
                     }
                 }
-                self.branch(x, *target)?;
+                next = self.tail_branch(x, *target)?;
             }
             Terminator::Call {
                 func,
@@ -766,12 +791,12 @@ impl Emitter<'_, '_> {
                 let index = self.calls.borrow_mut().callee(*func, type_args, at)?;
                 self.call(index, args, dest)?;
                 match target {
-                    Some(t) => self.branch(x, *t)?,
+                    Some(t) => next = self.tail_branch(x, *t)?,
                     None => self.emit(I::Unreachable),
                 }
             }
         }
-        Ok(())
+        Ok(next)
     }
 
     /// Calls function `index` with `args`, storing its result in `dest`.
@@ -1267,6 +1292,15 @@ impl Emitter<'_, '_> {
     /// Jumps from `from` to `to`: a `br` to an enclosing construct, or the
     /// target's code inline when only `from` leads there.
     fn branch(&mut self, from: BasicBlock, to: BasicBlock) -> Result<()> {
+        match self.tail_branch(from, to)? {
+            Some(to) => self.do_tree(to),
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::branch`] as the last thing a block does: the target's tree,
+    /// to continue with, if its code goes here.
+    fn tail_branch(&mut self, from: BasicBlock, to: BasicBlock) -> Result<Option<BasicBlock>> {
         if self.is_backward(from, to) || self.merge[to.index()] {
             let wanted = if self.is_backward(from, to) {
                 Ctx::LoopHeadedBy(to)
@@ -1280,9 +1314,9 @@ impl Emitter<'_, '_> {
                 .position(|c| *c == wanted)
                 .expect("the branch target encloses the branch");
             self.emit(I::Br(depth as u32));
-            Ok(())
+            Ok(None)
         } else {
-            self.do_tree(to)
+            Ok(Some(to))
         }
     }
 

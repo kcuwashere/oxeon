@@ -1294,6 +1294,7 @@ fn add_fn<'a>(
     // A prelude function the program doesn't use: it has no types to
     // compile with.
     if f.sig.name.span.start as usize >= cx.own_len
+        && !cx.types.all_checked
         && def_named(cx.res, &f.sig.name).is_none_or(|d| !cx.types.checked_fns.contains(&d))
     {
         return;
