@@ -1,0 +1,1 @@
+- `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.

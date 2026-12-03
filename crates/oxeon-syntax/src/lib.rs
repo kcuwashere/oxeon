@@ -3,6 +3,7 @@
 //! Pipeline position: **source text → tokens → AST**.
 
 pub mod ast;
+pub mod desugar;
 pub mod fmt;
 pub mod format;
 pub mod lexer;
@@ -11,4 +12,4 @@ mod parser;
 pub mod visit;
 
 pub use lexer::{Token, TokenKind, lex};
-pub use parser::{Parse, parse};
+pub use parser::{Parse, parse, parse_as_written};

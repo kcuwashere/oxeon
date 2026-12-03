@@ -639,8 +639,8 @@ pub fn generate_with_options(
         f.instruction(&wasm_encoder::Instruction::End);
         code_section.function(&f);
     }
-    // The stack takes the first page, growing down from its end; string
-    // literals come after it, then the host's data. The host grows memory
+    // The stack takes the first 1 MiB (as Rust's on wasm32), growing down
+    // from its end; string literals come after it, then the host's data. The host grows memory
     // when it needs more room.
     let data_base = (STACK_TOP + strings.len() as u32).div_ceil(16) * 16;
     memory_section.memory(MemoryType {
@@ -660,6 +660,9 @@ pub fn generate_with_options(
         },
         &ConstExpr::i32_const(STACK_TOP as i32),
     );
+    // The stack pointer, for the runtime: below zero, the stack overflowed;
+    // after a trap it puts it back.
+    export_section.export("oxeon_stack", ExportKind::Global, 0);
     global_section.global(
         GlobalType {
             val_type: ValType::I32,
@@ -1056,8 +1059,8 @@ fn host_layout(
 /// modules whose maximum is above the configured one).
 const MAX_MEMORY_PAGES: u64 = 1024;
 
-/// Where the stack starts (it grows down): the end of the first page.
-const STACK_TOP: u32 = 65536;
+/// Where the stack starts (it grows down): 1 MiB, Rust's stack on wasm32.
+const STACK_TOP: u32 = 1 << 20;
 
 /// How a parameter arrives.
 #[derive(Clone)]
@@ -2095,8 +2098,26 @@ impl Instances<'_> {
             return Ok(base);
         }
         let trait_name = self.res.def(trait_def).name.clone();
+        // A closure as a `dyn Fn`: one slot, its body (which takes the
+        // closure by address, as the data pointer).
+        if matches!(trait_name.as_str(), "Fn" | "FnMut" | "FnOnce") {
+            let Ty::Closure(id, generics) = ty else {
+                return Err(format!(
+                    "uses `{}` as a `dyn {trait_name}` (only closures are, yet)",
+                    ty.display(self.res)
+                ));
+            };
+            let slot = self.closure(*id, generics)?;
+            let drop = self.dyn_drop(ty)?;
+            let base = self.table.len() as u32;
+            self.table.push(drop);
+            self.table.push(slot);
+            self.vtables.insert((trait_def, ty.clone()), base);
+            return Ok(base);
+        }
         let methods = self.traits.get(&trait_def).cloned().unwrap_or_default();
-        let mut slots = Vec::new();
+        // Slot 0: what drops a boxed one (`DYN_DROP`); the methods follow.
+        let mut slots = vec![self.dyn_drop(ty)?];
         for m in methods {
             // Object safety: called through a pointer, a method must take
             // `self` by reference. Look at the method that runs (the type's,
@@ -2127,6 +2148,16 @@ impl Instances<'_> {
         self.table.extend(slots);
         self.vtables.insert((trait_def, ty.clone()), base);
         Ok(base)
+    }
+
+    /// The function that drops a `ty` behind a `Box<dyn Trait>` and frees
+    /// its block (slot 0 of its method tables).
+    fn dyn_drop(&mut self, ty: &Ty) -> Result<u32> {
+        let f = self
+            .res
+            .lang(oxeon_types::LangItem::DynBoxDrop)
+            .ok_or("needs `__dyn_box_drop`, which is missing")?;
+        self.callee(f, std::slice::from_ref(ty), None)
     }
 
     /// The function table slot of a function (`Ty::FnDef`) or a closure

@@ -821,9 +821,24 @@ pub fn pick(big: bool) -> i32 {
 }
 ```
 
+A function returns a closure as `impl Fn(i32) -> i32` (`fn adder(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n }`), and a `FnMut` closure keeps what it changes from call to call (`fn counter() -> impl FnMut() -> u32`).
+
+Closures of different types go together as `Box<dyn Fn(i32) -> i32>` (or `&dyn Fn`, `dyn FnMut`, `dyn FnOnce`): in a `Vec`, a struct field or a `HashMap`, or returned from a function. They're called as any function, through a method table, even straight from a call (`make_adder(2)(3)`).
+
+```rust
+fn make_adder(n: i32) -> Box<dyn Fn(i32) -> i32> {
+    Box::new(move |x| x + n)
+}
+
+pub fn adders() -> i32 {
+    let fs = vec![make_adder(1), make_adder(10)];
+    fs.iter().map(|f| f(5)).sum::<i32>() + make_adder(2)(3)
+}
+```
+
 ### Not yet
 
-Returning closures (`impl Fn`) is planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
+A closure doesn't drop what it captured by value yet (a `move` closure's `String`s stay until the call ends). Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
 
 ## Structs and enums
 
@@ -996,7 +1011,7 @@ The borrow checker reports, with the place in the code:
 
 ### Box
 
-`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside.
+`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside. Dropping a box drops its value (a `Box<dyn Trait>`'s through its method table) and frees its block.
 
 ### Drop
 
@@ -1220,10 +1235,8 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `x.into()` works through a bound in generic code (`fn widen<T: Into<i64>>(x: T) -> i64 { x.into() }`, or `where I::Item: Into<i64>`): each use calls the target's `from` for its type. A type with `impl From<C> for i64` satisfies `C: Into<i64>`.
 - `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
 - Blanket implementations: `impl<T: Display> Shout for T` gives `shout` to every type that meets the bound, numbers, `str` and your own types alike, and those types then meet `S: Shout` bounds. A type's own impl beside a blanket one (for a type the bound doesn't cover) is the one called, as in Rust.
-
-### Not yet
-
-`impl Trait` is planned.
+- `impl Trait` in a parameter (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`) is a type parameter of its own, bounded by the trait, as in Rust.
+- `impl Trait` in a return type (`fn evens(n: u32) -> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`, `-> impl Display`) is the type the body returns, which the caller uses only through the trait.
 
 ## Standard library
 
@@ -1235,7 +1248,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 174 everyday uses of Rust's standard library, **171 work** today. The test suite checks each one, so this table is always current:
+Of 177 everyday uses of Rust's standard library, **175 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1251,7 +1264,7 @@ Of 174 everyday uses of Rust's standard library, **171 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 5 of 5 |
-| `Default` and other traits | 10 of 12 |
+| `Default` and other traits | 14 of 15 |
 | `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2285,7 +2298,7 @@ The function uses something that type-checks but that code generation doesn't su
 | `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
 | `panicked at src/main.ox:4:13: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`), at that call |
 | `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
-| `stack overflow: the calls go too deep` | Recursion that doesn't stop |
+| `stack overflow: the calls go too deep, or their values are too big` | Recursion that doesn't stop, or local values over the 1 MiB stack (Rust's stack on wasm32). Put big arrays in a `Vec` or a `Box` |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
 A failed call changes nothing, and what failed never runs again. By default, a mod's panic panics the game (a `ModPanic` the game can catch), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](https://oxeon.dev/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again.
@@ -2505,6 +2518,13 @@ Merged, not yet released:
 - A `let`'s temporaries are dropped at the end of the statement, as in Rust, not at the end of the block: `let n = cell.borrow().len();` no longer keeps the `RefCell` borrowed (a later `borrow_mut()` panicked). What Rust keeps as long as the variable (`let s = &make();`, `Some(&make())`, `&make()[..]`, through tuples, blocks, `if` and `match`, and a `ref` pattern's value) is kept too.
 - Borrowing a `let`'s temporary past its statement (`let s = String::from("a").as_str();`) is an error, E0716, as in Rust.
 - Type arguments on a type's path are the impl's: `W::<u8>::make()` makes a `W<u8>`, and `Vec::<u32>::with_capacity(4)` needs nothing else to know its type.
+- `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.
+- A `Box<dyn Trait>` (`Box<dyn Error>`, `Box<dyn Fn()>`) drops its value when it's dropped, and gives back its block. Before, neither happened: what it held stayed until the call ended. Printing a `Box<dyn Error>` no longer counts as moving it, so it's dropped afterwards too.
+- `impl Trait` in a function's parameters (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`, `items: impl Iterator<Item = u32>`, `&[impl AsRef<str>]`), in functions, methods and traits: each is a type parameter of its own, bounded by the trait, as in Rust. Before, such a function didn't compile.
+- A closure passed as `&mut |x| ..` to a parameter `&mut F` with an `F: FnMut(u8)` bound takes the bound's parameter types.
+- `impl Trait` in a function's return type (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`, `-> impl Display`) is the type its body returns, as in Rust: iterator chains, closures (a returned `move |x| x + n` takes `i32` from the `Fn` bound) and one such function built on another. Before, such a function didn't compile.
+- A `move` closure that changes what it captured keeps the change from call to call (`let mut inc = move || { c += 1; c };` gives 1, then 2). Before, each call changed a copy.
+- The stack is 1 MiB, as Rust's is on wasm32 (it was 64 KiB, so a `[u64; 4096]` passed by value overflowed it). An overflow says `stack overflow: the calls go too deep, or their values are too big` instead of `out-of-bounds memory access`, and the stack is put back after any trap, so a mod's next call starts with all of it.
 - Security: in the browser, a module whose allocator called the host while `format!` stored its text (a program out of memory, or a made-up `.wasm` mod on purpose) made the runtime panic, which stopped the game's own WebAssembly. The allocator now runs with the runtime's state released, as `catch_unwind`'s closure already did.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
@@ -7544,7 +7564,7 @@ fn nested(pair: (Option<u8>, Result<u8, String>)) {
 
 Page: https://oxeon.dev/examples/traits-generics/
 
-Status: Partly works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Not yet: returning `impl Trait` (`evens`).
+Status: Works today. Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Returning `impl Trait` (`evens`) works too.
 
 A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
 
@@ -7706,7 +7726,7 @@ impl Drop for Guard {
 
 Page: https://oxeon.dev/examples/closures-iterators/
 
-Status: Partly works today. Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Iterator chains such as `map(..).collect()` and `String` work too. Not yet: returning `impl Fn` (`make_multiplier`), and `closures`, which takes apart a value of a type a closure can't bind yet.
+Status: Works today. Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Iterator chains such as `map(..).collect()` and `String` work too, and so do returning `impl Fn` (`make_multiplier`) and `Box<dyn FnMut()>` (`boxed_callbacks`).
 
 Closures capture variables from their surroundings. `add_offset` borrows `offset`, `bump` borrows `count` mutably, and a `move` closure takes ownership of what it captures.
 

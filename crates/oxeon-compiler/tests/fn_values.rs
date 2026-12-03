@@ -173,3 +173,165 @@ fn main() {
         ]
     );
 }
+
+/// `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called through their
+/// method table, behind a `Box` or a reference: a returned one (`f()()`),
+/// in a `Vec`, a field or a `HashMap`.
+#[test]
+fn dyn_fn_values_are_called() {
+    assert_eq!(
+        run(r#"
+use std::collections::HashMap;
+fn adder(n: i32) -> Box<dyn Fn(i32) -> i32> { Box::new(move |x| x + n) }
+fn apply(f: &dyn Fn(i32) -> i32, x: i32) -> i32 { f(x) }
+fn twice(f: &mut dyn FnMut()) { f(); f(); }
+struct Button { label: String, on_click: Box<dyn Fn(&str) -> String> }
+fn main() {
+    println!("{}", adder(2)(3));
+    let fs: Vec<Box<dyn Fn(i32) -> i32>> = vec![adder(1), Box::new(|x| x * 10), adder(-5)];
+    let total: i32 = fs.iter().map(|f| f(4)).sum();
+    println!("{} {}", total, fs[1](2));
+    let k = 7;
+    println!("{}", apply(&|x| x * k, 3));
+    let mut count = 0;
+    twice(&mut || count += 1);
+    println!("{}", count);
+    let mut c = 0;
+    let mut inc: Box<dyn FnMut() -> i32> = Box::new(move || { c += 1; c });
+    inc();
+    println!("{}", inc());
+    let b = Button { label: String::from("ok"), on_click: Box::new(|who| format!("clicked by {}", who)) };
+    println!("{}: {}", b.label, (b.on_click)("me"));
+    let mut ops: HashMap<&str, Box<dyn Fn(f64, f64) -> f64>> = HashMap::new();
+    ops.insert("add", Box::new(|a, b| a + b));
+    ops.insert("mul", Box::new(|a, b| a * b));
+    println!("{} {}", ops["add"](2.0, 3.0), ops.get("mul").unwrap()(2.0, 3.0));
+    let once: Box<dyn FnOnce() -> String> = Box::new(|| String::from("once"));
+    println!("{}", once());
+}
+"#),
+        concat!(
+            "5\n",
+            "44 20\n",
+            "21\n",
+            "2\n",
+            "2\n",
+            "ok: clicked by me\n",
+            "5 6\n",
+            "once\n",
+        )
+    );
+    let e = errors("fn main() { let f: Box<dyn Fn(i32) -> i32> = Box::new(|x: u8| x); }\n");
+    assert!(e.iter().any(|m| m.contains("mismatched types")), "{e:?}");
+}
+
+/// `impl Trait` in a parameter is a type parameter of its own, bounded by
+/// the trait (`impl Display`, `impl Fn(i32) -> i32`, `&mut impl FnMut(u8)`,
+/// `impl Iterator<Item = u32>`, `&[impl AsRef<str>]`), in functions, methods
+/// and traits.
+#[test]
+fn impl_trait_parameters() {
+    assert_eq!(
+        run(r#"
+use std::fmt::Display;
+fn show(x: impl Display) -> String { format!("<{}>", x) }
+fn both(a: impl Display, b: impl Display) -> String { format!("{} {}", a, b) }
+fn ap(f: impl Fn(i32) -> i32) -> i32 { f(1) }
+fn each(f: &mut impl FnMut(u8)) { f(1); f(2); }
+fn total(items: impl Iterator<Item = u32>) -> u32 { items.sum() }
+fn lens(v: &[impl AsRef<str>]) -> usize { v.iter().map(|s| s.as_ref().len()).sum() }
+struct P;
+impl P { fn tell(&self, x: impl Display) -> String { format!("P {}", x) } }
+fn main() {
+    println!("{} {} {}", show(3), show("s"), both(1.5, 'c'));
+    let k = 10;
+    println!("{}", ap(|x| x + k));
+    let mut seen = Vec::new();
+    each(&mut |x| seen.push(x));
+    println!("{:?}", seen);
+    println!("{}", total(vec![1u32, 2, 3].into_iter()));
+    println!("{}", total((1..4).map(|x| x * 2)));
+    println!("{}", lens(&["ab", "c"]));
+    println!("{}", P.tell(7));
+}
+"#),
+        concat!(
+            "<3> <s> 1.5 c\n",
+            "11\n",
+            "[1, 2]\n",
+            "6\n",
+            "12\n",
+            "3\n",
+            "P 7\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+use std::fmt::Display;
+trait Log { fn log(&self, x: impl Display) -> String; fn twice(&self, a: impl Display, b: impl Display) -> String { format!("{}{}", self.log(a), self.log(b)) } }
+struct L;
+impl Log for L { fn log(&self, x: impl Display) -> String { format!("[{}]", x) } }
+fn main() { println!("{}", L.twice(1, "two")); }
+"#),
+        "[1][two]\n"
+    );
+    let e = errors(
+        "use std::fmt::Display;\nstruct V;\nfn show(x: impl Display) -> String { format!(\"{}\", x) }\nfn main() { show(V); }\n",
+    );
+    assert_eq!(e, ["the trait `Display` isn't implemented for `V`"]);
+}
+
+/// `-> impl Trait` is the type the body returns: a closure (`impl Fn`,
+/// `impl FnMut` keeping its state), an iterator chain, one built on
+/// another, generic, and from a method. A `FnMut` closure changes itself,
+/// not a copy.
+#[test]
+fn impl_trait_returns() {
+    assert_eq!(
+        run(r#"
+use std::fmt::Display;
+fn adder(n: i32) -> impl Fn(i32) -> i32 { move |x| x + n }
+fn shout(s: &str) -> impl Display { s.to_uppercase() }
+fn evens(limit: u32) -> impl Iterator<Item = u32> { (0..limit).filter(|x| x % 2 == 0) }
+fn doubled(limit: u32) -> impl Iterator<Item = u32> { evens(limit).map(|x| x * 2) }
+fn counter() -> impl FnMut() -> u32 { let mut c = 0; move || { c += 1; c } }
+fn pick<T: Clone>(v: &[T]) -> impl Iterator<Item = T> + '_ { v.iter().cloned() }
+struct Bag { items: Vec<String> }
+impl Bag { fn names(&self) -> impl Iterator<Item = &String> { self.items.iter() } }
+fn main() {
+    println!("{}", adder(2)(3));
+    let f = adder(10);
+    println!("{} {}", f(1), f(2));
+    println!("{}", shout("hey"));
+    println!("{:?}", evens(10).collect::<Vec<_>>());
+    println!("{}", doubled(10).sum::<u32>());
+    let mut c = counter();
+    c();
+    println!("{}", c());
+    let v: Vec<String> = pick(&[String::from("a"), String::from("b")]).collect();
+    println!("{:?}", v);
+    let b = Bag { items: vec![String::from("x"), String::from("y")] };
+    for n in b.names() { print!("{} ", n); }
+    println!();
+    println!("{}", evens(7).count());
+}
+"#),
+        concat!(
+            "5\n",
+            "11 12\n",
+            "HEY\n",
+            "[0, 2, 4, 6, 8]\n",
+            "40\n",
+            "2\n",
+            "[\"a\", \"b\"]\n",
+            "x y \n",
+            "4\n",
+        )
+    );
+    assert_eq!(
+        run(
+            "fn main() { let mut c = 0; let mut inc = move || { c += 1; c }; inc(); println!(\"{} {}\", inc(), c); }\n"
+        ),
+        "2 0\n"
+    );
+}

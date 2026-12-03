@@ -261,7 +261,18 @@ impl ModInstance {
             .and_then(|f| f.dyn_into().ok())
             .ok_or_else(missing)?;
         let js_args: Array = args.iter().map(|a| to_js(*a)).collect();
+        let stack = self.global_i32(crate::STACK_GLOBAL);
         let result = func.apply(&JsValue::NULL, &js_args);
+        // A trap leaves the stack where it was: back to where the call
+        // started, for the next call.
+        let overflowed = result.is_err()
+            && stack.is_some()
+            && self
+                .global_i32(crate::STACK_GLOBAL)
+                .is_some_and(|sp| sp < 0);
+        if let (Err(_), Some(sp)) = (&result, stack) {
+            self.set_global_i32(crate::STACK_GLOBAL, sp);
+        }
         if let Some(error) = self.state.borrow_mut().error.take() {
             return Err(RuntimeError::Trap(error));
         }
@@ -276,6 +287,8 @@ impl ModInstance {
                     RuntimeError::OutOfFuel
                 } else if let Some(bytes) = out_of_memory {
                     RuntimeError::OutOfMemory(bytes)
+                } else if overflowed {
+                    RuntimeError::Trap(crate::STACK_OVERFLOW.to_owned())
                 } else {
                     RuntimeError::Trap(crate::trap_message(&message(&e)))
                 });

@@ -145,7 +145,7 @@ impl<'a> LayoutCx<'a> {
             Ty::Unit | Ty::Never => Class::None,
             // `&dyn Trait`: the data pointer and the method table index.
             // `&str` and `&[T]`: the address and the length.
-            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_) | Ty::Str | Ty::Slice(_)) => {
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(..) | Ty::Str | Ty::Slice(_)) => {
                 Class::Memory(self.layout(ty)?)
             }
             Ty::Ref(_, inner) => {
@@ -207,7 +207,7 @@ impl<'a> LayoutCx<'a> {
                     shape: Shape::Struct(fields),
                 })
             }
-            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(_)) => {
+            Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Dyn(..)) => {
                 let fields = vec![
                     ("data".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),
                     ("vtable".to_owned(), Ty::Int(oxeon_types::IntTy::U32)),

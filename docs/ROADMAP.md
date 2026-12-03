@@ -246,8 +246,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
 - [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
 - [x] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
+- [x] A 1 MiB stack, as Rust's on wasm32 (it was 64 KiB, so a `[u64; 4096]` overflowed it), and an overflow named as one (not an out-of-bounds access) and undone for the host's next call
+- [ ] Arrays of more than 65536 elements (`[u8; 100_000]`): an array is laid out element by element
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
-- [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks
@@ -278,7 +279,12 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::env`, `std::io::{stdin, stdout, stderr}`, `std::time::{Instant, SystemTime}`
 - [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
 - [x] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`; `str` compares with `OsStr` and `OsString` both ways
-- [ ] Calling a `Box<dyn Fn>` a function returned (`f()()`)
+- [x] Calling `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values behind a `Box` or a reference (`f()()` on a returned `Box<dyn Fn>`, `fs[i](x)`), through their method table; `dyn Fn(A) -> R` keeps its signature
+- [x] A `Box<dyn Trait>` dropping its value (and freeing it): a drop slot in the method table
+- [x] `impl Trait` in arguments (`f: impl Fn(i32) -> i32`, `x: impl Display`, `&mut impl FnMut(u8)`), as an anonymous type parameter
+- [x] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
+- [ ] Closures dropping what they capture by value: a `Fn` or `FnMut` call borrows the closure, a `FnOnce` call (whose body moves a capture out) consumes it
+- [ ] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`)
 - [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)

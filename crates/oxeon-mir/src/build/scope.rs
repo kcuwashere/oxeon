@@ -151,13 +151,33 @@ impl Builder<'_> {
                     );
                 }
             }
+            // A `Box<dyn Trait>`: through its method table, which knows the
+            // type behind it.
+            Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => {
+                let Ty::Dyn(trait_def, _) = **inner else {
+                    unreachable!("matched above")
+                };
+                let mut boxed = value.clone();
+                boxed.projection.push(Projection::Deref);
+                let r = self.rvalue_temp(Ty::Ref(true, inner.clone()), Rvalue::Ref(true, boxed));
+                let dest = self.temp(Ty::Unit);
+                let target = self.new_block();
+                self.terminate(Terminator::CallDyn {
+                    trait_def,
+                    method: crate::DYN_DROP,
+                    args: vec![r],
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+            }
             Ty::Box(inner) => {
                 let mut boxed = value.clone();
                 boxed.projection.push(Projection::Deref);
                 drop_part(self, boxed, (**inner).clone());
                 // Then its block (one of `dyn Trait`, whose size isn't
                 // known here, is left to the call's end).
-                if !matches!(**inner, Ty::Dyn(_))
+                if !matches!(**inner, Ty::Dyn(..))
                     && let Some(free) = self.res.lang(LangItem::BoxFree)
                 {
                     // The box's own address (a box is laid out as one).

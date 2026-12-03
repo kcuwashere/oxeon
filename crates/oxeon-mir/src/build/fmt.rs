@@ -219,8 +219,8 @@ impl Builder<'_> {
             }
             // `&dyn Error` or `Box<dyn Error>`: the text its method table's
             // `__display` (or `__debug`) gives.
-            Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(_)) => {
-                let Ty::Dyn(trait_def) = **inner else {
+            Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => {
+                let Ty::Dyn(trait_def, _) = **inner else {
                     unreachable!()
                 };
                 let name = oxeon_types::dyn_text_method(spec.kind);
@@ -230,7 +230,15 @@ impl Builder<'_> {
                     .and_then(|ms| ms.iter().position(|m| self.res.def(*m).name == name))
                     .ok_or("logs a `dyn` value whose trait has no text for it")?;
                 let receiver = self.temp(Ty::Ref(false, inner.clone()));
-                self.assign(Place::local(receiver), Rvalue::Use(Operand::Copy(place)));
+                // A box is borrowed (`&*b`), not moved.
+                let rv = if matches!(ty, Ty::Box(_)) {
+                    let mut p = place;
+                    p.projection.push(Projection::Deref);
+                    Rvalue::Ref(false, p)
+                } else {
+                    Rvalue::Use(Operand::Copy(place))
+                };
+                self.assign(Place::local(receiver), rv);
                 let string_def = self
                     .res
                     .lang(LangItem::String)
@@ -908,7 +916,7 @@ impl Builder<'_> {
             Ty::Ref(_, inner) if matches!(**inner, Ty::Str) => text,
             Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::String) => text,
             Ty::Ref(_, inner) if matches!(**inner, Ty::Slice(_)) => None,
-            Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(_)) => text,
+            Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => text,
             Ty::Ref(_, inner) | Ty::Box(inner) => self.host_fit(inner, debug, in_enum, depth),
             Ty::Unit => Some(Fit::default()),
             Ty::Tuple(ts) => ts.iter().try_fold(Fit::default(), |fit, t| {

@@ -121,8 +121,8 @@ slug = "traits-generics"
 title = "Traits and generics"
 file = "examples/syntax/04_traits_generics.ox"
 summary = "Traits, default methods, associated types, trait bounds, impl Trait and dyn Trait in Oxeon."
-status = "partial"
-works = "Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Not yet: returning `impl Trait` (`evens`)."
+status = "works"
+works = "Traits with default methods, generic functions with trait bounds (monomorphized for each set of type arguments), `&dyn Trait` and `Box<dyn Trait>` compile today. Associated types (`Container`), `String` and slices (`hit_all`) work too, and so does the blanket impl `impl<T: Named> Greeter for T`. Returning `impl Trait` (`evens`) works too."
 body = '''
 A trait declares methods that types implement, and a method can have a default body (`is_dead`). `Container` has an associated type, `Item`, which each implementation chooses.
 
@@ -155,8 +155,8 @@ slug = "closures-iterators"
 title = "Closures and iterators"
 file = "examples/syntax/06_closures_iterators.ox"
 summary = "Closures, move closures, Fn bounds and iterator chains in Oxeon."
-status = "partial"
-works = "Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Iterator chains such as `map(..).collect()` and `String` work too. Not yet: returning `impl Fn` (`make_multiplier`), and `closures`, which takes apart a value of a type a closure can't bind yet."
+status = "works"
+works = "Closures that capture by reference (`add_offset`, `bump`) or with `move` work today, called directly or through `Fn`, `FnMut` and `FnOnce` bounds, so `apply` compiles. Iterator chains such as `map(..).collect()` and `String` work too, and so do returning `impl Fn` (`make_multiplier`) and `Box<dyn FnMut()>` (`boxed_callbacks`)."
 body = '''
 Closures capture variables from their surroundings. `add_offset` borrows `offset`, `bump` borrows `count` mutably, and a `move` closure takes ownership of what it captures.
 

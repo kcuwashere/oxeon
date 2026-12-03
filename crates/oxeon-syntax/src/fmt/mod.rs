@@ -55,7 +55,7 @@ pub fn format(source: &str) -> Result<String, FormatError> {
 fn format_checked(
     source: &str,
 ) -> Result<(String, Vec<(T, Span)>, Vec<(T, Span)>, Vec<(usize, usize)>), FormatError> {
-    let parsed = crate::parse(source);
+    let parsed = crate::parse_as_written(source);
     if !parsed.diagnostics.is_empty() {
         return Err(FormatError::Syntax);
     }
