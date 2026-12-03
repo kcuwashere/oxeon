@@ -1233,10 +1233,11 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 - `x.into()` works through a bound in generic code (`fn widen<T: Into<i64>>(x: T) -> i64 { x.into() }`, or `where I::Item: Into<i64>`): each use calls the target's `from` for its type. A type with `impl From<C> for i64` satisfies `C: Into<i64>`.
 - `DoubleEndedIterator` and `ExactSizeIterator` are subtraits of `Iterator`, as in Rust: `I: DoubleEndedIterator` is enough for `next` and `next_back`.
 - Blanket implementations: `impl<T: Display> Shout for T` gives `shout` to every type that meets the bound, numbers, `str` and your own types alike, and those types then meet `S: Shout` bounds. A type's own impl beside a blanket one (for a type the bound doesn't cover) is the one called, as in Rust.
+- `impl Trait` in a parameter (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`) is a type parameter of its own, bounded by the trait, as in Rust.
 
 ### Not yet
 
-`impl Trait` is planned.
+`impl Trait` in a return type is planned.
 
 ## Standard library
 
@@ -1248,7 +1249,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 176 everyday uses of Rust's standard library, **173 work** today. The test suite checks each one, so this table is always current:
+Of 177 everyday uses of Rust's standard library, **174 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1264,7 +1265,7 @@ Of 176 everyday uses of Rust's standard library, **173 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 5 of 5 |
-| `Default` and other traits | 12 of 14 |
+| `Default` and other traits | 13 of 15 |
 | `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2520,6 +2521,8 @@ Merged, not yet released:
 - Type arguments on a type's path are the impl's: `W::<u8>::make()` makes a `W<u8>`, and `Vec::<u32>::with_capacity(4)` needs nothing else to know its type.
 - `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.
 - A `Box<dyn Trait>` (`Box<dyn Error>`, `Box<dyn Fn()>`) drops its value when it's dropped, and gives back its block. Before, neither happened: what it held stayed until the call ended. Printing a `Box<dyn Error>` no longer counts as moving it, so it's dropped afterwards too.
+- `impl Trait` in a function's parameters (`fn show(x: impl Display)`, `f: impl Fn(i32) -> i32`, `items: impl Iterator<Item = u32>`, `&[impl AsRef<str>]`), in functions, methods and traits: each is a type parameter of its own, bounded by the trait, as in Rust. Before, such a function didn't compile.
+- A closure passed as `&mut |x| ..` to a parameter `&mut F` with an `F: FnMut(u8)` bound takes the bound's parameter types.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.

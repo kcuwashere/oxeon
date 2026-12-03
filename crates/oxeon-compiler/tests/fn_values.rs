@@ -224,3 +224,59 @@ fn main() {
     let e = errors("fn main() { let f: Box<dyn Fn(i32) -> i32> = Box::new(|x: u8| x); }\n");
     assert!(e.iter().any(|m| m.contains("mismatched types")), "{e:?}");
 }
+
+/// `impl Trait` in a parameter is a type parameter of its own, bounded by
+/// the trait (`impl Display`, `impl Fn(i32) -> i32`, `&mut impl FnMut(u8)`,
+/// `impl Iterator<Item = u32>`, `&[impl AsRef<str>]`), in functions, methods
+/// and traits.
+#[test]
+fn impl_trait_parameters() {
+    assert_eq!(
+        run(r#"
+use std::fmt::Display;
+fn show(x: impl Display) -> String { format!("<{}>", x) }
+fn both(a: impl Display, b: impl Display) -> String { format!("{} {}", a, b) }
+fn ap(f: impl Fn(i32) -> i32) -> i32 { f(1) }
+fn each(f: &mut impl FnMut(u8)) { f(1); f(2); }
+fn total(items: impl Iterator<Item = u32>) -> u32 { items.sum() }
+fn lens(v: &[impl AsRef<str>]) -> usize { v.iter().map(|s| s.as_ref().len()).sum() }
+struct P;
+impl P { fn tell(&self, x: impl Display) -> String { format!("P {}", x) } }
+fn main() {
+    println!("{} {} {}", show(3), show("s"), both(1.5, 'c'));
+    let k = 10;
+    println!("{}", ap(|x| x + k));
+    let mut seen = Vec::new();
+    each(&mut |x| seen.push(x));
+    println!("{:?}", seen);
+    println!("{}", total(vec![1u32, 2, 3].into_iter()));
+    println!("{}", total((1..4).map(|x| x * 2)));
+    println!("{}", lens(&["ab", "c"]));
+    println!("{}", P.tell(7));
+}
+"#),
+        concat!(
+            "<3> <s> 1.5 c\n",
+            "11\n",
+            "[1, 2]\n",
+            "6\n",
+            "12\n",
+            "3\n",
+            "P 7\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+use std::fmt::Display;
+trait Log { fn log(&self, x: impl Display) -> String; fn twice(&self, a: impl Display, b: impl Display) -> String { format!("{}{}", self.log(a), self.log(b)) } }
+struct L;
+impl Log for L { fn log(&self, x: impl Display) -> String { format!("[{}]", x) } }
+fn main() { println!("{}", L.twice(1, "two")); }
+"#),
+        "[1][two]\n"
+    );
+    let e = errors(
+        "use std::fmt::Display;\nstruct V;\nfn show(x: impl Display) -> String { format!(\"{}\", x) }\nfn main() { show(V); }\n",
+    );
+    assert_eq!(e, ["the trait `Display` isn't implemented for `V`"]);
+}
