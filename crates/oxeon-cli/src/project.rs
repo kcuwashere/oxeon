@@ -358,6 +358,13 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
                 config,
                 log_sites: compiled.log_sites.clone(),
                 grants: crate::grants_from(table, &Default::default()),
+                frames: match frames_of(p, compiled) {
+                    Ok(frames) => frames,
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return false;
+                    }
+                },
             };
             let runner = runner.as_ref().expect("a runner for executables");
             if matches!(runner, crate::standalone::Runner::Oxeon(_)) && !noted {
@@ -445,18 +452,64 @@ pub fn run(
         .parent()
         .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
     let os = grants.os_grants(&project.packages[index].name, program_args, &base);
+    // Its `[run]`, with the options' rate and count instead of its own.
+    let run = project.packages[index].manifest.run.as_ref();
+    if let Err(message) = frames_of(&project.packages[index], &compiled) {
+        eprintln!("error: {message}");
+        return ExitCode::FAILURE;
+    }
+    let frames = crate::FrameArgs {
+        frames: frames.frames.or(run.and_then(|r| r.frames)),
+        fps: frames.fps.or(run.and_then(|r| r.fps)),
+        always: run.is_some(),
+    };
     match crate::run(
         &compiled,
-        "main",
+        run.map_or("main", |r| r.function()),
         &[],
         config,
         Some(&os),
         sandbox.stats,
-        frames,
+        &frames,
     ) {
         Ok(_) => ExitCode::SUCCESS,
         Err(stop) => stop.report("error: ", 1),
     }
+}
+
+/// Package `p`'s `[run]`, for its program `compiled`: its function, which
+/// takes nothing or the frame number.
+fn frames_of(
+    p: &oxeon_package::PackageInfo,
+    compiled: &oxeon_compiler::Compiled,
+) -> Result<Option<oxeon_standalone::Frames>, String> {
+    let Some(run) = &p.manifest.run else {
+        return Ok(None);
+    };
+    let name = run.function();
+    let Some(f) = compiled.functions.iter().find(|f| f.name == name) else {
+        return Err(format!(
+            "`{}`: `[run] function` is `{name}`, which isn't a compiled function of its program",
+            shown(&p.manifest_path())
+        ));
+    };
+    let frame_param = match &f.params[..] {
+        [] => None,
+        [ty] if crate::is_integer(ty) => Some(ty.clone()),
+        _ => {
+            return Err(format!(
+                "`{}`: `[run] function` `{name}` takes ({}): a frame's function takes nothing, or the frame number (an integer)",
+                shown(&p.manifest_path()),
+                f.params.join(", ")
+            ));
+        }
+    };
+    Ok(Some(oxeon_standalone::Frames {
+        function: name.to_owned(),
+        frame_param,
+        fps: run.fps,
+        count: run.frames,
+    }))
 }
 
 /// Package `index`'s `[sandbox]`, or the workspace's if it has none, and

@@ -1,0 +1,5 @@
+- `[run]` in `Oxeon.toml` (`function`, `fps`, `frames`): a program that runs frame after frame, as `oxeon run --frames` and `--fps` do, for `oxeon run` and for the executables `oxeon build` makes; `oxeon inspect` shows it, and Ctrl-C stops it between frames. Executables' payload format is 5.
+- `std::thread::sleep`, with the `clock` capability, as precise as Rust's (a 1 ms sleep takes about 1.05 ms).
+- `std`'s calls into the operating system (the clocks, arguments, files, directories, input and output) free their buffers: a long-running program that asks the time or reads files again and again no longer grows.
+- A new reference program, `examples/programs/service`: a service that ticks, keeps its clients and jobs in `Rc`, `Weak` and `RefCell`, and moves 198 MB through 4 MiB in 40,000 ticks, printing what rustc's build prints.
+- `oxeon fmt` puts a format macro's arguments on one line only when each is simple (a name, a literal, a field), and doesn't join a short root to its chain after `x = `, as rustfmt does.

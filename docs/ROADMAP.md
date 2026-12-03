@@ -218,14 +218,14 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A runner binary without the compiler for `oxeon build` (`oxeon-standalone`), carrying Wasmtime's ahead-of-time compiled code so programs start without compiling
 - [ ] `include_str!` and `include_bytes!` (files of the package)
 - [x] Long-running programs: `fuel = "unlimited"` (and `--fuel unlimited`) for programs, never mods; `fuel = 0` refused
-- [ ] `[run]` frame loops (`function`, `fps`) in executables
+- [x] `[run]` frame loops (`function`, `fps`, `frames`) in `Oxeon.toml`, for `oxeon run` and in executables (payload format 5), shown by `oxeon inspect`, with Ctrl-C between frames
 - [ ] `oxeon build --target <triple>`, with each release's runners downloaded and checked against its checksums
 - [ ] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
 - [ ] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode)
 - [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
-- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, and libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, done; an HTTP client, a chat server, a service, a terminal game and a Bevy game to come
+- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, and libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, done; an HTTP client, a chat server, a service, a terminal game and a Bevy game to come
 - [ ] Backtraces on panic (function names and lines), and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
@@ -278,6 +278,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Pure `std`: `std::io`'s traits (`Read`, `Write`, `BufRead`), `io::Error`, `Cursor`
 - [x] WASI for programs (`wasmtime-wasi`, Preview 1 for core modules), with `args`, `env`, `stdin` and `clock` granted in `[sandbox]` or by `oxeon run`'s options, kept by built executables, and checked when a module loads
 - [x] `std::env`, `std::io::{stdin, stdout, stderr}`, `std::time::{Instant, SystemTime}`
+- [x] `std::thread::sleep` (WASI's `poll_oneoff`, the host sleeping the thread: as long as Rust's sleep), and the buffers `std`'s calls to the operating system use freed after each call
 - [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
 - [x] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`; `str` compares with `OsStr` and `OsString` both ways
 - [x] Calling `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values behind a `Box` or a reference (`f()()` on a returned `Box<dyn Fn>`, `fs[i](x)`), through their method table; `dyn Fn(A) -> R` keeps its signature

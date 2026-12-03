@@ -141,6 +141,32 @@ fn main() {
 }
 "#;
 
+/// A `[run]` frame: some work and a line each. A frame uses about 420,000
+/// fuel, so the `frames` case's three only fit their 1,000,000 because each
+/// frame gets its own.
+const FRAMES: &str = r#"fn main() {
+    println!("main isn't called");
+}
+
+fn frame(n: u64) {
+    let mut total = 0u64;
+    for i in 0..20000u64 {
+        total += i % 7;
+    }
+    let v: Vec<u64> = (0..n).collect();
+    println!("frame {} {:?} {}", n, v, total);
+    if n == 3 {
+        std::process::exit(3);
+    }
+}
+
+fn tick() {
+    println!("tick");
+    let none: Option<u8> = None;
+    none.expect("nothing to tick");
+}
+"#;
+
 /// Each case: its name, sandbox, program, files, arguments and input.
 #[allow(clippy::type_complexity)]
 const CASES: &[(&str, &str, &str, &[(&str, &str)], &[&str], &str)] = &[
@@ -208,6 +234,32 @@ const CASES: &[(&str, &str, &str, &[(&str, &str)], &[&str], &str)] = &[
         "",
     ),
     ("long-running", "fuel = \"unlimited\"\n", LONG, &[], &[], ""),
+    // `[run]`: three frames, 200 a second, each with its own fuel.
+    (
+        "frames",
+        "fuel = 1_000_000\n\n[run]\nfunction = \"frame\"\nfps = 200\nframes = 3\n",
+        FRAMES,
+        &[],
+        &[],
+        "",
+    ),
+    // Until the program exits, or a frame fails.
+    (
+        "frames-exit",
+        "[run]\nfunction = \"frame\"\n",
+        FRAMES,
+        &[],
+        &[],
+        "",
+    ),
+    (
+        "frames-panic",
+        "[run]\nfunction = \"tick\"\nfps = 100\n",
+        FRAMES,
+        &[],
+        &[],
+        "",
+    ),
 ];
 
 /// What each case gives, run on the runner (or the copy of `oxeon`).
@@ -262,6 +314,29 @@ fn expected(name: &str, (code, out, err): &Ran) {
             (&Some(1), "before\n", "Error: \"no\"\n")
         ),
         "long-running" => assert_eq!((code, out.as_str()), (&Some(0), "88890\n"), "{err}"),
+        "frames" => assert_eq!(
+            (code, out.as_str()),
+            (
+                &Some(0),
+                "frame 0 [] 59997\nframe 1 [0] 59997\nframe 2 [0, 1] 59997\n"
+            ),
+            "{err}"
+        ),
+        "frames-exit" => assert_eq!(
+            (code, out.as_str()),
+            (
+                &Some(3),
+                "frame 0 [] 59997\nframe 1 [0] 59997\nframe 2 [0, 1] 59997\nframe 3 [0, 1, 2] 59997\n"
+            ),
+            "{err}"
+        ),
+        "frames-panic" => {
+            assert_eq!((code, out.as_str()), (&Some(101), "tick\n"), "{err}");
+            assert!(
+                err.starts_with("app: frame 0: ") && err.contains("nothing to tick"),
+                "{err}"
+            );
+        }
         _ => unreachable!(),
     }
 }
@@ -437,4 +512,47 @@ fn inspect_shows_the_program_and_its_sandbox() {
             format!("oxeon-standalone {version}, without a program\n")
         );
     }
+}
+
+/// `[run]`'s function is checked when the program is built, and `oxeon
+/// inspect` says how its frames run.
+#[test]
+fn frame_loops_are_checked_and_shown() {
+    let d = Fresh::new("frames");
+    let oxeon = PathBuf::from(env!("CARGO_BIN_EXE_oxeon"));
+    let build = |run: &str| {
+        let pkg = package(&d.0, "app", &format!("\n[run]\n{run}"), FRAMES, &[]);
+        let out = output(Command::new(&oxeon).current_dir(&pkg).arg("build"));
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+            pkg,
+        )
+    };
+    let (ok, err, _) = build("function = \"nope\"\n");
+    assert!(
+        !ok && err.contains("`[run] function` is `nope`, which isn't a compiled function"),
+        "{err}"
+    );
+    let (ok, err, _) = build("function = \"frame\"\nfps = 2000\n");
+    assert!(!ok && err.contains("from more than 0 to 1000"), "{err}");
+    let (ok, err, pkg) = build("function = \"frame\"\nfps = 30\n");
+    assert!(ok, "{err}");
+    let exe = pkg.join(format!("target/app{}", std::env::consts::EXE_SUFFIX));
+    let out = output(Command::new(&oxeon).arg("inspect").arg(&exe));
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        shown.contains("runs:     `frame` 30 times a second, until it's stopped\n"),
+        "{shown}"
+    );
+    // `oxeon run` runs the frames too, with its options' count.
+    let out = output(
+        Command::new(&oxeon)
+            .current_dir(&pkg)
+            .args(["run", "--frames", "2"]),
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "frame 0 [] 59997\nframe 1 [0] 59997\n"
+    );
 }

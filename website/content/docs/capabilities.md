@@ -60,7 +60,7 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 `fuel = "unlimited"` (or `--fuel unlimited`) is for programs that run until they're done: a server, a service, a long computation. Such a program's memory comes from a free-list allocator, which reuses what's freed in any order and is kept from call to call, in place of the per-call arena (where only the last block freed is reused). `fuel = 0` is refused. Mods don't read `[sandbox]`: their limits are the game's.
 
-`--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used.
+`--frames N` and `--fps RATE` call the function again and again (until Ctrl-C, with only `--fps`). Each call gets the whole fuel budget and a fresh heap, as each system call of a mod does; a function that takes one more integer than the arguments given gets the frame number. `--stats` then prints the most fuel one frame used. A package can write them down in `[run]` (`function`, `fps`, `frames`), for `oxeon run` and its executable ([Frame loops](/docs/latest/packages/#frame-loops)).
 
 ## The operating system, for programs
 
@@ -71,7 +71,7 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `args` | the program's arguments, `std::env::args()` (`oxeon run prog.ox -- a b`, or a built executable's command line); without it, only its name |
 | `env = ["HOME", ..]` | those environment variables, `std::env::var` (`--env HOME`) |
 | `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
-| `clock` | `std::time::Instant` and `SystemTime` |
+| `clock` | `std::time::Instant` and `SystemTime`, and `std::thread::sleep` |
 | `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder) |
 
 Output (`print!`, `std::io::stdout()`, `stderr()`) is always there.

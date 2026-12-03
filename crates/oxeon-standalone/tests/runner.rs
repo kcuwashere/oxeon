@@ -31,6 +31,7 @@ fn payload(src: &str) -> Payload {
             os: vec!["args".to_owned()],
             ..ProgramGrants::default()
         },
+        frames: None,
     }
 }
 

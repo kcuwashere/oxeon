@@ -59,6 +59,46 @@ const CASES: &[Case] = &[
         stdout: "",
         status: 1,
     },
+    // 3000 ticks without sleeping: 15 MB of jobs through its 4 MiB.
+    Case {
+        program: "service",
+        args: &["3000", "0"],
+        stdin: "",
+        stdout: "tick 250: 0 queued, 8 clients, 470 done (1218004 bytes), 18 closed
+tick 500: 0 queued, 8 clients, 988 done (2558982 bytes), 45 closed
+tick 750: 0 queued, 6 clients, 1468 done (3788032 bytes), 72 closed
+tick 1000: 4 queued, 8 clients, 1948 done (5035591 bytes), 93 closed
+tick 1250: 0 queued, 8 clients, 2401 done (6203066 bytes), 116 closed
+tick 1500: 0 queued, 6 clients, 2906 done (7497949 bytes), 143 closed
+tick 1750: 0 queued, 7 clients, 3412 done (8803900 bytes), 166 closed
+tick 2000: 0 queued, 7 clients, 3908 done (10090591 bytes), 193 closed
+tick 2250: 0 queued, 7 clients, 4385 done (11329463 bytes), 216 closed
+tick 2500: 0 queued, 8 clients, 4858 done (12595243 bytes), 241 closed
+tick 2750: 0 queued, 8 clients, 5368 done (13884170 bytes), 265 closed
+tick 3000: 0 queued, 8 clients, 5853 done (15156551 bytes), 288 closed
+done: 5853 jobs, 15156551 bytes, checksum b53a015b887e5d5f, 59 orphaned, 296 clients closed
+ran at least 3000 ticks' time: true
+",
+        status: 0,
+    },
+    // 250 ticks of 1 ms each.
+    Case {
+        program: "service",
+        args: &["250", "1"],
+        stdin: "",
+        stdout: "tick 250: 0 queued, 8 clients, 470 done (1218004 bytes), 18 closed
+done: 470 jobs, 1218004 bytes, checksum a4c44c3a64d01c80, 4 orphaned, 26 clients closed
+ran at least 250 ticks' time: true
+",
+        status: 0,
+    },
+    Case {
+        program: "service",
+        args: &["x"],
+        stdin: "",
+        stdout: "",
+        status: 2,
+    },
 ];
 
 fn programs() -> PathBuf {

@@ -2192,15 +2192,18 @@ pub mod std {
             crate::__write(iov, data as u32);
             crate::__write(iov + 4, len as u32);
             let errno = crate::__wasi_fd_read(fd, iov, 1, iov + 8);
+            let n: u32 = crate::__read(iov + 8);
+            crate::__free(iov, 12, 4);
             if errno != 0 {
+                crate::__free(data, len + 1, 1);
                 return Err(wasi_error(errno));
             }
-            let n: u32 = crate::__read(iov + 8);
             let mut i = 0;
             while i < n as usize {
                 buf[i] = crate::__read(data + i);
                 i += 1;
             }
+            crate::__free(data, len + 1, 1);
             Ok(n as usize)
         }
 
@@ -2217,10 +2220,12 @@ pub mod std {
             crate::__write(iov, data as u32);
             crate::__write(iov + 4, len as u32);
             let errno = crate::__wasi_fd_write(fd, iov, 1, iov + 8);
+            let n: u32 = crate::__read(iov + 8);
+            crate::__free(iov, 12, 4);
+            crate::__free(data, len + 1, 1);
             if errno != 0 {
                 return Err(wasi_error(errno));
             }
-            let n: u32 = crate::__read(iov + 8);
             Ok(n as usize)
         }
 
@@ -2870,13 +2875,16 @@ pub mod std {
             let mut fd = 3;
             loop {
                 let stat = crate::__alloc(8, 4);
-                if crate::__wasi_fd_prestat_get(fd, stat) != 0 {
+                let errno = crate::__wasi_fd_prestat_get(fd, stat);
+                let len: u32 = crate::__read(stat + 4);
+                crate::__free(stat, 8, 4);
+                if errno != 0 {
                     return out;
                 }
-                let len: u32 = crate::__read(stat + 4);
                 let buf = crate::__alloc(len as usize + 1, 1);
                 crate::__wasi_fd_prestat_dir_name(fd, buf, len as usize);
                 let name = crate::String::from(clean(crate::__str_from(buf, len as usize)));
+                crate::__free(buf, len as usize + 1, 1);
                 out.push((fd, name));
                 fd += 1;
             }
@@ -2986,7 +2994,7 @@ pub mod std {
                 }
                 let fdflags: u32 = if self.append { 1 } else { 0 };
                 let out = crate::__alloc(4, 4);
-                check(crate::__wasi_path_open(
+                let errno = crate::__wasi_path_open(
                     dir,
                     1,
                     crate::__str_ptr(rest.as_str()),
@@ -2996,8 +3004,10 @@ pub mod std {
                     rights,
                     fdflags,
                     out,
-                ))?;
+                );
                 let fd: i32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
                 Ok(File { fd: fd })
             }
         }
@@ -3141,9 +3151,11 @@ pub mod std {
         pub fn metadata<P: AsRef<Path>>(path: P) -> io::Result<Metadata> {
             let (dir, rest) = resolve(text(&path))?;
             let stat = crate::__alloc(64, 8);
-            check(crate::__wasi_path_filestat_get(dir, 1, crate::__str_ptr(rest.as_str()), rest.len(), stat))?;
+            let errno = crate::__wasi_path_filestat_get(dir, 1, crate::__str_ptr(rest.as_str()), rest.len(), stat);
             let kind: u8 = crate::__read(stat + 16);
             let size: u64 = crate::__read(stat + 32);
+            crate::__free(stat, 64, 8);
+            check(errno)?;
             Ok(Metadata { kind: kind, size: size })
         }
 
@@ -3231,7 +3243,7 @@ pub mod std {
             let (dir, rest) = resolve(text(&path))?;
             let out = crate::__alloc(4, 4);
             // O_DIRECTORY; rights: fd_readdir and fd_filestat_get.
-            check(crate::__wasi_path_open(
+            let errno = crate::__wasi_path_open(
                 dir,
                 1,
                 crate::__str_ptr(rest.as_str()),
@@ -3241,8 +3253,10 @@ pub mod std {
                 0,
                 0,
                 out,
-            ))?;
+            );
             let fd: i32 = crate::__read(out);
+            crate::__free(out, 4, 4);
+            check(errno)?;
             let mut entries = crate::Vec::new();
             let mut cookie: u64 = 0;
             let mut size: usize = 4096;
@@ -3250,11 +3264,13 @@ pub mod std {
                 let buf = crate::__alloc(size, 8);
                 let used_at = crate::__alloc(4, 4);
                 let errno = crate::__wasi_fd_readdir(fd, buf, size, cookie, used_at);
+                let used: u32 = crate::__read(used_at);
+                crate::__free(used_at, 4, 4);
                 if errno != 0 {
+                    crate::__free(buf, size, 8);
                     crate::__wasi_fd_close(fd);
                     return Err(io::wasi_error(errno));
                 }
-                let used: u32 = crate::__read(used_at);
                 let used = used as usize;
                 // Each entry: its next cookie, inode, name length and kind
                 // (24 bytes), then its name.
@@ -3280,6 +3296,7 @@ pub mod std {
                     whole += 1;
                     at = end;
                 }
+                crate::__free(buf, size, 8);
                 if used < size {
                     break;
                 }
@@ -3896,6 +3913,7 @@ pub mod std {
             }
             let count: u32 = crate::__read(sizes);
             let size: u32 = crate::__read(sizes + 4);
+            crate::__free(sizes, 8, 4);
             let ptrs = crate::__alloc(count as usize * 4 + 4, 4);
             let buf = crate::__alloc(size as usize + 1, 1);
             if argv {
@@ -3910,6 +3928,8 @@ pub mod std {
                 out.push(c_string(p as usize));
                 i += 1;
             }
+            crate::__free(buf, size as usize + 1, 1);
+            crate::__free(ptrs, count as usize * 4 + 4, 4);
             out
         }
 
@@ -4125,7 +4145,9 @@ pub mod std {
         fn clock_nanos(id: u32) -> u64 {
             let out = crate::__alloc(8, 8);
             crate::__wasi_clock_time_get(id, 1, out);
-            crate::__read(out)
+            let nanos: u64 = crate::__read(out);
+            crate::__free(out, 8, 8);
+            nanos
         }
 
         /// A moment, for measuring how long things take (Rust's `Instant`).
@@ -4241,6 +4263,43 @@ pub mod std {
                     write!(f, "{}ns", self.nanos)
                 }
             }
+        }
+    }
+
+    /// The running thread: `sleep`. (Programs have one thread for now:
+    /// docs/THREADS.md.)
+    pub mod thread {
+        use super::time::Duration;
+
+        /// Waits for `dur` at least, as Rust's `thread::sleep` does
+        /// (WASI's `poll_oneoff` on the monotonic clock). Needs the `clock`
+        /// capability.
+        pub fn sleep(dur: Duration) {
+            // Nanoseconds, at most `u64::MAX` (584 years).
+            let nanos = if dur.as_secs() >= 18_446_744_073 {
+                18_446_744_073_709_551_615u64
+            } else {
+                dur.as_secs() * 1_000_000_000 + dur.subsec_nanos() as u64
+            };
+            if nanos == 0 {
+                return;
+            }
+            // One subscription (48 bytes): user data, the tag 0 (a clock),
+            // then the clock's id (1, monotonic), the timeout, its
+            // precision and flags 0 (relative). Its event takes 32 bytes.
+            let sub = crate::__alloc(48, 8);
+            crate::__write(sub, 0u64);
+            crate::__write(sub + 8, 0u64);
+            crate::__write(sub + 16, 1u64);
+            crate::__write(sub + 24, nanos);
+            crate::__write(sub + 32, 0u64);
+            crate::__write(sub + 40, 0u64);
+            let event = crate::__alloc(32, 8);
+            let count = crate::__alloc(4, 4);
+            crate::__wasi_poll_oneoff(sub, event, 1, count);
+            crate::__free(count, 4, 4);
+            crate::__free(event, 32, 8);
+            crate::__free(sub, 48, 8);
         }
     }
 

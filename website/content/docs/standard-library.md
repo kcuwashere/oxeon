@@ -174,6 +174,10 @@ info!("{s:?} {before:?} {cooldown:?}");
 
 `std::io` has Rust's `Read` (`read`, `read_to_end`, `read_to_string`, `read_exact`), `BufRead` (`read_line`, `lines`) and `Write` (`write`, `flush`, `write_all`), `Write` for `Vec<u8>`, `Cursor` over a `Vec<u8>`, `&[u8]` or `String`, and `io::Error` (`new`, `other`, `kind`, `ErrorKind`) with `io::Result`. The program's own input and output and files come with the operating system's part of `std`, for programs. Byte strings (`b"text\n"`, `br"raw"`, any byte with `\xNN`) are `&[u8; N]`, as in Rust. `write!` and `writeln!` write to an `io::Write` too, giving an `io::Result<()>`.
 
+## Time
+
+For programs with the `clock` capability: `std::time::Instant` (`now`, `elapsed`, `duration_since`, `+` and `-`), `SystemTime` (`now`, `duration_since(UNIX_EPOCH)`, `elapsed`) and `std::thread::sleep(Duration)`, which waits as long as Rust's does (a 1 ms sleep takes about 1.05 ms). A program that ticks can sleep in its own loop, or let `[run]` call a function each frame ([Frame loops](/docs/latest/packages/#frame-loops)).
+
 ## Files
 
 For programs, with directories granted in `[sandbox]` (see [Runtime capabilities](/docs/latest/capabilities/)): `std::fs::read_to_string`, `read`, `write` (text or bytes), `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, `metadata` (`is_file`, `is_dir`, `len`) and `exists`; `File::open`, `File::create` and `OpenOptions` (`read`, `write`, `append`, `create`, `truncate`), with `Read`, `Write` and `BufRead`; `io::BufReader` and `BufWriter`. Paths are text (`&str` or `String`): there's no `std::path` yet, nor `read_dir`.

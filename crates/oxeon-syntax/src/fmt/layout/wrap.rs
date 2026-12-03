@@ -408,11 +408,14 @@ impl Layout<'_> {
         }
         let mut children = parts.split_off(1);
         let mut root = parts.pop().expect("a root");
-        // A short root takes the links after it: `self.x`, `a.b()`.
-        while children.len() > 1 && self.flat_nodes(&root).is_some_and(|r| width(&r) <= INDENT) {
+        // A short root takes the links after it: `self.x`, `a.b()`. Short
+        // as rustfmt counts it: within an indent of where its line's
+        // indentation is (so after `x = `, no root is).
+        let short = INDENT.saturating_sub(shape.col.saturating_sub(shape.indent));
+        while children.len() > 1 && self.flat_nodes(&root).is_some_and(|r| width(&r) <= short) {
             root.extend(children.remove(0));
         }
-        if children.len() == 1 && self.flat_nodes(&root).is_some_and(|r| width(&r) <= INDENT) {
+        if children.len() == 1 && self.flat_nodes(&root).is_some_and(|r| width(&r) <= short) {
             return self.seq(nodes, shape);
         }
         let root_text = self.run(&root, Shape { tail: 0, ..shape });

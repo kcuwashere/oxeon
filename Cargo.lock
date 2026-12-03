@@ -2825,6 +2825,7 @@ dependencies = [
 name = "oxeon-standalone"
 version = "0.0.13"
 dependencies = [
+ "ctrlc",
  "oxeon-compiler",
  "oxeon-runtime",
  "oxeon-syntax",

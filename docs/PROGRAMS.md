@@ -34,18 +34,19 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - output streams as it's printed;
   - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
 - **The language** covers most of what programs use: generics, traits (static and `dyn`), closures, iterators, `Option`/`Result` with `?`, `String`, `Vec`, `HashMap`, `Box`, modules and packages with dependencies, and `Drop`.
-- **Running for long:** `fuel = "unlimited"` (never a mod's), with memory from a free-list allocator that reuses what's freed (MEMORY.md step 4).
+- **Running for long:** `fuel = "unlimited"` (never a mod's), with memory from a free-list allocator that reuses what's freed (MEMORY.md step 4); `std::thread::sleep`, as precise as Rust's; and `[run]` frame loops (a function called each frame, at an `fps`) for `oxeon run` and executables, which `oxeon inspect` shows. `std`'s calls into the operating system free their buffers, so a program that asks the time a million times stays in the same memory.
 - **Shared state:** `Rc`, `Weak`, `Arc`, `Cell` and `RefCell`. An `Rc`'s block is freed with its last reference, so a loop that makes and drops `Rc<RefCell<..>>`s doesn't grow memory.
 - **The operating system, as granted:** arguments, the environment, standard input, the clocks, files (`std::fs`, `read_dir`) and `std::path`.
 - **`oxeon inspect <executable>`** (and `OXEON_INSPECT=1 ./program`) says what a built program is without running it or loading its code: its name, the oxeon that built it and the platform its code is for, its runner, and its sandbox (fuel, memory, capabilities, variables and directories).
 - **`oxeon test`** runs `#[test]` functions (`#[cfg(test)]`, `#[ignore]`, `#[should_panic]`, tests returning `Result`), each in an instance of its own in the package's sandbox, and reports them as `cargo test` does.
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
+- **Program 6:** `examples/programs/service/` ticks, sleeping between ticks: it takes jobs from clients (`Rc`, `Weak`, `RefCell`, `Cell`, a `Drop` that counts the clients who leave), works through a `VecDeque` of them and drops each when it's done. Its sandbox gives it unlimited fuel and 4 MiB: 40,000 ticks move 198 MB of jobs through those 4 MiB (the whole process stays at 5.2 MB) and print what rustc's build prints. Built, 1000 ticks of 1 ms take 1.17 s, against 1.12 s for rustc's build.
 - **Program 9:** `examples/programs/semver/` is a library (versions and requirements: parsing, ordering, matching) with ten `#[test]`s, `#[should_panic]`, `#[ignore]` and a test returning `Result` among them. `examples/programs/pick/` picks versions from an index with `semver`, which it depends on from git. Both are also Cargo packages, and `programs.rs` checks that `oxeon test` prints what `cargo test` prints for the same source, with and without the ignored tests, a filter and `--exact`.
 - **Dependencies from git** (`{ git = "..", tag = ".." }`, or a `branch` or `rev`), fetched with the `git` command into `~/.oxeon` and locked to a commit in `Oxeon.lock`, which `oxeon update` moves.
 
 **Missing:**
 
-- **Running for long:** executables' `[run]` frame loops.
+- **Running for long:** panics that unwind (`catch_unwind`, MEMORY.md's open question).
 - **The outside world:** no network or processes yet (STD.md's OS layer).
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
@@ -165,8 +166,8 @@ A built program is a sandbox whose limits are fixed when it's built:
 The reference programs, in the order they can work:
 
 1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code; `oxeon inspect` (done).
-2. **Program 9: tests and packages.** `oxeon test` (done); dependencies from git, then a registry.
-3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics.
+2. **Program 9: tests and packages.** `oxeon test` and dependencies from git (done); then a registry.
+3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell` (done); unwinding panics.
 4. **Programs 4–5: the network and threads.** WASI sockets and HTTP; THREADS.md's `std::thread` and `std::sync`.
 5. **Program 7: the terminal.** Raw terminal input as a capability.
 6. **Cross-platform builds,** with downloaded, checked runners; bundled files.

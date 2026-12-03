@@ -12,6 +12,8 @@ authors.workspace = true
 # No `compiler` feature: this runner only loads code compiled ahead of time.
 oxeon-runtime = { workspace = true, default-features = false, features = ["wasi"] }
 oxeon-syntax.workspace = true
+# Ctrl-C between frames, for programs with `[run]`.
+ctrlc.workspace = true
 
 [dev-dependencies]
 oxeon-compiler.workspace = true

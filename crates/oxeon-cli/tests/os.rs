@@ -219,3 +219,115 @@ fn files_in_the_granted_directories() {
     assert!(!d.join("out/b.txt").exists());
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// Calls into the operating system again and again, each kind more times
+/// than 4 MiB could hold if it kept its buffers.
+const BUSY: &str = r#"use std::io::Write;
+use std::time::Instant;
+fn main() {
+    let start = Instant::now();
+    let mut n = 0u64;
+    for _ in 0..200000 {
+        if start.elapsed().as_secs() < 1000 {
+            n += 1;
+        }
+    }
+    for _ in 0..50000 {
+        n += std::env::args().count() as u64;
+    }
+    let mut file = std::fs::File::create("data/out.txt").unwrap();
+    for _ in 0..100000 {
+        file.write_all(b"x").unwrap();
+    }
+    drop(file);
+    for _ in 0..50000 {
+        n += std::fs::metadata("data/out.txt").unwrap().len() / 100000;
+    }
+    for _ in 0..100 {
+        n += std::fs::read_to_string("data/out.txt").unwrap().len() as u64 / 100000;
+    }
+    for _ in 0..1000 {
+        n += std::fs::read_dir("data").unwrap().count() as u64;
+    }
+    println!("{n}");
+}
+"#;
+
+/// What `std` reads from or writes to the operating system goes through
+/// buffers it frees: a long-running program that keeps asking the time,
+/// its arguments or its files stays in the same memory.
+#[test]
+fn the_operating_system_takes_no_memory_for_good() {
+    let d = std::env::temp_dir().join(format!("oxeon-os-busy-{}", std::process::id()));
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    std::fs::write(d.join("busy.ox"), BUSY).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .current_dir(&d)
+        .args([
+            "run",
+            "busy.ox",
+            "--fuel",
+            "unlimited",
+            "--max-memory",
+            "4MiB",
+        ])
+        .args(["--allow", "clock,log", "--fs-write", "data"])
+        .output()
+        .expect("oxeon runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "301100\n");
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+/// `std::thread::sleep` waits, on the monotonic clock: with the `clock`
+/// capability, and refused before the program runs without it.
+#[test]
+fn sleeping() {
+    let d = std::env::temp_dir().join(format!("oxeon-os-sleep-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("sleep.ox"),
+        "use std::thread;\n\
+         use std::time::{Duration, Instant};\n\
+         fn main() {\n\
+             let start = Instant::now();\n\
+             for i in 0..4 {\n\
+                 thread::sleep(Duration::from_millis(25));\n\
+                 println!(\"tick {i}\");\n\
+             }\n\
+             thread::sleep(Duration::ZERO);\n\
+             println!(\"{}\", start.elapsed() >= Duration::from_millis(100));\n\
+         }\n",
+    )
+    .unwrap();
+    let run = |allow: &str| {
+        Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .current_dir(&d)
+            .args(["run", "sleep.ox", "--allow", allow])
+            .output()
+            .expect("oxeon runs")
+    };
+    let started = std::time::Instant::now();
+    let out = run("clock,log");
+    let took = started.elapsed();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "tick 0\ntick 1\ntick 2\ntick 3\ntrue\n"
+    );
+    assert!(took >= std::time::Duration::from_millis(100), "{took:?}");
+    let out = run("log");
+    assert!(!out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stderr)
+            .contains("`clock`, which it needs for `std::time` and sleeping"),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}

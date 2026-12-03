@@ -109,6 +109,27 @@ pub const TABLES: &[Table] = &[
             },
         ],
     },
+    Table {
+        name: "run",
+        doc: "A program that runs frame after frame, as a game does: `function` is called again and again, `fps` times a second, by `oxeon run` and by the executable `oxeon build` makes. Each frame gets the whole fuel budget, and a fresh heap unless fuel is unlimited. A function that takes one integer gets the frame number. Ctrl-C stops it between frames.",
+        keys: &[
+            Key {
+                name: "function",
+                doc: "The function called each frame: none, or one integer (the frame number, 0, 1, 2, ..), as parameters. Default: `main`.",
+                snippet: "\"${1:frame}\"",
+            },
+            Key {
+                name: "fps",
+                doc: "Frames a second, from more than 0 to 1000. Default: as fast as they run.",
+                snippet: "${1:30}",
+            },
+            Key {
+                name: "frames",
+                doc: "How many frames it runs. Default: until it's stopped (Ctrl-C, or `std::process::exit`).",
+                snippet: "${1:100}",
+            },
+        ],
+    },
 ];
 
 /// A dependency's keys (`name = { path = ".." }`).

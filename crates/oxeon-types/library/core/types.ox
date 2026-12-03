@@ -1094,6 +1094,8 @@ pub fn __wasi_fd_read(fd: i32, iovs: usize, iovs_len: usize, read: usize) -> i32
 #[wasi]
 pub fn __wasi_clock_time_get(id: u32, precision: u64, time: usize) -> i32;
 #[wasi]
+pub fn __wasi_poll_oneoff(subscriptions: usize, events: usize, count: usize, written: usize) -> i32;
+#[wasi]
 pub fn __wasi_fd_prestat_get(fd: i32, prestat: usize) -> i32;
 #[wasi]
 pub fn __wasi_fd_prestat_dir_name(fd: i32, path: usize, len: usize) -> i32;

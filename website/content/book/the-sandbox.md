@@ -64,6 +64,14 @@ oxeon run spinner.ox frame --fps 10      # until Ctrl-C
 oxeon run spinner.ox frame --frames 40   # 40 frames, as fast as they run
 ```
 
+A package writes these down in its `Oxeon.toml`, for `oxeon run` and for the executable `oxeon build` makes:
+
+```toml
+[run]
+function = "frame"
+fps = 10
+```
+
 What a program prints shows as it prints it, frames or not.
 
 ## When a program fails

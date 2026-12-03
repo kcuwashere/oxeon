@@ -1,0 +1,6 @@
+# Runs until it's done: unlimited fuel, with the freeing allocator, in a
+# few MiB, though jobs move many times that through it.
+[sandbox]
+fuel = "unlimited"
+max_memory = "4MiB"
+allow = ["log", "args", "clock"]
