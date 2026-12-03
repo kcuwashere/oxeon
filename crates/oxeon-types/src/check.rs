@@ -446,6 +446,11 @@ pub struct TypeckResults {
     /// expression's span: the method they call (`Add::add` of the type's
     /// impl). Its type arguments are in [`TypeckResults::call_type_args`].
     pub operator_methods: HashMap<Span, DefId>,
+    /// `a == b` and `a != b` that call an `eq` of `a`'s type, by the
+    /// expression's span: an `impl PartialEq<B> for A` (`os_str == "txt"`),
+    /// or the one of several that takes `a`'s own type. It takes `&a` and
+    /// `&b`, behind their references.
+    pub eq_methods: HashMap<Span, DefId>,
     /// Dereferences through `Deref` (`*rc`, or a method called on a
     /// `RefMut<T>` that's `T`'s), by the `*x` expression's span or the
     /// method name's: the types from the outermost to what the last step
@@ -1015,6 +1020,7 @@ struct FnCx<'t, 'a> {
     member_refs: Vec<Reference>,
     call_type_args: Vec<(Span, Vec<Ty>)>,
     operator_methods: Vec<(Span, DefId)>,
+    eq_methods: Vec<(Span, DefId)>,
     overloaded_derefs: Vec<(Span, Vec<Ty>)>,
     io_writes: Vec<(Span, Ty)>,
     /// What closures whose bodies never finish return: `()`, unless the
