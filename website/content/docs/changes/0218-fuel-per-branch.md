@@ -1,1 +1,0 @@
-- Fuel follows the code that runs more closely: a long arm of an `if` charges when it runs, so the code after a loop is no longer charged on each of its turns (a typical program uses about a quarter less).

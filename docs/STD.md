@@ -40,7 +40,7 @@ The survey also found compiler gaps that stop library code:
 - `<T as Trait>::f` doesn't parse in an expression.
 - `impl Trait` works in parameters and returns.
 - Blanket impls work, but the library doesn't use them yet: `ToString` isn't given to every `Display` type, nor `Iterator` to `&mut I`.
-- `Drop` runs (MEMORY.md), but collections don't drop their elements or free memory yet: an `Rc`'s value is dropped with the last `Rc`, its memory kept until the call ends.
+- `Drop` runs (MEMORY.md), and collections drop their elements and free their memory. An `Rc`'s value is dropped with the last `Rc`, but its block isn't freed (it lasts until the call ends, or for good under the free-list allocator); a closure in a `Box<dyn Fn>` doesn't drop what it captured.
 - An unknown method on a prelude type is only a note in a lone file (see [DIAGNOSTICS.md](DIAGNOSTICS.md)).
 
 ## Principles

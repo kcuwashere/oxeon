@@ -40,7 +40,6 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 **Missing:**
 
-- **Memory:** `Vec`'s elements aren't dropped yet (MEMORY.md).
 - **Running for long:** executables' `[run]` frame loops.
 - **The outside world:** no network or processes yet (STD.md's OS layer).
 - **Threads:** none (THREADS.md).

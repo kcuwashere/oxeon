@@ -31,13 +31,13 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 ## Structs and traits
 
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
-- **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and collections don't drop their elements yet.
+- **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and a closure in a `Box<dyn Fn>` doesn't drop what it captured. Collections drop their elements, and a `Box<dyn Trait>` its value.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
-- **No `impl Trait`.** Blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types work.
+- **`impl Trait` works in arguments and returns** (`f: impl Fn(i32) -> i32`, `-> impl Iterator<Item = u32>`), as do blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types.
 
 ## Functions and closures
 
-- **No returning closures.**
+- **Closures are returned** as `impl Fn(..)` or `Box<dyn Fn(..)>`, and called straight from the call (`make_adder(2)(3)`).
 - **No `macro_rules!`**, `async` or `.await`.
 - **No `static` items.** `const` works.
 
@@ -58,4 +58,4 @@ Iterators work as in Rust, with most adapters and consumers (see [Closures and i
 
 ## Vec
 
-`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search` and more; see the [Standard library](/docs/latest/standard-library/)). Missing so far: `drain`, `split_off`, and `join`.
+`Vec` has Rust's methods for building and changing a list (`push`, `insert`, `remove`, `retain`, `extend`, `sort`, `sort_by_key`, `dedup`, `binary_search`, `drain`, `split_off`, `join` and more; see the [Standard library](/docs/latest/standard-library/)).
