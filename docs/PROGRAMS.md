@@ -37,6 +37,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Running for long:** `fuel = "unlimited"` (never a mod's), with memory from a free-list allocator that reuses what's freed (MEMORY.md step 4).
 - **Shared state:** `Rc`, `Weak`, `Arc`, `Cell` and `RefCell`. An `Rc`'s block is freed with its last reference, so a loop that makes and drops `Rc<RefCell<..>>`s doesn't grow memory.
 - **The operating system, as granted:** arguments, the environment, standard input, the clocks, files (`std::fs`, `read_dir`) and `std::path`.
+- **`oxeon inspect <executable>`** (and `OXEON_INSPECT=1 ./program`) says what a built program is without running it or loading its code: its name, the oxeon that built it and the platform its code is for, its runner, and its sandbox (fuel, memory, capabilities, variables and directories).
 - **`oxeon test`** runs `#[test]` functions (`#[cfg(test)]`, `#[ignore]`, `#[should_panic]`, tests returning `Result`), each in an instance of its own in the package's sandbox, and reports them as `cargo test` does.
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
 - **Program 9, without its dependency:** `examples/programs/semver/` is a library (versions and requirements: parsing, ordering, matching) with ten `#[test]`s, `#[should_panic]`, `#[ignore]` and a test returning `Result` among them. It's also a Cargo package, and `programs.rs` checks that `oxeon test` prints what `cargo test` prints for the same source, with and without the ignored tests, a filter and `--exact`.
@@ -114,7 +115,7 @@ In the order the reference programs need them:
 - **A runner binary** (done: `oxeon-standalone`): the runtime, Wasmtime and the host interface, without the compiler or the language server. `oxeon build` appends the program to it.
 - **Compiled ahead of time** (done): the executable carries Wasmtime's compiled code (`Engine::precompile_module`), for its platform without the building machine's own CPU features. The runner has no compiler to fall back on, so code that doesn't fit is an error that says to build again; a copy of `oxeon` compiles the module instead.
 - **`oxeon build --target <triple>`:** each release publishes a runner per target, with checksums. `oxeon build` downloads the right one, checks it and caches it; `--runner <path>` works offline.
-- **`oxeon inspect <executable>`,** and `OXEON_INSPECT=1 ./program`, print the program's name, version and sandbox without running it.
+- **`oxeon inspect <executable>`,** and `OXEON_INSPECT=1 ./program`, print the program's name, version and sandbox without running it (done).
 - **Bundled files:** `include_str!`/`include_bytes!`, and `[package] include = ["assets/**"]` read through `std::fs` as a read-only directory.
 
 ### 7. Host extensions (M6)
@@ -162,7 +163,7 @@ A built program is a sandbox whose limits are fixed when it's built:
 
 The reference programs, in the order they can work:
 
-1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code (done). With it, `oxeon inspect`.
+1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code; `oxeon inspect` (done).
 2. **Program 9: tests and packages.** `oxeon test` (done); dependencies from git, then a registry.
 3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics.
 4. **Programs 4–5: the network and threads.** WASI sockets and HTTP; THREADS.md's `std::thread` and `std::sync`.

@@ -82,6 +82,21 @@ oxeon fmt      # format every .ox file in src/ (--check to only list them)</code
 ./target/asteroids</code></pre>
 </figure>
 <p>The executable is <code>oxeon-standalone</code>, a runner with the sandbox but without the compiler (about 6 MB), with your program appended, compiled ahead of time: it starts without compiling. It&rsquo;s found next to <code>oxeon</code> (<code>cargo install oxeon-standalone</code>), or given with <code>--runner &lt;path&gt;</code>, and must be the same version as <code>oxeon</code>. Without it, the executable is a copy of <code>oxeon</code> (about 36 MB), and <code>oxeon build</code> says so. The compiled code runs on any machine of the platform it was built on. What the program prints with <code>println!</code> goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if <code>main</code> returns <code>Err</code>, it prints <code>Error: </code> and the error&rsquo;s <code>Debug</code> text and exits with status 1; <code>std::process::exit(code)</code> exits with <code>code</code>. <code>oxeon run</code> ends the same way, except that a failure&rsquo;s status is 1. <a href="https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md">PROGRAMS.md</a> plans what&rsquo;s next for standalone programs.</p>
+<p><code>oxeon inspect</code> says what an executable carries without running it or loading its code: the program, the version of <code>oxeon</code> that built it and the platform its code is for, the runner it&rsquo;s on, and the sandbox it runs in. Run an executable with <code>OXEON_INSPECT=1</code> and it prints the same instead of running.</p>
+<figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
+<pre><code><span class="p">$</span> oxeon inspect target/todo
+program:  todo
+built by: oxeon 0.0.14, for x86_64-linux
+runner:   oxeon-standalone 0.0.14
+size:     6.2 MiB (153.2 KiB module, 481.4 KiB compiled code)
+sandbox:
+  fuel:   unlimited
+  memory: up to 16 MiB
+  allow:  log, args, clock
+  env:    HOME
+  fs:     assets (read), data (read and write)</code></pre>
+</figure>
+<p>The file isn&rsquo;t signed: anyone can put another program on a runner, as anyone can replace any executable. <code>oxeon inspect</code> shows what a given file holds.</p>
 <p><code>oxeon build --wasm</code> writes the WebAssembly module, <code>target/&lt;name&gt;.wasm</code>, instead.</p>
 <h2 id="tests">Tests</h2>
 <p><code>oxeon test</code> runs a package&rsquo;s tests, as <code>cargo test</code> does: the functions marked <code>#[test]</code>, in the library and in the program. Code in <code>#[cfg(test)]</code> is compiled only for tests, so a <code>tests</code> module goes next to the code it tests:</p>
