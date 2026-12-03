@@ -13,6 +13,7 @@
 | `oxeon check` | Reports errors and notes, and writes nothing |
 | `oxeon run` | Compiles the program and runs `main` in the sandbox |
 | `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
+| `oxeon inspect FILE` | Says what an executable from `oxeon build` carries: the program, who built it, the runner and the sandbox, without running it |
 | `oxeon test` | Runs the `#[test]` functions, as `cargo test` does (a filter picks some by name) |
 | `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |
 | `oxeon completions SHELL` | Prints the script for Tab completion in `bash`, `zsh`, `fish` or `powershell` |

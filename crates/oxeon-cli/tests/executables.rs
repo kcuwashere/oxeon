@@ -33,17 +33,28 @@ fn write(path: &Path, text: &str) {
     std::fs::write(path, text).unwrap();
 }
 
+/// Runs `cmd`, retrying while its executable is "busy": a copy of `oxeon`
+/// this process just wrote can be held open for a moment by a child that
+/// another test is starting (Linux's `ETXTBSY`).
+fn output(cmd: &mut Command) -> std::process::Output {
+    for _ in 0..100 {
+        match cmd.output() {
+            Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            result => return result.expect("it runs"),
+        }
+    }
+    panic!("the executable stayed busy")
+}
+
 /// What a run gave: its status, output and errors.
 type Ran = (Option<i32>, String, String);
 
 /// Builds the package in `pkg` with `oxeon`, and runs the executable from
 /// `pkg` with `args`, `input` on its stdin and `GREETING` set.
 fn build_and_run(oxeon: &Path, pkg: &Path, args: &[&str], input: &str) -> (String, Ran) {
-    let built = Command::new(oxeon)
-        .current_dir(pkg)
-        .arg("build")
-        .output()
-        .expect("oxeon runs");
+    let built = output(Command::new(oxeon).current_dir(pkg).arg("build"));
     let notes = String::from_utf8_lossy(&built.stderr).into_owned();
     assert!(built.status.success(), "{notes}");
     let exe = pkg.join(format!("target/app{}", std::env::consts::EXE_SUFFIX));
@@ -321,4 +332,109 @@ fn the_runner_given_is_checked() {
         err.contains("is oxeon-standalone 0.0.1 (format 2), but this is oxeon"),
         "{err}"
     );
+}
+
+/// `oxeon inspect` and `OXEON_INSPECT=1` say what an executable carries
+/// without running it: the program, who built it, the runner and the
+/// sandbox.
+#[test]
+fn inspect_shows_the_program_and_its_sandbox() {
+    let d = Fresh::new("inspect");
+    let oxeon = PathBuf::from(env!("CARGO_BIN_EXE_oxeon"));
+    let runner = oxeon.with_file_name(format!("oxeon-standalone{}", std::env::consts::EXE_SUFFIX));
+    let alone = d.0.join("alone").join(oxeon.file_name().unwrap());
+    std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
+    std::fs::copy(&oxeon, &alone).unwrap();
+    let sandbox = "fuel = \"unlimited\"\nmax_memory = \"16MiB\"\nseed = 42\nallow = [\"log\", \"args\", \"clock\"]\nenv = [\"HOME\"]\nfs = { read = [\"assets\"], write = [\"data\"] }\n";
+    // It would print, and fail without `assets`: neither happens.
+    let pkg = package(
+        &d.0,
+        "app",
+        sandbox,
+        "fn main() {\n    println!(\"ran\");\n}\n",
+        &[],
+    );
+    let exe = pkg.join(format!("target/app{}", std::env::consts::EXE_SUFFIX));
+    let version = env!("CARGO_PKG_VERSION");
+    let platform = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+    let mut builders = vec![(&alone, "a copy of oxeon, with the compiler".to_owned())];
+    if runner.is_file() {
+        builders.push((&oxeon, format!("oxeon-standalone {version}")));
+    }
+    for (builder, on) in builders {
+        let built = output(Command::new(builder).current_dir(&pkg).arg("build"));
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let inspected = Command::new(&oxeon)
+            .arg("inspect")
+            .arg(&exe)
+            .output()
+            .unwrap();
+        assert!(
+            inspected.status.success(),
+            "{}",
+            String::from_utf8_lossy(&inspected.stderr)
+        );
+        let text = String::from_utf8(inspected.stdout).unwrap();
+        // The sizes depend on the build.
+        let lines: Vec<&str> = text.lines().filter(|l| !l.starts_with("size:")).collect();
+        assert_eq!(
+            lines,
+            [
+                "program:  app",
+                &format!("built by: oxeon {version}, for {platform}"),
+                &format!("runner:   {on}"),
+                "sandbox:",
+                "  fuel:   unlimited",
+                "  memory: up to 16 MiB",
+                "  seed:   42",
+                "  allow:  log, args, clock",
+                "  env:    HOME",
+                "  fs:     assets (read), data (read and write)",
+            ],
+            "{text}"
+        );
+        assert!(
+            text.contains(" module, ") && text.contains(" compiled code)"),
+            "{text}"
+        );
+        // The executable says the same of itself, and doesn't run.
+        let itself = Command::new(&exe)
+            .current_dir(&pkg)
+            .env("OXEON_INSPECT", "1")
+            .output()
+            .unwrap();
+        assert!(
+            itself.status.success(),
+            "{}",
+            String::from_utf8_lossy(&itself.stderr)
+        );
+        assert_eq!(String::from_utf8(itself.stdout).unwrap(), text);
+    }
+    // `oxeon` itself carries no program; the runner alone says it's one.
+    let not = Command::new(&oxeon)
+        .arg("inspect")
+        .arg(&oxeon)
+        .output()
+        .unwrap();
+    assert!(!not.status.success());
+    assert!(
+        String::from_utf8_lossy(&not.stderr).contains("isn't a program built by `oxeon build`"),
+        "{}",
+        String::from_utf8_lossy(&not.stderr)
+    );
+    if runner.is_file() {
+        let bare = Command::new(&oxeon)
+            .arg("inspect")
+            .arg(&runner)
+            .output()
+            .unwrap();
+        assert_eq!(
+            String::from_utf8(bare.stdout).unwrap(),
+            format!("oxeon-standalone {version}, without a program\n")
+        );
+    }
 }

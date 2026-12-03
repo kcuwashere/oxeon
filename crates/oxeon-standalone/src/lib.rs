@@ -7,7 +7,8 @@
 //!
 //! ```text
 //! .. the runner ..
-//! payload: the module, its code compiled ahead of time, then the metadata
+//! payload: the oxeon that built it and the platform its code is for, the
+//!          module, its code compiled ahead of time, then the metadata
 //!          (name, sandbox, log sites, grants)
 //! trailer: payload length (u64 LE), format version (u32 LE), MAGIC (8 bytes)
 //! ```
@@ -21,8 +22,8 @@ use oxeon_syntax::format::{Level, Piece, Site};
 
 const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// The payload's format. 3: the code compiled ahead of time, after the
-/// module.
-pub const VERSION: u32 = 3;
+/// module. 4: first, the version of oxeon that built it and the platform.
+pub const VERSION: u32 = 4;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -30,7 +31,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 3\n"
+    " format 4\n"
 );
 
 /// The version and payload format of the runner whose file is `bytes`, if
@@ -51,6 +52,10 @@ pub fn runner_marker(bytes: &[u8]) -> Option<(String, u32)> {
 /// A program to embed or run.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Payload {
+    /// The version of oxeon that built it.
+    pub built_by: String,
+    /// The platform its code was compiled for ([`platform`]).
+    pub platform: String,
     pub name: String,
     pub wasm: Vec<u8>,
     /// `wasm` compiled ahead of time (`Runtime::precompile`), or empty.
@@ -59,6 +64,12 @@ pub struct Payload {
     pub log_sites: Vec<Site>,
     /// What it may reach of the operating system, by name.
     pub grants: ProgramGrants,
+}
+
+/// This platform, as a payload names the one its code is for:
+/// `x86_64-linux`, `aarch64-macos`, ...
+pub fn platform() -> String {
+    format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS)
 }
 
 /// Writes `payload` to `out`, after a copy of the runner `base` (whose
@@ -108,10 +119,10 @@ fn payload_len(bytes: &[u8]) -> Option<u64> {
     (len + TRAILER <= n as u64).then_some(len)
 }
 
-/// The program embedded in this executable, if it's a built program.
-pub fn embedded() -> Option<Result<Payload, String>> {
-    let exe = std::env::current_exe().ok()?;
-    let mut file = std::fs::File::open(&exe).ok()?;
+/// The payload at the end of the file `path`, if it carries one: its
+/// format and its bytes, or why they can't be read.
+fn read_payload(path: &Path) -> Option<Result<(u32, Vec<u8>), String>> {
+    let mut file = std::fs::File::open(path).ok()?;
     let size = file.metadata().ok()?.len();
     if size < TRAILER {
         return None;
@@ -124,12 +135,7 @@ pub fn embedded() -> Option<Result<Payload, String>> {
     }
     let len = u64::from_le_bytes(trailer[..8].try_into().ok()?);
     let version = u32::from_le_bytes(trailer[8..12].try_into().ok()?);
-    if version != VERSION {
-        return Some(Err(format!(
-            "this program was built by another version of oxeon (format {version}, expected {VERSION})"
-        )));
-    }
-    if len + TRAILER > size {
+    if len > size - TRAILER {
         return Some(Err(
             "the program embedded in this file is damaged".to_owned()
         ));
@@ -142,7 +148,222 @@ pub fn embedded() -> Option<Result<Payload, String>> {
             "could not read the program embedded in this file".to_owned()
         ));
     }
-    Some(decode(&bytes).ok_or_else(|| "the program embedded in this file is damaged".to_owned()))
+    Some(Ok((version, bytes)))
+}
+
+/// The program embedded in the file `path`, if it carries one.
+fn embedded_in(path: &Path) -> Option<Result<Payload, String>> {
+    Some(read_payload(path)?.and_then(|(version, bytes)| {
+        if version != VERSION {
+            return Err(format!(
+                "this program was built by another version of oxeon (format {version}, expected {VERSION})"
+            ));
+        }
+        decode(&bytes, true)
+            .map(|(payload, _)| payload)
+            .ok_or_else(|| "the program embedded in this file is damaged".to_owned())
+    }))
+}
+
+/// Whether `OXEON_INSPECT` asks a built program to say what it is instead
+/// of running: set, and neither empty nor `0`.
+fn inspect_requested() -> bool {
+    std::env::var_os("OXEON_INSPECT").is_some_and(|v| !v.is_empty() && v != "0")
+}
+
+/// Runs the program embedded in this executable, loading it with `load`,
+/// or with `OXEON_INSPECT=1`, says what it is ([`inspect`]). `None` if this
+/// executable carries no program.
+pub fn start(load: Loader) -> Option<ExitCode> {
+    let exe = std::env::current_exe().ok()?;
+    if inspect_requested() {
+        // Only a built program: `oxeon` itself goes on.
+        read_payload(&exe)?.ok();
+        return Some(match inspect(&exe) {
+            Ok(inspection) => {
+                print!("{inspection}");
+                ExitCode::SUCCESS
+            }
+            Err(message) => {
+                eprintln!("error: {message}");
+                ExitCode::from(2)
+            }
+        });
+    }
+    Some(run(embedded_in(&exe)?, load))
+}
+
+/// What an executable `oxeon build` made carries, read from its file
+/// without running it or loading its code: [`inspect`] gives it, and its
+/// `Display` is what `oxeon inspect` prints.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Inspection {
+    /// The version of `oxeon-standalone` it runs on, or `None` for a copy
+    /// of `oxeon`.
+    pub runner: Option<String>,
+    /// Its program, without its module and code (`wasm` and `code` are
+    /// empty), or the payload format it was built with if this version
+    /// can't read that one. `None`: a runner by itself.
+    pub program: Option<Result<Payload, u32>>,
+    /// The sizes of the module, of its compiled code, and of the whole file.
+    pub module_bytes: u64,
+    pub code_bytes: u64,
+    pub file_bytes: u64,
+}
+
+/// What the executable at `path` carries ([`Inspection`]), or why it isn't
+/// one `oxeon build` made.
+pub fn inspect(path: &Path) -> Result<Inspection, String> {
+    let shown = path.display();
+    let file_bytes = std::fs::metadata(path)
+        .map_err(|e| format!("could not read `{shown}`: {e}"))?
+        .len();
+    let (program, payload_bytes, sizes) = match read_payload(path) {
+        None => (None, 0, (0, 0)),
+        Some(Err(message)) => return Err(format!("`{shown}`: {message}")),
+        Some(Ok((version, bytes))) if version != VERSION => {
+            (Some(Err(version)), bytes.len(), (0, 0))
+        }
+        Some(Ok((_, bytes))) => match decode(&bytes, false) {
+            Some((payload, sizes)) => (Some(Ok(payload)), bytes.len(), sizes),
+            None => {
+                return Err(format!(
+                    "`{shown}`: the program embedded in this file is damaged"
+                ));
+            }
+        },
+    };
+    let mut bytes = std::fs::read(path).map_err(|e| format!("could not read `{shown}`: {e}"))?;
+    // The runner is what's before the payload.
+    if program.is_some() {
+        bytes.truncate(bytes.len() - payload_bytes - TRAILER as usize);
+    }
+    let runner = runner_marker(&bytes).map(|(version, _)| version);
+    if program.is_none() && runner.is_none() {
+        return Err(format!("`{shown}` isn't a program built by `oxeon build`"));
+    }
+    Ok(Inspection {
+        runner,
+        program,
+        module_bytes: sizes.0,
+        code_bytes: sizes.1,
+        file_bytes,
+    })
+}
+
+impl std::fmt::Display for Inspection {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let runner = match &self.runner {
+            Some(version) => format!("oxeon-standalone {}", text(version)),
+            None => "a copy of oxeon, with the compiler".to_owned(),
+        };
+        let p = match &self.program {
+            None => return writeln!(f, "{runner}, without a program"),
+            Some(Err(format)) => {
+                writeln!(
+                    f,
+                    "a program built by another version of oxeon (payload format {format}; this one reads format {VERSION})"
+                )?;
+                return writeln!(f, "runner:   {runner}");
+            }
+            Some(Ok(p)) => p,
+        };
+        writeln!(f, "program:  {}", text(&p.name))?;
+        writeln!(
+            f,
+            "built by: oxeon {}, for {}",
+            text(&p.built_by),
+            text(&p.platform)
+        )?;
+        writeln!(f, "runner:   {runner}")?;
+        writeln!(
+            f,
+            "size:     {} ({} module, {} compiled code)",
+            size(self.file_bytes),
+            size(self.module_bytes),
+            size(self.code_bytes)
+        )?;
+        let c = &p.config;
+        let mut caps = c.capabilities;
+        let mut allowed: Vec<&str> = Capabilities::NAMES
+            .into_iter()
+            .filter(|n| caps.get_mut(n).is_some_and(|v| *v))
+            .collect();
+        allowed.extend(p.grants.os.iter().map(String::as_str));
+        let list = |items: Vec<String>| {
+            if items.is_empty() {
+                "none".to_owned()
+            } else {
+                items.join(", ")
+            }
+        };
+        writeln!(f, "sandbox:")?;
+        writeln!(
+            f,
+            "  fuel:   {}",
+            if c.fuel_per_instance == oxeon_runtime::UNLIMITED_FUEL {
+                "unlimited".to_owned()
+            } else {
+                c.fuel_per_instance.to_string()
+            }
+        )?;
+        writeln!(f, "  memory: up to {}", size(c.max_memory_bytes as u64))?;
+        if let Some(seed) = c.random_seed {
+            writeln!(f, "  seed:   {seed}")?;
+        }
+        writeln!(
+            f,
+            "  allow:  {}",
+            list(allowed.into_iter().map(text).collect())
+        )?;
+        writeln!(
+            f,
+            "  env:    {}",
+            list(p.grants.env.iter().map(|v| text(v)).collect())
+        )?;
+        let dirs = p
+            .grants
+            .fs_read
+            .iter()
+            .map(|d| format!("{} (read)", text(d)))
+            .chain(
+                p.grants
+                    .fs_write
+                    .iter()
+                    .map(|d| format!("{} (read and write)", text(d))),
+            )
+            .collect();
+        writeln!(f, "  fs:     {}", list(dirs))
+    }
+}
+
+/// A name from a payload, as it's shown: anyone can write one, so control
+/// characters (a terminal's escape sequences) are escaped.
+fn text(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_control() {
+                c.escape_default().to_string()
+            } else {
+                c.to_string()
+            }
+        })
+        .collect()
+}
+
+/// A size in bytes, as `16 MiB` or `1.5 KiB`.
+fn size(bytes: u64) -> String {
+    let units = [(1u64 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")];
+    for (unit, name) in units {
+        if bytes >= unit {
+            return if bytes.is_multiple_of(unit) {
+                format!("{} {name}", bytes / unit)
+            } else {
+                format!("{:.1} {name}", bytes as f64 / unit as f64)
+            };
+        }
+    }
+    format!("{bytes} bytes")
 }
 
 /// How a program is loaded: from its code compiled ahead of time, or (with
@@ -361,6 +582,8 @@ impl ProgramGrants {
 
 fn encode(p: &Payload) -> Vec<u8> {
     let mut w = Writer(Vec::new());
+    w.str(&p.built_by);
+    w.str(&p.platform);
     w.bytes(&p.wasm);
     w.bytes(&p.code);
     w.str(&p.name);
@@ -401,10 +624,19 @@ fn encode(p: &Payload) -> Vec<u8> {
     w.0
 }
 
-fn decode(bytes: &[u8]) -> Option<Payload> {
+/// The payload in `bytes`, and the sizes of its module and code; with
+/// `with_code` false, without them (its `wasm` and `code` are empty).
+fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
     let mut r = Reader(bytes);
-    let wasm = r.bytes()?.to_vec();
-    let code = r.bytes()?.to_vec();
+    let built_by = r.str()?;
+    let platform = r.str()?;
+    let (wasm, code) = (r.bytes()?, r.bytes()?);
+    let sizes = (wasm.len() as u64, code.len() as u64);
+    let (wasm, code) = if with_code {
+        (wasm.to_vec(), code.to_vec())
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let name = r.str()?;
     let mut config = RuntimeConfig {
         fuel_per_instance: r.u64()?,
@@ -437,19 +669,24 @@ fn decode(bytes: &[u8]) -> Option<Payload> {
         }
     }
     let [os, env, fs_read, fs_write] = lists;
-    r.0.is_empty().then_some(Payload {
-        name,
-        wasm,
-        code,
-        config,
-        log_sites,
-        grants: ProgramGrants {
-            os,
-            env,
-            fs_read,
-            fs_write,
+    r.0.is_empty().then_some((
+        Payload {
+            built_by,
+            platform,
+            name,
+            wasm,
+            code,
+            config,
+            log_sites,
+            grants: ProgramGrants {
+                os,
+                env,
+                fs_read,
+                fs_write,
+            },
         },
-    })
+        sizes,
+    ))
 }
 
 fn write_pieces(w: &mut Writer, pieces: &[Piece]) {
@@ -548,6 +785,8 @@ mod tests {
         };
         config.capabilities.random = false;
         let payload = Payload {
+            built_by: "0.0.14".to_owned(),
+            platform: platform(),
             name: "asteroids".to_owned(),
             wasm: vec![0, 97, 115, 109, 1, 0, 0, 0],
             code: vec![1, 2, 3],
@@ -586,9 +825,20 @@ mod tests {
             }],
         };
         let encoded = encode(&payload);
-        assert_eq!(decode(&encoded), Some(payload));
+        assert_eq!(decode(&encoded, true), Some((payload.clone(), (8, 3))));
+        // Without its module and code.
+        let (without, sizes) = decode(&encoded, false).unwrap();
+        assert_eq!(sizes, (8, 3));
+        assert_eq!(
+            without,
+            Payload {
+                wasm: Vec::new(),
+                code: Vec::new(),
+                ..payload
+            }
+        );
         // Damage is noticed.
-        assert_eq!(decode(&encoded[..encoded.len() - 1]), None);
+        assert_eq!(decode(&encoded[..encoded.len() - 1], true), None);
     }
 
     #[test]
@@ -600,6 +850,66 @@ mod tests {
         file.extend_from_slice(&VERSION.to_le_bytes());
         file.extend_from_slice(MAGIC);
         assert_eq!(payload_len(&file), Some(7));
+    }
+
+    /// A file whose payload is of another format is still inspected, and
+    /// names in a payload can't send a terminal escape sequences.
+    #[test]
+    fn inspecting() {
+        let dir = std::env::temp_dir().join(format!("oxeon-inspect-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = |name: &str, version: u32, payload: &[u8]| {
+            let path = dir.join(name);
+            let mut bytes = b"runner ".to_vec();
+            bytes.extend_from_slice(MARKER.as_bytes());
+            bytes.extend_from_slice(payload);
+            bytes.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+            bytes.extend_from_slice(&version.to_le_bytes());
+            bytes.extend_from_slice(MAGIC);
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let old = inspect(&file("old", 3, b"whatever it was")).unwrap();
+        assert_eq!(old.program, Some(Err(3)));
+        assert_eq!(
+            old.to_string(),
+            format!(
+                "a program built by another version of oxeon (payload format 3; this one reads format {VERSION})\nrunner:   oxeon-standalone {}\n",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        let payload = Payload {
+            built_by: "0.0.14".to_owned(),
+            platform: "x86_64-linux".to_owned(),
+            name: "evil\u{1b}[2J".to_owned(),
+            wasm: vec![0; 10],
+            code: vec![0; 3000],
+            config: RuntimeConfig::default(),
+            log_sites: Vec::new(),
+            grants: ProgramGrants {
+                env: vec!["A\nB".to_owned()],
+                ..ProgramGrants::default()
+            },
+        };
+        let shown = inspect(&file("evil", VERSION, &encode(&payload))).unwrap();
+        assert_eq!((shown.module_bytes, shown.code_bytes), (10, 3000));
+        let text = shown.to_string();
+        assert!(text.starts_with("program:  evil\\u{1b}[2J\n"), "{text}");
+        assert!(text.contains("  env:    A\\nB\n"), "{text}");
+        assert!(!text.contains('\u{1b}'), "{text}");
+        assert!(
+            text.contains("(10 bytes module, 2.9 KiB compiled code)"),
+            "{text}"
+        );
+        // Damage is an error, as is a file that's neither.
+        assert!(inspect(&file("damaged", VERSION, b"short")).is_err());
+        std::fs::write(dir.join("plain"), b"plain").unwrap();
+        assert!(
+            inspect(&dir.join("plain"))
+                .unwrap_err()
+                .contains("isn't a program")
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// The marker gives this version and format, and nothing else is one.
