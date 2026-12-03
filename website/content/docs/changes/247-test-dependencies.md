@@ -1,0 +1,1 @@
+- `oxeon test` compiles a package's library without its `#[cfg(test)]` items when it tests the package's program, as Cargo does: a library test that doesn't compile is noted once, not again under an inner name (`__oxeon_crates::..`).
