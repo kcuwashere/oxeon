@@ -48,6 +48,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --locked
 
+  # `oxeon-standalone`, the runner `oxeon build` puts programs on: without
+  # the compiler, and small.
+  standalone:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/check-standalone.sh size
+
   # The web: the runtime's browser backend and the compiler's tests run in a
   # JavaScript engine (Node), through the browser's WebAssembly API.
   wasm:

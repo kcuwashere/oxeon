@@ -1,0 +1,23 @@
+[package]
+name = "oxeon-standalone"
+description = "Runs programs built by `oxeon build`: the sandbox and Wasmtime, without the compiler, loading code compiled ahead of time."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+
+[dependencies]
+# No `compiler` feature: this runner only loads code compiled ahead of time.
+oxeon-runtime = { workspace = true, default-features = false, features = ["wasi"] }
+oxeon-syntax.workspace = true
+
+[dev-dependencies]
+oxeon-compiler.workspace = true
+oxeon-runtime = { workspace = true, features = ["wasi", "compiler"] }
+
+[[bin]]
+name = "oxeon-standalone"
+path = "src/main.rs"
+doc = false

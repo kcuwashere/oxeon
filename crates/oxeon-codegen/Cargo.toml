@@ -17,4 +17,4 @@ wasm-encoder.workspace = true
 
 [dev-dependencies]
 wasmparser.workspace = true
-wasmtime.workspace = true
+wasmtime = { workspace = true, features = ["default"] }

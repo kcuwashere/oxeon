@@ -41,6 +41,7 @@ step() {
 }
 
 step "fmt" cargo fmt --all --check
+step "runner without the compiler" scripts/check-standalone.sh
 step "clippy" "${pin[@]}" cargo clippy --workspace --all-targets "${jobs[@]}" -- -D warnings
 step "tests" "${pin[@]}" cargo test --workspace "${jobs[@]}" "${threads[@]}"
 # The tests write the bindings an editor reads; they're checked in.

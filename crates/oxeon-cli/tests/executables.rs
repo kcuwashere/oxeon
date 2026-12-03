@@ -1,0 +1,324 @@
+//! Executables on the runner, `oxeon-standalone`, behave exactly as those
+//! on a copy of `oxeon` (what `oxeon build` makes without the runner): the
+//! same output, errors and status, with the same sandbox. Each case is a
+//! package built both ways and run the same way.
+//!
+//! The runner is the one `cargo test --workspace` builds next to `oxeon`;
+//! without it (`cargo test -p oxeon-cli`), only the copy of `oxeon` runs.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+/// A fresh folder, removed when the test is done.
+struct Fresh(PathBuf);
+
+impl Fresh {
+    fn new(name: &str) -> Fresh {
+        let dir = std::env::temp_dir().join(format!("oxeon-exe-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Fresh(dir)
+    }
+}
+
+impl Drop for Fresh {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn write(path: &Path, text: &str) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// What a run gave: its status, output and errors.
+type Ran = (Option<i32>, String, String);
+
+/// Builds the package in `pkg` with `oxeon`, and runs the executable from
+/// `pkg` with `args`, `input` on its stdin and `GREETING` set.
+fn build_and_run(oxeon: &Path, pkg: &Path, args: &[&str], input: &str) -> (String, Ran) {
+    let built = Command::new(oxeon)
+        .current_dir(pkg)
+        .arg("build")
+        .output()
+        .expect("oxeon runs");
+    let notes = String::from_utf8_lossy(&built.stderr).into_owned();
+    assert!(built.status.success(), "{notes}");
+    let exe = pkg.join(format!("target/app{}", std::env::consts::EXE_SUFFIX));
+    let mut child = Command::new(&exe)
+        .current_dir(pkg)
+        .args(args)
+        .env("GREETING", "hello")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the executable runs");
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    std::fs::remove_file(&exe).unwrap();
+    (
+        notes,
+        (
+            out.status.code(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ),
+    )
+}
+
+/// A package `app` with `sandbox` and `main`, and the files `files`.
+fn package(dir: &Path, name: &str, sandbox: &str, main: &str, files: &[(&str, &str)]) -> PathBuf {
+    let pkg = dir.join(name);
+    write(
+        &pkg.join("Oxeon.toml"),
+        &format!("[package]\nname = \"app\"\n\n[sandbox]\n{sandbox}"),
+    );
+    write(&pkg.join("src/main.ox"), main);
+    for (path, text) in files {
+        write(&pkg.join(path), text);
+    }
+    pkg
+}
+
+const OS: &str = r#"use std::env;
+use std::io::{self, BufRead};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+fn main() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    println!("args {:?} greeting {:?} missing {:?}", args, env::var("GREETING"), env::var("NOPE").is_err());
+    let start = Instant::now();
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs() > 1_700_000_000;
+    let mut total = 0;
+    for line in io::stdin().lock().lines() {
+        total += line.unwrap().trim().parse::<i32>().unwrap_or(0);
+    }
+    println!("total {total} {since} {}", start.elapsed().as_secs() < 5);
+}
+"#;
+
+const FILES: &str = r#"use std::fs;
+fn main() -> std::io::Result<()> {
+    let text = fs::read_to_string("data/in.txt")?;
+    fs::write("out/copy.txt", format!("{} bytes", text.len()))?;
+    println!("{:?} {:?}", text, fs::read_to_string("out/copy.txt")?);
+    println!("{:?}", fs::read_to_string("../secret.txt").unwrap_err().kind());
+    println!("{:?}", fs::write("data/x.txt", "no").unwrap_err().kind());
+    println!("{:?}", fs::read_to_string("elsewhere.txt").unwrap_err().kind());
+    Ok(())
+}
+"#;
+
+const LONG: &str = r#"use std::cell::RefCell;
+use std::rc::Rc;
+fn main() {
+    let mut total = 0;
+    for i in 0..20000 {
+        let s = Rc::new(RefCell::new(Vec::new()));
+        s.borrow_mut().push(String::new());
+        s.borrow_mut().push(format!("{i}"));
+        total += s.borrow()[1].len();
+    }
+    println!("{total}");
+}
+"#;
+
+/// Each case: its name, sandbox, program, files, arguments and input.
+#[allow(clippy::type_complexity)]
+const CASES: &[(&str, &str, &str, &[(&str, &str)], &[&str], &str)] = &[
+    (
+        "os",
+        "allow = [\"log\", \"clock\", \"stdin\", \"args\"]\nenv = [\"GREETING\"]\n",
+        OS,
+        &[],
+        &["a", "b c"],
+        "5\n6\n",
+    ),
+    // Without `args`, `stdin` or `env`: none of them reach it; without
+    // `clock`, it's refused before it runs.
+    (
+        "os-denied",
+        "allow = [\"log\", \"clock\"]\n",
+        OS,
+        &[],
+        &["a"],
+        "5\n",
+    ),
+    ("clock-denied", "allow = [\"log\"]\n", OS, &[], &[], ""),
+    (
+        "files",
+        "fs = { read = [\"data\"], write = [\"out\"] }\n",
+        FILES,
+        &[
+            ("data/in.txt", "line\n"),
+            ("out/.keep", ""),
+            ("elsewhere.txt", "no"),
+        ],
+        &[],
+        "",
+    ),
+    (
+        "random-denied",
+        "deny = [\"random\"]\n",
+        "fn main() {\n    let r: u32 = rand::random_range(0..10);\n    println!(\"{r}\");\n}\n",
+        &[],
+        &[],
+        "",
+    ),
+    (
+        "fuel",
+        "",
+        "fn main() {\n    println!(\"start\");\n    loop {}\n}\n",
+        &[],
+        &[],
+        "",
+    ),
+    (
+        "memory",
+        "",
+        "fn main() {\n    let v: Vec<u8> = vec![1; 200_000_000];\n    println!(\"{}\", v.len());\n}\n",
+        &[],
+        &[],
+        "",
+    ),
+    (
+        "error",
+        "",
+        "fn main() -> Result<(), String> {\n    println!(\"before\");\n    Err(String::from(\"no\"))\n}\n",
+        &[],
+        &[],
+        "",
+    ),
+    ("long-running", "fuel = \"unlimited\"\n", LONG, &[], &[], ""),
+];
+
+/// What each case gives, run on the runner (or the copy of `oxeon`).
+fn expected(name: &str, (code, out, err): &Ran) {
+    match name {
+        "os" => assert_eq!(
+            (code, out.as_str()),
+            (
+                &Some(0),
+                "args [\"a\", \"b c\"] greeting Ok(\"hello\") missing true\ntotal 11 true true\n"
+            ),
+            "{err}"
+        ),
+        "os-denied" => assert_eq!(
+            (code, out.as_str()),
+            (
+                &Some(0),
+                "args [] greeting Err(NotPresent) missing true\ntotal 0 true true\n"
+            ),
+            "{err}"
+        ),
+        "clock-denied" => {
+            assert_eq!(*code, Some(101), "{err}");
+            assert!(out.is_empty(), "{out}");
+            assert!(
+                err.contains("`clock`, which it needs for `std::time`"),
+                "{err}"
+            );
+        }
+        "files" => assert_eq!(
+            (code, out.as_str()),
+            (
+                &Some(0),
+                "\"line\\n\" \"5 bytes\"\nPermissionDenied\nPermissionDenied\nPermissionDenied\n"
+            ),
+            "{err}"
+        ),
+        "random-denied" => {
+            assert_eq!(*code, Some(101), "{err}");
+            assert!(err.starts_with("app: ") && err.contains("random"), "{err}");
+        }
+        "fuel" => {
+            assert_eq!((code, out.as_str()), (&Some(101), "start\n"), "{err}");
+            assert!(err.contains("fuel"), "{err}");
+        }
+        "memory" => {
+            assert_eq!(*code, Some(101), "{err}");
+            assert!(err.contains("memory"), "{err}");
+        }
+        "error" => assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (&Some(1), "before\n", "Error: \"no\"\n")
+        ),
+        "long-running" => assert_eq!((code, out.as_str()), (&Some(0), "88890\n"), "{err}"),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn the_runner_and_a_copy_of_oxeon_run_programs_alike() {
+    let d = Fresh::new("alike");
+    let oxeon = PathBuf::from(env!("CARGO_BIN_EXE_oxeon"));
+    let runner = oxeon.with_file_name(format!("oxeon-standalone{}", std::env::consts::EXE_SUFFIX));
+    // `oxeon` alone: no runner next to it.
+    let alone = d.0.join("alone").join(oxeon.file_name().unwrap());
+    std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
+    std::fs::copy(&oxeon, &alone).unwrap();
+    for (name, sandbox, main, files, args, input) in CASES {
+        let pkg = package(&d.0, name, sandbox, main, files);
+        let (notes, copy) = build_and_run(&alone, &pkg, args, input);
+        assert!(
+            notes.contains("oxeon-standalone isn't installed"),
+            "{notes}"
+        );
+        expected(name, &copy);
+        if runner.is_file() {
+            let (notes, ran) = build_and_run(&oxeon, &pkg, args, input);
+            assert!(!notes.contains("isn't installed"), "{notes}");
+            assert_eq!(ran, copy, "{name}: the runner and the copy of oxeon differ");
+        }
+    }
+    if !runner.is_file() {
+        eprintln!(
+            "note: {} wasn't built (`cargo test --workspace` builds it): only the copy of oxeon was run",
+            runner.display()
+        );
+    }
+}
+
+/// `--runner` must name an `oxeon-standalone` of this version.
+#[test]
+fn the_runner_given_is_checked() {
+    let d = Fresh::new("given");
+    let pkg = package(&d.0, "app", "", "fn main() {}\n", &[]);
+    let oxeon = env!("CARGO_BIN_EXE_oxeon");
+    let build = |runner: &Path| {
+        let out = Command::new(oxeon)
+            .current_dir(&pkg)
+            .arg("build")
+            .arg("--runner")
+            .arg(runner)
+            .output()
+            .expect("oxeon runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let (ok, err) = build(&d.0.join("missing"));
+    assert!(!ok);
+    assert!(err.contains("could not read the runner"), "{err}");
+    // `oxeon` itself isn't one.
+    let (ok, err) = build(Path::new(oxeon));
+    assert!(!ok);
+    assert!(err.contains("isn't an oxeon-standalone runner"), "{err}");
+    // One of another version names both.
+    let other = d.0.join("old-runner");
+    write(&other, "OXEON-STANDALONE-RUNNER v0.0.1 format 2\n");
+    let (ok, err) = build(&other);
+    assert!(!ok);
+    assert!(
+        err.contains("is oxeon-standalone 0.0.1 (format 2), but this is oxeon"),
+        "{err}"
+    );
+}

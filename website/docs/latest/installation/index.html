@@ -166,7 +166,7 @@ cargo add oxeon@0.0.13</code></pre>
 });</code></pre>
 </figure>
 <h2 id="install-the-tools">Install the tools</h2>
-<ul><li><strong>VS Code:</strong> install the Oxeon extension (<code>oxeon.oxeon</code>) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.</li><li><strong>CLI:</strong> <code>cargo install oxeon-cli</code> installs <code>oxeon</code>, the compiler and package manager:</li></ul>
+<ul><li><strong>VS Code:</strong> install the Oxeon extension (<code>oxeon.oxeon</code>) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.</li><li><strong>CLI:</strong> <code>cargo install oxeon-cli oxeon-standalone</code> installs <code>oxeon</code>, the compiler and package manager, and the runner its executables are built on (<code>oxeon build</code>; without it, an executable carries the whole compiler):</li></ul>
 <figure class="code-window code-small" aria-label="Terminal"><div class="code-bar"><span class="code-file">Terminal</span></div>
 <pre><code>oxeon check mods/regen.ox   # report errors
 oxeon fmt mods/*.ox         # format in place

@@ -38,6 +38,28 @@ fn deadline_ticks(limit: std::time::Duration) -> u64 {
     (limit.as_nanos().div_ceil(TICK.as_nanos()) as u64).saturating_add(1)
 }
 
+/// The engine's settings for `config`: the same for compiling ahead of
+/// time and for loading what was compiled, which Wasmtime checks.
+fn engine_config(config: &RuntimeConfig) -> Config {
+    let mut wasm_config = Config::new();
+    wasm_config
+        .consume_fuel(true)
+        .epoch_interruption(config.call_time_limit.is_some())
+        // Components' async calls, which the compiler's build of Wasmtime
+        // supports and code compiled ahead of time would then need.
+        .concurrency_support(false);
+    // With the compiler come Wasmtime's garbage collection, exceptions and
+    // threads, which code compiled ahead of time would then need, and a
+    // runner without the compiler lacks. Oxeon's modules use none of them.
+    #[cfg(feature = "compiler")]
+    wasm_config
+        .cranelift_nan_canonicalization(config.canonicalize_nans)
+        .gc_support(false)
+        .wasm_exceptions(false)
+        .wasm_threads(false);
+    wasm_config
+}
+
 impl Runtime {
     /// The settings it was made with.
     pub fn config(&self) -> &RuntimeConfig {
@@ -45,12 +67,8 @@ impl Runtime {
     }
 
     pub fn new(config: RuntimeConfig) -> Result<Self, RuntimeError> {
-        let mut wasm_config = Config::new();
-        wasm_config
-            .consume_fuel(true)
-            .epoch_interruption(config.call_time_limit.is_some())
-            .cranelift_nan_canonicalization(config.canonicalize_nans);
-        let engine = Engine::new(&wasm_config).map_err(|e| RuntimeError::Compile(e.to_string()))?;
+        let engine = Engine::new(&engine_config(&config))
+            .map_err(|e| RuntimeError::Compile(e.to_string()))?;
         let ticker = config.call_time_limit.map(|_| {
             let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let (engine, stopped) = (engine.clone(), stop.clone());
@@ -73,32 +91,17 @@ impl Runtime {
     }
 
     /// Compiles a WebAssembly binary (or WAT text) to native code.
+    #[cfg(feature = "compiler")]
     pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
         let module =
             Module::new(&self.engine, wasm).map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
-        self.config.capabilities.check(
-            module
-                .imports()
-                .filter(|i| i.module() == "oxeon")
-                .map(|i| i.name()),
-        )?;
         // A mod never reaches the operating system.
-        crate::check_wasi(
-            module
-                .imports()
-                .filter(|i| i.module() == crate::WASI_MODULE)
-                .map(|i| i.name()),
-            None,
-        )?;
-        Ok(LoadedModule {
-            module,
-            format_sites: std::sync::Arc::new(crate::format_sites(wasm)),
-        })
+        self.checked(module, wasm, None)
     }
 
     /// Compiles a program, whose WASI imports are checked against `grants`
     /// (a mod's are refused: see [`Runtime::load`]).
-    #[cfg(feature = "wasi")]
+    #[cfg(all(feature = "wasi", feature = "compiler"))]
     pub fn load_program(
         &self,
         wasm: &[u8],
@@ -106,6 +109,56 @@ impl Runtime {
     ) -> Result<LoadedModule, RuntimeError> {
         let module =
             Module::new(&self.engine, wasm).map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
+        self.checked(module, wasm, Some(grants))
+    }
+
+    /// A program's native code, compiled ahead of time for
+    /// [`Runtime::load_program_precompiled`] with this runtime's settings.
+    /// It's compiled for the host's platform without its CPU's own
+    /// features, so it runs on any machine of the same platform.
+    #[cfg(feature = "compiler")]
+    pub fn precompile(&self, wasm: &[u8]) -> Result<Vec<u8>, RuntimeError> {
+        let mut config = engine_config(&self.config);
+        config
+            .target(&target_lexicon::HOST.to_string())
+            .map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
+        let engine = Engine::new(&config).map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
+        engine
+            .precompile_module(wasm)
+            .map_err(|e| RuntimeError::Compile(format!("{e:#}")))
+    }
+
+    /// A program from the native code [`Runtime::precompile`] made of
+    /// `wasm`, checked as [`Runtime::load_program`] checks it. Fails if the
+    /// code was made by another version of Wasmtime, with other settings,
+    /// or for another platform.
+    ///
+    /// The code is run as it is: it must come from as trusted a place as
+    /// this program itself (a built executable's own file).
+    #[cfg(feature = "wasi")]
+    pub fn load_program_precompiled(
+        &self,
+        code: &[u8],
+        wasm: &[u8],
+        grants: &crate::OsGrants,
+    ) -> Result<LoadedModule, RuntimeError> {
+        // SAFETY: `code` is what `precompile` wrote into the executable
+        // being run, which is native code the user already runs; Wasmtime
+        // checks its version, settings and platform before using it.
+        let module = unsafe { Module::deserialize(&self.engine, code) }
+            .map_err(|e| RuntimeError::Compile(format!("{e:#}")))?;
+        self.checked(module, wasm, Some(grants))
+    }
+
+    /// `module` (made from `wasm`), once its imports are checked: the
+    /// capabilities it uses, and the operating system only as `grants`
+    /// allow (never, for a mod). Every way of loading goes through here.
+    fn checked(
+        &self,
+        module: Module,
+        wasm: &[u8],
+        grants: Option<&crate::OsGrants>,
+    ) -> Result<LoadedModule, RuntimeError> {
         self.config.capabilities.check(
             module
                 .imports()
@@ -117,7 +170,7 @@ impl Runtime {
                 .imports()
                 .filter(|i| i.module() == crate::WASI_MODULE)
                 .map(|i| i.name()),
-            Some(grants),
+            grants,
         )?;
         Ok(LoadedModule {
             module,

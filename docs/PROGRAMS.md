@@ -29,7 +29,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 **Done:**
 
-- **`oxeon build`** writes one executable: a copy of the `oxeon` binary with the program, its log sites and its `[sandbox]` appended.
+- **`oxeon build`** writes one executable: `oxeon-standalone`, a runner without the compiler (about 6 MB), with the program, its code compiled ahead of time, its log sites and its `[sandbox]` appended. Programs start without compiling: 2 ms for the to-do list, against 19 ms when they were compiled at each start. Without the runner installed, the executable is a copy of `oxeon` (about 36 MB), as before.
 - **Output and exits behave as in Rust:**
   - output streams as it's printed;
   - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
@@ -48,9 +48,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
   - `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
-- **Distribution:**
-  - the executable carries the whole compiler (about 28 MB) and compiles the module each time it starts;
-  - it builds only for the platform it's built on.
+- **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
 - **Tooling:** no `oxeon test`, no debugger support; a panic says where, but there's no backtrace.
 
 ## Goals
@@ -110,8 +108,8 @@ In the order the reference programs need them:
 
 ### 6. Small, fast executables for every platform (M6)
 
-- **A runner binary:** the runtime, Wasmtime and the host interface, without the compiler or the language server. `oxeon build` appends the program to it.
-- **Compiled ahead of time:** the executable carries Wasmtime's compiled code (`Engine::precompile_module`) and falls back to the module if the machine or version doesn't match.
+- **A runner binary** (done: `oxeon-standalone`): the runtime, Wasmtime and the host interface, without the compiler or the language server. `oxeon build` appends the program to it.
+- **Compiled ahead of time** (done): the executable carries Wasmtime's compiled code (`Engine::precompile_module`), for its platform without the building machine's own CPU features. The runner has no compiler to fall back on, so code that doesn't fit is an error that says to build again; a copy of `oxeon` compiles the module instead.
 - **`oxeon build --target <triple>`:** each release publishes a runner per target, with checksums. `oxeon build` downloads the right one, checks it and caches it; `--runner <path>` works offline.
 - **`oxeon inspect <executable>`,** and `OXEON_INSPECT=1 ./program`, print the program's name, version and sandbox without running it.
 - **Bundled files:** `include_str!`/`include_bytes!`, and `[package] include = ["assets/**"]` read through `std::fs` as a read-only directory.
@@ -161,7 +159,7 @@ A built program is a sandbox whose limits are fixed when it's built:
 
 The reference programs, in the order they can work:
 
-1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator. With it, `oxeon inspect` and the runner binary with ahead-of-time code.
+1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code (done). With it, `oxeon inspect`.
 2. **Program 9: tests and packages.** `oxeon test`; dependencies from git, then a registry.
 3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics.
 4. **Programs 4–5: the network and threads.** WASI sockets and HTTP; THREADS.md's `std::thread` and `std::sync`.

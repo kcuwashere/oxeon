@@ -35,6 +35,7 @@ Non-goals for now: self-hosting, supporting more than one Bevy version per relea
 | `oxeon-shim` | The mod API implemented natively in Rust | yes |
 | `oxeon-package` | `Oxeon.toml`: packages, path dependencies, workspaces | no |
 | `oxeon-cli` | `oxeon` binary: compiler and package manager (new, init, check, build, run, fmt) | no |
+| `oxeon-standalone` | `oxeon-standalone` binary: the runner executables are built on, without the compiler; the payload format | no |
 | `oxeon-lsp` | Language server (`oxeon-lsp` binary) | no |
 
 The VS Code extension lives in `editors/vscode`. It provides highlighting through a TextMate grammar and starts `oxeon-lsp` for everything else.

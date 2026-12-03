@@ -275,11 +275,23 @@ pub fn check(package: Option<&str>) -> ExitCode {
 /// `oxeon build` in a project: each program becomes an executable,
 /// `target/<name>` (or with `wasm`, its module, `target/<name>.wasm`);
 /// libraries are checked.
-pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
+pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCode {
     let project = match find() {
         Ok(p) => p,
         Err(code) => return code,
     };
+    let runner = if wasm {
+        None
+    } else {
+        match crate::standalone::find_runner(runner) {
+            Ok(r) => Some(r),
+            Err(message) => {
+                eprintln!("error: {message}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
+    let mut noted = false;
     let selected = match selected(&project, package) {
         Ok(s) => s,
         Err(code) => return code,
@@ -292,6 +304,7 @@ pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
             std::fs::create_dir_all(&target_dir)
                 .and_then(|()| std::fs::write(&out, oxeon_compiler::metadata::embed(compiled, "")))
                 .map(|()| out)
+                .map_err(|e| format!("could not write `{}`: {e}", target_dir.display()))
         } else {
             let (table, manifest_path) = sandbox_table(&project, index);
             let config = match crate::sandbox_from(table, Some(&manifest_path), &Default::default())
@@ -303,15 +316,22 @@ pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
                 }
             };
             let out = target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX));
-            let payload = crate::standalone::Payload {
+            let payload = oxeon_standalone::Payload {
                 name: p.name.clone(),
                 wasm: compiled.wasm.clone(),
+                code: Vec::new(),
                 config,
                 log_sites: compiled.log_sites.clone(),
-                grants: crate::ProgramGrants::from(table, &Default::default()),
+                grants: crate::grants_from(table, &Default::default()),
             };
+            let runner = runner.as_ref().expect("a runner for executables");
+            if matches!(runner, crate::standalone::Runner::Oxeon(_)) && !noted {
+                eprintln!("{}", crate::standalone::NO_RUNNER);
+                noted = true;
+            }
             std::fs::create_dir_all(&target_dir)
-                .and_then(|()| crate::standalone::write(&out, &payload))
+                .map_err(|e| format!("could not write `{}`: {e}", target_dir.display()))
+                .and_then(|()| crate::standalone::write(&out, runner, payload))
                 .map(|()| out)
         };
         match written {
@@ -319,8 +339,8 @@ pub fn build(package: Option<&str>, wasm: bool) -> ExitCode {
                 eprintln!("{:>12} {}", "Wrote", shown(&out));
                 true
             }
-            Err(e) => {
-                eprintln!("error: could not write `{}`: {e}", target_dir.display());
+            Err(message) => {
+                eprintln!("error: {message}");
                 false
             }
         }
@@ -385,7 +405,7 @@ pub fn run(
     if sandbox.stats {
         crate::print_settings(&config, Some(&manifest_path));
     }
-    let grants = crate::ProgramGrants::from(table, sandbox);
+    let grants = crate::grants_from(table, sandbox);
     let base = manifest_path
         .parent()
         .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());

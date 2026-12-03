@@ -61,6 +61,7 @@ The decisions behind these are in [docs/DESIGN.md](docs/DESIGN.md).
 | [`oxeon-shim`](crates/oxeon-shim) | The mod API implemented natively in Rust |
 | [`oxeon-package`](crates/oxeon-package) | `Oxeon.toml`: packages, dependencies and workspaces |
 | [`oxeon-cli`](crates/oxeon-cli) | The `oxeon` command-line tool: compiler and package manager |
+| [`oxeon-standalone`](crates/oxeon-standalone) | The runner `oxeon build` puts programs on: the sandbox without the compiler |
 | [`oxeon-lsp`](crates/oxeon-lsp) | Language server |
 | [`editors/vscode`](editors/vscode) | VS Code extension |
 | [`oxeon-compiler`](crates/oxeon-compiler) | Compiler pipeline driver |
