@@ -241,6 +241,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A free-list allocator for long-running programs (`fuel = "unlimited"`), chosen per module, which the host allocates through too; mods keep the per-call arena ([MEMORY.md](MEMORY.md) step 4)
 - [x] Fuel charged by what a loop's turn runs: a long arm of an `if` (a loop's way out among them) charges when it runs, not on each turn
 - [x] `format!` and `print!` of text over 8 KiB and lists of any length, as Rust makes them: what the host can't take in one message is made in the module; `{:?}` of text and `char` ignores the width, as in Rust
+- [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
+- [x] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`, `W::<u8>::make()`)
+- [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
 - [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
 - [x] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
@@ -276,6 +279,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
 - [x] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`; `str` compares with `OsStr` and `OsString` both ways
 - [ ] Calling a `Box<dyn Fn>` a function returned (`f()()`)
+- [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`

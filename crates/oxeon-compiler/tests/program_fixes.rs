@@ -239,3 +239,22 @@ fn a_boxed_dyn_value_cant_hold_a_borrow() {
         "bad 3\n"
     );
 }
+
+/// Type arguments on a type's path (`Vec::<u32>::with_capacity(4)`,
+/// `W::<u8>::make()`) are the impl's, as in Rust.
+#[test]
+fn type_arguments_on_a_types_path() {
+    assert_eq!(
+        run("struct W<T> { v: T }\n\
+             impl<T: Default> W<T> { fn make() -> W<T> { W { v: T::default() } } }\n\
+             fn main() {\n\
+                 let v = Vec::<u32>::with_capacity(4);\n\
+                 let w = W::<u8>::make();\n\
+                 let m = std::collections::HashMap::<String, i32>::new();\n\
+                 println!(\"{:?} {} {} {}\", v, v.capacity() >= 4, w.v, m.len());\n\
+             }\n"),
+        "[] true 0 0\n"
+    );
+    let e = errors("fn main() { let _w: Vec<u16> = Vec::<u8>::new(); }\n");
+    assert!(e.iter().any(|m| m.contains("mismatched types")), "{e:?}");
+}
