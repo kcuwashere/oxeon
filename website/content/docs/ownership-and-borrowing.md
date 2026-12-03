@@ -75,7 +75,7 @@ The borrow checker reports, with the place in the code:
 
 ## Drop
 
-`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
+`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement, a `let`'s too (`let n = cell.borrow().len();` lets go of the borrow there), except one Rust keeps as long as the variable: what `&` borrows in the value (`let s = &make();`, `Some(&make())`, through tuples, blocks, `if` and `match`). Borrowing a temporary past its statement is an error (E0716), as in Rust. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
 
 ```oxeon
 struct Noisy(&'static str);

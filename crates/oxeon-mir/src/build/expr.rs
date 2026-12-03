@@ -80,7 +80,57 @@ impl Builder<'_> {
         Ok(())
     }
 
+    /// A `let`: its initializer's temporaries are dropped at the
+    /// statement's end, but those Rust extends, which are dropped with the
+    /// variable ([`Builder::extend_temporaries`]).
     pub(super) fn let_stmt(&mut self, l: &ast::LetStmt) -> Result<()> {
+        let depth = self.drop_scopes.len().saturating_sub(1);
+        let mut marked = Vec::new();
+        if let Some(init) = &l.init {
+            if binds_by_ref(&l.pat) {
+                // `let (ref a, _) = make();`: the whole value lives on.
+                marked.push(strip_parens(init).span);
+            }
+            extend_temporaries(self, init, &mut marked);
+        }
+        for span in &marked {
+            self.extended.insert(*span, depth);
+        }
+        self.push_scope();
+        let r = self.let_stmt_in(l);
+        // The variables it declares belong to the enclosing scope.
+        let vars = self
+            .live_scopes
+            .last_mut()
+            .map(std::mem::take)
+            .unwrap_or_default();
+        if let Some(inner) = self.drop_scopes.last_mut() {
+            let (moved, kept): (Vec<Local>, Vec<Local>) =
+                inner.drain(..).partition(|l| vars.contains(l));
+            // The temporaries dropped here can't be borrowed after (E0716).
+            if let Some(live) = self.live_scopes.last_mut() {
+                live.extend(kept.iter().copied());
+            }
+            *inner = kept;
+            if let Some(outer) = self.drop_scopes.get_mut(depth) {
+                outer.extend(moved);
+            }
+        }
+        if let Some(outer) = self.live_scopes.get_mut(depth) {
+            outer.extend(vars);
+        }
+        // (At its `;`.)
+        let end = self.span.end;
+        let saved = std::mem::replace(&mut self.span, Span::new(end.saturating_sub(1), end));
+        self.pop_scope();
+        self.span = saved;
+        for span in &marked {
+            self.extended.remove(span);
+        }
+        r
+    }
+
+    fn let_stmt_in(&mut self, l: &ast::LetStmt) -> Result<()> {
         match &l.pat.kind {
             PatKind::Ident {
                 name, sub: None, ..
@@ -1525,5 +1575,97 @@ impl Builder<'_> {
             }
         }
         Ok(Operand::Copy(Place::local(v)))
+    }
+}
+
+/// Whether a pattern binds anything by reference (`ref x`).
+fn binds_by_ref(p: &ast::Pat) -> bool {
+    match &p.kind {
+        PatKind::Ident { by_ref, sub, .. } => *by_ref || sub.as_deref().is_some_and(binds_by_ref),
+        PatKind::TupleStruct { elems, .. } | PatKind::Tuple(elems) | PatKind::Slice(elems) => {
+            elems.iter().any(binds_by_ref)
+        }
+        PatKind::Or(ps) => ps.iter().any(binds_by_ref),
+        PatKind::Struct { fields, .. } => fields
+            .iter()
+            .any(|f| f.pat.as_ref().is_some_and(binds_by_ref)),
+        PatKind::Ref { pat, .. } | PatKind::Paren(pat) => binds_by_ref(pat),
+        _ => false,
+    }
+}
+
+fn strip_parens(mut e: &ast::Expr) -> &ast::Expr {
+    while let ExprKind::Paren(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+/// The expressions in `e`, an extending expression of a `let`'s
+/// initializer, whose temporaries Rust keeps as long as the variable: the
+/// operand of a `&` (and what it takes a field of), through tuples,
+/// arrays, struct literals, tuple-struct and variant constructors, casts,
+/// blocks' and `if`/`match` arms' values (as rustc does).
+fn extend_temporaries(b: &Builder<'_>, e: &ast::Expr, out: &mut Vec<Span>) {
+    let e = strip_parens(e);
+    match &e.kind {
+        ExprKind::Ref { expr, .. } => {
+            let mut operand = strip_parens(expr);
+            out.push(operand.span);
+            // `&make().0`, `&make()[..]`: what the field (or element) is
+            // taken of.
+            while let ExprKind::Field { expr, .. }
+            | ExprKind::Index { expr, .. }
+            | ExprKind::Unary {
+                op: UnaryOp::Deref,
+                expr,
+            } = &operand.kind
+            {
+                operand = strip_parens(expr);
+                out.push(operand.span);
+            }
+            extend_temporaries(b, expr, out);
+        }
+        ExprKind::Tuple(es) | ExprKind::Array(es) => {
+            for e in es {
+                extend_temporaries(b, e, out);
+            }
+        }
+        ExprKind::Struct { fields, .. } => {
+            for f in fields {
+                if let Some(v) = &f.value {
+                    extend_temporaries(b, v, out);
+                }
+            }
+        }
+        ExprKind::Call { func, args } => {
+            if let ExprKind::Path(path) = &func.kind
+                && b.path_def(path).is_some_and(|d| b.constructor(d).is_some())
+            {
+                for a in args {
+                    extend_temporaries(b, a, out);
+                }
+            }
+        }
+        ExprKind::Cast { expr, .. } => extend_temporaries(b, expr, out),
+        ExprKind::Block { block, .. } | ExprKind::Unsafe(block) => {
+            if let Some(t) = block.tail() {
+                extend_temporaries(b, t, out);
+            }
+        }
+        ExprKind::If { then, else_, .. } => {
+            if let Some(t) = then.tail() {
+                extend_temporaries(b, t, out);
+            }
+            if let Some(e) = else_ {
+                extend_temporaries(b, e, out);
+            }
+        }
+        ExprKind::Match { arms, .. } => {
+            for arm in arms {
+                extend_temporaries(b, &arm.body, out);
+            }
+        }
+        _ => {}
     }
 }

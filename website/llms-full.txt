@@ -1000,7 +1000,7 @@ The borrow checker reports, with the place in the code:
 
 ### Drop
 
-`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
+`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement, a `let`'s too (`let n = cell.borrow().len();` lets go of the borrow there), except one Rust keeps as long as the variable: what `&` borrows in the value (`let s = &make();`, `Some(&make())`, through tuples, blocks, `if` and `match`). Borrowing a temporary past its statement is an error (E0716), as in Rust. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
 
 ```rust
 struct Noisy(&'static str);
@@ -2499,6 +2499,8 @@ Merged, not yet released:
 - `format!`, `print!` and `println!` make the whole text, however long its text and lists are (they were cut at 8 KiB of text, or 4,096 parts): what the host can't take in one message is made in the module.
 - `{:?}` of text and of a `char` ignores the width and precision, as in Rust (`format!("{:>8?}", "a")` is `"a"`).
 - `Vec::reserve`, `Vec::reserve_exact`, `String::reserve` and `String::reserve_exact`; `push_str` and `repeat` copy their text at once, so they cost much less fuel.
+- A `let`'s temporaries are dropped at the end of the statement, as in Rust, not at the end of the block: `let n = cell.borrow().len();` no longer keeps the `RefCell` borrowed (a later `borrow_mut()` panicked). What Rust keeps as long as the variable (`let s = &make();`, `Some(&make())`, `&make()[..]`, through tuples, blocks, `if` and `match`, and a `ref` pattern's value) is kept too.
+- Borrowing a `let`'s temporary past its statement (`let s = String::from("a").as_str();`) is an error, E0716, as in Rust.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
