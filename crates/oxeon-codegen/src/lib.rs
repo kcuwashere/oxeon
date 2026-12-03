@@ -307,7 +307,7 @@ pub fn generate(
 }
 
 /// How a module is generated.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CodegenOptions {
     /// Memory from a free-list allocator that reuses what's freed, kept
     /// from call to call (for a program that runs for long), in place of
@@ -315,6 +315,10 @@ pub struct CodegenOptions {
     /// host to put things in its memory, and the host doesn't reset its
     /// heap between calls.
     pub free_list: bool,
+    /// The `#[test]` functions (by export name, `tests::adds`): like a
+    /// program's `main`, one returning `Result` reports its `Err` to the
+    /// host.
+    pub tests: Vec<String>,
 }
 
 /// [`generate`], with the MIR context the borrow checker already built.
@@ -400,6 +404,7 @@ pub fn generate_with_options(
             if let Some(params) = &c.fallible_system
                 && (!params.is_empty()
                     || c.export_name == "main"
+                    || options.tests.contains(&c.export_name)
                     || schedules
                         .as_ref()
                         .is_some_and(|map| map.contains_key(&c.export_name)))
@@ -448,7 +453,8 @@ pub fn generate_with_options(
                     let added = schedules
                         .as_ref()
                         .is_some_and(|map| map.contains_key(&c.export_name));
-                    if c.export_name == "main" && c.params.is_empty() && !added {
+                    let reports = c.export_name == "main" || options.tests.contains(&c.export_name);
+                    if reports && c.params.is_empty() && !added {
                         c.system = None;
                     }
                     c.ret = RetRepr::None;

@@ -249,6 +249,7 @@ pub fn load(wasm: &[u8], bindings: &str) -> Result<Compiled, String> {
             command_components,
             log_sites,
             types,
+            tests: Vec::new(),
         })
     };
     let compiled = decode(&mut r).ok_or_else(bad)?;

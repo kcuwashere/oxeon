@@ -13,12 +13,13 @@
 | `oxeon check` | Reports errors and notes, and writes nothing |
 | `oxeon run` | Compiles the program and runs `main` in the sandbox |
 | `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
+| `oxeon test` | Runs the `#[test]` functions, as `cargo test` does (a filter picks some by name) |
 | `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |
 | `oxeon completions SHELL` | Prints the script for Tab completion in `bash`, `zsh`, `fish` or `powershell` |
 
 In a package, the commands need no file. In a workspace, they work on every member, and `-p NAME` picks one. Given a file instead, they work on that file and the modules it declares: `oxeon check mods/regen.ox` checks a mod, and `oxeon run math.ox fib 10` calls `fib(10)` and prints what it returns.
 
-`oxeon run` takes the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--env`, `--fs-read`, `--fs-write`, `--stats`), arguments after `--` go to the program, `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
+`oxeon run` and `oxeon test` take the sandbox's settings as options (`--fuel`, `--max-memory`, `--seed`, `--allow`, `--deny`, `--env`, `--fs-read`, `--fs-write`, `--stats`), arguments after `--` go to the program, `--frames` and `--fps` call a function frame after frame, and `check`, `build` and `run` take `--experimental`. `oxeon help COMMAND` describes each one.
 
 ## The editor
 

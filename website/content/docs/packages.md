@@ -44,6 +44,44 @@ The executable is `oxeon-standalone`, a runner with the sandbox but without the 
 
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
+## Tests
+
+`oxeon test` runs a package's tests, as `cargo test` does: the functions marked `#[test]`, in the library and in the program. Code in `#[cfg(test)]` is compiled only for tests, so a `tests` module goes next to the code it tests:
+
+```rust
+pub fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn adds() {
+        assert_eq!(add(2, 2), 4);
+    }
+
+    #[test]
+    #[should_panic(expected = "index out of bounds")]
+    fn out_of_bounds() {
+        let v = vec![add(1, 1)];
+        println!("{}", v[1]);
+    }
+}
+```
+
+```sh
+oxeon test             # every test
+oxeon test adds        # those whose names contain `adds`
+oxeon test lib.ox      # a file's tests
+```
+
+- Each test runs in an instance of its own, in the package's sandbox (`[sandbox]`, and the same options as `oxeon run`). What it prints is shown only if it fails, unless `--nocapture` is given.
+- A test fails when it panics or runs out of fuel or memory, and, if it returns `Result`, when it returns `Err`.
+- `#[should_panic]` expects a panic, whose message contains `expected` if it's given. `#[ignore]` (or `#[ignore = "why"]`) skips a test; `--ignored` runs only those, `--include-ignored` all of them.
+- The exit status is 101 if any test fails. Only the package's own tests run, not its dependencies'.
+
 ## Modules in files
 
 `mod name;` loads the module from another file, as in Rust: `src/name.ox`, or `src/name/mod.ox`. A module's own modules are in a folder named after it.

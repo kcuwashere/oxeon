@@ -22,6 +22,7 @@ oxeon run mod.ox fib 10     # compile, then call `fib(10)` in the sandbox
 oxeon new game              # a package: Oxeon.toml and src/main.ox
 oxeon run                   # compile the package and run its `main` in its [sandbox]
 oxeon build                 # write target/game, an executable that runs it anywhere
+oxeon test                  # run its #[test] functions, as cargo test does
 ```
 
 A program ends as a Rust program does: a panic prints its message and exits with status 101 (1 from `oxeon run`), `main` returning `Err` prints `Error: ` and the error's `Debug` text with status 1, and `std::process::exit(code)` exits with `code`. What it prints is shown as it prints it.

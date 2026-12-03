@@ -235,6 +235,17 @@ fn compile(
     target: Target,
     unlimited: bool,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
+    compile_for(project, index, target, unlimited, false)
+}
+
+/// [`compile`], for tests with `test`.
+fn compile_for(
+    project: &Project,
+    index: usize,
+    target: Target,
+    unlimited: bool,
+    test: bool,
+) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
     let program = load(project, index, target)?;
     // A program with unlimited fuel (its `[sandbox]`'s, or `--fuel`) runs
     // for long: its memory is reused when freed (the free-list allocator).
@@ -243,6 +254,7 @@ fn compile(
         root: Some(project.root.clone()),
         free_list: target == Target::Bin
             && (unlimited || table.fuel == Some(oxeon_package::Fuel::Unlimited)),
+        test,
         ..crate::options(&project.experimental(index))
     };
     match oxeon_compiler::compile_program_with(&program, "", &options) {
@@ -479,4 +491,61 @@ pub(crate) fn shown(path: &Path) -> String {
         .unwrap_or(path)
         .display()
         .to_string()
+}
+
+/// `oxeon test` in a project: each selected package's library and program,
+/// compiled for tests, run with `filter` in the package's sandbox.
+pub fn test(
+    package: Option<&str>,
+    filter: Option<&str>,
+    args: &crate::test::TestArgs,
+    sandbox: &crate::SandboxArgs,
+) -> ExitCode {
+    let project = match find() {
+        Ok(p) => p,
+        Err(code) => return code,
+    };
+    let selected = match selected(&project, package) {
+        Ok(s) => s,
+        Err(code) => return code,
+    };
+    let unlimited = sandbox.fuel == Some(oxeon_package::Fuel::Unlimited);
+    let mut failed = false;
+    for index in selected {
+        let p = &project.packages[index];
+        for target in targets(p) {
+            let root = match target {
+                Target::Lib => p.lib.clone(),
+                Target::Bin => p.bin.clone(),
+            }
+            .expect("a package's targets have files");
+            let Ok((_, compiled)) = compile_for(&project, index, target, unlimited, true) else {
+                return ExitCode::FAILURE;
+            };
+            let (table, manifest_path) = sandbox_table(&project, index);
+            let (config, _) = match crate::sandbox_from(table, Some(&manifest_path), sandbox) {
+                Ok(c) => c,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            let base = manifest_path
+                .parent()
+                .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
+            let os = crate::grants_from(table, sandbox).os_grants(&p.name, &[], &base);
+            match crate::test::run(&shown(&root), &compiled, config, &os, filter, args) {
+                Ok(counts) => failed |= counts.failed > 0,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            }
+        }
+    }
+    if failed {
+        ExitCode::from(101)
+    } else {
+        ExitCode::SUCCESS
+    }
 }
