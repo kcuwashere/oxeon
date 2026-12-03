@@ -8,6 +8,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
     pub(super) fn macro_call(&mut self, m: &ast::MacroCall) -> Ty {
         if let Some(ast::MacroArgs::Format(f)) = &m.args {
             let (pieces, args) = (&f.pieces, &f.args);
+            if matches!(
+                f.level,
+                format::Level::Format
+                    | format::Level::Write
+                    | format::Level::Print
+                    | format::Level::EPrint
+            ) {
+                self.makes_text = true;
+            }
             let tys: Vec<Ty> = args.iter().map(|e| self.expr(e)).collect();
             // `{:1$}`, `{:.*}`: a width or precision is a `usize`.
             for piece in pieces {

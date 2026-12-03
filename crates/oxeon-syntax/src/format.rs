@@ -784,7 +784,8 @@ pub fn format_value(code: u32, bits: u64, spec: &Spec) -> String {
         // Text is put together by `render` from its arguments.
         ArgKind::Str | ArgKind::TextBytes => return "?".to_owned(),
         ArgKind::Char => match char::from_u32(bits as u32) {
-            Some(c) if spec.kind == Kind::Debug => format!("{c:?}"),
+            // (Rust's `Debug` for `char` ignores the width.)
+            Some(c) if spec.kind == Kind::Debug => return format!("{c:?}"),
             Some(c) => truncate(c.to_string(), spec),
             None => "?".to_owned(),
         },
@@ -803,14 +804,14 @@ fn entity(bits: u64) -> String {
     }
 }
 
-/// Text, as `{}` (cut short by a precision) or `{:?}` (quoted, escaped)
-/// shows it, padded.
+/// Text, as `{}` (cut short by a precision, padded) or `{:?}` (quoted,
+/// escaped) shows it.
 fn format_text(text: &str, spec: &Spec) -> String {
-    let body = match spec.kind {
+    // (Rust's `Debug` for `str` ignores the width and precision.)
+    match spec.kind {
         Kind::Debug => format!("{text:?}"),
-        _ => truncate(text.to_owned(), spec),
-    };
-    pad(body, spec, false)
+        _ => pad(truncate(text.to_owned(), spec), spec, false),
+    }
 }
 
 /// The most text one argument carries; more is cut off.
