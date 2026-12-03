@@ -80,8 +80,20 @@ fn create(path: &Path, lib: bool, name: Option<&str>, verb: &str) -> ExitCode {
 
 /// The project the current folder is in.
 fn find() -> Result<Project, ExitCode> {
+    find_updating(None)
+}
+
+/// [`find`], moving the git dependencies `update` names (all, if it's
+/// empty) to their newest commits.
+fn find_updating(update: Option<Vec<String>>) -> Result<Project, ExitCode> {
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let project = Project::find(&cwd).map_err(|e| {
+    let progress = |verb: &str, what: &str| eprintln!("{verb:>12} {what}");
+    let options = oxeon_package::LoadOptions {
+        fetch: oxeon_package::Fetch::Allowed,
+        update,
+        progress: &progress,
+    };
+    let project = Project::find_with(&cwd, &options).map_err(|e| {
         eprintln!("error: {e}");
         ExitCode::FAILURE
     })?;
@@ -93,6 +105,15 @@ fn find() -> Result<Project, ExitCode> {
         );
     }
     Ok(project)
+}
+
+/// `oxeon update`: moves the project's git dependencies (those named, or
+/// all) to the newest commits of their branches or tags, in `Oxeon.lock`.
+pub fn update(names: &[String]) -> ExitCode {
+    match find_updating(Some(names.to_vec())) {
+        Ok(_) => ExitCode::SUCCESS,
+        Err(code) => code,
+    }
 }
 
 /// The packages a command works on: the one named with `-p`, the one the

@@ -177,6 +177,16 @@ enum Command {
         #[arg(last = true, value_name = "PROGRAM_ARGS")]
         program_args: Vec<String>,
     },
+    /// Move git dependencies to the newest commits of their branches or tags
+    ///
+    /// A git dependency stays at the commit `Oxeon.lock` names until it's
+    /// updated: this fetches each one (or those named) again and locks it
+    /// to what its `branch`, `tag` or `rev` (or the default branch) names
+    /// now.
+    Update {
+        /// The dependencies to update [default: all of them].
+        names: Vec<String>,
+    },
     /// Say what an executable `oxeon build` made carries, without running it
     ///
     /// Prints the program's name, the version of oxeon that built it and
@@ -305,6 +315,7 @@ fn oxeon() -> ExitCode {
             tests,
             sandbox,
         } => return test_command(args, package.as_deref(), tests, sandbox),
+        Command::Update { names } => return project::update(names),
         Command::Inspect { executable } => {
             return match oxeon_standalone::inspect(executable) {
                 Ok(inspection) => {

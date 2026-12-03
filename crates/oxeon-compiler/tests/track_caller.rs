@@ -49,3 +49,29 @@ fn panics_say_where_they_were_called() {
         "panicked at 5:9: called `Option::unwrap()` on a `None` value"
     );
 }
+
+/// `Result::unwrap` says what the error was, with its `Debug` text, and
+/// `unwrap_err` what the value was, as Rust does.
+#[test]
+fn result_unwraps_say_what_they_got() {
+    let src = "fn parse(t: &str) -> Result<u8, String> {\n\
+                   if t.is_empty() { Err(String::from(\"empty\")) } else { Ok(1) }\n\
+               }\n\
+               fn main() {\n\
+                   let n = parse(\"\").unwrap();\n\
+                   println!(\"{}\", n);\n\
+               }\n";
+    assert_eq!(
+        run(src),
+        "panicked at 5:9: called `Result::unwrap()` on an `Err` value: \"empty\""
+    );
+    let src = "fn main() {\n\
+                   let r: Result<(u8, bool), u8> = Ok((3, true));\n\
+                   let e = r.unwrap_err();\n\
+                   println!(\"{}\", e);\n\
+               }\n";
+    assert_eq!(
+        run(src),
+        "panicked at 3:9: called `Result::unwrap_err()` on an `Ok` value: (3, true)"
+    );
+}

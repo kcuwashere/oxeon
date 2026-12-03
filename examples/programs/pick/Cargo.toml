@@ -1,0 +1,16 @@
+# The same library for Cargo: `cargo test` runs the tests `oxeon test` runs
+# (crates/oxeon-cli/tests/programs.rs compares them).
+[package]
+name = "pick"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.ox"
+
+[dependencies]
+semver = { git = "https://github.com/kcuwashere/oxeon" }
+
+# Not a member of Oxeon's own workspace.
+[workspace]

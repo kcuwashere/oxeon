@@ -7,6 +7,9 @@
 /website/play
 **/*.rs.bk
 examples/programs/todo/data/todo.json
-# `cargo test` in the library (the test builds a copy elsewhere)
+# `cargo test` and `oxeon test` in the libraries (the tests use copies)
 examples/programs/semver/target
 examples/programs/semver/Cargo.lock
+examples/programs/pick/target
+examples/programs/pick/Cargo.lock
+examples/programs/pick/Oxeon.lock

@@ -319,6 +319,14 @@ fn every_example_resolves_without_errors() {
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
+            // The reference programs use the standard library, which this
+            // check leaves out: without its prelude, `Some(x) | None` binds
+            // a variable named `None` in one alternative only (E0408), as it
+            // would in Rust. `oxeon-cli`'s `tests/programs.rs` compiles them
+            // with it.
+            if path.ends_with("examples/programs") {
+                continue;
+            }
             if path.is_dir() {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "ox") {
@@ -533,4 +541,30 @@ fn intrinsics() {
     let alloc = f.res.def_at(f.at("__alloc", 0)).unwrap();
     assert_eq!(f.res.intrinsic(alloc), Some(IntrinsicFn::Alloc));
     assert_eq!(f.res.intrinsics.len(), 2);
+}
+
+/// Every alternative of a `|` pattern binds the same variables (E0408);
+/// constants and unit variants aren't variables.
+#[test]
+fn or_patterns_bind_the_same_names() {
+    let f = fixture(
+        "enum E { A(u8), B(u8, u8), C }\n\
+         const K: u8 = 3;\n\
+         fn f(e: E) -> u8 {\n\
+             match e {\n\
+                 E::A(n) | E::C => n,\n\
+                 E::B(x, K) | E::B(K, x) => x,\n\
+                 E::B(a, b) | E::B(b, c) => a,\n\
+                 _ => 0,\n\
+             }\n\
+         }",
+    );
+    assert_eq!(
+        f.errors(),
+        [
+            "variable `n` is not bound in all patterns",
+            "variable `a` is not bound in all patterns",
+            "variable `c` is not bound in all patterns",
+        ]
+    );
 }

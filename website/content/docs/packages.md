@@ -133,18 +133,31 @@ A package can have both `src/main.ox` and `src/lib.ox`. The program uses the lib
 
 ## Dependencies
 
-A package uses other packages listed under `[dependencies]` by their folder, relative to its `Oxeon.toml`:
+A package uses other packages listed under `[dependencies]`: by their folder, relative to its `Oxeon.toml`, or from a git repository:
 
 ```toml
 [dependencies]
 physics = { path = "../physics" }
+semver = { git = "https://github.com/someone/semver", tag = "v1.2.0" }
 ```
 
 Each dependency is a crate of its own, as in Rust: every module of the package can name it (`physics::step(..)`, `use physics::Body;`), `crate::` inside it means its own root, and only its `pub` items are visible. A package sees its own dependencies, not theirs. A dependency must have a `src/lib.ox`.
 
 In a package, every crate and name must be known: a path to a crate that isn't a dependency is an error (E0433), and so is a name that isn't defined (E0425 for values, E0412 for types), with a suggestion when a similar name exists. (A lone file is checked as a mod is: its game may define names it doesn't, so those aren't errors.)
 
-Dependencies from a registry or a git repository aren't supported yet.
+### Git dependencies
+
+A git dependency is the package of its name in the repository, found in any of its folders as Cargo finds one. It comes from the repository's default branch, or the `branch`, `tag` or `rev` (a commit) given. `oxeon` fetches it with the `git` command the first time a command needs it, and keeps it in `~/.oxeon/git` (or `$OXEON_HOME/git`) for every project:
+
+```text
+$ oxeon run
+    Fetching https://github.com/someone/semver
+     Locking semver to 4f1c2a9e07b3
+```
+
+The commit is written to `Oxeon.lock`, next to the project's `Oxeon.toml`, as Cargo writes `Cargo.lock`: commit it, and every build of the project uses the same code, without the network once it's fetched. A dependency stays at its locked commit until `oxeon update` (or `oxeon update semver`) moves it to what its branch or tag names now. A dependency's own `[sandbox]` doesn't apply: a program's sandbox is its own package's.
+
+The language server never fetches: it reads what `oxeon` fetched, and says when a dependency hasn't been yet. Dependencies from a registry (`semver = "1.0"`) aren't supported yet.
 
 ## Workspaces
 

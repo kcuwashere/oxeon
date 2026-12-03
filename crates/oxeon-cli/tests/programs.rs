@@ -278,29 +278,45 @@ fn untimed(text: &str) -> String {
 /// way of choosing them.
 #[test]
 fn the_library_tests_as_cargo_tests_it() {
-    // A copy, so neither tool writes into the source tree.
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("semver");
+    let dir = library_copy("semver", "semver");
+    tests_as_cargo_tests(&dir, TEST_RUNS, &[]);
+}
+
+/// A copy of the library `name` in `examples/programs/` (its manifests and
+/// `src/lib.ox`) in a folder `folder` of its own, so that neither tool
+/// writes into the source tree.
+fn library_copy(name: &str, folder: &str) -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(folder);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("src")).unwrap();
     for file in ["Oxeon.toml", "Cargo.toml", "src/lib.ox"] {
-        std::fs::copy(programs().join("semver").join(file), dir.join(file)).unwrap();
+        std::fs::copy(programs().join(name).join(file), dir.join(file)).unwrap();
     }
+    dir
+}
+
+/// Runs `oxeon test` and `cargo test` in `dir` with each of `runs`'
+/// arguments (and the variables `env`), and checks they print the same.
+fn tests_as_cargo_tests(dir: &Path, runs: &[&[&str]], env: &[(&str, &Path)]) {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
     let run = |cmd: &mut Command| {
-        let out = cmd.current_dir(&dir).output().expect("it runs");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.current_dir(dir).output().expect("it runs");
         (
             untimed(&String::from_utf8_lossy(&out.stdout)),
             out.status.code(),
             String::from_utf8_lossy(&out.stderr).into_owned(),
         )
     };
-    for args in TEST_RUNS {
+    for args in runs {
         let (oxeon, oxeon_status, oxeon_err) = run(Command::new(env!("CARGO_BIN_EXE_oxeon"))
             .arg("test")
             .arg("--")
             .args(*args));
         let (rust, rust_status, rust_err) = run(Command::new(&cargo)
-            .args(["test", "--lib", "--offline", "--target-dir"])
+            .args(["test", "--lib", "--target-dir"])
             .arg(dir.join("target"))
             .arg("--")
             .arg("--test-threads=1")
@@ -314,4 +330,62 @@ fn the_library_tests_as_cargo_tests_it() {
         assert_eq!(oxeon, rust, "oxeon test and cargo test {args:?} differ");
         assert!(oxeon.contains("test result: ok."), "{oxeon}");
     }
+}
+
+/// Program 9 whole: a library with tests and a dependency from git.
+/// `pick` depends on `semver` from the Oxeon repository; here, from a
+/// repository made of `examples/programs/semver`, by a `file://` URL, for
+/// both `oxeon` and Cargo (each with a cache of its own).
+#[test]
+fn the_library_with_a_git_dependency_tests_as_cargo_tests_it() {
+    let git = |dir: &Path, args: &[&str]| {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output();
+        assert!(out.is_ok_and(|o| o.status.success()), "git {args:?}");
+    };
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("note: git isn't installed: the git dependency isn't tested");
+        return;
+    }
+    let repo = library_copy("semver", "pick-semver-repo");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "semver"]);
+    let text = repo.to_string_lossy().replace('\\', "/");
+    let url = if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    };
+    let dir = library_copy("pick", "pick");
+    for file in ["Oxeon.toml", "Cargo.toml"] {
+        let path = dir.join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("https://github.com/kcuwashere/oxeon"),
+            "{file}"
+        );
+        std::fs::write(
+            &path,
+            text.replace("https://github.com/kcuwashere/oxeon", &url),
+        )
+        .unwrap();
+    }
+    let homes = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("pick-homes");
+    let _ = std::fs::remove_dir_all(&homes);
+    let (oxeon_home, cargo_home) = (homes.join("oxeon"), homes.join("cargo"));
+    tests_as_cargo_tests(
+        &dir,
+        &[&[], &["picks"], &["--exact", "tests::bad_indexes"]],
+        &[("OXEON_HOME", &oxeon_home), ("CARGO_HOME", &cargo_home)],
+    );
+    // Locked to the repository's commit.
+    let lock = std::fs::read_to_string(dir.join("Oxeon.lock")).unwrap();
+    assert!(
+        lock.contains(&format!("name = \"semver\"\nsource = \"git+{url}\"")),
+        "{lock}"
+    );
 }

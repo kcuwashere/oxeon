@@ -636,9 +636,31 @@ impl<'a> Resolver<'a> {
             PatKind::Tuple(ps) | PatKind::Slice(ps) => {
                 ps.iter().for_each(|p| self.bind_pat(p, p.span))
             }
-            // Every alternative binds the same names; the first defines them.
+            // Every alternative binds the same names (E0408); the first
+            // defines them.
             PatKind::Or(ps) => {
                 if let Some((first, rest)) = ps.split_first() {
+                    let names = self.pattern_names(first);
+                    for alt in rest {
+                        let theirs = self.pattern_names(alt);
+                        let missing = names
+                            .iter()
+                            .filter(|(n, _)| !theirs.iter().any(|(t, _)| t == n))
+                            .map(|(n, _)| (n, alt.span));
+                        let extra = theirs
+                            .iter()
+                            .filter(|(t, _)| !names.iter().any(|(n, _)| n == t))
+                            .map(|(t, span)| (t, *span));
+                        for (name, span) in missing.chain(extra) {
+                            self.out.diagnostics.push(
+                                Diagnostic::error(
+                                    format!("variable `{name}` is not bound in all patterns"),
+                                    span,
+                                )
+                                .with_code("E0408"),
+                            );
+                        }
+                    }
                     self.bind_pat(first, first.span);
                     for p in rest {
                         self.link_or_alternative(p);
@@ -658,6 +680,44 @@ impl<'a> Resolver<'a> {
             PatKind::MacroCall(m) => self.resolve_macro(m),
             PatKind::Wild | PatKind::Rest => {}
         }
+    }
+
+    /// The variables a pattern binds, with where: names that aren't
+    /// constants, unit structs or unit variants.
+    fn pattern_names(&self, pat: &Pat) -> Vec<(String, Span)> {
+        let mut out = Vec::new();
+        let mut todo = vec![pat];
+        while let Some(p) = todo.pop() {
+            match &p.kind {
+                PatKind::Ident { name, sub, .. } => {
+                    let constant = sub.is_none()
+                        && self
+                            .lookup_local_or_item(&name.name, Ns::Value)
+                            .is_some_and(|d| self.is_pattern_constant(d));
+                    if !constant {
+                        out.push((name.name.clone(), name.span));
+                    }
+                    todo.extend(sub.as_deref());
+                }
+                PatKind::TupleStruct { elems, .. }
+                | PatKind::Tuple(elems)
+                | PatKind::Slice(elems) => todo.extend(elems),
+                PatKind::Struct { fields, .. } => {
+                    for f in fields {
+                        match &f.pat {
+                            Some(p) => todo.push(p),
+                            None => out.push((f.name.name.clone(), f.name.span)),
+                        }
+                    }
+                }
+                // An inner `|` binds what its first alternative does (the
+                // others are checked against it where it's bound).
+                PatKind::Or(alts) => todo.extend(alts.first()),
+                PatKind::Ref { pat, .. } | PatKind::Paren(pat) => todo.push(pat),
+                _ => {}
+            }
+        }
+        out
     }
 
     /// In `A(x) | B(x)`, the later `x` refers to the variable the first

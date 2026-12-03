@@ -209,7 +209,9 @@ fn problems_with_the_manifest() {
     let (ok, _, err) = oxeon(&d, &["build"]);
     assert!(!ok);
     assert!(
-        err.contains("Oxeon.toml: dependency `foo`: only `path` dependencies"),
+        err.contains(
+            "Oxeon.toml: dependency `foo`: dependencies from a registry aren't supported yet"
+        ),
         "{err}"
     );
 
@@ -372,6 +374,186 @@ fn the_old_settings_file_name_still_works() {
     assert_eq!(out, "hi\n");
     assert!(
         err.contains("oxeon.toml`: rename it to `Oxeon.toml`"),
+        "{err}"
+    );
+}
+
+/// Runs `git ARGS` in `dir` (as a test's author), and what it printed.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .current_dir(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .expect("git runs");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// `path` as a `file://` URL.
+fn file_url(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    if text.starts_with('/') {
+        format!("file://{text}")
+    } else {
+        format!("file:///{text}")
+    }
+}
+
+/// Commits `greet`'s library saying `word` to the repository `remote`, and
+/// returns the commit.
+fn commit_greeting(remote: &Path, word: &str) -> String {
+    write(
+        &remote.join("src/lib.ox"),
+        &format!("pub fn hello() -> &'static str {{\n    \"{word}\"\n}}\n"),
+    );
+    git(remote, &["add", "-A"]);
+    git(remote, &["commit", "-q", "-m", word]);
+    git(remote, &["rev-parse", "HEAD"])
+}
+
+/// A git dependency: fetched and locked to a commit in `Oxeon.lock`, kept
+/// there (offline too) until `oxeon update`, at a tag or a revision when
+/// asked, with clear errors, and without widening the program's sandbox.
+#[test]
+fn git_dependencies() {
+    if Command::new("git").arg("--version").output().is_err() {
+        eprintln!("note: git isn't installed: git dependencies aren't tested");
+        return;
+    }
+    let d = fresh("git");
+    let remote = d.join("remote");
+    std::fs::create_dir_all(&remote).unwrap();
+    git(&remote, &["init", "-q", "-b", "main"]);
+    // Its sandbox would give the program its arguments: it doesn't.
+    write(
+        &remote.join("Oxeon.toml"),
+        "[package]\nname = \"greet\"\n\n[sandbox]\nallow = [\"args\"]\n",
+    );
+    let v1 = commit_greeting(&remote, "v1");
+    git(&remote, &["tag", "v1"]);
+    let v2 = commit_greeting(&remote, "v2");
+    let url = file_url(&remote);
+
+    let app = d.join("app");
+    let manifest = |dep: &str| {
+        write(
+            &app.join("Oxeon.toml"),
+            &format!("[package]\nname = \"app\"\n\n[dependencies]\n{dep}\n"),
+        );
+    };
+    manifest(&format!("greet = {{ git = \"{url}\" }}"));
+    write(
+        &app.join("src/main.ox"),
+        "fn main() {\n    println!(\"{} {}\", greet::hello(), std::env::args().count());\n}\n",
+    );
+    let home = d.join("home");
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .current_dir(&app)
+            .args(args)
+            .env("OXEON_HOME", &home)
+            .env("NO_COLOR", "1")
+            .output()
+            .expect("oxeon runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    let lock = || std::fs::read_to_string(app.join("Oxeon.lock")).unwrap();
+
+    // Fetched and locked to the default branch's commit.
+    let (ok, out, err) = run(&["run", "--", "extra"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "v2 1\n", "the dependency's sandbox gave no arguments");
+    assert!(err.contains(&format!("Fetching {url}")), "{err}");
+    assert!(
+        err.contains(&format!("Locking greet to {}", &v2[..12])),
+        "{err}"
+    );
+    assert!(
+        lock().ends_with(&format!(
+            "[[package]]\nname = \"greet\"\nsource = \"git+{url}\"\ncommit = \"{v2}\"\n"
+        )),
+        "{}",
+        lock()
+    );
+
+    // A new commit upstream changes nothing until `oxeon update`.
+    let v3 = commit_greeting(&remote, "v3");
+    let (ok, out, err) = run(&["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "v2 1\n");
+    assert!(!err.contains("Fetching"), "{err}");
+    let (ok, _, err) = run(&["update", "nope"]);
+    assert!(!ok);
+    assert!(err.contains("no git dependency is named `nope`"), "{err}");
+    let (ok, _, err) = run(&["update"]);
+    assert!(ok, "{err}");
+    assert!(
+        err.contains(&format!("Locking greet to {}", &v3[..12])),
+        "{err}"
+    );
+    assert!(lock().contains(&v3), "{}", lock());
+
+    // Locked and cached: it builds without the repository.
+    let away = d.join("away");
+    std::fs::rename(&remote, &away).unwrap();
+    let (ok, out, err) = run(&["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "v3 1\n");
+    std::fs::rename(&away, &remote).unwrap();
+
+    // A tag, then a revision: each locked under its own source, and the
+    // entry no longer used goes.
+    manifest(&format!("greet = {{ git = \"{url}\", tag = \"v1\" }}"));
+    let (ok, out, err) = run(&["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "v1 1\n");
+    assert!(lock().contains(&format!("source = \"git+{url}?tag=v1\"\ncommit = \"{v1}\"")));
+    assert_eq!(lock().matches("[[package]]").count(), 1, "{}", lock());
+    manifest(&format!("greet = {{ git = \"{url}\", rev = \"{v2}\" }}"));
+    let (ok, out, err) = run(&["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "v2 1\n");
+
+    // Errors, each naming the dependency.
+    manifest(&format!("greet = {{ git = \"{url}\", rev = \"nope\" }}"));
+    let (ok, _, err) = run(&["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("dependency `greet`:")
+            && err.contains("the repository has no revision `nope`"),
+        "{err}"
+    );
+    manifest(&format!("other = {{ git = \"{url}\" }}"));
+    let (ok, _, err) = run(&["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("the repository has no package named `other`"),
+        "{err}"
+    );
+    let missing = file_url(&d.join("missing"));
+    manifest(&format!("greet = {{ git = \"{missing}\" }}"));
+    let (ok, _, err) = run(&["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains(&format!("could not fetch `{missing}`")),
+        "{err}"
+    );
+    manifest(&format!(
+        "greet = {{ git = \"{url}\", path = \"../remote\" }}"
+    ));
+    let (ok, _, err) = run(&["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains("give its `path` or its `git`, not both"),
         "{err}"
     );
 }

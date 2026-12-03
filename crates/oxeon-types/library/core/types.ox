@@ -215,17 +215,8 @@ impl<T, E> Result<T, E> {
     pub fn is_ok(&self) -> bool { match self { Ok(_) => true, Err(_) => false } }
     /// Whether this is `Err`.
     pub fn is_err(&self) -> bool { match self { Ok(_) => false, Err(_) => true } }
-    /// The value; stops the mod (traps) if this is `Err`.
-    #[track_caller]
-    pub fn unwrap(self) -> T { match self { Ok(v) => v, Err(_) => panic!("called `Result::unwrap()` on an `Err` value") } }
     /// The value, or `default` if this is `Err`.
     pub fn unwrap_or(self, default: T) -> T { match self { Ok(v) => v, Err(_) => default } }
-    /// The error; stops the mod (traps) if this is `Ok`.
-    #[track_caller]
-    pub fn unwrap_err(self) -> E { match self { Ok(_) => panic!("called `Result::unwrap_err()` on an `Ok` value"), Err(e) => e } }
-    /// The error; stops the mod with `message` if this is `Ok`.
-    #[track_caller]
-    pub fn expect_err(self, message: &str) -> E { match self { Ok(_) => panic!("{}", message), Err(e) => e } }
     /// The value as an `Option`, dropping the error.
     pub fn ok(self) -> Option<T> { match self { Ok(v) => Some(v), Err(_) => None } }
     /// The error as an `Option`.
@@ -289,6 +280,21 @@ impl<T, E: crate::std::fmt::Debug> Result<T, E> {
     /// `Err`, as Rust says it.
     #[track_caller]
     pub fn expect(self, message: &str) -> T { match self { Ok(v) => v, Err(e) => panic!("{}: {:?}", message, e) } }
+    /// The value; stops the program with the error's `Debug` text if this
+    /// is `Err`, as Rust says it.
+    #[track_caller]
+    pub fn unwrap(self) -> T { match self { Ok(v) => v, Err(e) => panic!("called `Result::unwrap()` on an `Err` value: {:?}", e) } }
+}
+
+impl<T: crate::std::fmt::Debug, E> Result<T, E> {
+    /// The error; stops the program with the value's `Debug` text if this
+    /// is `Ok`, as Rust says it.
+    #[track_caller]
+    pub fn unwrap_err(self) -> E { match self { Ok(v) => panic!("called `Result::unwrap_err()` on an `Ok` value: {:?}", v), Err(e) => e } }
+    /// The error; stops the program with `message: {value:?}` if this is
+    /// `Ok`.
+    #[track_caller]
+    pub fn expect_err(self, message: &str) -> E { match self { Ok(v) => panic!("{}: {:?}", message, v), Err(e) => e } }
 }
 
 impl<'a, T: Copy, E> Result<&'a T, E> {
