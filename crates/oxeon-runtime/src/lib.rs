@@ -30,6 +30,14 @@ pub use web::{LoadedModule, ModInstance, Runtime};
 /// traps when the count goes below zero.
 pub const FUEL_GLOBAL: &str = "oxeon_fuel";
 
+/// The exported `i32` global that is a module's stack pointer. Its stack
+/// grows down to address 0: below that (negative), it has overflowed.
+pub const STACK_GLOBAL: &str = "oxeon_stack";
+
+/// What an overflowing stack says.
+pub(crate) const STACK_OVERFLOW: &str =
+    "stack overflow: the calls go too deep, or their values are too big";
+
 /// The function a module with the free-list allocator exports, for the host
 /// to allocate in its memory (`size` in, address out). The host then never
 /// resets that module's heap.
@@ -532,7 +540,7 @@ pub(crate) fn trap_message(raw: &str) -> String {
     } else if has("integer overflow") || has("unrepresentable") {
         "attempt to divide with overflow".to_owned()
     } else if has("call stack") || has("stack size") || has("stack overflow") {
-        "stack overflow: the calls go too deep".to_owned()
+        STACK_OVERFLOW.to_owned()
     } else if has("out of bounds memory") || has("memory access out of bounds") {
         "out-of-bounds memory access".to_owned()
     } else {

@@ -94,8 +94,8 @@ fn frames_call_the_function_again_and_again() {
     )
     .unwrap();
     // The frame number, and each frame's heap starts afresh: 2000 frames
-    // of a 4 KB `Vec` fit in 1 MiB.
-    let (ok, out, err) = run(&d, &["frame", "--frames", "2000", "--max-memory", "1MiB"]);
+    // of a 4 KB `Vec` fit in 2 MiB, 1 MiB of it the stack.
+    let (ok, out, err) = run(&d, &["frame", "--frames", "2000", "--max-memory", "2MiB"]);
     assert!(ok, "{err}");
     assert!(out.starts_with("0 1000\n1 1000\n") && out.ends_with("1999 1000\n"));
     // ARGS, then the frame number.

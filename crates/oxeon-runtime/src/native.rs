@@ -293,7 +293,17 @@ impl ModInstance {
         if let Some(limit) = self.time_limit {
             self.store.set_epoch_deadline(deadline_ticks(limit));
         }
+        let stack = self.global_i32(crate::STACK_GLOBAL);
         if let Err(e) = func.call(&mut self.store, &args, &mut results) {
+            // A trap leaves the stack where it was: back to where the call
+            // started, for the next call.
+            let overflowed = stack.is_some()
+                && self
+                    .global_i32(crate::STACK_GLOBAL)
+                    .is_some_and(|sp| sp < 0);
+            if let Some(sp) = stack {
+                self.set_global_i32(crate::STACK_GLOBAL, sp);
+            }
             if let (Some(limit), Some(Trap::Interrupt)) =
                 (self.time_limit, e.downcast_ref::<Trap>())
             {
@@ -310,6 +320,8 @@ impl ModInstance {
                 RuntimeError::OutOfFuel
             } else if let Some(bytes) = out_of_memory {
                 RuntimeError::OutOfMemory(bytes)
+            } else if overflowed {
+                RuntimeError::Trap(crate::STACK_OVERFLOW.to_owned())
             } else {
                 // The trap itself, without Wasmtime's backtrace.
                 let raw = match e.downcast_ref::<Trap>() {

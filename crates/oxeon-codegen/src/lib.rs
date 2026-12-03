@@ -639,8 +639,8 @@ pub fn generate_with_options(
         f.instruction(&wasm_encoder::Instruction::End);
         code_section.function(&f);
     }
-    // The stack takes the first page, growing down from its end; string
-    // literals come after it, then the host's data. The host grows memory
+    // The stack takes the first 1 MiB (as Rust's on wasm32), growing down
+    // from its end; string literals come after it, then the host's data. The host grows memory
     // when it needs more room.
     let data_base = (STACK_TOP + strings.len() as u32).div_ceil(16) * 16;
     memory_section.memory(MemoryType {
@@ -660,6 +660,9 @@ pub fn generate_with_options(
         },
         &ConstExpr::i32_const(STACK_TOP as i32),
     );
+    // The stack pointer, for the runtime: below zero, the stack overflowed;
+    // after a trap it puts it back.
+    export_section.export("oxeon_stack", ExportKind::Global, 0);
     global_section.global(
         GlobalType {
             val_type: ValType::I32,
@@ -1056,8 +1059,8 @@ fn host_layout(
 /// modules whose maximum is above the configured one).
 const MAX_MEMORY_PAGES: u64 = 1024;
 
-/// Where the stack starts (it grows down): the end of the first page.
-const STACK_TOP: u32 = 65536;
+/// Where the stack starts (it grows down): 1 MiB, Rust's stack on wasm32.
+const STACK_TOP: u32 = 1 << 20;
 
 /// How a parameter arrives.
 #[derive(Clone)]
