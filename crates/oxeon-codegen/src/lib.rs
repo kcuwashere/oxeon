@@ -596,6 +596,9 @@ pub fn generate_with_options(
         .into_iter()
         .map(|(p, r)| type_of(p, r, &mut type_section))
         .collect();
+    // (Two impls' methods of a name, `eq` of `PartialEq` and of
+    // `PartialEq<str>`: the second is `Type::eq#2`.)
+    let mut exported: HashMap<&str, usize> = HashMap::default();
     for (i, (c, body)) in compiled.iter().zip(&bodies).enumerate() {
         let params = c.wasm_params();
         let results: Vec<ValType> = match c.ret {
@@ -605,7 +608,13 @@ pub fn generate_with_options(
         let type_index = type_of(params, results, &mut type_section);
         func_section.function(type_index);
         if c.exported() && own(c) {
-            export_section.export(&c.export_name, ExportKind::Func, i as u32 + n_imports);
+            let seen = exported.entry(&c.export_name).or_default();
+            *seen += 1;
+            let name = match *seen {
+                1 => c.export_name.clone(),
+                n => format!("{}#{n}", c.export_name),
+            };
+            export_section.export(&name, ExportKind::Func, i as u32 + n_imports);
         }
         if options.free_list && Some(c.def) == res.lang(oxeon_types::LangItem::HostAlloc) {
             export_section.export("oxeon_alloc", ExportKind::Func, i as u32 + n_imports);

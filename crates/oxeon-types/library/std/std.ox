@@ -3249,6 +3249,18 @@ pub mod std {
             }
         }
 
+        impl PartialEq<OsStr> for str {
+            fn eq(&self, other: &OsStr) -> bool {
+                self == other.__text()
+            }
+        }
+
+        impl PartialEq<OsString> for str {
+            fn eq(&self, other: &OsString) -> bool {
+                self == other.inner.as_str()
+            }
+        }
+
         impl super::fmt::Debug for OsString {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 write!(f, "{:?}", self.inner)
