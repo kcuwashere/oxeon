@@ -389,10 +389,19 @@ fn connections_where_the_sandbox_allows() {
     let port_text = port.to_string();
     let (ok, out, err) = run(&d, &["--", &port_text], "");
     assert!(ok, "{err}");
+    // A read that times out is `WouldBlock` on Unix and `TimedOut` on
+    // Windows, as Rust's `set_read_timeout` documents.
+    let waited = if cfg!(windows) {
+        "TimedOut"
+    } else {
+        "WouldBlock"
+    };
     assert_eq!(
         out,
-        "peer true\nzero Err(InvalidInput)\nwaited Err(WouldBlock)\nreply pong\n\
-         ip Err(PermissionDenied)\nname Err(PermissionDenied)\n"
+        format!(
+            "peer true\nzero Err(InvalidInput)\nwaited Err({waited})\nreply pong\n\
+             ip Err(PermissionDenied)\nname Err(PermissionDenied)\n"
+        )
     );
     assert_eq!(server.join().unwrap(), ("ping".to_owned(), 0));
     // Without `net`, it's refused before it runs.
