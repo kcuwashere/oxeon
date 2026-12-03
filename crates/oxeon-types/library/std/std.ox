@@ -196,6 +196,18 @@ pub mod std {
             }
         }
 
+        /// A map drops its entries and gives back its slots when it's
+        /// dropped.
+        impl<K, V> crate::Drop for HashMap<K, V> {
+            fn drop(&mut self) {
+                if self.cap > 0 {
+                    self.drop_entries();
+                    crate::__free(self.keys, crate::__array_bytes::<K>(self.cap), crate::__align_of::<K>());
+                    crate::__free(self.values, crate::__array_bytes::<V>(self.cap), crate::__align_of::<V>());
+                }
+            }
+        }
+
         impl<K, V> crate::Default for HashMap<K, V> {
             fn default() -> HashMap<K, V> {
                 HashMap::new()
@@ -233,6 +245,7 @@ pub mod std {
             }
             /// Removes every entry.
             pub fn clear(&mut self) {
+                self.drop_entries();
                 let mut i = 0;
                 while i < self.cap {
                     self.states[i] = 0;
@@ -298,6 +311,7 @@ pub mod std {
                     Some(i) => {
                         self.states[i] = 2;
                         self.len -= 1;
+                        self.drop_key(i);
                         Some(crate::__read(self.values + i * crate::__size_of::<V>()))
                     }
                     None => None,
@@ -318,6 +332,10 @@ pub mod std {
                         if !keep(k, v) {
                             self.states[i] = 2;
                             self.len -= 1;
+                            self.drop_key(i);
+                            if crate::__needs_drop::<V>() {
+                                crate::__drop_glue(crate::__mut::<V>(self.values + i * crate::__size_of::<V>()));
+                            }
                         }
                     }
                     i += 1;
@@ -350,6 +368,29 @@ pub mod std {
                 }
             }
 
+            /// Drops the key in slot `i`, whose entry is gone.
+            fn drop_key(&mut self, i: usize) {
+                if crate::__needs_drop::<K>() {
+                    crate::__drop_glue(crate::__mut::<K>(self.keys + i * crate::__size_of::<K>()));
+                }
+            }
+            /// Drops every entry's key and value (their slots are left as
+            /// they are).
+            fn drop_entries(&mut self) {
+                if !crate::__needs_drop::<K>() && !crate::__needs_drop::<V>() {
+                    return;
+                }
+                let mut i = 0;
+                while i < self.cap {
+                    if self.states[i] == 1 {
+                        self.drop_key(i);
+                        if crate::__needs_drop::<V>() {
+                            crate::__drop_glue(crate::__mut::<V>(self.values + i * crate::__size_of::<V>()));
+                        }
+                    }
+                    i += 1;
+                }
+            }
             /// The slot holding `key`'s entry.
             fn find<Q>(&self, key: &Q) -> Option<usize> {
                 if self.cap == 0 {
@@ -424,6 +465,10 @@ pub mod std {
                     }
                     j += 1;
                 }
+                if old_cap > 0 {
+                    crate::__free(old_keys, crate::__array_bytes::<K>(old_cap), crate::__align_of::<K>());
+                    crate::__free(old_values, crate::__array_bytes::<V>(old_cap), crate::__align_of::<V>());
+                }
             }
         }
 
@@ -438,7 +483,12 @@ pub mod std {
             pub fn or_insert(self, default: V) -> &'a mut V {
                 let map = self.map;
                 let i = match map.find(&self.key) {
-                    Some(i) => i,
+                    // The key given is dropped, then the unused default
+                    // (as Rust's entry holds the key).
+                    Some(i) => {
+                        let _key = self.key;
+                        i
+                    }
                     None => map.insert_absent(self.key, default),
                 };
                 crate::__mut(map.values + i * crate::__size_of::<V>())
@@ -587,6 +637,9 @@ pub mod std {
                     let i = self.i;
                     self.i += 1;
                     if self.map.states[i] == 1 {
+                        // Handed out: the map no longer drops it.
+                        self.map.states[i] = 2;
+                        self.map.len -= 1;
                         return Some((
                             crate::__read(self.map.keys + i * crate::__size_of::<K>()),
                             crate::__read(self.map.values + i * crate::__size_of::<V>()),
