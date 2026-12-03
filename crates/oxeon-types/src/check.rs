@@ -123,8 +123,10 @@ pub enum Ty {
     /// copied.
     Box(Box<Ty>),
     /// `dyn Trait`, behind a reference: `&dyn Shape` is a pointer to some
-    /// type implementing the trait, plus that type's method table.
-    Dyn(DefId),
+    /// type implementing the trait, plus that type's method table. With the
+    /// trait's arguments: for `dyn Fn(A, B) -> R`, the tuple `(A, B)` and
+    /// `R` (as Rust's `Fn<(A, B), Output = R>`).
+    Dyn(DefId, Vec<Ty>),
     /// An associated type of a type: `I::Item` or `Self::Item`, with the
     /// trait's declaration of it. It stands for itself inside generic code,
     /// and becomes the impl's type once the type is known
@@ -229,7 +231,17 @@ impl Ty {
                 }
             }
             Ty::Closure(..) => "{closure}".to_owned(),
-            Ty::Dyn(t) => format!("dyn {}", res.def(*t).name),
+            Ty::Dyn(t, args) => match args.as_slice() {
+                [Ty::Tuple(ps), r] => {
+                    let ps: Vec<String> = ps.iter().map(|p| p.display(res)).collect();
+                    let r = match r {
+                        Ty::Unit => String::new(),
+                        r => format!(" -> {}", r.display(res)),
+                    };
+                    format!("dyn {}({}){r}", res.def(*t).name, ps.join(", "))
+                }
+                _ => format!("dyn {}", res.def(*t).name),
+            },
             Ty::Assoc(t, d) => format!("{}::{}", t.display(res), res.def(*d).name),
             Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
         }
@@ -257,6 +269,7 @@ impl Ty {
                 ps.iter().map(|t| t.subst(map)).collect(),
                 Box::new(r.subst(map)),
             ),
+            Ty::Dyn(d, args) => Ty::Dyn(*d, args.iter().map(|t| t.subst(map)).collect()),
             t => t.clone(),
         }
     }
@@ -360,6 +373,7 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
         Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, n(t))).collect()),
         Ty::FnDef(d, args) => Ty::FnDef(*d, args.iter().map(n).collect()),
         Ty::FnPtr(ps, r) => Ty::FnPtr(ps.iter().map(n).collect(), Box::new(n(r))),
+        Ty::Dyn(d, args) => Ty::Dyn(*d, args.iter().map(n).collect()),
         t => t.clone(),
     }
 }
@@ -451,6 +465,9 @@ pub struct TypeckResults {
     /// or the one of several that takes `a`'s own type. It takes `&a` and
     /// `&b`, behind their references.
     pub eq_methods: HashMap<Span, DefId>,
+    /// Calls of a `dyn Fn` value (`f(x)` on a `Box<dyn Fn(i32) -> i32>`),
+    /// through its method table.
+    pub dyn_fn_calls: HashSet<Span>,
     /// Dereferences through `Deref` (`*rc`, or a method called on a
     /// `RefMut<T>` that's `T`'s), by the `*x` expression's span or the
     /// method name's: the types from the outermost to what the last step
@@ -1025,6 +1042,7 @@ struct FnCx<'t, 'a> {
     call_type_args: Vec<(Span, Vec<Ty>)>,
     operator_methods: Vec<(Span, DefId)>,
     eq_methods: Vec<(Span, DefId)>,
+    dyn_fn_calls: Vec<Span>,
     overloaded_derefs: Vec<(Span, Vec<Ty>)>,
     io_writes: Vec<(Span, Ty)>,
     /// It makes text in the module (`format!`, `print!`, `write!`), in a

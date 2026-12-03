@@ -157,7 +157,7 @@ impl Builder<'_> {
                 drop_part(self, boxed, (**inner).clone());
                 // Then its block (one of `dyn Trait`, whose size isn't
                 // known here, is left to the call's end).
-                if !matches!(**inner, Ty::Dyn(_))
+                if !matches!(**inner, Ty::Dyn(..))
                     && let Some(free) = self.res.lang(LangItem::BoxFree)
                 {
                     // The box's own address (a box is laid out as one).

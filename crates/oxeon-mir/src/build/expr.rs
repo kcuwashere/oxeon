@@ -247,8 +247,8 @@ impl Builder<'_> {
         let ty = self.types.normalize(&ty.subst(&self.subst));
         // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
         let dyn_ty = match self.ty(e)? {
-            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def))),
-            _ => Ty::Ref(false, Box::new(Ty::Dyn(trait_def))),
+            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def, Vec::new()))),
+            _ => Ty::Ref(false, Box::new(Ty::Dyn(trait_def, Vec::new()))),
         };
         Ok(self.rvalue_temp(
             dyn_ty,
@@ -369,6 +369,37 @@ impl Builder<'_> {
             ExprKind::Cast { expr, .. } => {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
+            }
+            // A `dyn Fn` (behind a `Box` or a reference): through slot 0 of
+            // its method table, with a reference to it as `self`.
+            ExprKind::Call { func, args } if self.types.dyn_fn_calls.contains(&e.span) => {
+                let mut place = self.place_or_temp(func)?;
+                let mut t = self.ty(func)?;
+                while let Ty::Ref(_, inner) | Ty::Box(inner) = t {
+                    place.projection.push(Projection::Deref);
+                    t = *inner;
+                }
+                let Ty::Dyn(trait_def, _) = t else {
+                    return Err("calls a `dyn Fn` that isn't one".to_owned());
+                };
+                let m = self.res.def(trait_def).name == "FnMut";
+                let r = self.temp(Ty::Ref(m, Box::new(t)));
+                self.assign(Place::local(r), Rvalue::Ref(m, place));
+                let mut operands = vec![Operand::Copy(Place::local(r))];
+                for a in args {
+                    operands.push(self.expr(a)?);
+                }
+                let dest = self.temp(ty);
+                let target = self.new_block();
+                self.terminate(Terminator::CallDyn {
+                    trait_def,
+                    method: 0,
+                    args: operands,
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+                Ok(Operand::Copy(Place::local(dest)))
             }
             // A closure (or a reference to one: `self(c)` on a `&F`).
             ExprKind::Call { func, args }
@@ -748,7 +779,7 @@ impl Builder<'_> {
                 }
                 // A method of a `dyn Trait`: through its method table (not
                 // one of `impl dyn Any`'s, which is called as any other).
-                if let Ty::Dyn(trait_def) = target
+                if let Ty::Dyn(trait_def, _) = target
                     && let Some(method) = self
                         .traits
                         .get(&trait_def)

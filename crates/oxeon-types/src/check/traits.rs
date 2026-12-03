@@ -259,7 +259,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let next = self.deep(&next);
             let found = match &next {
                 Ty::Adt(d, _) => self.t.method(*d, name),
-                Ty::Dyn(tr) => self.t.method(*tr, name),
+                Ty::Dyn(tr, _) => self.t.method(*tr, name),
                 Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => {
                     self.t.primitive(&next).and_then(|p| self.t.method(p, name))
                 }
@@ -407,6 +407,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
         };
         if let Some(kind) = kind {
             return self.t.printable(&ty, kind).is_ok();
+        }
+        if matches!(ty, Ty::Closure(..) | Ty::FnDef(..) | Ty::FnPtr(..))
+            && matches!(self.t.res.def(tr).name.as_str(), "Fn" | "FnMut" | "FnOnce")
+        {
+            return true;
         }
         let owner = match &ty {
             Ty::Adt(d, _) => Some(*d),
@@ -916,7 +921,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.t.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
             }
             Ty::Param(p) => self.t.copy_params.contains(p),
-            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(_) | Ty::Box(_) => false,
+            Ty::Str | Ty::Slice(_) | Ty::Query(_) | Ty::Dyn(..) | Ty::Box(_) => false,
             Ty::Closure(..) => false,
             // Known once the type is: `vec![x; n]` of an `I::Item`.
             Ty::Assoc(..) => match self.t.normalize(ty) {

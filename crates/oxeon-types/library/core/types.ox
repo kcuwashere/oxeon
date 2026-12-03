@@ -1,4 +1,11 @@
 
+/// What closures, functions and `fn` pointers implement. A bound
+/// (`F: Fn(i32) -> i32`) is the type checker's own; these give
+/// `dyn Fn(i32) -> i32` its trait.
+pub trait FnOnce {}
+pub trait FnMut {}
+pub trait Fn {}
+
 /// What to do when a value goes away: its `drop` runs where it goes out of
 /// scope (or is dropped with `drop(x)`), before its fields are dropped.
 #[lang = "drop"]

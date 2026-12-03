@@ -230,7 +230,27 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
                 }
                 _ => None,
             })
-            .map_or(Ty::Unknown, Ty::Dyn),
+            .map_or(Ty::Unknown, |d| {
+                // `dyn Fn(A) -> R`: `(A,)` and `R`.
+                let args = bounds
+                    .iter()
+                    .find_map(|b| match b {
+                        ast::GenericBound::Trait { path, .. } => {
+                            match &path.segments.last()?.args {
+                                Some(ast::GenericArgs::Parenthesized {
+                                    inputs, output, ..
+                                }) => Some(vec![
+                                    Ty::Tuple(inputs.iter().map(|t| lower_ty(t, res)).collect()),
+                                    output.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res)),
+                                ]),
+                                _ => None,
+                            }
+                        }
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                Ty::Dyn(d, args)
+            }),
         _ => Ty::Unknown,
     }
 }

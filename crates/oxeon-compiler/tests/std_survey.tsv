@@ -174,3 +174,5 @@ vec	ok		let v: &[u8] = b"hello"; let _ = v.starts_with(b"he") && v.ends_with(b"l
 vec	ok		let mut v: Vec<i32> = Vec::new(); v.reserve(10); v.reserve_exact(2); let _ = v.capacity();
 traits	ok	enum E { A(i32), B }	let e = E::A(3); let _ = matches!(e, E::A(n) if n > 1) || matches!(e, E::B);
 path	ok	use std::path::Path;	let _ = Path::new("a.txt").extension().is_some_and(|e| e == "txt");
+traits	ok		let f: Box<dyn Fn(i32) -> i32> = Box::new(|x| x + 1); let _ = f(1);
+traits	ok	fn g(n: i32) -> Box<dyn Fn(i32) -> i32> { Box::new(move |x| x * n) }	let _ = g(2)(3);

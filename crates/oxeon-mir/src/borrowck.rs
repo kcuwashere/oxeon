@@ -152,7 +152,7 @@ impl Checker<'_> {
             }),
             // A box owns its value: moved, like Rust's.
             Ty::Param(p) => self.types.copy_params.contains(p),
-            Ty::Dyn(_) | Ty::Box(_) => false,
+            Ty::Dyn(..) | Ty::Box(_) => false,
             // `I::Item` in generic code: moved, unless it's known.
             Ty::Assoc(..) => match self.types.normalize(ty) {
                 Ty::Assoc(..) => false,
@@ -1372,7 +1372,7 @@ impl Checker<'_> {
             // `dyn Trait` behind a `Box` (or `Rc`, `Arc`) is `'static`: it
             // holds no borrow (making one checks that). Behind a reference,
             // the reference holds it.
-            Ty::Dyn(_) => false,
+            Ty::Dyn(..) => false,
             Ty::Tuple(ts) => ts.iter().any(|t| self.may_hold_reference(t)),
             // Its type arguments, and fields of its own that are references
             // (`IterMut<'a, T>` holds a `&'a mut Vec<T>`).
@@ -1427,7 +1427,7 @@ impl Checker<'_> {
 
     fn field_holds_reference(&self, ty: &Ty, seen: &mut HashSet<oxeon_types::DefId>) -> bool {
         match ty {
-            Ty::Ref(..) | Ty::Dyn(_) => true,
+            Ty::Ref(..) | Ty::Dyn(..) => true,
             Ty::Tuple(ts) => ts.iter().any(|t| self.field_holds_reference(t, seen)),
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Box(t) => self.field_holds_reference(t, seen),
             Ty::Adt(d, ts) => {

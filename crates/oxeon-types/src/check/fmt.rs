@@ -157,7 +157,7 @@ impl<'a> Tables<'a> {
         match ty {
             Ty::Ref(_, t) | Ty::Box(t) => self.printable(t, kind),
             // `dyn Error`: through the text methods its method table has.
-            Ty::Dyn(tr) if self.method(*tr, dyn_text_method(kind)).is_some() => Ok(()),
+            Ty::Dyn(tr, _) if self.method(*tr, dyn_text_method(kind)).is_some() => Ok(()),
             Ty::Int(IntTy::I128 | IntTy::U128) => Err(NotPrintable::Unsupported(
                 "logging 128-bit integers isn't supported yet",
             )),

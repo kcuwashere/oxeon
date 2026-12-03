@@ -226,6 +226,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             call_type_args: Vec::new(),
             operator_methods: Vec::new(),
             eq_methods: Vec::new(),
+            dyn_fn_calls: Vec::new(),
             overloaded_derefs: Vec::new(),
             io_writes: Vec::new(),
             makes_text: false,
@@ -685,6 +686,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.operator_methods
             .extend(self.operator_methods.iter().copied());
         out.eq_methods.extend(self.eq_methods.iter().copied());
+        out.dyn_fn_calls.extend(self.dyn_fn_calls.iter().copied());
         for (span, ty) in &self.io_writes {
             out.io_writes.insert(*span, self.finalize(ty));
         }

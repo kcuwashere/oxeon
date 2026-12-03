@@ -173,3 +173,54 @@ fn main() {
         ]
     );
 }
+
+/// `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called through their
+/// method table, behind a `Box` or a reference: a returned one (`f()()`),
+/// in a `Vec`, a field or a `HashMap`.
+#[test]
+fn dyn_fn_values_are_called() {
+    assert_eq!(
+        run(r#"
+use std::collections::HashMap;
+fn adder(n: i32) -> Box<dyn Fn(i32) -> i32> { Box::new(move |x| x + n) }
+fn apply(f: &dyn Fn(i32) -> i32, x: i32) -> i32 { f(x) }
+fn twice(f: &mut dyn FnMut()) { f(); f(); }
+struct Button { label: String, on_click: Box<dyn Fn(&str) -> String> }
+fn main() {
+    println!("{}", adder(2)(3));
+    let fs: Vec<Box<dyn Fn(i32) -> i32>> = vec![adder(1), Box::new(|x| x * 10), adder(-5)];
+    let total: i32 = fs.iter().map(|f| f(4)).sum();
+    println!("{} {}", total, fs[1](2));
+    let k = 7;
+    println!("{}", apply(&|x| x * k, 3));
+    let mut count = 0;
+    twice(&mut || count += 1);
+    println!("{}", count);
+    let mut c = 0;
+    let mut inc: Box<dyn FnMut() -> i32> = Box::new(move || { c += 1; c });
+    inc();
+    println!("{}", inc());
+    let b = Button { label: String::from("ok"), on_click: Box::new(|who| format!("clicked by {}", who)) };
+    println!("{}: {}", b.label, (b.on_click)("me"));
+    let mut ops: HashMap<&str, Box<dyn Fn(f64, f64) -> f64>> = HashMap::new();
+    ops.insert("add", Box::new(|a, b| a + b));
+    ops.insert("mul", Box::new(|a, b| a * b));
+    println!("{} {}", ops["add"](2.0, 3.0), ops.get("mul").unwrap()(2.0, 3.0));
+    let once: Box<dyn FnOnce() -> String> = Box::new(|| String::from("once"));
+    println!("{}", once());
+}
+"#),
+        concat!(
+            "5\n",
+            "44 20\n",
+            "21\n",
+            "2\n",
+            "2\n",
+            "ok: clicked by me\n",
+            "5 6\n",
+            "once\n",
+        )
+    );
+    let e = errors("fn main() { let f: Box<dyn Fn(i32) -> i32> = Box::new(|x: u8| x); }\n");
+    assert!(e.iter().any(|m| m.contains("mismatched types")), "{e:?}");
+}

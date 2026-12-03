@@ -821,9 +821,22 @@ pub fn pick(big: bool) -> i32 {
 }
 ```
 
+Closures of different types go together as `Box<dyn Fn(i32) -> i32>` (or `&dyn Fn`, `dyn FnMut`, `dyn FnOnce`): in a `Vec`, a struct field or a `HashMap`, or returned from a function. They're called as any function, through a method table, even straight from a call (`make_adder(2)(3)`).
+
+```rust
+fn make_adder(n: i32) -> Box<dyn Fn(i32) -> i32> {
+    Box::new(move |x| x + n)
+}
+
+pub fn adders() -> i32 {
+    let fs = vec![make_adder(1), make_adder(10)];
+    fs.iter().map(|f| f(5)).sum::<i32>() + make_adder(2)(3)
+}
+```
+
 ### Not yet
 
-Returning closures (`impl Fn`) is planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
+Returning closures as `impl Fn` is planned. Dropping a `Box<dyn Fn>` doesn't drop what its closure captured yet. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
 
 ## Structs and enums
 
@@ -1236,7 +1249,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 171 everyday uses of Rust's standard library, **169 work** today. The test suite checks each one, so this table is always current:
+Of 173 everyday uses of Rust's standard library, **171 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1252,7 +1265,7 @@ Of 171 everyday uses of Rust's standard library, **169 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 5 of 5 |
-| `Default` and other traits | 10 of 12 |
+| `Default` and other traits | 12 of 14 |
 | `std::time` | 1 of 1 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2502,6 +2515,7 @@ Merged, not yet released:
 - `==` and `!=` between different types call your `impl PartialEq<U> for T` (`Meters(3.0) == Feet(9.84)`), as Rust's `PartialEq<Rhs>`; `os_str == "txt"` and `"txt" == os_str` work, as do `OsString` with `str`. A type with more than one `eq` gets the right one for each comparison.
 - `Vec` drops its elements when it's dropped, and `truncate`, `clear`, `retain`, `dedup`, `resize`, `fill`, `drain` and `into_iter` drop exactly the elements they don't hand out, as in Rust; so do `VecDeque` and `BTreeMap`, which keep theirs in a `Vec`. A `Vec<String>` now gives its strings' memory back.
 - `v[i] = x` and `*r = x` drop the old value first, as Rust does.
+- `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.
