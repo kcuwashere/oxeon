@@ -61,8 +61,9 @@ impl Layout<'_> {
         }
         // `a && if c { .. } else { .. }`: rustfmt breaks before the
         // operator, and the `if` or `match` goes on a line of its own.
-        let control_operand = (0..nodes.len().saturating_sub(1))
-            .any(|k| top[k] && k > 0 && self.is_binary(nodes[k]) && self.is_control(Some(nodes[k + 1])));
+        let control_operand = (0..nodes.len().saturating_sub(1)).any(|k| {
+            top[k] && k > 0 && self.is_binary(nodes[k]) && self.is_control(Some(nodes[k + 1]))
+        });
         if blocks && !control_operand {
             let mut expanded = Vec::new();
             for n in nodes {

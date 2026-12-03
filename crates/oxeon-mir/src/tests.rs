@@ -325,12 +325,20 @@ fn elements_read_out_of_a_local_array() {
     }
     // A reference into the array, or an element that borrows a local.
     for (bad, local) in [
-        ("fn c(i: usize) -> &'static &'static str { let a = [\"x\", \"y\"]; &a[i] }", "a"),
-        ("fn d(i: usize) -> &'static i32 { let n = 5; let a = [&n]; a[i] }", "n"),
+        (
+            "fn c(i: usize) -> &'static &'static str { let a = [\"x\", \"y\"]; &a[i] }",
+            "a",
+        ),
+        (
+            "fn d(i: usize) -> &'static i32 { let n = 5; let a = [&n]; a[i] }",
+            "n",
+        ),
     ] {
         assert_eq!(
             borrow_errors(&format!("{TYPES}{bad}")),
-            [format!("cannot return a reference to `{local}`, which is local to this function")],
+            [format!(
+                "cannot return a reference to `{local}`, which is local to this function"
+            )],
             "{bad}"
         );
     }

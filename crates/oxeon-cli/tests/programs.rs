@@ -295,8 +295,10 @@ fn the_library_tests_as_cargo_tests_it() {
         )
     };
     for args in TEST_RUNS {
-        let (oxeon, oxeon_status, oxeon_err) =
-            run(Command::new(env!("CARGO_BIN_EXE_oxeon")).arg("test").arg("--").args(*args));
+        let (oxeon, oxeon_status, oxeon_err) = run(Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .arg("test")
+            .arg("--")
+            .args(*args));
         let (rust, rust_status, rust_err) = run(Command::new(&cargo)
             .args(["test", "--lib", "--offline", "--target-dir"])
             .arg(dir.join("target"))
@@ -304,7 +306,11 @@ fn the_library_tests_as_cargo_tests_it() {
             .arg("--test-threads=1")
             .args(*args));
         assert_eq!(rust_status, Some(0), "cargo test {args:?}: {rust_err}");
-        assert_eq!(oxeon_status, Some(0), "oxeon test {args:?}: {oxeon}{oxeon_err}");
+        assert_eq!(
+            oxeon_status,
+            Some(0),
+            "oxeon test {args:?}: {oxeon}{oxeon_err}"
+        );
         assert_eq!(oxeon, rust, "oxeon test and cargo test {args:?} differ");
         assert!(oxeon.contains("test result: ok."), "{oxeon}");
     }
