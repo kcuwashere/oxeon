@@ -421,3 +421,24 @@ fn connections_where_the_sandbox_allows() {
     assert!(!ok, "{out}");
     assert!(err.contains("Connection refused"), "{err}");
 }
+
+/// Reading a file goes straight into the program's buffer, without copying
+/// byte by byte: `read_to_end` reads into the list's own room. 1 MB, read
+/// twice, in a million fuel (`read_to_end` alone took about 185 million).
+#[test]
+fn reading_takes_little_fuel() {
+    let d = dir(
+        "read",
+        Some("[sandbox]\nfuel = 1_000_000\nallow = [\"log\"]\nfs = { read = [\"data\"] }\n"),
+    );
+    std::fs::create_dir_all(d.join("data")).unwrap();
+    std::fs::write(d.join("data/big.txt"), "x".repeat(999_999) + "\n").unwrap();
+    std::fs::write(
+        d.join("os.ox"),
+        "use std::io::Read;\nfn main() {\n    let mut bytes = Vec::new();\n    let n = std::fs::File::open(\"data/big.txt\").unwrap().read_to_end(&mut bytes).unwrap();\n    let mut f = std::fs::File::open(\"data/big.txt\").unwrap();\n    let mut buf = [0u8; 4096];\n    let mut total = 0;\n    loop {\n        let k = f.read(&mut buf).unwrap();\n        if k == 0 { break; }\n        total += k;\n    }\n    println!(\"{n} {} {} {total}\", bytes.len(), bytes[999_999] as char);\n}\n",
+    )
+    .unwrap();
+    let (ok, out, err) = run(&d, &[], "");
+    assert!(ok, "{err}");
+    assert_eq!(out, "1000000 1000000 \n 1000000\n");
+}
