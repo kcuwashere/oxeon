@@ -1250,7 +1250,11 @@ mod tests {
                 .map(|l| {
                     let c = &l["command"];
                     assert_eq!(c["command"], "oxeon.test");
-                    assert_eq!(c["arguments"][0], dir.display().to_string());
+                    // The same folder (on Windows, written with `/`).
+                    assert_eq!(
+                        std::path::Path::new(c["arguments"][0].as_str().unwrap()),
+                        dir
+                    );
                     assert_eq!(c["arguments"][1], "calc");
                     format!(
                         "{} {} {} exact={} ignored={}",
