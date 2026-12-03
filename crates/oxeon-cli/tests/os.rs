@@ -331,3 +331,84 @@ fn sleeping() {
     );
     std::fs::remove_dir_all(d).unwrap();
 }
+
+const NET: &str = r#"use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::time::Duration;
+fn main() {
+    let port: u16 = std::env::args().nth(1).unwrap().parse().unwrap();
+    let mut s = TcpStream::connect(("localhost", port)).unwrap();
+    println!("peer {}", s.peer_addr().unwrap().port() == port);
+    println!("zero {:?}", s.set_read_timeout(Some(Duration::ZERO)).map_err(|e| e.kind()));
+    s.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+    let mut buf = [0u8; 4];
+    println!("waited {:?}", s.read(&mut buf).map_err(|e| e.kind()));
+    s.set_read_timeout(None).unwrap();
+    s.write_all(b"ping").unwrap();
+    s.shutdown(Shutdown::Write).unwrap();
+    let mut reply = String::new();
+    s.read_to_string(&mut reply).unwrap();
+    println!("reply {}", reply);
+    let dropped = TcpStream::connect(format!("localhost:{port}")).unwrap();
+    drop(dropped);
+    let ip = TcpStream::connect(format!("127.0.0.1:{port}"));
+    println!("ip {:?}", ip.map_err(|e| e.kind()));
+    println!("name {:?}", TcpStream::connect("example.com:80").map_err(|e| e.kind()));
+}
+"#;
+
+/// A program connects where its sandbox lists (`localhost`, here), reads
+/// and writes, times out, shuts down and closes as Rust's `TcpStream`
+/// does; a host or an address it doesn't list is `PermissionDenied`
+/// before anything is looked up.
+#[test]
+fn connections_where_the_sandbox_allows() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        // The first: "ping" until the end, then "pong" back.
+        let (mut s, _) = listener.accept().unwrap();
+        let mut got = String::new();
+        s.read_to_string(&mut got).unwrap();
+        s.write_all(b"pong").unwrap();
+        drop(s);
+        // The second is dropped at once: the end, nothing in it.
+        let (mut s, _) = listener.accept().unwrap();
+        let mut rest = Vec::new();
+        s.read_to_end(&mut rest).unwrap();
+        (got, rest.len())
+    });
+    let d = dir(
+        "net",
+        Some(
+            "[sandbox]\nallow = [\"log\", \"args\", \"clock\"]\nnet = { connect = [\"localhost:*\"] }\n",
+        ),
+    );
+    std::fs::write(d.join("os.ox"), NET).unwrap();
+    let port_text = port.to_string();
+    let (ok, out, err) = run(&d, &["--", &port_text], "");
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "peer true\nzero Err(InvalidInput)\nwaited Err(WouldBlock)\nreply pong\n\
+         ip Err(PermissionDenied)\nname Err(PermissionDenied)\n"
+    );
+    assert_eq!(server.join().unwrap(), ("ping".to_owned(), 0));
+    // Without `net`, it's refused before it runs.
+    std::fs::write(
+        d.join("Oxeon.toml"),
+        "[sandbox]\nallow = [\"log\", \"args\", \"clock\"]\n",
+    )
+    .unwrap();
+    let (ok, out, err) = run(&d, &["--", &port_text], "");
+    assert!(!ok && out.is_empty(), "{out}");
+    assert!(
+        err.contains("`net`, which it needs for `std::net`"),
+        "{err}"
+    );
+    // `--net-connect` grants it too.
+    let (ok, out, err) = run(&d, &["--net-connect", "localhost:1", "--", "1"], "");
+    assert!(!ok, "{out}");
+    assert!(err.contains("Connection refused"), "{err}");
+}

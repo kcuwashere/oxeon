@@ -429,3 +429,138 @@ fn the_library_with_a_git_dependency_tests_as_cargo_tests_it() {
         "{lock}"
     );
 }
+
+/// What the test server answers for each path: `fetch`'s cases.
+fn http_response(path: &str) -> &'static str {
+    match path {
+        "/ok" => "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 6\r\n\r\nhello\n",
+        "/chunked" => {
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n7\r\n world\n\r\n0\r\n\r\n"
+        }
+        "/moved" => "HTTP/1.1 301 Moved Permanently\r\nLocation: /ok\r\nContent-Length: 0\r\n\r\n",
+        "/close" => "HTTP/1.1 200 OK\r\n\r\nto the end\n",
+        "/short" => "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc",
+        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nnot here\n",
+    }
+}
+
+/// An HTTP server on a port of its own, answering each request with
+/// [`http_response`], for as long as the test runs: its port.
+fn http_server() -> u16 {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut request = Vec::new();
+            let mut buf = [0u8; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => request.extend_from_slice(&buf[..n]),
+                }
+            }
+            let text = String::from_utf8_lossy(&request);
+            let path = text.split(' ').nth(1).unwrap_or("/").to_owned();
+            let _ = stream.write_all(http_response(&path).as_bytes());
+        }
+    });
+    port
+}
+
+/// A port nothing listens on: one that was bound, then let go.
+fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// `fetch`'s cases, against the server on `port`: its arguments, what it
+/// prints, and its exit status.
+fn fetch_cases(port: u16) -> Vec<(Vec<String>, &'static str, i32)> {
+    let url = |path: &str| format!("http://127.0.0.1:{port}{path}");
+    let args = |a: &[&str], path: &str| {
+        let mut v: Vec<String> = a.iter().map(|s| s.to_string()).collect();
+        v.push(url(path));
+        v
+    };
+    vec![
+        (args(&[], "/ok"), "HTTP/1.1 200 OK\nbody: 6 bytes\n", 0),
+        (
+            args(&["-H", "content-type", "-H", "x-none", "-b"], "/ok"),
+            "HTTP/1.1 200 OK\ncontent-type: text/plain\nx-none: (none)\nhello\n",
+            0,
+        ),
+        (
+            args(&["-b"], "/chunked"),
+            "HTTP/1.1 200 OK\nhello world\n",
+            0,
+        ),
+        (
+            args(&[], "/missing"),
+            "HTTP/1.1 404 Not Found\nbody: 9 bytes\n",
+            22,
+        ),
+        (
+            args(&["-H", "location"], "/moved"),
+            "HTTP/1.1 301 Moved Permanently\nlocation: /ok\nbody: 0 bytes\n",
+            0,
+        ),
+        (args(&["-b"], "/close"), "HTTP/1.1 200 OK\nto the end\n", 0),
+        (args(&[], "/short"), "", 8),
+        (vec![format!("http://localhost:{}/", closed_port())], "", 7),
+        (vec!["ftp://example.com/".to_owned()], "", 3),
+        (vec![], "", 2),
+    ]
+}
+
+/// Runs `cmd` with `args`: what it printed, and its exit status.
+fn output_of(mut cmd: Command, args: &[String]) -> (String, i32) {
+    let out = cmd
+        .args(args)
+        .current_dir(programs().join("fetch"))
+        .stdin(Stdio::null())
+        .output()
+        .expect("the program runs");
+    (
+        String::from_utf8_lossy(&out.stdout).into_owned(),
+        out.status.code().unwrap_or(-1),
+    )
+}
+
+/// Program 4, the HTTP client, run by `oxeon run` in the sandbox its
+/// `Oxeon.toml` gives it (`localhost` and `127.0.0.1`, any port).
+#[test]
+fn fetch_fetches() {
+    for (args, stdout, status) in fetch_cases(http_server()) {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+        cmd.args(["run", "fetch.ox", "--"]);
+        assert_eq!(
+            output_of(cmd, &args),
+            (stdout.to_owned(), status),
+            "`fetch` {args:?}"
+        );
+    }
+}
+
+/// Built by rustc, `fetch` does the same.
+#[cfg(unix)]
+#[test]
+fn fetch_is_rust() {
+    let exe = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("fetch");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let status = Command::new(&rustc)
+        .args(["--edition", "2021", "-o"])
+        .arg(&exe)
+        .arg(programs().join("fetch/fetch.ox"))
+        .status()
+        .expect("rustc runs");
+    assert!(status.success(), "rustc failed on `fetch`");
+    for (args, stdout, status) in fetch_cases(http_server()) {
+        assert_eq!(
+            output_of(Command::new(&exe), &args),
+            (stdout.to_owned(), status),
+            "`fetch` {args:?} built by rustc"
+        );
+    }
+}

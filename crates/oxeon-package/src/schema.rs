@@ -107,6 +107,21 @@ pub const TABLES: &[Table] = &[
                 doc: "These capabilities are denied.",
                 snippet: "[\"$1\"]",
             },
+            Key {
+                name: "env",
+                doc: "The environment variables a program can read (`std::env::var`), by name.",
+                snippet: "[\"$1\"]",
+            },
+            Key {
+                name: "fs",
+                doc: "The directories a program can use (`std::fs`), relative to this file: `read` for reading, `write` for reading and writing.",
+                snippet: "{ read = [\"$1\"] }",
+            },
+            Key {
+                name: "net",
+                doc: "Where a program can connect (`std::net::TcpStream`): `connect` lists `host:port`, or `host:*` for any port. A name is granted as itself, an address only as itself.",
+                snippet: "{ connect = [\"${1:example.com:80}\"] }",
+            },
         ],
     },
     Table {

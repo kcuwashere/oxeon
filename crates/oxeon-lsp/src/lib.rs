@@ -1637,7 +1637,19 @@ mod tests {
             .iter()
             .map(|c| c["label"].as_str().unwrap())
             .collect();
-        assert_eq!(labels, ["fuel", "max_memory", "seed", "allow", "deny"]);
+        assert_eq!(
+            labels,
+            [
+                "fuel",
+                "max_memory",
+                "seed",
+                "allow",
+                "deny",
+                "env",
+                "fs",
+                "net"
+            ]
+        );
         let hover = send(
             &mut server,
             serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "textDocument/hover", "params": {

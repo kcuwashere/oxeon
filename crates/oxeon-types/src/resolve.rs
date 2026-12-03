@@ -785,12 +785,13 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                             .last()
                             .is_some_and(|s| s.ident.name == "intrinsic")
                     });
-                    // (`#[wasi]` declarations: see `collect_wasi`.)
+                    // (`#[wasi]` and `#[net]` declarations: see
+                    // `collect_wasi`.)
                     let wasi = item.attrs.iter().any(|a| {
                         a.path
                             .segments
                             .last()
-                            .is_some_and(|s| s.ident.name == "wasi")
+                            .is_some_and(|s| s.ident.name == "wasi" || s.ident.name == "net")
                     });
                     if !wasi && (attr.is_some() || f.body.is_none()) {
                         found.push((f, attr.map(|a| a.span)));
@@ -846,24 +847,26 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
     }
 }
 
-/// Records the library's WASI imports: body-less functions marked
-/// `#[wasi]`, named `__wasi_<function>`.
+/// Records the library's imports from the operating system: body-less
+/// functions marked `#[wasi]`, named `__wasi_<function>`, and `#[net]`,
+/// named `__net_<function>` (Oxeon's own, imported from `oxeon_net`, and
+/// recorded as `oxeon_net/<function>`).
 fn collect_wasi(items: &[Item], out: &mut Resolution) {
     for item in items {
+        let marked = |name: &str| {
+            item.attrs
+                .iter()
+                .any(|a| a.path.segments.last().is_some_and(|s| s.ident.name == name))
+        };
         match &item.kind {
-            ItemKind::Fn(f)
-                if f.body.is_none()
-                    && item.attrs.iter().any(|a| {
-                        a.path
-                            .segments
-                            .last()
-                            .is_some_and(|s| s.ident.name == "wasi")
-                    }) =>
-            {
+            ItemKind::Fn(f) if f.body.is_none() && (marked("wasi") || marked("net")) => {
                 let name = &f.sig.name;
                 if let Some(def) = out.def_named(&name.name, name.span) {
-                    let wasi = name.name.trim_start_matches("__wasi_").to_owned();
-                    out.wasi_fns.insert(def, wasi);
+                    let import = match name.name.strip_prefix("__net_") {
+                        Some(net) => format!("oxeon_net/{net}"),
+                        None => name.name.trim_start_matches("__wasi_").to_owned(),
+                    };
+                    out.wasi_fns.insert(def, import);
                 }
             }
             ItemKind::Mod(m) => {

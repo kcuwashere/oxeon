@@ -1115,6 +1115,23 @@ pub fn __wasi_path_unlink_file(dirfd: i32, path: usize, path_len: usize) -> i32;
 pub fn __wasi_path_rename(dirfd: i32, path: usize, path_len: usize, new_dirfd: i32, new_path: usize, new_path_len: usize) -> i32;
 #[wasi]
 pub fn __wasi_path_filestat_get(dirfd: i32, flags: u32, path: usize, path_len: usize, filestat: usize) -> i32;
+/// A program's connections (`std::net`): Oxeon's own functions, imported
+/// from `oxeon_net`, as WASI Preview 1 can't open a connection. Each
+/// returns a WASI error number.
+#[net]
+pub fn __net_tcp_connect(addr: usize, len: usize, out: usize) -> i32;
+#[net]
+pub fn __net_tcp_read(handle: u32, buf: usize, len: usize, out: usize) -> i32;
+#[net]
+pub fn __net_tcp_write(handle: u32, buf: usize, len: usize, out: usize) -> i32;
+#[net]
+pub fn __net_tcp_shutdown(handle: u32, how: i32) -> i32;
+#[net]
+pub fn __net_tcp_close(handle: u32) -> i32;
+#[net]
+pub fn __net_tcp_set_timeout(handle: u32, which: i32, nanos: u64) -> i32;
+#[net]
+pub fn __net_tcp_addr(handle: u32, peer: i32, buf: usize, len: usize, out: usize) -> i32;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 #[intrinsic]
 pub fn __catch<F: FnOnce()>(f: F) -> bool;

@@ -130,3 +130,37 @@ fn main() {
         ]
     );
 }
+
+/// A trait implemented for tuples (`impl ToSocketAddrs for (&str, u16)`),
+/// called through a bound.
+#[test]
+fn impls_for_tuples() {
+    let out = run(r#"
+trait Describe {
+    fn describe(&self) -> String;
+}
+
+impl Describe for (&str, u16) {
+    fn describe(&self) -> String {
+        format!("{}:{}", self.0, self.1)
+    }
+}
+
+impl Describe for (u8, bool, char) {
+    fn describe(&self) -> String {
+        format!("{} {} {}", self.0, self.1, self.2)
+    }
+}
+
+fn show<T: Describe>(t: T) -> String {
+    t.describe()
+}
+
+fn main() {
+    let port: u16 = 80;
+    println!("{}", show(("example.com", port)));
+    println!("{}", show((7u8, true, 'x')));
+}
+"#);
+    assert_eq!(out, "example.com:80\n7 true x\n");
+}

@@ -23,13 +23,13 @@ $ oxeon run --deny random
 error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
-A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, and directories to read or write with `std::fs`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
+A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, directories to read or write with `std::fs`, and hosts to connect to with `std::net`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
 
 ```sh
 oxeon run tool.ox --allow log,stdin,args --fs-read data -- data/in.txt
 ```
 
-A path outside the granted directories is `PermissionDenied`, as the operating system would say. [Runtime capabilities](/docs/latest/capabilities/#the-operating-system-for-programs) lists them all.
+A path outside the granted directories is `PermissionDenied`, as the operating system would say, and so is a connection to a host the sandbox doesn't list. [Runtime capabilities](/docs/latest/capabilities/#the-operating-system-for-programs) lists them all.
 
 ## Limits
 
@@ -106,6 +106,7 @@ seed = 42
 allow = ["log", "random"]    # only these; or: deny = ["random"]
 env = ["HOME"]               # environment variables it may read
 fs = { read = ["data"], write = ["out"] }
+net = { connect = ["example.com:80"] }  # where it may connect
 ```
 
 `oxeon run` and the executable from `oxeon build` both use it. Options on the command line override it for one run. In a workspace, a `[sandbox]` in the workspace's `Oxeon.toml` applies to every member that doesn't have its own.
