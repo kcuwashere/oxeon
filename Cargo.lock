@@ -2712,6 +2712,7 @@ dependencies = [
  "oxeon-diagnostics",
  "oxeon-package",
  "oxeon-runtime",
+ "oxeon-standalone",
  "oxeon-syntax",
  "serde",
  "toml",
@@ -2801,6 +2802,7 @@ version = "0.0.13"
 dependencies = [
  "js-sys",
  "oxeon-syntax",
+ "target-lexicon",
  "thiserror 2.0.21",
  "wasm-bindgen",
  "wasm-bindgen-test",
@@ -2817,6 +2819,15 @@ dependencies = [
  "bevy_app",
  "bevy_ecs",
  "bevy_reflect",
+]
+
+[[package]]
+name = "oxeon-standalone"
+version = "0.0.13"
+dependencies = [
+ "oxeon-compiler",
+ "oxeon-runtime",
+ "oxeon-syntax",
 ]
 
 [[package]]

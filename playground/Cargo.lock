@@ -4805,6 +4805,7 @@ version = "0.0.13"
 dependencies = [
  "js-sys",
  "oxeon-syntax",
+ "target-lexicon",
  "thiserror 2.0.21",
  "wasm-bindgen",
  "wasmparser",

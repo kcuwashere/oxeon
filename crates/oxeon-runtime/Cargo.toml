@@ -16,8 +16,14 @@ wasmparser.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 wasmtime.workspace = true
 wasmtime-wasi = { workspace = true, optional = true }
+target-lexicon = { workspace = true, optional = true }
 
 [features]
+default = ["compiler"]
+# Compiling modules (Cranelift): `Runtime::load`, `load_program` and
+# `precompile`. Without it, a runtime only loads code compiled ahead of time
+# (`load_program_precompiled`), as `oxeon-standalone` does.
+compiler = ["wasmtime/default", "dep:target-lexicon"]
 # Programs' operating-system access through WASI (`std::env`, `std::io::stdin`,
 # `std::fs`, ...), granted per run. Games running mods leave it off: their
 # runtime can't link the operating system at all.

@@ -3,8 +3,10 @@
 The `oxeon` command-line tool: compiles Oxeon source files and runs their functions in the sandbox.
 
 ```sh
-cargo install oxeon-cli
+cargo install oxeon-cli oxeon-standalone
 ```
+
+`oxeon-standalone` is the runner `oxeon build` puts programs on: without it, an executable carries the whole compiler.
 
 ```sh
 oxeon check mod.ox          # report errors without producing output

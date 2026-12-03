@@ -81,7 +81,7 @@ App::new().add_plugins(OxeonPlugin {
 ## Install the tools
 
 - **VS Code:** install the Oxeon extension (`oxeon.oxeon`) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.
-- **CLI:** `cargo install oxeon-cli` installs `oxeon`, the compiler and package manager:
+- **CLI:** `cargo install oxeon-cli oxeon-standalone` installs `oxeon`, the compiler and package manager, and the runner its executables are built on (`oxeon build`; without it, an executable carries the whole compiler):
 
 ```sh
 oxeon check mods/regen.ox   # report errors

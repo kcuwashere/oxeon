@@ -52,6 +52,7 @@ cargo run -p oxeon --example commands           # a Bevy game running a mod
 | `crates/oxeon-runtime` | The sandbox: Wasmtime natively, the browser's engine on the web; fuel, memory, capabilities, host calls |
 | `crates/oxeon` | The Bevy plugin: loading mods, running their systems, hot reload, saving |
 | `crates/oxeon-cli`, `crates/oxeon-package` | The `oxeon` command and `Oxeon.toml` |
+| `crates/oxeon-standalone` | The runner executables are built on: the sandbox without the compiler, loading code compiled ahead of time |
 | `crates/oxeon-lsp`, `editors/vscode` | The language server and the VS Code extension |
 | `crates/oxeon-runner` | Runs a program as `oxeon run` does: the book's tests, and its Run buttons |
 | `examples/` | The syntax examples on oxeon.dev/examples/ |

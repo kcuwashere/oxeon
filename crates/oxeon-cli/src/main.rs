@@ -13,6 +13,7 @@ use oxeon_diagnostics::RenderOptions;
 
 mod project;
 mod standalone;
+use oxeon_standalone::{ProgramGrants, Stop, outcome, print_log};
 
 #[derive(Parser)]
 #[command(
@@ -128,6 +129,10 @@ enum Command {
         /// In a package: write `target/<name>.wasm` (the WebAssembly module) instead of an executable.
         #[arg(long, conflicts_with = "file")]
         wasm: bool,
+        /// The runner to put the program on [default: `oxeon-standalone` next to `oxeon`, or else
+        /// `oxeon` itself].
+        #[arg(long, value_name = "PATH", value_hint = clap::ValueHint::FilePath, conflicts_with_all = ["file", "wasm"])]
+        runner: Option<PathBuf>,
     },
     /// Run the package's program, or call a file's function, in the sandbox
     ///
@@ -220,8 +225,8 @@ fn main() -> ExitCode {
 
 fn oxeon() -> ExitCode {
     // A program `oxeon build` made: run it.
-    if let Some(payload) = standalone::embedded() {
-        return standalone::run(payload);
+    if let Some(payload) = oxeon_standalone::embedded() {
+        return oxeon_standalone::run(payload, standalone::load);
     }
     // When a shell asks for completions (the `COMPLETE` variable is set),
     // answer and exit.
@@ -245,8 +250,9 @@ fn oxeon() -> ExitCode {
             file: None,
             package,
             wasm,
+            runner,
             ..
-        } => return project::build(package.as_deref(), *wasm),
+        } => return project::build(package.as_deref(), *wasm, runner.as_deref()),
         Command::Run {
             file: None,
             package,
@@ -719,98 +725,6 @@ fn is_integer(ty: &str) -> bool {
     )
 }
 
-/// How a program's run ended, other than by returning.
-pub(crate) enum Stop {
-    /// It failed (a panic, running out of fuel, ...), or couldn't run.
-    Failed(String),
-    /// It called `std::process::exit(code)`.
-    Exit(i32),
-    /// Its `main` returned `Err`: the error's `Debug` text.
-    Error(String),
-}
-
-impl From<String> for Stop {
-    fn from(message: String) -> Self {
-        Stop::Failed(message)
-    }
-}
-
-impl Stop {
-    /// Says how it ended, as Rust's runtime does, and the status to exit
-    /// with: `failed` for a failure (`prefix` before its message), 1 for
-    /// `main`'s `Err`, and the program's own for `exit`.
-    pub(crate) fn report(self, prefix: &str, failed: u8) -> ExitCode {
-        use std::io::Write;
-        let _ = std::io::stdout().flush();
-        match self {
-            Stop::Failed(message) => {
-                eprintln!("{prefix}{message}");
-                ExitCode::from(failed)
-            }
-            Stop::Error(message) => {
-                eprintln!("Error: {message}");
-                ExitCode::from(1)
-            }
-            Stop::Exit(code) => std::process::exit(code),
-        }
-    }
-}
-
-/// What a call's result means: what it returned, or how it stopped.
-pub(crate) fn outcome(
-    result: Result<Vec<oxeon_runtime::Value>, oxeon_runtime::RuntimeError>,
-    calls: &[oxeon_runtime::HostCall],
-    sites: &[oxeon_compiler::format::Site],
-) -> Result<Vec<oxeon_runtime::Value>, Stop> {
-    use oxeon_compiler::format::{Level, render};
-    match result {
-        Err(oxeon_runtime::RuntimeError::Exit(code)) => Err(Stop::Exit(code)),
-        Err(e) => Err(Stop::Failed(failure(&e, calls, sites))),
-        Ok(values) => {
-            // `main` returned `Err`.
-            let error = oxeon_runtime::HostCall::panic_in(calls)
-                .and_then(|(site, args)| Some((sites.get(site as usize)?, args)))
-                .filter(|(site, _)| site.level == Level::Failure)
-                .map(|(site, args)| render(&site.pieces, args));
-            match error {
-                Some(message) => Err(Stop::Error(message)),
-                None => Ok(values),
-            }
-        }
-    }
-}
-
-/// Why a call failed: its panic's message, if it panicked, or the trap.
-fn failure(
-    error: &oxeon_runtime::RuntimeError,
-    calls: &[oxeon_runtime::HostCall],
-    sites: &[oxeon_compiler::format::Site],
-) -> String {
-    oxeon_runtime::HostCall::panic_in(calls)
-        .and_then(|(site, args)| Some(((sites).get(site as usize)?, args)))
-        .map_or_else(
-            || error.to_string(),
-            |(site, args)| oxeon_compiler::format::render(&site.pieces, args),
-        )
-}
-
-/// A message the function logged: `print!` and `println!` to stdout as
-/// they are (`println!`'s ends with its newline), everything else to stderr,
-/// with its level.
-fn print_log(site: &oxeon_compiler::format::Site, args: &[(u32, u64)]) {
-    use oxeon_compiler::format::{Level, render};
-    use std::io::Write;
-    let text = render(&site.pieces, args);
-    match site.level {
-        Level::Print => {
-            print!("{text}");
-            let _ = std::io::stdout().flush();
-        }
-        Level::EPrint => eprint!("{text}"),
-        level => eprintln!("{}: {text}", level.name()),
-    }
-}
-
 fn parse_value(arg: &str, ty: &str) -> Result<oxeon_runtime::Value, String> {
     use oxeon_runtime::Value;
     let bad = || format!("`{arg}` isn't a valid `{ty}`");
@@ -1078,7 +992,7 @@ fn program_grants(file: &std::path::Path, args: &SandboxArgs) -> Result<ProgramG
         }
         None => oxeon_package::Sandbox::default(),
     };
-    Ok(ProgramGrants::from(&table, args))
+    Ok(grants_from(&table, args))
 }
 
 /// The sandbox from a `[sandbox]` table (in the file at `path`), then the
@@ -1164,94 +1078,39 @@ fn all_capability_names() -> Vec<&'static str> {
         .collect()
 }
 
-/// What a program may reach of the operating system, by name: from its
-/// `[sandbox]` (or `--config`'s), then the options. Kept by name in a built
-/// executable, whose variables' values are read where it runs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct ProgramGrants {
-    /// `stdin`, `clock`, `args`.
-    pub os: Vec<String>,
-    /// The environment variables it can read.
-    pub env: Vec<String>,
-    /// The directories it can read, and those it can also write, each as
-    /// the program names it and where it is (relative to the folder the
-    /// grants were made in, or where a built executable runs).
-    pub fs_read: Vec<String>,
-    pub fs_write: Vec<String>,
-}
-
-impl ProgramGrants {
-    /// From a `[sandbox]` table and the options.
-    pub(crate) fn from(table: &oxeon_package::Sandbox, args: &SandboxArgs) -> ProgramGrants {
-        let mut os: Vec<String> = Vec::new();
-        let grant = |names: &[String], allowed: bool, os: &mut Vec<String>| {
-            for n in names.iter().filter(|n| OS_NAMES.contains(&n.as_str())) {
-                if allowed {
-                    if !os.contains(n) {
-                        os.push(n.clone());
-                    }
-                } else {
-                    os.retain(|o| o != n);
+/// From a `[sandbox]` table and the options.
+pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) -> ProgramGrants {
+    let mut os: Vec<String> = Vec::new();
+    let grant = |names: &[String], allowed: bool, os: &mut Vec<String>| {
+        for n in names.iter().filter(|n| OS_NAMES.contains(&n.as_str())) {
+            if allowed {
+                if !os.contains(n) {
+                    os.push(n.clone());
                 }
+            } else {
+                os.retain(|o| o != n);
             }
-        };
-        grant(table.allow.as_deref().unwrap_or(&[]), true, &mut os);
-        grant(table.deny.as_deref().unwrap_or(&[]), false, &mut os);
-        if let Some(allow) = &args.allow {
-            os.retain(|o| allow.contains(o));
-            grant(allow, true, &mut os);
         }
-        grant(&args.deny, false, &mut os);
-        let mut env = table.env.clone().unwrap_or_default();
-        env.extend(args.env.iter().cloned());
-        env.dedup();
-        let fs = table.fs.clone().unwrap_or_default();
-        let (mut fs_read, mut fs_write) = (fs.read, fs.write);
-        fs_read.extend(args.fs_read.iter().cloned());
-        fs_write.extend(args.fs_write.iter().cloned());
-        ProgramGrants {
-            os,
-            env,
-            fs_read,
-            fs_write,
-        }
+    };
+    grant(table.allow.as_deref().unwrap_or(&[]), true, &mut os);
+    grant(table.deny.as_deref().unwrap_or(&[]), false, &mut os);
+    if let Some(allow) = &args.allow {
+        os.retain(|o| allow.contains(o));
+        grant(allow, true, &mut os);
     }
-
-    /// The grants for a run named `name` with `args` (its arguments, given
-    /// only with `args`), with the listed variables' values from here and
-    /// the directories found from `base`.
-    pub(crate) fn os_grants(
-        &self,
-        name: &str,
-        args: &[String],
-        base: &std::path::Path,
-    ) -> oxeon_runtime::OsGrants {
-        let dir = |d: &String, write: bool| oxeon_runtime::DirGrant {
-            host: base.join(d),
-            guest: d.trim_start_matches("./").trim_end_matches('/').to_owned(),
-            write,
-        };
-        let has = |n: &str| self.os.iter().any(|o| o == n);
-        let mut all_args = vec![name.to_owned()];
-        if has("args") {
-            all_args.extend(args.iter().cloned());
-        }
-        oxeon_runtime::OsGrants {
-            args: all_args,
-            env: self
-                .env
-                .iter()
-                .filter_map(|k| std::env::var(k).ok().map(|v| (k.clone(), v)))
-                .collect(),
-            stdin: has("stdin"),
-            clock: has("clock"),
-            dirs: self
-                .fs_read
-                .iter()
-                .map(|d| dir(d, false))
-                .chain(self.fs_write.iter().map(|d| dir(d, true)))
-                .collect(),
-        }
+    grant(&args.deny, false, &mut os);
+    let mut env = table.env.clone().unwrap_or_default();
+    env.extend(args.env.iter().cloned());
+    env.dedup();
+    let fs = table.fs.clone().unwrap_or_default();
+    let (mut fs_read, mut fs_write) = (fs.read, fs.write);
+    fs_read.extend(args.fs_read.iter().cloned());
+    fs_write.extend(args.fs_write.iter().cloned());
+    ProgramGrants {
+        os,
+        env,
+        fs_read,
+        fs_write,
     }
 }
 

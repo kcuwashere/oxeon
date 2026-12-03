@@ -399,7 +399,7 @@ App::new().add_plugins(OxeonPlugin {
 ### Install the tools
 
 - **VS Code:** install the Oxeon extension (`oxeon.oxeon`) from the Marketplace or Open VSX. It includes the language server: errors as you type, completion, hover, go to definition, rename, inlay hints and formatting on save.
-- **CLI:** `cargo install oxeon-cli` installs `oxeon`, the compiler and package manager:
+- **CLI:** `cargo install oxeon-cli oxeon-standalone` installs `oxeon`, the compiler and package manager, and the runner its executables are built on (`oxeon build`; without it, an executable carries the whole compiler):
 
 ```sh
 oxeon check mods/regen.ox   # report errors
@@ -461,7 +461,7 @@ oxeon build
 ./target/asteroids
 ```
 
-The executable is the `oxeon` program with your compiled program appended, so it's as big as `oxeon` (around 28 MB for a release build). What the program prints with `println!` goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if `main` returns `Err`, it prints `Error: ` and the error's `Debug` text and exits with status 1; `std::process::exit(code)` exits with `code`. `oxeon run` ends the same way, except that a failure's status is 1. [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md) plans what's next for standalone programs.
+The executable is `oxeon-standalone`, a runner with the sandbox but without the compiler (about 6 MB), with your program appended, compiled ahead of time: it starts without compiling. It's found next to `oxeon` (`cargo install oxeon-standalone`), or given with `--runner <path>`, and must be the same version as `oxeon`. Without it, the executable is a copy of `oxeon` (about 36 MB), and `oxeon build` says so. The compiled code runs on any machine of the platform it was built on. What the program prints with `println!` goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if `main` returns `Err`, it prints `Error: ` and the error's `Debug` text and exits with status 1; `std::process::exit(code)` exits with `code`. `oxeon run` ends the same way, except that a failure's status is 1. [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md) plans what's next for standalone programs.
 
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
@@ -2507,6 +2507,7 @@ Merged, not yet released:
 - `Rc` and `Arc` free their block with the last reference, so long-running programs that make and drop them no longer grow.
 - `std::rc::Weak` (and `std::sync::Weak`): `Rc::downgrade`, `upgrade`, `weak_count`; also `Rc::into_inner`, `make_mut` and `unwrap_or_clone`.
 - Through `Rc<RefCell<..>>`: `cell.borrow()[i]` indexes through the guard, `cell.borrow_mut().field.push(x)` changes a field through it, and `*rc.field.borrow_mut() = x` no longer asks for `mut rc`.
+- `oxeon build` puts programs on `oxeon-standalone`, a runner without the compiler (`cargo install oxeon-standalone`), with their code compiled ahead of time: executables are about 6 MB instead of 36 MB, and start without compiling (the to-do example: 2 ms instead of 19 ms). `--runner <path>` names the runner; without one installed, an executable is a copy of `oxeon`, as before.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -2830,6 +2831,7 @@ cargo run -p oxeon --example commands           # a Bevy game running a mod
 | `crates/oxeon-runtime` | The sandbox: Wasmtime natively, the browser's engine on the web; fuel, memory, capabilities, host calls |
 | `crates/oxeon` | The Bevy plugin: loading mods, running their systems, hot reload, saving |
 | `crates/oxeon-cli`, `crates/oxeon-package` | The `oxeon` command and `Oxeon.toml` |
+| `crates/oxeon-standalone` | The runner executables are built on: the sandbox without the compiler, loading code compiled ahead of time |
 | `crates/oxeon-lsp`, `editors/vscode` | The language server and the VS Code extension |
 | `crates/oxeon-runner` | Runs a program as `oxeon run` does: the book's tests, and its Run buttons |
 | `examples/` | The syntax examples on oxeon.dev/examples/ |
