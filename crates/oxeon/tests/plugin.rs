@@ -1648,7 +1648,8 @@ fn result_systems_can_be_called() {
 
 /// A mod that catches its own panic (`std::panic::catch_unwind`) goes on:
 /// even under the default policy, the game doesn't panic. The panic's
-/// message is still logged, as Rust prints it.
+/// message is still logged, as Rust prints it, and what the panicking code
+/// held is dropped.
 #[test]
 fn a_mod_catches_its_own_panic() {
     let mut app = game("tests");
@@ -1658,9 +1659,18 @@ fn a_mod_catches_its_own_panic() {
         r#"
         use std::panic;
 
+        struct Guard;
+
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                info!("guard dropped");
+            }
+        }
+
         fn heal(mut q: Query<&mut Health>) {
             for mut h in &mut q {
                 let first = panic::catch_unwind(|| {
+                    let _g = Guard;
                     let v: Vec<f32> = Vec::new();
                     v[0]
                 });
@@ -1683,6 +1693,7 @@ fn a_mod_catches_its_own_panic() {
             && text.ends_with("index out of bounds: the len is 0 but the index is 0")),
         "{logs:?}"
     );
+    assert!(logs.iter().any(|(_, t)| t == "guard dropped"), "{logs:?}");
 }
 
 /// `std::process::exit` in a mod is a failure: a mod can't end the game.

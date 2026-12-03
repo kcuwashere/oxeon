@@ -42,11 +42,11 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
 - **Program 6:** `examples/programs/service/` ticks, sleeping between ticks: it takes jobs from clients (`Rc`, `Weak`, `RefCell`, `Cell`, a `Drop` that counts the clients who leave), works through a `VecDeque` of them and drops each when it's done. Its sandbox gives it unlimited fuel and 4 MiB: 40,000 ticks move 198 MB of jobs through those 4 MiB (the whole process stays at 5.2 MB) and print what rustc's build prints. Built, 1000 ticks of 1 ms take 1.17 s, against 1.12 s for rustc's build.
 - **Program 9:** `examples/programs/semver/` is a library (versions and requirements: parsing, ordering, matching) with ten `#[test]`s, `#[should_panic]`, `#[ignore]` and a test returning `Result` among them. `examples/programs/pick/` picks versions from an index with `semver`, which it depends on from git. Both are also Cargo packages, and `programs.rs` checks that `oxeon test` prints what `cargo test` prints for the same source, with and without the ignored tests, a filter and `--exact`.
+- **Panics unwind:** a panic drops what the frames it leaves hold, up to the `catch_unwind` that catches it or out of `main`, as in Rust, so a program that catches panics doesn't leak (MEMORY.md).
 - **Dependencies from git** (`{ git = "..", tag = ".." }`, or a `branch` or `rev`), fetched with the `git` command into `~/.oxeon` and locked to a commit in `Oxeon.lock`, which `oxeon update` moves.
 
 **Missing:**
 
-- **Running for long:** panics that unwind (`catch_unwind`, MEMORY.md's open question).
 - **The outside world:** no network or processes yet (STD.md's OS layer).
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
@@ -70,7 +70,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 - `Drop` (done), then the prelude's types freeing their memory, then a free-list allocator for programs.
 - `Rc`, `Weak`, `Cell`, `RefCell` on top.
-- Panics that unwind and run drops, for `catch_unwind` and threads' `join` (MEMORY.md's open question). Programs need it more than mods.
+- Panics that unwind and run drops, for `catch_unwind` and threads' `join` (done).
 
 ### 2. Running for long (M6)
 
@@ -167,7 +167,7 @@ The reference programs, in the order they can work:
 
 1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code; `oxeon inspect` (done).
 2. **Program 9: tests and packages.** `oxeon test` and dependencies from git (done); then a registry.
-3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell` (done); unwinding panics.
+3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics (done).
 4. **Programs 4–5: the network and threads.** WASI sockets and HTTP; THREADS.md's `std::thread` and `std::sync`.
 5. **Program 7: the terminal.** Raw terminal input as a capability.
 6. **Cross-platform builds,** with downloaded, checked runners; bundled files.

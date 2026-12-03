@@ -468,6 +468,7 @@ impl<'a> Builder<'a> {
             arg_count,
             uninit: self.uninit,
             def: None,
+            cleanup: None,
             dead: self.dead,
             blocks: self
                 .blocks

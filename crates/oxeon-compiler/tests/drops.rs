@@ -38,6 +38,27 @@ fn run(src: &str) -> String {
     out
 }
 
+/// What `main` prints, without the messages of the panics it catches
+/// (Rust writes those to stderr).
+fn printed(src: &str) -> String {
+    let compiled = oxeon_compiler::compile(src).unwrap_or_else(|e| panic!("{e:#?}"));
+    let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call("main", &[]);
+    assert!(result.is_ok(), "{result:?}");
+    let mut out = String::new();
+    for call in instance.take_host_calls() {
+        if let HostCall::Log { site, args } = call {
+            let site = &compiled.log_sites[site as usize];
+            if site.level != oxeon_syntax::format::Level::Panic {
+                out.push_str(&render(&site.pieces, &args));
+            }
+        }
+    }
+    out
+}
+
 #[test]
 fn drops_run_where_rust_runs_them() {
     let out = run(r#"
@@ -677,4 +698,184 @@ fn main() {
             "end\n",
         )
     );
+}
+
+/// A panic unwinds: the frames it leaves drop what they hold (locals, a
+/// `Vec`'s elements, a by-value parameter, a closure's captures, what's
+/// left of a value moved out of in part), innermost first, up to the
+/// `catch_unwind` that catches it, and nothing outside it. Dividing by
+/// zero and a `RefCell` borrowed twice unwind the same way.
+#[test]
+fn a_panic_drops_what_the_frames_it_leaves_hold() {
+    let out = printed(
+        r#"
+use std::cell::RefCell;
+use std::panic;
+
+struct Noisy(&'static str);
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+struct Pair {
+    a: Noisy,
+    b: Noisy,
+}
+
+fn inner(n: i32) -> i32 {
+    let _c = Noisy("c");
+    if n > 2 {
+        panic!("too big: {}", n);
+    }
+    n
+}
+
+fn middle(n: i32) -> i32 {
+    let _b = Noisy("b");
+    let v = vec![Noisy("v1"), Noisy("v2")];
+    let r = inner(n);
+    println!("middle got {} with {}", r, v.len());
+    r
+}
+
+fn owned(s: String, n: i32) -> usize {
+    let _o = Noisy("owned");
+    inner(n);
+    s.len()
+}
+
+fn partly(n: i32) -> i32 {
+    {
+        let gone = Pair { a: Noisy("ga"), b: Noisy("gb") };
+        let a = gone.a;
+        println!("kept {}", a.0);
+    }
+    let p = Pair { a: Noisy("pa"), b: Noisy("pb") };
+    let a = p.a;
+    println!("kept {}", a.0);
+    inner(n)
+}
+
+fn divide(a: i32, b: i32) -> i32 {
+    let _d = Noisy("in divide");
+    a / b
+}
+
+fn main() {
+    let _outside = Noisy("outside");
+    println!("first {}", panic::catch_unwind(|| middle(1)).is_ok());
+    println!("second {}", panic::catch_unwind(|| middle(5)).is_ok());
+    let moved = Noisy("moved");
+    let third = panic::catch_unwind(move || {
+        let m = moved;
+        inner(9) + m.0.len() as i32
+    });
+    println!("third {}", third.is_ok());
+    let s = String::from("text");
+    println!("owned {}", panic::catch_unwind(move || owned(s, 7)).is_ok());
+    println!("partly {}", panic::catch_unwind(|| partly(3)).is_ok());
+    let nested = panic::catch_unwind(|| {
+        let _n = Noisy("nested outer");
+        let r = panic::catch_unwind(|| middle(4));
+        println!("inner caught {}", r.is_err());
+        middle(6)
+    });
+    println!("nested {}", nested.is_ok());
+    let cell = RefCell::new(1);
+    let twice = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        let _g = cell.borrow_mut();
+        let _t = Noisy("borrowed");
+        *cell.borrow_mut() += 1;
+    }));
+    println!("twice {} {}", twice.is_err(), cell.borrow());
+    println!("divide {}", panic::catch_unwind(|| divide(1, 0)).is_ok());
+    let v = vec![1, 2, 3];
+    let index = panic::catch_unwind(|| {
+        let _i = Noisy("indexing");
+        v[7]
+    });
+    println!("index {}", index.is_ok());
+}
+"#,
+    );
+    // What rustc's build prints (the caught panics' messages go to
+    // stderr there).
+    assert_eq!(
+        out,
+        "\
+drop c
+middle got 1 with 2
+drop v1
+drop v2
+drop b
+first true
+drop c
+drop v1
+drop v2
+drop b
+second false
+drop c
+drop moved
+third false
+drop c
+drop owned
+owned false
+kept ga
+drop ga
+drop gb
+kept pa
+drop c
+drop pa
+drop pb
+partly false
+drop c
+drop v1
+drop v2
+drop b
+inner caught true
+drop c
+drop v1
+drop v2
+drop b
+drop nested outer
+nested false
+drop borrowed
+twice true 1
+drop in divide
+divide false
+drop indexing
+index false
+drop outside
+"
+    );
+}
+
+/// A panic in a `Drop` while a panic unwinds isn't caught: Rust aborts
+/// then.
+#[test]
+fn a_panic_while_unwinding_isnt_caught() {
+    let out = run(r#"
+struct Bad;
+
+impl Drop for Bad {
+    fn drop(&mut self) {
+        panic!("in drop");
+    }
+}
+
+fn f() {
+    let _b = Bad;
+    panic!("first");
+}
+
+fn main() {
+    let r = std::panic::catch_unwind(|| f());
+    println!("caught {}", r.is_err());
+}
+"#);
+    // The call fails with the first panic.
+    assert_eq!(out, "panicked at 12:5: first");
 }

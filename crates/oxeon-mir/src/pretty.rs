@@ -291,5 +291,6 @@ fn terminator_str(t: &Terminator, res: &Resolution) -> String {
         }
         Terminator::Return => "return".to_owned(),
         Terminator::Unreachable => "unreachable".to_owned(),
+        Terminator::Resume => "resume".to_owned(),
     }
 }

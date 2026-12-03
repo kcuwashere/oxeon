@@ -58,6 +58,14 @@ pub(crate) const FUEL: u32 = 3;
 /// The free-list allocator's table (an `i32` address, 0 until it's made):
 /// a list head for each size class, a power of two.
 pub(crate) const FREE_LISTS: u32 = 4;
+/// The innermost registered cleanup (`oxeon_unwind`): the address of an
+/// entry in a frame, `(next: i32, cleanup's table slot: i32)`, or 0.
+pub(crate) const UNWIND: u32 = 5;
+/// Whether a panic is unwinding now (a panic in a cleanup doesn't unwind).
+pub(crate) const UNWINDING: u32 = 6;
+/// Provisional index of the function that unwinds (calls the registered
+/// cleanups), in calls.
+pub(crate) const UNWIND_FN: u32 = IMPORT_BASE - 1;
 
 /// How a MIR local is stored.
 #[derive(Clone)]
@@ -130,6 +138,20 @@ pub(crate) struct Emitter<'g, 'r> {
     dom_children: Vec<Vec<BasicBlock>>,
     merge: Vec<bool>,
     loop_header: Vec<bool>,
+    /// Where the tree starts (the entry, or the cleanup's first block).
+    root: BasicBlock,
+    /// The frame offset of the function's entry in the list of cleanups,
+    /// when it registers one.
+    unwind_entry: Option<u32>,
+    /// Whether it panics itself.
+    panics: bool,
+    /// Code ranges that register and unregister the cleanup.
+    registering: Vec<(usize, usize)>,
+    /// Drop flags (in locals) the cleanup reads, and where in the frame
+    /// each is copied when it's written.
+    mirrors: Vec<(usize, u32)>,
+    /// Where the code registering the cleanup has its table slot.
+    slot_at: Option<usize>,
 }
 
 /// Compiles a body whose parameters arrive as `params` (in order) and whose
@@ -159,6 +181,12 @@ pub(crate) fn function<'r>(
         dom_children: Vec::new(),
         merge: Vec::new(),
         loop_header: Vec::new(),
+        root: BasicBlock::ENTRY,
+        unwind_entry: None,
+        panics: false,
+        registering: Vec::new(),
+        mirrors: Vec::new(),
+        slot_at: None,
     };
     // Parameters first, in WebAssembly's numbering: the result pointer (if
     // any), then each parameter.
@@ -204,6 +232,30 @@ pub(crate) fn function<'r>(
             _ => None,
         })
         .collect();
+    // What the cleanup reads of the function's locals (the drop flags,
+    // what it drops) it reads from the frame.
+    let cleanup_blocks = cleanup_blocks(body);
+    let mut flags: Vec<usize> = Vec::new();
+    for b in &cleanup_blocks {
+        let block = &body.blocks[b.index()];
+        if let Terminator::SwitchInt {
+            discr: Operand::Copy(p),
+            ..
+        } = &block.terminator
+            && !addressed.contains(&p.local.index())
+            && !flags.contains(&p.local.index())
+        {
+            flags.push(p.local.index());
+        }
+    }
+    let dropped: HashSet<usize> = cleanup_blocks
+        .iter()
+        .flat_map(|b| &body.blocks[b.index()].statements)
+        .filter_map(|Statement::Assign(_, rvalue)| match rvalue {
+            Rvalue::Ref(_, p) => Some(p.local.index()),
+            _ => None,
+        })
+        .collect();
     // Parameters that are borrowed are copied into the frame on entry.
     let mut spills = Vec::new();
     for local in body.args() {
@@ -235,6 +287,26 @@ pub(crate) fn function<'r>(
             }
         };
     }
+    // A cleanup reaches what's passed by address (a parameter's copy)
+    // through the address, kept in the frame.
+    let mut by_address = Vec::new();
+    if body.cleanup.is_some() {
+        for local in body.args() {
+            let i = local.index();
+            if let Repr::Memory { base, .. } = e.reprs[i]
+                && base != e.fp
+                && dropped.contains(&i)
+            {
+                let slot = e.alloc_bytes(4, 4);
+                by_address.push((i, base, slot));
+            }
+        }
+        e.unwind_entry = Some(e.alloc_bytes(8, 4));
+        for &f in &flags {
+            let slot = e.alloc_bytes(1, 1);
+            e.mirrors.push((f, slot));
+        }
+    }
     // Prologue: sp -= frame; fp = sp.
     e.emit(I::GlobalGet(SP));
     e.frame_patches.push(e.code.len());
@@ -246,6 +318,26 @@ pub(crate) fn function<'r>(
         e.emit(I::LocalGet(e.fp));
         e.emit(I::LocalGet(w));
         e.store(s, offset);
+    }
+    // Registers the cleanup: entry = (next, slot); the list starts there.
+    if let Some(at) = e.unwind_entry {
+        let start = e.code.len();
+        for &(_, base, slot) in &by_address {
+            e.emit(I::LocalGet(e.fp));
+            e.emit(I::LocalGet(base));
+            e.store(POINTER, slot);
+        }
+        e.emit(I::LocalGet(e.fp));
+        e.emit(I::GlobalGet(UNWIND));
+        e.store(POINTER, at);
+        e.emit(I::LocalGet(e.fp));
+        // (The slot, once known: see `Emitted::finish`.)
+        e.slot_at = Some(e.code.len());
+        e.emit(I::I32Const(0));
+        e.store(POINTER, at + 4);
+        e.push_address(e.fp, at);
+        e.emit(I::GlobalSet(UNWIND));
+        e.registering.push((start, e.code.len()));
     }
     e.analyze();
     e.do_tree(BasicBlock::ENTRY)?;
@@ -263,10 +355,176 @@ pub(crate) fn function<'r>(
             e.code[at] = I::I32Const(frame);
         }
     }
+    // (Positions after the `nop`s go.)
+    let mut kept = Vec::with_capacity(e.code.len() + 1);
+    let mut n = 0;
+    for i in &e.code {
+        kept.push(n);
+        n += usize::from(!matches!(i, I::Nop));
+    }
+    kept.push(n);
+    e.code.retain(|i| !matches!(i, I::Nop));
+    let registering = e
+        .registering
+        .iter()
+        .map(|&(a, b)| (kept[a], kept[b]))
+        .collect();
+    let slot_at = e.slot_at.map(|at| kept[at]);
+    let cleanup = match (body.cleanup, e.unwind_entry) {
+        (Some(root), Some(at)) => Some(Box::new(cleanup_function(
+            body,
+            lcx,
+            calls,
+            caller,
+            &e.reprs,
+            e.fp,
+            at,
+            &by_address,
+            &e.mirrors,
+            root,
+        )?)),
+        _ => None,
+    };
+    Ok(Emitted {
+        locals: e.local_types,
+        code: e.code,
+        panics: e.panics,
+        registering,
+        slot_at,
+        cleanup,
+    })
+}
+
+/// The blocks of the body's cleanup.
+fn cleanup_blocks(body: &Body) -> Vec<BasicBlock> {
+    let Some(root) = body.cleanup else {
+        return Vec::new();
+    };
+    let mut seen = vec![false; body.blocks.len()];
+    let mut stack = vec![root];
+    let mut out = Vec::new();
+    while let Some(b) = stack.pop() {
+        if std::mem::replace(&mut seen[b.index()], true) {
+            continue;
+        }
+        out.push(b);
+        stack.extend(body.blocks[b.index()].terminator.successors());
+    }
+    out
+}
+
+/// A function's cleanup, as a function of its own that a panic calls (with
+/// the address of the function's entry in the list): it drops, from the
+/// function's frame, what the function still holds.
+#[allow(clippy::too_many_arguments)]
+fn cleanup_function<'r>(
+    body: &Body,
+    lcx: &LayoutCx,
+    calls: &RefCell<Instances<'r>>,
+    caller: Option<oxeon_diagnostics::Span>,
+    parent: &[Repr],
+    parent_fp: u32,
+    entry: u32,
+    by_address: &[(usize, u32, u32)],
+    mirrors: &[(usize, u32)],
+    root: BasicBlock,
+) -> Result<Emitted> {
+    let mut e = Emitter {
+        caller,
+        body,
+        lcx,
+        calls,
+        reprs: vec![Repr::None; body.locals.len()],
+        local_types: Vec::new(),
+        next_local: 1,
+        code: Vec::new(),
+        ctx: Vec::new(),
+        fp: 0,
+        frame_size: 0,
+        frame_patches: Vec::new(),
+        rpo: Vec::new(),
+        dom_children: Vec::new(),
+        merge: Vec::new(),
+        loop_header: Vec::new(),
+        root,
+        unwind_entry: None,
+        panics: false,
+        registering: Vec::new(),
+        mirrors: Vec::new(),
+        slot_at: None,
+    };
+    // The function's frame.
+    let frame = e.new_local(POINTER);
+    let mut loads = Vec::new();
+    for (i, r) in parent.iter().enumerate() {
+        e.reprs[i] = match r {
+            Repr::Memory { base, offset } if *base == parent_fp => Repr::Memory {
+                base: frame,
+                offset: *offset,
+            },
+            Repr::Memory { offset, .. } => match by_address.iter().find(|b| b.0 == i) {
+                Some(&(_, _, slot)) => {
+                    let w = e.new_local(POINTER);
+                    loads.push((w, slot));
+                    Repr::Memory {
+                        base: w,
+                        offset: *offset,
+                    }
+                }
+                None => Repr::None,
+            },
+            // A drop flag: its copy in the frame.
+            Repr::Value(_) => match mirrors.iter().find(|m| m.0 == i) {
+                Some(&(_, offset)) => Repr::Memory {
+                    base: frame,
+                    offset,
+                },
+                None => match lcx.class(&body.locals[i].ty)? {
+                    Class::Scalar(s) => Repr::Value(e.new_local(s)),
+                    _ => Repr::None,
+                },
+            },
+            _ => Repr::None,
+        };
+    }
+    e.fp = e.new_local(POINTER);
+    e.emit(I::LocalGet(0));
+    e.emit(I::I32Const(entry as i32));
+    e.emit(I::I32Sub);
+    e.emit(I::LocalSet(frame));
+    for (w, slot) in loads {
+        e.emit(I::LocalGet(frame));
+        e.load(POINTER, slot);
+        e.emit(I::LocalSet(w));
+    }
+    e.emit(I::GlobalGet(SP));
+    e.frame_patches.push(e.code.len());
+    e.emit(I::I32Const(0));
+    e.emit(I::I32Sub);
+    e.emit(I::LocalTee(e.fp));
+    e.emit(I::GlobalSet(SP));
+    e.analyze();
+    e.do_tree(root)?;
+    e.emit(I::Unreachable);
+    let size = align_to(e.frame_size, 8) as i32;
+    for (n, &at) in e.frame_patches.iter().enumerate() {
+        if size == 0 {
+            // As in `function`: the prologue's five instructions, each
+            // epilogue's four.
+            let len = if n == 0 { 5 } else { 4 };
+            e.code[at - 1..at - 1 + len].fill(I::Nop);
+        } else {
+            e.code[at] = I::I32Const(size);
+        }
+    }
     e.code.retain(|i| !matches!(i, I::Nop));
     Ok(Emitted {
         locals: e.local_types,
         code: e.code,
+        panics: false,
+        registering: Vec::new(),
+        slot_at: None,
+        cleanup: None,
     })
 }
 
@@ -276,6 +534,54 @@ pub(crate) fn function<'r>(
 pub(crate) struct Emitted {
     locals: Vec<ValType>,
     code: Vec<I<'static>>,
+    /// Whether it panics itself.
+    panics: bool,
+    /// Where it registers and unregisters its cleanup.
+    registering: Vec<(usize, usize)>,
+    /// The `i32.const` that is its cleanup's table slot.
+    slot_at: Option<usize>,
+    /// Its cleanup, a function of its own.
+    pub cleanup: Option<Box<Emitted>>,
+}
+
+impl Emitted {
+    /// Whether it may panic itself (not counting what it calls), and the
+    /// functions it calls directly (provisional indices).
+    pub fn throws_and_calls(&self) -> (bool, Vec<u32>) {
+        let mut throws = self.panics;
+        let mut calls = Vec::new();
+        for i in &self.code {
+            match i {
+                // (What a `dyn` or a `fn` pointer calls isn't known.)
+                I::CallIndirect { .. } => throws = true,
+                // Traps Rust panics on (dividing by zero, `MIN / -1`): the
+                // host unwinds after catching one.
+                I::I32DivS
+                | I::I32DivU
+                | I::I32RemS
+                | I::I32RemU
+                | I::I64DivS
+                | I::I64DivU
+                | I::I64RemS
+                | I::I64RemU => throws = true,
+                I::Call(x) if *x < UNWIND_FN => calls.push(*x),
+                _ => {}
+            }
+        }
+        (throws, calls)
+    }
+
+    /// A function that can't panic doesn't need its cleanup: takes it
+    /// away, with the code registering it.
+    pub fn without_cleanup(&mut self) {
+        for &(a, b) in &self.registering {
+            self.code[a..b].fill(I::Nop);
+        }
+        self.code.retain(|i| !matches!(i, I::Nop));
+        self.registering.clear();
+        self.slot_at = None;
+        self.cleanup = None;
+    }
 }
 
 /// Provisional indices at and above this are imports.
@@ -284,7 +590,13 @@ pub(crate) const IMPORT_BASE: u32 = 1 << 30;
 impl Emitted {
     /// The final function, given how many imports the module has and the
     /// real indices of the indirect calls' types.
-    pub fn finish(&self, imports: u32, indirect_types: &[u32]) -> Function {
+    pub fn finish(
+        &self,
+        imports: u32,
+        indirect_types: &[u32],
+        unwind_fn: Option<u32>,
+        cleanup_slot: u32,
+    ) -> Function {
         let mut f = Function::new_with_locals_types(self.locals.clone());
         let charges = fuel_charges(&self.code);
         let mut next_charge = charges.iter().peekable();
@@ -310,6 +622,14 @@ impl Emitted {
         }
         for (at, i) in self.code.iter().enumerate() {
             match i {
+                I::Call(UNWIND_FN) => match unwind_fn {
+                    Some(index) => f.instruction(&I::Call(index)),
+                    // Nothing registers a cleanup.
+                    None => f.instruction(&I::Nop),
+                },
+                I::I32Const(_) if Some(at) == self.slot_at => {
+                    f.instruction(&I::I32Const(cleanup_slot as i32))
+                }
                 I::Call(x) if *x >= IMPORT_BASE => f.instruction(&I::Call(x - IMPORT_BASE)),
                 I::Call(x) => f.instruction(&I::Call(x + imports)),
                 I::CallIndirect {
@@ -436,13 +756,24 @@ impl Emitter<'_, '_> {
 
     /// Reserves a frame slot; returns its offset from the frame pointer.
     fn alloc(&mut self, layout: &TyLayout) -> u32 {
-        let offset = align_to(self.frame_size, layout.align.max(1));
-        self.frame_size = offset + layout.size;
+        self.alloc_bytes(layout.size, layout.align)
+    }
+
+    fn alloc_bytes(&mut self, size: u32, align: u32) -> u32 {
+        let offset = align_to(self.frame_size, align.max(1));
+        self.frame_size = offset + size;
         offset
     }
 
     /// Pops the frame: sp = fp + frame.
     fn epilogue(&mut self) {
+        if let Some(at) = self.unwind_entry {
+            let start = self.code.len();
+            self.emit(I::LocalGet(self.fp));
+            self.load(POINTER, at);
+            self.emit(I::GlobalSet(UNWIND));
+            self.registering.push((start, self.code.len()));
+        }
         self.emit(I::LocalGet(self.fp));
         self.frame_patches.push(self.code.len());
         self.emit(I::I32Const(0));
@@ -465,8 +796,8 @@ impl Emitter<'_, '_> {
         // Postorder by an iterative depth-first search from the entry.
         let mut post = Vec::with_capacity(n);
         let mut visited = vec![false; n];
-        let mut stack = vec![(BasicBlock::ENTRY, 0usize)];
-        visited[0] = true;
+        let mut stack = vec![(self.root, 0usize)];
+        visited[self.root.index()] = true;
         while let Some((b, next)) = stack.last_mut() {
             let b = *b;
             if let Some(&s) = succs[b.index()].get(*next) {
@@ -617,6 +948,21 @@ impl Emitter<'_, '_> {
         let block = &self.body.blocks[x.index()];
         for Statement::Assign(place, rvalue) in &block.statements {
             self.assign(place, rvalue)?;
+            if let Some(&(_, slot)) = self.mirrors.iter().find(|m| m.0 == place.local.index())
+                && let Repr::Value(w) = self.reprs[place.local.index()]
+            {
+                let start = self.code.len();
+                self.emit(I::LocalGet(self.fp));
+                self.emit(I::LocalGet(w));
+                self.store(
+                    Scalar::I32 {
+                        signed: false,
+                        bits: 1,
+                    },
+                    slot,
+                );
+                self.registering.push((start, self.code.len()));
+            }
         }
         match &block.terminator {
             Terminator::Goto(t) => next = self.tail_branch(x, *t)?,
@@ -633,6 +979,11 @@ impl Emitter<'_, '_> {
                 self.emit(I::Return);
             }
             Terminator::Unreachable => self.emit(I::Unreachable),
+            // The end of a cleanup.
+            Terminator::Resume => {
+                self.epilogue();
+                self.emit(I::Return);
+            }
             Terminator::Drop { .. } => {
                 return Err("has a drop that wasn't elaborated".to_owned());
             }
@@ -773,6 +1124,10 @@ impl Emitter<'_, '_> {
                         self.emit(I::Call(log));
                         if site.level == oxeon_syntax::format::Level::Format {
                             self.store_result(dest, Scalar::I64 { signed: false })?;
+                        }
+                        if name == "panic" {
+                            self.panics = true;
+                            self.emit(I::Call(UNWIND_FN));
                         }
                     }
                 }

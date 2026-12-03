@@ -270,8 +270,30 @@ impl ModInstance {
             && self
                 .global_i32(crate::STACK_GLOBAL)
                 .is_some_and(|sp| sp < 0);
-        if let (Err(_), Some(sp)) = (&result, stack) {
-            self.set_global_i32(crate::STACK_GLOBAL, sp);
+        if let Err(e) = &result {
+            // A panic that nothing caught still runs the drops of the
+            // frames it leaves (a trap Rust panics on, here: a panic ran
+            // them already), as Rust unwinds out of `main`.
+            let unwinding = self.global_i32(crate::UNWINDING_GLOBAL) == Some(1);
+            let catchable = crate::catchable(
+                panic_trap(&message(e)),
+                self.fuel_left().is_some_and(|f| f < 0),
+                unwinding,
+                &self.state.borrow().calls,
+            );
+            if !overflowed
+                && catchable
+                && let Some(unwind) = Reflect::get(&self.exports, &crate::UNWIND_EXPORT.into())
+                    .ok()
+                    .and_then(|f| f.dyn_into::<Function>().ok())
+            {
+                let _ = unwind.call0(&JsValue::NULL);
+            }
+            self.set_global_i32(crate::UNWIND_GLOBAL, 0);
+            self.set_global_i32(crate::UNWINDING_GLOBAL, 0);
+            if let Some(sp) = stack {
+                self.set_global_i32(crate::STACK_GLOBAL, sp);
+            }
         }
         if let Some(error) = self.state.borrow_mut().error.take() {
             return Err(RuntimeError::Trap(error));
@@ -461,6 +483,9 @@ struct HostState {
     exports: Option<Object>,
     /// The panic `catch` caught last: its site and arguments.
     caught: Option<crate::Caught>,
+    /// Where each caught panic's message without arguments was written,
+    /// in a module that keeps its memory.
+    static_messages: std::collections::HashMap<String, u32>,
     /// The module's fuel count, which recorded calls charge.
     fuel: Option<WebAssembly::Global>,
     /// What the call has recorded so far, against its limits.
@@ -694,7 +719,22 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
                 let caught = state.caught.take();
                 crate::caught_message(&state.format_sites, caught)
             };
-            match write_heap(&s, text.as_bytes()) {
+            // A message without arguments is a `&'static str`, never
+            // freed: in a module that keeps its memory (the free-list
+            // allocator), each is written once, however often it's caught.
+            let interned = !formatted
+                && s.borrow().exports.as_ref().is_some_and(|e| {
+                    Reflect::get(e, &crate::ALLOC_EXPORT.into()).is_ok_and(|f| f.is_function())
+                });
+            let known = s.borrow().static_messages.get(&text).copied();
+            let ptr = match known {
+                Some(ptr) if interned => Some(ptr),
+                _ => write_heap(&s, text.as_bytes()),
+            };
+            if interned && let Some(ptr) = ptr {
+                s.borrow_mut().static_messages.insert(text.clone(), ptr);
+            }
+            match ptr {
                 Some(ptr) => crate::panic_message_bits(ptr, text.len(), formatted),
                 None => {
                     s.borrow_mut().error.get_or_insert_with(|| {
@@ -785,26 +825,29 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
                 .ok()
                 .and_then(|g| g.dyn_into::<WebAssembly::Global>().ok())
                 .and_then(|g| i64::try_from(g.value()).ok());
-            let text = message(&e).to_lowercase();
-            let panic_trap = [
-                "unreachable",
-                "divide by zero",
-                "division by zero",
-                "remainder by zero",
-                "integer overflow",
-                "unrepresentable",
-            ]
-            .iter()
-            .any(|m| text.contains(m));
-            let mut st = s.borrow_mut();
+            let unwinding = Reflect::get(&exports, &crate::UNWINDING_GLOBAL.into())
+                .ok()
+                .and_then(|g| g.dyn_into::<WebAssembly::Global>().ok())
+                .and_then(|g| g.value().as_f64())
+                == Some(1.0);
             if !crate::catchable(
-                panic_trap,
+                panic_trap(&message(&e)),
                 fuel_left.is_some_and(|f| f < 0),
-                &st.calls[start..],
+                unwinding,
+                &s.borrow().calls[start..],
             ) {
-                drop(st);
                 wasm_bindgen::throw_val(e);
             }
+            // The drops in the closure's frames that are still to run (a
+            // trap's: a panic ran them already).
+            if let Some(unwind) = Reflect::get(&exports, &crate::UNWIND_EXPORT.into())
+                .ok()
+                .and_then(|f| f.dyn_into::<Function>().ok())
+                && let Err(e) = unwind.call0(&JsValue::NULL)
+            {
+                wasm_bindgen::throw_val(e);
+            }
+            let mut st = s.borrow_mut();
             st.log_args.clear();
             st.saved_log_args.truncate(saved);
             let HostState {
@@ -880,4 +923,21 @@ fn message(e: &JsValue) -> String {
         .and_then(|m| m.as_string())
         .or_else(|| e.as_string())
         .unwrap_or_else(|| format!("{e:?}"))
+}
+
+/// Whether a trap (the engine's message) is one Rust panics on: a panic
+/// (`unreachable` after the `panic` call), dividing by zero, an
+/// overflowing division.
+fn panic_trap(message: &str) -> bool {
+    let text = message.to_lowercase();
+    [
+        "unreachable",
+        "divide by zero",
+        "division by zero",
+        "remainder by zero",
+        "integer overflow",
+        "unrepresentable",
+    ]
+    .iter()
+    .any(|m| text.contains(m))
 }

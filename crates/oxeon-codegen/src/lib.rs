@@ -611,6 +611,50 @@ pub fn generate_with_options(
     // (Two impls' methods of a name, `eq` of `PartialEq` and of
     // `PartialEq<str>`: the second is `Type::eq#2`.)
     let mut exported: HashMap<&str, usize> = HashMap::default();
+    // Which functions may panic: one that panics, or calls one that may.
+    // The others don't need their cleanups.
+    let mut bodies = bodies;
+    {
+        let facts: Vec<(bool, Vec<u32>)> = bodies.iter().map(|b| b.throws_and_calls()).collect();
+        let mut throws: Vec<bool> = facts.iter().map(|f| f.0).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (i, (_, calls)) in facts.iter().enumerate() {
+                if !throws[i]
+                    && calls
+                        .iter()
+                        .any(|&c| throws.get(c as usize).copied().unwrap_or(true))
+                {
+                    throws[i] = true;
+                    changed = true;
+                }
+            }
+        }
+        for (b, t) in bodies.iter_mut().zip(&throws) {
+            if !t {
+                b.without_cleanup();
+            }
+        }
+    }
+    // After the functions (and `oxeon_call`): the unwinder, then the
+    // cleanups, which the unwinder calls through the table.
+    let unwind_fn = n_imports + bodies.len() as u32 + u32::from(imports.contains(&"catch"));
+    let mut cleanups: Vec<emit::Emitted> = Vec::new();
+    let mut cleanup_slots: Vec<u32> = Vec::new();
+    let mut table = table;
+    for b in &mut bodies {
+        match b.cleanup.take() {
+            Some(c) => {
+                cleanup_slots.push(table.len() as u32);
+                table.push(unwind_fn + 1 + cleanups.len() as u32 - n_imports);
+                cleanups.push(*c);
+            }
+            None => cleanup_slots.push(0),
+        }
+    }
+    // (None: nothing to unwind.)
+    let unwinder = (!cleanups.is_empty()).then_some(unwind_fn);
     for (i, (c, body)) in compiled.iter().zip(&bodies).enumerate() {
         let params = c.wasm_params();
         let results: Vec<ValType> = match c.ret {
@@ -631,7 +675,7 @@ pub fn generate_with_options(
         if options.free_list && Some(c.def) == res.lang(oxeon_types::LangItem::HostAlloc) {
             export_section.export("oxeon_alloc", ExportKind::Func, i as u32 + n_imports);
         }
-        code_section.function(&body.finish(n_imports, &indirect));
+        code_section.function(&body.finish(n_imports, &indirect, unwinder, cleanup_slots[i]));
     }
     // What `oxeon.catch` calls: the closure in a table slot, with its
     // environment.
@@ -650,6 +694,61 @@ pub fn generate_with_options(
         });
         f.instruction(&wasm_encoder::Instruction::End);
         code_section.function(&f);
+    }
+    // The unwinder: calls each registered cleanup, innermost first, taking
+    // it off the list first. A panic in a cleanup doesn't unwind again.
+    if !cleanups.is_empty() {
+        use wasm_encoder::Instruction as W;
+        let cleanup_type = type_of(vec![ValType::I32], vec![], &mut type_section);
+        func_section.function(type_of(vec![], vec![], &mut type_section));
+        let mut f = wasm_encoder::Function::new([(1, ValType::I32)]);
+        let m = |offset| wasm_encoder::MemArg {
+            offset,
+            align: 2,
+            target: wasm_encoder::MemArgTarget::Memory(0),
+            ordering: None,
+        };
+        {
+            for i in [
+                W::GlobalGet(emit::UNWINDING),
+                W::If(wasm_encoder::BlockType::Empty),
+                W::Return,
+                W::End,
+                W::I32Const(1),
+                W::GlobalSet(emit::UNWINDING),
+                W::Block(wasm_encoder::BlockType::Empty),
+                W::Loop(wasm_encoder::BlockType::Empty),
+                W::GlobalGet(emit::UNWIND),
+                W::LocalTee(0),
+                W::I32Eqz,
+                W::BrIf(1),
+                W::LocalGet(0),
+                W::I32Load(m(0)),
+                W::GlobalSet(emit::UNWIND),
+                W::LocalGet(0),
+                W::LocalGet(0),
+                W::I32Load(m(4)),
+                W::CallIndirect {
+                    type_index: cleanup_type,
+                    table_index: 0,
+                },
+                W::Br(0),
+                W::End,
+                W::End,
+                W::I32Const(0),
+                W::GlobalSet(emit::UNWINDING),
+            ] {
+                f.instruction(&i);
+            }
+        }
+        f.instruction(&W::End);
+        code_section.function(&f);
+        // The host runs it after catching a trap Rust panics on.
+        export_section.export("oxeon_unwind_run", ExportKind::Func, unwind_fn);
+        for c in &cleanups {
+            func_section.function(cleanup_type);
+            code_section.function(&c.finish(n_imports, &indirect, unwinder, 0));
+        }
     }
     // The stack takes the first 1 MiB (as Rust's on wasm32), growing down
     // from its end; string literals come after it, then the host's data. The host grows memory
@@ -716,6 +815,23 @@ pub fn generate_with_options(
         },
         &ConstExpr::i32_const(0),
     );
+    // The list of cleanups a panic runs, and whether one is running.
+    for exported in ["oxeon_unwind", "oxeon_unwinding"] {
+        global_section.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        let index = if exported == "oxeon_unwind" {
+            emit::UNWIND
+        } else {
+            emit::UNWINDING
+        };
+        export_section.export(exported, ExportKind::Global, index);
+    }
     module.section(&type_section);
     if n_imports > 0 {
         module.section(&import_section);
