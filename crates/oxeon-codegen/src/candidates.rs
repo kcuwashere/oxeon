@@ -1,0 +1,529 @@
+//! Which functions are compiled: candidates, their signatures, and the
+//! instances generic functions need.
+
+use super::*;
+
+/// How a parameter arrives.
+#[derive(Clone)]
+pub(crate) enum ParamRepr {
+    /// A value of a zero-sized type (`()`, a function item): nothing.
+    None,
+    Value(Scalar),
+    /// A struct, enum or tuple: an `i32` pointer to a copy the callee owns.
+    Memory,
+    /// Two `i32`s: rows pointer and row count.
+    Query(QueryLocal),
+}
+
+/// How a result is returned.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum RetRepr {
+    None,
+    Value(Scalar),
+    /// Written through a hidden first parameter pointing at the caller's
+    /// destination.
+    Memory,
+}
+
+#[derive(Clone)]
+pub(crate) struct QueryLocal {
+    /// Each item's struct and whether it's borrowed mutably.
+    pub(crate) items: Vec<(bool, DefId)>,
+    pub(crate) offsets: Vec<u32>,
+    pub(crate) row_size: u32,
+}
+
+#[derive(Clone)]
+pub(crate) struct Candidate<'a> {
+    pub(crate) def: DefId,
+    /// Type arguments, for an instance of a generic function.
+    pub(crate) type_args: Vec<Ty>,
+    pub(crate) subst: HashMap<DefId, Ty>,
+    pub(crate) export_name: String,
+    /// The function, or `None` for a closure body.
+    pub(crate) item: Option<&'a ast::FnItem>,
+    /// For a closure body: the closure's id.
+    pub(crate) closure: Option<u32>,
+    /// Including `self` (and a closure's environment).
+    pub(crate) params: Vec<(DefId, ParamRepr)>,
+    pub(crate) param_tys: Vec<Ty>,
+    pub(crate) ret: RetRepr,
+    pub(crate) ret_ty: Ty,
+    /// `Some` for Bevy systems.
+    pub(crate) system: Option<Vec<SystemParam>>,
+    /// A system that returns `Result<(), E>`: its parameters. The system
+    /// the host calls is compiled again from it ([`Callee::System`]); this
+    /// one, for Oxeon's own calls, isn't exported.
+    pub(crate) fallible_system: Option<Vec<SystemParam>>,
+    /// The system compiled from a [`fallible_system`](Self::fallible_system):
+    /// it returns nothing, and reports an `Err` to the host.
+    pub(crate) reports_err: bool,
+}
+
+impl Candidate<'_> {
+    pub(crate) fn wasm_params(&self) -> Vec<ValType> {
+        let sret = (self.ret == RetRepr::Memory).then_some(ValType::I32);
+        sret.into_iter()
+            .chain(self.params.iter().flat_map(|(_, p)| match p {
+                ParamRepr::None => Vec::new(),
+                ParamRepr::Value(s) => vec![s.val_type()],
+                ParamRepr::Memory => vec![ValType::I32],
+                ParamRepr::Query(_) => vec![ValType::I32, ValType::I32],
+            }))
+            .collect()
+    }
+
+    /// Whether the host can call it: systems, and functions with only numbers
+    /// in and out.
+    pub(crate) fn exported(&self) -> bool {
+        // Systems are called by the host however their parameters are
+        // passed (`Commands` is a pointer).
+        if self.system.is_some() {
+            return true;
+        }
+        // Its system is exported under its name.
+        if self.fallible_system.is_some() {
+            return false;
+        }
+        self.type_args.is_empty()
+            && self.ret != RetRepr::Memory
+            && self
+                .params
+                .iter()
+                .all(|(_, p)| !matches!(p, ParamRepr::Memory))
+    }
+}
+
+/// Free functions, and methods in `impl` blocks, including in inline
+/// modules.
+pub(crate) fn collect_fns<'a>(
+    items: &'a [ast::Item],
+    prefix: &str,
+    cx: &FnsCx,
+    out: &mut Vec<Candidate<'a>>,
+    generic: &mut HashMap<DefId, GenericFn<'a>>,
+) {
+    for item in items {
+        match &item.kind {
+            ast::ItemKind::Fn(f) => add_fn(f, prefix.to_owned(), &[], cx, out, generic),
+            ast::ItemKind::Impl(i) => {
+                // `impl Concat for &str`: named after the type behind the
+                // reference, marked so it's apart from `impl .. for str`.
+                let (mut self_ty, mut refs) = (&i.self_ty, String::new());
+                while let ast::TyKind::Ref { ty, .. } = &self_ty.kind {
+                    self_ty = ty;
+                    refs.push('&');
+                }
+                // `impl Pattern for &[char]`: named after the slice.
+                if let ast::TyKind::Slice(_) | ast::TyKind::Array { .. } = &self_ty.kind {
+                    let impl_generics: Vec<DefId> = i
+                        .generics
+                        .params
+                        .iter()
+                        .filter_map(|p| match p {
+                            ast::GenericParam::Type { name, .. }
+                            | ast::GenericParam::Const { name, .. } => def_named(cx.res, name),
+                            _ => None,
+                        })
+                        .collect();
+                    for assoc in &i.items {
+                        if let ast::AssocItemKind::Fn(f) = &assoc.kind {
+                            add_fn(
+                                f,
+                                format!("{prefix}{refs}[_]::"),
+                                &impl_generics,
+                                cx,
+                                out,
+                                generic,
+                            );
+                        }
+                    }
+                    continue;
+                }
+                let path = match &self_ty.kind {
+                    ast::TyKind::Path(path) => path,
+                    // `impl dyn Any { .. }`.
+                    ast::TyKind::DynTrait(bounds) => match bounds.first() {
+                        Some(ast::GenericBound::Trait { path, .. }) => path,
+                        _ => continue,
+                    },
+                    _ => continue,
+                };
+                let dyn_ = if matches!(self_ty.kind, ast::TyKind::DynTrait(_)) {
+                    "dyn "
+                } else {
+                    ""
+                };
+                let Some(type_name) = path
+                    .segments
+                    .last()
+                    .map(|s| format!("{refs}{dyn_}{}", s.ident.name))
+                else {
+                    continue;
+                };
+                let impl_generics: Vec<DefId> = i
+                    .generics
+                    .params
+                    .iter()
+                    .filter_map(|p| match p {
+                        ast::GenericParam::Type { name, .. } => def_named(cx.res, name),
+                        _ => None,
+                    })
+                    .collect();
+                for assoc in &i.items {
+                    if let ast::AssocItemKind::Fn(f) = &assoc.kind {
+                        add_fn(
+                            f,
+                            format!("{prefix}{type_name}::"),
+                            &impl_generics,
+                            cx,
+                            out,
+                            generic,
+                        );
+                    }
+                }
+            }
+            // A trait's default methods are generic over `Self`: one instance
+            // per type that uses the default.
+            ast::ItemKind::Trait(t) => {
+                let Some(trait_def) = def_named(cx.res, &t.name) else {
+                    continue;
+                };
+                for assoc in &t.items {
+                    if let ast::AssocItemKind::Fn(f) = &assoc.kind
+                        && f.body.is_some()
+                    {
+                        add_fn(
+                            f,
+                            format!("{prefix}{}::", t.name.name),
+                            &[trait_def],
+                            cx,
+                            out,
+                            generic,
+                        );
+                    }
+                }
+            }
+            ast::ItemKind::Mod(m) => {
+                if let Some(items) = &m.items {
+                    collect_fns(
+                        items,
+                        &format!("{prefix}{}::", m.name.name),
+                        cx,
+                        out,
+                        generic,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// A function is generic if it or its impl has type parameters; it's then
+/// compiled once per set of type arguments it's called with.
+pub(crate) fn add_fn<'a>(
+    f: &'a ast::FnItem,
+    prefix: String,
+    impl_generics: &[DefId],
+    cx: &FnsCx,
+    out: &mut Vec<Candidate<'a>>,
+    generic: &mut HashMap<DefId, GenericFn<'a>>,
+) {
+    // The library's intrinsics are code generation's own: they have no
+    // body to compile.
+    if f.body.is_none() {
+        return;
+    }
+    // A prelude function the program doesn't use: it has no types to
+    // compile with.
+    if f.sig.name.span.start as usize >= cx.own_len
+        && !cx.types.all_checked
+        && def_named(cx.res, &f.sig.name).is_none_or(|d| !cx.types.checked_fns.contains(&d))
+    {
+        return;
+    }
+    let mut params = impl_generics.to_vec();
+    params.extend(generic_params(cx.res, f));
+    if params.is_empty() {
+        let none = HashMap::default();
+        if let Ok(c) = candidate(f, &prefix, cx.res, cx.types, cx.layouts, cx.lcx, &none) {
+            out.push(c);
+        }
+    } else if let Some(def) = def_named(cx.res, &f.sig.name) {
+        generic.insert(
+            def,
+            GenericFn {
+                prefix,
+                item: f,
+                params,
+            },
+        );
+    }
+}
+
+/// What finding functions needs.
+pub(crate) struct FnsCx<'a> {
+    pub(crate) res: &'a Resolution,
+    pub(crate) types: &'a TypeckResults,
+    /// Where the prelude starts: its functions are only candidates if the
+    /// program uses them (the type checker checked them).
+    pub(crate) own_len: usize,
+    pub(crate) layouts: &'a Layouts,
+    pub(crate) lcx: &'a LayoutCx<'a>,
+}
+
+/// A generic function, compiled per instance.
+pub(crate) struct GenericFn<'a> {
+    pub(crate) prefix: String,
+    pub(crate) item: &'a ast::FnItem,
+    /// Its impl's type parameters, then its own (the order of
+    /// [`TypeckResults::call_type_args`]).
+    pub(crate) params: Vec<DefId>,
+}
+
+/// `Res`, `ResMut` or `Query`, when that's how the parameter is written.
+pub(crate) fn bevy_param_kind(ty: &ast::Ty) -> Option<&str> {
+    let ast::TyKind::Path(path) = &ty.kind else {
+        return None;
+    };
+    let name = path.segments.last()?.ident.name.as_str();
+    matches!(
+        name,
+        "Res" | "ResMut" | "Query" | "Commands" | "MessageReader" | "MessageWriter"
+    )
+    .then_some(name)
+}
+
+/// The filters of `Query<D, F>`, by component name.
+#[derive(Default)]
+pub(crate) struct Filters {
+    pub(crate) with: Vec<String>,
+    pub(crate) without: Vec<String>,
+    pub(crate) changed: Vec<String>,
+    pub(crate) added: Vec<String>,
+}
+
+/// The `With`, `Without`, `Changed` and `Added` filters of `Query<D, F>`.
+/// `F` is one filter or a tuple of them.
+pub(crate) fn query_filters(ty: &ast::Ty) -> Filters {
+    let mut out = Filters::default();
+    let ast::TyKind::Path(path) = &ty.kind else {
+        return out;
+    };
+    let Some(ast::GenericArgs::AngleBracketed { args, .. }) =
+        path.segments.last().and_then(|s| s.args.as_ref())
+    else {
+        return out;
+    };
+    let types: Vec<&ast::Ty> = args
+        .iter()
+        .filter_map(|a| match a {
+            ast::GenericArg::Type(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    let Some(filter) = types.get(1) else {
+        return out;
+    };
+    let filters: Vec<&ast::Ty> = match &filter.kind {
+        ast::TyKind::Tuple(ts) => ts.iter().collect(),
+        _ => vec![filter],
+    };
+    for f in filters {
+        let ast::TyKind::Path(p) = &f.kind else {
+            continue;
+        };
+        let Some(last) = p.segments.last() else {
+            continue;
+        };
+        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &last.args else {
+            continue;
+        };
+        let Some(ast::GenericArg::Type(t)) = args.first() else {
+            continue;
+        };
+        let ast::TyKind::Path(cp) = &t.kind else {
+            continue;
+        };
+        let Some(component) = cp.segments.last().map(|s| s.ident.name.clone()) else {
+            continue;
+        };
+        match last.ident.name.as_str() {
+            "With" => out.with.push(component),
+            "Without" => out.without.push(component),
+            "Changed" => out.changed.push(component),
+            "Added" => out.added.push(component),
+            _ => {}
+        }
+    }
+    out
+}
+
+pub(crate) fn candidate<'a>(
+    f: &'a ast::FnItem,
+    prefix: &str,
+    res: &Resolution,
+    types: &TypeckResults,
+    layouts: &Layouts,
+    lcx: &LayoutCx,
+    subst: &HashMap<DefId, Ty>,
+) -> Result<Candidate<'a>> {
+    let def = def_named(res, &f.sig.name).ok_or("isn't resolved")?;
+    if f.body.is_none() || f.sig.is_async {
+        return Err("is async".to_owned());
+    }
+    let mut params = Vec::new();
+    let mut param_tys = Vec::new();
+    if let Some(sp) = &f.sig.self_param {
+        let self_def = oxeon_mir::build::self_param(res, sp).ok_or("has an unresolved `self`")?;
+        let ty = &types.normalize(
+            &types
+                .binding_types
+                .get(&self_def)
+                .ok_or("has an untyped `self`")?
+                .subst(subst),
+        );
+        params.push((self_def, param_repr(lcx, ty)?));
+        param_tys.push(ty.clone());
+    }
+    let mut system = Vec::new();
+    // Whether every parameter is a system parameter (with none, `plugin`
+    // decides).
+    let mut system_params = f.sig.self_param.is_none();
+    for p in &f.sig.params {
+        let PatKind::Ident {
+            name, sub: None, ..
+        } = &p.pat.kind
+        else {
+            return Err("takes a parameter pattern".to_owned());
+        };
+        let pdef = def_named(res, name).ok_or("has an unresolved parameter")?;
+        let ty = &types.normalize(
+            &types
+                .binding_types
+                .get(&pdef)
+                .ok_or("has an untyped parameter")?
+                .subst(subst),
+        );
+        let kind = bevy_param_kind(&p.ty);
+        if let Ty::Query(items) = ty {
+            let mut q = QueryLocal {
+                items: Vec::new(),
+                offsets: Vec::new(),
+                row_size: 0,
+            };
+            let mut components = Vec::new();
+            let mut row_align = 1;
+            for (mutable, item) in items {
+                let Ty::Adt(d, _) = item else {
+                    return Err(format!(
+                        "queries `{}`, which code generation can't handle yet",
+                        item.display(res)
+                    ));
+                };
+                let layout = layouts.get(d).ok_or_else(|| {
+                    format!("queries `{}`, which has no memory layout", res.def(*d).name)
+                })?;
+                let offset = align_to(q.row_size, layout.align);
+                q.items.push((*mutable, *d));
+                q.offsets.push(offset);
+                q.row_size = offset + layout.size;
+                row_align = row_align.max(layout.align);
+                components.push(QueryComponent {
+                    ty: layout.name.clone(),
+                    mutable: *mutable,
+                    offset,
+                });
+            }
+            q.row_size = align_to(q.row_size, row_align);
+            let filters = query_filters(&p.ty);
+            if kind == Some("MessageReader") {
+                system.push(SystemParam::Messages {
+                    ty: components[0].ty.clone(),
+                    row_size: q.row_size,
+                });
+                params.push((pdef, ParamRepr::Query(q)));
+                param_tys.push(ty.clone());
+                continue;
+            }
+            system.push(SystemParam::Query {
+                row_size: q.row_size,
+                components,
+                with: filters.with,
+                without: filters.without,
+                changed: filters.changed,
+                added: filters.added,
+            });
+            params.push((pdef, ParamRepr::Query(q)));
+        } else {
+            let repr = param_repr(lcx, ty)?;
+            match (kind, ty) {
+                (Some("Res" | "ResMut"), Ty::Ref(mutable, inner)) => {
+                    system.push(SystemParam::Res {
+                        ty: inner.display(res),
+                        mutable: *mutable,
+                    });
+                }
+                (Some("Commands"), Ty::Adt(..)) => system.push(SystemParam::Commands),
+                (Some("MessageWriter"), Ty::Adt(_, args)) => {
+                    system.push(SystemParam::MessageWriter {
+                        ty: args.first().map_or_else(String::new, |t| t.display(res)),
+                    })
+                }
+                _ => system_params = false,
+            }
+            params.push((pdef, repr));
+        }
+        param_tys.push(ty.clone());
+    }
+    let ret_ty = types.normalize(&oxeon_mir::build::return_type(f, res, types).subst(subst));
+    let ret = match lcx.class(&ret_ty)? {
+        Class::None => RetRepr::None,
+        Class::Scalar(s) => RetRepr::Value(s),
+        Class::Memory(_) => RetRepr::Memory,
+    };
+    let is_system = system_params && !f.sig.params.is_empty() && ret == RetRepr::None;
+    // `-> Result<(), E>`: compiled again as a system ([`Callee::System`]).
+    let returns_result = matches!(&ret_ty, Ty::Adt(d, args)
+        if res.lang(oxeon_types::LangItem::Result) == Some(*d) && args.first() == Some(&Ty::Unit));
+    let fallible_system =
+        (system_params && returns_result && subst.is_empty()).then(|| system.clone());
+    Ok(Candidate {
+        def,
+        // Set by the caller for instances of generic functions.
+        type_args: Vec::new(),
+        subst: subst.clone(),
+        export_name: format!("{prefix}{}", f.sig.name.name),
+        item: Some(f),
+        closure: None,
+        params,
+        param_tys,
+        ret,
+        ret_ty,
+        system: (is_system && subst.is_empty()).then_some(system),
+        fallible_system,
+        reports_err: false,
+    })
+}
+
+/// A function's own generic type parameters.
+pub(crate) fn generic_params(res: &Resolution, f: &ast::FnItem) -> Vec<DefId> {
+    f.sig
+        .generics
+        .params
+        .iter()
+        .filter_map(|p| match p {
+            ast::GenericParam::Type { name, .. } => def_named(res, name),
+            _ => None,
+        })
+        .collect()
+}
+
+pub(crate) fn param_repr(lcx: &LayoutCx, ty: &Ty) -> Result<ParamRepr> {
+    match lcx.class(ty)? {
+        Class::None => Ok(ParamRepr::None),
+        Class::Scalar(s) => Ok(ParamRepr::Value(s)),
+        Class::Memory(_) => Ok(ParamRepr::Memory),
+    }
+}

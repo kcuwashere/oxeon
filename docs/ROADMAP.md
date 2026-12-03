@@ -297,6 +297,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Lang items (`#[lang = ".."]`) declared in the library; the compiler finds the library's types, traits and functions through them, not by name
 - [x] Intrinsics (`#[intrinsic]`) declared in the library, in place of the compiler's matches on `__` names
 - [x] `check.rs` and `build.rs` split into modules by construct; MIR passes behind a pass list
+- [x] `resolve.rs`, code generation's `lib.rs` and `emit.rs`, and the formatter's `layout.rs` split into modules by pass and concern
 - [x] The standard library's source as `.ox` files in `library/core`, `alloc`, `std` and `bevy`, its generated code checked in; `prelude.rs` only puts it together
 - [x] The library a crate of its own: its names and a program's are apart, and a program's items shadow the library's, as Rust's prelude
 - [x] The library's names resolved once per process, and programs resolved on top of them
@@ -308,6 +309,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Targets (`Mod`, `Program`), and `oxeon-ecs` holding mods' ECS rules
 - [ ] `oxeon-resolve` and `oxeon-fmt` as their own crates
 - [ ] The type checker's `FnCx` split into inference, results and context, and its expression `match` broken up by kind
+- [ ] The last modules over 1,500 lines: MIR's `build/expr.rs` (its expression `match`), `borrowck.rs` and the language server's `lib.rs`
 
 ## M10: Hosts
 

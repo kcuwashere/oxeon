@@ -1,0 +1,541 @@
+//! Assignments, operands and rvalues: arithmetic, normalization and casts.
+
+use super::*;
+
+impl Emitter<'_, '_> {
+    pub(super) fn assign(&mut self, place: &Place, rvalue: &Rvalue) -> Result<()> {
+        let ty = self.body.place_ty(place);
+        match self.access(place)? {
+            Access::None => Ok(()),
+            Access::Local(w) => {
+                self.rvalue(rvalue, &ty)?;
+                self.emit(I::LocalSet(w));
+                Ok(())
+            }
+            Access::Scalar { base, offset, s } => {
+                self.emit(I::LocalGet(base));
+                self.rvalue(rvalue, &ty)?;
+                self.store(s, offset);
+                Ok(())
+            }
+            Access::Memory {
+                base,
+                offset,
+                layout,
+            } => match rvalue {
+                Rvalue::Use(op) => self.copy_operand_to(op, base, offset),
+                // A string literal: its address in the module's memory, and
+                // its length.
+                Rvalue::StrLit(text) => {
+                    let addr = self.calls.borrow_mut().intern_str(text);
+                    self.emit(I::LocalGet(base));
+                    self.emit(I::I32Const(addr as i32));
+                    self.store(POINTER, offset);
+                    self.emit(I::LocalGet(base));
+                    self.emit(I::I32Const(text.len() as i32));
+                    self.store(POINTER, offset + 4);
+                    Ok(())
+                }
+                Rvalue::Duplicate(place) => {
+                    self.copy_operand_to(&Operand::Copy(place.clone()), base, offset)
+                }
+                Rvalue::Aggregate(kind, fields) => {
+                    self.aggregate(*kind, fields, base, offset, &layout)
+                }
+                // `&dyn Trait`: the pointer, then the type's method table.
+                Rvalue::MakeDyn {
+                    value,
+                    ty,
+                    trait_def,
+                } => {
+                    let vtable = self.calls.borrow_mut().vtable(*trait_def, ty)?;
+                    self.emit(I::LocalGet(base));
+                    self.operand(value)?;
+                    self.store(POINTER, offset);
+                    self.emit(I::LocalGet(base));
+                    self.emit(I::I32Const(vtable as i32));
+                    self.store(POINTER, offset + 4);
+                    Ok(())
+                }
+                // `&*b` for a `b: Box<dyn Trait>` (or a `&dyn Trait`): the
+                // same pointer and method table.
+                Rvalue::Ref(_, p) if p.projection.last() == Some(&Projection::Deref) => {
+                    let prefix = Place {
+                        local: p.local,
+                        projection: p.projection[..p.projection.len() - 1].to_vec(),
+                    };
+                    self.copy_operand_to(&Operand::Copy(prefix), base, offset)
+                }
+                // `&(*p).inner` for a `p: &Path`, a struct that only wraps
+                // an unsized value: the same address and length.
+                Rvalue::Ref(_, p)
+                    if p.projection.len() >= 2
+                        && matches!(
+                            p.projection[p.projection.len() - 2..],
+                            [Projection::Deref, Projection::Field { .. }]
+                        )
+                        && {
+                            let prefix = Place {
+                                local: p.local,
+                                projection: p.projection[..p.projection.len() - 2].to_vec(),
+                            };
+                            match self.body.place_ty(&prefix) {
+                                Ty::Ref(_, inner) | Ty::Box(inner) => {
+                                    self.lcx.unsized_core(&inner).is_some()
+                                        && matches!(*inner, Ty::Adt(..))
+                                }
+                                _ => false,
+                            }
+                        } =>
+                {
+                    let prefix = Place {
+                        local: p.local,
+                        projection: p.projection[..p.projection.len() - 2].to_vec(),
+                    };
+                    self.copy_operand_to(&Operand::Copy(prefix), base, offset)
+                }
+                _ => Err("computes a struct in a way it can't compile yet".to_owned()),
+            },
+        }
+    }
+
+    /// Builds a struct, variant or tuple at `base` + `offset`.
+    pub(super) fn aggregate(
+        &mut self,
+        kind: AggregateKind,
+        fields: &[(String, Operand)],
+        base: u32,
+        offset: u32,
+        layout: &TyLayout,
+    ) -> Result<()> {
+        let variant = match kind {
+            AggregateKind::Variant(_, index) => {
+                self.emit(I::LocalGet(base));
+                self.emit(I::I32Const(index as i32));
+                self.store(
+                    Scalar::I32 {
+                        signed: false,
+                        bits: 32,
+                    },
+                    offset,
+                );
+                Some(index)
+            }
+            _ => None,
+        };
+        let slots = layout
+            .fields_at(variant)
+            .ok_or("builds a value whose layout doesn't match")?
+            .to_vec();
+        for (name, op) in fields {
+            let slot = slots
+                .iter()
+                .find(|f| f.name == *name)
+                .ok_or("builds a value with an unknown field")?;
+            match self.class(&slot.ty)? {
+                Class::None => {}
+                Class::Scalar(s) => {
+                    self.emit(I::LocalGet(base));
+                    self.operand(op)?;
+                    self.store(s, offset + slot.offset);
+                }
+                Class::Memory(_) => self.copy_operand_to(op, base, offset + slot.offset)?,
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn operand_scalar(&self, op: &Operand) -> Result<Option<Scalar>> {
+        self.scalar_of(&self.body.operand_ty(op))
+    }
+
+    /// Pushes a number-like operand's value.
+    /// Sends one log argument to the host: its kind, and its 64 bits.
+    pub(super) fn log_arg(
+        &mut self,
+        a: &Operand,
+        kind: oxeon_syntax::format::ArgKind,
+    ) -> Result<()> {
+        use oxeon_syntax::format::ArgKind as K;
+        let arg = self.calls.borrow_mut().import("log_arg");
+        self.emit(I::I32Const(kind.code() as i32));
+        self.operand(a)?;
+        match kind {
+            K::I64 | K::U64 | K::Entity | K::Str | K::TextBytes => {}
+            // Pointer-sized integers are 32 bits here.
+            K::Isize => self.emit(I::I64ExtendI32S),
+            K::F32 => {
+                self.emit(I::I32ReinterpretF32);
+                self.emit(I::I64ExtendI32U);
+            }
+            K::F64 => self.emit(I::I64ReinterpretF64),
+            _ => self.emit(I::I64ExtendI32U),
+        }
+        self.emit(I::Call(arg));
+        Ok(())
+    }
+
+    pub(super) fn operand(&mut self, op: &Operand) -> Result<()> {
+        match op {
+            Operand::Copy(place) => match self.access(place)? {
+                Access::None => {}
+                Access::Local(w) => self.emit(I::LocalGet(w)),
+                Access::Scalar { base, offset, s } => {
+                    self.emit(I::LocalGet(base));
+                    self.load(s, offset);
+                }
+                Access::Memory { .. } => {
+                    return Err("uses a struct where a number is expected".to_owned());
+                }
+            },
+            Operand::Const(c) => {
+                let Some(s) = self.scalar_of(&c.ty)? else {
+                    return Ok(());
+                };
+                match c.value {
+                    ConstValue::Int(v) => self.int_const(s, v),
+                    ConstValue::Float(v) => match s {
+                        Scalar::F32 => self.emit(I::F32Const((v as f32).into())),
+                        Scalar::F64 => self.emit(I::F64Const(v.into())),
+                        _ => return Err("uses a float literal as an integer".to_owned()),
+                    },
+                    ConstValue::Unit => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Pushes a call argument: its value, or for a struct, enum or tuple the
+    /// address of a fresh copy.
+    pub(super) fn argument(&mut self, op: &Operand) -> Result<()> {
+        match self.class(&self.body.operand_ty(op))? {
+            Class::Memory(layout) => {
+                let slot = self.alloc(&layout);
+                self.copy_operand_to(op, self.fp, slot)?;
+                self.push_address(self.fp, slot);
+                Ok(())
+            }
+            _ => self.operand(op),
+        }
+    }
+
+    pub(super) fn int_const(&mut self, s: Scalar, v: u128) {
+        match s {
+            Scalar::I32 { .. } => self.emit(I::I32Const(v as u32 as i32)),
+            Scalar::I64 { .. } => self.emit(I::I64Const(v as u64 as i64)),
+            Scalar::F32 => self.emit(I::F32Const((v as f32).into())),
+            Scalar::F64 => self.emit(I::F64Const((v as f64).into())),
+        }
+    }
+
+    /// Pushes the rvalue's value, of the number-like type `ty`.
+    pub(super) fn rvalue(&mut self, rvalue: &Rvalue, ty: &Ty) -> Result<()> {
+        match rvalue {
+            Rvalue::Use(op) => self.operand(op),
+            Rvalue::Duplicate(place) => self.operand(&Operand::Copy(place.clone())),
+            Rvalue::StrLit(_) => Err("uses a string literal as a number".to_owned()),
+            // `b"hi"`: the address of its bytes.
+            Rvalue::BytesLit(bytes) => {
+                let addr = self.calls.borrow_mut().intern_bytes(bytes);
+                self.emit(I::I32Const(addr as i32));
+                Ok(())
+            }
+            Rvalue::FnPointer(f) => {
+                let slot = self.calls.borrow_mut().fn_pointer(f)?;
+                self.emit(I::I32Const(slot as i32));
+                Ok(())
+            }
+            Rvalue::Binary(op, a, b) => {
+                let s = self.operand_scalar(a)?.ok_or("does arithmetic on `()`")?;
+                let rhs = self.operand_scalar(b)?;
+                self.operand(a)?;
+                self.operand(b)?;
+                self.arith(*op, s, rhs)
+            }
+            Rvalue::Unary(op, a) => {
+                let s = self.operand_scalar(a)?.ok_or("negates `()`")?;
+                match op {
+                    UnaryOp::Neg => match s {
+                        Scalar::F32 => {
+                            self.operand(a)?;
+                            self.emit(I::F32Neg);
+                        }
+                        Scalar::F64 => {
+                            self.operand(a)?;
+                            self.emit(I::F64Neg);
+                        }
+                        Scalar::I32 { .. } => {
+                            self.emit(I::I32Const(0));
+                            self.operand(a)?;
+                            self.emit(I::I32Sub);
+                            self.normalize(s);
+                        }
+                        Scalar::I64 { .. } => {
+                            self.emit(I::I64Const(0));
+                            self.operand(a)?;
+                            self.emit(I::I64Sub);
+                        }
+                    },
+                    UnaryOp::Not => {
+                        self.operand(a)?;
+                        match s {
+                            Scalar::I32 { bits: 1, .. } => self.emit(I::I32Eqz),
+                            Scalar::I32 { .. } => {
+                                self.emit(I::I32Const(-1));
+                                self.emit(I::I32Xor);
+                                self.normalize(s);
+                            }
+                            Scalar::I64 { .. } => {
+                                self.emit(I::I64Const(-1));
+                                self.emit(I::I64Xor);
+                            }
+                            _ => return Err("uses `!` on a float".to_owned()),
+                        }
+                    }
+                    UnaryOp::Deref => return Err("dereferences a pointer".to_owned()),
+                }
+                Ok(())
+            }
+            Rvalue::Cast(op, to) => {
+                let from = self.operand_scalar(op)?.ok_or("casts `()`")?;
+                let to = self.scalar_of(to)?.ok_or("casts to `()`")?;
+                self.operand(op)?;
+                self.cast(from, to);
+                Ok(())
+            }
+            Rvalue::Ref(_, place) => match self.access(place)? {
+                Access::Scalar { base, offset, .. } | Access::Memory { base, offset, .. } => {
+                    self.push_address(base, offset);
+                    Ok(())
+                }
+                Access::Local(_) => Err("takes a reference to a local number".to_owned()),
+                // A reference to a value of no size (`()`, a function item):
+                // any address does, as nothing is read through it.
+                Access::None => {
+                    self.emit(I::I32Const(1));
+                    Ok(())
+                }
+            },
+            Rvalue::Discriminant(place) => match self.access(place)? {
+                Access::Memory { base, offset, .. } => {
+                    self.emit(I::LocalGet(base));
+                    self.load(
+                        Scalar::I32 {
+                            signed: false,
+                            bits: 32,
+                        },
+                        offset,
+                    );
+                    Ok(())
+                }
+                _ => Err("matches on something that isn't an enum".to_owned()),
+            },
+            Rvalue::Aggregate(..) | Rvalue::MakeDyn { .. } => {
+                Err("builds a struct in a number context".to_owned())
+            }
+            Rvalue::QueryLen(q) => {
+                let Repr::Query { count, .. } = self.reprs[q.index()] else {
+                    return Err("uses a query that isn't a parameter".to_owned());
+                };
+                self.emit(I::LocalGet(count));
+                Ok(())
+            }
+            Rvalue::QueryItem { query, index, item } => {
+                let Repr::Query {
+                    rows, query: ref q, ..
+                } = self.reprs[query.index()]
+                else {
+                    return Err("uses a query that isn't a parameter".to_owned());
+                };
+                let (row_size, offset) = (q.row_size, q.offsets[*item]);
+                self.emit(I::LocalGet(rows));
+                self.operand(index)?;
+                self.emit(I::I32Const(row_size as i32));
+                self.emit(I::I32Mul);
+                self.emit(I::I32Add);
+                if offset != 0 {
+                    self.emit(I::I32Const(offset as i32));
+                    self.emit(I::I32Add);
+                }
+                debug_assert!(matches!(ty, Ty::Ref(..)));
+                Ok(())
+            }
+        }
+    }
+
+    // ---- Instructions ------------------------------------------------------------
+
+    /// The operator for two operands on the stack, both of type `s` (the
+    /// right side of a shift may differ, as `rhs`).
+    pub(super) fn arith(&mut self, op: BinaryOp, s: Scalar, rhs: Option<Scalar>) -> Result<()> {
+        use BinaryOp::*;
+        if matches!(op, Shl | Shr)
+            && let Some(r) = rhs
+            && r.val_type() != s.val_type()
+        {
+            match (s.val_type(), r.val_type()) {
+                (ValType::I64, ValType::I32) => self.emit(I::I64ExtendI32U),
+                (ValType::I32, ValType::I64) => self.emit(I::I32WrapI64),
+                _ => return Err("shifts by a float".to_owned()),
+            }
+        }
+        let signed = s.signed();
+        let pick = |s_op: I<'static>, u_op: I<'static>| if signed { s_op } else { u_op };
+        let i = match (s, op) {
+            (Scalar::I32 { .. }, Add) => I::I32Add,
+            (Scalar::I32 { .. }, Sub) => I::I32Sub,
+            (Scalar::I32 { .. }, Mul) => I::I32Mul,
+            (Scalar::I32 { .. }, Div) => pick(I::I32DivS, I::I32DivU),
+            (Scalar::I32 { .. }, Rem) => pick(I::I32RemS, I::I32RemU),
+            (Scalar::I32 { .. }, BitAnd) => I::I32And,
+            (Scalar::I32 { .. }, BitOr) => I::I32Or,
+            (Scalar::I32 { .. }, BitXor) => I::I32Xor,
+            (Scalar::I32 { .. }, Shl) => I::I32Shl,
+            (Scalar::I32 { .. }, Shr) => pick(I::I32ShrS, I::I32ShrU),
+            (Scalar::I32 { .. }, Eq) => I::I32Eq,
+            (Scalar::I32 { .. }, Ne) => I::I32Ne,
+            (Scalar::I32 { .. }, Lt) => pick(I::I32LtS, I::I32LtU),
+            (Scalar::I32 { .. }, Le) => pick(I::I32LeS, I::I32LeU),
+            (Scalar::I32 { .. }, Gt) => pick(I::I32GtS, I::I32GtU),
+            (Scalar::I32 { .. }, Ge) => pick(I::I32GeS, I::I32GeU),
+            (Scalar::I64 { .. }, Add) => I::I64Add,
+            (Scalar::I64 { .. }, Sub) => I::I64Sub,
+            (Scalar::I64 { .. }, Mul) => I::I64Mul,
+            (Scalar::I64 { .. }, Div) => pick(I::I64DivS, I::I64DivU),
+            (Scalar::I64 { .. }, Rem) => pick(I::I64RemS, I::I64RemU),
+            (Scalar::I64 { .. }, BitAnd) => I::I64And,
+            (Scalar::I64 { .. }, BitOr) => I::I64Or,
+            (Scalar::I64 { .. }, BitXor) => I::I64Xor,
+            (Scalar::I64 { .. }, Shl) => I::I64Shl,
+            (Scalar::I64 { .. }, Shr) => pick(I::I64ShrS, I::I64ShrU),
+            (Scalar::I64 { .. }, Eq) => I::I64Eq,
+            (Scalar::I64 { .. }, Ne) => I::I64Ne,
+            (Scalar::I64 { .. }, Lt) => pick(I::I64LtS, I::I64LtU),
+            (Scalar::I64 { .. }, Le) => pick(I::I64LeS, I::I64LeU),
+            (Scalar::I64 { .. }, Gt) => pick(I::I64GtS, I::I64GtU),
+            (Scalar::I64 { .. }, Ge) => pick(I::I64GeS, I::I64GeU),
+            (Scalar::F32, Add) => I::F32Add,
+            (Scalar::F32, Sub) => I::F32Sub,
+            (Scalar::F32, Mul) => I::F32Mul,
+            (Scalar::F32, Div) => I::F32Div,
+            (Scalar::F32, Eq) => I::F32Eq,
+            (Scalar::F32, Ne) => I::F32Ne,
+            (Scalar::F32, Lt) => I::F32Lt,
+            (Scalar::F32, Le) => I::F32Le,
+            (Scalar::F32, Gt) => I::F32Gt,
+            (Scalar::F32, Ge) => I::F32Ge,
+            (Scalar::F64, Add) => I::F64Add,
+            (Scalar::F64, Sub) => I::F64Sub,
+            (Scalar::F64, Mul) => I::F64Mul,
+            (Scalar::F64, Div) => I::F64Div,
+            (Scalar::F64, Eq) => I::F64Eq,
+            (Scalar::F64, Ne) => I::F64Ne,
+            (Scalar::F64, Lt) => I::F64Lt,
+            (Scalar::F64, Le) => I::F64Le,
+            (Scalar::F64, Gt) => I::F64Gt,
+            (Scalar::F64, Ge) => I::F64Ge,
+            _ => {
+                return Err(format!(
+                    "uses an operator on `{}` it can't compile yet",
+                    scalar_name(s)
+                ));
+            }
+        };
+        self.emit(i);
+        if matches!(op, Add | Sub | Mul | Shl) {
+            self.normalize(s);
+        }
+        Ok(())
+    }
+
+    /// Keeps 8- and 16-bit integers in range after arithmetic: they live in
+    /// 32-bit WebAssembly values and wrap like Rust's release builds.
+    pub(super) fn normalize(&mut self, s: Scalar) {
+        match s {
+            Scalar::I32 {
+                signed: true,
+                bits: 8,
+            } => self.emit(I::I32Extend8S),
+            Scalar::I32 {
+                signed: true,
+                bits: 16,
+            } => self.emit(I::I32Extend16S),
+            Scalar::I32 {
+                signed: false,
+                bits: 8,
+            } => {
+                self.emit(I::I32Const(0xFF));
+                self.emit(I::I32And);
+            }
+            Scalar::I32 {
+                signed: false,
+                bits: 16,
+            } => {
+                self.emit(I::I32Const(0xFFFF));
+                self.emit(I::I32And);
+            }
+            _ => {}
+        }
+    }
+
+    /// `as` conversions; floats to integers saturate, like Rust's.
+    pub(super) fn cast(&mut self, from: Scalar, to: Scalar) {
+        use Scalar::*;
+        match (from, to) {
+            (I32 { .. }, I32 { .. }) => {}
+            (I64 { .. }, I64 { .. }) | (F32, F32) | (F64, F64) => {}
+            (I32 { signed, .. }, I64 { .. }) => self.emit(if signed {
+                I::I64ExtendI32S
+            } else {
+                I::I64ExtendI32U
+            }),
+            (I64 { .. }, I32 { .. }) => self.emit(I::I32WrapI64),
+            (I32 { signed, .. }, F32) => self.emit(if signed {
+                I::F32ConvertI32S
+            } else {
+                I::F32ConvertI32U
+            }),
+            (I32 { signed, .. }, F64) => self.emit(if signed {
+                I::F64ConvertI32S
+            } else {
+                I::F64ConvertI32U
+            }),
+            (I64 { signed }, F32) => self.emit(if signed {
+                I::F32ConvertI64S
+            } else {
+                I::F32ConvertI64U
+            }),
+            (I64 { signed }, F64) => self.emit(if signed {
+                I::F64ConvertI64S
+            } else {
+                I::F64ConvertI64U
+            }),
+            (F32, I32 { signed, .. }) => self.emit(if signed {
+                I::I32TruncSatF32S
+            } else {
+                I::I32TruncSatF32U
+            }),
+            (F64, I32 { signed, .. }) => self.emit(if signed {
+                I::I32TruncSatF64S
+            } else {
+                I::I32TruncSatF64U
+            }),
+            (F32, I64 { signed }) => self.emit(if signed {
+                I::I64TruncSatF32S
+            } else {
+                I::I64TruncSatF32U
+            }),
+            (F64, I64 { signed }) => self.emit(if signed {
+                I::I64TruncSatF64S
+            } else {
+                I::I64TruncSatF64U
+            }),
+            (F32, F64) => self.emit(I::F64PromoteF32),
+            (F64, F32) => self.emit(I::F32DemoteF64),
+        }
+        if matches!(to, I32 { bits: 8 | 16, .. }) {
+            self.normalize(to);
+        }
+    }
+}
