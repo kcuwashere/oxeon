@@ -1,0 +1,363 @@
+//! Places in linear memory, loads and stores, and the allocator.
+
+use super::*;
+
+impl Emitter<'_, '_> {
+    pub(super) fn class(&self, ty: &Ty) -> Result<Class> {
+        self.lcx.class(ty)
+    }
+
+    pub(super) fn scalar_of(&self, ty: &Ty) -> Result<Option<Scalar>> {
+        Ok(match self.class(ty)? {
+            Class::Scalar(s) => Some(s),
+            Class::None => None,
+            Class::Memory(_) => return Err("does arithmetic on a struct".to_owned()),
+        })
+    }
+
+    /// Finds where a place lives. May emit loads (into fresh locals) to
+    /// follow pointers stored in memory, so call it before pushing the
+    /// operation's other operands.
+    pub(super) fn access(&mut self, place: &Place) -> Result<Access> {
+        let mut ty = self.body.local_ty(place.local).clone();
+        // Either a value in a local, or memory at base + offset.
+        let mut local: Option<u32> = None;
+        let mut mem: Option<(u32, u32)> = None;
+        match &self.reprs[place.local.index()] {
+            Repr::None => {
+                if place.projection.is_empty() {
+                    return Ok(Access::None);
+                }
+                return Err("uses a field of `()`".to_owned());
+            }
+            Repr::Value(w) => local = Some(*w),
+            Repr::Memory { base, offset } => mem = Some((*base, *offset)),
+            Repr::Query { .. } => return Err("uses a query as a value".to_owned()),
+        }
+        let mut variant: Option<DefId> = None;
+        for p in &place.projection {
+            match p {
+                Projection::Deref => {
+                    let (Ty::Ref(_, inner) | Ty::Box(inner)) = ty else {
+                        return Err("dereferences something that isn't a reference".to_owned());
+                    };
+                    let pointer = match (local, mem) {
+                        (Some(w), _) => w,
+                        (None, Some((base, offset))) => {
+                            // A reference stored in memory: load it first.
+                            let w = self.new_local(POINTER);
+                            self.emit(I::LocalGet(base));
+                            self.load(POINTER, offset);
+                            self.emit(I::LocalSet(w));
+                            w
+                        }
+                        (None, None) => unreachable!(),
+                    };
+                    local = None;
+                    mem = Some((pointer, 0));
+                    ty = *inner;
+                }
+                Projection::Downcast(v) => variant = Some(*v),
+                Projection::Field { name, ty: field_ty } => {
+                    let Some((base, offset)) = mem else {
+                        return Err("reads a field of a value it can't address".to_owned());
+                    };
+                    let layout = self.lcx.layout(&ty)?;
+                    let fields = layout
+                        .fields(variant)
+                        .ok_or("reads a field of something without fields")?;
+                    let slot = fields
+                        .iter()
+                        .find(|f| f.name == *name)
+                        .ok_or("reads an unknown field")?;
+                    mem = Some((base, offset + slot.offset));
+                    ty = field_ty.clone();
+                    variant = None;
+                }
+            }
+        }
+        if let Some(w) = local {
+            return Ok(Access::Local(w));
+        }
+        let (base, offset) = mem.expect("one of the two");
+        Ok(match self.class(&ty)? {
+            Class::None => Access::None,
+            Class::Scalar(s) => Access::Scalar { base, offset, s },
+            Class::Memory(layout) => Access::Memory {
+                base,
+                offset,
+                layout,
+            },
+        })
+    }
+
+    pub(super) fn push_address(&mut self, base: u32, offset: u32) {
+        self.emit(I::LocalGet(base));
+        if offset != 0 {
+            self.emit(I::I32Const(offset as i32));
+            self.emit(I::I32Add);
+        }
+    }
+
+    /// Copies `size` bytes; the destination and source addresses are on
+    /// the stack.
+    pub(super) fn copy_bytes(&mut self, size: u32) {
+        self.emit(I::I32Const(size as i32));
+        self.emit(I::MemoryCopy {
+            src_mem: 0,
+            dst_mem: 0,
+        });
+    }
+
+    /// Copies the operand (a struct, enum or tuple) to `dst` + `offset`.
+    pub(super) fn copy_operand_to(&mut self, op: &Operand, dst: u32, offset: u32) -> Result<()> {
+        // Find the source first: it may need loads into locals.
+        let Operand::Copy(place) = op else {
+            return Err("uses a constant struct".to_owned());
+        };
+        let Access::Memory {
+            base,
+            offset: src,
+            layout,
+        } = self.access(place)?
+        else {
+            return Err("copies a value it can't address".to_owned());
+        };
+        self.push_address(dst, offset);
+        self.push_address(base, src);
+        self.copy_bytes(layout.size);
+        Ok(())
+    }
+
+    /// `size` bytes from the arena, aligned to `align` (locals), their
+    /// address in local `p`: the heap's top moves past them, and memory
+    /// grows to fit (past the limit, the host is told, then it traps).
+    pub(super) fn emit_alloc(&mut self, size: u32, align: u32, p: u32) {
+        let end = self.new_local(Scalar::I32 {
+            signed: false,
+            bits: 32,
+        });
+        // p = (heap + align - 1) & -align
+        self.emit(I::GlobalGet(HEAP));
+        self.emit(I::LocalGet(align));
+        self.emit(I::I32Add);
+        self.emit(I::I32Const(1));
+        self.emit(I::I32Sub);
+        self.emit(I::I32Const(0));
+        self.emit(I::LocalGet(align));
+        self.emit(I::I32Sub);
+        self.emit(I::I32And);
+        self.emit(I::LocalTee(p));
+        self.emit(I::LocalGet(size));
+        self.emit(I::I32Add);
+        self.emit(I::LocalTee(end));
+        // A size that wraps around would reach the stack: trap,
+        // telling the host why.
+        let out_of_memory = self.calls.borrow_mut().import("out_of_memory");
+        self.emit(I::LocalGet(p));
+        self.emit(I::I32LtU);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::LocalGet(size));
+        self.emit(I::Call(out_of_memory));
+        self.emit(I::Unreachable);
+        self.emit(I::End);
+        // Grow memory to fit (past the limit, growing traps).
+        self.emit(I::LocalGet(end));
+        self.emit(I::MemorySize(0));
+        self.emit(I::I32Const(16));
+        self.emit(I::I32Shl);
+        self.emit(I::I32GtU);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::LocalGet(end));
+        self.emit(I::MemorySize(0));
+        self.emit(I::I32Const(16));
+        self.emit(I::I32Shl);
+        self.emit(I::I32Sub);
+        self.emit(I::I32Const(0xFFFF));
+        self.emit(I::I32Add);
+        self.emit(I::I32Const(16));
+        self.emit(I::I32ShrU);
+        self.emit(I::MemoryGrow(0));
+        self.emit(I::I32Const(-1));
+        self.emit(I::I32Eq);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::LocalGet(size));
+        self.emit(I::Call(out_of_memory));
+        self.emit(I::Unreachable);
+        self.emit(I::End);
+        self.emit(I::End);
+        self.emit(I::LocalGet(end));
+        self.emit(I::GlobalSet(HEAP));
+    }
+
+    /// The size class of a block of `size` bytes aligned to `align`
+    /// (locals), into local `k`: the power of two it's rounded up to (at
+    /// least 16, room for the list's link), as its exponent.
+    pub(super) fn emit_size_class(&mut self, size: u32, align: u32, k: u32) {
+        let n = self.new_local(POINTER);
+        self.emit(I::LocalGet(size));
+        self.emit(I::LocalSet(n));
+        for floor in [None, Some(16)] {
+            match floor {
+                None => {
+                    self.emit(I::LocalGet(n));
+                    self.emit(I::LocalGet(align));
+                    self.emit(I::I32LtU);
+                    self.emit(I::If(BlockType::Empty));
+                    self.emit(I::LocalGet(align));
+                    self.emit(I::LocalSet(n));
+                    self.emit(I::End);
+                }
+                Some(f) => {
+                    self.emit(I::LocalGet(n));
+                    self.emit(I::I32Const(f));
+                    self.emit(I::I32LtU);
+                    self.emit(I::If(BlockType::Empty));
+                    self.emit(I::I32Const(f));
+                    self.emit(I::LocalSet(n));
+                    self.emit(I::End);
+                }
+            }
+        }
+        // 32 - clz(n - 1): the exponent of the power of two at or above n.
+        self.emit(I::I32Const(32));
+        self.emit(I::LocalGet(n));
+        self.emit(I::I32Const(1));
+        self.emit(I::I32Sub);
+        self.emit(I::I32Clz);
+        self.emit(I::I32Sub);
+        self.emit(I::LocalSet(k));
+    }
+
+    /// The address of class `k`'s list head (local), into local `slot`,
+    /// making the table (32 heads, all empty) from the heap the first time.
+    pub(super) fn emit_free_list_slot(&mut self, k: u32, slot: u32) {
+        self.emit(I::GlobalGet(FREE_LISTS));
+        self.emit(I::I32Eqz);
+        self.emit(I::If(BlockType::Empty));
+        let (size, align, t) = (
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+        );
+        self.emit(I::I32Const(128));
+        self.emit(I::LocalSet(size));
+        self.emit(I::I32Const(4));
+        self.emit(I::LocalSet(align));
+        self.emit_alloc(size, align, t);
+        self.emit(I::LocalGet(t));
+        self.emit(I::I32Const(0));
+        self.emit(I::I32Const(128));
+        self.emit(I::MemoryFill(0));
+        self.emit(I::LocalGet(t));
+        self.emit(I::GlobalSet(FREE_LISTS));
+        self.emit(I::End);
+        self.emit(I::GlobalGet(FREE_LISTS));
+        self.emit(I::LocalGet(k));
+        self.emit(I::I32Const(2));
+        self.emit(I::I32Shl);
+        self.emit(I::I32Add);
+        self.emit(I::LocalSet(slot));
+    }
+
+    /// A block for `size` bytes aligned to `align` (locals) from the
+    /// free-list allocator, its address in local `p`: the first one on its
+    /// class's list, or a new one from the heap (aligned to its size, up to
+    /// 16).
+    pub(super) fn emit_fl_alloc(&mut self, size: u32, align: u32, p: u32) {
+        let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
+        self.emit_size_class(size, align, k);
+        self.emit_free_list_slot(k, slot);
+        self.emit(I::LocalGet(slot));
+        self.load(POINTER, 0);
+        self.emit(I::LocalTee(p));
+        self.emit(I::If(BlockType::Empty));
+        // Take it off the list: the head becomes its link.
+        self.emit(I::LocalGet(slot));
+        self.emit(I::LocalGet(p));
+        self.load(POINTER, 0);
+        self.store(POINTER, 0);
+        self.emit(I::Else);
+        let (bsize, balign) = (self.new_local(POINTER), self.new_local(POINTER));
+        self.emit(I::I32Const(1));
+        self.emit(I::LocalGet(k));
+        self.emit(I::I32Shl);
+        self.emit(I::LocalTee(bsize));
+        self.emit(I::LocalSet(balign));
+        self.emit(I::LocalGet(balign));
+        self.emit(I::I32Const(16));
+        self.emit(I::I32GtU);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::I32Const(16));
+        self.emit(I::LocalSet(balign));
+        self.emit(I::End);
+        self.emit_alloc(bsize, balign, p);
+        self.emit(I::End);
+    }
+
+    /// Puts the block at `ptr` (locals: from `alloc(size, align)`) on its
+    /// class's list.
+    pub(super) fn emit_fl_free(&mut self, ptr: u32, size: u32, align: u32) {
+        let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
+        self.emit_size_class(size, align, k);
+        self.emit_free_list_slot(k, slot);
+        // Its link is the old head; it's the new one.
+        self.emit(I::LocalGet(ptr));
+        self.emit(I::LocalGet(slot));
+        self.load(POINTER, 0);
+        self.store(POINTER, 0);
+        self.emit(I::LocalGet(slot));
+        self.emit(I::LocalGet(ptr));
+        self.store(POINTER, 0);
+    }
+
+    pub(super) fn mem_arg(s: Scalar, offset: u32) -> MemArg {
+        MemArg {
+            offset: u64::from(offset),
+            align: s.size().trailing_zeros(),
+            target: wasm_encoder::MemArgTarget::Memory(0),
+            ordering: None,
+        }
+    }
+
+    /// Replaces the pointer on the stack with the value at `pointer + offset`.
+    pub(super) fn load(&mut self, s: Scalar, offset: u32) {
+        let m = Self::mem_arg(s, offset);
+        self.emit(match s {
+            Scalar::I32 { bits: 1, .. } => I::I32Load8U(m),
+            Scalar::I32 {
+                signed: true,
+                bits: 8,
+            } => I::I32Load8S(m),
+            Scalar::I32 {
+                signed: false,
+                bits: 8,
+            } => I::I32Load8U(m),
+            Scalar::I32 {
+                signed: true,
+                bits: 16,
+            } => I::I32Load16S(m),
+            Scalar::I32 {
+                signed: false,
+                bits: 16,
+            } => I::I32Load16U(m),
+            Scalar::I32 { .. } => I::I32Load(m),
+            Scalar::I64 { .. } => I::I64Load(m),
+            Scalar::F32 => I::F32Load(m),
+            Scalar::F64 => I::F64Load(m),
+        });
+    }
+
+    /// Stores the value on the stack at `pointer + offset` (pointer below it).
+    pub(super) fn store(&mut self, s: Scalar, offset: u32) {
+        let m = Self::mem_arg(s, offset);
+        self.emit(match s {
+            Scalar::I32 { bits: 1 | 8, .. } => I::I32Store8(m),
+            Scalar::I32 { bits: 16, .. } => I::I32Store16(m),
+            Scalar::I32 { .. } => I::I32Store(m),
+            Scalar::I64 { .. } => I::I64Store(m),
+            Scalar::F32 => I::F32Store(m),
+            Scalar::F64 => I::F64Store(m),
+        });
+    }
+}

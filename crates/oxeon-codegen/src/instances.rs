@@ -1,0 +1,510 @@
+//! Function instances, interned data, vtables and function tables, and
+//! compiling one instance's body.
+
+use super::*;
+
+/// A function instance: a function and its type arguments (none for
+/// ordinary functions).
+pub(crate) type Key = (Callee, Vec<Ty>);
+
+/// What a function instance is the body of.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum Callee {
+    Fn(DefId),
+    /// A closure, by id.
+    Closure(u32),
+    /// A closure that captures nothing, called through a `fn` pointer:
+    /// its body without the (empty) environment parameter.
+    ClosurePointer(u32),
+    /// A function returning `Result<(), E>`, compiled as the system the
+    /// host calls: it returns nothing, and reports an `Err`.
+    System(DefId),
+    /// A `#[track_caller]` function, for the call at this place in the
+    /// program: its panics say they're there.
+    Tracked(DefId, oxeon_diagnostics::Span),
+}
+
+/// The functions in the module, in function-index order. Generic functions
+/// get an instance per set of type arguments, added when a call first
+/// needs it.
+pub(crate) struct Instances<'r> {
+    pub(crate) res: &'r Resolution,
+    /// Where the program's own code ends.
+    pub(crate) own_len: usize,
+    pub(crate) keys: Vec<Key>,
+    pub(crate) index: HashMap<Key, u32>,
+    /// Functions compiled per set of type arguments.
+    /// The prelude's ordinary functions, compiled when something calls them.
+    pub(crate) on_demand: HashSet<DefId>,
+    pub(crate) generic: HashSet<DefId>,
+    /// Instances that failed, with why.
+    pub(crate) skipped: HashMap<Key, String>,
+    /// The host functions used, in import order.
+    pub(crate) imports: Vec<&'static str>,
+    /// Component types used in commands, by the index `oxeon.insert` gets.
+    pub(crate) components: Vec<String>,
+    /// The logging calls, by the index `oxeon.log` gets.
+    pub(crate) log_sites: Vec<oxeon_syntax::format::Site>,
+    /// The text of string literals, placed after the stack.
+    pub(crate) strings: Vec<u8>,
+    pub(crate) string_addrs: HashMap<Vec<u8>, u32>,
+    /// Structs the host can build: those with a host [`Layout`].
+    pub(crate) host_layouts: HashSet<DefId>,
+    pub(crate) types: &'r TypeckResults,
+    /// Each trait's methods, in order (a method table's slots).
+    pub(crate) traits: &'r HashMap<DefId, Vec<DefId>>,
+    /// Method tables for `&dyn Trait`, by trait and type: where their slots
+    /// start in `table`.
+    pub(crate) vtables: HashMap<(DefId, Ty), u32>,
+    /// The function table `call_indirect` goes through: provisional
+    /// function indices, like calls.
+    pub(crate) table: Vec<u32>,
+    /// Signatures of indirect calls, by provisional type index.
+    pub(crate) indirect_types: Vec<(Vec<ValType>, Vec<ValType>)>,
+    /// Memory from the free-list allocator ([`CodegenOptions::free_list`]).
+    pub(crate) free_list: bool,
+}
+
+impl Instances<'_> {
+    pub(crate) fn add(&mut self, key: Key) -> u32 {
+        let i = self.keys.len() as u32;
+        self.index.insert(key.clone(), i);
+        self.keys.push(key);
+        i
+    }
+
+    /// The provisional function index for a host import (see
+    /// [`emit::IMPORT_BASE`]).
+    pub(crate) fn import(&mut self, name: &'static str) -> u32 {
+        let i = match self.imports.iter().position(|n| *n == name) {
+            Some(i) => i,
+            None => {
+                self.imports.push(name);
+                self.imports.len() - 1
+            }
+        };
+        emit::IMPORT_BASE + i as u32
+    }
+
+    /// Where the text of a string literal is in the module's memory (each
+    /// distinct text once, after the stack).
+    pub(crate) fn intern_str(&mut self, text: &str) -> u32 {
+        self.intern_bytes(text.as_bytes())
+    }
+
+    /// Where a byte-string literal's bytes are (as `intern_str`).
+    pub(crate) fn intern_bytes(&mut self, bytes: &[u8]) -> u32 {
+        if let Some(&addr) = self.string_addrs.get(bytes) {
+            return addr;
+        }
+        let addr = STACK_TOP + self.strings.len() as u32;
+        self.strings.extend_from_slice(bytes);
+        self.string_addrs.insert(bytes.to_vec(), addr);
+        addr
+    }
+
+    /// The index of a logging call, for `oxeon.log`.
+    pub(crate) fn log_site(&mut self, site: &oxeon_syntax::format::Site) -> u32 {
+        self.log_sites.push(site.clone());
+        self.log_sites.len() as u32 - 1
+    }
+
+    /// The index of a component type used in a command.
+    pub(crate) fn component(&mut self, ty: &Ty) -> Result<u32> {
+        let Ty::Adt(d, _) = ty else {
+            return Err(format!(
+                "spawns `{}`, which isn't a component",
+                ty.display(self.res)
+            ));
+        };
+        if !self.host_layouts.contains(d) {
+            return Err(format!(
+                "spawns `{}`, which the game can't build (only components with number, `bool` or `char` fields)",
+                self.res.def(*d).name
+            ));
+        }
+        let name = self.res.def(*d).name.clone();
+        Ok(match self.components.iter().position(|n| *n == name) {
+            Some(i) => i as u32,
+            None => {
+                self.components.push(name);
+                self.components.len() as u32 - 1
+            }
+        })
+    }
+
+    /// Where the method table of `ty` as a `dyn trait_def` starts in the
+    /// function table, building it the first time.
+    pub(crate) fn vtable(&mut self, trait_def: DefId, ty: &Ty) -> Result<u32> {
+        if let Some(&base) = self.vtables.get(&(trait_def, ty.clone())) {
+            return Ok(base);
+        }
+        let trait_name = self.res.def(trait_def).name.clone();
+        // A closure as a `dyn Fn`: one slot, its body (which takes the
+        // closure by address, as the data pointer).
+        if matches!(trait_name.as_str(), "Fn" | "FnMut" | "FnOnce") {
+            let Ty::Closure(id, generics) = ty else {
+                return Err(format!(
+                    "uses `{}` as a `dyn {trait_name}` (only closures are, yet)",
+                    ty.display(self.res)
+                ));
+            };
+            let slot = self.closure(*id, generics)?;
+            let drop = self.dyn_drop(ty)?;
+            let base = self.table.len() as u32;
+            self.table.push(drop);
+            self.table.push(slot);
+            self.vtables.insert((trait_def, ty.clone()), base);
+            return Ok(base);
+        }
+        let methods = self.traits.get(&trait_def).cloned().unwrap_or_default();
+        // Slot 0: what drops a boxed one (`DYN_DROP`); the methods follow.
+        let mut slots = vec![self.dyn_drop(ty)?];
+        for m in methods {
+            // Object safety: called through a pointer, a method must take
+            // `self` by reference. Look at the method that runs (the type's,
+            // or the trait's default): a declaration has no typed `self`.
+            let (runs, _) = self.resolve_trait_method(m, std::slice::from_ref(ty));
+            // Its `self` parameter: the one inside its signature.
+            let decl = self.res.def(runs).decl;
+            let self_param = self
+                .res
+                .defs
+                .iter()
+                .position(|d| {
+                    d.kind == DefKind::Param
+                        && d.name == "self"
+                        && decl.start <= d.name_span.start
+                        && d.name_span.end <= decl.end
+                })
+                .and_then(|p| self.types.binding_types.get(&DefId(p as u32)));
+            if !matches!(self_param, Some(Ty::Ref(..))) {
+                return Err(format!(
+                    "uses `dyn {trait_name}`, but its method `{}` doesn't take `&self` or `&mut self`",
+                    self.res.def(m).name
+                ));
+            }
+            slots.push(self.callee(m, std::slice::from_ref(ty), None)?);
+        }
+        let base = self.table.len() as u32;
+        self.table.extend(slots);
+        self.vtables.insert((trait_def, ty.clone()), base);
+        Ok(base)
+    }
+
+    /// The function that drops a `ty` behind a `Box<dyn Trait>` and frees
+    /// its block (slot 0 of its method tables).
+    pub(crate) fn dyn_drop(&mut self, ty: &Ty) -> Result<u32> {
+        let f = self
+            .res
+            .lang(oxeon_types::LangItem::DynBoxDrop)
+            .ok_or("needs `__dyn_box_drop`, which is missing")?;
+        self.callee(f, std::slice::from_ref(ty), None)
+    }
+
+    /// The function table slot of a function (`Ty::FnDef`) or a closure
+    /// that captures nothing (`Ty::Closure`), as a `fn` pointer.
+    pub(crate) fn fn_pointer(&mut self, f: &Ty) -> Result<u32> {
+        let index = match f {
+            Ty::FnDef(def, args) => {
+                let d = self.res.def(*def);
+                if matches!(d.kind, DefKind::Struct | DefKind::Variant) {
+                    return Err(format!(
+                        "uses the tuple constructor `{}` as a `fn` pointer",
+                        d.name
+                    ));
+                }
+                self.callee(*def, args, None)?
+            }
+            Ty::Closure(id, generics) => {
+                let key = (Callee::ClosurePointer(*id), generics.clone());
+                if self.skipped.contains_key(&key) {
+                    return Err("uses a closure that isn't compiled yet".to_owned());
+                }
+                match self.index.get(&key) {
+                    Some(&i) => i,
+                    None => self.add(key),
+                }
+            }
+            other => {
+                return Err(format!(
+                    "uses `{}` as a `fn` pointer",
+                    other.display(self.res)
+                ));
+            }
+        };
+        Ok(self.table_slot(index))
+    }
+
+    /// The function table's slot for the function with this index.
+    pub(crate) fn table_slot(&mut self, index: u32) -> u32 {
+        match self.table.iter().position(|&f| f == index) {
+            Some(slot) => slot as u32,
+            None => {
+                self.table.push(index);
+                self.table.len() as u32 - 1
+            }
+        }
+    }
+
+    /// A provisional type index for an indirect call's signature.
+    pub(crate) fn indirect_type(&mut self, params: Vec<ValType>, results: Vec<ValType>) -> u32 {
+        let sig = (params, results);
+        let i = match self.indirect_types.iter().position(|t| *t == sig) {
+            Some(i) => i,
+            None => {
+                self.indirect_types.push(sig);
+                self.indirect_types.len() - 1
+            }
+        };
+        i as u32
+    }
+
+    /// The function index of a closure's body, for these generic arguments
+    /// of the function it's in.
+    pub(crate) fn closure(&mut self, id: u32, generics: &[Ty]) -> Result<u32> {
+        let key = (Callee::Closure(id), generics.to_vec());
+        if self.skipped.contains_key(&key) {
+            return Err("calls a closure that isn't compiled yet".to_owned());
+        }
+        Ok(match self.index.get(&key) {
+            Some(&i) => i,
+            None => self.add(key),
+        })
+    }
+
+    /// A call of a trait method for a concrete type (`Self`, the first type
+    /// argument): that type's `impl` method, or else the trait's default
+    /// method for that type.
+    pub(crate) fn resolve_trait_method(&self, def: DefId, args: &[Ty]) -> (DefId, Vec<Ty>) {
+        let d = self.res.def(def);
+        let in_trait = d
+            .parent
+            .is_some_and(|p| self.res.def(p).kind == DefKind::Trait);
+        // The impl whose type and trait arguments match the call's: `Self`,
+        // then the trait's parameters (`Sum<&i32>` and `Sum<i32>` for `i32`
+        // are two impls).
+        if in_trait && let (Some(tr), Some(self_ty)) = (d.parent, args.first()) {
+            let n = self.types.trait_generics.get(&tr).copied().unwrap_or(0);
+            let trait_args = args.get(1..1 + n).unwrap_or(&[]);
+            // A blanket impl (`impl<T: Display> Shout for T`) matches any
+            // type: a type's own impl comes first.
+            let blanket = |i: &&oxeon_types::check::TraitImpl| matches!(i.self_ty, Ty::Param(_));
+            let impls = self.types.trait_impls.iter().filter(|i| i.trait_ == tr);
+            for imp in impls
+                .clone()
+                .filter(|i| !blanket(i))
+                .chain(impls.filter(blanket))
+            {
+                let mut map = HashMap::default();
+                let matches = oxeon_types::check::match_ty(&imp.self_ty, self_ty, &mut map)
+                    && imp.trait_args.len() == trait_args.len()
+                    && imp
+                        .trait_args
+                        .iter()
+                        .zip(trait_args)
+                        .all(|(p, a)| oxeon_types::check::match_ty(p, a, &mut map));
+                if !matches {
+                    continue;
+                }
+                if let Some((_, m)) = imp.methods.iter().find(|(name, _)| *name == d.name) {
+                    let mut impl_args: Vec<Ty> = imp
+                        .generics
+                        .iter()
+                        .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
+                        .collect();
+                    impl_args.extend(args.iter().skip(1 + n).cloned());
+                    return (*m, impl_args);
+                }
+                // The impl doesn't override it: the trait's default.
+                break;
+            }
+        }
+        let (self_def, self_args) = match args.first().filter(|_| in_trait) {
+            Some(Ty::Adt(d, a)) => (*d, a.clone()),
+            // `impl Trait for u32`: methods on the primitive's definition.
+            Some(t @ (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char)) => {
+                let name = t.display(self.res);
+                match self
+                    .res
+                    .defs
+                    .iter()
+                    .position(|p| p.kind == DefKind::Primitive && p.name == name)
+                {
+                    Some(p) => (DefId(p as u32), Vec::new()),
+                    None => return (def, args.to_vec()),
+                }
+            }
+            _ => return (def, args.to_vec()),
+        };
+        let (self_def, self_args) = (&self_def, &self_args);
+        let method = self.res.defs.iter().position(|m| {
+            m.kind == DefKind::Method && m.parent == Some(*self_def) && m.name == d.name
+        });
+        match method {
+            Some(m) => {
+                let m = DefId(m as u32);
+                // A generic impl (`impl<T> Shape for Wrapper<T>`) takes the
+                // type's arguments, then the method's own.
+                let mut impl_args = if self.generic.contains(&m) {
+                    self_args.clone()
+                } else {
+                    Vec::new()
+                };
+                // Skip `Self` and the trait's own parameters (`A` in
+                // `Sum<A>`): the impl method takes the impl's, then its own.
+                let trait_params = d
+                    .parent
+                    .and_then(|p| self.types.trait_generics.get(&p))
+                    .copied()
+                    .unwrap_or(0);
+                impl_args.extend(args.iter().skip(1 + trait_params).cloned());
+                (m, impl_args)
+            }
+            None => (def, args.to_vec()),
+        }
+    }
+
+    /// The function index to call for `def` with `args`, called at `at`
+    /// (the call site that a `#[track_caller]` function reports, if any).
+    pub(crate) fn callee(
+        &mut self,
+        def: DefId,
+        args: &[Ty],
+        at: Option<oxeon_diagnostics::Span>,
+    ) -> Result<u32> {
+        let (def, args) = self.resolve_trait_method(def, args);
+        let args = &args[..];
+        let key = match at {
+            Some(at) if self.res.track_caller.contains(&def) => {
+                (Callee::Tracked(def, at), args.to_vec())
+            }
+            _ => (Callee::Fn(def), args.to_vec()),
+        };
+        let not_compiled = || {
+            format!(
+                "calls `{}`, which isn't compiled yet",
+                self.res.def(def).name
+            )
+        };
+        if self.skipped.contains_key(&key) {
+            return Err(not_compiled());
+        }
+        if let Some(&i) = self.index.get(&key) {
+            return Ok(i);
+        }
+        if !args.is_empty() && self.generic.contains(&def)
+            || args.is_empty()
+                && (self.on_demand.contains(&def) || matches!(key.0, Callee::Tracked(..)))
+        {
+            return Ok(self.add(key));
+        }
+        Err(not_compiled())
+    }
+}
+
+/// Lowers a candidate to MIR and compiles that. `caller`: for a
+/// `#[track_caller]` instance, the call site its panics report.
+pub(crate) fn compile_fn(
+    c: &Candidate,
+    cx: &oxeon_mir::Context,
+    lcx: &LayoutCx,
+    calls: &RefCell<Instances>,
+    caller: Option<oxeon_diagnostics::Span>,
+) -> Result<emit::Emitted> {
+    oxeon_mir::build::for_caller(caller, || compile_fn_body(c, cx, lcx, calls, caller))
+}
+
+pub(crate) fn compile_fn_body(
+    c: &Candidate,
+    cx: &oxeon_mir::Context,
+    lcx: &LayoutCx,
+    calls: &RefCell<Instances>,
+    caller: Option<oxeon_diagnostics::Span>,
+) -> Result<emit::Emitted> {
+    let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
+    if let Some(id) = c.closure {
+        let mut mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
+        oxeon_mir::passes::lower(cx, &mut mir)?;
+        return emit::function(&mir, &reprs, c.ret, lcx, calls, caller);
+    }
+    let item = c.item.expect("functions have items");
+    let body = item.body.as_ref().expect("candidates have bodies");
+    let params: Vec<(DefId, Ty)> = c
+        .params
+        .iter()
+        .zip(&c.param_tys)
+        .map(|((def, _), ty)| (*def, ty.clone()))
+        .collect();
+    let mut mir = if c.reports_err {
+        // A program's `main` reports its error as Rust does: `Error: {e:?}`.
+        let debug = c.system.is_none();
+        oxeon_mir::build_fallible_system(cx, body, &params, c.ret_ty.clone(), &c.subst, debug)?
+    } else {
+        oxeon_mir::build(cx, body, &params, c.ret_ty.clone(), &c.subst)?
+    };
+    oxeon_mir::passes::lower(cx, &mut mir)?;
+    emit::function(&mir, &reprs, c.ret, lcx, calls, caller)
+}
+
+/// A closure body, compiled as a function: its environment (the closure
+/// value) by pointer, then its parameters.
+pub(crate) fn closure_candidate<'a>(
+    id: u32,
+    generics: &[Ty],
+    types: &TypeckResults,
+    lcx: &LayoutCx,
+) -> Result<Candidate<'a>> {
+    let info = types.closures.get(&id).ok_or("has an untyped closure")?;
+    // The generic parameters of the function it's in, for this instance.
+    let subst: HashMap<DefId, Ty> = info
+        .generics
+        .iter()
+        .copied()
+        .zip(generics.iter().cloned())
+        .collect();
+    // Closures aren't functions with definitions; this one is never used.
+    let none = DefId(u32::MAX);
+    let mut params = vec![(none, ParamRepr::Memory)];
+    let mut param_tys = vec![Ty::Closure(id, generics.to_vec())];
+    for t in &info.params {
+        let t = types.normalize(&t.subst(&subst));
+        params.push((none, param_repr(lcx, &t)?));
+        param_tys.push(t);
+    }
+    let ret_ty = types.normalize(&info.ret.subst(&subst));
+    let ret = match lcx.class(&ret_ty)? {
+        Class::None => RetRepr::None,
+        Class::Scalar(s) => RetRepr::Value(s),
+        Class::Memory(_) => RetRepr::Memory,
+    };
+    Ok(Candidate {
+        def: none,
+        type_args: Vec::new(),
+        subst,
+        export_name: if generics.is_empty() {
+            format!("{{closure@{id}}}")
+        } else {
+            let tys: Vec<String> = generics.iter().map(|t| t.display(lcx.res)).collect();
+            format!("{{closure@{id}}}::<{}>", tys.join(", "))
+        },
+        item: None,
+        closure: Some(id),
+        params,
+        param_tys,
+        ret,
+        ret_ty,
+        system: None,
+        fallible_system: None,
+        reports_err: false,
+    })
+}
+
+pub(crate) fn scalar_name(s: Scalar) -> &'static str {
+    match s {
+        Scalar::I32 { bits: 1, .. } => "bool",
+        Scalar::I32 { .. } | Scalar::I64 { .. } => "an integer",
+        Scalar::F32 => "f32",
+        Scalar::F64 => "f64",
+    }
+}

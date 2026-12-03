@@ -15,6 +15,7 @@ Inside the crates, three things have grown together that should be apart.
 - **Very large modules.**
   - `oxeon-types/src/check.rs` was 6,199 lines: inference, expressions, patterns, method lookup, coercions, trait impls, formatting checks, conversions, ECS checks and the lazy checking of the prelude, in one `FnCx`. (Now split into `check/`, but still one `FnCx`.)
   - `oxeon-mir/src/build.rs` was 6,023 lines, with every construct lowered in one `Builder`: expressions, patterns, loops, queries, formatting, intrinsics, drops. (Now split into `build/`.)
+  - `oxeon-types/src/resolve.rs` was 3,484 lines, code generation's `lib.rs` 2,518 and `emit.rs` 2,296, the formatter's `layout.rs` 1,760. (Now split by pass and concern; three modules are still over 1,500 lines.)
   - `oxeon-types` (17,834 lines) holds the name resolver, the type checker and the whole standard library.
 - **The standard library is part of the compiler.**
   - Its source was split between Rust string constants (`prelude.rs`: 2,118 lines, much of it generating integer and float methods in a loop) and `.ox` files, all assembled into one text at run time. (Now all `.ox` files in `library/`, the generated ones checked in.)
