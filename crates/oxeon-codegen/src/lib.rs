@@ -2105,13 +2105,16 @@ impl Instances<'_> {
                 ));
             };
             let slot = self.closure(*id, generics)?;
+            let drop = self.dyn_drop(ty)?;
             let base = self.table.len() as u32;
+            self.table.push(drop);
             self.table.push(slot);
             self.vtables.insert((trait_def, ty.clone()), base);
             return Ok(base);
         }
         let methods = self.traits.get(&trait_def).cloned().unwrap_or_default();
-        let mut slots = Vec::new();
+        // Slot 0: what drops a boxed one (`DYN_DROP`); the methods follow.
+        let mut slots = vec![self.dyn_drop(ty)?];
         for m in methods {
             // Object safety: called through a pointer, a method must take
             // `self` by reference. Look at the method that runs (the type's,
@@ -2142,6 +2145,16 @@ impl Instances<'_> {
         self.table.extend(slots);
         self.vtables.insert((trait_def, ty.clone()), base);
         Ok(base)
+    }
+
+    /// The function that drops a `ty` behind a `Box<dyn Trait>` and frees
+    /// its block (slot 0 of its method tables).
+    fn dyn_drop(&mut self, ty: &Ty) -> Result<u32> {
+        let f = self
+            .res
+            .lang(oxeon_types::LangItem::DynBoxDrop)
+            .ok_or("needs `__dyn_box_drop`, which is missing")?;
+        self.callee(f, std::slice::from_ref(ty), None)
     }
 
     /// The function table slot of a function (`Ty::FnDef`) or a closure

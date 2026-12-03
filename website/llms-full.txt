@@ -836,7 +836,7 @@ pub fn adders() -> i32 {
 
 ### Not yet
 
-Returning closures as `impl Fn` is planned. Dropping a `Box<dyn Fn>` doesn't drop what its closure captured yet. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
+Returning closures as `impl Fn` is planned. A closure doesn't drop what it captured by value yet (a `move` closure's `String`s stay until the call ends). Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
 
 ## Structs and enums
 
@@ -1009,7 +1009,7 @@ The borrow checker reports, with the place in the code:
 
 ### Box
 
-`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside.
+`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside. Dropping a box drops its value (a `Box<dyn Trait>`'s through its method table) and frees its block.
 
 ### Drop
 
@@ -2516,6 +2516,7 @@ Merged, not yet released:
 - `Vec` drops its elements when it's dropped, and `truncate`, `clear`, `retain`, `dedup`, `resize`, `fill`, `drain` and `into_iter` drop exactly the elements they don't hand out, as in Rust; so do `VecDeque` and `BTreeMap`, which keep theirs in a `Vec`. A `Vec<String>` now gives its strings' memory back.
 - `v[i] = x` and `*r = x` drop the old value first, as Rust does.
 - `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.
+- A `Box<dyn Trait>` (`Box<dyn Error>`, `Box<dyn Fn()>`) drops its value when it's dropped, and gives back its block. Before, neither happened: what it held stayed until the call ended. Printing a `Box<dyn Error>` no longer counts as moving it, so it's dropped afterwards too.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.

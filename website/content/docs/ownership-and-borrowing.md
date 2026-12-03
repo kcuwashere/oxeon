@@ -71,7 +71,7 @@ The borrow checker reports, with the place in the code:
 
 ## Box
 
-`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside.
+`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside. Dropping a box drops its value (a `Box<dyn Trait>`'s through its method table) and frees its block.
 
 ## Drop
 

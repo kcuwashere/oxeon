@@ -230,7 +230,15 @@ impl Builder<'_> {
                     .and_then(|ms| ms.iter().position(|m| self.res.def(*m).name == name))
                     .ok_or("logs a `dyn` value whose trait has no text for it")?;
                 let receiver = self.temp(Ty::Ref(false, inner.clone()));
-                self.assign(Place::local(receiver), Rvalue::Use(Operand::Copy(place)));
+                // A box is borrowed (`&*b`), not moved.
+                let rv = if matches!(ty, Ty::Box(_)) {
+                    let mut p = place;
+                    p.projection.push(Projection::Deref);
+                    Rvalue::Ref(false, p)
+                } else {
+                    Rvalue::Use(Operand::Copy(place))
+                };
+                self.assign(Place::local(receiver), rv);
                 let string_def = self
                     .res
                     .lang(LangItem::String)

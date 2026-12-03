@@ -165,7 +165,9 @@ impl Ty {
     pub fn is_known(&self) -> bool {
         match self {
             Ty::Unknown | Ty::Infer(_) => false,
-            Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().all(Ty::is_known),
+            Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts) | Ty::Closure(_, ts) => {
+                ts.iter().all(Ty::is_known)
+            }
             Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
                 t.is_known()
