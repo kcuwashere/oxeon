@@ -1,0 +1,6 @@
+- `|` patterns can bind variables: `Shape::Circle(r) | Shape::Square(r) => r`, with guards, moves and `ref` bindings, in `match`, `if let` and `let ... else`.
+- A range of a slice or a string is a place: `s[..n].trim()`, `v[1..4].sort()` and `v[2..].iter()` compile.
+- An element read out of a local array, such as `PARTS[i]` from a `const PARTS: [&str; 3]`, no longer counts as a borrow of the array: returning it is no longer refused.
+- `oxeon test` prints `test name - should panic ... ok` for `#[should_panic]` tests, as `cargo test` does, and takes its options after `--` too (`oxeon test -- --include-ignored`, `--test-threads=1`).
+- A new reference program, `examples/programs/semver`: a library with tests, whose `oxeon test` output is checked against `cargo test`'s on the same source.
+- `oxeon fmt` lays out a `|` pattern that doesn't fit as rustfmt does, one alternative per line starting with `|`, and puts an `if` or `match` after a binary operator on a line of its own (`a\n    && if c { .. }`).

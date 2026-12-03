@@ -72,7 +72,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 
 - [x] Code generation from MIR, with structured control flow rebuilt from the graph (Ramsey's "Beyond Relooper")
 - [x] Structs, enums and tuples by value (a shadow stack in linear memory); references
-- [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms; guards
+- [x] `match`, `if let`, `while let`, `let ... else`; all pattern forms, `|` alternatives that bind variables (`A(x) | B(x) => x`) included; guards
 - [x] Exhaustiveness checking: `match` (E0004) and `let` (E0005), with the missing patterns in the error (enums, structs, tuples, bools, integer and char ranges, slices; guards don't count)
 - [x] Generic structs and enums, one layout per instantiation; `Option` and `Result` built in; `?`
 - [x] Generic functions and methods, monomorphized (one compiled instance per set of type arguments, created when a call needs it)
@@ -102,7 +102,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Cache the resolved prelude too (the library resolved and checked once per process, M9)
 - [x] Text: `&str` (literals in the module's data segment) and the prelude's `String`; `str`, `String` and `char` methods in Oxeon; `format!` filled in by the host from a custom section of messages; text log arguments copied out of the mod's memory; `Debug` for `Vec`s
 - [x] Arrays (`[T; N]`, laid out like tuples): literals, `[x; N]` with constant lengths, bounds-checked indexing, `for` loops, patterns, `Debug`, comparison, `clone`, and `Vec`'s methods
-- [x] Slices (`&[T]`, `&mut [T]`): from `Vec`s and arrays, `&v[a..b]` and `&s[a..b]` with Rust's panics, indexing, `for`, patterns, printing, comparison, `split_at`, `windows`, `chunks`
+- [x] Slices (`&[T]`, `&mut [T]`): from `Vec`s and arrays, `&v[a..b]` and `&s[a..b]` with Rust's panics (and as places: `s[..n].trim()`, `v[1..4].sort()`), indexing, `for`, patterns, printing, comparison, `split_at`, `windows`, `chunks`
 - [x] Logging: `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!` with Rust's format strings (captures, positions, names, fill, alignment, width, precision, `+`, `#`, `0`, `?`, `x`, `X`, `b`, `o`, `e`, `E`), checked at compile time; structs (`#[derive(Debug)]`) and tuples are taken apart into their scalars at compile time and the host formats them
 - [x] Random numbers: `rand::random::<T>()`, `rand::random_range(a..b)` / `a..=b` (the range written in the call, until ranges are values), `rand::random_bool(p)`; 64 bits at a time from the host's SplitMix64 (`oxeon.random`), seeded per instance or with `RuntimeConfig::random_seed`
 - [x] Trait associated functions through generic bounds (`T::make(..)`), for ADTs and primitive types
@@ -224,7 +224,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
-- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep` and a to-do list done; an HTTP client, a chat server, a service, a terminal game, a Bevy game, a tested library to come
+- [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, and a library with tests (`semver`, whose `oxeon test` output is compared with `cargo test`'s) done; the library's dependency from git, an HTTP client, a chat server, a service, a terminal game and a Bevy game to come
 - [ ] Backtraces on panic (function names and lines), and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)

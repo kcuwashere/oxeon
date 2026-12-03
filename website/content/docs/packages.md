@@ -98,6 +98,7 @@ oxeon test lib.ox      # a file's tests
 - Each test runs in an instance of its own, in the package's sandbox (`[sandbox]`, and the same options as `oxeon run`). What it prints is shown only if it fails, unless `--nocapture` is given.
 - A test fails when it panics or runs out of fuel or memory, and, if it returns `Result`, when it returns `Err`.
 - `#[should_panic]` expects a panic, whose message contains `expected` if it's given. `#[ignore]` (or `#[ignore = "why"]`) skips a test; `--ignored` runs only those, `--include-ignored` all of them.
+- The options can also come after `--`, as `cargo test -- --include-ignored` passes them to the test harness; `--test-threads` is accepted there, and tests run one at a time.
 - The exit status is 101 if any test fails. Only the package's own tests run, not its dependencies'.
 
 ## Modules in files

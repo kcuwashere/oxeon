@@ -528,6 +528,16 @@ impl Layout<'_> {
         )
     }
 
+    /// Whether `node` starts an `if` or a `match`.
+    fn is_control(&self, node: Option<&Node>) -> bool {
+        node.and_then(|n| self.toks[self.first_tok(n)].kind)
+            .is_some_and(|k| matches!(k, T::If | T::Match))
+    }
+
+    fn is_or_bar(&self, node: &Node) -> bool {
+        matches!(node, Node::Tok(t) if self.toks[*t].or_bar)
+    }
+
     fn is_binary(&self, node: &Node) -> bool {
         matches!(node, Node::Tok(t) if self.toks[*t].binary && !self.toks[*t].kind.is_some_and(is_assign))
     }

@@ -1,0 +1,8 @@
+[package]
+name = "semver"
+version = "0.1.0"
+
+# `oxeon test` runs each test in this sandbox: the exhaustive test (ignored
+# unless asked for) needs more than the default fuel.
+[sandbox]
+fuel = 100_000_000

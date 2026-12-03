@@ -1155,6 +1155,22 @@ impl Checker<'_> {
                     reborrows.push((dest.local, *one));
                 }
             }
+            // A reference to an element of an array (`&a[i]`, and `a[i]`
+            // read through it) points into the array: what's read through it
+            // holds what the array holds, not the array's borrow.
+            if let Terminator::Intrinsic {
+                kind: crate::Intrinsic::ElementRef(_),
+                args,
+                dest,
+                ..
+            } = &block.terminator
+                && dest.projection.is_empty()
+                && let Some(Operand::Copy(base)) = args.first()
+                && base.projection.is_empty()
+                && matches!(self.body.local_ty(base.local), Ty::Ref(..))
+            {
+                reborrows.push((dest.local, base.local));
+            }
         }
         let mut changed = true;
         while changed {

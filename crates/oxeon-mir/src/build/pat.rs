@@ -334,7 +334,15 @@ impl Builder<'_> {
                 if self.pattern_name_def(name).is_some() {
                     return Ok(());
                 }
-                let def = def_named(self.res, name).ok_or("has an unresolved variable")?;
+                // In a later alternative of an `|` pattern, the name refers
+                // to the first alternative's variable.
+                let def = def_named(self.res, name)
+                    .or_else(|| {
+                        self.or_rebind
+                            .then(|| self.res.def_at(name.span.start))
+                            .flatten()
+                    })
+                    .ok_or("has an unresolved variable")?;
                 self.bind_def(def, name.name.clone(), place.clone(), &ty)?;
                 match sub {
                     Some(sub) => self.bind_pat(sub, place, ty),
@@ -416,10 +424,30 @@ impl Builder<'_> {
                 }
                 Ok(())
             }
+            // `A(x) | B(x)`: the alternatives are tested again, in order,
+            // and the first that matches binds the variables (the whole
+            // pattern has matched, so the last one needn't be tested).
             PatKind::Or(alts) => {
-                if alts.iter().any(|a| self.binds_variables(a)) {
-                    return Err("binds variables in an `|` pattern".to_owned());
+                if !alts.iter().any(|a| self.binds_variables(a)) {
+                    return Ok(());
                 }
+                let done = self.new_block();
+                for (i, alt) in alts.iter().enumerate() {
+                    let next = (i + 1 < alts.len()).then(|| self.new_block());
+                    if let Some(next) = next {
+                        self.test(alt, place.clone(), ty.clone(), next)?;
+                    }
+                    let rebind = self.or_rebind || i > 0;
+                    let outer = std::mem::replace(&mut self.or_rebind, rebind);
+                    let bound = self.bind_pat(alt, place.clone(), ty.clone());
+                    self.or_rebind = outer;
+                    bound?;
+                    self.goto(done);
+                    if let Some(next) = next {
+                        self.current = next;
+                    }
+                }
+                self.current = done;
                 Ok(())
             }
             _ => Ok(()),
@@ -459,7 +487,11 @@ impl Builder<'_> {
         // For a match guard: a copy that leaves the value where it is, in a
         // variable that's never dropped (the arm binds it again, for real,
         // once the guard passes).
-        let local = if self.guard_bindings {
+        let local = if self.or_rebind
+            && let Some(&local) = self.vars.get(&def)
+        {
+            local
+        } else if self.guard_bindings {
             let d = self.res.def(def);
             let local = self.new_local_unscoped(ty.clone(), Some(d.name.clone()));
             self.locals[local.index()].span = Some(d.name_span);

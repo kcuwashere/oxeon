@@ -312,6 +312,38 @@ fn reading_through_a_reference_to_a_local() {
     }
 }
 
+/// An element read out of a local array holds what the array holds, not
+/// a borrow of the array: `PARTS[i]` of a `const PARTS: [&str; 3]` is a
+/// `&'static str`.
+#[test]
+fn elements_read_out_of_a_local_array() {
+    for ok in [
+        "const PARTS: [&str; 2] = [\"a\", \"b\"]; fn a(i: usize) -> &'static str { PARTS[i] }",
+        "fn b(i: usize) -> &'static str { let p = [\"a\", \"b\"]; p[i] }",
+    ] {
+        assert!(borrow_errors(&format!("{TYPES}{ok}")).is_empty(), "{ok}");
+    }
+    // A reference into the array, or an element that borrows a local.
+    for (bad, local) in [
+        (
+            "fn c(i: usize) -> &'static &'static str { let a = [\"x\", \"y\"]; &a[i] }",
+            "a",
+        ),
+        (
+            "fn d(i: usize) -> &'static i32 { let n = 5; let a = [&n]; a[i] }",
+            "n",
+        ),
+    ] {
+        assert_eq!(
+            borrow_errors(&format!("{TYPES}{bad}")),
+            [format!(
+                "cannot return a reference to `{local}`, which is local to this function"
+            )],
+            "{bad}"
+        );
+    }
+}
+
 #[test]
 fn references_stay_valid() {
     assert_eq!(

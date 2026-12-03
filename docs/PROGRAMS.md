@@ -40,6 +40,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **`oxeon inspect <executable>`** (and `OXEON_INSPECT=1 ./program`) says what a built program is without running it or loading its code: its name, the oxeon that built it and the platform its code is for, its runner, and its sandbox (fuel, memory, capabilities, variables and directories).
 - **`oxeon test`** runs `#[test]` functions (`#[cfg(test)]`, `#[ignore]`, `#[should_panic]`, tests returning `Result`), each in an instance of its own in the package's sandbox, and reports them as `cargo test` does.
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
+- **Program 9, without its dependency:** `examples/programs/semver/` is a library (versions and requirements: parsing, ordering, matching) with ten `#[test]`s, `#[should_panic]`, `#[ignore]` and a test returning `Result` among them. It's also a Cargo package, and `programs.rs` checks that `oxeon test` prints what `cargo test` prints for the same source, with and without the ignored tests, a filter and `--exact`.
 
 **Missing:**
 
@@ -51,6 +52,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
 - **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
+- **Packages:** dependencies only by path; none from git or a registry yet.
 - **Tooling:** no debugger support, and no "Run test" in the editor; a panic says where, but there's no backtrace.
 
 ## Goals

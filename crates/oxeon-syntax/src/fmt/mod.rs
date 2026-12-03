@@ -495,8 +495,10 @@ struct Placed {
     span: Span,
     /// Line breaks between it and the token before.
     nl: u32,
-    /// A binary operator.
+    /// A binary operator, or the `|` between a pattern's alternatives.
     binary: bool,
+    /// The `|` between a pattern's alternatives.
+    or_bar: bool,
     /// For `{` and `}`: whether the contents hug them (`use a::{b, c}`).
     tight: bool,
 }
@@ -554,6 +556,7 @@ impl<'a> Formatter<'a> {
                     span: Span::new(span.start, end),
                     nl,
                     binary: false,
+                    or_bar: false,
                     tight: false,
                 });
                 prev_end = end;
@@ -570,7 +573,9 @@ impl<'a> Formatter<'a> {
                 text: text(self.source, span).trim_end().to_owned(),
                 span,
                 nl,
-                binary: class == Class::Spaced && self.binary(span.start),
+                binary: class == Class::Spaced
+                    && (self.binary(span.start) || self.or_ops.contains(&span.start)),
+                or_bar: self.or_ops.contains(&span.start),
                 tight,
             });
             prev_end = span.end;
@@ -862,6 +867,27 @@ mod tests {
         check(
             "fn f(v:&mut Vec<Vec<u8>>,x:i32)->bool{let y=- x*-2;let r=&*v;x<y&&!(x>y)}\n",
             "fn f(v: &mut Vec<Vec<u8>>, x: i32) -> bool {\n    let y = -x * -2;\n    let r = &*v;\n    x < y && !(x > y)\n}\n",
+        );
+    }
+
+    /// A pattern's alternatives that don't fit on the line: each on a line
+    /// of its own, starting with `|`, at the arm's indent.
+    #[test]
+    fn long_or_patterns() {
+        check(
+            "fn f(r: R) -> u32 {\nmatch r { R::Caret(v) | R::Tilde(v) | R::Exact(v) | R::Greater(v) | R::GreaterEq(v) | R::Less(v) | R::LessEq(v) => v, Some(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) | Some(bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) => 0, A(x) | B(x) => x }\n}\n",
+            "fn f(r: R) -> u32 {\n    match r {\n        R::Caret(v)\n        | R::Tilde(v)\n        | R::Exact(v)\n        | R::Greater(v)\n        | R::GreaterEq(v)\n        | R::Less(v)\n        | R::LessEq(v) => v,\n        Some(aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)\n        | Some(bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) => 0,\n        A(x) | B(x) => x,\n    }\n}\n",
+        );
+    }
+
+    /// An `if` or a `match` after a binary operator that doesn't fit: the
+    /// operator starts a line, and the `if` or `match` follows it there;
+    /// a closure's block stays on the line.
+    #[test]
+    fn control_flow_after_an_operator() {
+        check(
+            "fn f() -> bool {\n    order != Ordering::Less && match b.major { 0 => v.major == b.major, _ => v.major == 0 && v.minor == b.minor }\n}\nfn g() -> bool {\n    order != Ordering::Less && if b.major > 0 { v.major == b.major } else { v.major == 0 && v.minor == b.minor && v.patch == b.patch }\n}\nfn h() -> bool {\n    x && items.iter().any(|item| { let y = item.value * 2; y > threshold_value_with_long_name })\n}\n",
+            "fn f() -> bool {\n    order != Ordering::Less\n        && match b.major {\n            0 => v.major == b.major,\n            _ => v.major == 0 && v.minor == b.minor,\n        }\n}\nfn g() -> bool {\n    order != Ordering::Less\n        && if b.major > 0 {\n            v.major == b.major\n        } else {\n            v.major == 0 && v.minor == b.minor && v.patch == b.patch\n        }\n}\nfn h() -> bool {\n    x && items.iter().any(|item| {\n        let y = item.value * 2;\n        y > threshold_value_with_long_name\n    })\n}\n",
         );
     }
 

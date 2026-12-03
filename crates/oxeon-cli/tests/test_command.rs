@@ -124,12 +124,12 @@ fn a_files_tests() {
         r#"
 running 8 tests
 test tests::adds ... ok
-test tests::does_not_panic ... FAILED
+test tests::does_not_panic - should panic ... FAILED
 test tests::errs ... FAILED
 test tests::fails ... FAILED
 test tests::oks ... ok
-test tests::panics ... ok
-test tests::panics_wrong ... FAILED
+test tests::panics - should panic ... ok
+test tests::panics_wrong - should panic ... FAILED
 test tests::slow ... ignored, slow
 
 failures:

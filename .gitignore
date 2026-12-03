@@ -7,3 +7,6 @@
 /website/play
 **/*.rs.bk
 examples/programs/todo/data/todo.json
+# `cargo test` in the library (the test builds a copy elsewhere)
+examples/programs/semver/target
+examples/programs/semver/Cargo.lock

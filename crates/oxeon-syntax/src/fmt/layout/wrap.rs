@@ -59,7 +59,12 @@ impl Layout<'_> {
         {
             return self.assign(nodes, a, shape);
         }
-        if blocks {
+        // `a && if c { .. } else { .. }`: rustfmt breaks before the
+        // operator, and the `if` or `match` goes on a line of its own.
+        let control_operand = (0..nodes.len().saturating_sub(1)).any(|k| {
+            top[k] && k > 0 && self.is_binary(nodes[k]) && self.is_control(Some(nodes[k + 1]))
+        });
+        if blocks && !control_operand {
             let mut expanded = Vec::new();
             for n in nodes {
                 match n {
@@ -308,16 +313,26 @@ impl Layout<'_> {
             start = k + 1;
         }
         operands.push(&nodes[start..]);
-        let cont = shape.indent + INDENT;
+        // A pattern's alternatives, when they start the line (a `match`
+        // arm's), each start a line of their own at its indent, as rustfmt
+        // has them; and two don't share a line once either breaks.
+        let alternatives = self.is_or_bar(nodes[ops[0]]);
+        let cont = if alternatives && shape.col == shape.indent {
+            shape.indent
+        } else {
+            shape.indent + INDENT
+        };
         let op_text = |k: usize| self.text(self.first_tok(nodes[ops[k]]));
         let first = self.run(operands[0], Shape { tail: 0, ..shape });
-        if ops.len() == 1 && !first.contains('\n') {
+        if ops.len() == 1 && !first.contains('\n') && !alternatives {
             // A pair: the right side may stay on the line, even broken, after a
             // short left side or when it opens a block.
             let col = end_col(shape.col, &first) + width(op_text(0)) + 2;
             let rhs = self.run(operands[1], Shape { col, ..shape });
-            let allow =
-                !rhs.contains('\n') || width(&first) <= INDENT || first_line(&rhs).ends_with('{');
+            let control = self.is_control(operands[1].first().copied());
+            let allow = !rhs.contains('\n')
+                || (width(&first) <= INDENT && !control)
+                || (first_line(&rhs).ends_with('{') && !control);
             let same = format!("{first} {} {rhs}", op_text(0));
             if allow && fits(&same, shape) {
                 return same;

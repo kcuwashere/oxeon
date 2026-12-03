@@ -200,8 +200,10 @@ enum Command {
     /// status is 101 if any test fails.
     Test {
         /// A file to test instead of the package (a path ending in `.ox`),
-        /// then FILTER: only the tests whose names contain it.
-        #[arg(value_name = "[FILE] FILTER", num_args = 0..=2)]
+        /// then FILTER: only the tests whose names contain it. After `--`,
+        /// the test options are taken too, as `cargo test -- --ignored`
+        /// passes them.
+        #[arg(value_name = "[FILE] FILTER")]
         args: Vec<String>,
         /// The package to test, in a workspace [default: all of them].
         #[arg(short, long, value_name = "NAME")]
@@ -894,6 +896,14 @@ fn test_command(
     tests: &test::TestArgs,
     sandbox: &SandboxArgs,
 ) -> ExitCode {
+    let (args, tests) = match test::harness_args(args, tests) {
+        Ok(a) => a,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let (args, tests) = (&args, &tests);
     let file = args
         .first()
         .filter(|a| a.ends_with(".ox"))
