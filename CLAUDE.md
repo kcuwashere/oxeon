@@ -2,6 +2,22 @@
 
 Rules for changes to this repository, for people and coding agents alike.
 
+## Where things are
+
+The pipeline is `syntax → types (resolve, check) → mir (build, borrowck, drops) → codegen → runtime`, one crate per stage under `crates/`:
+
+- `oxeon-syntax`: lexer, `parser/` (items, expressions, patterns, types), `desugar.rs`, and the formatter in `fmt/`.
+- `oxeon-types`: name resolution (`resolve.rs`, including lang items, intrinsics and WASI imports), type checking (`check/`, one file per concern: `call`, `coerce`, `traits`, `pat`, `fmt`, `lazy`, ...).
+- `oxeon-types/library/`: the standard library as Oxeon source (`core`, `alloc`, `std`, `bevy`). `*.gen.ox` files come from `src/prelude/generate.rs`; rewrite them with `scripts/gen-library.sh`. WASI imports are declared in `core/types.ox` (`__wasi_*`) and used by `std/std.ox`.
+- `oxeon-mir`: lowering in `build/` (one file per construct), `borrowck.rs`, `drops.rs`.
+- `oxeon-codegen`: WebAssembly from MIR (`lib.rs`, `emit.rs`, `layout.rs`).
+- `oxeon-runtime`: Wasmtime (`native.rs`, with WASI) and the browser's engine (`web.rs`); fuel and memory limits in `lib.rs`.
+- `oxeon-compiler`: the driver tying the stages together. Its `tests/` has one file per feature area; most language and `std` tests belong there.
+- `oxeon-cli`: the `oxeon` command (`main.rs`), packages (`project.rs`), executables (`standalone.rs`). `tests/programs.rs` compares `examples/programs/` with `rustc`'s builds.
+- `oxeon`: the Bevy plugin (mods as systems). `oxeon-lsp`: the language server. `oxeon-package`: `Oxeon.toml`. `oxeon-shim`: mods compiled as plain Bevy plugins.
+
+Plans live in `docs/`: `PROGRAMS.md` (standalone programs, the current priority), `STD.md`, `THREADS.md`, `MEMORY.md`, `ARCHITECTURE.md`. `docs/ROADMAP.md` is long; for the open items only, read `grep -nE '^## |^> |- \[ \]' docs/ROADMAP.md`.
+
 ## Keep the roadmap current
 
 `docs/ROADMAP.md` is the source of the roadmap on oxeon.dev's home page. In the pull request that does the work:
