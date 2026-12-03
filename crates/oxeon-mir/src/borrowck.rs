@@ -953,8 +953,29 @@ impl Checker<'_> {
                 {
                     continue;
                 }
-                let what = self.describe(&Place::local(*local));
                 let later = used_later(*end, &carriers[l]);
+                // A `let`'s temporary, dropped at its end.
+                if self.body.locals[local.index()].name.is_none() {
+                    let mut d =
+                        Diagnostic::error("temporary value dropped while borrowed", loan.span)
+                            .with_code("E0716")
+                            .with_label(
+                                loan.span,
+                                "creates a temporary value which is freed while still in use",
+                            )
+                            .with_label(
+                                *end,
+                                "temporary value is freed at the end of this statement",
+                            );
+                    if let Some(later) = later {
+                        d = d.with_label(later, "borrow later used here");
+                    }
+                    self.error(d.with_help(
+                        "consider using a `let` binding to create a longer lived value",
+                    ));
+                    continue;
+                }
+                let what = self.describe(&Place::local(*local));
                 let mut d =
                     Diagnostic::error(format!("`{what}` does not live long enough"), loan.span);
                 if let Some(later) = later {

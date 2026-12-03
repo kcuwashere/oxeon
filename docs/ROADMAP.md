@@ -55,6 +55,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Lifetimes in function bodies: a result can't borrow a parameter its lifetime doesn't name; borrows stored through `&mut` arguments (`v.push(&s)`); E0106 for a missing lifetime
 - [x] Drop elaboration: `Drop` in MIR at scope ends, `break`/`continue`/`return`/`?`, temporaries and reassignments, with drop flags; `Drop` impls run (then fields'), through `Box` and enums; `drop`, `mem::forget`, `ptr::drop_in_place` ([MEMORY.md](MEMORY.md))
 - [x] Drops: the rest of a partly moved value, and Rust's errors for `Drop` (E0040 calling `drop` directly, E0184 `Copy` and `Drop`, E0366, E0367, E0509)
+- [x] A `let`'s temporaries dropped at the statement's end (`let n = cell.borrow().len();` lets go of the borrow), except those Rust extends (`&make()`, through tuples, constructors, blocks, `if`, `match` and `ref` patterns); E0716 for a borrow of one used after
 - [x] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))
 - [x] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed, where a borrow is used later); follow-on errors not reported (unknown types absorb them)
 - [x] Diagnostics: fixes for the common mistakes (`.to_string()`, `&`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
@@ -240,8 +241,11 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A free-list allocator for long-running programs (`fuel = "unlimited"`), chosen per module, which the host allocates through too; mods keep the per-call arena ([MEMORY.md](MEMORY.md) step 4)
 - [x] Fuel charged by what a loop's turn runs: a long arm of an `if` (a loop's way out among them) charges when it runs, not on each turn
 - [x] `format!` and `print!` of text over 8 KiB and lists of any length, as Rust makes them: what the host can't take in one message is made in the module; `{:?}` of text and `char` ignores the width, as in Rust
+- [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
+- [x] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`, `W::<u8>::make()`)
+- [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
 - [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
-- [ ] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
+- [x] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
 - [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `Send` and `Sync` in the type checker
@@ -280,6 +284,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`)
 - [ ] `impl Trait` in arguments (`f: impl Fn(i32) -> i32`, `x: impl Display`), as an anonymous type parameter
 - [ ] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
+- [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
+- [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
