@@ -145,7 +145,7 @@
 }</code></pre>
 </figure>
 <h2 id="not-yet">Not yet</h2>
-<p>Returning closures as <code>impl Fn</code> is planned. Dropping a <code>Box&lt;dyn Fn&gt;</code> doesn&rsquo;t drop what its closure captured yet. Closures with iterators (<code>.map(|x| x * 2)</code>) are in the <a href="/docs/latest/standard-library/">Standard library</a>.</p>
+<p>Returning closures as <code>impl Fn</code> is planned. A closure doesn&rsquo;t drop what it captured by value yet (a <code>move</code> closure&rsquo;s <code>String</code>s stay until the call ends). Closures with iterators (<code>.map(|x| x * 2)</code>) are in the <a href="/docs/latest/standard-library/">Standard library</a>.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/variables-and-types/">&larr; Variables and types</a><a href="/docs/latest/structs-and-enums/">Structs and enums &rarr;</a></nav>
       </div>

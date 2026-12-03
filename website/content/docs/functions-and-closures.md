@@ -111,4 +111,4 @@ pub fn adders() -> i32 {
 
 ## Not yet
 
-Returning closures as `impl Fn` is planned. Dropping a `Box<dyn Fn>` doesn't drop what its closure captured yet. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).
+Returning closures as `impl Fn` is planned. A closure doesn't drop what it captured by value yet (a `move` closure's `String`s stay until the call ends). Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).

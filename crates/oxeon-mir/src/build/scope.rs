@@ -151,6 +151,26 @@ impl Builder<'_> {
                     );
                 }
             }
+            // A `Box<dyn Trait>`: through its method table, which knows the
+            // type behind it.
+            Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => {
+                let Ty::Dyn(trait_def, _) = **inner else {
+                    unreachable!("matched above")
+                };
+                let mut boxed = value.clone();
+                boxed.projection.push(Projection::Deref);
+                let r = self.rvalue_temp(Ty::Ref(true, inner.clone()), Rvalue::Ref(true, boxed));
+                let dest = self.temp(Ty::Unit);
+                let target = self.new_block();
+                self.terminate(Terminator::CallDyn {
+                    trait_def,
+                    method: crate::DYN_DROP,
+                    args: vec![r],
+                    dest: Place::local(dest),
+                    target,
+                });
+                self.current = target;
+            }
             Ty::Box(inner) => {
                 let mut boxed = value.clone();
                 boxed.projection.push(Projection::Deref);
