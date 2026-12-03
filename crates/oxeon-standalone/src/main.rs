@@ -1,5 +1,6 @@
 //! `oxeon-standalone`: what `oxeon build` puts a program on. Run, it finds
-//! the program at the end of its own file and runs it in its sandbox.
+//! the program at the end of its own file and runs it in its sandbox, or
+//! with `OXEON_INSPECT=1`, says what it is.
 
 use std::process::ExitCode;
 
@@ -18,8 +19,8 @@ fn main() -> ExitCode {
 }
 
 fn run() -> ExitCode {
-    match oxeon_standalone::embedded() {
-        Some(payload) => oxeon_standalone::run(payload, oxeon_standalone::load_precompiled),
+    match oxeon_standalone::start(oxeon_standalone::load_precompiled) {
+        Some(code) => code,
         None => {
             // What it is, for `oxeon build` (which reads this text from the
             // file) and for anyone who runs it by itself.

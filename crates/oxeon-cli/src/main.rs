@@ -177,6 +177,19 @@ enum Command {
         #[arg(last = true, value_name = "PROGRAM_ARGS")]
         program_args: Vec<String>,
     },
+    /// Say what an executable `oxeon build` made carries, without running it
+    ///
+    /// Prints the program's name, the version of oxeon that built it and
+    /// the platform its code is for, the runner it's on (`oxeon-standalone`
+    /// or a copy of `oxeon`), and its sandbox: fuel, memory, the
+    /// capabilities it's allowed, and the environment variables and
+    /// directories it may reach. Nothing in the file is run or loaded.
+    /// `OXEON_INSPECT=1 ./program` prints the same.
+    Inspect {
+        /// The executable.
+        #[arg(value_hint = clap::ValueHint::FilePath)]
+        executable: PathBuf,
+    },
     /// Run the package's tests, or a file's
     ///
     /// Compiles with the `#[cfg(test)]` items and runs each `#[test]`
@@ -246,9 +259,10 @@ fn main() -> ExitCode {
 }
 
 fn oxeon() -> ExitCode {
-    // A program `oxeon build` made: run it.
-    if let Some(payload) = oxeon_standalone::embedded() {
-        return oxeon_standalone::run(payload, standalone::load);
+    // A program `oxeon build` made: run it (or with `OXEON_INSPECT=1`,
+    // say what it is).
+    if let Some(code) = oxeon_standalone::start(standalone::load) {
+        return code;
     }
     // When a shell asks for completions (the `COMPLETE` variable is set),
     // answer and exit.
@@ -289,6 +303,18 @@ fn oxeon() -> ExitCode {
             tests,
             sandbox,
         } => return test_command(args, package.as_deref(), tests, sandbox),
+        Command::Inspect { executable } => {
+            return match oxeon_standalone::inspect(executable) {
+                Ok(inspection) => {
+                    print!("{inspection}");
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         _ => {}
     }
     let file = match &cli.command {

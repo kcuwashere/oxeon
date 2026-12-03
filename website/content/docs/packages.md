@@ -42,6 +42,24 @@ oxeon build
 
 The executable is `oxeon-standalone`, a runner with the sandbox but without the compiler (about 6 MB), with your program appended, compiled ahead of time: it starts without compiling. It's found next to `oxeon` (`cargo install oxeon-standalone`), or given with `--runner <path>`, and must be the same version as `oxeon`. Without it, the executable is a copy of `oxeon` (about 36 MB), and `oxeon build` says so. The compiled code runs on any machine of the platform it was built on. What the program prints with `println!` goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if `main` returns `Err`, it prints `Error: ` and the error's `Debug` text and exits with status 1; `std::process::exit(code)` exits with `code`. `oxeon run` ends the same way, except that a failure's status is 1. [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md) plans what's next for standalone programs.
 
+`oxeon inspect` says what an executable carries without running it or loading its code: the program, the version of `oxeon` that built it and the platform its code is for, the runner it's on, and the sandbox it runs in. Run an executable with `OXEON_INSPECT=1` and it prints the same instead of running.
+
+```sh
+$ oxeon inspect target/todo
+program:  todo
+built by: oxeon 0.0.14, for x86_64-linux
+runner:   oxeon-standalone 0.0.14
+size:     6.2 MiB (153.2 KiB module, 481.4 KiB compiled code)
+sandbox:
+  fuel:   unlimited
+  memory: up to 16 MiB
+  allow:  log, args, clock
+  env:    HOME
+  fs:     assets (read), data (read and write)
+```
+
+The file isn't signed: anyone can put another program on a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file holds.
+
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
 ## Tests

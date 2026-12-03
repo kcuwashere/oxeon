@@ -329,6 +329,8 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
             };
             let out = target_dir.join(format!("{}{}", p.name, std::env::consts::EXE_SUFFIX));
             let payload = oxeon_standalone::Payload {
+                built_by: env!("CARGO_PKG_VERSION").to_owned(),
+                platform: oxeon_standalone::platform(),
                 name: p.name.clone(),
                 wasm: compiled.wasm.clone(),
                 code: Vec::new(),

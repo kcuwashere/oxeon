@@ -213,7 +213,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `oxeon test`: `#[test]` functions, each in an instance of its own in the sandbox, with `#[cfg(test)]`, `#[ignore]`, `#[should_panic]`, tests returning `Result`, and output kept as `cargo test` keeps it
 - [ ] "Run test" in the editor: the language server's code lenses on `#[test]`s
 - [ ] Deterministic execution profile
-- [ ] `oxeon inspect <executable>`: the program, the version that built it, and its sandbox, without running it
+- [x] `oxeon inspect <executable>` and `OXEON_INSPECT=1 ./program`: the program, the version of oxeon that built it and its platform, the runner, and its sandbox, read from the file without running it or loading its code
 - [x] A runner binary without the compiler for `oxeon build` (`oxeon-standalone`), carrying Wasmtime's ahead-of-time compiled code so programs start without compiling
 - [ ] `include_str!` and `include_bytes!` (files of the package)
 - [x] Long-running programs: `fuel = "unlimited"` (and `--fuel unlimited`) for programs, never mods; `fuel = 0` refused

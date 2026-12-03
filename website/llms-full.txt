@@ -463,6 +463,24 @@ oxeon build
 
 The executable is `oxeon-standalone`, a runner with the sandbox but without the compiler (about 6 MB), with your program appended, compiled ahead of time: it starts without compiling. It's found next to `oxeon` (`cargo install oxeon-standalone`), or given with `--runner <path>`, and must be the same version as `oxeon`. Without it, the executable is a copy of `oxeon` (about 36 MB), and `oxeon build` says so. The compiled code runs on any machine of the platform it was built on. What the program prints with `println!` goes to standard output as it prints it, and the other logging macros to standard error. It ends as a Rust program does: if it fails (a panic, running out of fuel or memory, a denied capability), it prints why and exits with status 101; if `main` returns `Err`, it prints `Error: ` and the error's `Debug` text and exits with status 1; `std::process::exit(code)` exits with `code`. `oxeon run` ends the same way, except that a failure's status is 1. [PROGRAMS.md](https://github.com/kcuwashere/oxeon/blob/main/docs/PROGRAMS.md) plans what's next for standalone programs.
 
+`oxeon inspect` says what an executable carries without running it or loading its code: the program, the version of `oxeon` that built it and the platform its code is for, the runner it's on, and the sandbox it runs in. Run an executable with `OXEON_INSPECT=1` and it prints the same instead of running.
+
+```sh
+$ oxeon inspect target/todo
+program:  todo
+built by: oxeon 0.0.14, for x86_64-linux
+runner:   oxeon-standalone 0.0.14
+size:     6.2 MiB (153.2 KiB module, 481.4 KiB compiled code)
+sandbox:
+  fuel:   unlimited
+  memory: up to 16 MiB
+  allow:  log, args, clock
+  env:    HOME
+  fs:     assets (read), data (read and write)
+```
+
+The file isn't signed: anyone can put another program on a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file holds.
+
 `oxeon build --wasm` writes the WebAssembly module, `target/<name>.wasm`, instead.
 
 ### Tests
@@ -2181,7 +2199,7 @@ A program that uses the clock without being granted it is refused before it runs
 error: the program isn't allowed what it uses: `clock`, which it needs for `std::time` and sleeping (grant it in `[sandbox]` or with `oxeon run --allow`)
 ```
 
-A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
+A built executable (`oxeon build`) keeps its grants: it gets its own command line as its arguments, and reads the variables it's granted where it runs, and `oxeon inspect` lists what it was granted. A mod can't use any of this: the game refuses a module that imports the operating system, whatever its capabilities.
 
 In `std::fs` a program names files as it was granted them (`fs::read_to_string("data/in.txt")`). A path outside its directories, `..` included, or a write into a read-only one, is an `io::Error` with `PermissionDenied`, as the operating system would give. A program without any directory still runs, since many programs could read a file without needing to (a `wc` that reads its input when it's given no file names); each file it tries is `PermissionDenied`, with a message saying how to grant one. A built executable finds its directories from the folder it runs in. `std::path` (`Path`, `PathBuf`, `join`, `parent`, `extension`, ...) and `fs::read_dir` work as in Rust, with `/` between a path's parts, and errors say what a Rust program built for Linux says (`No such file or directory (os error 2)`). The network (`std::net`) is next.
 
@@ -2548,6 +2566,8 @@ Merged, not yet released:
 - `oxeon build` puts programs on `oxeon-standalone`, a runner without the compiler (`cargo install oxeon-standalone`), with their code compiled ahead of time: executables are about 6 MB instead of 36 MB, and start without compiling (the to-do example: 2 ms instead of 19 ms). `--runner <path>` names the runner; without one installed, an executable is a copy of `oxeon`, as before.
 - `oxeon test` runs `#[test]` functions as `cargo test` does: each in an instance of its own in the sandbox, with `#[ignore]`, `#[should_panic(expected = "..")]`, tests that return `Result`, a name filter, `--exact`, `--ignored`, `--include-ignored` and `--nocapture`. What a test prints is shown only if it fails.
 - `#[cfg(test)]` items are compiled only for tests, and `#[cfg(not(test))]` ones only outside them, as in Rust (before, both were always compiled).
+- `oxeon inspect <executable>` says what a program built by `oxeon build` carries, without running it or loading its code: its name, the version of oxeon that built it and the platform its code is for, the runner (`oxeon-standalone` or a copy of `oxeon`), and its sandbox (fuel, memory, capabilities, environment variables and directories). `OXEON_INSPECT=1 ./program` prints the same.
+- Executables now record the version of oxeon that built them (payload format 4): rebuild those built before.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6110,6 +6130,7 @@ The oxeon command, the language server and the VS Code extension, the formatter,
 | `oxeon check` | Reports errors and notes, and writes nothing |
 | `oxeon run` | Compiles the program and runs `main` in the sandbox |
 | `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
+| `oxeon inspect FILE` | Says what an executable from `oxeon build` carries: the program, who built it, the runner and the sandbox, without running it |
 | `oxeon test` | Runs the `#[test]` functions, as `cargo test` does (a filter picks some by name) |
 | `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |
 | `oxeon completions SHELL` | Prints the script for Tab completion in `bash`, `zsh`, `fish` or `powershell` |
