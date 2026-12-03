@@ -353,6 +353,12 @@ impl<T> Default for Vec<T> {
 }
 
 impl<T> Vec<T> {
+    /// Where the elements start (of a slice too: it's a view of a list),
+    /// for the library's host calls that read or write them in place.
+    pub fn __addr(&self) -> usize { self.ptr }
+    /// Its length, set by the library once it has written that many
+    /// elements in its capacity.
+    pub fn __set_len(&mut self, len: usize) { self.len = len; }
     /// An empty list.
     pub fn new() -> Vec<T> { Vec { ptr: 0, len: 0, cap: 0 } }
     /// An empty list with room for `capacity` elements.
