@@ -2095,6 +2095,21 @@ impl Instances<'_> {
             return Ok(base);
         }
         let trait_name = self.res.def(trait_def).name.clone();
+        // A closure as a `dyn Fn`: one slot, its body (which takes the
+        // closure by address, as the data pointer).
+        if matches!(trait_name.as_str(), "Fn" | "FnMut" | "FnOnce") {
+            let Ty::Closure(id, generics) = ty else {
+                return Err(format!(
+                    "uses `{}` as a `dyn {trait_name}` (only closures are, yet)",
+                    ty.display(self.res)
+                ));
+            };
+            let slot = self.closure(*id, generics)?;
+            let base = self.table.len() as u32;
+            self.table.push(slot);
+            self.vtables.insert((trait_def, ty.clone()), base);
+            return Ok(base);
+        }
         let methods = self.traits.get(&trait_def).cloned().unwrap_or_default();
         let mut slots = Vec::new();
         for m in methods {

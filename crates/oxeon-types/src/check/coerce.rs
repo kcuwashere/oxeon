@@ -6,10 +6,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// A pointer to `ai` becoming a pointer to `ei`, a `dyn Trait`: checks
     /// that the type implements the trait and records where it happens.
     pub(super) fn dyn_coercion(&mut self, ai: &Ty, ei: &Ty, span: Span) -> bool {
-        let Ty::Dyn(tr) = self.shallow(ei) else {
+        let Ty::Dyn(tr, args) = self.shallow(ei) else {
             unreachable!()
         };
         let inner = self.deep(ai);
+        // A closure as a `dyn Fn(A) -> R`: its signature is that.
+        if let (Some((params, ret)), [Ty::Tuple(ps), r]) =
+            (self.fn_like_signature(&inner), args.as_slice())
+        {
+            let ok = params.len() == ps.len()
+                && params.iter().zip(ps).all(|(a, b)| self.unify(a, b))
+                && self.unify(&ret, r);
+            if !ok {
+                self.mismatch(&Ty::Dyn(tr, args.clone()), &inner, span);
+            }
+        }
         if let Ty::Adt(d, _) = inner {
             // Its own impl, or a blanket one (`impl<T: 'static> Any for T`).
             if !self.implements(&inner, tr, 0) {
@@ -37,7 +48,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if let Ty::Ref(m2, ei) = &e
             && !matches!(
                 self.shallow(ei),
-                Ty::Ref(..) | Ty::Infer(_) | Ty::Unknown | Ty::Dyn(_)
+                Ty::Ref(..) | Ty::Infer(_) | Ty::Unknown | Ty::Dyn(..)
             )
         {
             let mut derefs = 0;
@@ -74,7 +85,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             && let target = self.deep(ei)
             && target.is_known()
             && self.deep(ai) != target
-            && !matches!(target, Ty::Dyn(_) | Ty::Slice(_))
+            && !matches!(target, Ty::Dyn(..) | Ty::Slice(_))
         {
             let mut steps = vec![self.deep(ai)];
             let mut cur = self.deep(ai);
@@ -118,15 +129,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
             // that implements the trait.
             (Ty::Ref(m1, ai), Ty::Ref(m2, ei))
                 if (*m1 || !*m2)
-                    && matches!(self.shallow(ei), Ty::Dyn(_))
-                    && !matches!(self.shallow(ai), Ty::Dyn(_)) =>
+                    && matches!(self.shallow(ei), Ty::Dyn(..))
+                    && !matches!(self.shallow(ai), Ty::Dyn(..)) =>
             {
                 self.dyn_coercion(ai, ei, span)
             }
             // `Box<T>` where `Box<dyn Trait>` is expected.
             (Ty::Box(ai), Ty::Box(ei))
-                if matches!(self.shallow(ei), Ty::Dyn(_))
-                    && !matches!(self.shallow(ai), Ty::Dyn(_)) =>
+                if matches!(self.shallow(ei), Ty::Dyn(..))
+                    && !matches!(self.shallow(ai), Ty::Dyn(..)) =>
             {
                 self.dyn_coercion(ai, ei, span)
             }
@@ -203,7 +214,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// `Box<dyn Trait>`, or a reference to a `dyn Trait`.
     pub(super) fn is_dyn_pointer(&self, ty: &Ty) -> bool {
         match self.shallow(ty) {
-            Ty::Box(t) | Ty::Ref(_, t) => matches!(self.shallow(&t), Ty::Dyn(_)),
+            Ty::Box(t) | Ty::Ref(_, t) => matches!(self.shallow(&t), Ty::Dyn(..)),
             _ => false,
         }
     }
@@ -255,5 +266,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         let (params, ret) = self.fn_like_signature(&a)?;
         Some(Ty::FnPtr(params, Box::new(ret)))
+    }
+
+    /// For a `dyn Fn(A) -> R` behind references and boxes, `[A]` and `R`.
+    pub(super) fn dyn_fn_signature(&self, ty: &Ty) -> Option<(Vec<Ty>, Ty)> {
+        let mut ty = self.shallow(ty);
+        while let Ty::Ref(_, inner) | Ty::Box(inner) = ty {
+            ty = self.shallow(&inner);
+        }
+        let Ty::Dyn(tr, args) = ty else {
+            return None;
+        };
+        if !matches!(self.t.res.def(tr).name.as_str(), "Fn" | "FnMut" | "FnOnce") {
+            return None;
+        }
+        match args.as_slice() {
+            [Ty::Tuple(ps), r] => Some((ps.clone(), r.clone())),
+            _ => None,
+        }
     }
 }

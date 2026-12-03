@@ -96,6 +96,19 @@ pub fn pick(big: bool) -> i32 {
 }
 ```
 
+Closures of different types go together as `Box<dyn Fn(i32) -> i32>` (or `&dyn Fn`, `dyn FnMut`, `dyn FnOnce`): in a `Vec`, a struct field or a `HashMap`, or returned from a function. They're called as any function, through a method table, even straight from a call (`make_adder(2)(3)`).
+
+```oxeon
+fn make_adder(n: i32) -> Box<dyn Fn(i32) -> i32> {
+    Box::new(move |x| x + n)
+}
+
+pub fn adders() -> i32 {
+    let fs = vec![make_adder(1), make_adder(10)];
+    fs.iter().map(|f| f(5)).sum::<i32>() + make_adder(2)(3)
+}
+```
+
 ## Not yet
 
-Returning closures (`impl Fn`) is planned. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).
+Returning closures as `impl Fn` is planned. Dropping a `Box<dyn Fn>` doesn't drop what its closure captured yet. Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).

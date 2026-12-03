@@ -207,6 +207,32 @@ impl<'a> Tables<'a> {
             .collect()
     }
 
+    /// The arguments of a `dyn` type's trait: for `dyn Fn(A, B) -> R`,
+    /// `(A, B)` and `R`; none for other traits (yet).
+    fn dyn_args(
+        &self,
+        bounds: &[ast::GenericBound],
+        self_ty: &Ty,
+        allowed: &HashSet<DefId>,
+    ) -> Vec<Ty> {
+        for b in bounds {
+            if let ast::GenericBound::Trait { path, .. } = b
+                && let Some(seg) = path.segments.last()
+                && let Some(ast::GenericArgs::Parenthesized { inputs, output, .. }) = &seg.args
+            {
+                let ps = inputs
+                    .iter()
+                    .map(|t| self.lower(t, self_ty, allowed))
+                    .collect();
+                let r = output
+                    .as_ref()
+                    .map_or(Ty::Unit, |t| self.lower(t, self_ty, allowed));
+                return vec![Ty::Tuple(ps), r];
+            }
+        }
+        Vec::new()
+    }
+
     /// Converts a written type. Generic parameters outside `allowed` (seen
     /// from outside their function) become unknown.
     pub(super) fn lower(&self, ty: &ast::Ty, self_ty: &Ty, allowed: &HashSet<DefId>) -> Ty {
@@ -389,7 +415,9 @@ impl<'a> Tables<'a> {
                         .filter(|d| self.res.def(*d).kind == DefKind::Trait),
                     _ => None,
                 })
-                .map_or(Ty::Unknown, Ty::Dyn),
+                .map_or(Ty::Unknown, |d| {
+                    Ty::Dyn(d, self.dyn_args(bounds, self_ty, allowed))
+                }),
             // `<I as Iterator>::Item`: the trait's (or a supertrait's)
             // associated type, for the type.
             TyKind::QualifiedPath {
@@ -831,7 +859,7 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
             Ty::Ref(m, inner)
         }
         // `impl dyn Any { .. }`: a trait object's own methods.
-        Ty::Dyn(tr) if item.trait_ref.is_none() => Ty::Dyn(tr),
+        Ty::Dyn(tr, args) if item.trait_ref.is_none() => Ty::Dyn(tr, args),
         // `impl<T: Display> Shout for T`: a blanket impl.
         Ty::Param(g) if item.trait_ref.is_some() && allowed.contains(&g) => Ty::Param(g),
         // `impl<T: AsRef<str>> AsRef<str> for &T`: one for every reference
