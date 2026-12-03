@@ -120,3 +120,50 @@ fn a_program_shadows_the_library() {
                }\n";
     assert_eq!(run(src), "6 2 2\n");
 }
+
+/// `==` between different types: an `impl PartialEq<B> for A`, of the
+/// library (`OsStr` with `str`) or the program's, as Rust's `PartialEq<Rhs>`.
+#[test]
+fn eq_between_different_types() {
+    let out = run(r#"
+use std::ffi::{OsStr, OsString};
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy)]
+struct Meters(f64);
+#[derive(Debug, Clone, Copy)]
+struct Feet(f64);
+
+impl PartialEq<Feet> for Meters {
+    fn eq(&self, other: &Feet) -> bool {
+        (self.0 - other.0 * 0.3048).abs() < 1e-9
+    }
+}
+
+impl PartialEq for Meters {
+    fn eq(&self, other: &Meters) -> bool {
+        self.0 == other.0
+    }
+}
+
+impl PartialEq<i32> for Meters {
+    fn eq(&self, other: &i32) -> bool {
+        self.0 == *other as f64
+    }
+}
+
+fn main() {
+    let ext = Path::new("notes/a.txt").extension().unwrap();
+    let owned = OsString::from("md");
+    println!("{} {} {} {}", ext == "txt", ext != "md", "txt" == ext, owned == *"md");
+    println!("{} {}", ext == OsStr::new("txt"), ext == OsStr::new("md"));
+    let m = Meters(0.3048);
+    println!("{} {} {}", m == Feet(1.0), m != Feet(2.0), m == Meters(0.3048));
+    println!("{} {}", Meters(3.0) == 3, Meters(3.0) != 4);
+}
+"#);
+    assert_eq!(
+        out,
+        "true true true true\ntrue false\ntrue true true\ntrue true\n"
+    );
+}

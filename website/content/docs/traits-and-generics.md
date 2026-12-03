@@ -165,7 +165,7 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 ## Formatting and comparing
 
 - `impl fmt::Display for T` (with `use std::fmt;`) makes `{}`, `format!` and `t.to_string()` use your `fmt`, which writes with `write!(f, ..)`, `writeln!` or `f.write_str(..)` and returns `fmt::Result`. The `Formatter` has the placeholder's spec (`f.width()`, `f.precision()`, `f.fill()`, `f.align()`, `f.alternate()`), and `f.pad(text)` writes text padded and cut as `{:>8.3}` says, as Rust's does. `impl fmt::Debug` does the same for `{:?}`. `T: fmt::Display` bounds work in generic code.
-- `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call, and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field.
+- `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call (and `impl PartialEq<U> for T`, `fn eq(&self, other: &U)`, what `t == u` calls, as `os_str == "txt"` does), and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field.
 - `a.cmp(&b)` and `a.partial_cmp(&b)` work for numbers (floats have only `partial_cmp`), `bool`, `char`, text, tuples, `Vec`s, slices and types that derive or implement the traits. `std::cmp::Ordering` has `reverse`, `then`, `then_with` and `is_lt`-style tests; `std::cmp::max` and `min` pick one of two values.
 
 ## Supertraits and bounds on associated types

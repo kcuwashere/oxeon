@@ -19,6 +19,41 @@ impl Builder<'_> {
         )
     }
 
+    /// `a == b` (or `!=`) through the `eq` method `def`, of `a`'s type,
+    /// which takes `&a` and `&b` (behind their references).
+    pub(super) fn call_eq(
+        &mut self,
+        def: DefId,
+        op: BinaryOp,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+    ) -> Result<Operand> {
+        let mut sides = Vec::new();
+        for e in [lhs, rhs] {
+            let mut place = self.place_or_temp(e)?;
+            let mut ty = self.ty(e)?;
+            while let Ty::Ref(_, inner) = ty.clone() {
+                place.projection.push(Projection::Deref);
+                ty = *inner;
+            }
+            let r = self.rvalue_temp(
+                Ty::Ref(false, Box::new(ty.clone())),
+                Rvalue::Ref(false, place),
+            );
+            sides.push((r, ty));
+        }
+        let type_args = match &sides[0].1 {
+            Ty::Adt(_, args) => args.clone(),
+            _ => Vec::new(),
+        };
+        let args = sides.into_iter().map(|(r, _)| r).collect();
+        let eq = self.call_with(def, type_args, args, Ty::Bool);
+        Ok(match op {
+            BinaryOp::Ne => self.rvalue_temp(Ty::Bool, Rvalue::Unary(UnaryOp::Not, eq)),
+            _ => eq,
+        })
+    }
+
     /// `a == b`, `a < b` and friends on values that aren't numbers.
     pub(super) fn compare(
         &mut self,
