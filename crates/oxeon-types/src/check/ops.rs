@@ -122,8 +122,28 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.compare_checks.push((span, Ty::Str, op));
                     return Ty::Bool;
                 }
+                // `os_str == "txt"`: an `impl PartialEq<str> for OsStr`.
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && !self.could_pass(&r, &l)
+                    && let Some((def, other)) = self.eq_method(&l, &r)
+                {
+                    self.unify(&r, &other);
+                    self.member_refs.push(Reference { span, def });
+                    self.eq_methods.push((span, def));
+                    return Ty::Bool;
+                }
                 if !self.unify(&l, &r) {
                     self.mismatch(&l, &r, rhs.span);
+                }
+                // A type with more than one `eq` (`PartialEq` and
+                // `PartialEq<str>`): the one for its own type.
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne)
+                    && self.eq_methods_of(&l).len() > 1
+                    && let Some((def, _)) = self.eq_method(&l, &l)
+                {
+                    self.member_refs.push(Reference { span, def });
+                    self.eq_methods.push((span, def));
+                    return Ty::Bool;
                 }
                 self.compare_checks.push((span, l, op));
                 Ty::Bool
@@ -150,6 +170,53 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
         }
+    }
+
+    /// The `eq` methods of `ty`'s type (its `impl PartialEq`s).
+    fn eq_methods_of(&self, ty: &Ty) -> Vec<DefId> {
+        self.operator_owners(ty)
+            .into_iter()
+            .flat_map(|owner| self.t.methods_of.get(&owner).cloned().unwrap_or_default())
+            .filter(|&def| {
+                let d = self.t.res.def(def);
+                d.kind == DefKind::Method && d.name == "eq"
+            })
+            .collect()
+    }
+
+    /// The `eq` of `l`'s type that compares with an `r` (from an
+    /// `impl PartialEq<R> for L`), and the type its `other` points to: one
+    /// for `r`'s very type first, else one `r` could be (an integer
+    /// literal for `i32`).
+    fn eq_method(&self, l: &Ty, r: &Ty) -> Option<(DefId, Ty)> {
+        let r = self.shallow(r);
+        let candidates: Vec<(DefId, Ty)> = self
+            .eq_methods_of(l)
+            .into_iter()
+            .filter_map(|def| {
+                let (params, ..) = self.t.signature(def)?;
+                let Ty::Ref(_, other) = params.get(1)? else {
+                    return None;
+                };
+                Some((def, (**other).clone()))
+            })
+            .collect();
+        let deep = self.deep(&r);
+        candidates
+            .iter()
+            .find(|(_, other)| *other == deep)
+            .or_else(|| {
+                let fits: Vec<_> = candidates
+                    .iter()
+                    .filter(|(_, other)| self.could_pass(&r, other))
+                    .collect();
+                // (Only if it's the one.)
+                match fits[..] {
+                    [one] => Some(one),
+                    _ => None,
+                }
+            })
+            .cloned()
     }
 
     /// Whether an operator on these operands is a method call: one of them

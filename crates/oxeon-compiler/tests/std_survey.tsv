@@ -166,10 +166,11 @@ path	ok	use std::path::PathBuf;	let mut p = PathBuf::from("data"); p.push("notes
 path	ok	use std::path::Path;	let p = Path::new("/a/b/c"); let _ = p.parent().is_some() && p.starts_with("/a") && p.strip_prefix("/a").is_ok();
 path	ok	use std::path::{Path, PathBuf}; fn name(p: &Path) -> usize { p.as_os_str().len() }	let b = PathBuf::from("x/y"); let _ = name(&b) + name(Path::new("z"));
 traits	ok	fn len<S: AsRef<str>>(s: S) -> usize { s.as_ref().len() }	let _ = len("a") + len(String::from("bc"));
-traits	missing	struct A(i32); impl PartialEq<i32> for A { fn eq(&self, o: &i32) -> bool { self.0 == *o } }	let _ = A(1) == 1;
+traits	ok	struct A(i32); impl PartialEq<i32> for A { fn eq(&self, o: &i32) -> bool { self.0 == *o } }	let _ = A(1) == 1;
 str	ok		let b = b' '; let _ = b.is_ascii_whitespace() && !b'x'.is_ascii_digit() && b'q'.to_ascii_uppercase() == b'Q';
 string	ok		let _ = String::from_utf8_lossy(b"ok\xff").len();
 string	ok		let mut s = String::new(); s.reserve(10); let _ = s.capacity();
 vec	ok		let v: &[u8] = b"hello"; let _ = v.starts_with(b"he") && v.ends_with(b"lo");
 vec	ok		let mut v: Vec<i32> = Vec::new(); v.reserve(10); v.reserve_exact(2); let _ = v.capacity();
 traits	ok	enum E { A(i32), B }	let e = E::A(3); let _ = matches!(e, E::A(n) if n > 1) || matches!(e, E::B);
+path	ok	use std::path::Path;	let _ = Path::new("a.txt").extension().is_some_and(|e| e == "txt");

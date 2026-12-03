@@ -351,6 +351,12 @@ impl Builder<'_> {
             }
             ExprKind::Binary { op, lhs, rhs } => match op {
                 BinaryOp::And | BinaryOp::Or => self.short_circuit(*op, lhs, rhs),
+                // `a == b` with an `eq` the type checker chose (`impl
+                // PartialEq<B> for A`).
+                BinaryOp::Eq | BinaryOp::Ne if self.types.eq_methods.contains_key(&e.span) => {
+                    let def = self.types.eq_methods[&e.span];
+                    self.call_eq(def, *op, lhs, rhs)
+                }
                 // `==` and `<` on structs, enums, tuples and lists: field
                 // by field, as `#[derive(PartialEq, PartialOrd)]` does.
                 BinaryOp::Eq

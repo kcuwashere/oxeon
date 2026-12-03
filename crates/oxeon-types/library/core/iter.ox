@@ -1219,6 +1219,14 @@ pub mod iter {
 
     /// `v.into_iter()`: a list's elements, moved out of it.
     pub struct IntoIter<T> { pub v: Vec<T>, pub i: usize, pub end: usize }
+    /// What wasn't taken is dropped, then the list's buffer given back.
+    impl<T> Drop for IntoIter<T> {
+        fn drop(&mut self) {
+            let (i, end) = (self.i, self.end);
+            self.v.__drop_range(i, end);
+            self.v.len = 0;
+        }
+    }
     impl<T> Iterator for IntoIter<T> {
         type Item = T;
         fn next(&mut self) -> Option<T> {

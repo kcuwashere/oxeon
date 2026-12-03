@@ -241,7 +241,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A free-list allocator for long-running programs (`fuel = "unlimited"`), chosen per module, which the host allocates through too; mods keep the per-call arena ([MEMORY.md](MEMORY.md) step 4)
 - [x] Fuel charged by what a loop's turn runs: a long arm of an `if` (a loop's way out among them) charges when it runs, not on each turn
 - [x] `format!` and `print!` of text over 8 KiB and lists of any length, as Rust makes them: what the host can't take in one message is made in the module; `{:?}` of text and `char` ignores the width, as in Rust
-- [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
+- [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
+- [ ] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
 - [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `Send` and `Sync` in the type checker
@@ -273,7 +274,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] WASI for programs (`wasmtime-wasi`, Preview 1 for core modules), with `args`, `env`, `stdin` and `clock` granted in `[sandbox]` or by `oxeon run`'s options, kept by built executables, and checked when a module loads
 - [x] `std::env`, `std::io::{stdin, stdout, stderr}`, `std::time::{Instant, SystemTime}`
 - [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
-- [ ] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`
+- [x] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`; `str` compares with `OsStr` and `OsString` both ways
 - [ ] Calling a `Box<dyn Fn>` a function returned (`f()()`)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
