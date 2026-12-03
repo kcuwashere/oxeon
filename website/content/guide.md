@@ -163,7 +163,7 @@ The [examples](/examples/) show what code using these features is meant to look 
 - **A subset of Rust.** Oxeon's syntax is a strict subset of Rust's. A mod that imports Bevy's names (`use bevy::prelude::*;`) and the game's types (`use crate::Health;`) is also a Rust module of the game: the example games compile each of their mods with rustc, and run it that way with `--native`.
 - **The game's types come from bindings.** A mod doesn't declare the game's components. It uses them by name or imports them from `crate`, and the compiler gets their definitions from the game's type registry.
 - **No crates.** A mod can't depend on crates from crates.io or link native code. Everything it can reach is the language, its prelude and what the game exposes.
-- **Panics don't unwind.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going.
+- **A failure stops one mod.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going. Inside the mod, a panic unwinds as in Rust: it drops what the functions it leaves hold, and `catch_unwind` catches it.
 - **Wrapping arithmetic.** Integer overflow wraps, as in Rust's release builds, rather than panicking as in debug builds.
 - **Canonical NaNs.** NaN values are canonicalized, which removes one source of differences between platforms.
 - **Planned extensions** that make a file invalid Rust: procedural macros that run sandboxed, and wider compile-time evaluation. They're opt-in. WebAssembly instructions don't need one: they're reached through Rust's primitive methods and `core::arch::wasm32`, as in Rust.

@@ -1209,6 +1209,30 @@ mod tests {
         assert_eq!(module, 2);
     }
 
+    /// Only functions that may panic register a cleanup for unwinding: a
+    /// module where nothing that holds a value to drop can panic has no
+    /// cleanups, nor the function that runs them.
+    #[test]
+    fn only_functions_that_may_panic_register_cleanups() {
+        let unwinder = |src: &str| {
+            let compiled = super::compile(src).unwrap();
+            wasmparser::Parser::new(0)
+                .parse_all(&compiled.wasm)
+                .filter_map(|p| match p.unwrap() {
+                    wasmparser::Payload::ExportSection(s) => Some(s),
+                    _ => None,
+                })
+                .flatten()
+                .any(|e| e.unwrap().name == "oxeon_unwind_run")
+        };
+        let holds =
+            "fn f(n: u32) -> usize { let s = String::with_capacity(n as usize); s.capacity() }";
+        assert!(!unwinder(holds));
+        let panics =
+            "fn f(v: Vec<u32>, i: usize) -> u32 { let s = String::new(); v[i] + s.len() as u32 }";
+        assert!(unwinder(panics));
+    }
+
     /// Mods only borrow-check their own code, so the prelude is checked here.
     #[test]
     fn the_prelude_type_checks_and_borrow_checks() {

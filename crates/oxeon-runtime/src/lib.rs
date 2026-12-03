@@ -34,6 +34,17 @@ pub const FUEL_GLOBAL: &str = "oxeon_fuel";
 /// grows down to address 0: below that (negative), it has overflowed.
 pub const STACK_GLOBAL: &str = "oxeon_stack";
 
+/// The exported `i32` global that is the list of cleanups a panic runs
+/// (the innermost function's entry, 0 when there's none), and the one
+/// that says a panic is running them.
+pub(crate) const UNWIND_GLOBAL: &str = "oxeon_unwind";
+pub(crate) const UNWINDING_GLOBAL: &str = "oxeon_unwinding";
+
+/// The exported function that runs the registered cleanups: what a panic
+/// calls, and the host after catching a trap Rust panics on (dividing by
+/// zero), whose frames are still there until it resets the stack.
+pub(crate) const UNWIND_EXPORT: &str = "oxeon_unwind_run";
+
 /// What an overflowing stack says.
 pub(crate) const STACK_OVERFLOW: &str =
     "stack overflow: the calls go too deep, or their values are too big";
@@ -447,10 +458,17 @@ impl HostCall {
 /// Whether a call that trapped inside `oxeon.catch` (`catch_unwind`) is
 /// caught: a panic (or a trap Rust panics on: dividing by zero, an
 /// overflow) is; running out of fuel or memory, a stack overflow, `exit`,
+/// a panic in a drop while a panic unwinds (`unwinding`: Rust aborts then)
 /// ... aren't, as Rust doesn't unwind from them either.
-pub(crate) fn catchable(panic_trap: bool, out_of_fuel: bool, calls: &[HostCall]) -> bool {
+pub(crate) fn catchable(
+    panic_trap: bool,
+    out_of_fuel: bool,
+    unwinding: bool,
+    calls: &[HostCall],
+) -> bool {
     panic_trap
         && !out_of_fuel
+        && !unwinding
         && HostCall::out_of_memory_in(calls).is_none()
         && HostCall::exit_in(calls).is_none()
 }

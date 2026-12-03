@@ -385,8 +385,19 @@ impl Emitter<'_, '_> {
                 if !passed {
                     return Err("catches a panic in a closure it can't pass to the host".to_owned());
                 }
+                // A panic in the closure unwinds what's in it, not what's
+                // around: the list of cleanups starts afresh.
+                let unwind = self.new_local(u32_s);
+                self.emit(I::GlobalGet(UNWIND));
+                self.emit(I::LocalSet(unwind));
+                self.emit(I::I32Const(0));
+                self.emit(I::GlobalSet(UNWIND));
                 self.argument(&args[0])?;
                 self.emit(I::Call(import));
+                self.emit(I::LocalGet(unwind));
+                self.emit(I::GlobalSet(UNWIND));
+                self.emit(I::I32Const(0));
+                self.emit(I::GlobalSet(UNWINDING));
                 // A panic left the stack where it was: back to this frame's.
                 let caught = self.new_local(u32_s);
                 self.emit(I::LocalSet(caught));

@@ -346,3 +346,34 @@ fn main() {
         |n| format!("{}\n", 105 * n),
     );
 }
+
+/// A caught panic gives back what the frames it left held: a loop that
+/// panics and catches it doesn't grow memory.
+#[test]
+fn caught_panics_give_back_what_they_held() {
+    let src = r#"
+fn work(n: u32) -> usize {
+    let buffer = vec![0u8; 4096];
+    let text = String::with_capacity(100);
+    if n % 2 == 0 {
+        panic!("even");
+    }
+    buffer.len() + text.capacity()
+}
+
+fn main() {
+    let mut caught = 0;
+    for i in 0..TURNS {
+        if std::panic::catch_unwind(|| work(i)).is_err() {
+            caught += 1;
+        }
+    }
+    println!("{caught}");
+}
+"#;
+    stays_flat(src, |turns| {
+        let mut out = "panicked at 6:9: even".repeat(turns.div_ceil(2) as usize);
+        out.push_str(&format!("{}\n", turns.div_ceil(2)));
+        out
+    });
+}

@@ -1821,8 +1821,9 @@ pub mod std {
         use super::any::Any;
 
         /// Calls `f`: `Ok` of what it returns, or `Err` if it panicked. As
-        /// in Rust, what `f` did before it panicked stays, and the panic's
-        /// message is still logged. Running out of fuel or memory, or a
+        /// in Rust, what `f` did before it panicked stays, the panic's
+        /// message is still logged, and the functions the panic left drop
+        /// what they held. Running out of fuel or memory, or a
         /// stack overflow, isn't a panic: it stops the whole call, as such
         /// failures abort a Rust program.
         ///

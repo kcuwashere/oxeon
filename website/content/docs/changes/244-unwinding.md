@@ -1,0 +1,2 @@
+- **Panics unwind.** A panic drops what the functions it leaves hold (their variables, a `Vec`'s elements, a closure's captures), innermost first, up to the `catch_unwind` that catches it, as in Rust. A panic nothing catches drops what `main` holds before the program ends. Dividing by zero unwinds too.
+- A program that catches panics no longer leaks: each catch used to keep the memory its panicking functions held, and the text of a panic message without arguments.

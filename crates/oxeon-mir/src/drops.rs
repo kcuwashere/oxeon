@@ -321,6 +321,34 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             .map(|(_, f)| *f)
     };
     let span0 = body.blocks[0].terminator_span;
+    // Where a panic unwinding through the function goes: a drop of each
+    // flagged local, the last declared first, then on unwinding. Elaborated
+    // below like any other drop.
+    let mut unwinding: Vec<Local> = flags.keys().copied().collect();
+    unwinding.sort();
+    if !unwinding.is_empty() {
+        body.blocks.push(BlockData {
+            statements: Vec::new(),
+            info: Vec::new(),
+            terminator: Terminator::Resume,
+            terminator_span: span0,
+        });
+        let mut then = BasicBlock(body.blocks.len() as u32 - 1);
+        // (Built from its end: the first declared drops last.)
+        for local in unwinding {
+            body.blocks.push(BlockData {
+                statements: Vec::new(),
+                info: Vec::new(),
+                terminator: Terminator::Drop {
+                    place: Place::local(local),
+                    target: then,
+                },
+                terminator_span: span0,
+            });
+            then = BasicBlock(body.blocks.len() as u32 - 1);
+        }
+        body.cleanup = Some(then);
+    }
     // Flags start clear, but parameters', which hold their arguments.
     let mut start: Vec<Statement> = Vec::new();
     let mut start_info = Vec::new();
@@ -334,16 +362,17 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         }
     }
     // A drop of `place` when `flag` (its local's) is set (or always, with
-    // none), then on to
-    // `then`: the blocks it takes, added to the body. Dropping the whole
-    // local clears the flag; dropping a field's old value doesn't.
+    // none), then on to `then`: the blocks it takes, added to the body.
+    // With `clear`, the flag is cleared: what's dropped is gone, for the
+    // cleanup too (a whole local, or a field of what's left of one).
+    // Dropping a field's old value (`s.f = x`) keeps it.
     let add_drop = |body: &mut Body,
                     place: Place,
                     flag: Option<Local>,
                     then: BasicBlock,
-                    span: oxeon_diagnostics::Span|
+                    span: oxeon_diagnostics::Span,
+                    clear: bool|
      -> Terminator {
-        let whole = place.projection.is_empty();
         let ty = body.place_ty(&place);
         body.locals.push(LocalDecl {
             ty: Ty::Ref(true, Box::new(ty.clone())),
@@ -360,7 +389,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         });
         let unit = Local(body.locals.len() as u32 - 1);
         let mut statements = Vec::new();
-        if whole && let Some(flag) = flag {
+        if clear && let Some(flag) = flag {
             statements.push(set_flag(flag, false));
         }
         statements.push(Statement::Assign(Place::local(r), Rvalue::Ref(true, place)));
@@ -473,7 +502,8 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             });
             let cont = BasicBlock(body.blocks.len() as u32 - 1);
             let span = out_info.last().map_or(terminator_span, |s| s.span);
-            terminator = add_drop(body, place, flag, cont, span);
+            let whole = place.projection.is_empty();
+            terminator = add_drop(body, place, flag, cont, span, whole);
             body.blocks[i] = BlockData {
                 statements: out,
                 info: out_info,
@@ -533,7 +563,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                             name: name.clone(),
                             ty,
                         });
-                        let t = add_drop(body, field, Some(*flag), then, terminator_span);
+                        let t = add_drop(body, field, Some(*flag), then, terminator_span, true);
                         body.blocks.push(BlockData {
                             statements: Vec::new(),
                             info: Vec::new(),
@@ -544,7 +574,10 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                     }
                     Terminator::Goto(then)
                 }
-                (_, Some(&flag)) => add_drop(body, place, Some(flag), target, terminator_span),
+                (_, Some(&flag)) => {
+                    let whole = place.projection.is_empty();
+                    add_drop(body, place, Some(flag), target, terminator_span, whole)
+                }
                 (_, None) => Terminator::Goto(target),
             };
         }

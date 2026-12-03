@@ -32,6 +32,15 @@ impl Drop for Ticker {
     }
 }
 
+/// Whether a trap is one Rust panics on: a panic (`unreachable` after the
+/// `panic` call), dividing by zero, an overflowing division.
+fn panic_trap(trap: &Trap) -> bool {
+    matches!(
+        trap,
+        Trap::UnreachableCodeReached | Trap::IntegerDivisionByZero | Trap::IntegerOverflow
+    )
+}
+
 /// The epoch ticks a call may run for: its limit, rounded up, and one more
 /// since the first tick may come at once.
 fn deadline_ticks(limit: std::time::Duration) -> u64 {
@@ -451,6 +460,27 @@ impl ModInstance {
                 && self
                     .global_i32(crate::STACK_GLOBAL)
                     .is_some_and(|sp| sp < 0);
+            // A panic that nothing caught still runs the drops of the
+            // frames it leaves (a trap Rust panics on, here: a panic ran
+            // them already), as Rust unwinds out of `main`.
+            let unwinding = self.global_i32(crate::UNWINDING_GLOBAL) == Some(1);
+            let out_of_fuel = e.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel)
+                || self.global_i64(FUEL_GLOBAL).is_some_and(|f| f < 0);
+            if !overflowed
+                && crate::catchable(
+                    e.downcast_ref::<Trap>().is_some_and(panic_trap),
+                    out_of_fuel,
+                    unwinding,
+                    &self.store.data().calls,
+                )
+                && let Some(unwind) = self
+                    .instance
+                    .get_func(&mut self.store, crate::UNWIND_EXPORT)
+            {
+                let _ = unwind.call(&mut self.store, &[], &mut []);
+            }
+            self.set_global_i32(crate::UNWIND_GLOBAL, 0);
+            self.set_global_i32(crate::UNWINDING_GLOBAL, 0);
             if let Some(sp) = stack {
                 self.set_global_i32(crate::STACK_GLOBAL, sp);
             }
@@ -619,6 +649,9 @@ pub struct HostState {
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// The panic `catch` caught last: its site and arguments.
     caught: Option<crate::Caught>,
+    /// Where each caught panic's message without arguments was written,
+    /// in a module that keeps its memory.
+    static_messages: std::collections::HashMap<String, u32>,
     /// A program's operating system, through WASI; a mod's is `None`.
     #[cfg(feature = "wasi")]
     wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
@@ -842,7 +875,20 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
             let state = caller.data_mut();
             let caught = state.caught.take();
             let (text, formatted) = crate::caught_message(&state.format_sites, caught);
-            let ptr = write_heap(&mut caller, text.as_bytes())?;
+            // A message without arguments is a `&'static str`, never
+            // freed: in a module that keeps its memory (the free-list
+            // allocator), each is written once, however often it's caught.
+            let interned = !formatted && caller.get_export(crate::ALLOC_EXPORT).is_some();
+            let ptr = match caller.data().static_messages.get(&text) {
+                Some(&ptr) if interned => ptr,
+                _ => {
+                    let ptr = write_heap(&mut caller, text.as_bytes())?;
+                    if interned {
+                        caller.data_mut().static_messages.insert(text.clone(), ptr);
+                    }
+                    ptr
+                }
+            };
             Ok(crate::panic_message_bits(ptr, text.len(), formatted) as i64)
         },
     )?;
@@ -907,22 +953,29 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 .get_export(FUEL_GLOBAL)
                 .and_then(|g| g.into_global())
                 .and_then(|g| g.get(&mut caller).i64());
-            let state = caller.data_mut();
+            let unwinding = caller
+                .get_export(crate::UNWINDING_GLOBAL)
+                .and_then(|g| g.into_global())
+                .and_then(|g| g.get(&mut caller).i32())
+                == Some(1);
             let trap = e.downcast_ref::<Trap>();
             if !crate::catchable(
-                trap.is_some_and(|t| {
-                    matches!(
-                        t,
-                        Trap::UnreachableCodeReached
-                            | Trap::IntegerDivisionByZero
-                            | Trap::IntegerOverflow
-                    )
-                }),
+                trap.is_some_and(panic_trap),
                 trap == Some(&Trap::OutOfFuel) || fuel_left.is_some_and(|f| f < 0),
-                &state.calls[start..],
+                unwinding,
+                &caller.data().calls[start..],
             ) {
                 return Err(e);
             }
+            // The drops in the closure's frames that are still to run (a
+            // trap's: a panic ran them already).
+            if let Some(unwind) = caller
+                .get_export(crate::UNWIND_EXPORT)
+                .and_then(|e| e.into_func())
+            {
+                unwind.typed::<(), ()>(&caller)?.call(&mut caller, ())?;
+            }
+            let state = caller.data_mut();
             state.log_args.clear();
             state.saved_log_args.truncate(saved);
             let raw = match trap {

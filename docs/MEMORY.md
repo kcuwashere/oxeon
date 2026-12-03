@@ -37,9 +37,12 @@ How Oxeon comes to free memory and run destructors as Rust does: drop elaboratio
   - A variable that's moved on only some paths (`if c { consume(x) }`) gets a flag, set when it's initialized and cleared when it's moved.
   - The drop at the end of the scope checks the flag.
   - The borrow checker already works out, at each point, which places may be moved. Elaboration uses the same dataflow, so a flag is only added where a place is maybe-moved, not everywhere.
-- **Panics.** Oxeon panics don't unwind, so drops don't run on a panic (as Rust with `panic = "abort"`). For mods, the arena frees everything anyway.
-  - `catch_unwind` already restores the stack. Values in the frames it skips aren't dropped, which is a documented difference from Rust.
-  - Unwinding with landing pads may come later; it isn't needed for memory.
+- **Panics unwind.** A panic drops what the frames it leaves hold, innermost first, up to the `catch_unwind` that catches it (or out of `main`), as in Rust. Without WebAssembly's exceptions:
+  - Drop elaboration gives each function with drop flags a cleanup: a `Drop` of each flagged local, the last declared first, ending in `Resume`. Code generation makes it a function of its own, which reads the function's frame.
+  - A function that may panic (it panics, divides, calls one that may, or calls through a pointer) puts an entry `(next, its cleanup's table slot)` in its frame on entry, linked from the global `oxeon_unwind`, and takes it off before it returns. It writes its drop flags to the frame too, for the cleanup. A function that can't panic does neither.
+  - A panic calls the unwinder (`oxeon_unwind_run`), which takes each entry off the list and calls its cleanup, then traps as before. `catch_unwind` starts the list afresh around its closure. The host calls the unwinder after catching a trap Rust panics on (dividing by zero), whose frames are still there until it resets the stack.
+  - A panic in a cleanup doesn't unwind again and isn't caught (Rust aborts). Running out of fuel or memory and stack overflows don't unwind.
+  - Why not WebAssembly's exceptions (`try_table`)? Measured on the reference programs, they made modules 4–9% larger against 9–21%, but Cranelift spills every value live across a call that may throw (it treats such calls as clobbering every register), which made the long-running service 10% slower against 1%, and the runner needed Wasmtime's garbage collector (+282 KB). Registered cleanups cost about 1.2 ns a call of a function that registers one (4% in a loop of nothing else).
 
 ## 2. `Drop` impls
 
@@ -92,5 +95,4 @@ How Oxeon comes to free memory and run destructors as Rust does: drop elaboratio
 
 ## Open questions
 
-- Whether `catch_unwind` should run the drops of the frames it skips, as Rust does. That needs landing pads in code generation: more code at every call that can panic.
 - Whether mods should ever use the free-list allocator, for a mod that builds large temporary structures in one call. The arena with "free the last block" may be enough; measure first.

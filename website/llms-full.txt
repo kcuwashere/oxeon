@@ -166,7 +166,7 @@ The [examples](https://oxeon.dev/examples/) show what code using these features 
 - **A subset of Rust.** Oxeon's syntax is a strict subset of Rust's. A mod that imports Bevy's names (`use bevy::prelude::*;`) and the game's types (`use crate::Health;`) is also a Rust module of the game: the example games compile each of their mods with rustc, and run it that way with `--native`.
 - **The game's types come from bindings.** A mod doesn't declare the game's components. It uses them by name or imports them from `crate`, and the compiler gets their definitions from the game's type registry.
 - **No crates.** A mod can't depend on crates from crates.io or link native code. Everything it can reach is the language, its prelude and what the game exposes.
-- **Panics don't unwind.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going.
+- **A failure stops one mod.** A panic, a trap or running out of fuel stops that one mod, and the game keeps going. Inside the mod, a panic unwinds as in Rust: it drops what the functions it leaves hold, and `catch_unwind` catches it.
 - **Wrapping arithmetic.** Integer overflow wraps, as in Rust's release builds, rather than panicking as in debug builds.
 - **Canonical NaNs.** NaN values are canonicalized, which removes one source of differences between platforms.
 - **Planned extensions** that make a file invalid Rust: procedural macros that run sandboxed, and wider compile-time evaluation. They're opt-in. WebAssembly instructions don't need one: they're reached through Rust's primitive methods and `core::arch::wasm32`, as in Rust.
@@ -1130,7 +1130,6 @@ fn main() {
 Different from Rust, for now:
 
 - A value partly moved out of (`let n = s.name;`) has its other fields dropped at the end of its scope, in order, as in Rust. A type that implements `Drop` can't be moved out of in part (E0509). `x.drop()` isn't allowed (E0040: `drop(x)` is), a `Copy` type can't implement `Drop` (E0184), and a `Drop` impl is for every instance of its type (E0366) with the type's own bounds (E0367).
-- A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
 
 ### In systems
 
@@ -1592,7 +1591,7 @@ for t in &things {
 
 ### Panics
 
-`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, and the panic's message is still logged. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. The payload is the panic's message, as in Rust: a `&'static str` for a message without arguments (`panic!("boom")`, `unwrap` on `None`, dividing by zero), a `String` for one with them (`panic!("bad {n}")`, an index out of bounds). `resume_unwind(payload)` panics again with it. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`.
+`std::panic::catch_unwind(|| ..)` runs a closure and catches a panic in it: `Ok` of what it returns, or `Err` with the panic's payload, a `Box<dyn Any + Send>`. As in Rust, what the closure did before it panicked stays, the panic's message is still logged, and the panic unwinds: the functions it leaves drop what they hold, innermost first, up to the `catch_unwind` (a panic nothing catches drops what `main` holds too, then ends the program). A panic in a `Drop` while a panic unwinds isn't caught: Rust aborts then. Running out of fuel or memory, or a stack overflow, isn't a panic and isn't caught: Rust aborts on those. The payload is the panic's message, as in Rust: a `&'static str` for a message without arguments (`panic!("boom")`, `unwrap` on `None`, dividing by zero), a `String` for one with them (`panic!("bad {n}")`, an index out of bounds). `resume_unwind(payload)` panics again with it. `AssertUnwindSafe(|| ..)` is accepted, and Oxeon doesn't check `UnwindSafe`.
 
 ```rust
 let v: Vec<f32> = Vec::new();
@@ -2627,6 +2626,8 @@ Merged, not yet released:
 - A new reference program, `examples/programs/service`: a service that ticks, keeps its clients and jobs in `Rc`, `Weak` and `RefCell`, and moves 198 MB through 4 MiB in 40,000 ticks, printing what rustc's build prints.
 - `oxeon fmt` puts a format macro's arguments on one line only when each is simple (a name, a literal, a field), and doesn't join a short root to its chain after `x = `, as rustfmt does.
 - In the editor, **Run test** above each `#[test]` in a package's files runs that test alone with `oxeon test` (an `#[ignore]`d one too), and **Run tests** above a module runs its tests. In VS Code, **Oxeon: Test Package** runs them all.
+- **Panics unwind.** A panic drops what the functions it leaves hold (their variables, a `Vec`'s elements, a closure's captures), innermost first, up to the `catch_unwind` that catches it, as in Rust. A panic nothing catches drops what `main` holds before the program ends. Dividing by zero unwinds too.
+- A program that catches panics no longer leaks: each catch used to keep the memory its panicking functions held, and the text of a panic message without arguments.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6151,7 +6152,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 ### Structs and traits
 
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
-- **`Drop` runs as in Rust, with gaps.** A panic doesn't run drops (as with `panic = "abort"`), and a closure in a `Box<dyn Fn>` doesn't drop what it captured. Collections drop their elements, and a `Box<dyn Trait>` its value.
+- **`Drop` runs as in Rust, with a gap.** A closure in a `Box<dyn Fn>` doesn't drop what it captured. Collections drop their elements, a `Box<dyn Trait>` its value, and a panic drops what the functions it leaves hold, as in Rust.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
 - **`impl Trait` works in arguments and returns** (`f: impl Fn(i32) -> i32`, `-> impl Iterator<Item = u32>`), as do blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types.
 

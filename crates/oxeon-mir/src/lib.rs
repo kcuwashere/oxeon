@@ -388,6 +388,10 @@ pub struct Body {
     pub dead: Vec<(Local, BasicBlock, usize, Span)>,
     /// The function this is the body of, when it's a named one.
     pub def: Option<DefId>,
+    /// Where a panic unwinding through this function goes: blocks that drop
+    /// what the function still holds, then [`Terminator::Resume`]. Drop
+    /// elaboration adds them.
+    pub cleanup: Option<BasicBlock>,
 }
 
 #[derive(Debug, Clone)]
@@ -741,6 +745,8 @@ pub enum Terminator {
     /// Returns the value in `_0`.
     Return,
     Unreachable,
+    /// Goes on unwinding the panic that reached the function's cleanup.
+    Resume,
 }
 
 impl Terminator {
@@ -776,7 +782,7 @@ impl Terminator {
                 vec![*target]
             }
             Terminator::Drop { target, .. } => vec![*target],
-            Terminator::Return | Terminator::Unreachable => Vec::new(),
+            Terminator::Return | Terminator::Unreachable | Terminator::Resume => Vec::new(),
         }
     }
 }

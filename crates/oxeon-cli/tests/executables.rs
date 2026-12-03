@@ -144,6 +144,27 @@ fn main() {
 /// A `[run]` frame: some work and a line each. A frame uses about 420,000
 /// fuel, so the `frames` case's three only fit their 1,000,000 because each
 /// frame gets its own.
+const UNWIND: &str = r#"struct Bye(&'static str);
+
+impl Drop for Bye {
+    fn drop(&mut self) {
+        println!("bye {}", self.0);
+    }
+}
+
+fn deeper(v: &[u32]) -> u32 {
+    let _d = Bye("deeper");
+    v[3]
+}
+
+fn main() {
+    let _m = Bye("main");
+    println!("start");
+    let v = Vec::new();
+    println!("{}", deeper(&v));
+}
+"#;
+
 const FRAMES: &str = r#"fn main() {
     println!("main isn't called");
 }
@@ -234,6 +255,9 @@ const CASES: &[(&str, &str, &str, &[(&str, &str)], &[&str], &str)] = &[
         "",
     ),
     ("long-running", "fuel = \"unlimited\"\n", LONG, &[], &[], ""),
+    // A panic nothing catches still drops what the frames held, then ends
+    // the program with 101, as Rust's.
+    ("unwind", "", UNWIND, &[], &[], ""),
     // `[run]`: three frames, 200 a second, each with its own fuel.
     (
         "frames",
@@ -314,6 +338,14 @@ fn expected(name: &str, (code, out, err): &Ran) {
             (&Some(1), "before\n", "Error: \"no\"\n")
         ),
         "long-running" => assert_eq!((code, out.as_str()), (&Some(0), "88890\n"), "{err}"),
+        "unwind" => {
+            assert_eq!(
+                (code, out.as_str()),
+                (&Some(101), "start\nbye deeper\nbye main\n"),
+                "{err}"
+            );
+            assert!(err.contains("index out of bounds"), "{err}");
+        }
         "frames" => assert_eq!(
             (code, out.as_str()),
             (

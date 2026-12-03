@@ -97,7 +97,6 @@ fn main() {
 Different from Rust, for now:
 
 - A value partly moved out of (`let n = s.name;`) has its other fields dropped at the end of its scope, in order, as in Rust. A type that implements `Drop` can't be moved out of in part (E0509). `x.drop()` isn't allowed (E0040: `drop(x)` is), a `Copy` type can't implement `Drop` (E0184), and a `Drop` impl is for every instance of its type (E0366) with the type's own bounds (E0367).
-- A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
 
 ## In systems
 
