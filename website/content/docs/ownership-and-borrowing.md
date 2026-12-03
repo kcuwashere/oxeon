@@ -71,11 +71,11 @@ The borrow checker reports, with the place in the code:
 
 ## Box
 
-`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside.
+`Box<T>` owns a value on the heap, and `Box<dyn Trait>` owns a value of any type that implements the trait. A box moves like a value; `*b` reaches what's inside. Dropping a box drops its value (a `Box<dyn Trait>`'s through its method table) and frees its block.
 
 ## Drop
 
-`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
+`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement, a `let`'s too (`let n = cell.borrow().len();` lets go of the borrow there), except one Rust keeps as long as the variable: what `&` borrows in the value (`let s = &make();`, `Some(&make())`, through tuples, blocks, `if` and `match`). Borrowing a temporary past its statement is an error (E0716), as in Rust. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
 
 ```oxeon
 struct Noisy(&'static str);
@@ -98,7 +98,6 @@ Different from Rust, for now:
 
 - A value partly moved out of (`let n = s.name;`) has its other fields dropped at the end of its scope, in order, as in Rust. A type that implements `Drop` can't be moved out of in part (E0509). `x.drop()` isn't allowed (E0040: `drop(x)` is), a `Copy` type can't implement `Drop` (E0184), and a `Drop` impl is for every instance of its type (E0366) with the type's own bounds (E0367).
 - A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
-- `HashMap` and `HashSet` don't drop their entries yet. `Vec`, `VecDeque` and `BTreeMap` drop their elements as Rust's do.
 
 ## In systems
 

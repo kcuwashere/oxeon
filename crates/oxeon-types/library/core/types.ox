@@ -32,6 +32,13 @@ pub fn __host_alloc(size: usize) -> usize {
 pub fn __box_free<T>(ptr: usize) {
     __free(ptr, __size_of::<T>(), __align_of::<T>());
 }
+/// Drops the `T` at `ptr`, then gives back its block: slot 0 of the method
+/// table of a `T` as a `dyn Trait`, which dropping a `Box<dyn Trait>` calls.
+#[lang = "dyn_box_drop"]
+pub fn __dyn_box_drop<T>(ptr: usize) {
+    drop_in_place(__mut::<T>(ptr));
+    __free(ptr, __size_of::<T>(), __align_of::<T>());
+}
 /// `drop_in_place`'s body, made for each type by the compiler.
 #[intrinsic]
 pub fn __drop_glue<T>(to_drop: &mut T);

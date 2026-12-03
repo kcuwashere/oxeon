@@ -70,6 +70,25 @@ fn a_borrow_cant_outlive_its_variable() {
     assert_eq!(e, ["`s` does not live long enough"]);
 }
 
+/// A `let`'s temporaries are dropped at its end, so a borrow of one
+/// can't outlive the statement (E0716); `&make()` and the like are kept
+/// as long as the variable, as Rust keeps them.
+#[test]
+fn a_borrow_cant_outlive_a_temporary() {
+    let e = errors("fn main() { let x = String::from(\"abc\").as_str(); println!(\"{}\", x); }\n");
+    assert_eq!(e, ["temporary value dropped while borrowed"]);
+    let src = "fn main() {\n\
+                   let a: &str = &String::from(\"a\");\n\
+                   let b = &String::from(\"bc\")[1..];\n\
+                   let c = (&String::from(\"c\"), 1);\n\
+                   let d = Some(&String::from(\"d\"));\n\
+                   let e = if a.len() > 0 { &String::from(\"e\") } else { &String::from(\"f\") };\n\
+                   let n = String::from(\"xyz\").as_str().len();\n\
+                   println!(\"{} {} {} {:?} {} {}\", a, b, c.0, d, e, n);\n\
+               }\n";
+    assert_eq!(run(src), "a c c Some(\"d\") e 3\n");
+}
+
 /// `let x;` then one assignment on each path initializes it; a second one,
 /// or a use before one, is an error.
 #[test]

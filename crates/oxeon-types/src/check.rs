@@ -165,7 +165,9 @@ impl Ty {
     pub fn is_known(&self) -> bool {
         match self {
             Ty::Unknown | Ty::Infer(_) => false,
-            Ty::Tuple(ts) | Ty::Adt(_, ts) => ts.iter().all(Ty::is_known),
+            Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts) | Ty::Closure(_, ts) => {
+                ts.iter().all(Ty::is_known)
+            }
             Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
                 t.is_known()
@@ -1185,6 +1187,9 @@ struct FnCx<'t, 'a> {
     explicit_self: Option<Ty>,
     /// The trait's arguments for a `T::f(..)` call through a bound.
     explicit_trait_args: Vec<Ty>,
+    /// `W::<u8>::make()`: the type the path names, with its arguments,
+    /// which the impl's `Self` must be. For this call only.
+    explicit_owner: Option<Ty>,
     /// The expected element type of the `vec![..]` being checked, when it's
     /// a pointer to a trait object.
     vec_elements: Option<Ty>,

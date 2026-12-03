@@ -1252,7 +1252,13 @@ impl Emitter<'_, '_> {
         // The slot: the table's start for this type, plus the method.
         self.emit(I::LocalGet(fat));
         self.load(POINTER, fat_offset + 4);
-        self.emit(I::I32Const(method as i32));
+        // (Slot 0 drops a boxed one; the methods follow.)
+        let slot = if method == oxeon_mir::DYN_DROP {
+            0
+        } else {
+            method + 1
+        };
+        self.emit(I::I32Const(slot as i32));
         self.emit(I::I32Add);
         let type_index = self.calls.borrow_mut().indirect_type(params, results);
         self.emit(I::CallIndirect {
