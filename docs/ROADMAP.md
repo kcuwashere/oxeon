@@ -55,6 +55,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Lifetimes in function bodies: a result can't borrow a parameter its lifetime doesn't name; borrows stored through `&mut` arguments (`v.push(&s)`); E0106 for a missing lifetime
 - [x] Drop elaboration: `Drop` in MIR at scope ends, `break`/`continue`/`return`/`?`, temporaries and reassignments, with drop flags; `Drop` impls run (then fields'), through `Box` and enums; `drop`, `mem::forget`, `ptr::drop_in_place` ([MEMORY.md](MEMORY.md))
 - [x] Drops: the rest of a partly moved value, and Rust's errors for `Drop` (E0040 calling `drop` directly, E0184 `Copy` and `Drop`, E0366, E0367, E0509)
+- [x] A `let`'s temporaries dropped at the statement's end (`let n = cell.borrow().len();` lets go of the borrow), except those Rust extends (`&make()`, through tuples, constructors, blocks, `if`, `match` and `ref` patterns); E0716 for a borrow of one used after
 - [x] Diagnostics: per-function stages (type errors elsewhere don't hide borrow errors), and borrow checking for functions code generation can't compile yet ([DIAGNOSTICS.md](DIAGNOSTICS.md))
 - [x] Diagnostics: labels at the cause (where a type was expected, the function's definition, where a value moved or was borrowed, where a borrow is used later); follow-on errors not reported (unknown types absorb them)
 - [x] Diagnostics: fixes for the common mistakes (`.to_string()`, `&`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
@@ -275,6 +276,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
 - [x] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`; `str` compares with `OsStr` and `OsString` both ways
 - [ ] Calling a `Box<dyn Fn>` a function returned (`f()()`)
+- [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)

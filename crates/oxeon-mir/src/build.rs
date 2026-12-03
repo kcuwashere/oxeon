@@ -382,6 +382,10 @@ struct Builder<'a> {
     uninit: Vec<(Local, BasicBlock, usize)>,
     /// The variables declared in each open scope, alongside `drop_scopes`.
     live_scopes: Vec<Vec<Local>>,
+    /// The expressions in a `let`'s initializer whose temporaries live as
+    /// long as its variable (`let r = &make();`), and the drop scope they
+    /// go in ([`Builder::extend_temporaries`]).
+    extended: HashMap<Span, usize>,
     /// Where variables' scopes ended ([`Body::dead`]).
     dead: Vec<(Local, BasicBlock, usize, Span)>,
     vars: HashMap<DefId, Local>,
@@ -432,6 +436,7 @@ impl<'a> Builder<'a> {
             current: BasicBlock::ENTRY,
             uninit: Vec::new(),
             live_scopes: vec![Vec::new()],
+            extended: HashMap::default(),
             dead: Vec::new(),
             vars: HashMap::default(),
             loops: Vec::new(),

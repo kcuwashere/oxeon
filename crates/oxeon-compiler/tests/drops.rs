@@ -492,3 +492,104 @@ fn drop_errors() {
         ["cannot move out of `n.0`: `N` implements the `Drop` trait"]
     );
 }
+
+/// A `let`'s temporaries are dropped at the statement's end (so
+/// `let n = cell.borrow().len();` lets go of the borrow), but for those
+/// Rust keeps as long as the variable: what `&` borrows, through tuples,
+/// arrays, constructors, blocks, `if` and `match`, and a `ref` pattern's
+/// value.
+#[test]
+fn let_temporaries_end_with_the_statement() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn mk(s: &'static str) -> (D, D) { (D(s), D("pair2")) }
+fn len(d: &D) -> usize { d.0.len() }
+fn main() {
+    let (_a, _) = (D("a1"), D("a2"));
+    println!("1");
+    let (ref _b, _) = mk("b");
+    println!("2");
+    let _ = D("wild");
+    println!("3");
+    let _ = &D("wildref");
+    println!("4");
+    let n = len(&D("arg"));
+    println!("5 {n}");
+    let Some(_c) = Some(len(&D("else"))) else { return };
+    println!("6");
+    let _t = (D("t1"), len(&D("t2")));
+    println!("end");
+}
+"#),
+        concat!(
+            "drop a2\n",
+            "1\n",
+            "2\n",
+            "drop wild\n",
+            "3\n",
+            "4\n",
+            "drop arg\n",
+            "5 3\n",
+            "drop else\n",
+            "6\n",
+            "drop t2\n",
+            "end\n",
+            "drop t1\n",
+            "drop wildref\n",
+            "drop b\n",
+            "drop pair2\n",
+            "drop a1\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn id<T>(x: T) -> T { x }
+struct W<'a>(&'a D);
+fn main() {
+    let c = true;
+    let _a = &D("ref");
+    let _b = (&D("tuple"), 1);
+    let _c = Some(&D("some"));
+    let _d = W(&D("tuplestruct"));
+    let _e = if c { &D("if") } else { &D("else") };
+    let _f = { &D("block") };
+    let _g = match c { true => &D("match"), false => &D("m2") };
+    let _h = id(&D("call")).0.len();
+    let _i = [&D("array")];
+    let _j = &D("refident").0;
+    let _k = &id(D("callref"));
+    println!("end");
+}
+"#),
+        concat!(
+            "drop call\n",
+            "end\n",
+            "drop callref\n",
+            "drop refident\n",
+            "drop array\n",
+            "drop match\n",
+            "drop block\n",
+            "drop if\n",
+            "drop tuplestruct\n",
+            "drop some\n",
+            "drop tuple\n",
+            "drop ref\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+use std::cell::RefCell;
+fn main() {
+    let c = RefCell::new(vec![1, 2]);
+    let n = c.borrow().len();
+    c.borrow_mut().push(3);
+    println!("{} {}", n, c.borrow().len());
+}
+"#),
+        "2 3\n"
+    );
+}
