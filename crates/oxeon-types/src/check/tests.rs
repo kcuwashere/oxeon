@@ -259,6 +259,13 @@ fn every_example_type_checks_without_errors() {
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
+            // The reference programs use the standard library (`to_string`
+            // on a `Display` type comes from `alloc`), which this check
+            // leaves out: `oxeon-cli`'s `tests/programs.rs` compiles them
+            // with it, and runs them against rustc's builds.
+            if path.ends_with("examples/programs") {
+                continue;
+            }
             if path.is_dir() {
                 dirs.push(path);
             } else if path.extension().is_some_and(|e| e == "ox") {

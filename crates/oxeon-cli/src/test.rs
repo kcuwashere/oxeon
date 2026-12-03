@@ -28,6 +28,47 @@ pub struct TestArgs {
     pub nocapture: bool,
 }
 
+/// Splits `oxeon test`'s arguments into the file and filter, and the test
+/// options among them (given after `--`, as `cargo test -- --ignored`
+/// passes them to the test harness), added to `tests`.
+pub fn harness_args(args: &[String], tests: &TestArgs) -> Result<(Vec<String>, TestArgs), String> {
+    let mut tests = tests.clone();
+    let mut rest = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--ignored" => tests.ignored = true,
+            "--include-ignored" => tests.include_ignored = true,
+            "--exact" => tests.exact = true,
+            "--nocapture" => tests.nocapture = true,
+            // Tests run one at a time: nothing to set.
+            "--test-threads" => {
+                args.next();
+            }
+            a if a.starts_with("--test-threads=") => {}
+            a if a.starts_with('-') && a.len() > 1 => {
+                return Err(format!(
+                    "unknown test option `{a}` (`oxeon help test` lists them)"
+                ));
+            }
+            _ => rest.push(arg.clone()),
+        }
+    }
+    if tests.ignored && tests.include_ignored {
+        return Err("`--ignored` and `--include-ignored` can't both be given".to_owned());
+    }
+    if rest.len() > 2 || (rest.len() == 2 && !rest[0].ends_with(".ox")) {
+        return Err(format!(
+            "expected a file and a filter at most, found {}",
+            rest.iter()
+                .map(|a| format!("`{a}`"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok((rest, tests))
+}
+
 /// How many tests did what.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Counts {
@@ -102,9 +143,15 @@ pub fn run(
             (Some(module), true) => one(&runtime, module, os, test, &sites, args.nocapture),
             (None, true) => unreachable!("loaded when there are tests"),
         };
+        // A test that runs and should panic says so, as libtest has it.
+        let shown = if test.should_panic.is_some() {
+            format!("{} - should panic", test.name)
+        } else {
+            test.name.clone()
+        };
         match verdict {
             Verdict::Ok => {
-                println!("test {} ... ok", test.name);
+                println!("test {shown} ... ok");
                 counts.passed += 1;
             }
             Verdict::Ignored(reason) => {
@@ -115,7 +162,7 @@ pub fn run(
                 counts.ignored += 1;
             }
             Verdict::Failed(output) => {
-                println!("test {} ... FAILED", test.name);
+                println!("test {shown} ... FAILED");
                 counts.failed += 1;
                 failures.push((&test.name, output));
             }

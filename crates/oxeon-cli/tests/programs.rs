@@ -251,3 +251,61 @@ fn the_todo_list_is_rust() {
         std::fs::read_to_string(native.join("data/todo.json")).unwrap()
     );
 }
+
+/// The test runs to compare: the arguments after `--`, as `cargo test`
+/// passes them to the test harness and `oxeon test` takes them.
+const TEST_RUNS: &[&[&str]] = &[
+    &[],
+    &["--include-ignored"],
+    &["--ignored"],
+    &["caret"],
+    &["tests::bumps", "--exact"],
+];
+
+/// `finished in 0.02s` says how long it took, which differs.
+fn untimed(text: &str) -> String {
+    text.lines()
+        .map(|l| match l.find("; finished in ") {
+            Some(at) => &l[..at],
+            None => l,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The library with tests (program 9): `oxeon test` runs its tests as
+/// `cargo test` runs the same source, and reports them the same, for each
+/// way of choosing them.
+#[test]
+fn the_library_tests_as_cargo_tests_it() {
+    // A copy, so neither tool writes into the source tree.
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("semver");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("src")).unwrap();
+    for file in ["Oxeon.toml", "Cargo.toml", "src/lib.ox"] {
+        std::fs::copy(programs().join("semver").join(file), dir.join(file)).unwrap();
+    }
+    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    let run = |cmd: &mut Command| {
+        let out = cmd.current_dir(&dir).output().expect("it runs");
+        (
+            untimed(&String::from_utf8_lossy(&out.stdout)),
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    for args in TEST_RUNS {
+        let (oxeon, oxeon_status, oxeon_err) =
+            run(Command::new(env!("CARGO_BIN_EXE_oxeon")).arg("test").arg("--").args(*args));
+        let (rust, rust_status, rust_err) = run(Command::new(&cargo)
+            .args(["test", "--lib", "--offline", "--target-dir"])
+            .arg(dir.join("target"))
+            .arg("--")
+            .arg("--test-threads=1")
+            .args(*args));
+        assert_eq!(rust_status, Some(0), "cargo test {args:?}: {rust_err}");
+        assert_eq!(oxeon_status, Some(0), "oxeon test {args:?}: {oxeon}{oxeon_err}");
+        assert_eq!(oxeon, rust, "oxeon test and cargo test {args:?} differ");
+        assert!(oxeon.contains("test result: ok."), "{oxeon}");
+    }
+}

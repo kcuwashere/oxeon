@@ -501,6 +501,7 @@ oxeon test lib.ox      # a file's tests
 - Each test runs in an instance of its own, in the package's sandbox (`[sandbox]`, and the same options as `oxeon run`). What it prints is shown only if it fails, unless `--nocapture` is given.
 - A test fails when it panics or runs out of fuel or memory, and, if it returns `Result`, when it returns `Err`.
 - `#[should_panic]` expects a panic, whose message contains `expected` if it's given. `#[ignore]` (or `#[ignore = "why"]`) skips a test; `--ignored` runs only those, `--include-ignored` all of them.
+- The options can also come after `--`, as `cargo test -- --include-ignored` passes them to the test harness; `--test-threads` is accepted there, and tests run one at a time.
 - The exit status is 101 if any test fails. Only the package's own tests run, not its dependencies'.
 
 ### Modules in files
@@ -2548,6 +2549,12 @@ Merged, not yet released:
 - `oxeon build` puts programs on `oxeon-standalone`, a runner without the compiler (`cargo install oxeon-standalone`), with their code compiled ahead of time: executables are about 6 MB instead of 36 MB, and start without compiling (the to-do example: 2 ms instead of 19 ms). `--runner <path>` names the runner; without one installed, an executable is a copy of `oxeon`, as before.
 - `oxeon test` runs `#[test]` functions as `cargo test` does: each in an instance of its own in the sandbox, with `#[ignore]`, `#[should_panic(expected = "..")]`, tests that return `Result`, a name filter, `--exact`, `--ignored`, `--include-ignored` and `--nocapture`. What a test prints is shown only if it fails.
 - `#[cfg(test)]` items are compiled only for tests, and `#[cfg(not(test))]` ones only outside them, as in Rust (before, both were always compiled).
+- `|` patterns can bind variables: `Shape::Circle(r) | Shape::Square(r) => r`, with guards, moves and `ref` bindings, in `match`, `if let` and `let ... else`.
+- A range of a slice or a string is a place: `s[..n].trim()`, `v[1..4].sort()` and `v[2..].iter()` compile.
+- An element read out of a local array, such as `PARTS[i]` from a `const PARTS: [&str; 3]`, no longer counts as a borrow of the array: returning it is no longer refused.
+- `oxeon test` prints `test name - should panic ... ok` for `#[should_panic]` tests, as `cargo test` does, and takes its options after `--` too (`oxeon test -- --include-ignored`, `--test-threads=1`).
+- A new reference program, `examples/programs/semver`: a library with tests, whose `oxeon test` output is checked against `cargo test`'s on the same source.
+- `oxeon fmt` lays out a `|` pattern that doesn't fit as rustfmt does, one alternative per line starting with `|`, and puts an `if` or `match` after a binary operator on a line of its own (`a\n    && if c { .. }`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

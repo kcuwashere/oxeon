@@ -1,0 +1,13 @@
+# The same library for Cargo: `cargo test` runs the tests `oxeon test` runs
+# (crates/oxeon-cli/tests/programs.rs compares them).
+[package]
+name = "semver"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.ox"
+
+# Not a member of Oxeon's own workspace.
+[workspace]

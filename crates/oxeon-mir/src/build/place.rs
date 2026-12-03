@@ -46,6 +46,21 @@ impl Builder<'_> {
                 });
                 Ok(place)
             }
+            // `s[..n]` as a place (`s[..n].trim()` borrows it): the slice
+            // behind a reference to it.
+            ExprKind::Index { expr, index }
+                if matches!(index.kind, ExprKind::Range { .. })
+                    && self.deref_steps(e.span).is_none() =>
+            {
+                let mutable = self.writing;
+                let ty = Ty::Ref(mutable, Box::new(self.ty(e)?));
+                let r = self.range_slice(expr, index, mutable, ty.clone())?;
+                let t = self.temp(ty);
+                self.assign(Place::local(t), Rvalue::Use(r));
+                let mut place = Place::local(t);
+                place.projection.push(Projection::Deref);
+                Ok(place)
+            }
             ExprKind::Index { expr, index } => match self.deref_steps(e.span) {
                 // `cell.borrow()[0]`: the `Vec` it dereferences to.
                 Some(steps) => self.deref_index_place(expr, index, &steps),
