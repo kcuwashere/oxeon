@@ -716,6 +716,26 @@ mod tests {
     const CHARGE: &str = "(global.set $fuel (i64.sub (global.get $fuel) (i64.const 1)))
         (if (i64.lt_s (global.get $fuel) (i64.const 0)) (then unreachable))";
 
+    /// `format!` puts its text in a block from the module's allocator,
+    /// which is the module's own code and may call the host in turn.
+    #[test]
+    fn the_allocator_may_call_the_host() {
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let module = module(
+            &rt,
+            r#"(import "oxeon" "format" (func $format (param i32) (result i64)))
+               (import "oxeon" "spawn" (func $spawn (result i64)))
+               (memory (export "memory") 1 1)
+               (func (export "oxeon_alloc") (param i32) (result i32)
+                 (drop (call $spawn))
+                 i32.const 1024)
+               (func (export "run") (result i64) (call $format (i32.const 0)))"#,
+        );
+        let mut instance = rt.instantiate(&module).unwrap();
+        assert_eq!(instance.call("run", &[]).unwrap(), vec![Value::I64(1024)]);
+        assert_eq!(instance.take_host_calls().len(), 1);
+    }
+
     #[test]
     fn runs_an_export() {
         let rt = Runtime::new(RuntimeConfig::default()).unwrap();

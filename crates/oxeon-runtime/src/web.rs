@@ -475,29 +475,9 @@ impl HostState {
         true
     }
 
-    /// Puts `bytes` on the mod's heap (growing its memory if needed): their
-    /// address.
-    fn write_heap(&mut self, bytes: &[u8]) -> Option<u32> {
-        // A module with the free-list allocator gives the block, so the
-        // text can be freed with the rest.
-        if let Some(exports) = &self.exports
-            && let Ok(alloc) = Reflect::get(exports, &crate::ALLOC_EXPORT.into())
-            && let Ok(alloc) = alloc.dyn_into::<Function>()
-        {
-            let ptr = alloc
-                .call1(&JsValue::NULL, &JsValue::from(bytes.len() as u32))
-                .ok()?
-                .as_f64()? as u32;
-            let memory = self.memory.as_ref()?;
-            let end = ptr.checked_add(bytes.len() as u32)?;
-            if end > byte_len(memory) {
-                return None;
-            }
-            Uint8Array::new(&memory.buffer())
-                .subarray(ptr, end)
-                .copy_from(bytes);
-            return Some(ptr);
-        }
+    /// Puts `bytes` on the call's arena, past its heap pointer (growing the
+    /// memory if needed): their address.
+    fn write_arena(&mut self, bytes: &[u8]) -> Option<u32> {
         let memory = self.memory.as_ref()?;
         let heap = self.heap.as_ref()?;
         let top = heap.value().as_f64()? as u32;
@@ -535,6 +515,37 @@ impl HostState {
 /// The `oxeon` module mods import from, as JavaScript functions. Every
 /// function only records a [`HostCall`], so the mod can't reach the game
 /// (or the page) directly.
+/// Puts `bytes` on the mod's heap: their address. A module with the
+/// free-list allocator gives the block, so the text can be freed with the
+/// rest. The allocator is the module's code, which may call the host in
+/// turn (to report it's out of memory, say), so no borrow of the state is
+/// held while it runs.
+fn write_heap(s: &Rc<RefCell<HostState>>, bytes: &[u8]) -> Option<u32> {
+    let alloc = s
+        .borrow()
+        .exports
+        .as_ref()
+        .and_then(|exports| Reflect::get(exports, &crate::ALLOC_EXPORT.into()).ok())
+        .and_then(|alloc| alloc.dyn_into::<Function>().ok());
+    let Some(alloc) = alloc else {
+        return s.borrow_mut().write_arena(bytes);
+    };
+    let ptr = alloc
+        .call1(&JsValue::NULL, &JsValue::from(bytes.len() as u32))
+        .ok()?
+        .as_f64()? as u32;
+    let state = s.borrow();
+    let memory = state.memory.as_ref()?;
+    let end = ptr.checked_add(bytes.len() as u32)?;
+    if end > byte_len(memory) {
+        return None;
+    }
+    Uint8Array::new(&memory.buffer())
+        .subarray(ptr, end)
+        .copy_from(bytes);
+    Some(ptr)
+}
+
 fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     let oxeon = Object::new();
     let mut closures = Vec::new();
@@ -639,17 +650,22 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     add(
         "format",
         Closure::<dyn FnMut(u32) -> u64>::new(move |site| {
-            let mut state = s.borrow_mut();
-            let args = std::mem::take(&mut state.log_args);
-            let text = state
-                .format_sites
-                .get(site as usize)
-                .map(|pieces| oxeon_syntax::format::render(pieces, &args))
-                .unwrap_or_default();
-            match state.write_heap(text.as_bytes()) {
+            let text = {
+                let mut state = s.borrow_mut();
+                let args = std::mem::take(&mut state.log_args);
+                state
+                    .format_sites
+                    .get(site as usize)
+                    .map(|pieces| oxeon_syntax::format::render(pieces, &args))
+                    .unwrap_or_default()
+            };
+            match write_heap(&s, text.as_bytes()) {
                 Some(ptr) => ptr as u64 | (text.len() as u64) << 32,
                 None => {
-                    state.error = Some("`format!` couldn't store its text".to_owned());
+                    let mut state = s.borrow_mut();
+                    state
+                        .error
+                        .get_or_insert_with(|| "`format!` couldn't store its text".to_owned());
                     0
                 }
             }
@@ -660,13 +676,17 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     add(
         "panic_message",
         Closure::<dyn FnMut() -> u64>::new(move || {
-            let mut state = s.borrow_mut();
-            let caught = state.caught.take();
-            let (text, formatted) = crate::caught_message(&state.format_sites, caught);
-            match state.write_heap(text.as_bytes()) {
+            let (text, formatted) = {
+                let mut state = s.borrow_mut();
+                let caught = state.caught.take();
+                crate::caught_message(&state.format_sites, caught)
+            };
+            match write_heap(&s, text.as_bytes()) {
                 Some(ptr) => crate::panic_message_bits(ptr, text.len(), formatted),
                 None => {
-                    state.error = Some("a caught panic's message couldn't be stored".to_owned());
+                    s.borrow_mut().error.get_or_insert_with(|| {
+                        "a caught panic's message couldn't be stored".to_owned()
+                    });
                     0
                 }
             }
