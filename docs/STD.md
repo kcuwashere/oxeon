@@ -38,7 +38,7 @@ A survey (December 2026, Oxeon 0.0.10) ran 158 everyday uses of Rust's standard 
 The survey also found compiler gaps that stop library code:
 
 - `<T as Trait>::f` doesn't parse in an expression.
-- `impl Trait` returns aren't supported.
+- `impl Trait` works in parameters and returns.
 - Blanket impls work, but the library doesn't use them yet: `ToString` isn't given to every `Display` type, nor `Iterator` to `&mut I`.
 - `Drop` runs (MEMORY.md), and collections drop their elements and free their memory. An `Rc`'s value is dropped with the last `Rc`, but its block isn't freed (it lasts until the call ends, or for good under the free-list allocator); a closure in a `Box<dyn Fn>` doesn't drop what it captured.
 - An unknown method on a prelude type is only a note in a lone file (see [DIAGNOSTICS.md](DIAGNOSTICS.md)).
@@ -134,7 +134,6 @@ Four checks, so one mistake doesn't open a hole:
 - **Byte buffers:** `&[u8]`, `&mut [u8]` (done) and `Vec<u8>` for `Read::read` and `Write::write`.
 - **For the library's own APIs** (from the survey):
   - `<T as Trait>::f` in expressions;
-  - `impl Trait` in return position;
   - the library's blanket impls (`impl<T: Display> ToString for T`, `impl<I: Iterator> Iterator for &mut I`; the language has them);
   - a `Pattern` trait for `str`'s searches (`&str`, `char`, `&[char]`, closures);
   - `Any` with downcasting (done, and a caught panic's payload is its message).
@@ -163,7 +162,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - `from_utf8` with its error.
 8. **Collections** (done): `HashMap` and `HashSet`'s missing methods, set operations, then `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, written in Oxeon (`BTreeMap` as a sorted list for now).
 9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`** (done, but `<T as Default>::default()` and `Duration`'s `u128` methods).
-10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait`, blanket impls (done; next `ToString` for every `Display` type), `Drop`, `Any::downcast_ref`, `Deref`, `Rc`, `Cell` and `RefCell` (done).
+10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait` (done), blanket impls (done; next `ToString` for every `Display` type), `Drop`, `Any::downcast_ref`, `Deref`, `Rc`, `Cell` and `RefCell` (done).
 11. **Pure `std`** (done): `std::io`'s traits and types (`Read`, `Write`, `BufRead`, `Cursor`, `io::Error`).
 12. **A freeing allocator for programs.** Mods keep the per-call arena.
 13. **The operating system for programs (WASI):**

@@ -44,7 +44,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **The outside world:** no network or processes yet (STD.md's OS layer).
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
-  - `impl Trait`, `<T as Trait>::f` (blanket impls and `Box<dyn Error>` are done);
+  - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
   - `Rc`/`RefCell`, `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
 - **Distribution:**
@@ -102,7 +102,7 @@ Programs reach the OS through WASI (Preview 2, `wasmtime-wasi`), each part behin
 In the order the reference programs need them:
 
 1. Blanket impls and `Box<dyn Error>` with `?` (done), then `ToString` for every `Display` type (programs 3, 4).
-2. `impl Trait` in arguments and returns (iterator-heavy code, programs 2, 3).
+2. `impl Trait` in arguments and returns (iterator-heavy code, programs 2, 3) (done).
 3. `Rc`/`RefCell` (program 6).
 4. Lifetimes in signatures, checked (structs holding references, parsers).
 5. `macro_rules!` (programs that define their own `vec!`-like helpers), then derive macros for `serde`-like serialization written in Oxeon.

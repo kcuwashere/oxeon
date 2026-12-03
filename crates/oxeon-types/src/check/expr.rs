@@ -287,11 +287,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         self.dyn_fn_calls.push(e.span);
                         self.call_with(&params, ret, args, e.span)
                     }
-                    Ty::Closure(id, _) => {
-                        let (params, ret) = match self.closures.get(&id) {
-                            Some(info) => (info.params.clone(), info.ret.clone()),
-                            None => (Vec::new(), Ty::Unknown),
-                        };
+                    Ty::Closure(id, cargs) => {
+                        let (params, ret) = self
+                            .closure_signature(id, &cargs)
+                            .unwrap_or((Vec::new(), Ty::Unknown));
                         self.call_with(&params, ret, args, e.span)
                     }
                     Ty::Param(g) if self.t.fn_bounds.contains_key(&g) => {

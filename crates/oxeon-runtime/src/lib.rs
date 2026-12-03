@@ -30,6 +30,14 @@ pub use web::{LoadedModule, ModInstance, Runtime};
 /// traps when the count goes below zero.
 pub const FUEL_GLOBAL: &str = "oxeon_fuel";
 
+/// The exported `i32` global that is a module's stack pointer. Its stack
+/// grows down to address 0: below that (negative), it has overflowed.
+pub const STACK_GLOBAL: &str = "oxeon_stack";
+
+/// What an overflowing stack says.
+pub(crate) const STACK_OVERFLOW: &str =
+    "stack overflow: the calls go too deep, or their values are too big";
+
 /// The function a module with the free-list allocator exports, for the host
 /// to allocate in its memory (`size` in, address out). The host then never
 /// resets that module's heap.
@@ -532,7 +540,7 @@ pub(crate) fn trap_message(raw: &str) -> String {
     } else if has("integer overflow") || has("unrepresentable") {
         "attempt to divide with overflow".to_owned()
     } else if has("call stack") || has("stack size") || has("stack overflow") {
-        "stack overflow: the calls go too deep".to_owned()
+        STACK_OVERFLOW.to_owned()
     } else if has("out of bounds memory") || has("memory access out of bounds") {
         "out-of-bounds memory access".to_owned()
     } else {
@@ -715,6 +723,26 @@ mod tests {
     /// Charges one unit of fuel, as Oxeon's code generation does.
     const CHARGE: &str = "(global.set $fuel (i64.sub (global.get $fuel) (i64.const 1)))
         (if (i64.lt_s (global.get $fuel) (i64.const 0)) (then unreachable))";
+
+    /// `format!` puts its text in a block from the module's allocator,
+    /// which is the module's own code and may call the host in turn.
+    #[test]
+    fn the_allocator_may_call_the_host() {
+        let rt = Runtime::new(RuntimeConfig::default()).unwrap();
+        let module = module(
+            &rt,
+            r#"(import "oxeon" "format" (func $format (param i32) (result i64)))
+               (import "oxeon" "spawn" (func $spawn (result i64)))
+               (memory (export "memory") 1 1)
+               (func (export "oxeon_alloc") (param i32) (result i32)
+                 (drop (call $spawn))
+                 i32.const 1024)
+               (func (export "run") (result i64) (call $format (i32.const 0)))"#,
+        );
+        let mut instance = rt.instantiate(&module).unwrap();
+        assert_eq!(instance.call("run", &[]).unwrap(), vec![Value::I64(1024)]);
+        assert_eq!(instance.take_host_calls().len(), 1);
+    }
 
     #[test]
     fn runs_an_export() {

@@ -593,3 +593,88 @@ fn main() {
         "2 3\n"
     );
 }
+
+/// A `Box<dyn Trait>` drops its value and frees its block, through slot 0
+/// of its method table (`Box<dyn Error>` too, after printing it).
+#[test]
+fn a_boxed_dyn_value_is_dropped() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+trait T { fn hi(&self); }
+impl T for D { fn hi(&self) { println!("hi {}", self.0); } }
+struct Pair(D, D);
+impl T for Pair { fn hi(&self) { println!("pair {} {}", self.0 .0, self.1 .0); } }
+fn make(n: u8) -> Box<dyn T> { if n == 0 { Box::new(D("zero")) } else { Box::new(Pair(D("p1"), D("p2"))) } }
+fn main() {
+    let f: Box<dyn Fn()> = Box::new(|| println!("cap"));
+    f();
+    drop(f);
+    println!("after");
+    let t: Box<dyn T> = Box::new(D("obj"));
+    t.hi();
+    drop(t);
+    {
+        let v: Vec<Box<dyn T>> = vec![make(0), make(1)];
+        for x in &v { x.hi(); }
+        let r: &dyn T = &*v[0];
+        r.hi();
+        println!("vec end");
+    }
+    let mut s = String::new();
+    for i in 0..1000 {
+        let b: Box<dyn Fn() -> String> = Box::new(move || format!("{}", i));
+        s = b();
+    }
+    println!("{} end", s);
+}
+"#),
+        concat!(
+            "cap\n",
+            "after\n",
+            "hi obj\n",
+            "drop obj\n",
+            "hi zero\n",
+            "pair p1 p2\n",
+            "hi zero\n",
+            "vec end\n",
+            "drop zero\n",
+            "drop p1\n",
+            "drop p2\n",
+            "999 end\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+use std::error::Error;
+use std::fmt;
+#[derive(Debug)]
+struct MyErr(String);
+impl fmt::Display for MyErr { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "my {}", self.0) } }
+impl Error for MyErr {}
+impl Drop for MyErr { fn drop(&mut self) { println!("drop err {}", self.0); } }
+fn a(n: i32) -> Result<i32, Box<dyn Error>> { if n > 0 { return Err(Box::new(MyErr(n.to_string()))); } Ok(1) }
+fn b(s: &str) -> Result<i32, Box<dyn Error>> { let v: i32 = s.parse()?; Ok(v) }
+fn c() -> Result<(), Box<dyn Error>> { Err("plain text".into()) }
+fn main() {
+    match a(3) { Err(e) => println!("{}", e), Ok(_) => {} }
+    println!("after a");
+    println!("{:?}", b("x").is_err());
+    if let Err(e) = c() { println!("{}", e); }
+    for i in 0..3 { let _ = a(i); }
+    println!("end");
+}
+"#),
+        concat!(
+            "my 3\n",
+            "drop err 3\n",
+            "after a\n",
+            "true\n",
+            "plain text\n",
+            "drop err 1\n",
+            "drop err 2\n",
+            "end\n",
+        )
+    );
+}
