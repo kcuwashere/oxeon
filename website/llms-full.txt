@@ -1013,7 +1013,7 @@ The borrow checker reports, with the place in the code:
 
 ### Drop
 
-`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
+`impl Drop for T` runs code when a value goes away, where Rust runs it: at the end of its scope, in reverse order of declaration, then its fields' drops in order. A value that's moved isn't dropped where it was, only where it ends up; one moved on some paths only is dropped only if it's still there. Assigning to a variable (or a field) drops its old value first. `break`, `continue`, `return` and `?` drop what's in the scopes they leave, and a temporary is dropped at the end of its statement, a `let`'s too (`let n = cell.borrow().len();` lets go of the borrow there), except one Rust keeps as long as the variable: what `&` borrows in the value (`let s = &make();`, `Some(&make())`, through tuples, blocks, `if` and `match`). Borrowing a temporary past its statement is an error (E0716), as in Rust. `drop(x)` drops a value early, and `std::mem::forget(x)` never drops it.
 
 ```rust
 struct Noisy(&'static str);
@@ -1036,7 +1036,6 @@ Different from Rust, for now:
 
 - A value partly moved out of (`let n = s.name;`) has its other fields dropped at the end of its scope, in order, as in Rust. A type that implements `Drop` can't be moved out of in part (E0509). `x.drop()` isn't allowed (E0040: `drop(x)` is), a `Copy` type can't implement `Drop` (E0184), and a `Drop` impl is for every instance of its type (E0366) with the type's own bounds (E0367).
 - A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
-- `HashMap` and `HashSet` don't drop their entries yet. `Vec`, `VecDeque` and `BTreeMap` drop their elements as Rust's do.
 
 ### In systems
 
@@ -1249,13 +1248,13 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 173 everyday uses of Rust's standard library, **171 work** today. The test suite checks each one, so this table is always current:
+Of 176 everyday uses of Rust's standard library, **173 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 6 of 6 |
-| `Vec` and slices | 25 of 25 |
+| `Vec` and slices | 27 of 28 |
 | `str` | 18 of 18 |
 | `String` | 13 of 13 |
 | `char` | 6 of 6 |
@@ -2515,6 +2514,10 @@ Merged, not yet released:
 - `==` and `!=` between different types call your `impl PartialEq<U> for T` (`Meters(3.0) == Feet(9.84)`), as Rust's `PartialEq<Rhs>`; `os_str == "txt"` and `"txt" == os_str` work, as do `OsString` with `str`. A type with more than one `eq` gets the right one for each comparison.
 - `Vec` drops its elements when it's dropped, and `truncate`, `clear`, `retain`, `dedup`, `resize`, `fill`, `drain` and `into_iter` drop exactly the elements they don't hand out, as in Rust; so do `VecDeque` and `BTreeMap`, which keep theirs in a `Vec`. A `Vec<String>` now gives its strings' memory back.
 - `v[i] = x` and `*r = x` drop the old value first, as Rust does.
+- `HashMap` and `HashSet` drop their entries when they're dropped, and `remove`, `clear`, `retain`, `entry` and `into_iter` drop what they don't keep or hand out, in Rust's order. A map gives back its slots when it's dropped and the old ones when it grows.
+- A `let`'s temporaries are dropped at the end of the statement, as in Rust, not at the end of the block: `let n = cell.borrow().len();` no longer keeps the `RefCell` borrowed (a later `borrow_mut()` panicked). What Rust keeps as long as the variable (`let s = &make();`, `Some(&make())`, `&make()[..]`, through tuples, blocks, `if` and `match`, and a `ref` pattern's value) is kept too.
+- Borrowing a `let`'s temporary past its statement (`let s = String::from("a").as_str();`) is an error, E0716, as in Rust.
+- Type arguments on a type's path are the impl's: `W::<u8>::make()` makes a `W<u8>`, and `Vec::<u32>::with_capacity(4)` needs nothing else to know its type.
 - `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values are called, behind a `Box` or a reference: a returned one (`make_adder(2)(3)`), one in a `Vec` (`fs[i](x)`), a struct field (`(b.on_click)(..)`) or a `HashMap`. Before, `dyn Fn(A) -> R` lost its signature, and calling one didn't compile. A closure that doesn't fit the signature is an error.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).

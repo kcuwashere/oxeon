@@ -137,7 +137,19 @@ impl Builder<'_> {
         }
         let ty = self.ty(e)?;
         let v = self.expr(e)?;
-        let t = self.temp(ty);
+        let t = match self.extended.get(&e.span) {
+            // Dropped with the `let`'s variable, not at the statement's end.
+            Some(&depth) => {
+                let t = self.new_local_unscoped(ty.clone(), None);
+                if self.drop_cx().needs_drop(&ty, true)
+                    && let Some(scope) = self.drop_scopes.get_mut(depth)
+                {
+                    scope.push(t);
+                }
+                t
+            }
+            None => self.temp(ty),
+        };
         self.assign(Place::local(t), Rvalue::Use(v));
         Ok(Place::local(t))
     }
