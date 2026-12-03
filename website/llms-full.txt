@@ -1023,7 +1023,7 @@ Different from Rust, for now:
 
 - A value partly moved out of (`let n = s.name;`) has its other fields dropped at the end of its scope, in order, as in Rust. A type that implements `Drop` can't be moved out of in part (E0509). `x.drop()` isn't allowed (E0040: `drop(x)` is), a `Copy` type can't implement `Drop` (E0184), and a `Drop` impl is for every instance of its type (E0366) with the type's own bounds (E0367).
 - A panic doesn't unwind, so drops don't run then (as Rust with `panic = "abort"`).
-- `Vec`, `String`, `HashMap` and the other collections don't drop their elements yet. That comes with freeing their memory (see the [memory plan](https://github.com/kcuwashere/oxeon/blob/main/docs/MEMORY.md)).
+- `HashMap` and `HashSet` don't drop their entries yet. `Vec`, `VecDeque` and `BTreeMap` drop their elements as Rust's do.
 
 ### In systems
 
@@ -2500,6 +2500,8 @@ Merged, not yet released:
 - `{:?}` of text and of a `char` ignores the width and precision, as in Rust (`format!("{:>8?}", "a")` is `"a"`).
 - `Vec::reserve`, `Vec::reserve_exact`, `String::reserve` and `String::reserve_exact`; `push_str` and `repeat` copy their text at once, so they cost much less fuel.
 - `==` and `!=` between different types call your `impl PartialEq<U> for T` (`Meters(3.0) == Feet(9.84)`), as Rust's `PartialEq<Rhs>`; `os_str == "txt"` and `"txt" == os_str` work, as do `OsString` with `str`. A type with more than one `eq` gets the right one for each comparison.
+- `Vec` drops its elements when it's dropped, and `truncate`, `clear`, `retain`, `dedup`, `resize`, `fill`, `drain` and `into_iter` drop exactly the elements they don't hand out, as in Rust; so do `VecDeque` and `BTreeMap`, which keep theirs in a `Vec`. A `Vec<String>` now gives its strings' memory back.
+- `v[i] = x` and `*r = x` drop the old value first, as Rust does.
 - Long-running programs: `fuel = "unlimited"` in `[sandbox]` (or `oxeon run --fuel unlimited`) runs a program until it's done, and gives it memory from a free-list allocator that reuses what's freed in any order and is kept from call to call. The host puts text in such a program's memory through the same allocator (`oxeon_alloc`), so it's freed too. `fuel = 0` is refused. `--stats` shows "unlimited". Mods always have the game's limits.
 - **Breaking:** `oxeon_package::Sandbox::fuel` is an `Option<Fuel>` (`Fuel::Limit(n)` or `Fuel::Unlimited`).
 - Memory is given back: a `Vec` or `String` frees its buffer when it's dropped, a `Box` its block, and a growing `Vec` grows where it is. Under the per-call arena that mods and programs use, the last block given out is reused, so a loop that allocates and drops stays in the same memory (before, a loop making a 64 KiB `Vec` each turn ran out of memory after a thousand turns). `Vec`'s elements aren't dropped yet.

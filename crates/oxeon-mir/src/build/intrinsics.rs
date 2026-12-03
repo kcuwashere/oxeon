@@ -110,6 +110,12 @@ impl Builder<'_> {
             I::Copy => Intrinsic::Copy,
             I::Catch => Intrinsic::Catch(self.first_type_arg(span)),
             I::SizeOf => Intrinsic::SizeOf(self.first_type_arg(span)),
+            // Known now: the function is built for its type arguments.
+            I::NeedsDrop => {
+                let t = self.first_type_arg(span);
+                let needs = self.drop_cx().needs_drop(&t, self.checking);
+                return Ok(Self::int_const(Ty::Bool, u128::from(needs)));
+            }
             I::AlignOf => Intrinsic::AlignOf(self.first_type_arg(span)),
             I::ArrayBytes => Intrinsic::ArrayBytes(self.first_type_arg(span)),
             I::Write => Intrinsic::Write(self.first_type_arg(span)),
