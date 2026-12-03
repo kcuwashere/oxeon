@@ -923,7 +923,34 @@ fn fuel_costs_count_each_stretch() {
         I::I32Const(4), // function: 2
         I::Drop,
     ];
-    assert_eq!(emit::fuel_costs(&code), [2, 3, 1]);
+    assert_eq!(
+        emit::fuel_charges(&code),
+        [(None, 2), (Some(1), 3), (Some(4), 1)]
+    );
+}
+
+/// A long arm of an `if` charges on its own, when it runs: a loop's way
+/// out isn't charged on each turn.
+#[test]
+fn fuel_charges_long_arms_on_their_own() {
+    use wasm_encoder::{BlockType, Instruction as I};
+    let mut code = vec![
+        I::Loop(BlockType::Empty), // starts the loop
+        I::I32Const(1),            // loop: 1
+        I::If(BlockType::Empty),   // loop: 2; starts the arm
+        I::Br(1),                  // arm: 1 (short: the loop's)
+        I::Else,                   // starts the other arm
+    ];
+    // A long way out of the loop: 20 instructions.
+    for _ in 0..10 {
+        code.push(I::I32Const(0));
+        code.push(I::LocalSet(0));
+    }
+    code.extend([I::End, I::End]);
+    assert_eq!(
+        emit::fuel_charges(&code),
+        [(None, 0), (Some(0), 3), (Some(4), 20)]
+    );
 }
 
 /// `T::make(..)`: a trait's associated function through a generic bound,

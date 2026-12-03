@@ -238,8 +238,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A fuel budget per mod per frame, and epoch interruption for a wall-clock limit
 - [x] `__free` and `__realloc`: `Vec`, `String` and `Box` give their memory back when dropped, and a growing `Vec` grows in place; under the per-call arena, the last block given out is reused ([MEMORY.md](MEMORY.md) step 3)
 - [x] A free-list allocator for long-running programs (`fuel = "unlimited"`), chosen per module, which the host allocates through too; mods keep the per-call arena ([MEMORY.md](MEMORY.md) step 4)
+- [x] Fuel charged by what a loop's turn runs: a long arm of an `if` (a loop's way out among them) charges when it runs, not on each turn
 - [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
-- [ ] Fuel charged by what a loop's turn runs: the code after a loop is charged on each turn today (an upper bound)
 - [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
 - [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `format!` of text longer than 8 KiB (or a message of more than 4,096 parts) is cut off: the host formats it, and bounds what it's sent. Format text in the module instead, so `format!` makes what Rust makes

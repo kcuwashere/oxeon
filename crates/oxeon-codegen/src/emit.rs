@@ -282,10 +282,9 @@ impl Emitted {
     /// real indices of the indirect calls' types.
     pub fn finish(&self, imports: u32, indirect_types: &[u32]) -> Function {
         let mut f = Function::new_with_locals_types(self.locals.clone());
-        let costs = fuel_costs(&self.code);
-        let mut next_cost = costs.iter();
-        let mut charge = |f: &mut Function| {
-            let cost = *next_cost.next().expect("a cost for each charge");
+        let charges = fuel_charges(&self.code);
+        let mut next_charge = charges.iter().peekable();
+        let charge = |f: &mut Function, cost: u64| {
             for i in [
                 I::GlobalGet(FUEL),
                 I::I64Const(cost as i64),
@@ -301,8 +300,11 @@ impl Emitted {
                 f.instruction(&i);
             }
         };
-        charge(&mut f);
-        for i in &self.code {
+        if let Some(&&(None, cost)) = next_charge.peek() {
+            charge(&mut f, cost);
+            next_charge.next();
+        }
+        for (at, i) in self.code.iter().enumerate() {
             match i {
                 I::Call(x) if *x >= IMPORT_BASE => f.instruction(&I::Call(x - IMPORT_BASE)),
                 I::Call(x) => f.instruction(&I::Call(x + imports)),
@@ -315,8 +317,11 @@ impl Emitted {
                 }),
                 i => f.instruction(i),
             };
-            if matches!(i, I::Loop(_)) {
-                charge(&mut f);
+            if let Some(&&(Some(after), cost)) = next_charge.peek()
+                && after == at
+            {
+                charge(&mut f, cost);
+                next_charge.next();
             }
         }
         f.instruction(&I::End);
@@ -324,17 +329,38 @@ impl Emitted {
     }
 }
 
-/// What each stretch of code charges: the function's body (first), then
-/// each loop's body, in order. A stretch costs its instructions, not
-/// counting nested loops' bodies (they charge on their own), so the fuel
-/// roughly counts instructions run (both arms of an `if` count, so it's an
-/// upper bound).
-pub(crate) fn fuel_costs(code: &[I<'static>]) -> Vec<u64> {
-    let mut costs = vec![0u64];
-    // For each open block: the stretch it charges to.
-    let mut open: Vec<usize> = Vec::new();
-    for i in code {
-        let current = open.last().copied().unwrap_or(0);
+/// An arm of an `if` with fewer instructions than this is charged with the
+/// code around it (as if it always ran); a longer one charges on its own,
+/// when it runs.
+const OWN_CHARGE_MIN: u64 = 16;
+
+/// Where fuel is charged, and how much: after the instruction at the index
+/// given (`None`: at the function's start), in order. Each stretch of code
+/// charges its instructions when it starts: the function's body, each
+/// loop's body (on each turn), and each arm of an `if` that's long enough
+/// ([`OWN_CHARGE_MIN`]). A stretch doesn't count a nested one that charges
+/// on its own; short arms count with what's around them, both of them, so
+/// the fuel is an upper bound of the instructions run, close to it. Code
+/// after a loop or an `if` is the enclosing stretch's, charged once.
+pub(crate) fn fuel_charges(code: &[I<'static>]) -> Vec<(Option<usize>, u64)> {
+    struct Stretch {
+        at: Option<usize>,
+        parent: usize,
+        cost: u64,
+        /// A loop's body or the function's: charged on its own however
+        /// short.
+        always: bool,
+    }
+    let mut stretches = vec![Stretch {
+        at: None,
+        parent: 0,
+        cost: 0,
+        always: true,
+    }];
+    // For each open construct: the stretch it opened, if it opened one.
+    let mut open: Vec<Option<usize>> = Vec::new();
+    let current = |open: &[Option<usize>]| open.iter().rev().find_map(|s| *s).unwrap_or(0);
+    for (at, i) in code.iter().enumerate() {
         // Like Wasmtime's fuel: structure costs nothing.
         let free = matches!(
             i,
@@ -347,20 +373,50 @@ pub(crate) fn fuel_costs(code: &[I<'static>]) -> Vec<u64> {
                 | I::Unreachable
                 | I::Return
         );
-        costs[current] += u64::from(!free);
+        let here = current(&open);
+        stretches[here].cost += u64::from(!free);
+        let start = |stretches: &mut Vec<Stretch>, always: bool, parent: usize| {
+            stretches.push(Stretch {
+                at: Some(at),
+                parent,
+                cost: 0,
+                always,
+            });
+            Some(stretches.len() - 1)
+        };
         match i {
-            I::Loop(_) => {
-                costs.push(0);
-                open.push(costs.len() - 1);
+            I::Loop(_) => open.push(start(&mut stretches, true, here)),
+            I::If(_) => open.push(start(&mut stretches, false, here)),
+            I::Else => {
+                // The `if`'s arm ends; the `else` arm starts, in the same
+                // stretch the `if` is in.
+                if let Some(Some(arm)) = open.pop() {
+                    let parent = stretches[arm].parent;
+                    open.push(start(&mut stretches, false, parent));
+                }
             }
-            I::Block(_) | I::If(_) => open.push(current),
+            I::Block(_) => open.push(None),
             I::End => {
                 open.pop();
             }
             _ => {}
         }
     }
-    costs
+    // Short arms join their stretch, innermost first.
+    let mut own = vec![true; stretches.len()];
+    for s in (1..stretches.len()).rev() {
+        if !stretches[s].always && stretches[s].cost < OWN_CHARGE_MIN {
+            own[s] = false;
+            let parent = stretches[s].parent;
+            stretches[parent].cost += stretches[s].cost;
+        }
+    }
+    stretches
+        .iter()
+        .zip(own)
+        .filter(|(_, own)| *own)
+        .map(|(s, _)| (s.at, s.cost))
+        .collect()
 }
 
 impl Emitter<'_, '_> {
