@@ -338,6 +338,120 @@ fn main() {
     );
 }
 
+/// `HashMap` and `HashSet` drop their entries with them, and `insert`,
+/// `remove`, `clear`, `retain`, `entry` and `into_iter` drop what they
+/// don't keep or hand out, in Rust's order.
+#[test]
+fn hash_map_drops_its_entries() {
+    let out = run(r#"
+use std::collections::{HashMap, HashSet};
+#[derive(Hash, PartialEq, Eq)]
+struct K(&'static str);
+impl Drop for K {
+    fn drop(&mut self) { println!("drop key {}", self.0); }
+}
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+fn main() {
+    {
+        let mut m = HashMap::new();
+        m.insert(K("1"), D("a"));
+        let old = m.insert(K("1"), D("b"));
+        println!("replaced");
+        drop(old);
+        let k1 = K("1");
+        let v = m.remove(&k1);
+        drop(k1);
+        println!("removed");
+        drop(v);
+        m.insert(K("2"), D("c"));
+        println!("scope end");
+    }
+    println!("map done");
+    {
+        let mut m = HashMap::new();
+        m.insert(K("3"), D("d"));
+        m.clear();
+        println!("cleared {}", m.len());
+        m.insert(K("4"), D("e"));
+        m.retain(|_, _| false);
+        println!("retained {}", m.len());
+        m.insert(K("5"), D("f"));
+        *m.entry(K("5")).or_insert(D("g")) = D("h");
+        println!("entry");
+    }
+    {
+        let mut m = HashMap::new();
+        m.insert(K("6"), D("i"));
+        let mut it = m.into_iter();
+        let one = it.next();
+        println!("took");
+        drop(it);
+        drop(one);
+        println!("into_iter done");
+    }
+    {
+        let mut s = HashSet::new();
+        s.insert(K("7"));
+        s.insert(K("7"));
+        println!("set inserted");
+        s.remove(&K("7"));
+        println!("set removed");
+        s.insert(K("8"));
+    }
+    {
+        let mut m: HashMap<u32, String> = HashMap::new();
+        for i in 0..100 { m.insert(i, i.to_string()); }
+        let n: usize = m.values().map(|s| s.len()).sum();
+        println!("grew {} {}", m.len(), n);
+    }
+    println!("end");
+}
+"#);
+    assert_eq!(
+        out,
+        concat!(
+            "drop key 1\n",
+            "replaced\n",
+            "drop a\n",
+            "drop key 1\n",
+            "drop key 1\n",
+            "removed\n",
+            "drop b\n",
+            "scope end\n",
+            "drop key 2\n",
+            "drop c\n",
+            "map done\n",
+            "drop key 3\n",
+            "drop d\n",
+            "cleared 0\n",
+            "drop key 4\n",
+            "drop e\n",
+            "retained 0\n",
+            "drop key 5\n",
+            "drop g\n",
+            "drop f\n",
+            "entry\n",
+            "drop key 5\n",
+            "drop h\n",
+            "took\n",
+            "drop key 6\n",
+            "drop i\n",
+            "into_iter done\n",
+            "drop key 7\n",
+            "set inserted\n",
+            "drop key 7\n",
+            "drop key 7\n",
+            "set removed\n",
+            "drop key 8\n",
+            "grew 100 190\n",
+            "end\n",
+        )
+    );
+}
+
 /// Rust's errors for `Drop`.
 #[test]
 fn drop_errors() {
