@@ -247,7 +247,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A 1 MiB stack, as Rust's on wasm32 (it was 64 KiB, so a `[u64; 4096]` overflowed it), and an overflow named as one (not an out-of-bounds access) and undone for the host's next call
 - [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
 - [ ] Arrays of more than 65536 elements (`[u8; 100_000]`): an array is laid out element by element
-- [ ] `Rc` and `Arc` freeing their block with the last reference (the value is dropped, but the block stays: a leak in long-running programs)
+- [x] `Rc` and `Arc` freeing their block with the last reference, and `Weak` (which keeps the block, not the value)
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks

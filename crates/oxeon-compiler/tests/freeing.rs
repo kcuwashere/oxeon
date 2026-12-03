@@ -154,3 +154,195 @@ fn main() {
     assert_eq!(run_free_list(src), "120013890\n");
     assert!(run(src).contains("memory allocation"));
 }
+
+/// What `main` prints and the heap's top after it, with the free-list
+/// allocator, for a program whose loop runs `turns` times (`TURNS` in
+/// `src`).
+fn heap_after(src: &str, turns: u32) -> (String, i32) {
+    let src = src.replace("TURNS", &turns.to_string());
+    let options = oxeon_compiler::Options {
+        free_list: true,
+        ..Default::default()
+    };
+    let compiled = oxeon_compiler::compile_with_options(&src, "", &options)
+        .unwrap_or_else(|e| panic!("{e:#?}"));
+    let rt = Runtime::new(RuntimeConfig {
+        fuel_per_instance: 2_000_000_000,
+        ..Default::default()
+    })
+    .unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call("main", &[]);
+    let mut out = String::new();
+    for call in instance.take_host_calls() {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[site as usize].pieces, &args));
+        }
+    }
+    if let Err(e) = result {
+        out.push_str(&format!("error: {e}\n"));
+    }
+    (out, instance.global_i32("oxeon_heap").unwrap())
+}
+
+/// The heap's top is the same after 10 turns as after 5,000: what each
+/// turn allocates is all given back.
+fn stays_flat(src: &str, expect: impl Fn(u32) -> String) {
+    let (out, few) = heap_after(src, 10);
+    assert_eq!(out, expect(10));
+    let (out, many) = heap_after(src, 5000);
+    assert_eq!(out, expect(5000));
+    assert_eq!(few, many, "the heap grew from {few} to {many}");
+}
+
+/// An `Rc` gives its block back with its last reference, clones and all,
+/// and so does an `Arc`: the loop doesn't grow memory.
+#[test]
+fn rc_and_arc_free_their_block() {
+    stays_flat(
+        r#"
+use std::rc::Rc;
+use std::sync::Arc;
+struct Big {
+    data: [u64; 512],
+}
+fn main() {
+    let mut total = 0u64;
+    for i in 0..TURNS {
+        let a = Rc::new(Big { data: [i as u64; 512] });
+        let b = Rc::clone(&a);
+        let c = b.clone();
+        total += c.data[511] + Rc::strong_count(&a) as u64;
+        drop(a);
+        drop(b);
+        let d = Arc::new(String::from("shared"));
+        let e = Arc::clone(&d);
+        total += e.len() as u64;
+    }
+    println!("{total}");
+}
+"#,
+        |n| {
+            let n = n as u64;
+            format!("{}\n", n * (n - 1) / 2 + 9 * n)
+        },
+    );
+}
+
+/// `Rc<RefCell<..>>` holding a growing `Vec` and a `String`: the value's
+/// memory and the `Rc`'s block are both given back.
+#[test]
+fn rc_refcell_frees_what_it_holds() {
+    stays_flat(
+        r#"
+use std::cell::RefCell;
+use std::rc::Rc;
+struct State {
+    items: Vec<String>,
+}
+fn main() {
+    let mut total = 0;
+    for i in 0..TURNS {
+        let state = Rc::new(RefCell::new(State { items: Vec::new() }));
+        let other = Rc::clone(&state);
+        for j in 0..20 {
+            other.borrow_mut().items.push(format!("item {i} {j}"));
+        }
+        total += state.borrow().items.len();
+    }
+    println!("{total}");
+}
+"#,
+        |n| format!("{}\n", 20 * n),
+    );
+}
+
+/// A `Weak` keeps the block (not the value) alive: the value is dropped
+/// with the last `Rc`, the block freed with the last `Weak`, and
+/// `upgrade` then gives `None`. A parent and children linked both ways,
+/// as Rust's trees are, give everything back.
+#[test]
+fn weak_frees_the_block_last() {
+    stays_flat(
+        r#"
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+struct Node {
+    name: String,
+    parent: RefCell<Weak<Node>>,
+    children: RefCell<Vec<Rc<Node>>>,
+}
+fn main() {
+    let mut total = 0;
+    for i in 0..TURNS {
+        let root = Rc::new(Node {
+            name: format!("root {i}"),
+            parent: RefCell::new(Weak::new()),
+            children: RefCell::new(Vec::new()),
+        });
+        for j in 0..4 {
+            let child = Rc::new(Node {
+                name: format!("child {j}"),
+                parent: RefCell::new(Weak::new()),
+                children: RefCell::new(Vec::new()),
+            });
+            *child.parent.borrow_mut() = Rc::downgrade(&root);
+            root.children.borrow_mut().push(child);
+        }
+        let first = Rc::clone(&root.children.borrow()[0]);
+        let up = first.parent.borrow().upgrade().unwrap();
+        total += up.name.len() - i.to_string().len() + Rc::weak_count(&root);
+        drop(up);
+        let w = Rc::downgrade(&root);
+        let w2 = w.clone();
+        drop(root);
+        if w.upgrade().is_none() && w2.strong_count() == 0 {
+            total += 1;
+        }
+        if first.parent.borrow().upgrade().is_none() {
+            total += 1;
+        }
+    }
+    println!("{total}");
+}
+"#,
+        |n| format!("{}\n", 11 * n),
+    );
+}
+
+/// `Rc::try_unwrap` and `into_inner` take the value out and free the
+/// block; `make_mut` clones only when the value is shared.
+#[test]
+fn rc_unwrap_and_make_mut() {
+    stays_flat(
+        r#"
+use std::rc::Rc;
+fn main() {
+    let mut total = 0;
+    for i in 0..TURNS {
+        let a = Rc::new(vec![i; 100]);
+        let b = Rc::clone(&a);
+        let a = match Rc::try_unwrap(a) {
+            Ok(_) => panic!("shared"),
+            Err(a) => a,
+        };
+        drop(b);
+        let v = Rc::try_unwrap(a).unwrap();
+        total += v.len();
+        let mut c = Rc::new(String::from("x"));
+        let d = c.clone();
+        Rc::make_mut(&mut c).push('y');
+        total += c.len() + d.len() + Rc::into_inner(d).unwrap().len();
+        let e = Rc::new(String::from("e"));
+        let f = Rc::clone(&e);
+        if Rc::into_inner(e).is_none() {
+            total += Rc::unwrap_or_clone(f).len();
+        }
+    }
+    println!("{total}");
+}
+"#,
+        |n| format!("{}\n", 105 * n),
+    );
+}

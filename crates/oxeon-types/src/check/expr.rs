@@ -830,12 +830,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::Index { expr, index } => {
                 let base = self.expr(expr);
                 let idx = self.expr(index);
-                let base = self.deep(&base).strip_refs().clone();
+                let mut base = self.deep(&base).strip_refs().clone();
                 let is_range = match self.shallow(&idx) {
                     Ty::Range(_) => true,
                     Ty::Adt(d, _) => self.t.is_range_struct(d),
                     _ => false,
                 };
+                // `cell.borrow()[0]` on a `Ref<Vec<T>>`: what it dereferences
+                // to, through `Deref`, is indexed.
+                if !is_range {
+                    let mut steps = Vec::new();
+                    while let Ty::Adt(d, _) = &base
+                        && Some(*d) != self.t.vec_def
+                        && !self.is_hash_map(*d)
+                        && steps.len() < 4
+                        && let Some(next) = self.deref_target(&base)
+                    {
+                        steps.push(base);
+                        base = self.deep(&next).strip_refs().clone();
+                    }
+                    if !steps.is_empty() {
+                        steps.push(base.clone());
+                        self.overloaded_derefs.push((e.span, steps));
+                    }
+                }
                 // A range of positions is of `usize`s.
                 if is_range {
                     match self.shallow(&idx) {

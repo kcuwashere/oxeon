@@ -1,0 +1,3 @@
+- `Rc` and `Arc` free their block with the last reference, so long-running programs that make and drop them no longer grow.
+- `std::rc::Weak` (and `std::sync::Weak`): `Rc::downgrade`, `upgrade`, `weak_count`; also `Rc::into_inner`, `make_mut` and `unwrap_or_clone`.
+- Through `Rc<RefCell<..>>`: `cell.borrow()[i]` indexes through the guard, `cell.borrow_mut().field.push(x)` changes a field through it, and `*rc.field.borrow_mut() = x` no longer asks for `mut rc`.

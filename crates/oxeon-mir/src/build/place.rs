@@ -46,7 +46,11 @@ impl Builder<'_> {
                 });
                 Ok(place)
             }
-            ExprKind::Index { expr, index } => self.index_place(expr, index),
+            ExprKind::Index { expr, index } => match self.deref_steps(e.span) {
+                // `cell.borrow()[0]`: the `Vec` it dereferences to.
+                Some(steps) => self.deref_index_place(expr, index, &steps),
+                None => self.index_place(expr, index),
+            },
             // `*rc`: `*Deref::deref(&rc)` (`deref_mut` where it's changed).
             ExprKind::Unary {
                 op: UnaryOp::Deref,
@@ -118,6 +122,28 @@ impl Builder<'_> {
         Ok(place)
     }
 
+    /// The place a method's receiver is at: for a `&mut self` method
+    /// (`mutable`), what it's reached through is borrowed mutably too
+    /// (`cell.borrow_mut().items.push(x)` goes through `deref_mut`).
+    pub(super) fn receiver_place(&mut self, receiver: &ast::Expr, mutable: bool) -> Result<Place> {
+        let is_place = matches!(
+            super::expr::strip_parens(receiver).kind,
+            ExprKind::Field { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::Unary {
+                    op: UnaryOp::Deref,
+                    ..
+                }
+        );
+        if !(mutable && is_place) {
+            return self.place_or_temp(receiver);
+        }
+        let saved = std::mem::replace(&mut self.writing, true);
+        let place = self.place_or_temp(receiver);
+        self.writing = saved;
+        place
+    }
+
     /// The place for `e`, or a temporary holding its value.
     pub(super) fn place_or_temp(&mut self, e: &ast::Expr) -> Result<Place> {
         let is_place = match &e.kind {
@@ -136,7 +162,12 @@ impl Builder<'_> {
             return self.place(e);
         }
         let ty = self.ty(e)?;
-        let v = self.expr(e)?;
+        // A value made here isn't written through, whatever is done with
+        // its place (`*c.borrow_mut() = x` borrows `c` shared).
+        let saved = std::mem::replace(&mut self.writing, false);
+        let v = self.expr(e);
+        self.writing = saved;
+        let v = v?;
         let t = match self.extended.get(&e.span) {
             // Dropped with the `let`'s variable, not at the statement's end.
             Some(&depth) => {
@@ -582,10 +613,6 @@ impl Builder<'_> {
         {
             return self.map_index_place(vec, index, *d, targs.clone());
         }
-        let elem = self
-            .vec_elem(&vec_ty)
-            .ok_or("indexes something that isn't a `Vec`")?;
-        let mutable = self.writing;
         // The `Vec` itself, through however many references.
         let mut place = self.place_or_temp(vec)?;
         let mut ty = vec_ty;
@@ -593,6 +620,45 @@ impl Builder<'_> {
             place.projection.push(Projection::Deref);
             ty = *inner;
         }
+        self.vec_index_place(place, ty, vec, index)
+    }
+
+    /// `v[i]` where `v` dereferences through `Deref` to a `Vec` along
+    /// `steps` (`cell.borrow()[0]`; `deref_mut` when assigned through).
+    fn deref_index_place(
+        &mut self,
+        vec: &ast::Expr,
+        index: &ast::Expr,
+        steps: &[Ty],
+    ) -> Result<Place> {
+        let target = steps.last().cloned().ok_or("indexes through `Deref`")?;
+        if self.vec_elem(&target).is_none() {
+            return Err("indexes something other than a `Vec` through `Deref`".to_owned());
+        }
+        let mut place = self.place_or_temp(vec)?;
+        let mut ty = self.ty(vec)?;
+        while let Ty::Ref(_, inner) | Ty::Box(inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
+        let mutable = self.writing;
+        let place = self.deref_through(place, steps, mutable)?;
+        self.vec_index_place(place, target, vec, index)
+    }
+
+    /// `v[i]` on the `Vec` (of type `ty`) at `place`, borrowed mutably
+    /// when assigned through.
+    fn vec_index_place(
+        &mut self,
+        place: Place,
+        ty: Ty,
+        vec: &ast::Expr,
+        index: &ast::Expr,
+    ) -> Result<Place> {
+        let elem = self
+            .vec_elem(&ty)
+            .ok_or("indexes something that isn't a `Vec`")?;
+        let mutable = self.writing;
         let ref_ty = Ty::Ref(mutable, Box::new(ty));
         let r = self.temp(ref_ty);
         self.assign(Place::local(r), Rvalue::Ref(mutable, place));

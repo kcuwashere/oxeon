@@ -35,6 +35,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - `main` returning `Err` exits with status 1, `std::process::exit` with its code, a panic with 101.
 - **The language** covers most of what programs use: generics, traits (static and `dyn`), closures, iterators, `Option`/`Result` with `?`, `String`, `Vec`, `HashMap`, `Box`, modules and packages with path dependencies, and `Drop`.
 - **Running for long:** `fuel = "unlimited"` (never a mod's), with memory from a free-list allocator that reuses what's freed (MEMORY.md step 4).
+- **Shared state:** `Rc`, `Weak`, `Arc`, `Cell` and `RefCell`. An `Rc`'s block is freed with its last reference, so a loop that makes and drops `Rc<RefCell<..>>`s doesn't grow memory.
 - **The operating system, as granted:** arguments, the environment, standard input, the clocks, files (`std::fs`, `read_dir`) and `std::path`.
 - **Reference programs 1 to 3:** `wc`, `grep` and the to-do list (a JSON file it reads and writes, with a JSON reader and writer of its own) are in `examples/programs/`. `crates/oxeon-cli/tests/programs.rs` runs each with `oxeon run` and, on Unix, built by rustc, and checks both print the same and exit the same.
 
@@ -45,7 +46,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
   - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
-  - `Rc`/`RefCell`, `macro_rules!`;
+  - `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
 - **Distribution:**
   - the executable carries the whole compiler (about 28 MB) and compiles the module each time it starts;
@@ -103,7 +104,7 @@ In the order the reference programs need them:
 
 1. Blanket impls and `Box<dyn Error>` with `?` (done), then `ToString` for every `Display` type (programs 3, 4).
 2. `impl Trait` in arguments and returns (iterator-heavy code, programs 2, 3) (done).
-3. `Rc`/`RefCell` (program 6).
+3. `Rc`/`RefCell` (program 6) (done).
 4. Lifetimes in signatures, checked (structs holding references, parsers).
 5. `macro_rules!` (programs that define their own `vec!`-like helpers), then derive macros for `serde`-like serialization written in Oxeon.
 

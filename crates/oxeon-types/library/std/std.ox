@@ -2579,14 +2579,27 @@ pub mod std {
         }
     }
 
-    /// Shared ownership: `Rc`.
+    /// Shared ownership: `Rc` and `Weak`.
     pub mod rc {
         use crate::{Deref, Drop};
 
-        /// What an `Rc` points to: how many `Rc`s there are, and the value.
+        /// What an `Rc` points to: how many `Rc`s and `Weak`s there are,
+        /// and the value. As in Rust, the `Rc`s together hold one weak
+        /// reference, so the block is freed when the last `Rc` and the
+        /// last `Weak` are gone.
         struct RcBox<T> {
             strong: usize,
+            weak: usize,
             value: T,
+        }
+
+        /// Gives back an `RcBox<T>`'s block when nothing points to it.
+        fn release_weak<T>(ptr: usize) {
+            let b: &mut RcBox<T> = crate::__mut(ptr);
+            b.weak -= 1;
+            if b.weak == 0 {
+                crate::__free(ptr, crate::__size_of::<RcBox<T>>(), crate::__align_of::<RcBox<T>>());
+            }
         }
 
         /// A value owned by every `Rc` that points to it (`Rc::clone`
@@ -2598,7 +2611,7 @@ pub mod std {
         impl<T> Rc<T> {
             pub fn new(value: T) -> Rc<T> {
                 let p = crate::__alloc(crate::__size_of::<RcBox<T>>(), crate::__align_of::<RcBox<T>>());
-                crate::__write(p, RcBox { strong: 1, value: value });
+                crate::__write(p, RcBox { strong: 1, weak: 1, value: value });
                 Rc { ptr: p }
             }
             fn inner(&self) -> &mut RcBox<T> {
@@ -2608,13 +2621,23 @@ pub mod std {
             pub fn strong_count(this: &Rc<T>) -> usize {
                 this.inner().strong
             }
+            /// How many `Weak`s point to the value.
+            pub fn weak_count(this: &Rc<T>) -> usize {
+                this.inner().weak - 1
+            }
+            /// A `Weak` to the value, which doesn't keep it alive.
+            pub fn downgrade(this: &Rc<T>) -> Weak<T> {
+                this.inner().weak += 1;
+                Weak { ptr: this.ptr }
+            }
             /// Whether two `Rc`s point to the same value.
             pub fn ptr_eq(this: &Rc<T>, other: &Rc<T>) -> bool {
                 this.ptr == other.ptr
             }
-            /// The value, to change, if this is the only `Rc` to it.
+            /// The value, to change, if this is the only `Rc` to it and no
+            /// `Weak` points to it.
             pub fn get_mut(this: &mut Rc<T>) -> Option<&mut T> {
-                if this.inner().strong == 1 {
+                if this.inner().strong == 1 && this.inner().weak == 1 {
                     Some(&mut this.inner().value)
                 } else {
                     None
@@ -2625,10 +2648,37 @@ pub mod std {
                 if this.inner().strong != 1 {
                     return Err(this);
                 }
-                let value: T = crate::__read(this.ptr + crate::__size_of::<usize>());
+                let at: usize = crate::__reinterpret::<&T, usize>(&this.inner().value);
+                let value: T = crate::__read(at);
                 this.inner().strong = 0;
+                let ptr = this.ptr;
                 crate::__forget(this);
+                release_weak::<T>(ptr);
                 Ok(value)
+            }
+            /// The value, if this is the only `Rc` to it; else `None`, and
+            /// this `Rc` is dropped.
+            pub fn into_inner(this: Rc<T>) -> Option<T> {
+                Rc::try_unwrap(this).ok()
+            }
+        }
+
+        impl<T: Clone> Rc<T> {
+            /// The value, to change: cloned into a new `Rc` first if
+            /// another `Rc` or a `Weak` points to it.
+            pub fn make_mut(this: &mut Rc<T>) -> &mut T {
+                if this.inner().strong != 1 || this.inner().weak != 1 {
+                    let copy = Rc::new(this.inner().value.clone());
+                    *this = copy;
+                }
+                &mut this.inner().value
+            }
+            /// The value: taken if this is the only `Rc` to it, else cloned.
+            pub fn unwrap_or_clone(this: Rc<T>) -> T {
+                match Rc::try_unwrap(this) {
+                    Ok(value) => value,
+                    Err(rc) => rc.inner().value.clone(),
+                }
             }
         }
 
@@ -2666,6 +2716,73 @@ pub mod std {
                 b.strong -= 1;
                 if b.strong == 0 {
                     crate::drop_in_place(&mut b.value);
+                    release_weak::<T>(self.ptr);
+                }
+            }
+        }
+
+        /// A reference to an `Rc`'s value that doesn't keep it alive
+        /// (Rust's `Weak`): `upgrade` gives an `Rc` while one is left.
+        pub struct Weak<T> {
+            /// The `RcBox`, or 0 for `Weak::new()`, which points to nothing.
+            ptr: usize,
+        }
+
+        impl<T> Weak<T> {
+            /// A `Weak` that points to nothing: `upgrade` gives `None`.
+            pub fn new() -> Weak<T> {
+                Weak { ptr: 0 }
+            }
+            fn inner(&self) -> &mut RcBox<T> {
+                crate::__mut(self.ptr)
+            }
+            /// An `Rc` to the value, if it hasn't been dropped.
+            pub fn upgrade(&self) -> Option<Rc<T>> {
+                if self.ptr == 0 || self.inner().strong == 0 {
+                    return None;
+                }
+                self.inner().strong += 1;
+                Some(Rc { ptr: self.ptr })
+            }
+            /// How many `Rc`s point to the value.
+            pub fn strong_count(&self) -> usize {
+                if self.ptr == 0 { 0 } else { self.inner().strong }
+            }
+            /// How many `Weak`s point to the value (0 once it's dropped).
+            pub fn weak_count(&self) -> usize {
+                if self.ptr == 0 || self.inner().strong == 0 { 0 } else { self.inner().weak - 1 }
+            }
+            /// Whether two `Weak`s point to the same value.
+            pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
+                self.ptr == other.ptr
+            }
+        }
+
+        impl<T> Clone for Weak<T> {
+            fn clone(&self) -> Weak<T> {
+                if self.ptr != 0 {
+                    self.inner().weak += 1;
+                }
+                Weak { ptr: self.ptr }
+            }
+        }
+
+        impl<T> Default for Weak<T> {
+            fn default() -> Weak<T> {
+                Weak::new()
+            }
+        }
+
+        impl<T> super::fmt::Debug for Weak<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "(Weak)")
+            }
+        }
+
+        impl<T> Drop for Weak<T> {
+            fn drop(&mut self) {
+                if self.ptr != 0 {
+                    release_weak::<T>(self.ptr);
                 }
             }
         }
@@ -2675,6 +2792,7 @@ pub mod std {
     /// programs have one thread).
     pub mod sync {
         pub use super::rc::Rc as Arc;
+        pub use super::rc::Weak;
     }
 
     /// Files and directories (WASI; programs only), in the directories the
