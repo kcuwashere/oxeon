@@ -174,3 +174,6 @@ vec	ok		let v: &[u8] = b"hello"; let _ = v.starts_with(b"he") && v.ends_with(b"l
 vec	ok		let mut v: Vec<i32> = Vec::new(); v.reserve(10); v.reserve_exact(2); let _ = v.capacity();
 traits	ok	enum E { A(i32), B }	let e = E::A(3); let _ = matches!(e, E::A(n) if n > 1) || matches!(e, E::B);
 path	ok	use std::path::Path;	let _ = Path::new("a.txt").extension().is_some_and(|e| e == "txt");
+vec	ok		let v = Vec::<u32>::with_capacity(4); let _ = v.capacity();
+vec	ok	struct W<T> { v: T } impl<T: Default> W<T> { fn make() -> W<T> { W { v: T::default() } } }	let w = W::<u8>::make(); let _ = w.v;
+vec	missing		let v: Vec<u8> = Vec::from([1, 2]); let _ = v.len();

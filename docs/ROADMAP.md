@@ -241,7 +241,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Fuel charged by what a loop's turn runs: a long arm of an `if` (a loop's way out among them) charges when it runs, not on each turn
 - [x] `format!` and `print!` of text over 8 KiB and lists of any length, as Rust makes them: what the host can't take in one message is made in the module; `{:?}` of text and `char` ignores the width, as in Rust
 - [ ] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out)
-- [ ] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`)
+- [x] Type arguments on a type's path in a call (`Vec::<u32>::with_capacity(n)`, `W::<u8>::make()`)
+- [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
 - [ ] A bigger stack, and a clear error when it overflows: the stack is the first 64 KiB page, so a value over about 32 KiB (`[u64; 4096]`) overflows it, as an out-of-bounds access
 - [ ] `Send` and `Sync` in the type checker
 - [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
@@ -274,6 +275,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::fs`, with `fs` grants mapping directories in; `std::path` (`Path`, `PathBuf`), `std::ffi::{OsStr, OsString}`, `fs::read_dir`, and `AsRef`
 - [x] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`; `str` compares with `OsStr` and `OsString` both ways
 - [ ] Calling a `Box<dyn Fn>` a function returned (`f()()`)
+- [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)

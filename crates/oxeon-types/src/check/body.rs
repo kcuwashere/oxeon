@@ -264,6 +264,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             explicit_type_args: Vec::new(),
             explicit_self: None,
             explicit_trait_args: Vec::new(),
+            explicit_owner: None,
             vec_elements: None,
             expected_closure: None,
             diagnostics: Vec::new(),
