@@ -276,7 +276,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `==` between different types (`impl PartialEq<str> for OsStr`, `PartialEq<i32>`), as Rust's `PartialEq<Rhs>`; `str` compares with `OsStr` and `OsString` both ways
 - [x] Calling `dyn Fn`, `dyn FnMut` and `dyn FnOnce` values behind a `Box` or a reference (`f()()` on a returned `Box<dyn Fn>`, `fs[i](x)`), through their method table; `dyn Fn(A) -> R` keeps its signature
 - [ ] A `Box<dyn Trait>` dropping its value (and freeing it): a drop slot in the method table
-- [ ] `impl Trait` in arguments (`f: impl Fn(i32) -> i32`, `x: impl Display`), as an anonymous type parameter
+- [x] `impl Trait` in arguments (`f: impl Fn(i32) -> i32`, `x: impl Display`, `&mut impl FnMut(u8)`), as an anonymous type parameter
 - [ ] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::net` and `std::process::Command`

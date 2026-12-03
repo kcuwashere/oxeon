@@ -132,8 +132,14 @@ impl<'t, 'a> FnCx<'t, 'a> {
         // argument gets the bound's signature.
         let skip = usize::from(is_method && has_self);
         let bound_of = |cx: &mut Self, i: usize| -> Option<(Vec<Ty>, Ty)> {
-            let Ty::Param(g) = raw_params.get(i + skip)? else {
-                return None;
+            // (`f: F`, or `f: &mut F` for a `&mut |x| ..`.)
+            let g = match raw_params.get(i + skip)? {
+                Ty::Param(g) => g,
+                Ty::Ref(_, inner) => match inner.as_ref() {
+                    Ty::Param(g) => g,
+                    _ => return None,
+                },
+                _ => return None,
             };
             let (inputs, output) = cx.t.fn_bounds.get(g)?.clone();
             let info = cx.t.fns.get(&def)?;
@@ -159,7 +165,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let bound = bound_of(self, i);
             // Only a closure written right there takes the expected
             // signature, not one nested inside the argument.
-            if matches!(arg.kind, ExprKind::Closure(_)) {
+            let closure = match &arg.kind {
+                ExprKind::Ref { expr, .. } => &expr.kind,
+                k => k,
+            };
+            if matches!(closure, ExprKind::Closure(_)) {
                 self.expected_closure = bound.clone();
             }
             if let Some(p) = params.get(i) {

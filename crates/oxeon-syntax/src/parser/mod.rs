@@ -32,6 +32,14 @@ pub struct Parse {
 
 /// Lexes and parses a whole source file.
 pub fn parse(source: &str) -> Parse {
+    let mut parsed = parse_as_written(source);
+    crate::desugar::impl_trait_params(&mut parsed.file, source);
+    parsed
+}
+
+/// [`parse`], without the rewrites made for the file's meaning
+/// ([`crate::desugar`]): the file as written, for the formatter.
+pub fn parse_as_written(source: &str) -> Parse {
     let lexed = lex_detailed(source);
     let mut diagnostics = lexed.diagnostics;
     let mut parser = Parser::new(source, lexed.tokens);
