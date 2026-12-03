@@ -2638,6 +2638,7 @@ Merged, not yet released:
 - `Oxeon.toml`'s `env`, `fs` and `net` keys have completion and hover in the editor.
 - A new reference program, `examples/programs/fetch`, fetches a page over `http://`.
 - `oxeon fmt` matches rustfmt on `-> !`, on a call in a call too wide for one (`return Err(format!(..))`), and on a format string longer than the line.
+- `let A | B = ..` is an error, as in Rust: a `let`'s or-pattern goes in parentheses (`let (A | B) = ..`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
