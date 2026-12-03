@@ -1,0 +1,1 @@
+- A `Box<dyn Trait>` (`Box<dyn Error>`, `Box<dyn Fn()>`) drops its value when it's dropped, and gives back its block. Before, neither happened: what it held stayed until the call ended. Printing a `Box<dyn Error>` no longer counts as moving it, so it's dropped afterwards too.

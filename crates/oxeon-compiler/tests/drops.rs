@@ -338,6 +338,120 @@ fn main() {
     );
 }
 
+/// `HashMap` and `HashSet` drop their entries with them, and `insert`,
+/// `remove`, `clear`, `retain`, `entry` and `into_iter` drop what they
+/// don't keep or hand out, in Rust's order.
+#[test]
+fn hash_map_drops_its_entries() {
+    let out = run(r#"
+use std::collections::{HashMap, HashSet};
+#[derive(Hash, PartialEq, Eq)]
+struct K(&'static str);
+impl Drop for K {
+    fn drop(&mut self) { println!("drop key {}", self.0); }
+}
+struct D(&'static str);
+impl Drop for D {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+fn main() {
+    {
+        let mut m = HashMap::new();
+        m.insert(K("1"), D("a"));
+        let old = m.insert(K("1"), D("b"));
+        println!("replaced");
+        drop(old);
+        let k1 = K("1");
+        let v = m.remove(&k1);
+        drop(k1);
+        println!("removed");
+        drop(v);
+        m.insert(K("2"), D("c"));
+        println!("scope end");
+    }
+    println!("map done");
+    {
+        let mut m = HashMap::new();
+        m.insert(K("3"), D("d"));
+        m.clear();
+        println!("cleared {}", m.len());
+        m.insert(K("4"), D("e"));
+        m.retain(|_, _| false);
+        println!("retained {}", m.len());
+        m.insert(K("5"), D("f"));
+        *m.entry(K("5")).or_insert(D("g")) = D("h");
+        println!("entry");
+    }
+    {
+        let mut m = HashMap::new();
+        m.insert(K("6"), D("i"));
+        let mut it = m.into_iter();
+        let one = it.next();
+        println!("took");
+        drop(it);
+        drop(one);
+        println!("into_iter done");
+    }
+    {
+        let mut s = HashSet::new();
+        s.insert(K("7"));
+        s.insert(K("7"));
+        println!("set inserted");
+        s.remove(&K("7"));
+        println!("set removed");
+        s.insert(K("8"));
+    }
+    {
+        let mut m: HashMap<u32, String> = HashMap::new();
+        for i in 0..100 { m.insert(i, i.to_string()); }
+        let n: usize = m.values().map(|s| s.len()).sum();
+        println!("grew {} {}", m.len(), n);
+    }
+    println!("end");
+}
+"#);
+    assert_eq!(
+        out,
+        concat!(
+            "drop key 1\n",
+            "replaced\n",
+            "drop a\n",
+            "drop key 1\n",
+            "drop key 1\n",
+            "removed\n",
+            "drop b\n",
+            "scope end\n",
+            "drop key 2\n",
+            "drop c\n",
+            "map done\n",
+            "drop key 3\n",
+            "drop d\n",
+            "cleared 0\n",
+            "drop key 4\n",
+            "drop e\n",
+            "retained 0\n",
+            "drop key 5\n",
+            "drop g\n",
+            "drop f\n",
+            "entry\n",
+            "drop key 5\n",
+            "drop h\n",
+            "took\n",
+            "drop key 6\n",
+            "drop i\n",
+            "into_iter done\n",
+            "drop key 7\n",
+            "set inserted\n",
+            "drop key 7\n",
+            "drop key 7\n",
+            "set removed\n",
+            "drop key 8\n",
+            "grew 100 190\n",
+            "end\n",
+        )
+    );
+}
+
 /// Rust's errors for `Drop`.
 #[test]
 fn drop_errors() {
@@ -376,5 +490,191 @@ fn drop_errors() {
             "struct N(String);\nimpl Drop for N { fn drop(&mut self) {} }\nfn main() { let n = N(String::from(\"a\")); let s = n.0; println!(\"{}\", s); }\n"
         ),
         ["cannot move out of `n.0`: `N` implements the `Drop` trait"]
+    );
+}
+
+/// A `let`'s temporaries are dropped at the statement's end (so
+/// `let n = cell.borrow().len();` lets go of the borrow), but for those
+/// Rust keeps as long as the variable: what `&` borrows, through tuples,
+/// arrays, constructors, blocks, `if` and `match`, and a `ref` pattern's
+/// value.
+#[test]
+fn let_temporaries_end_with_the_statement() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn mk(s: &'static str) -> (D, D) { (D(s), D("pair2")) }
+fn len(d: &D) -> usize { d.0.len() }
+fn main() {
+    let (_a, _) = (D("a1"), D("a2"));
+    println!("1");
+    let (ref _b, _) = mk("b");
+    println!("2");
+    let _ = D("wild");
+    println!("3");
+    let _ = &D("wildref");
+    println!("4");
+    let n = len(&D("arg"));
+    println!("5 {n}");
+    let Some(_c) = Some(len(&D("else"))) else { return };
+    println!("6");
+    let _t = (D("t1"), len(&D("t2")));
+    println!("end");
+}
+"#),
+        concat!(
+            "drop a2\n",
+            "1\n",
+            "2\n",
+            "drop wild\n",
+            "3\n",
+            "4\n",
+            "drop arg\n",
+            "5 3\n",
+            "drop else\n",
+            "6\n",
+            "drop t2\n",
+            "end\n",
+            "drop t1\n",
+            "drop wildref\n",
+            "drop b\n",
+            "drop pair2\n",
+            "drop a1\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn id<T>(x: T) -> T { x }
+struct W<'a>(&'a D);
+fn main() {
+    let c = true;
+    let _a = &D("ref");
+    let _b = (&D("tuple"), 1);
+    let _c = Some(&D("some"));
+    let _d = W(&D("tuplestruct"));
+    let _e = if c { &D("if") } else { &D("else") };
+    let _f = { &D("block") };
+    let _g = match c { true => &D("match"), false => &D("m2") };
+    let _h = id(&D("call")).0.len();
+    let _i = [&D("array")];
+    let _j = &D("refident").0;
+    let _k = &id(D("callref"));
+    println!("end");
+}
+"#),
+        concat!(
+            "drop call\n",
+            "end\n",
+            "drop callref\n",
+            "drop refident\n",
+            "drop array\n",
+            "drop match\n",
+            "drop block\n",
+            "drop if\n",
+            "drop tuplestruct\n",
+            "drop some\n",
+            "drop tuple\n",
+            "drop ref\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+use std::cell::RefCell;
+fn main() {
+    let c = RefCell::new(vec![1, 2]);
+    let n = c.borrow().len();
+    c.borrow_mut().push(3);
+    println!("{} {}", n, c.borrow().len());
+}
+"#),
+        "2 3\n"
+    );
+}
+
+/// A `Box<dyn Trait>` drops its value and frees its block, through slot 0
+/// of its method table (`Box<dyn Error>` too, after printing it).
+#[test]
+fn a_boxed_dyn_value_is_dropped() {
+    assert_eq!(
+        run(r#"
+struct D(&'static str);
+impl Drop for D { fn drop(&mut self) { println!("drop {}", self.0); } }
+trait T { fn hi(&self); }
+impl T for D { fn hi(&self) { println!("hi {}", self.0); } }
+struct Pair(D, D);
+impl T for Pair { fn hi(&self) { println!("pair {} {}", self.0 .0, self.1 .0); } }
+fn make(n: u8) -> Box<dyn T> { if n == 0 { Box::new(D("zero")) } else { Box::new(Pair(D("p1"), D("p2"))) } }
+fn main() {
+    let f: Box<dyn Fn()> = Box::new(|| println!("cap"));
+    f();
+    drop(f);
+    println!("after");
+    let t: Box<dyn T> = Box::new(D("obj"));
+    t.hi();
+    drop(t);
+    {
+        let v: Vec<Box<dyn T>> = vec![make(0), make(1)];
+        for x in &v { x.hi(); }
+        let r: &dyn T = &*v[0];
+        r.hi();
+        println!("vec end");
+    }
+    let mut s = String::new();
+    for i in 0..1000 {
+        let b: Box<dyn Fn() -> String> = Box::new(move || format!("{}", i));
+        s = b();
+    }
+    println!("{} end", s);
+}
+"#),
+        concat!(
+            "cap\n",
+            "after\n",
+            "hi obj\n",
+            "drop obj\n",
+            "hi zero\n",
+            "pair p1 p2\n",
+            "hi zero\n",
+            "vec end\n",
+            "drop zero\n",
+            "drop p1\n",
+            "drop p2\n",
+            "999 end\n",
+        )
+    );
+    assert_eq!(
+        run(r#"
+use std::error::Error;
+use std::fmt;
+#[derive(Debug)]
+struct MyErr(String);
+impl fmt::Display for MyErr { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "my {}", self.0) } }
+impl Error for MyErr {}
+impl Drop for MyErr { fn drop(&mut self) { println!("drop err {}", self.0); } }
+fn a(n: i32) -> Result<i32, Box<dyn Error>> { if n > 0 { return Err(Box::new(MyErr(n.to_string()))); } Ok(1) }
+fn b(s: &str) -> Result<i32, Box<dyn Error>> { let v: i32 = s.parse()?; Ok(v) }
+fn c() -> Result<(), Box<dyn Error>> { Err("plain text".into()) }
+fn main() {
+    match a(3) { Err(e) => println!("{}", e), Ok(_) => {} }
+    println!("after a");
+    println!("{:?}", b("x").is_err());
+    if let Err(e) = c() { println!("{}", e); }
+    for i in 0..3 { let _ = a(i); }
+    println!("end");
+}
+"#),
+        concat!(
+            "my 3\n",
+            "drop err 3\n",
+            "after a\n",
+            "true\n",
+            "plain text\n",
+            "drop err 1\n",
+            "drop err 2\n",
+            "end\n",
+        )
     );
 }

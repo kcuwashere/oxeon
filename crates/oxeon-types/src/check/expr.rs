@@ -202,6 +202,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.explicit_self = Some(self_ty);
                     return self.call(m, args, None, e.span);
                 }
+                // `W::<u8>::make()`: the type, with the arguments given.
+                let owner = match &func.kind {
+                    ExprKind::Path(p) => self.path_owner_with_args(p),
+                    _ => None,
+                };
                 self.callee_path = matches!(func.kind, ExprKind::Path(_));
                 let callee = self.expr(func);
                 self.callee_path = false;
@@ -260,6 +265,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                     Ty::FnDef(def, fargs) if fargs.is_empty() => {
                         self.explicit_type_args = explicit;
+                        self.explicit_owner = owner;
                         self.call(def, args, None, e.span)
                     }
                     // A generic function stored in a variable: its own

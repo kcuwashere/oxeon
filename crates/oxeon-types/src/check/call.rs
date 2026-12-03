@@ -16,6 +16,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let explicit = std::mem::take(&mut self.explicit_type_args);
         let explicit_self = self.explicit_self.take();
         let explicit_trait_args = std::mem::take(&mut self.explicit_trait_args);
+        let explicit_owner = self.explicit_owner.take();
         let raw_params = self.t.signature(def).map(|s| s.0).unwrap_or_default();
         let is_method = receiver.is_some();
         let Some((params, ret, has_self, generics)) = self.t.signature(def) else {
@@ -36,6 +37,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let v = map[g].clone();
                 self.unify(&v, t);
             }
+        }
+        // `W::<u8>::make()`: the impl is for `W<u8>`.
+        if let (Some(owner), Some(info)) = (&explicit_owner, self.t.fns.get(&def)) {
+            let st = info.self_ty.subst(&map);
+            self.unify(&st, owner);
         }
         // The function's own parameters, in order (after the impl's).
         let own_count = self
@@ -412,5 +418,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .collect();
         self.for_iter_methods.push((span, m, type_args, ret));
         Some(item)
+    }
+
+    /// For a path like `W::<u8>::make` whose type segment has type
+    /// arguments, the type it names (`W<u8>`).
+    pub(super) fn path_owner_with_args(&mut self, p: &ast::Path) -> Option<Ty> {
+        let [.., ty_seg, _] = p.segments.as_slice() else {
+            return None;
+        };
+        if !matches!(ty_seg.args, Some(ast::GenericArgs::AngleBracketed { .. })) {
+            return None;
+        }
+        let owner = self.t.res.use_at(ty_seg.ident.span.start)?;
+        if !matches!(self.t.res.def(owner).kind, DefKind::Struct | DefKind::Enum) {
+            return None;
+        }
+        let n = p.segments.len() - 1;
+        let ty = ast::Ty {
+            kind: ast::TyKind::Path(ast::Path {
+                global: p.global,
+                segments: p.segments[..n].to_vec(),
+                span: p.span,
+            }),
+            span: p.span,
+        };
+        Some(self.lower(&ty))
     }
 }
