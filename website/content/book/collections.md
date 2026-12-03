@@ -36,7 +36,7 @@ fn main() {
 true
 ```
 
-`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`, and the methods that change a list, below.
+`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` clones of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`, and the methods that change a list, below.
 
 Reading an element that isn't there panics: the program stops, saying why and where, as a Rust program does:
 

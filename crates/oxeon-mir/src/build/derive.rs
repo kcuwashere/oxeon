@@ -438,8 +438,24 @@ impl Builder<'_> {
         }
     }
 
-    /// A clone of the value of type `ty` in `place`.
+    /// A clone of the value of type `ty` in `place`: its own `clone` if it
+    /// has one (`impl Clone for T`, which generic code reaches too), or a
+    /// field-by-field one, as `#[derive(Clone)]` makes.
     pub(super) fn clone_place(&mut self, place: Place, ty: &Ty) -> Result<Operand> {
+        if let Ty::Adt(d, args) = ty
+            && Some(*d) != self.res.lang(LangItem::Vec)
+            && let Some(m) = self.res.defs.iter().position(|m| {
+                m.kind == oxeon_types::resolve::DefKind::Method
+                    && m.parent == Some(*d)
+                    && m.name == "clone"
+            })
+        {
+            let r = self.rvalue_temp(
+                Ty::Ref(false, Box::new(ty.clone())),
+                Rvalue::Ref(false, place),
+            );
+            return Ok(self.call_with(DefId(m as u32), args.clone(), vec![r], ty.clone()));
+        }
         if self.owns_nothing(ty, 0) {
             return Ok(self.rvalue_temp(ty.clone(), Rvalue::Duplicate(place)));
         }

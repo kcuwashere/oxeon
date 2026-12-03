@@ -115,7 +115,7 @@ fn array_errors() {
     );
     assert_eq!(
         errors("pub fn f() { let x = [vec![1]; 2]; }"),
-        ["`[value; n]` and `vec![value; n]` copy the value, but `Vec<i32>` isn't `Copy`"]
+        ["`[value; n]` copies the value, but `Vec<i32>` isn't `Copy`"]
     );
 }
 
