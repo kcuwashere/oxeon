@@ -5,8 +5,12 @@ const vscode = require("vscode");
 const workspace = () => vscode.workspace.workspaceFolders[0].uri;
 const file = (name) => vscode.Uri.joinPath(workspace(), name);
 
-/** Polls `check` until it returns a truthy value or the timeout passes. */
-async function waitFor(check, what, timeoutMs = 10000) {
+/**
+ * Polls `check` until it returns a truthy value or the timeout passes. The
+ * server analyzes the file again for each request the editor sends after
+ * an edit: on CI's machines, diagnostics after a fix took 5.6 to 9.5 s.
+ */
+async function waitFor(check, what, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     const value = await check();
