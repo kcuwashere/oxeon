@@ -1611,9 +1611,13 @@ pub mod std {
     pub mod ptr {
         pub use crate::drop_in_place;
     }
-    /// Text: `FromStr` (what `parse` uses).
+    /// Text: `FromStr` (what `parse` uses), and bytes checked as UTF-8.
     pub mod str {
         pub use crate::{FromStr, ParseBoolError, Utf8Error};
+        /// The bytes as text, if they're UTF-8.
+        pub fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
+            crate::__str_from_utf8(v)
+        }
         /// `Pattern`, what `str`'s searches take.
         pub mod pattern {
             pub use crate::Pattern;
@@ -2019,7 +2023,12 @@ pub mod std {
                 let n = self.read_to_end(&mut bytes)?;
                 match crate::String::from_utf8(bytes) {
                     Ok(text) => {
-                        s.push_str(&text);
+                        // (Into an empty string, the bytes themselves.)
+                        if s.is_empty() {
+                            *s = text;
+                        } else {
+                            s.push_str(&text);
+                        }
                         Ok(n)
                     }
                     Err(_) => Err(Error::new(ErrorKind::InvalidData, "stream did not contain valid UTF-8")),

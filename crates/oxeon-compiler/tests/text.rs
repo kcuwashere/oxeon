@@ -2,7 +2,7 @@
 //! searches with it (`split`, `split_once`, `strip_prefix`, `trim_matches`,
 //! `matches`, `rfind`, ...), `char_indices`, `get`, `as_bytes`, `lines`,
 //! `String`'s `insert`, `remove`, `retain`, `split_off`, `replace_range`
-//! and `from_utf8`, and `write!` into a `String` (`fmt::Write`). Each
+//! and `from_utf8`, `std::str::from_utf8`, and `write!` into a `String` (`fmt::Write`). Each
 //! program is also Rust, and prints what it prints under rustc.
 
 use oxeon_compiler::format::render;
@@ -142,4 +142,111 @@ fn main() {
         out,
         "[\"a1\", \"b22\", \"c\"] [\"a\", \",b\", \"\", \";c\"]\nSome(1) Some(5)\nabc hixx\n[\"a1\", \"b22\", \"c\"] true\n"
     );
+}
+
+/// `std::str::from_utf8` checks bytes as Rust does: ASCII, two- to
+/// four-byte sequences, and where each kind of bad one stops it (a stray
+/// continuation byte, a surrogate, an overlong form, past `U+10FFFF`, the
+/// end in the middle of one), inside the blocks it checks at once and
+/// after them.
+#[test]
+fn str_from_utf8_checks_as_rust_does() {
+    let src = r#"use std::str;
+
+fn show(bytes: &[u8]) {
+    match str::from_utf8(bytes) {
+        Ok(s) => println!("ok {:?} ({} chars)", s, s.chars().count()),
+        Err(e) => println!("err at {} len {:?}: {}", e.valid_up_to(), e.error_len(), e),
+    }
+}
+
+fn main() {
+    show(b"plain ascii text, long enough for a block");
+    show("naïve café 日本語 🦀 and more ascii after it".as_bytes());
+    show(b"abcdefgh\xffijklmnop");
+    show(b"abc\xe6\x97\xa5\xe6\x9c");
+    show(b"abcdefghij\xed\xa0\x80xyzw");
+    show(b"abcdefghij\xe0\x80\xafxyzw");
+    show(b"abcdefghij\xf4\x90\x80\x80xyz");
+    show(b"abcdefghij\xf0\x9f\xa6\x80");
+    show(b"abcdefghij\xc0\xafxyzwvuts");
+    show(b"\xc3\xa9\xc3");
+    let owned = String::from_utf8(vec![0xe6, 0x97, 0xa5, 0x41, 0x80, 0x41, 0x41, 0x41, 0x41]);
+    match owned {
+        Ok(s) => println!("{s}"),
+        Err(e) => println!("{} {:?}", e, e.utf8_error().error_len()),
+    }
+    let mut big = String::new();
+    for i in 0..300 {
+        big.push(if i % 7 == 0 { 'é' } else if i % 11 == 0 { '日' } else if i % 13 == 0 { '🦀' } else { 'a' });
+    }
+    let mut bytes = big.clone().into_bytes();
+    println!("{}", str::from_utf8(&bytes).unwrap() == big.as_str());
+    bytes[250] = 0xA0;
+    show(&bytes[240..]);
+}
+"#;
+    assert_eq!(
+        run(src),
+        r#"ok "plain ascii text, long enough for a block" (41 chars)
+ok "naïve café 日本語 🦀 and more ascii after it" (40 chars)
+err at 8 len Some(1): invalid utf-8 sequence of 1 bytes from index 8
+err at 6 len None: incomplete utf-8 byte sequence from index 6
+err at 10 len Some(1): invalid utf-8 sequence of 1 bytes from index 10
+err at 10 len Some(1): invalid utf-8 sequence of 1 bytes from index 10
+err at 10 len Some(1): invalid utf-8 sequence of 1 bytes from index 10
+ok "abcdefghij🦀" (11 chars)
+err at 10 len Some(1): invalid utf-8 sequence of 1 bytes from index 10
+err at 2 len None: incomplete utf-8 byte sequence from index 2
+invalid utf-8 sequence of 1 bytes from index 4 Some(1)
+true
+err at 10 len Some(1): invalid utf-8 sequence of 1 bytes from index 10
+"#
+    );
+}
+
+/// What `main` prints, and the fuel it used.
+fn run_with_fuel(src: &str, fuel: u64) -> (String, u64) {
+    let compiled = oxeon_compiler::compile(src).unwrap_or_else(|e| panic!("{e:#?}"));
+    let rt = Runtime::new(RuntimeConfig {
+        fuel_per_instance: fuel,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call("main", &[]);
+    assert!(result.is_ok(), "{result:?}");
+    let used = fuel - instance.remaining_fuel();
+    let mut out = String::new();
+    for call in &instance.take_host_calls() {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[*site as usize].pieces, args));
+        }
+    }
+    (out, used)
+}
+
+/// UTF-8 is checked 32 ASCII bytes at a time, and a sequence of two to
+/// four bytes at once: 3 fuel a byte for English, 36 for text with an
+/// accent or a CJK character every few letters (a byte at a time, they
+/// took 53 and 75). Here, 1.4 MB of each four times: 332 million fuel
+/// (1,030 million a byte at a time).
+#[test]
+fn utf8_is_checked_a_word_at_a_time() {
+    let src = r#"fn main() {
+    let english = "the quick brown fox jumps over the lazy dog\n".repeat(1 << 15).into_bytes();
+    let mixed = "naïve café, déjà vu: the quick brown fox jumps over 日本語\n".repeat(1 << 15).into_bytes();
+    let mut total = 0;
+    for _ in 0..4 {
+        total += std::str::from_utf8(&english).unwrap().len();
+        total += std::str::from_utf8(&mixed).unwrap().len();
+    }
+    let english = String::from_utf8(english).unwrap();
+    println!("{} {}", total, english.len());
+}
+"#;
+    let (out, used) = run_with_fuel(src, 2_000_000_000);
+    assert_eq!(out, "14417920 1441792\n");
+    assert!(used < 500_000_000, "{used}");
 }

@@ -296,11 +296,12 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `("host", 8080)` inferring `u16` through `ToSocketAddrs` (`TcpStream::connect(("localhost", 8080))`): a tuple or a reference passed where a bound is expected takes its unsolved parts from the only impl it could be
 - [x] `Vec::resize`, `fill` and `vec![x; n]` with `memory.fill` and `memory.copy` for `Copy` elements, as fast as Rust's; bulk copies cost fuel by the byte (one per 16)
 - [x] A program's `max_memory` above 64 MiB: its module declares the sandbox's limit as its maximum (64 MiB stays the default, and a mod's)
-- [ ] The free-list allocator (threads, `fuel = "unlimited"`) rounding a large block up to a power of two: a 130 MiB `Vec` takes 256 MiB
-- [ ] A faster `String::from_utf8` (it holds `read_to_string` to about 500 MB/s), and `std::str::from_utf8`
+- [x] A faster `String::from_utf8` (32 ASCII bytes at a time, a multi-byte sequence at once: `read_to_string` from 476 to 3,596 MB/s), and `std::str::from_utf8`
 - [ ] Gaps `std::thread`'s tests hit: `Vec::split_at_mut`, `Duration::as_micros` and `as_nanos` (`u128`), and `Vec<_>` from `map(..).collect()` when the closure's result decides the element type (`(0..3).map(|i| thread::spawn(..)).collect()`)
 - [ ] Non-`move` closures that move a capture capture it by value, as Rust's do (they get E0507)
 - [ ] A generic `impl From<T> for X<T>` satisfying `T: Into<X<T>>` bounds (it breaks `Into`-bound checking)
+- [ ] `Vec::clone`, `extend_from_slice` and `to_vec` of `Copy` elements in bulk (they clone an element at a time: a `String`'s `clone` costs fuel by the byte)
+- [ ] The free-list allocator (threads, `fuel = "unlimited"`) rounding a large block up to a power of two: a 130 MiB `Vec` takes 256 MiB
 - [ ] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`)
 - [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)

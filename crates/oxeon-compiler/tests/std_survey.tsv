@@ -173,6 +173,8 @@ traits	ok	fn len<S: AsRef<str>>(s: S) -> usize { s.as_ref().len() }	let _ = len(
 traits	ok	struct A(i32); impl PartialEq<i32> for A { fn eq(&self, o: &i32) -> bool { self.0 == *o } }	let _ = A(1) == 1;
 str	ok		let b = b' '; let _ = b.is_ascii_whitespace() && !b'x'.is_ascii_digit() && b'q'.to_ascii_uppercase() == b'Q';
 string	ok		let _ = String::from_utf8_lossy(b"ok\xff").len();
+string	ok	use std::str;	let s = str::from_utf8(b"caf\xc3\xa9").unwrap(); let _ = s.len();
+string	ok		let e = std::str::from_utf8(&[0x61, 0xff]).unwrap_err(); let _ = e.valid_up_to();
 string	ok		let mut s = String::new(); s.reserve(10); let _ = s.capacity();
 vec	ok		let v: &[u8] = b"hello"; let _ = v.starts_with(b"he") && v.ends_with(b"lo");
 vec	ok		let mut v: Vec<i32> = Vec::new(); v.reserve(10); v.reserve_exact(2); let _ = v.capacity();
