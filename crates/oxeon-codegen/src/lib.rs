@@ -48,6 +48,7 @@ use std::cell::RefCell;
 
 mod candidates;
 mod emit;
+mod frame;
 mod instances;
 mod layout;
 mod schedule;
