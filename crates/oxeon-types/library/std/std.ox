@@ -3235,12 +3235,6 @@ pub mod std {
             }
         }
 
-        impl<T> crate::From<T> for Mutex<T> {
-            fn from(value: T) -> Mutex<T> {
-                Mutex::new(value)
-            }
-        }
-
         impl<T: super::fmt::Debug> super::fmt::Debug for Mutex<T> {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let poisoned = self.is_poisoned();
