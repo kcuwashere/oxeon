@@ -357,3 +357,33 @@ fn qualified_path_without_a_trait() {
         ["a qualified path on a type that isn't a name needs its trait: `<&T as Trait>::f`"]
     );
 }
+
+/// The methods of the traits the compiler knows by name, called by path:
+/// `Clone::clone(&v)`, `Into::into(x)`, `ToOwned::to_owned(s)`,
+/// `ToString::to_string(&x)` (as a value too), `Ord::cmp`/`max`/`min`, and
+/// `PartialEq::eq`/`ne`, `PartialOrd::lt` as the operators they are. They
+/// didn't compile. Also Rust, printing what rustc's build prints.
+#[test]
+fn compiler_traits_by_path() {
+    assert_eq!(
+        run(r#"use std::cmp::Ordering;
+#[derive(Clone, Debug, PartialEq, PartialOrd)]
+struct P(u8, String);
+fn main() {
+    let v = vec![1, 2];
+    let w = Clone::clone(&v);
+    let n: u64 = Into::into(5u32);
+    let s: String = ToOwned::to_owned("a");
+    let t = ToString::to_string(&5) + &ToString::to_string("x");
+    let d = PartialEq::eq(&1, &1) && PartialEq::ne(&1u8, &2);
+    let o: Ordering = Ord::cmp(&1, &2);
+    let m = Ord::max(3, 9) + Ord::min(4, 2);
+    let lt = PartialOrd::lt(&1, &2);
+    let q = Clone::clone(&P(7, "z".into()));
+    let names: Vec<String> = ["a", "b"].iter().map(ToString::to_string).collect();
+    println!("{:?} {} {} {} {} {:?} {} {} {:?} {:?}", w, n, s, t, d, o, m, lt, q, names);
+}
+"#),
+        "[1, 2] 5 a 5x true Less 11 true P(7, \"z\") [\"a\", \"b\"]\n"
+    );
+}

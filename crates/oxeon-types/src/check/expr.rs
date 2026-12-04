@@ -463,9 +463,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let recv = self.expr(receiver);
                 // `42.to_string()`, `1.5.clone()`: Rust's are trait methods, so
                 // an unsuffixed number gets its default type (`i32`, `f64`)
-                // rather than being ambiguous.
-                if matches!(method.name.as_str(), "to_string" | "clone")
-                    && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
+                // rather than being ambiguous. So do the compiler's traits'
+                // methods called by path (`Ord::max(3, 9)`), which the parser
+                // makes method calls.
+                if matches!(
+                    method.name.as_str(),
+                    "to_string" | "clone" | "cmp" | "partial_cmp" | "max" | "min" | "clamp"
+                ) && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
                 {
                     match self.vars[v as usize].0 {
                         VarKind::Int => {
