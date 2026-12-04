@@ -323,7 +323,6 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Mods refused the OS layer by the compiler and the plugin, as the runtime refuses it: `Target::Mod` (the plugin's mods, `[package] kind = "mod"`, and in the language server a file with a game's bindings); naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, standard input and output or the clocks is an error where it's named, and a mod's module that still imports the OS is refused
 - [x] The OS layer left out of completions in mods, from the compiler's list of what mods are refused: `std::` in a mod doesn't offer `fs`, `env`, `net`, `thread` or `process`, nor `path.exists()` after a dot
 - [ ] `to_string()` on a `&dyn Display` (`d.to_string()`, `ToString::to_string(d)`), and `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`)
-- [ ] The OS layer left out of completions in mods (`#[oxeon(program_only)]` on its modules)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 - [ ] `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, `Default` for arrays, and arrays' own methods (`map`, `each_ref`, `partial_cmp`)
