@@ -532,8 +532,11 @@ fn main() {
     let (n, from) = b.peek_from(&mut buf).unwrap();
     println!("peeked {} {:?} {}", n, String::from_utf8_lossy(&buf[..n]), from == a_addr);
     let mut small = [0u8; 5];
-    let (n, from) = b.recv_from(&mut small).unwrap();
-    println!("sent {} got {} {:?} {}", sent, n, String::from_utf8_lossy(&small[..n]), from == a_addr);
+    match b.recv_from(&mut small) {
+        Ok((n, from)) => println!("sent {} got {} {:?} {}", sent, n, String::from_utf8_lossy(&small[..n]), from == a_addr),
+        // Windows fills the buffer and gives an error.
+        Err(_) => println!("sent {} cut {:?}", sent, String::from_utf8_lossy(&small)),
+    }
 
     b.send_to(b"back", format!("127.0.0.1:{}", a_addr.port())).unwrap();
     let (n, _) = a.recv_from(&mut buf).unwrap();
@@ -605,11 +608,18 @@ fn udp_expected() -> String {
     } else {
         "WouldBlock"
     };
+    // A datagram longer than the buffer: cut to it, and on Windows an
+    // error too, as Rust's `recv_from` documents.
+    let cut = if cfg!(windows) {
+        "cut \"hello\""
+    } else {
+        "got 5 \"hello\" true"
+    };
     format!(
         "bound 127.0.0.1 true true\n\
          unconnected Err(NotConnected)\n\
          peeked 11 \"hello there\" true\n\
-         sent 11 got 5 \"hello\" true\n\
+         sent 11 {cut}\n\
          reply \"back\"\n\
          peer true\n\
          recv \"connected\"\n\
