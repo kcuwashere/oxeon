@@ -89,7 +89,7 @@ pub const TABLES: &[Table] = &[
             },
             Key {
                 name: "max_memory",
-                doc: "The most memory it may use: bytes, or a size like `\"16MiB\"` (KiB, MiB, GiB). Default: 64 MiB.",
+                doc: "The most memory it may use: bytes, or a size like `\"16MiB\"` (KiB, MiB, GiB), up to 4 GiB. Default: 64 MiB.",
                 snippet: "\"${1:16MiB}\"",
             },
             Key {

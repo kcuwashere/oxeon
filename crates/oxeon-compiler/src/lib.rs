@@ -211,6 +211,11 @@ pub struct Options {
     /// `#[test]` functions listed in [`Compiled::tests`]. Otherwise both
     /// are left out, as Rust leaves them out.
     pub test: bool,
+    /// A program's memory limit (its `max_memory`), which the module
+    /// declares as its maximum (see
+    /// [`oxeon_codegen::CodegenOptions::max_memory_bytes`]); without it,
+    /// 64 MiB.
+    pub max_memory_bytes: Option<usize>,
 }
 
 /// [`compile_with_prelude`], with options.
@@ -742,6 +747,7 @@ fn compile_file(
             free_list: options.free_list,
             threads: options.threads,
             tests: tests.iter().map(|t| t.name.clone()).collect(),
+            max_memory_bytes: options.max_memory_bytes,
         },
     );
     let mut declared = Vec::new();

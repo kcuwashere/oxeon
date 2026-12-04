@@ -332,6 +332,11 @@ pub struct CodegenOptions {
     /// program's `main`, one returning `Result` reports its `Err` to the
     /// host.
     pub tests: Vec<String>,
+    /// The most memory the module declares it may grow to, in bytes: a
+    /// program's `max_memory`. Without it, 64 MiB, the runtime's default
+    /// limit (and a mod's). Rounded down to whole pages, to at least what
+    /// the module starts with and at most 4 GiB.
+    pub max_memory_bytes: Option<usize>,
 }
 
 /// [`generate`], with the MIR context the borrow checker already built.
@@ -840,9 +845,15 @@ fn generate_once(
     if options.threads {
         data_base += threads::STATE_SIZE;
     }
+    let minimum = u64::from(2.max(data_base.div_ceil(65536) + 1));
     let memory_type = MemoryType {
-        minimum: u64::from(2.max(data_base.div_ceil(65536) + 1)),
-        maximum: Some(MAX_MEMORY_PAGES),
+        minimum,
+        maximum: Some(
+            options
+                .max_memory_bytes
+                .map_or(MAX_MEMORY_PAGES, |b| (b as u64 / 65536).min(1 << 16))
+                .max(minimum),
+        ),
         memory64: false,
         // Threads share one memory: each thread's instance imports it
         // (`env.memory`), and the host makes it.
@@ -1331,10 +1342,11 @@ fn host_layout(
     Some(layout)
 }
 
-/// The most memory a module declares: 64 MiB, the runtime's default limit.
-/// Natively the runtime enforces its own limit too; in the browser, where
-/// nothing else can, this maximum is the limit (the web backend refuses
-/// modules whose maximum is above the configured one).
+/// The most memory a module declares unless told otherwise
+/// ([`CodegenOptions::max_memory_bytes`]): 64 MiB, the runtime's default
+/// limit. Natively the runtime enforces its own limit too; in the browser,
+/// where nothing else can, this maximum is the limit (the web backend
+/// refuses modules whose maximum is above the configured one).
 const MAX_MEMORY_PAGES: u64 = 1024;
 
 /// Where the stack starts (it grows down): 1 MiB, Rust's stack on wasm32.

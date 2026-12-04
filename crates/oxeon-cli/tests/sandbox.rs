@@ -164,3 +164,83 @@ fn unlimited_fuel_runs_long_programs() {
     assert_eq!(out, "94498500\n");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// Holds 64 MiB in `main` while a thread takes 64 MiB: more than the 64 MiB
+/// a module may grow to unless its sandbox says more.
+const BIG: &str = "use std::thread;
+fn take() -> Vec<u8> {
+    let mut v: Vec<u8> = Vec::with_capacity(64 << 20);
+    v.push(7);
+    v
+}
+fn main() {
+    let mine = take();
+    let theirs = thread::spawn(|| take().capacity() >> 20).join().unwrap();
+    println!(\"{} {}\", mine.capacity() >> 20, theirs);
+}
+";
+
+#[test]
+fn memory_grows_to_max_memory() {
+    let d = std::env::temp_dir().join(format!("oxeon-sandbox-big-{}", std::process::id()));
+    let pkg = d.join("pkg");
+    std::fs::create_dir_all(pkg.join("src")).unwrap();
+    std::fs::write(d.join("big.ox"), BIG).unwrap();
+    let oxeon = |dir: &Path, args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .current_dir(dir)
+            .args(args)
+            .output()
+            .expect("oxeon runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        )
+    };
+    // A file, with options.
+    let (ok, out, err) = oxeon(
+        &d,
+        &["run", "big.ox", "--threads", "1", "--max-memory", "256MiB"],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(out, "64 64\n");
+    // Within the limit still: 64 MiB by default, or what it says.
+    let (ok, _, err) = oxeon(&d, &["run", "big.ox", "--threads", "1"]);
+    assert!(!ok && err.contains("memory allocation"), "{err}");
+    let (ok, _, err) = oxeon(
+        &d,
+        &["run", "big.ox", "--threads", "1", "--max-memory", "128MiB"],
+    );
+    assert!(!ok && err.contains("memory allocation"), "{err}");
+    // From the manifest next to it.
+    std::fs::write(
+        d.join("Oxeon.toml"),
+        "[sandbox]\nmax_memory = \"256MiB\"\nthreads = 1\n",
+    )
+    .unwrap();
+    let (ok, out, err) = oxeon(&d, &["run", "big.ox"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "64 64\n");
+    // A package, run and built.
+    std::fs::write(
+        pkg.join("Oxeon.toml"),
+        "[package]\nname = \"big\"\n\n[sandbox]\nmax_memory = \"256MiB\"\nthreads = 1\n",
+    )
+    .unwrap();
+    std::fs::write(pkg.join("src/main.ox"), BIG).unwrap();
+    let (ok, out, err) = oxeon(&pkg, &["run"]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "64 64\n");
+    let (ok, _, err) = oxeon(&pkg, &["build"]);
+    assert!(ok, "{err}");
+    let exe = pkg.join(format!("target/big{}", std::env::consts::EXE_SUFFIX));
+    let out = Command::new(&exe).output().expect("the executable runs");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "64 64\n");
+    std::fs::remove_dir_all(d).unwrap();
+}

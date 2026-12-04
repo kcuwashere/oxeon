@@ -37,7 +37,7 @@ Two limits stop a program from taking over the machine it runs on.
 
 **Fuel.** Each instruction the program runs uses fuel. When the fuel is gone, the program is stopped. An infinite loop ends instead of hanging, and a mod can't freeze its game. A mod gets fresh fuel for every system call, and a program gets it for one run of `main`. The default is 10,000,000, which is plenty for most programs.
 
-**Memory.** A program may use up to 64 MiB, by default. Asking for more fails.
+**Memory.** A program may use up to 64 MiB by default, or what its `max_memory` says (up to 4 GiB). Asking for more fails.
 
 ```text
 $ oxeon run --fuel 100000 --stats
