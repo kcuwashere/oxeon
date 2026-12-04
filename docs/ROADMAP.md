@@ -292,7 +292,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [x] `std::net::TcpStream` going out (`connect`, `Read`, `Write`, timeouts, `shutdown`, addresses), where `net = { connect = [..] }` grants, through host functions of Oxeon's own (WASI Preview 1 has no connect); `SocketAddr`, `IpAddr`, `Ipv4Addr`, `Ipv6Addr`
-- [ ] `std::net::TcpListener`, then `UdpSocket`
+- [x] `std::net::TcpListener` (`bind`, `accept`, `incoming`, `local_addr`), where `net = { listen = [..] }` grants; `Read` and `Write` for `&mut R`
+- [ ] `std::net::UdpSocket`
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 

@@ -2367,6 +2367,23 @@ pub mod std {
 
         impl<R: Read> BufRead for BufReader<R> {}
 
+        /// A `&mut` to a reader reads (`BufReader::new(&mut stream)`), and
+        /// one to a writer writes, as in Rust.
+        impl<'a, R: Read + ?Sized> Read for &'a mut R {
+            fn read(&mut self, buf: &mut [u8]) -> Result<usize> {
+                (**self).read(buf)
+            }
+        }
+
+        impl<'a, W: Write + ?Sized> Write for &'a mut W {
+            fn write(&mut self, buf: &[u8]) -> Result<usize> {
+                (**self).write(buf)
+            }
+            fn flush(&mut self) -> Result<()> {
+                (**self).flush()
+            }
+        }
+
         /// A writer over another writer (Rust's `BufWriter`).
         pub struct BufWriter<W: Write> {
             inner: W,
@@ -4471,6 +4488,87 @@ pub mod std {
         impl crate::Drop for TcpStream {
             fn drop(&mut self) {
                 crate::__net_tcp_close(self.handle);
+            }
+        }
+
+        /// A socket listening for connections, where the sandbox lists
+        /// (`net = { listen = ["127.0.0.1:8080"] }`). Closed when it's
+        /// dropped.
+        #[derive(Debug)]
+        pub struct TcpListener {
+            handle: u32,
+        }
+
+        impl TcpListener {
+            /// Listens at `addr` (port 0: one the system picks), if the
+            /// sandbox lists it.
+            pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<TcpListener> {
+                let text = addr.__socket_text();
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_listen(crate::__str_ptr(text.as_str()), text.len(), out);
+                let handle: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(TcpListener { handle: handle })
+            }
+
+            /// Waits for a connection: it, and the address it's from.
+            pub fn accept(&self) -> io::Result<(TcpStream, SocketAddr)> {
+                let out = crate::__alloc(8, 4);
+                let buf = crate::__alloc(64, 1);
+                let errno = crate::__net_tcp_accept(self.handle, out, buf, 64, out + 4);
+                let handle: u32 = crate::__read(out);
+                let len: u32 = crate::__read(out + 4);
+                let text = crate::__str_from(buf, len as usize).to_string();
+                crate::__free(buf, 64, 1);
+                crate::__free(out, 8, 4);
+                check(errno)?;
+                let stream = TcpStream { handle: handle };
+                match text.parse::<SocketAddr>() {
+                    Ok(a) => Ok((stream, a)),
+                    Err(_) => Err(io::Error::new(io::ErrorKind::Other, "an address the host gave")),
+                }
+            }
+
+            /// The connections as they come, forever: `for stream in
+            /// listener.incoming()`.
+            pub fn incoming(&self) -> Incoming<'_> {
+                Incoming { listener: self }
+            }
+
+            /// Where it listens (the port the system picked, for port 0).
+            pub fn local_addr(&self) -> io::Result<SocketAddr> {
+                let buf = crate::__alloc(64, 1);
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_addr(self.handle, 0, buf, 64, out);
+                let len: u32 = crate::__read(out);
+                let text = crate::__str_from(buf, len as usize).to_string();
+                crate::__free(out, 4, 4);
+                crate::__free(buf, 64, 1);
+                check(errno)?;
+                match text.parse::<SocketAddr>() {
+                    Ok(a) => Ok(a),
+                    Err(_) => Err(io::Error::new(io::ErrorKind::Other, "an address the host gave")),
+                }
+            }
+        }
+
+        impl crate::Drop for TcpListener {
+            fn drop(&mut self) {
+                crate::__net_tcp_close(self.handle);
+            }
+        }
+
+        /// `TcpListener::incoming`'s iterator: each connection, or the
+        /// error accepting it.
+        pub struct Incoming<'a> {
+            listener: &'a TcpListener,
+        }
+
+        impl<'a> Iterator for Incoming<'a> {
+            type Item = io::Result<TcpStream>;
+            fn next(&mut self) -> Option<io::Result<TcpStream>> {
+                Some(self.listener.accept().map(|(s, _)| s))
             }
         }
     }

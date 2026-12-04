@@ -119,7 +119,7 @@ pub const TABLES: &[Table] = &[
             },
             Key {
                 name: "net",
-                doc: "Where a program can connect (`std::net::TcpStream`): `connect` lists `host:port`, or `host:*` for any port. A name is granted as itself, an address only as itself.",
+                doc: "Where a program can connect (`std::net::TcpStream`) and listen (`std::net::TcpListener`): `connect` and `listen` list `host:port`, or `host:*` for any port. A name is granted as itself, an address only as itself.",
                 snippet: "{ connect = [\"${1:example.com:80}\"] }",
             },
         ],

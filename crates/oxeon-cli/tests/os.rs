@@ -442,3 +442,75 @@ fn reading_takes_little_fuel() {
     assert!(ok, "{err}");
     assert_eq!(out, "1000000 1000000 \n 1000000\n");
 }
+
+const LISTEN: &str = r#"use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+fn main() {
+    println!("{:?}", TcpListener::bind("0.0.0.0:80").map_err(|e| e.kind()));
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    println!("port {}", addr.port());
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut stream).read_line(&mut line).unwrap();
+        writeln!(stream, "echo {}", line.trim()).unwrap();
+        println!("served {}", line.trim());
+        if line.trim() == "last" {
+            break;
+        }
+    }
+}
+"#;
+
+/// A program listens where its sandbox lists (`127.0.0.1`, any port) and
+/// serves connections as Rust's `TcpListener` does; elsewhere is
+/// `PermissionDenied`, and without a `listen` grant it's refused at load.
+#[test]
+fn listening_where_the_sandbox_allows() {
+    use std::io::{BufRead, BufReader, Read};
+    let d = dir(
+        "listen",
+        Some("[sandbox]\nallow = [\"log\"]\nnet = { listen = [\"127.0.0.1:*\"] }\n"),
+    );
+    std::fs::write(d.join("os.ox"), LISTEN).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .arg("run")
+        .arg(d.join("os.ox"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("oxeon runs");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert_eq!(line, "Err(PermissionDenied)\n");
+    line.clear();
+    out.read_line(&mut line).unwrap();
+    let port: u16 = line
+        .trim()
+        .strip_prefix("port ")
+        .expect(&line)
+        .parse()
+        .unwrap();
+    for word in ["first", "last"] {
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.write_all(format!("{word}\n").as_bytes()).unwrap();
+        let mut reply = String::new();
+        s.read_to_string(&mut reply).unwrap();
+        assert_eq!(reply, format!("echo {word}\n"));
+    }
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "served first\nserved last\n");
+    assert!(child.wait().unwrap().success());
+    // Connecting isn't listening.
+    std::fs::write(
+        d.join("Oxeon.toml"),
+        "[sandbox]\nallow = [\"log\"]\nnet = { connect = [\"127.0.0.1:*\"] }\n",
+    )
+    .unwrap();
+    let (ok, _, err) = run(&d, &[], "");
+    assert!(!ok);
+    assert!(err.contains("a `listen` grant"), "{err}");
+}
