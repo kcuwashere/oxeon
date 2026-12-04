@@ -2746,6 +2746,7 @@ Merged, not yet released:
 - Mods are refused the operating system by the compiler, as the runtime already refused it: naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, `std::io::stdin`/`stdout`/`stderr` or `std::time::Instant`/`SystemTime` in a mod is an error where it's first named ("`std::fs` isn't available to mods: they reach the game only through its systems"). `println!`, `Duration`, `Path` as text and `std::io`'s traits stay.
 - `[package] kind = "mod"` checks and builds a package as a mod; the language server shows the same errors for it, and for a file with a game's bindings.
 - `oxeon_compiler::Options::target` (`Target::Program`, the default, or `Target::Mod`), which the Bevy plugin sets for mods; an ahead-of-time compiled mod that imports the operating system is refused when it's loaded.
+- What a `while let` chain binds (`while let Some(x) = it.next() && x.0 < 3`) is dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails, as in Rust; all but the last value leaked.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

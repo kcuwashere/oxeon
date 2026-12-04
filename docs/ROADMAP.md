@@ -262,7 +262,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Qualified paths on a type that isn't a name: `<&T as Trait>::f`, `<[u8; 2] as Default>::default()`, `<(u8, bool) as Default>::default()` (refused now)
 - [ ] `<S as B>::f` when two of a type's traits have a method `f`: it calls the first trait's (`<S as A>::f`) rather than `B`'s
 - [ ] Frame slots shared by values that aren't alive at once, and values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), so a large value takes its size of the 1 MiB stack once
-- [ ] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, as plain `while let`'s are
+- [x] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails (all but the last leaked)
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 
