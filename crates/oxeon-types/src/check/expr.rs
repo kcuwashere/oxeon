@@ -274,7 +274,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let owner = self.t.res.def(def).parent.expect("checked");
                         let name = self.t.res.def(def).name.clone();
                         let arg = self.expr(&args[0]);
-                        let chosen = self.select_from(owner, &arg, &name).unwrap_or(def);
+                        let chosen = self.select_from(owner, &arg, &name, None).unwrap_or(def);
                         let Some((params, ret, _, generics)) = self.t.signature(chosen) else {
                             return Ty::Unknown;
                         };

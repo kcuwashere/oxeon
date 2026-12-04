@@ -1066,6 +1066,16 @@ impl<T> Box<T> {
     }
 }
 
+impl<T> From<T> for Box<T> {
+    /// `value`, moved to the heap.
+    fn from(value: T) -> Box<T> { Box::new(value) }
+}
+
+impl<T> From<T> for Option<T> {
+    /// `Some(value)`.
+    fn from(value: T) -> Option<T> { Some(value) }
+}
+
 
 // Operators: `a + b` on a struct or enum calls `Add::add` of its impl, and
 // so on. As in Rust's `std::ops`.

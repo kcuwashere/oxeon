@@ -423,6 +423,37 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.unify(&ret, &Ty::Unit);
             }
         }
+        self.settle_into_literals();
+    }
+
+    /// (Before what the body uses is collected.)
+    fn settle_into_literals(&mut self) {
+        // `let o: Option<u32> = 3.into();`: a number literal takes the type
+        // the target's only `From` for that kind of number takes, as Rust
+        // infers it (`impl<T> From<T> for Option<T>`).
+        for (_, src, target) in self.into_checks.clone() {
+            let Ty::Infer(v) = self.deep(&src) else {
+                continue;
+            };
+            let kind = self.vars[v as usize].0;
+            let target = self.deep(&target);
+            let Some(owner) = self.conversion_owner(&target).filter(|_| target.is_known()) else {
+                continue;
+            };
+            let takes: Vec<Ty> = self
+                .candidate_froms(owner, &src, "from", Some(&target))
+                .into_iter()
+                .map(|(_, p)| p)
+                .filter(|p| match kind {
+                    VarKind::Int => matches!(p, Ty::Int(_)),
+                    VarKind::Float => matches!(p, Ty::Float(_)),
+                    VarKind::General => false,
+                })
+                .collect();
+            if let [p] = takes.as_slice() {
+                self.unify(&src, p);
+            }
+        }
     }
 
     pub(super) fn block(&mut self, block: &ast::Block) -> Ty {
@@ -565,7 +596,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.generic_from(src, target)
                     .into_iter()
                     .flatten()
-                    .map(|(d, _)| d),
+                    .map(|(d, ..)| d),
             );
         }
         let mut walk_types: Vec<Ty> = self

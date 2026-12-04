@@ -120,7 +120,7 @@ fn a_conversion_needs_its_bound() {
              struct C(i32);\n\
              fn main() { f(C(1)); }\n"
         ),
-        ["the trait `Into` isn't implemented for `C`"]
+        ["the trait `Into<i64>` isn't implemented for `C`"]
     );
 }
 

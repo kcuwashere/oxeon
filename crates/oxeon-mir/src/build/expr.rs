@@ -637,17 +637,17 @@ impl Builder<'_> {
                 if src == ty {
                     return Ok(value);
                 }
-                let from = self.types.generic_into[&e.span]
+                let (from, type_args) = self.types.generic_into[&e.span]
                     .iter()
-                    .find(|(_, takes)| *takes == src)
-                    .map(|(d, _)| *d)
+                    .find(|(_, takes, _)| *takes == src)
+                    .map(|(d, _, args)| (*d, args.clone()))
                     .ok_or_else(|| {
                         format!(
                             "converts a `{}` with `into()`, which the target has no `From` for",
                             src.display(self.res)
                         )
                     })?;
-                Ok(self.call_with(from, Vec::new(), vec![value], ty))
+                Ok(self.call_with(from, type_args, vec![value], ty))
             }
             // `x.into()`: the target's `from`, or `x` itself.
             ExprKind::MethodCall { receiver, .. }

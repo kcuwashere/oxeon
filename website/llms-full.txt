@@ -1338,7 +1338,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 213 everyday uses of Rust's standard library, **210 work** today. The test suite checks each one, so this table is always current:
+Of 215 everyday uses of Rust's standard library, **212 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1354,7 +1354,7 @@ Of 213 everyday uses of Rust's standard library, **210 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
-| `Default` and other traits | 14 of 15 |
+| `Default` and other traits | 16 of 17 |
 | `std::time` | 2 of 2 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -1373,7 +1373,7 @@ What's missing in each area, and the order it comes in, is in the [standard libr
 
 The `?` operator converts errors with the function's error type's `From` impl.
 
-`From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`.
+`From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`. `Option`, `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex` and `RwLock` have Rust's `From<T>` (`let o: Option<u32> = 3.into()`, `Rc::from(s)`), and a generic impl of your own (`impl<T> From<T> for Wrap<T>`) works too: each gives only its own type, so `T: Into<i64>` still needs a `From<T> for i64`.
 
 ```rust
 fn half(n: i32) -> Result<i32, u32> {
@@ -2718,6 +2718,8 @@ Merged, not yet released:
 - Copies of up to 64 bytes are loads and stores rather than `memory.copy`: copying small structs is 3 times faster.
 - A closure without `move` takes a variable by value when it moves it (`let n = name;`, `drop(s)`, `for w in words`, a method taking `self`, `Job { name }`), as Rust's does, rather than failing with "cannot move out of ... behind a reference".
 - A closure that moves out of what it captured can't be called twice: the second call is a use of a moved value, as in Rust.
+- `From<T>` for `Option`, `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex` and `RwLock`, as in Rust (`let o: Option<u32> = 3.into()`, `Box::from(4)`), and generic `From` impls of your own (`impl<T> From<T> for Wrap<T>`).
+- `from` and `into()` choose the impl for the type they give, so `Box::from(e)` for a `Box<dyn Error>` and for a `Box<i32>` each find theirs; and an `Into<X>` bound needs a `From` for `X` (a generic `From` for another type made any type pass).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

@@ -2511,6 +2511,11 @@ pub mod std {
             value: T,
         }
 
+        impl<T> crate::From<T> for Cell<T> {
+            /// `Cell::new(value)`.
+            fn from(value: T) -> Cell<T> { Cell::new(value) }
+        }
+
         impl<T> Cell<T> {
             pub fn new(value: T) -> Cell<T> {
                 Cell { value: value }
@@ -2557,6 +2562,11 @@ pub mod std {
             /// Shared borrows (more than 0), a unique one (-1), or none.
             borrows: Cell<isize>,
             value: T,
+        }
+
+        impl<T> crate::From<T> for RefCell<T> {
+            /// `RefCell::new(value)`.
+            fn from(value: T) -> RefCell<T> { RefCell::new(value) }
         }
 
         impl<T> RefCell<T> {
@@ -2723,6 +2733,11 @@ pub mod std {
         /// makes another), dropped when the last one is (Rust's `Rc`).
         pub struct Rc<T> {
             ptr: usize,
+        }
+
+        impl<T> crate::From<T> for Rc<T> {
+            /// `Rc::new(value)`.
+            fn from(value: T) -> Rc<T> { Rc::new(value) }
         }
 
         impl<T> Rc<T> {
@@ -2950,6 +2965,11 @@ pub mod std {
         /// makes another), dropped when the last one is (Rust's `Arc`).
         pub struct Arc<T> {
             ptr: usize,
+        }
+
+        impl<T> crate::From<T> for Arc<T> {
+            /// `Arc::new(value)`.
+            fn from(value: T) -> Arc<T> { Arc::new(value) }
         }
 
         impl<T> Arc<T> {
@@ -3263,6 +3283,11 @@ pub mod std {
             data: T,
         }
 
+        impl<T> crate::From<T> for Mutex<T> {
+            /// `Mutex::new(value)`.
+            fn from(value: T) -> Mutex<T> { Mutex::new(value) }
+        }
+
         impl<T> Mutex<T> {
             pub const fn new(value: T) -> Mutex<T> {
                 Mutex { state: atomic::AtomicU32::new(0), poisoned: atomic::AtomicBool::new(false), data: value }
@@ -3411,6 +3436,11 @@ pub mod std {
 
         /// A `RwLock`'s state while a writer holds it.
         const WRITING: u32 = 4294967295;
+
+        impl<T> crate::From<T> for RwLock<T> {
+            /// `RwLock::new(value)`.
+            fn from(value: T) -> RwLock<T> { RwLock::new(value) }
+        }
 
         impl<T> RwLock<T> {
             pub const fn new(value: T) -> RwLock<T> {

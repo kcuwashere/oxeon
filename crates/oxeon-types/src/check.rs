@@ -551,8 +551,9 @@ pub struct TypeckResults {
     pub into_calls: HashMap<Span, Option<(DefId, Vec<Ty>)>>,
     /// `x.into()` in generic code, where `x`'s type is a parameter
     /// (`T: Into<i64>`): the target's `from` functions, with the type each
-    /// takes, for each instance to pick from once `T` is known.
-    pub generic_into: HashMap<Span, Vec<(DefId, Ty)>>,
+    /// takes and the type arguments it's called with, for each instance to
+    /// pick from once `T` is known.
+    pub generic_into: HashMap<Span, Vec<(DefId, Ty, Vec<Ty>)>>,
     /// For each function with reference parameters, which of its arguments'
     /// borrows (`self` first) its result may hold, from its signature's
     /// lifetimes; the borrow checker follows a call's loans by it.
