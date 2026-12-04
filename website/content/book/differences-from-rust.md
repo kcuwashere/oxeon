@@ -9,7 +9,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ## Different on purpose
 
 - **No `unsafe`, no raw pointers, no FFI.** Everything a program can do goes through the sandbox.
-- **The operating system only as far as it's granted.** A program has `std::env`, `std::io::stdin`, `std::fs`, the clocks and TCP connections (`std::net::TcpStream` and `TcpListener`) only when its `Oxeon.toml` (or `oxeon run`'s options) grants them; there's no `std::thread` or `std::process` yet. A mod reaches the outside only through the game (see [The sandbox](/book/the-sandbox/)).
+- **The operating system only as far as it's granted.** A program has `std::env`, `std::io::stdin`, `std::fs`, the clocks, the network (`std::net::TcpStream`, `TcpListener` and `UdpSocket`) and threads (`std::thread`) only when its `Oxeon.toml` (or `oxeon run`'s options) grants them; there's no `std::process` yet. A mod reaches the outside only through the game (see [The sandbox](/book/the-sandbox/)).
 - **Random numbers come from the host**, through `rand::random` and friends, which are always in scope.
 - **Mods can name the game's types without importing them.** The game's exposed components, resources and messages, Bevy's math types and `Time` are in scope in every mod. A mod can also import them as a module of the game would (`use bevy::prelude::*;`, `use crate::Health;`), and then it compiles with rustc as part of the game too (see [Mods](/book/mods/#a-mod-is-rust-too)).
 

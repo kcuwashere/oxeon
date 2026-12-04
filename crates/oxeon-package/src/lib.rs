@@ -424,12 +424,13 @@ pub struct FsGrant {
 #[derive(Deserialize, Debug, Clone, PartialEq, Default)]
 #[serde(deny_unknown_fields)]
 pub struct NetGrant {
-    /// Where it can connect: `host:port`, or `host:*` for any port. A
-    /// name is granted as itself, an address (`127.0.0.1:80`,
-    /// `[::1]:80`) as itself.
+    /// Where it can connect, or send a datagram (`std::net::UdpSocket`):
+    /// `host:port`, or `host:*` for any port. A name is granted as itself,
+    /// an address (`127.0.0.1:80`, `[::1]:80`) as itself.
     #[serde(default)]
     pub connect: Vec<String>,
-    /// Where it can listen (`std::net::TcpListener::bind`), the same way:
+    /// Where it can listen (`std::net::TcpListener::bind`) or bind a UDP
+    /// socket (`UdpSocket::bind`), the same way:
     /// `127.0.0.1:8080`, `0.0.0.0:*`.
     #[serde(default)]
     pub listen: Vec<String>,

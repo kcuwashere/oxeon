@@ -5649,11 +5649,18 @@ pub mod std {
         pub trait ToSocketAddrs {
             /// The address as `host:port`, as the host checks it.
             fn __socket_text(&self) -> String;
+            /// The address, if it is one already (nothing to look up).
+            fn __socket_addr(&self) -> Option<SocketAddr> {
+                None
+            }
         }
 
         impl<'a, T: ToSocketAddrs + ?Sized> ToSocketAddrs for &'a T {
             fn __socket_text(&self) -> String {
                 (**self).__socket_text()
+            }
+            fn __socket_addr(&self) -> Option<SocketAddr> {
+                (**self).__socket_addr()
             }
         }
 
@@ -5689,11 +5696,67 @@ pub mod std {
             fn __socket_text(&self) -> String {
                 SocketAddr { ip: self.0, port: self.1 }.to_string()
             }
+            fn __socket_addr(&self) -> Option<SocketAddr> {
+                Some(SocketAddr { ip: self.0, port: self.1 })
+            }
         }
 
         impl ToSocketAddrs for SocketAddr {
             fn __socket_text(&self) -> String {
                 self.to_string()
+            }
+            fn __socket_addr(&self) -> Option<SocketAddr> {
+                Some(*self)
+            }
+        }
+
+        /// Writes `a` at `at` as the host takes it (20 bytes): its version
+        /// (4 or 6), a byte of nothing, its port (little-endian) and the
+        /// address's bytes.
+        fn write_addr_bytes(at: usize, a: SocketAddr) {
+            match a.ip {
+                IpAddr::V4(ip) => {
+                    crate::__write::<u8>(at, 4);
+                    for i in 0..4 {
+                        crate::__write::<u8>(at + 4 + i, ip.octets[i]);
+                    }
+                }
+                IpAddr::V6(ip) => {
+                    crate::__write::<u8>(at, 6);
+                    for i in 0..8 {
+                        crate::__write::<u8>(at + 4 + 2 * i, (ip.segments[i] >> 8) as u8);
+                        crate::__write::<u8>(at + 5 + 2 * i, ip.segments[i] as u8);
+                    }
+                }
+            }
+            crate::__write::<u16>(at + 2, a.port);
+        }
+
+        /// The address the host wrote at `at`, as `write_addr_bytes` does.
+        fn read_addr_bytes(at: usize) -> SocketAddr {
+            let family: u8 = crate::__read(at);
+            let port: u16 = crate::__read(at + 2);
+            let byte = |i: usize| -> u8 { crate::__read(at + 4 + i) };
+            let ip = if family == 4 {
+                IpAddr::V4(Ipv4Addr { octets: [byte(0), byte(1), byte(2), byte(3)] })
+            } else {
+                let mut segments = [0u16; 8];
+                for i in 0..8 {
+                    segments[i] = ((byte(2 * i) as u16) << 8) | byte(2 * i + 1) as u16;
+                }
+                IpAddr::V6(Ipv6Addr { segments: segments })
+            };
+            SocketAddr { ip: ip, port: port }
+        }
+
+        /// The address the host wrote in `buf`, `len_at` bytes long, if
+        /// it gave no error (`buf` and `len_at` are only written then).
+        fn host_addr_at(errno: i32, buf: usize, len_at: usize) -> io::Result<SocketAddr> {
+            check(errno)?;
+            let len: u32 = crate::__read(len_at);
+            match crate::__str_from(buf, len as usize).parse::<SocketAddr>() {
+                Ok(a) => Ok(a),
+                Err(_) => Err(io::Error::new(io::ErrorKind::Other, "an address the host gave")),
             }
         }
 
@@ -5758,15 +5821,10 @@ pub mod std {
                 let buf = crate::__alloc(64, 1);
                 let out = crate::__alloc(4, 4);
                 let errno = crate::__net_tcp_addr(self.handle, peer, buf, 64, out);
-                let len: u32 = crate::__read(out);
-                let text = crate::__str_from(buf, len as usize).to_string();
+                let addr = host_addr_at(errno, buf, out);
                 crate::__free(out, 4, 4);
                 crate::__free(buf, 64, 1);
-                check(errno)?;
-                match text.parse::<SocketAddr>() {
-                    Ok(a) => Ok(a),
-                    Err(_) => Err(io::Error::new(io::ErrorKind::Other, "an address the host gave")),
-                }
+                addr
             }
 
             /// The address of the other end.
@@ -5852,17 +5910,16 @@ pub mod std {
                 let out = crate::__alloc(8, 4);
                 let buf = crate::__alloc(64, 1);
                 let errno = crate::__net_tcp_accept(self.handle, out, buf, 64, out + 4);
-                let handle: u32 = crate::__read(out);
-                let len: u32 = crate::__read(out + 4);
-                let text = crate::__str_from(buf, len as usize).to_string();
+                let accepted = match host_addr_at(errno, buf, out + 4) {
+                    Ok(a) => {
+                        let handle: u32 = crate::__read(out);
+                        Ok((TcpStream { handle: handle }, a))
+                    }
+                    Err(e) => Err(e),
+                };
                 crate::__free(buf, 64, 1);
                 crate::__free(out, 8, 4);
-                check(errno)?;
-                let stream = TcpStream { handle: handle };
-                match text.parse::<SocketAddr>() {
-                    Ok(a) => Ok((stream, a)),
-                    Err(_) => Err(io::Error::new(io::ErrorKind::Other, "an address the host gave")),
-                }
+                accepted
             }
 
             /// The connections as they come, forever: `for stream in
@@ -5876,15 +5933,10 @@ pub mod std {
                 let buf = crate::__alloc(64, 1);
                 let out = crate::__alloc(4, 4);
                 let errno = crate::__net_tcp_addr(self.handle, 0, buf, 64, out);
-                let len: u32 = crate::__read(out);
-                let text = crate::__str_from(buf, len as usize).to_string();
+                let addr = host_addr_at(errno, buf, out);
                 crate::__free(out, 4, 4);
                 crate::__free(buf, 64, 1);
-                check(errno)?;
-                match text.parse::<SocketAddr>() {
-                    Ok(a) => Ok(a),
-                    Err(_) => Err(io::Error::new(io::ErrorKind::Other, "an address the host gave")),
-                }
+                addr
             }
         }
 
@@ -5904,6 +5956,228 @@ pub mod std {
             type Item = io::Result<TcpStream>;
             fn next(&mut self) -> Option<io::Result<TcpStream>> {
                 Some(self.listener.accept().map(|(s, _)| s))
+            }
+        }
+
+        /// A duration in nanoseconds, for the host (0 for none); a zero
+        /// duration is an error, as in Rust.
+        fn timeout_nanos(dur: Option<Duration>) -> io::Result<u64> {
+            match dur {
+                None => Ok(0),
+                Some(d) if d.is_zero() => Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "cannot set a 0 duration timeout",
+                )),
+                Some(d) => Ok(d.as_secs() * 1_000_000_000 + d.subsec_nanos() as u64),
+            }
+        }
+
+        /// A UDP socket: datagrams to and from any address. Binding it
+        /// needs the sandbox's `listen` (anyone may send to it); sending
+        /// needs `connect`, except to an address it has received from.
+        /// Closed when it's dropped.
+        #[derive(Debug)]
+        pub struct UdpSocket {
+            handle: u32,
+        }
+
+        impl UdpSocket {
+            /// A socket at `addr` (port 0: one the system picks), if the
+            /// sandbox's `listen` lists it.
+            pub fn bind<A: ToSocketAddrs>(addr: A) -> io::Result<UdpSocket> {
+                let text = addr.__socket_text();
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_udp_bind(crate::__str_ptr(text.as_str()), text.len(), out);
+                let handle: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(UdpSocket { handle: handle })
+            }
+
+            fn recv_inner(&self, buf: &mut [u8], peek: i32) -> io::Result<(usize, SocketAddr)> {
+                // The host writes into `buf` itself, how many at `out` and
+                // where from after it.
+                let out = crate::__alloc(24, 4);
+                let errno = crate::__net_udp_recv(self.handle, buf.__addr(), buf.len(), peek, out, out + 4);
+                let got = if errno == 0 {
+                    let n: u32 = crate::__read(out);
+                    Ok((n as usize, read_addr_bytes(out + 4)))
+                } else {
+                    Err(io::wasi_error(errno))
+                };
+                crate::__free(out, 24, 4);
+                got
+            }
+
+            /// Waits for a datagram: how many of its bytes fit in `buf`
+            /// (the rest are lost), and where it came from.
+            pub fn recv_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+                self.recv_inner(buf, 0)
+            }
+
+            /// As `recv_from`, but the datagram stays to be received.
+            pub fn peek_from(&self, buf: &mut [u8]) -> io::Result<(usize, SocketAddr)> {
+                self.recv_inner(buf, 1)
+            }
+
+            /// Receives without asking where from.
+            fn recv_only(&self, buf: &mut [u8], peek: i32) -> io::Result<usize> {
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_udp_recv(self.handle, buf.__addr(), buf.len(), peek, out, 0);
+                let n: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(n as usize)
+            }
+
+            /// `recv_from` on a connected socket: only its peer's datagrams.
+            pub fn recv(&self, buf: &mut [u8]) -> io::Result<usize> {
+                self.recv_only(buf, 0)
+            }
+
+            pub fn peek(&self, buf: &mut [u8]) -> io::Result<usize> {
+                self.recv_only(buf, 1)
+            }
+
+            fn send_inner(&self, buf: &[u8], to: &str) -> io::Result<usize> {
+                // The host reads `buf` itself.
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_udp_send(
+                    self.handle,
+                    buf.__addr(),
+                    buf.len(),
+                    crate::__str_ptr(to),
+                    to.len(),
+                    out,
+                );
+                let n: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(n as usize)
+            }
+
+            /// Sends `buf` as one datagram to `addr`: how many bytes went.
+            pub fn send_to<A: ToSocketAddrs>(&self, buf: &[u8], addr: A) -> io::Result<usize> {
+                match addr.__socket_addr() {
+                    Some(a) => {
+                        // An address: as bytes, with nothing to look up.
+                        let out = crate::__alloc(24, 4);
+                        write_addr_bytes(out + 4, a);
+                        let errno = crate::__net_udp_send_addr(self.handle, buf.__addr(), buf.len(), out + 4, out);
+                        let n: u32 = crate::__read(out);
+                        crate::__free(out, 24, 4);
+                        check(errno)?;
+                        Ok(n as usize)
+                    }
+                    None => {
+                        let text = addr.__socket_text();
+                        self.send_inner(buf, text.as_str())
+                    }
+                }
+            }
+
+            /// Sends `buf` to the address it's connected to.
+            pub fn send(&self, buf: &[u8]) -> io::Result<usize> {
+                self.send_inner(buf, "")
+            }
+
+            /// Sends to `addr` by default (`send`) and receives only from
+            /// it (`recv`).
+            pub fn connect<A: ToSocketAddrs>(&self, addr: A) -> io::Result<()> {
+                let text = addr.__socket_text();
+                check(crate::__net_udp_connect(self.handle, crate::__str_ptr(text.as_str()), text.len()))
+            }
+
+            fn addr(&self, peer: i32) -> io::Result<SocketAddr> {
+                let buf = crate::__alloc(64, 1);
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_addr(self.handle, peer, buf, 64, out);
+                let addr = host_addr_at(errno, buf, out);
+                crate::__free(out, 4, 4);
+                crate::__free(buf, 64, 1);
+                addr
+            }
+
+            /// Where it's bound (the port the system picked, for port 0).
+            pub fn local_addr(&self) -> io::Result<SocketAddr> {
+                self.addr(0)
+            }
+
+            /// The address it's connected to.
+            pub fn peer_addr(&self) -> io::Result<SocketAddr> {
+                self.addr(1)
+            }
+
+            /// Another handle to the same socket; each closes on its own.
+            pub fn try_clone(&self) -> io::Result<UdpSocket> {
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_clone(self.handle, out);
+                let handle: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(UdpSocket { handle: handle })
+            }
+
+            fn get(&self, which: i32) -> io::Result<u64> {
+                let out = crate::__alloc(8, 8);
+                let errno = crate::__net_udp_get(self.handle, which, out);
+                let value: u64 = crate::__read(out);
+                crate::__free(out, 8, 8);
+                check(errno)?;
+                Ok(value)
+            }
+
+            fn get_timeout(&self, which: i32) -> io::Result<Option<Duration>> {
+                let nanos = self.get(which)?;
+                if nanos == 0 { Ok(None) } else { Ok(Some(Duration::from_nanos(nanos))) }
+            }
+
+            /// How long a receive waits before it fails (`WouldBlock`);
+            /// `None` for as long as it takes.
+            pub fn set_read_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+                check(crate::__net_udp_set(self.handle, 0, timeout_nanos(dur)?))
+            }
+
+            pub fn set_write_timeout(&self, dur: Option<Duration>) -> io::Result<()> {
+                check(crate::__net_udp_set(self.handle, 1, timeout_nanos(dur)?))
+            }
+
+            pub fn read_timeout(&self) -> io::Result<Option<Duration>> {
+                self.get_timeout(0)
+            }
+
+            pub fn write_timeout(&self) -> io::Result<Option<Duration>> {
+                self.get_timeout(1)
+            }
+
+            /// Whether it may send to a broadcast address.
+            pub fn set_broadcast(&self, broadcast: bool) -> io::Result<()> {
+                check(crate::__net_udp_set(self.handle, 2, if broadcast { 1 } else { 0 }))
+            }
+
+            pub fn broadcast(&self) -> io::Result<bool> {
+                Ok(self.get(2)? != 0)
+            }
+
+            /// The time to live of the datagrams it sends.
+            pub fn set_ttl(&self, ttl: u32) -> io::Result<()> {
+                check(crate::__net_udp_set(self.handle, 3, ttl as u64))
+            }
+
+            pub fn ttl(&self) -> io::Result<u32> {
+                Ok(self.get(3)? as u32)
+            }
+
+            /// Whether receiving and sending fail (`WouldBlock`) rather
+            /// than wait.
+            pub fn set_nonblocking(&self, nonblocking: bool) -> io::Result<()> {
+                check(crate::__net_udp_set(self.handle, 4, if nonblocking { 1 } else { 0 }))
+            }
+        }
+
+        impl crate::Drop for UdpSocket {
+            fn drop(&mut self) {
+                crate::__net_tcp_close(self.handle);
             }
         }
     }

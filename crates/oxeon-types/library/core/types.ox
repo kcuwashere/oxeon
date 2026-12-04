@@ -1202,6 +1202,20 @@ pub fn __net_tcp_listen(addr: usize, len: usize, out: usize) -> i32;
 pub fn __net_tcp_clone(handle: u32, out: usize) -> i32;
 #[net]
 pub fn __net_tcp_accept(handle: u32, out: usize, buf: usize, len: usize, out_len: usize) -> i32;
+#[net]
+pub fn __net_udp_bind(addr: usize, len: usize, out: usize) -> i32;
+#[net]
+pub fn __net_udp_connect(handle: u32, addr: usize, len: usize) -> i32;
+#[net]
+pub fn __net_udp_send(handle: u32, buf: usize, len: usize, addr: usize, addr_len: usize, out: usize) -> i32;
+#[net]
+pub fn __net_udp_send_addr(handle: u32, buf: usize, len: usize, addr: usize, out: usize) -> i32;
+#[net]
+pub fn __net_udp_recv(handle: u32, buf: usize, len: usize, peek: i32, out: usize, from: usize) -> i32;
+#[net]
+pub fn __net_udp_set(handle: u32, which: i32, value: u64) -> i32;
+#[net]
+pub fn __net_udp_get(handle: u32, which: i32, out: usize) -> i32;
 /// Threads (`std::thread`): Oxeon's own functions, imported from
 /// `oxeon_thread`. `spawn` starts a thread that calls `f(env)`, with a
 /// stack of `stack` bytes (0, or a WASI error number); `current` is the

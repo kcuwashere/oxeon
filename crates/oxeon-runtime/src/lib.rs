@@ -275,7 +275,9 @@ pub struct OsGrants {
     /// Where it may connect (`std::net::TcpStream::connect`): `host:port`,
     /// or `host:*` for any port.
     pub connect: Vec<String>,
-    /// Where it may listen (`std::net::TcpListener::bind`), the same way.
+    /// Where it may listen (`std::net::TcpListener::bind`) or bind a UDP
+    /// socket (`UdpSocket::bind`), the same way. A UDP socket may send
+    /// where `connect` lists, and to whoever it has received from.
     pub listen: Vec<String>,
     /// How many threads besides `main` it may run at once
     /// (`std::thread::spawn`); 0, none.
@@ -350,6 +352,11 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
             "net",
             !grants.listen.is_empty(),
             "`std::net::TcpListener` (a `listen` grant)",
+        ),
+        "oxeon_net/udp_bind" => (
+            "net",
+            !grants.listen.is_empty(),
+            "`std::net::UdpSocket::bind` (a `listen` grant)",
         ),
         "oxeon_thread/spawn" => (
             "threads",
