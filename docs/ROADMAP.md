@@ -319,8 +319,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `HashSet::into_iter` (`set.into_iter().collect()`, `for x in set`)
 - [x] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`): `RwLock`'s guards with `{}` too
 - [x] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`, `m.lock().unwrap().clone()` the value)
+- [x] `Rc`, `Arc`, `Ref`, `RefMut` and the lock guards printed as what they point to with the placeholder as written: `{:>8}`, `{:08.3}`, `{:+05}`, `{:*<6}` and `{:#?}` were ignored
 - [x] Mods refused the OS layer by the compiler and the plugin, as the runtime refuses it: `Target::Mod` (the plugin's mods, `[package] kind = "mod"`, and in the language server a file with a game's bindings); naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, standard input and output or the clocks is an error where it's named, and a mod's module that still imports the OS is refused
-- [ ] A width and precision on a lock or cell guard (`{:>8}` of a `MutexGuard`, `RwLockReadGuard` or `Ref`) passed to the value, as Rust's `Display` for guards does (they're ignored now)
 - [ ] The OS layer left out of completions in mods (`#[oxeon(program_only)]` on its modules)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
