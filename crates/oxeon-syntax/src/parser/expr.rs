@@ -1378,6 +1378,16 @@ impl Parser<'_> {
 
         if self.eat(T::Let) {
             let pat = self.pat()?;
+            // `let A | B = ..` isn't Rust: it needs `let (A | B) = ..`.
+            if matches!(pat.kind, PatKind::Or(_)) {
+                self.diagnostics.push(
+                    Diagnostic::error(
+                        "`let` bindings require top-level or-patterns in parentheses",
+                        pat.span,
+                    )
+                    .with_help("wrap the pattern in parentheses"),
+                );
+            }
             let ty = if self.eat(T::Colon) {
                 Some(self.ty()?)
             } else {

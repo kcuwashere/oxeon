@@ -245,8 +245,9 @@ fn a_workspaces_tests() {
 }
 
 /// `#[cfg(test)]` code is only compiled for tests: code there that
-/// wouldn't compile doesn't stop `check`, `run` or `build`, and a test
-/// that takes arguments is an error.
+/// wouldn't compile doesn't stop `run` or `build` (`check` checks it, as
+/// `cargo check --all-targets`), and a test that takes arguments is an
+/// error.
 #[test]
 fn cfg_test_is_left_out_elsewhere() {
     let d = Fresh::new("cfg");
@@ -257,14 +258,17 @@ fn cfg_test_is_left_out_elsewhere() {
     );
     let (code, out, err) = oxeon(&d.0, &["run"]);
     assert_eq!((code, out.as_str()), (Some(0), "hi\n"), "{err}");
-    let (code, _, err) = oxeon(&d.0, &["check"]);
-    assert_eq!(code, Some(0), "{err}");
-    let (code, _, err) = oxeon(&d.0, &["test"]);
-    assert_eq!(code, Some(1));
-    assert!(
-        err.contains("functions used as tests can't have any arguments"),
-        "{err}"
-    );
+    // `check` checks the tests' code too, and `test` compiles it: each
+    // finds both mistakes (a bad test doesn't hide the other).
+    for command in ["check", "test"] {
+        let (code, _, err) = oxeon(&d.0, &[command]);
+        assert_eq!(code, Some(1), "{command}: {err}");
+        assert!(
+            err.contains("functions used as tests can't have any arguments")
+                && err.contains("not_defined"),
+            "{command}: {err}"
+        );
+    }
     // Fixed, the test's code is compiled: what's wrong there is found.
     write(
         &d.0.join("src/main.ox"),
@@ -303,4 +307,43 @@ fn a_librarys_tests_are_noted_once() {
     assert!(!err.contains("__oxeon"), "{err}");
     assert!(out.contains("test tests::adds ... ok"), "{out}");
     assert!(out.contains("test runs ... ok"), "{out}");
+}
+
+/// `oxeon check` checks the `#[cfg(test)]` code and the tests too, as
+/// `cargo check --all-targets` would: a file's, and a package's. A test
+/// that can't be one doesn't hide the other errors.
+#[test]
+fn check_checks_the_tests() {
+    let d = Fresh::new("check-tests");
+    let src = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\nfn main() {\n    println!(\"{}\", add(1, 2));\n}\n\n#[test]\nfn takes_one(x: i32) {\n    assert_eq!(add(x, 1), 2);\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn wrong() {\n        let s: String = super::add(1, 2);\n    }\n}\n";
+    write(&d.0.join("file.ox"), src);
+    let (code, _, err) = oxeon(&d.0, &["check", "file.ox"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("functions used as tests can't have any arguments"),
+        "{err}"
+    );
+    assert!(
+        err.contains("mismatched types: expected `String`, found `i32`"),
+        "{err}"
+    );
+    let pkg = d.0.join("pkg");
+    write(
+        &pkg.join("Oxeon.toml"),
+        "[package]\nname = \"pkg\"\nversion = \"0.1.0\"\n",
+    );
+    write(&pkg.join("src/main.ox"), src);
+    let (code, _, err) = oxeon(&pkg, &["check"]);
+    assert_eq!(code, Some(1), "{err}");
+    assert!(
+        err.contains("mismatched types: expected `String`, found `i32`"),
+        "{err}"
+    );
+    // Without the tests' mistakes, it's fine.
+    write(
+        &pkg.join("src/main.ox"),
+        "fn main() {}\n\n#[test]\nfn fine() {}\n",
+    );
+    let (code, _, err) = oxeon(&pkg, &["check"]);
+    assert_eq!(code, Some(0), "{err}");
 }

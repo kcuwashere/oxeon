@@ -525,3 +525,21 @@ fn errors_at_the_mistake() {
         .expect("the mismatch");
     assert_eq!(d.labels[0].span.start as usize, src.find("(a").unwrap());
 }
+
+/// `let A | B = ..` isn't Rust: a `let`'s or-pattern goes in parentheses
+/// (rustc's message), with or without `else`.
+#[test]
+fn let_or_patterns_need_parentheses() {
+    assert_eq!(
+        messages("fn f(p: (u8, u8)) { let (x, 0) | (0, x) = p else { return }; }"),
+        ["`let` bindings require top-level or-patterns in parentheses"]
+    );
+    assert_eq!(
+        messages("fn f(o: Option<u8>) { let Some(1) | None = o; }"),
+        ["`let` bindings require top-level or-patterns in parentheses"]
+    );
+    assert!(
+        messages("fn f(p: (u8, u8)) { let ((x, 0) | (0, x)) = p else { return }; }").is_empty()
+    );
+    assert!(messages("fn f(o: Option<u8>) { if let Some(1) | None = o {} }").is_empty());
+}

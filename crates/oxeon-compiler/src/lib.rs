@@ -241,6 +241,53 @@ pub fn compile_program(
     compile_program_with(program, prelude, &Options::default())
 }
 
+/// What `oxeon check` reports for a program: [`compile_program_with`]'s
+/// result, and the errors in its `#[cfg(test)]` code and tests (what
+/// compiling it for `oxeon test` finds that the program alone doesn't).
+pub fn check_program_with(
+    program: &sources::Program,
+    prelude: &str,
+    options: &Options,
+) -> Result<Compiled, Vec<Diagnostic>> {
+    let result = compile_program_with(program, prelude, options);
+    let tested = compile_program_with(
+        program,
+        prelude,
+        &Options {
+            test: true,
+            ..options.clone()
+        },
+    );
+    let found = match &result {
+        Ok(compiled) => &compiled.warnings,
+        Err(errors) => errors,
+    };
+    let more: Vec<Diagnostic> = match tested {
+        Ok(_) => Vec::new(),
+        Err(errors) => errors
+            .into_iter()
+            .filter(|e| {
+                e.severity == Severity::Error
+                    && !found
+                        .iter()
+                        .any(|f| f.message == e.message && f.span == e.span)
+            })
+            .collect(),
+    };
+    match (result, more.is_empty()) {
+        (result, true) => result,
+        (Ok(compiled), false) => {
+            let mut all = compiled.warnings;
+            all.extend(more);
+            Err(all)
+        }
+        (Err(mut errors), false) => {
+            errors.extend(more);
+            Err(errors)
+        }
+    }
+}
+
 /// [`compile_program`], with options.
 pub fn compile_program_with(
     program: &sources::Program,
@@ -524,7 +571,6 @@ fn compile_parts(
     }
     let own_items = parsed.file.items.len();
     let mut diagnostics = parsed.diagnostics;
-    diagnostics.extend(test_errors);
     diagnostics.extend(prelude_diagnostics.iter().cloned());
     // The program's items, then the preludes'.
     let mut items = prelude_items;
@@ -564,6 +610,16 @@ fn compile_parts(
             .into_iter()
             .filter(|d| d.severity == Severity::Error)
             .collect())
+    };
+    // A test that can't be one (`fn t(x: i32)`) is an error, but the rest
+    // of the program is still checked: it's left out of the tests.
+    let result = match (result, test_errors.is_empty()) {
+        (result, true) => result,
+        (Ok(_), false) => Err(test_errors),
+        (Err(mut errors), false) => {
+            errors.splice(0..0, test_errors);
+            Err(errors)
+        }
     };
     let mut items = file.items;
     items.drain(..own_items);
@@ -1233,6 +1289,33 @@ mod tests {
         assert!(unwinder(panics));
     }
 
+    /// A test that can't be one is an error, and the rest is still checked:
+    /// its other errors are reported with it.
+    #[test]
+    fn a_bad_test_doesnt_hide_the_other_errors() {
+        let options = super::Options {
+            test: true,
+            ..Default::default()
+        };
+        let errors: Vec<String> = super::compile_with_options(
+            "fn f() { let s: String = 1; }\n#[test]\nfn t(x: i32) {}\n",
+            "",
+            &options,
+        )
+        .err()
+        .expect("errors")
+        .into_iter()
+        .map(|d| d.message)
+        .collect();
+        assert_eq!(
+            errors,
+            [
+                "functions used as tests can't have any arguments",
+                "mismatched types: expected `String`, found `{integer}`"
+            ]
+        );
+    }
+
     /// Mods only borrow-check their own code, so the prelude is checked here.
     #[test]
     fn the_prelude_type_checks_and_borrow_checks() {
@@ -1460,8 +1543,9 @@ mod tests {
         assert!(call("too_big", &[I64(1 << 30)]).is_err());
     }
 
+    /// `vec![value; n]` clones the value: it must be `Clone`.
     #[test]
-    fn vec_repeat_needs_copy() {
+    fn vec_repeat_needs_clone() {
         let errors = |body: &str| {
             super::compile(&format!("struct P {{ x: i32 }}\nfn f() {{ {body} }}"))
                 .err()
@@ -1472,12 +1556,12 @@ mod tests {
         };
         assert_eq!(
             errors("let v = vec![P { x: 1 }; 3];"),
-            ["`[value; n]` and `vec![value; n]` copy the value, but `P` isn't `Copy`"]
+            ["the trait bound `P: Clone` is not satisfied"]
         );
         // Copies of a `&mut` would alias it.
         assert_eq!(
             errors("let mut x = 1; let v = vec![&mut x; 2];"),
-            ["`[value; n]` and `vec![value; n]` copy the value, but `&mut i32` isn't `Copy`"]
+            ["the trait bound `&mut i32: Clone` is not satisfied"]
         );
     }
 

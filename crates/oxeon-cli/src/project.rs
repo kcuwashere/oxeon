@@ -190,6 +190,7 @@ fn compile_all(
     project: &Project,
     selected: Vec<usize>,
     verb: &str,
+    check: bool,
     mut done: impl FnMut(&PackageInfo, &oxeon_compiler::Compiled) -> bool,
 ) -> bool {
     let mut failed = Vec::new();
@@ -203,7 +204,7 @@ fn compile_all(
         eprintln!("{verb:>12} {}", p.name);
         let mut ok = true;
         for target in targets(p) {
-            match compile(project, i, target, false) {
+            match compile_for(project, i, target, false, false, check) {
                 Ok((_, compiled)) if target == Target::Bin => ok &= done(p, &compiled),
                 Ok(_) => {}
                 Err(_) => {
@@ -256,16 +257,18 @@ fn compile(
     target: Target,
     unlimited: bool,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
-    compile_for(project, index, target, unlimited, false)
+    compile_for(project, index, target, unlimited, false, false)
 }
 
-/// [`compile`], for tests with `test`.
+/// [`compile`], for tests with `test`, or for `oxeon check` with `check`
+/// (the `#[cfg(test)]` code is checked too).
 fn compile_for(
     project: &Project,
     index: usize,
     target: Target,
     unlimited: bool,
     test: bool,
+    check: bool,
 ) -> Result<(Program, oxeon_compiler::Compiled), ExitCode> {
     let program = load(project, index, target)?;
     // A program with unlimited fuel (its `[sandbox]`'s, or `--fuel`) runs
@@ -278,7 +281,12 @@ fn compile_for(
         test,
         ..crate::options(&project.experimental(index))
     };
-    match oxeon_compiler::compile_program_with(&program, "", &options) {
+    let compiled = if check {
+        oxeon_compiler::check_program_with(&program, "", &options)
+    } else {
+        oxeon_compiler::compile_program_with(&program, "", &options)
+    };
+    match compiled {
         Ok(compiled) => {
             crate::print_program_diagnostics(&program, &compiled.warnings);
             Ok((program, compiled))
@@ -297,7 +305,7 @@ pub fn check(package: Option<&str>) -> ExitCode {
         Ok(s) => s,
         Err(code) => return code,
     };
-    let ok = compile_all(&project, selected, "Checking", |_, _| true);
+    let ok = compile_all(&project, selected, "Checking", true, |_, _| true);
     if ok {
         ExitCode::SUCCESS
     } else {
@@ -330,7 +338,7 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
         Err(code) => return code,
     };
     let target_dir = project.target_dir();
-    let ok = compile_all(&project, selected, "Compiling", |p, compiled| {
+    let ok = compile_all(&project, selected, "Compiling", false, |p, compiled| {
         let index = project.package(&p.name).expect("a package of the project");
         let written = if wasm {
             let out = target_dir.join(format!("{}.wasm", p.name));
@@ -595,7 +603,8 @@ pub fn test(
                 Target::Bin => p.bin.clone(),
             }
             .expect("a package's targets have files");
-            let Ok((_, compiled)) = compile_for(&project, index, target, unlimited, true) else {
+            let Ok((_, compiled)) = compile_for(&project, index, target, unlimited, true, false)
+            else {
                 return ExitCode::FAILURE;
             };
             let (table, manifest_path) = sandbox_table(&project, index);

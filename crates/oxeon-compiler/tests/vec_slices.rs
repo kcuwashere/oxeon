@@ -206,3 +206,26 @@ fn main() {
 "#);
     assert_eq!(out, "0 true\n");
 }
+
+/// An index is read, whatever is done with the place it picks: in
+/// `v[w[0]] = x`, `w` is only read (it needn't be `mut`, and may be behind
+/// a `&`).
+#[test]
+fn indexes_are_read_when_assigning() {
+    let out = run(r#"fn main() {
+    let w = vec![1usize, 0];
+    let mut v = vec![10, 20];
+    v[w[0]] = 1;
+    let r = &w;
+    v[r[1]] += 5;
+    let s: &[usize] = &w;
+    v[s[0]] *= 3;
+    let mut a = [0u8; 3];
+    a[w[0] + 1] = 7;
+    let mut grid = vec![vec![0, 0], vec![0, 0]];
+    grid[w[1]][w[0]] = 9;
+    println!("{:?} {:?} {:?} {:?}", v, w, a, grid);
+}
+"#);
+    assert_eq!(out, "[15, 3] [1, 0] [0, 0, 7] [[0, 9], [0, 0]]\n");
+}
