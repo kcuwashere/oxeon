@@ -386,6 +386,8 @@ impl Runtime {
                 backstop,
                 limit: thread_limit,
             });
+            // From the start: `main` alone can wait for good too.
+            thread.shared.watch();
             store.data_mut().thread = Some(thread);
             crate::threads::hook(&mut store);
             linker

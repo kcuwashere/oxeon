@@ -254,7 +254,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Send` and `Sync` in the type checker: auto traits computed from what a type holds (closures' captures, `dyn Trait + Send`, `unsafe impl`, negative impls in the library), with rustc's E0277 messages
 - [x] Shared memory, atomics and a stack per thread in code generation (a mode the runtime turns on for programs that spawn); `std::sync::atomic`
 - [x] `std::thread::spawn`, `join`, `Builder` and `scope`; `Arc` with atomic counts and `Mutex` with poisoning, behind a `threads = N` grant; an error for deadlocks
-- [ ] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
+- [x] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
 - [ ] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)

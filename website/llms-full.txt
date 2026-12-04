@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 201 everyday uses of Rust's standard library, **194 work** today. The test suite checks each one, so this table is always current:
+Of 203 everyday uses of Rust's standard library, **200 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1362,7 +1362,7 @@ Of 201 everyday uses of Rust's standard library, **194 work** today. The test su
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
 | `std::net` | 3 of 3 |
-| `std::sync` and atomics | 9 of 14 |
+| `std::sync` and atomics | 15 of 16 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
 
@@ -1564,7 +1564,15 @@ for h in handles {
 info!("{}", *count.lock().unwrap());
 ```
 
-`RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels come next.
+The rest of `std::sync` works as Rust's too:
+
+- `RwLock` lets many threads `read` at once, or one `write` (`try_read`, `try_write`, poisoning by a writer that panics).
+- `Condvar` lets a thread wait for a change another makes under a `Mutex`: `wait`, `wait_while`, `wait_timeout` (with `WaitTimeoutResult`), `notify_one`, `notify_all`.
+- `Once` runs a function once (`call_once`, `is_completed`), and `OnceLock` holds a value set once (`get`, `set`, `get_or_init`, `into_inner`, `take`).
+- `Barrier` lets a set number of threads wait for each other (`wait`, with one leader).
+- `mpsc::channel` and `mpsc::sync_channel` carry values from any number of `Sender`s (or `SyncSender`s, which wait while a bounded channel is full) to one `Receiver`: `send`, `recv`, `try_recv`, `recv_timeout`, `iter`, `try_iter`, with Rust's errors once the other side is gone. A `sync_channel(0)` holds one value, where Rust's hands each one over directly.
+
+`static`s of these types (`static M: Mutex<..>`) don't work yet: share them through an `Arc`.
 
 Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
 
@@ -2690,6 +2698,9 @@ Merged, not yet released:
 - Executables' payload format 8 carries the `threads` grant, which `oxeon inspect` shows.
 - `{:?}` of a `Box<dyn Any>` prints `Any { .. }`, as Rust's, so `join().unwrap()` on a thread that may panic compiles.
 - A `&Arc<T>`, `&Rc<T>` or `&Box<T>` passed where a generic function takes `&P<T>` (a struct whose arguments are still to be inferred) is dereferenced, as in Rust: the function was given the smart pointer itself, and read it as the value.
+- `std::sync`: `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier`, and `mpsc` channels (`channel`, `sync_channel`, `Sender`, `SyncSender`, `Receiver` with `recv`, `try_recv`, `recv_timeout`, `iter`), as Rust's.
+- `Mutex` spins briefly before it sleeps, and `Condvar` notifies through the host only when a thread waits: four threads contending for a lock take 167 ns a lock (was 230 ns).
+- A threaded program whose `main` waits for good before any thread could wake it is reported as a deadlock.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

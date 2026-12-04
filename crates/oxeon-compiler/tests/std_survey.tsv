@@ -199,8 +199,10 @@ sync	ok	use std::thread;	let h = thread::spawn(|| 1 + 1); let _ = h.join().unwra
 sync	ok	use std::sync::{Arc, Mutex}; use std::thread;	let c = Arc::new(Mutex::new(0)); let c2 = Arc::clone(&c); thread::spawn(move || *c2.lock().unwrap() += 1).join().unwrap(); let _ = *c.lock().unwrap();
 sync	ok	use std::thread;	let v = vec![1, 2, 3]; let s = thread::scope(|sc| sc.spawn(|| v.iter().sum::<i32>()).join().unwrap()); let _ = s;
 sync	ok	use std::thread;	let _ = thread::current().name(); thread::yield_now();
-sync	missing	use std::sync::RwLock;	let l = RwLock::new(1); let _ = *l.read().unwrap();
-sync	missing	use std::sync::mpsc;	let (tx, rx) = mpsc::channel(); tx.send(1).unwrap(); let _ = rx.recv().unwrap();
-sync	missing	use std::sync::{Condvar, Mutex};	let p = (Mutex::new(false), Condvar::new()); p.1.notify_all(); let _ = p.0.lock().unwrap();
-sync	missing	use std::sync::OnceLock;	let o: OnceLock<i32> = OnceLock::new(); let _ = o.get_or_init(|| 1);
+sync	ok	use std::sync::RwLock;	let l = RwLock::new(1); let _ = *l.read().unwrap();
+sync	ok	use std::sync::mpsc;	let (tx, rx) = mpsc::channel(); tx.send(1).unwrap(); let _ = rx.recv().unwrap();
+sync	ok	use std::sync::{Condvar, Mutex};	let p = (Mutex::new(false), Condvar::new()); p.1.notify_all(); let _ = p.0.lock().unwrap();
+sync	ok	use std::sync::{Arc, Barrier}; use std::thread;	let b = Arc::new(Barrier::new(2)); let b2 = Arc::clone(&b); let h = thread::spawn(move || b2.wait().is_leader()); let mine = b.wait().is_leader(); let _ = mine != h.join().unwrap();
+sync	ok	use std::sync::mpsc; use std::thread;	let (tx, rx) = mpsc::channel(); for i in 0..3 { let tx = tx.clone(); thread::spawn(move || tx.send(i).unwrap()); } drop(tx); let _: i32 = rx.iter().sum();
+sync	ok	use std::sync::OnceLock;	let o: OnceLock<i32> = OnceLock::new(); let _ = o.get_or_init(|| 1);
 sync	missing	use std::sync::atomic::{AtomicUsize, Ordering}; static NEXT: AtomicUsize = AtomicUsize::new(0);	let _ = NEXT.fetch_add(1, Ordering::SeqCst);
