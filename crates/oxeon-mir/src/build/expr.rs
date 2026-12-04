@@ -722,40 +722,7 @@ impl Builder<'_> {
                 if self.types.builtin_ops.contains_key(&e.span) =>
             {
                 let op = self.types.builtin_ops[&e.span];
-                let mut a = self.place_or_temp(receiver)?;
-                let mut rty = self.ty(receiver)?;
-                while let Ty::Ref(_, inner) = rty.clone()
-                    && !matches!(*inner, Ty::Str | Ty::Slice(_))
-                {
-                    a.projection.push(Projection::Deref);
-                    rty = *inner;
-                }
-                // `&b` (or `&&b`, ..): down to the same type as `a`.
-                let other = self.expr(&args[0])?;
-                let mut other_ty = self.ty(&args[0])?;
-                let mut b = Place::local(self.temp_of(other_ty.clone(), other));
-                while other_ty != rty {
-                    let Ty::Ref(_, inner) = other_ty else { break };
-                    b.projection.push(Projection::Deref);
-                    other_ty = *inner;
-                }
-                if Self::is_scalar(&rty) {
-                    return Ok(self.rvalue_temp(
-                        Ty::Bool,
-                        Rvalue::Binary(op, Operand::Copy(a), Operand::Copy(b)),
-                    ));
-                }
-                if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
-                    let eq = self.eq_places(a, b, &rty)?;
-                    return Ok(if op == BinaryOp::Ne {
-                        self.rvalue_temp(Ty::Bool, Rvalue::Unary(UnaryOp::Not, eq))
-                    } else {
-                        eq
-                    });
-                }
-                let c = self.cmp_places(a, b, &rty)?;
-                let zero = Self::int_const(Ty::Int(IntTy::I32), 0);
-                Ok(self.rvalue_temp(Ty::Bool, Rvalue::Binary(op, c, zero)))
+                self.builtin_op(op, receiver, &args[0])
             }
             // `a.cmp(&b)`, `a.partial_cmp(&b)`: as `<` compares.
             ExprKind::MethodCall { receiver, args, .. }
@@ -1960,5 +1927,52 @@ impl Builder<'_> {
         let def = self.vec_method(vec_def, "__from_moved")?;
         let vec_ty = Ty::Adt(vec_def, vec![(*elem).clone()]);
         Ok(self.call_with(def, vec![*elem], vec![elements], vec_ty))
+    }
+}
+
+impl Builder<'_> {
+    /// `a.eq(&b)`, `a.lt(&b)` and the like: the comparison. (A function of
+    /// its own, so the large, recursive `expr` doesn't grow its frame.)
+    #[inline(never)]
+    fn builtin_op(
+        &mut self,
+        op: BinaryOp,
+        receiver: &ast::Expr,
+        arg: &ast::Expr,
+    ) -> Result<Operand> {
+        let mut a = self.place_or_temp(receiver)?;
+        let mut rty = self.ty(receiver)?;
+        while let Ty::Ref(_, inner) = rty.clone()
+            && !matches!(*inner, Ty::Str | Ty::Slice(_))
+        {
+            a.projection.push(Projection::Deref);
+            rty = *inner;
+        }
+        // `&b` (or `&&b`, ..): down to the same type as `a`.
+        let other = self.expr(arg)?;
+        let mut other_ty = self.ty(arg)?;
+        let mut b = Place::local(self.temp_of(other_ty.clone(), other));
+        while other_ty != rty {
+            let Ty::Ref(_, inner) = other_ty else { break };
+            b.projection.push(Projection::Deref);
+            other_ty = *inner;
+        }
+        if Self::is_scalar(&rty) {
+            return Ok(self.rvalue_temp(
+                Ty::Bool,
+                Rvalue::Binary(op, Operand::Copy(a), Operand::Copy(b)),
+            ));
+        }
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+            let eq = self.eq_places(a, b, &rty)?;
+            return Ok(if op == BinaryOp::Ne {
+                self.rvalue_temp(Ty::Bool, Rvalue::Unary(UnaryOp::Not, eq))
+            } else {
+                eq
+            });
+        }
+        let c = self.cmp_places(a, b, &rty)?;
+        let zero = Self::int_const(Ty::Int(IntTy::I32), 0);
+        Ok(self.rvalue_temp(Ty::Bool, Rvalue::Binary(op, c, zero)))
     }
 }

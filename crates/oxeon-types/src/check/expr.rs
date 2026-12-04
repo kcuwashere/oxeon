@@ -932,26 +932,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         "eq" | "ne" | "lt" | "le" | "gt" | "ge"
                     ) && args.len() == 1 =>
                     {
-                        use oxeon_syntax::ast::BinaryOp as B;
-                        let op = match method.name.as_str() {
-                            "eq" => B::Eq,
-                            "ne" => B::Ne,
-                            "lt" => B::Lt,
-                            "le" => B::Le,
-                            "gt" => B::Gt,
-                            _ => B::Ge,
-                        };
-                        let want = match self.shallow(&recv) {
-                            Ty::Ref(_, inner) => Ty::Ref(false, inner),
-                            _ => Ty::Ref(false, Box::new(base.clone())),
-                        };
-                        let t = self.expr(&args[0]);
-                        self.coerce(&t, &want, args[0].span);
-                        if !matches!(op, B::Eq | B::Ne) {
-                            self.cmp_checks.push((method.span, base.clone(), true));
-                        }
-                        self.builtin_ops.push((e.span, op));
-                        Ty::Bool
+                        self.builtin_op(e.span, method, &args[0], &recv, &base)
                     }
                     // `a.cmp(&b)` and `a.partial_cmp(&b)`: as `<` compares.
                     None if matches!(method.name.as_str(), "cmp" | "partial_cmp")
@@ -1635,5 +1616,42 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 None => Ty::Unknown,
             },
         }
+    }
+}
+
+impl FnCx<'_, '_> {
+    /// `a.eq(&b)`, `a.lt(&b)` and the like (`PartialEq`'s and
+    /// `PartialOrd`'s) for a type without such a method of its own: the
+    /// comparison, `a == b`, `a < b`. (A function of its own, so the large,
+    /// recursive `expr_inner` doesn't grow its frame.)
+    #[inline(never)]
+    fn builtin_op(
+        &mut self,
+        span: Span,
+        method: &ast::Ident,
+        arg: &ast::Expr,
+        recv: &Ty,
+        base: &Ty,
+    ) -> Ty {
+        use oxeon_syntax::ast::BinaryOp as B;
+        let op = match method.name.as_str() {
+            "eq" => B::Eq,
+            "ne" => B::Ne,
+            "lt" => B::Lt,
+            "le" => B::Le,
+            "gt" => B::Gt,
+            _ => B::Ge,
+        };
+        let want = match self.shallow(recv) {
+            Ty::Ref(_, inner) => Ty::Ref(false, inner),
+            _ => Ty::Ref(false, Box::new(base.clone())),
+        };
+        let t = self.expr(arg);
+        self.coerce(&t, &want, arg.span);
+        if !matches!(op, B::Eq | B::Ne) {
+            self.cmp_checks.push((method.span, base.clone(), true));
+        }
+        self.builtin_ops.push((span, op));
+        Ty::Bool
     }
 }
