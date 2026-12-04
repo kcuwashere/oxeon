@@ -42,6 +42,8 @@ vec	ok		let mut v = vec![1, 2, 3]; let _ = v.iter_mut().for_each(|x| *x *= 2);
 vec	ok		let v: Vec<i32> = Vec::with_capacity(4); let _ = v.is_empty();
 vec	ok		let v = vec![1, 2, 3]; let _ = v.repeat(2);
 vec	ok		let v = vec![1, 2, 3]; let (a, b) = v.split_at(1); let _ = a.len() + b.len();
+vec	ok		let mut v = vec![1, 2, 3]; let (a, b) = v.split_at_mut(1); a[0] = b[0];
+iter	ok		let v: Vec<_> = (0..3).map(|i| Some(i)).collect(); let _ = v[0].unwrap();
 vec	ok		let mut v = vec![1, 2, 3]; v.truncate(1); v.clear();
 vec	ok		let v = vec![(1, 'a')]; let _: (Vec<i32>, Vec<char>) = v.into_iter().unzip();
 str	ok		let s = "a,b,c"; let _: Vec<&str> = s.split(',').collect();

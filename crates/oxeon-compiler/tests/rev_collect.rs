@@ -227,3 +227,36 @@ fn main() {
         ]
     );
 }
+
+/// `let v: Vec<_> = it.collect();`: the annotation decides what's in the
+/// `Vec` (through `FromIterator<Item>`) right away, so the statements after
+/// it can call the elements' methods (`job.finish()`, `names[0]`).
+#[test]
+fn an_annotated_collect_decides_its_elements_at_once() {
+    let src = r#"struct Job {
+    id: u32,
+}
+
+impl Job {
+    fn finish(self) -> Option<u32> {
+        Some(self.id * 10)
+    }
+}
+
+fn main() {
+    let jobs: Vec<_> = (0..3).map(|id| Job { id }).collect();
+    let mut total = 0;
+    for job in jobs {
+        total += job.finish().unwrap();
+    }
+    println!("{total}");
+    let names: Vec<_> = ["ab", "c"].iter().map(|s| s.to_string()).collect();
+    let lens: Vec<usize> = names.iter().map(|n| n.len()).collect();
+    println!("{:?} {}", lens, names[0].to_uppercase());
+    let pairs: Vec<_> = (1..4).map(|i| (i, Some(i * 2))).collect();
+    let doubled: u32 = pairs.iter().map(|p| p.1.unwrap()).sum();
+    println!("{doubled}");
+}
+"#;
+    assert_eq!(run(src), "30\n[2, 1] AB\n12\n");
+}

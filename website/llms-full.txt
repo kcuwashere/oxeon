@@ -1340,18 +1340,18 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 208 everyday uses of Rust's standard library, **205 work** today. The test suite checks each one, so this table is always current:
+Of 210 everyday uses of Rust's standard library, **207 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 7 of 7 |
-| `Vec` and slices | 30 of 31 |
+| `Vec` and slices | 31 of 32 |
+| Iterators | 26 of 26 |
 | `str` | 18 of 18 |
 | `String` | 15 of 15 |
 | `char` | 6 of 6 |
 | Numbers | 19 of 19 |
-| Iterators | 25 of 25 |
 | Collections | 9 of 9 |
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
@@ -1394,7 +1394,7 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ### Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search` (and `_by`, `_by_key`), `drain` (any range: `v.drain(..2)`, `v.drain(1..)`), `split_off`, `resize` and `resize_with`, `extend_from_slice`, `fill` and `fill_with`, `rotate_left` and `rotate_right`, `retain_mut`, `dedup_by_key`, `starts_with` and `ends_with`, `repeat`, `split_first` and `split_last`, `copy_from_slice`, `concat` (of lists, or of text into a `String`) and `join` (of text, with a separator), `as_slice`, `to_vec`, `split_at`, `windows`, `chunks` and `chunks_exact` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search` (and `_by`, `_by_key`), `drain` (any range: `v.drain(..2)`, `v.drain(1..)`), `split_off`, `resize` and `resize_with`, `extend_from_slice`, `fill` and `fill_with`, `rotate_left` and `rotate_right`, `retain_mut`, `dedup_by_key`, `starts_with` and `ends_with`, `repeat`, `split_first` and `split_last`, `copy_from_slice`, `concat` (of lists, or of text into a `String`) and `join` (of text, with a separator), `as_slice`, `to_vec`, `split_at` and `split_at_mut`, `windows`, `chunks` and `chunks_exact` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 ### Assertions
 
@@ -1432,7 +1432,7 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 `Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
 - Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`), `flat_map` and `flatten` (of iterators), `scan`, `map_while`, `fuse`, and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain`, `rev` and `peekable` of those, and `step_by` of those that also know their length; `enumerate`, `zip`, `take` and `skip` of those that also know their length (`ExactSizeIterator`, with `len()`: ranges, a `Vec`'s iterators, and the adapters of them that keep a known length).
-- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `reduce`, `find_map`, `partition` (into two of any `FromIterator`), `is_sorted`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`, and `Option`/`Result` of those from `Option`s/`Result`s, stopping at the first `None` or `Err`; `let v: Vec<i32> = it.collect();` or `it.collect::<Result<Vec<_>, _>>()?`).
+- Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `reduce`, `find_map`, `partition` (into two of any `FromIterator`), `is_sorted`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`, and `Option`/`Result` of those from `Option`s/`Result`s, stopping at the first `None` or `Err`; `let v: Vec<i32> = it.collect();`, `let v: Vec<_> = it.collect();` or `it.collect::<Result<Vec<_>, _>>()?`).
 
 ```rust
 struct Countdown {
@@ -1514,7 +1514,7 @@ let coin = rand::random_bool(0.5);
 
 `Default` is Rust's: `T::default()` (with `T: Default`), `Default::default()`, and `Type::default()` for numbers (zero), `bool`, `char`, `()`, tuples, `String`, `Vec`, `Option`, `HashMap`, `HashSet`, types that derive it (each field's default, or an enum's `#[default]` variant) and types with their own `impl Default`.
 
-`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`); `as_millis` and the others giving a `u128` aren't there, as 128-bit integers aren't.
+`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`); `as_millis` and the others giving a `u128` aren't there yet, as 128-bit integers aren't.
 
 ```rust
 #[derive(Default, Debug)]
@@ -2714,6 +2714,8 @@ Merged, not yet released:
 - A program's `max_memory` above 64 MiB is now honored: its module declares the sandbox's limit as its maximum, where every module used to declare 64 MiB, so a program granted `max_memory = "1GiB"` still couldn't take more than 64 MiB. In `oxeon run`, `oxeon test` and built executables, with or without threads.
 - `String::from_utf8` checks 32 ASCII bytes at a time and a two- to four-byte sequence at once: `fs::read_to_string` of English text went from 476 MB/s to 3.6 GB/s, of mixed text from 334 MB/s to 1.3 GB/s, and the check costs 3 fuel a byte for English (it was 53).
 - `std::str::from_utf8`, which checks a `&[u8]` as text without taking it, with Rust's `Utf8Error`.
+- `split_at_mut` on a `Vec`, a `&mut [T]` and an array.
+- `let v: Vec<_> = it.collect();` decides what's in the `Vec` at once, so the statements after it can call the elements' methods: `let handles: Vec<_> = (0..3).map(|i| thread::spawn(..)).collect();` then `h.join()` in a loop didn't compile.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

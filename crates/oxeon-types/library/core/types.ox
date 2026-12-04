@@ -454,6 +454,13 @@ impl<T> Vec<T> {
         let size = __size_of::<T>();
         (__slice_from(self.ptr, mid), __slice_from(self.ptr + mid * size, self.len - mid))
     }
+    /// [`split_at`](Self::split_at), each part to change: they don't
+    /// overlap.
+    pub fn split_at_mut(&mut self, mid: usize) -> (&mut [T], &mut [T]) {
+        if mid > self.len { panic!("mid > len"); }
+        let size = __size_of::<T>();
+        (__slice_from_mut(self.ptr, mid), __slice_from_mut(self.ptr + mid * size, self.len - mid))
+    }
     /// Every run of `size` elements in a row, overlapping: `[1, 2, 3]`
     /// gives `[1, 2]` and `[2, 3]`.
     pub fn windows(&self, size: usize) -> iter::Windows<T> {
