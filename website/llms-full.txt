@@ -2731,6 +2731,7 @@ Merged, not yet released:
 - `HashMap::from`, `BTreeMap::from`, `HashSet::from` and `BTreeSet::from` an array, as in Rust (`HashMap::from([("ann", 31), ("bo", 25)])`).
 - `HashSet::into_iter`: `set.into_iter().collect()` and `for x in set` give its values.
 - `RwLock`'s read and write guards print what they guard with `{}` (`println!("{}", lock.read().unwrap())`), as `MutexGuard`, `Ref` and `RefMut` do.
+- `x.clone()` on a guard clones what it guards, as in Rust: `cell.borrow().clone()` gives the `String`, `m.lock().unwrap().clone()` the value.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

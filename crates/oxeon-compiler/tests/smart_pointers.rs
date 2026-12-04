@@ -188,3 +188,36 @@ fn main() {
 "#);
     assert_eq!(out, "b 10 25\n");
 }
+
+/// `x.clone()` on a guard (`Ref`, `MutexGuard`) clones what it guards, as
+/// Rust's method lookup goes through `Deref`.
+#[test]
+fn clone_through_a_guard() {
+    assert_eq!(
+        run(r#"use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+#[derive(Debug, Clone, PartialEq)]
+struct Item { name: String, n: u32 }
+
+fn main() {
+    let cell = RefCell::new(String::from("abc"));
+    let copy: String = cell.borrow().clone();
+    let items = Rc::new(RefCell::new(vec![Item { name: String::from("x"), n: 1 }]));
+    let snapshot: Vec<Item> = items.borrow().clone();
+    items.borrow_mut().push(Item { name: String::from("y"), n: 2 });
+    let m = Arc::new(Mutex::new(Item { name: String::from("m"), n: 3 }));
+    let got: Item = m.lock().unwrap().clone();
+    println!("{} {:?} {} {:?}", copy, snapshot, items.borrow().len(), got);
+    println!("{}", *cell.borrow() == String::from("abc"));
+    let lens: Vec<usize> = items.borrow().iter().map(|i| i.name.len()).collect();
+    println!("{:?} {}", lens, cell.borrow().to_uppercase());
+}
+"#),
+        r#"abc [Item { name: "x", n: 1 }] 2 Item { name: "m", n: 3 }
+true
+[1, 1] ABC
+"#
+    );
+}

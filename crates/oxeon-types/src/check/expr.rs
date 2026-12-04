@@ -806,6 +806,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     // `x.clone()`: a copy, as `#[derive(Clone)]` makes (and
                     // Rust's numbers and tuples have).
                     None if method.name == "clone" && args.is_empty() => {
+                        // `cell.borrow().clone()`: a guard can't be cloned,
+                        // but what it dereferences to can (Rust's method
+                        // lookup goes through `Deref`).
+                        if let Some((steps, target)) = self.clone_through_deref(&base) {
+                            self.overloaded_derefs.push((method.span, steps));
+                            self.clone_checks.push((method.span, target.clone()));
+                            self.clones.push(e.span);
+                            return target;
+                        }
                         self.clone_checks.push((method.span, base.clone()));
                         self.clones.push(e.span);
                         base

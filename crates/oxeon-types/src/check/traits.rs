@@ -246,6 +246,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
         (!matches!(target, Ty::Assoc(..))).then_some(target)
     }
 
+    /// For `x.clone()` on a type that can't be cloned but dereferences
+    /// (through `Deref`, once or more) to one that can: the types
+    /// dereferenced, the target last, and the target.
+    pub(super) fn clone_through_deref(&self, base: &Ty) -> Option<(Vec<Ty>, Ty)> {
+        let mut cur = self.deep(base);
+        if !matches!(cur, Ty::Adt(..)) || self.cloneable(&cur) {
+            return None;
+        }
+        let mut steps = Vec::new();
+        for _ in 0..4 {
+            let next = self.deep(&self.deref_target(&cur)?);
+            steps.push(cur);
+            if self.cloneable(&next) {
+                steps.push(next.clone());
+                return Some((steps, next));
+            }
+            cur = next;
+        }
+        None
+    }
+
     /// A method `name` on what `base` dereferences to through `Deref`
     /// (once or more): the method, the types dereferenced, and the type it's
     /// on.
