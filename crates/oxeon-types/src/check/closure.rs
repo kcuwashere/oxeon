@@ -35,6 +35,12 @@ impl Visitor for Captures<'_, '_> {
         if let Some(def) = changed {
             self.changed.insert(def);
         }
+        if let ExprKind::Call { func, .. } = &e.kind
+            && let ExprKind::Path(p) = &func.kind
+            && let Some(def) = self.t.path_def(p)
+        {
+            self.called.insert(def);
+        }
         if let ExprKind::Path(p) = &e.kind
             && let Some(def) = self.t.path_def(p)
             && matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param)
@@ -116,15 +122,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
             span,
             found: Vec::new(),
             changed: HashSet::default(),
+            called: HashSet::default(),
         };
         finder.visit_expr(&c.body);
         let captures = finder
             .found
             .iter()
-            .map(|&def| Capture {
+            .map(|&def| {
+                let ty = self.locals.get(&def).cloned().unwrap_or(Ty::Unknown);
+                // Calling an `F: FnOnce` moves it, so it's taken by value.
+                let consumed = finder.called.contains(&def)
+                    && matches!(self.shallow(&ty), Ty::Param(p) if self.t.fn_once_params.contains(&p));
+                (def, ty, consumed)
+            })
+            .map(|(def, ty, consumed)| Capture {
                 def,
-                ty: self.locals.get(&def).cloned().unwrap_or(Ty::Unknown),
-                mode: if c.is_move {
+                ty,
+                mode: if c.is_move || consumed {
                     CaptureMode::Value
                 } else if finder.changed.contains(&def) {
                     CaptureMode::Mut

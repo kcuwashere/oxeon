@@ -159,6 +159,9 @@ impl<'a> Tables<'a> {
                 {
                     self.fn_bounds
                         .insert(def, (inputs.clone(), output.as_deref().cloned()));
+                    if last.ident.name == "FnOnce" {
+                        self.fn_once_params.insert(def);
+                    }
                 }
             }
         }

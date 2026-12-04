@@ -79,6 +79,10 @@ impl DropCx<'_> {
             Ty::Param(_) => maybe,
             // A box frees its block, whatever it holds.
             Ty::Box(_) => true,
+            // A closure, by what it holds by value.
+            Ty::Closure(id, generics) => closure_fields(self.types, *id, generics)
+                .iter()
+                .any(|(_, t)| self.needs(t, maybe, seen)),
             Ty::Array(t, _) => self.needs(t, maybe, seen),
             Ty::Tuple(ts) => ts.iter().any(|t| self.needs(t, maybe, seen)),
             Ty::Adt(d, args) => {
@@ -109,6 +113,104 @@ impl DropCx<'_> {
             _ => false,
         }
     }
+}
+
+/// The fields of a closure value (its captures, `0`, `1`, ...) as the
+/// closure with this id stores them for these generic arguments: a
+/// capture by reference as a reference.
+pub(crate) fn closure_fields(types: &TypeckResults, id: u32, generics: &[Ty]) -> Vec<(String, Ty)> {
+    let Some(info) = types.closures.get(&id) else {
+        return Vec::new();
+    };
+    let map: HashMap<DefId, Ty> = info
+        .generics
+        .iter()
+        .copied()
+        .zip(generics.iter().cloned())
+        .collect();
+    info.captures
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (i.to_string(), types.normalize(&c.stored_ty().subst(&map))))
+        .collect()
+}
+
+/// Whether calling the closure with this id (for these generic arguments)
+/// consumes it: its body moves something out of what it captured, so it
+/// owns its captures and drops what's left of them as it ends (Rust's
+/// `FnOnce`). Otherwise a call only uses them, and the closure value's
+/// owner drops them (`Fn`, `FnMut`).
+pub fn closure_consumes(cx: &Context, id: u32, generics: &[Ty]) -> bool {
+    let key = (id, generics.to_vec());
+    if let Some(&known) = cx
+        .consumes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return known;
+    }
+    // (Not while it's worked out: a closure inside it is worked out too.)
+    let consumes = cx.types.closures.get(&id).is_some_and(|info| {
+        let subst: HashMap<DefId, Ty> = info
+            .generics
+            .iter()
+            .copied()
+            .zip(generics.iter().cloned())
+            .collect();
+        crate::build_closure(cx, id, &subst).is_ok_and(|body| moves_out_of_env(cx, &body))
+    });
+    cx.consumes
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, consumes);
+    consumes
+}
+
+/// Whether a closure's body moves something that needs dropping out of
+/// its captures.
+fn moves_out_of_env(cx: &Context, body: &Body) -> bool {
+    let Some(env) = body.env else {
+        return false;
+    };
+    let dcx = DropCx {
+        res: cx.res,
+        types: cx.types,
+        adts: &cx.adts,
+    };
+    let moves = |op: &Operand| {
+        matches!(op, Operand::Copy(p)
+            if p.local == env
+                && matches!(p.projection.first(), Some(Projection::Field { .. }))
+                && !p.projection.contains(&Projection::Deref)
+                && dcx.needs_drop(&body.place_ty(p), false))
+    };
+    body.blocks.iter().any(|b| {
+        b.statements
+            .iter()
+            .flat_map(|Statement::Assign(_, rv)| rvalue_operands(rv))
+            .chain(moved_operands(cx, &b.terminator))
+            .any(moves)
+    })
+}
+
+/// The operands a terminator moves (or reads): all it reads, but a closure
+/// it calls (or `catch` calls) only if the call consumes it.
+fn moved_operands<'t>(cx: &Context, t: &'t Terminator) -> Vec<&'t Operand> {
+    let skip_first = match t {
+        Terminator::CallClosure {
+            closure, generics, ..
+        } => !closure_consumes(cx, *closure, generics),
+        Terminator::Intrinsic {
+            kind: crate::Intrinsic::Catch(Ty::Closure(id, generics)),
+            ..
+        } => !closure_consumes(cx, *id, generics),
+        _ => false,
+    };
+    terminator_operands(t)
+        .into_iter()
+        .skip(usize::from(skip_first))
+        .collect()
 }
 
 fn bool_const(v: bool) -> Operand {
@@ -184,6 +286,19 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
         types: cx.types,
         adts: &cx.adts,
     };
+    // A closure that doesn't consume itself leaves its captures to the
+    // closure value's owner.
+    if let Some(env) = body.env
+        && !moves_out_of_env(cx, body)
+    {
+        for b in &mut body.blocks {
+            if let Terminator::Drop { place, target } = &b.terminator
+                && place.local == env
+            {
+                b.terminator = Terminator::Goto(*target);
+            }
+        }
+    }
     // The locals some `Drop` drops, whose type needs it: each gets a flag.
     let mut flags: HashMap<Local, Local> = HashMap::default();
     for i in 0..body.blocks.len() {
@@ -243,7 +358,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             .statements
             .iter()
             .flat_map(|Statement::Assign(_, rv)| rvalue_operands(rv))
-            .chain(terminator_operands(&block.terminator));
+            .chain(moved_operands(cx, &block.terminator));
         for op in ops {
             if let Some(local) = moved(body, op)
                 && let Operand::Copy(place) = op
@@ -265,6 +380,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                 .enumerate()
                 .map(|(i, t)| (i.to_string(), t.clone()))
                 .collect(),
+            Ty::Closure(id, generics) => closure_fields(cx.types, *id, generics),
             _ => continue,
         };
         let mut list = Vec::new();
@@ -513,7 +629,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
             i += 1;
             continue;
         }
-        for op in terminator_operands(&terminator) {
+        for op in moved_operands(cx, &terminator) {
             if let Some(local) = moved(body, op) {
                 for flag in clears(op, local) {
                     out.push(set_flag(flag, false));
@@ -555,6 +671,10 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                             Ty::Adt(d, args) => cx.adts.fields_in(*d, args).and_then(|f| {
                                 f.into_iter().find(|(n, _)| n == name).map(|(_, t)| t)
                             }),
+                            Ty::Closure(id, generics) => closure_fields(cx.types, *id, generics)
+                                .into_iter()
+                                .find(|(n, _)| n == name)
+                                .map(|(_, t)| t),
                             _ => None,
                         }
                         .unwrap_or(Ty::Unknown);
