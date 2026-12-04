@@ -131,7 +131,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.coerce(&t, &elem, value.span);
                 let c = self.expr(count);
                 self.coerce(&c, &Ty::Int(IntTy::Usize), count.span);
-                self.copy_checks.push((value.span, elem.clone()));
+                // `vec![value; n]` clones it (`[value; n]` copies).
+                self.vec_clone_checks.push((value.span, elem.clone()));
             }
             ast::MacroArgs::Format(_) | ast::MacroArgs::Matches { .. } => {
                 unreachable!("handled above")

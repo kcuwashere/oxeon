@@ -387,3 +387,73 @@ fn main() {
         ["borrow of moved value `v`"]
     );
 }
+
+/// `vec![value; n]` clones the value, as Rust's: `n - 1` clones, then the
+/// value itself (none, and it's dropped, for 0), so `String`s, lists and
+/// your own types with `impl Clone` work, and generic code reaches your
+/// `clone`. What rustc's build prints.
+#[test]
+fn vec_repeat_clones() {
+    let (_, out) = run(
+        &compile(
+            r#"struct Noisy(u32);
+
+impl Clone for Noisy {
+    fn clone(&self) -> Noisy {
+        println!("clone {}", self.0);
+        Noisy(self.0 + 10)
+    }
+}
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Point {
+    x: i32,
+    label: String,
+}
+
+fn main() {
+    let n = 3;
+    let mut names = vec![String::new(); n];
+    names[1].push_str("b");
+    println!("{:?}", names);
+    let grid = vec![vec![0u8; 2]; 3];
+    println!("{:?}", grid);
+    let maybe = vec![Some(String::from("x")); 2];
+    println!("{:?}", maybe);
+    let points = vec![Point { x: 1, label: String::from("p") }; 2];
+    println!("{:?}", points);
+    let noisy = vec![Noisy(1); 3];
+    println!("made {}", noisy.len());
+    let none = vec![Noisy(2); 0];
+    println!("made {}", none.len());
+    drop(noisy);
+    println!("end");
+}
+"#,
+        ),
+        "main",
+    );
+    assert_eq!(
+        out,
+        r#"["", "b", ""]
+[[0, 0], [0, 0], [0, 0]]
+[Some("x"), Some("x")]
+[Point { x: 1, label: "p" }, Point { x: 1, label: "p" }]
+clone 1
+clone 1
+made 3
+drop 2
+made 0
+drop 11
+drop 11
+drop 1
+end
+"#
+    );
+}

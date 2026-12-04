@@ -935,12 +935,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.diagnostics.push(
             Diagnostic::error(
                 format!(
-                    "`[value; n]` and `vec![value; n]` copy the value, but `{}` isn't `Copy`",
+                    "`[value; n]` copies the value, but `{}` isn't `Copy`",
                     ty.display(self.t.res)
                 ),
                 span,
             )
-            .with_note("build the list with `push` in a loop instead")
+            .with_note("use `vec![value; n]` to clone it, or build it in a loop")
             .with_code("vec_repeat_not_copy"),
         );
     }
