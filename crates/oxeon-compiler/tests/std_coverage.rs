@@ -57,8 +57,23 @@ fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
     {
         return Err(note.message.clone());
     }
-    let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
-    let mut instance = runtime.instantiate(&module).map_err(|e| e.to_string())?;
+    // A use of threads runs as a program, with a grant for them (a mod
+    // can't start threads).
+    let mut instance = if u.body.contains("thread::") {
+        let grants = oxeon_runtime::OsGrants {
+            threads: 4,
+            ..Default::default()
+        };
+        let module = runtime
+            .load_program(&compiled.wasm, &grants)
+            .map_err(|e| e.to_string())?;
+        runtime
+            .instantiate_program(&module, &grants)
+            .map_err(|e| e.to_string())?
+    } else {
+        let module = runtime.load(&compiled.wasm).map_err(|e| e.to_string())?;
+        runtime.instantiate(&module).map_err(|e| e.to_string())?
+    };
     instance
         .call("main", &[])
         .map(|_| ())

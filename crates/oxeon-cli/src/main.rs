@@ -705,6 +705,7 @@ fn run(
     };
     // What it logs is printed as it logs it.
     let sites = std::sync::Arc::new(compiled.log_sites.clone());
+    oxeon_standalone::on_thread_failure(&mut instance, sites.clone(), "error: ".to_owned(), 1);
     instance.set_log_sink(Some(Box::new(move |site, args| {
         if let Some(site) = sites.get(site as usize) {
             print_log(site, args);

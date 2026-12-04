@@ -253,7 +253,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Rc` and `Arc` freeing their block with the last reference, and `Weak` (which keeps the block, not the value)
 - [x] `Send` and `Sync` in the type checker: auto traits computed from what a type holds (closures' captures, `dyn Trait + Send`, `unsafe impl`, negative impls in the library), with rustc's E0277 messages
 - [x] Shared memory, atomics and a stack per thread in code generation (a mode the runtime turns on for programs that spawn); `std::sync::atomic`
-- [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks
+- [x] `std::thread::spawn`, `join`, `Builder` and `scope`; `Arc` with atomic counts and `Mutex` with poisoning, behind a `threads = N` grant; an error for deadlocks
+- [ ] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
 - [ ] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
@@ -295,6 +296,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::net::TcpStream` going out (`connect`, `Read`, `Write`, timeouts, `shutdown`, addresses), where `net = { connect = [..] }` grants, through host functions of Oxeon's own (WASI Preview 1 has no connect); `SocketAddr`, `IpAddr`, `Ipv4Addr`, `Ipv6Addr`
 - [x] `std::net::TcpListener` (`bind`, `accept`, `incoming`, `local_addr`), where `net = { listen = [..] }` grants; `Read` and `Write` for `&mut R`
 - [ ] `std::net::UdpSocket`
+- [ ] Gaps `std::thread`'s tests hit: `Vec::split_at_mut`, `Duration::as_micros` and `as_nanos` (`u128`), and `Vec<_>` from `map(..).collect()` when the closure's result decides the element type (`(0..3).map(|i| thread::spawn(..)).collect()`)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 

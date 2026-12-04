@@ -34,7 +34,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 7\n"
+    " format 8\n"
 );
 
 /// The version and payload format of the runner whose file is `bytes`, if
@@ -591,6 +591,7 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
         .and_then(|mut instance| {
             // What it logs is printed as it logs it, as `oxeon run` does.
             let sites = std::sync::Arc::new(payload.log_sites.clone());
+            on_thread_failure(&mut instance, sites.clone(), format!("{name}: "), 101);
             let printing = sites.clone();
             instance.set_log_sink(Some(Box::new(move |site, args| {
                 if let Some(site) = printing.get(site as usize) {
@@ -618,6 +619,23 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
         // A failure as a Rust program that panics: status 101.
         Err(stop) => stop.report(&format!("{name}: "), 101),
     }
+}
+
+/// Makes a failure in one of the program's threads (running out of fuel or
+/// memory, a stack overflow, a deadlock, `exit`) end the run as one in
+/// `main` would: reported with `prefix`, with status `failed`.
+pub fn on_thread_failure(
+    instance: &mut oxeon_runtime::ModInstance,
+    sites: std::sync::Arc<Vec<Site>>,
+    prefix: String,
+    failed: u8,
+) {
+    instance.set_thread_failure(std::sync::Arc::new(move |error, calls| {
+        if let Err(stop) = outcome(Err(error), &calls, &sites) {
+            let _ = stop.report(&prefix, failed);
+        }
+        std::process::exit(failed.into());
+    }));
 }
 
 /// How a program's run ended, other than by returning.

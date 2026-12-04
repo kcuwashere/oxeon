@@ -227,7 +227,8 @@ impl Builder<'_> {
                 let def = self.res.def(trait_def);
                 let in_any = def.parent.is_some_and(|m| self.res.def(m).name == "any");
                 if def.name == "Any" && in_any {
-                    out.pieces.push(format::Piece::Text("Any { .. }".to_owned()));
+                    out.pieces
+                        .push(format::Piece::Text("Any { .. }".to_owned()));
                     return Ok(());
                 }
                 let name = oxeon_types::dyn_text_method(spec.kind);

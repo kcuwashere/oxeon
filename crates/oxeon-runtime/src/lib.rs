@@ -22,10 +22,10 @@ mod native;
 mod net;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod threads;
-#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
-pub use threads::ThreadFailure;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{LoadedModule, ModInstance, Runtime};
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+pub use threads::ThreadFailure;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -50,6 +50,11 @@ pub(crate) const UNWINDING_GLOBAL: &str = "oxeon_unwinding";
 /// calls, and the host after catching a trap Rust panics on (dividing by
 /// zero), whose frames are still there until it resets the stack.
 pub(crate) const UNWIND_EXPORT: &str = "oxeon_unwind_run";
+
+/// What a wait no other thread could end says (a `Mutex` locked twice by
+/// one thread, where Rust would hang).
+pub(crate) const DEADLOCK: &str =
+    "deadlock: the thread waits for itself, and no other thread could wake it";
 
 /// What an overflowing stack says.
 pub(crate) const STACK_OVERFLOW: &str =

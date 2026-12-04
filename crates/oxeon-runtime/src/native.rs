@@ -337,7 +337,10 @@ impl Runtime {
         #[cfg(feature = "wasi")]
         if program {
             wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s: &mut HostState| {
-                s.wasi.as_mut().expect("a program's instance has WASI").ctx()
+                s.wasi
+                    .as_mut()
+                    .expect("a program's instance has WASI")
+                    .ctx()
             })
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
             // Wasmtime's waits on a timer that ticks each millisecond: a
@@ -1055,7 +1058,7 @@ fn wait(
             }
             // With one thread, nothing else could change it.
             if timeout < 0 {
-                return Err(wasmtime::Error::msg(DEADLOCK));
+                return Err(wasmtime::Error::msg(crate::DEADLOCK));
             }
             // A program waits out its time; a mod's call doesn't wait.
             #[cfg(feature = "wasi")]
@@ -1066,9 +1069,6 @@ fn wait(
         }
     }
 }
-
-/// What a wait no other thread could end says.
-const DEADLOCK: &str = "deadlock: the thread waits for itself, and no other thread could wake it";
 
 /// The `oxeon` module mods import from. Every function only records a
 /// [`HostCall`], so the mod can't reach the game directly.

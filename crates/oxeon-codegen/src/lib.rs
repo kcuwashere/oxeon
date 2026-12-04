@@ -701,8 +701,8 @@ fn generate_once(
     // After the functions (and `oxeon_call`): the unwinder, then the
     // cleanups, which the unwinder calls through the table.
     // `oxeon_call`: what `oxeon.catch` and a new thread call.
-    let calls_closures = imports.contains(&"catch")
-        || imports.contains(&wasi_import_name("oxeon_thread/spawn"));
+    let calls_closures =
+        imports.contains(&"catch") || imports.contains(&wasi_import_name("oxeon_thread/spawn"));
     let unwind_fn = n_imports + bodies.len() as u32 + u32::from(calls_closures);
     let mut cleanups: Vec<emit::Emitted> = Vec::new();
     let mut cleanup_slots: Vec<u32> = Vec::new();

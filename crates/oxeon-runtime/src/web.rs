@@ -33,6 +33,13 @@ impl Runtime {
     /// it.
     pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
         let info = ModuleInfo::read(wasm).map_err(RuntimeError::Compile)?;
+        if info.threads {
+            return Err(RuntimeError::Denied(
+                "the program starts threads (`std::thread::spawn`), which the browser runs \
+                 only with cross-origin isolation; run it with `oxeon run` instead"
+                    .to_owned(),
+            ));
+        }
         self.config
             .capabilities
             .check(info.imports.iter().map(String::as_str))?;
@@ -120,6 +127,8 @@ struct ModuleInfo {
     memory_max: Option<u64>,
     /// The names of the host functions it imports from `oxeon`.
     imports: Vec<String>,
+    /// Whether it imports a memory its threads share (`std::thread`).
+    threads: bool,
 }
 
 impl ModuleInfo {
@@ -152,6 +161,9 @@ impl ModuleInfo {
                         let import = import.map_err(|e| e.to_string())?;
                         if import.module == "oxeon" {
                             info.imports.push(import.name.to_owned());
+                        }
+                        if import.module == "env" && import.name == "memory" {
+                            info.threads = true;
                         }
                         match import.ty {
                             TypeRef::Func(t) | TypeRef::FuncExact(t) => funcs.push(t),
@@ -874,6 +886,34 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
             s.borrow_mut().calls.push(HostCall::OutOfMemory { bytes });
         })
         .into_js_value(),
+    );
+    // `oxeon.wait`: with one thread, nothing else could change the value,
+    // so a wait without a limit is a deadlock; a browser can't block, so
+    // a wait with one ends at once, as if its time ran out.
+    let s = state.clone();
+    add(
+        "wait",
+        Closure::<dyn FnMut(u32, u32, i64) -> u32>::new(
+            move |addr: u32, expected: u32, timeout: i64| {
+                let word = s.borrow_mut().copy_out(addr, 4);
+                let Some(word) = word else {
+                    wasm_bindgen::throw_str("a wait outside the memory");
+                };
+                if u32::from_le_bytes([word[0], word[1], word[2], word[3]]) != expected {
+                    return 1;
+                }
+                if timeout < 0 {
+                    s.borrow_mut().error = Some(crate::DEADLOCK.to_owned());
+                    wasm_bindgen::throw_str(crate::DEADLOCK);
+                }
+                2
+            },
+        )
+        .into_js_value(),
+    );
+    add(
+        "notify",
+        Closure::<dyn FnMut(u32, u32) -> u32>::new(|_addr: u32, _count: u32| 0).into_js_value(),
     );
     let s = state.clone();
     add(

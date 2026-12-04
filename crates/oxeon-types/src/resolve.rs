@@ -819,10 +819,9 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                     // (`#[wasi]` and `#[net]` declarations: see
                     // `collect_wasi`.)
                     let wasi = item.attrs.iter().any(|a| {
-                        a.path
-                            .segments
-                            .last()
-                            .is_some_and(|s| matches!(s.ident.name.as_str(), "wasi" | "net" | "thread"))
+                        a.path.segments.last().is_some_and(|s| {
+                            matches!(s.ident.name.as_str(), "wasi" | "net" | "thread")
+                        })
                     });
                     if !wasi && (attr.is_some() || f.body.is_none()) {
                         found.push((f, attr.map(|a| a.span)));
