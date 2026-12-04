@@ -33,6 +33,16 @@ impl Builder<'_> {
         // The value is read before the block's variables end (`doubled[1]`,
         // `*v.iter().max().unwrap()`), as Rust computes it first.
         let value = match value {
+            // A variable nothing drops is the same after the `}` (and may
+            // be large: `let mut a = [0; N]; ..; a`), so it's read there.
+            Operand::Copy(place)
+                if place.projection.is_empty()
+                    && !self
+                        .drop_cx()
+                        .needs_drop(&self.locals[place.local.index()].ty, true) =>
+            {
+                Operand::Copy(place)
+            }
             Operand::Copy(place)
                 if escaped.is_none()
                     && (!place.projection.is_empty()
@@ -136,10 +146,19 @@ impl Builder<'_> {
                 name, sub: None, ..
             } if l.else_block.is_none() => {
                 // The initializer can't see the new variable, so lower it first.
+                let start = self.mark();
                 let init = match &l.init {
                     Some(init) => Some(self.expr(init)?),
                     None => None,
                 };
+                // A value made for it (`[0; N]`, a call's result) becomes the
+                // variable, rather than being copied into it.
+                if let Some(Operand::Copy(p)) = &init
+                    && p.projection.is_empty()
+                    && self.temp_as_var(name, p.local, start)?
+                {
+                    return Ok(());
+                }
                 let local = self.bind(name)?;
                 if init.is_none() {
                     let at = self.blocks[self.current.index()].statements.len();
@@ -1315,7 +1334,7 @@ impl Builder<'_> {
                 let v = self.expr(value)?;
                 let x = self.temp((*elem).clone());
                 self.assign(Place::local(x), Rvalue::Use(v));
-                if n <= 16 {
+                if n <= Self::UNROLLED_ARRAY {
                     let fields = (0..n)
                         .map(|i| (i.to_string(), Operand::Copy(Place::local(x))))
                         .collect();
@@ -1323,27 +1342,8 @@ impl Builder<'_> {
                         self.rvalue_temp(ty, Rvalue::Aggregate(AggregateKind::Tuple, fields))
                     );
                 }
-                // A loop storing `x` in each element.
                 let arr = self.temp(ty.clone());
-                let usize_ty = Ty::Int(IntTy::Usize);
-                let base = self.rvalue_temp(
-                    Ty::Ref(true, Box::new(ty)),
-                    Rvalue::Ref(true, Place::local(arr)),
-                );
-                self.count_loop(n, |b, i| {
-                    let r = b.intrinsic_call(
-                        Intrinsic::ElementRef((*elem).clone()),
-                        vec![base.clone(), i],
-                        Ty::Ref(true, elem.clone()),
-                    );
-                    let r_local = b.temp(Ty::Ref(true, elem.clone()));
-                    b.assign(Place::local(r_local), Rvalue::Use(r));
-                    let mut target = Place::local(r_local);
-                    target.projection.push(Projection::Deref);
-                    b.assign(target, Rvalue::Use(Operand::Copy(Place::local(x))));
-                    Ok(())
-                })?;
-                let _ = usize_ty;
+                self.spread(arr, &ty, &elem, x, n);
                 Ok(Operand::Copy(Place::local(arr)))
             }
             // A range as a value: the prelude's `Range`, `RangeInclusive`,
@@ -1740,6 +1740,162 @@ fn extend_temporaries(b: &Builder<'_>, e: &ast::Expr, out: &mut Vec<Span>) {
 }
 
 impl Builder<'_> {
+    /// Where lowering is: the next local, block and statement, for
+    /// [`Self::temp_as_var`].
+    fn mark(&self) -> (usize, usize, usize, usize) {
+        let current = self.current.index();
+        (
+            self.locals.len(),
+            self.blocks.len(),
+            current,
+            self.blocks[current].statements.len(),
+        )
+    }
+
+    /// Makes the temporary `t`, which lowering made since `start` for the
+    /// value of `let name = ..`, the variable `name`: so a long array or a
+    /// call's result is in the frame once, not also copied into the
+    /// variable. Only for a value that needs no drop (a temporary that does
+    /// is dropped with its statement), of the variable's type, and, when the
+    /// variable isn't `mut`, that lowering didn't take `&mut` of but to fill
+    /// it. Whether it did.
+    fn temp_as_var(
+        &mut self,
+        name: &ast::Ident,
+        t: Local,
+        start: (usize, usize, usize, usize),
+    ) -> Result<bool> {
+        let (locals, blocks, first_block, first_stmt) = start;
+        if t.index() < locals || self.locals[t.index()].name.is_some() {
+            return Ok(false);
+        }
+        let def = def_named(self.res, name).ok_or("has an unresolved variable")?;
+        let ty = self.binding_ty(def)?;
+        if self.locals[t.index()].ty != ty || self.drop_cx().needs_drop(&ty, true) {
+            return Ok(false);
+        }
+        let d = self.res.def(def);
+        if !d.mutable {
+            let since = std::iter::once((first_block, first_stmt))
+                .chain((blocks..self.blocks.len()).map(|b| (b, 0)));
+            for (b, from) in since {
+                let block = &self.blocks[b];
+                for (i, Statement::Assign(_, rvalue)) in
+                    block.statements.iter().enumerate().skip(from)
+                {
+                    if let Rvalue::Ref(true, p) = rvalue
+                        && p.local == t
+                        && block.info[i].kind != StatementKind::Binding
+                    {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        let decl = &mut self.locals[t.index()];
+        decl.name = Some(d.name.clone());
+        decl.mutable = d.mutable;
+        decl.span = Some(d.name_span);
+        if let Some(scope) = self.live_scopes.last_mut() {
+            scope.push(t);
+        }
+        self.vars.insert(def, t);
+        Ok(true)
+    }
+
+    /// `[x; n]` into the array `arr` (of type `arr_ty`, `n` `elem`s, which
+    /// are `Copy`): `x` in the first element, then copies that double what's
+    /// filled (`memory.copy`), as `Vec::resize` does, so it takes about as
+    /// long as a `memset`.
+    fn spread(&mut self, arr: Local, arr_ty: &Ty, elem: &Ty, x: Local, n: u64) {
+        let usize_ty = Ty::Int(IntTy::Usize);
+        // Filling it, not changing it: `arr` may be a variable that isn't
+        // `mut` (`let a = [0; N]`).
+        let arr_ref = Ty::Ref(true, Box::new(arr_ty.clone()));
+        let base = self.temp(arr_ref);
+        self.assign_as(
+            Place::local(base),
+            Rvalue::Ref(true, Place::local(arr)),
+            StatementKind::Binding,
+        );
+        let base_ref = Operand::Copy(Place::local(base));
+        let r_ty = Ty::Ref(true, Box::new(elem.clone()));
+        let first = self.intrinsic_call(
+            Intrinsic::ElementRef(elem.clone()),
+            vec![base_ref.clone(), Self::int_const(usize_ty.clone(), 0)],
+            r_ty.clone(),
+        );
+        let r = self.temp_of(r_ty, first);
+        let mut target = Place::local(r);
+        target.projection.push(Projection::Deref);
+        self.assign(target, Rvalue::Use(Operand::Copy(Place::local(x))));
+        let base = self.rvalue_temp(usize_ty.clone(), Rvalue::Cast(base_ref, usize_ty.clone()));
+        let size = self.intrinsic_call(
+            Intrinsic::SizeOf(elem.clone()),
+            Vec::new(),
+            usize_ty.clone(),
+        );
+        let total = self.intrinsic_call(
+            Intrinsic::ArrayBytes(elem.clone()),
+            vec![Self::int_const(usize_ty.clone(), n as u128)],
+            usize_ty.clone(),
+        );
+        let done = self.temp_of(usize_ty.clone(), size);
+        let done_op = Operand::Copy(Place::local(done));
+        let header = self.new_block();
+        let body = self.new_block();
+        let full = self.new_block();
+        let last = self.new_block();
+        let exit = self.new_block();
+        self.goto(header);
+        // While some is left (none, for an element of no size).
+        self.current = header;
+        let more = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, done_op.clone(), total.clone()),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: more,
+            targets: vec![(0, exit)],
+            otherwise: body,
+        });
+        self.current = body;
+        let rest = self.rvalue_temp(
+            usize_ty.clone(),
+            Rvalue::Binary(BinaryOp::Sub, total, done_op.clone()),
+        );
+        let to = self.rvalue_temp(
+            usize_ty.clone(),
+            Rvalue::Binary(BinaryOp::Add, base.clone(), done_op.clone()),
+        );
+        let short = self.rvalue_temp(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Lt, rest.clone(), done_op.clone()),
+        );
+        self.terminate(Terminator::SwitchInt {
+            discr: short,
+            targets: vec![(0, full)],
+            otherwise: last,
+        });
+        // All that's filled again, after it.
+        self.current = full;
+        self.intrinsic_call(
+            Intrinsic::Copy,
+            vec![to.clone(), base.clone(), done_op.clone()],
+            Ty::Unit,
+        );
+        self.assign(
+            Place::local(done),
+            Rvalue::Binary(BinaryOp::Add, done_op.clone(), done_op),
+        );
+        self.goto(header);
+        // What's left, at the end.
+        self.current = last;
+        self.intrinsic_call(Intrinsic::Copy, vec![to, base, rest], Ty::Unit);
+        self.goto(exit);
+        self.current = exit;
+    }
+
     /// A `Vec` of the elements of `value`, an array (of type `arr_ty`),
     /// moved: into a temporary no scope drops, then copied byte for byte
     /// into the `Vec`, which owns them now.

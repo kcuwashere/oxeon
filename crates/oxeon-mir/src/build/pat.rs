@@ -56,6 +56,18 @@ impl Builder<'_> {
         pats: &'p [ast::Pat],
         fields: &[(String, Ty)],
     ) -> Result<Vec<(&'p ast::Pat, String, Ty)>> {
+        Ok(Self::positions(pats, fields.len() as u64)?
+            .into_iter()
+            .map(|(p, j)| {
+                let (name, ty) = &fields[j as usize];
+                (p, name.clone(), ty.clone())
+            })
+            .collect())
+    }
+
+    /// Which of `len` fields each pattern of a sequence (`(a, .., z)`,
+    /// `[a, .., z]`) matches: those after a `..` count from the end.
+    fn positions(pats: &[ast::Pat], len: u64) -> Result<Vec<(&ast::Pat, u64)>> {
         let rest = pats.iter().position(|p| matches!(p.kind, PatKind::Rest));
         let mut out = Vec::new();
         for (i, p) in pats.iter().enumerate() {
@@ -63,15 +75,30 @@ impl Builder<'_> {
                 continue;
             }
             let j = match rest {
-                Some(r) if i > r => fields.len().checked_sub(pats.len() - i),
-                _ => Some(i),
+                Some(r) if i > r => len.checked_sub((pats.len() - i) as u64),
+                _ => Some(i as u64),
             };
-            let (name, ty) = j
-                .and_then(|j| fields.get(j))
+            let j = j
+                .filter(|j| *j < len)
                 .ok_or("uses a pattern with the wrong number of fields")?;
-            out.push((p, name.clone(), ty.clone()));
+            out.push((p, j));
         }
         Ok(out)
+    }
+
+    /// `[a, .., z]` on an array of type `ty`: each pattern with its element
+    /// (the field named by its index), without listing the others.
+    pub(super) fn array_sequence<'p>(
+        pats: &'p [ast::Pat],
+        ty: &Ty,
+    ) -> Result<Vec<(&'p ast::Pat, String, Ty)>> {
+        let Ty::Array(elem, n) = ty else {
+            return Err("matches an array pattern against something else".to_owned());
+        };
+        Ok(Self::positions(pats, Self::array_len(*n)?)?
+            .into_iter()
+            .map(|(p, j)| (p, j.to_string(), (**elem).clone()))
+            .collect())
     }
 
     pub(super) fn tuple_fields(ty: &Ty) -> Vec<(String, Ty)> {
@@ -81,9 +108,7 @@ impl Builder<'_> {
                 .enumerate()
                 .map(|(i, t)| (i.to_string(), t.clone()))
                 .collect(),
-            Ty::Array(t, n) if *n <= 1 << 16 => {
-                (0..*n).map(|i| (i.to_string(), (**t).clone())).collect()
-            }
+            Ty::Array(t, n) => (0..*n).map(|i| (i.to_string(), (**t).clone())).collect(),
             _ => Vec::new(),
         }
     }
@@ -237,8 +262,7 @@ impl Builder<'_> {
                 if ps.iter().any(Self::is_rest_binding) {
                     return Err("binds the middle of an array (`rest @ ..`)".to_owned());
                 }
-                let fields = Self::tuple_fields(&ty);
-                for (p, name, fty) in Self::sequence(ps, &fields)? {
+                for (p, name, fty) in Self::array_sequence(ps, &ty)? {
                     self.test(p, Self::field_place(&place, &name, fty.clone()), fty, fail)?;
                 }
                 Ok(())
@@ -404,8 +428,7 @@ impl Builder<'_> {
                 if ps.iter().any(Self::is_rest_binding) {
                     return Err("binds the middle of an array (`rest @ ..`)".to_owned());
                 }
-                let fields = Self::tuple_fields(&ty);
-                for (p, name, fty) in Self::sequence(ps, &fields)? {
+                for (p, name, fty) in Self::array_sequence(ps, &ty)? {
                     self.bind_pat(p, Self::field_place(&place, &name, fty.clone()), fty)?;
                 }
                 Ok(())

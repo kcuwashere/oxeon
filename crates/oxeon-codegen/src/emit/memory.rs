@@ -63,14 +63,10 @@ impl Emitter<'_, '_> {
                         return Err("reads a field of a value it can't address".to_owned());
                     };
                     let layout = self.lcx.layout(&ty)?;
-                    let fields = layout
-                        .fields(variant)
-                        .ok_or("reads a field of something without fields")?;
-                    let slot = fields
-                        .iter()
-                        .find(|f| f.name == *name)
+                    let (at, _) = layout
+                        .field(variant, name)
                         .ok_or("reads an unknown field")?;
-                    mem = Some((base, offset + slot.offset));
+                    mem = Some((base, offset + at));
                     ty = field_ty.clone();
                     variant = None;
                 }

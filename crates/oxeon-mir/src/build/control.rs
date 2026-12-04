@@ -316,7 +316,8 @@ impl Builder<'_> {
         let value_ty = self.ty(value)?;
         let place = self.place_or_temp(value)?;
         self.test(pat, place.clone(), value_ty.clone(), exit)?;
-        self.bind_pat(pat, place, value_ty)?;
+        // What the pattern binds is the turn's own: dropped at its end (or
+        // by `break` and `continue`), as in Rust.
         self.loops.push(LoopScope {
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
@@ -324,7 +325,10 @@ impl Builder<'_> {
             continue_to: header,
             result: None,
         });
+        self.push_scope();
+        self.bind_pat(pat, place, value_ty)?;
         self.block(body)?;
+        self.pop_scope();
         self.loops.pop();
         self.goto(header);
         self.current = exit;

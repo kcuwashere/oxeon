@@ -272,3 +272,25 @@ fn main() {
 "#
     );
 }
+
+/// Slices as keys: `&[T]` hashes its elements (it had no hash).
+#[test]
+fn slice_keys() {
+    let out = run(r#"
+use std::collections::HashMap;
+fn main() {
+    let data = [1u8, 2, 3, 4, 1, 2];
+    let mut counts: HashMap<&[u8], u32> = HashMap::new();
+    for w in data.windows(2) {
+        *counts.entry(w).or_insert(0) += 1;
+    }
+    let mut v: Vec<_> = counts.into_iter().collect();
+    v.sort();
+    println!("{:?}", v);
+}
+"#);
+    assert_eq!(
+        out,
+        "[([1, 2], 2), ([2, 3], 1), ([3, 4], 1), ([4, 1], 1)]\n"
+    );
+}

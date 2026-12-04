@@ -38,6 +38,10 @@ enum Ctor {
     Slice(usize),
     /// A slice of at least this length.
     SliceMin(usize),
+    /// In a value no arm matches: an array of which the arms name only
+    /// this many elements at the start and this many at the end (`_` in
+    /// between, in every arm).
+    Ends(usize, usize),
     /// A value that isn't enumerated (a float, a string, a constant): it
     /// covers only itself, so nothing else.
     Opaque,
@@ -370,15 +374,30 @@ impl FnCx<'_, '_> {
         match &all {
             Some(all) if all.iter().all(present) => {
                 for c in all {
-                    let fields = self.ctor_fields(c, ty, &rows);
+                    // An array the arms match only at its ends (`[a, .., z]`):
+                    // only the elements they name, however long it is.
+                    let ends = array_ends(c, ty, &rows);
+                    let (fields, specialized, shown): (Vec<Ty>, Vec<Vec<P>>, Ctor) = match ends {
+                        Some((pre, suf)) => (
+                            self.ctor_fields(&Ctor::SliceMin(pre + suf), ty, &rows),
+                            rows.iter()
+                                .filter_map(|r| specialize_ends(r, pre, suf))
+                                .collect(),
+                            Ctor::Ends(pre, suf),
+                        ),
+                        None => {
+                            let fields = self.ctor_fields(c, ty, &rows);
+                            let n = fields.len();
+                            let rows = rows.iter().filter_map(|r| specialize(r, c, n)).collect();
+                            (fields, rows, c.clone())
+                        }
+                    };
                     let n = fields.len();
-                    let specialized: Vec<Vec<P>> =
-                        rows.iter().filter_map(|r| specialize(r, c, n)).collect();
                     let sub_tys: Vec<Ty> =
                         fields.into_iter().chain(tys[1..].iter().cloned()).collect();
                     for w in self.missing(&specialized, &sub_tys) {
                         let (args, rest) = w.split_at(n);
-                        let mut v = vec![W::Ctor(c.clone(), ty.clone(), args.to_vec())];
+                        let mut v = vec![W::Ctor(shown.clone(), ty.clone(), args.to_vec())];
                         v.extend_from_slice(rest);
                         out.push(v);
                         if out.len() >= MAX_WITNESSES {
@@ -570,6 +589,21 @@ impl FnCx<'_, '_> {
             Ctor::Slice(_) => format!("[{}]", list(args)),
             Ctor::SliceMin(0) => "[..]".to_owned(),
             Ctor::SliceMin(_) => format!("[{}, ..]", list(args)),
+            Ctor::Ends(pre, _) => {
+                let (mut first, mut last) = args.split_at((*pre).min(args.len()));
+                // `_`s next to the `..` say nothing more.
+                while let [rest @ .., W::Wild] = first {
+                    first = rest;
+                }
+                while let [W::Wild, rest @ ..] = last {
+                    last = rest;
+                }
+                let parts: Vec<String> = [list(first), "..".to_owned(), list(last)]
+                    .into_iter()
+                    .filter(|p| !p.is_empty())
+                    .collect();
+                format!("[{}]", parts.join(", "))
+            }
             Ctor::Single => match ty {
                 Ty::Adt(d, _) => self.render_fields(*d, self.t.res.def(*d).name.clone(), args),
                 _ if args.len() == 1 => format!("({},)", list(args)),
@@ -632,6 +666,45 @@ fn expand(row: &[P], out: &mut Vec<Vec<P>>) {
         }
         _ => out.push(row.to_vec()),
     }
+}
+
+/// For an array of `n` elements (`c` is `Ctor::Slice(n)`) that the rows
+/// match only with `_` and `[a, .., z]`, how many elements at its start and
+/// at its end they name, when that's fewer than `n`: the others are `_` in
+/// every row, so they needn't be looked at (as rustc does).
+fn array_ends(c: &Ctor, ty: &Ty, rows: &[Vec<P>]) -> Option<(usize, usize)> {
+    let (Ctor::Slice(n), Ty::Array(..)) = (c, ty) else {
+        return None;
+    };
+    let (mut pre, mut suf) = (0, 0);
+    for r in rows {
+        match &r[0] {
+            P::Wild => {}
+            P::VarSlice(p, s) => {
+                pre = pre.max(p.len());
+                suf = suf.max(s.len());
+            }
+            _ => return None,
+        }
+    }
+    (pre + suf < *n).then_some((pre, suf))
+}
+
+/// The row for an array matched only at its ends ([`array_ends`]): its
+/// first `pre` and last `suf` elements.
+fn specialize_ends(row: &[P], pre: usize, suf: usize) -> Option<Vec<P>> {
+    let mut out = match &row[0] {
+        P::Wild => vec![P::Wild; pre + suf],
+        P::VarSlice(p, s) => {
+            let mut subs = p.clone();
+            subs.resize(pre + suf - s.len(), P::Wild);
+            subs.extend(s.iter().cloned());
+            subs
+        }
+        _ => return None,
+    };
+    out.extend_from_slice(&row[1..]);
+    Some(out)
 }
 
 /// The row for values built with `c` (with `n` fields), if the row's first

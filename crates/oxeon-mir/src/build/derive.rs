@@ -239,6 +239,12 @@ impl Builder<'_> {
                 self.current = join;
                 Ok(Operand::Copy(Place::local(r)))
             }
+            // A long array as a slice, in a loop.
+            Ty::Array(elem, n) if *n > Self::UNROLLED_ARRAY => {
+                let a = self.array_as_slice(a, elem, *n);
+                let b = self.array_as_slice(b, elem, *n);
+                self.eq_places(a, b, &Ty::Ref(false, Box::new(Ty::Slice(elem.clone()))))
+            }
             Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) => {
                 let mut all = Self::int_const(Ty::Bool, 1);
                 for (fa, t) in self.fields_of(&a, ty)? {
@@ -349,6 +355,11 @@ impl Builder<'_> {
                 }
                 self.current = join;
                 Ok(Operand::Copy(Place::local(r)))
+            }
+            Ty::Array(elem, n) if *n > Self::UNROLLED_ARRAY => {
+                let a = self.array_as_slice(a, elem, *n);
+                let b = self.array_as_slice(b, elem, *n);
+                self.cmp_places(a, b, &Ty::Ref(false, Box::new(Ty::Slice(elem.clone()))))
             }
             Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) => {
                 let pairs: Vec<(Place, Place, Ty)> = self
@@ -508,6 +519,31 @@ impl Builder<'_> {
                 self.current = join;
                 Ok(Operand::Copy(Place::local(r)))
             }
+            // A long array: element by element, in a loop, into a temporary
+            // no scope drops (a `clone` that panics leaves the rest unset).
+            Ty::Array(elem, n) if *n > Self::UNROLLED_ARRAY => {
+                let src = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(ty.clone())),
+                    Rvalue::Ref(false, place),
+                );
+                let out = self.new_local_unscoped(ty.clone(), None);
+                let r_ty = Ty::Ref(false, elem.clone());
+                self.each_element(Place::local(out), elem, *n, true, |b, target, i| {
+                    let r = b.intrinsic_call(
+                        Intrinsic::ElementRef((**elem).clone()),
+                        vec![src.clone(), i],
+                        r_ty.clone(),
+                    );
+                    let r_local = b.temp(r_ty.clone());
+                    b.assign(Place::local(r_local), Rvalue::Use(r));
+                    let mut from = Place::local(r_local);
+                    from.projection.push(Projection::Deref);
+                    let c = b.clone_place(from, elem)?;
+                    b.assign(target, Rvalue::Use(c));
+                    Ok(())
+                })?;
+                Ok(Operand::Copy(Place::local(out)))
+            }
             Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..)
                 if matches!(ty, Ty::Tuple(_) | Ty::Array(..))
                     || matches!(ty, Ty::Adt(d, _) if self.adts.structs.contains_key(d)) =>
@@ -583,6 +619,21 @@ impl Builder<'_> {
             }
             Ty::Unit => Ok(Self::int_const(u64_ty, 0)),
             Ty::Float(_) => Err("hashes a float, which has no `Hash` (as in Rust)".to_owned()),
+            // A slice (and a long array, as one): by the library's loop.
+            Ty::Ref(_, inner) if matches!(**inner, Ty::Slice(_)) => {
+                let Ty::Slice(elem) = &**inner else {
+                    unreachable!()
+                };
+                let usize_ty = Ty::Int(IntTy::Usize);
+                let ptr = Operand::Copy(Self::field_place(&place, "ptr", usize_ty.clone()));
+                let len = Operand::Copy(Self::field_place(&place, "len", usize_ty));
+                let Operand::Copy(mut view) = self.vec_view(ptr, len, elem, false)? else {
+                    unreachable!("temps are places")
+                };
+                view.projection.push(Projection::Deref);
+                let vec_ty = Ty::Adt(self.vec_def()?, vec![(**elem).clone()]);
+                self.vec_call("hash_elements", view, None, &vec_ty, u64_ty)
+            }
             Ty::Ref(_, inner) | Ty::Box(inner) => {
                 let mut p = place;
                 p.projection.push(Projection::Deref);
@@ -625,6 +676,10 @@ impl Builder<'_> {
                 }
                 self.current = join;
                 Ok(Operand::Copy(Place::local(h)))
+            }
+            Ty::Array(elem, n) if *n > Self::UNROLLED_ARRAY => {
+                let slice = self.array_as_slice(place, elem, *n);
+                self.hash_place(slice, &Ty::Ref(false, Box::new(Ty::Slice(elem.clone()))))
             }
             Ty::Adt(..) | Ty::Tuple(_) | Ty::Array(..) => {
                 let mut h = Self::int_const(u64_ty.clone(), 0);

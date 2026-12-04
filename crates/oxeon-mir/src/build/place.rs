@@ -215,15 +215,60 @@ impl Builder<'_> {
         Ok(Place::local(t))
     }
 
+    /// Arrays up to this long are compared, cloned, hashed and printed
+    /// element by element, inline; longer ones in a loop (or through the
+    /// library's functions on slices), so the code doesn't grow with them.
+    pub(super) const UNROLLED_ARRAY: u64 = 16;
+
     /// An array's length, when it's known.
     pub(super) fn array_len(n: u64) -> Result<u64> {
         if n == oxeon_types::check::ARRAY_LEN_UNKNOWN {
             return Err("uses an array whose length isn't known".to_owned());
         }
-        if n > 1 << 16 {
-            return Err("uses an array of more than 65536 elements".to_owned());
-        }
         Ok(n)
+    }
+
+    /// A place holding a `&[T]` of the `n` elements of the array in
+    /// `place`.
+    pub(super) fn array_as_slice(&mut self, place: Place, elem: &Ty, n: u64) -> Place {
+        let arr_ty = Ty::Array(Box::new(elem.clone()), n);
+        let r = self.rvalue_temp(Ty::Ref(false, Box::new(arr_ty)), Rvalue::Ref(false, place));
+        let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
+        let Operand::Copy(slice) = self.slice_value(r, len, elem.clone(), false) else {
+            unreachable!("temps are places")
+        };
+        slice
+    }
+
+    /// A loop over the elements of the array in `place` (of `n` `elem`s):
+    /// `body` gets the place of each, behind a reference (`&mut` when
+    /// `mutable`), and its index.
+    pub(super) fn each_element(
+        &mut self,
+        place: Place,
+        elem: &Ty,
+        n: u64,
+        mutable: bool,
+        mut body: impl FnMut(&mut Self, Place, Operand) -> Result<()>,
+    ) -> Result<()> {
+        let arr_ty = Ty::Array(Box::new(elem.clone()), n);
+        let base = self.rvalue_temp(
+            Ty::Ref(mutable, Box::new(arr_ty)),
+            Rvalue::Ref(mutable, place),
+        );
+        let r_ty = Ty::Ref(mutable, Box::new(elem.clone()));
+        self.count_loop(n, |b, i| {
+            let r = b.intrinsic_call(
+                Intrinsic::ElementRef(elem.clone()),
+                vec![base.clone(), i.clone()],
+                r_ty.clone(),
+            );
+            let r_local = b.temp(r_ty.clone());
+            b.assign(Place::local(r_local), Rvalue::Use(r));
+            let mut element = Place::local(r_local);
+            element.projection.push(Projection::Deref);
+            body(b, element, i)
+        })
     }
 
     /// The array `arr` evaluates to, as a place, behind any references, and
