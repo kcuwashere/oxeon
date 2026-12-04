@@ -2725,6 +2725,7 @@ Merged, not yet released:
 - A number literal looked up in a map or set takes its key type, as in Rust: `map.get(&(1 << 40))` with `u64` keys finds the key (the literal was an `i32`, which overflowed, and the lookup missed).
 - `u128` and `i128` print in hexadecimal, octal and binary (`{:x}`, `{:X}`, `{:o}`, `{:b}`, with `#`, widths and zero padding), as in Rust.
 - 128-bit integers' operators (`+ - * & | ^ << >> ! -x`, comparisons, casts between integers) are inline rather than calls: a `u128` multiply-add takes 9.8 ns instead of 61 ns, a division 42 ns instead of 98. `u128` and `i128` get `rotate_left` and `rotate_right`.
+- An `if` or `match` whose type holds a `Box<dyn Trait>` (`Result<_, Box<dyn Error>>`, `Option<Box<dyn Shape>>`, a tuple) coerces what each branch boxes, as Rust does: `if bad { Err(Box::new(e)) } else { Ok(1) }` compiles.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

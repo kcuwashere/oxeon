@@ -258,6 +258,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
         self.is_dyn_pointer(ty) || matches!(self.shallow(ty), Ty::FnPtr(..))
     }
 
+    /// Whether `ty` holds a `dyn` pointer in its type arguments (`Result<u32,
+    /// Box<dyn Error>>`, `Option<Box<dyn Shape>>`): an `if` or `match` with
+    /// that type gives each branch it as its expected type, so that a
+    /// `Box::new(..)` inside one (`Err(Box::new(e))`) becomes it, as in Rust.
+    pub(super) fn holds_coercion_target(&self, ty: &Ty) -> bool {
+        match self.shallow(ty) {
+            Ty::Adt(_, args) | Ty::Tuple(args) => args
+                .iter()
+                .any(|t| self.is_dyn_pointer(t) || self.holds_coercion_target(t)),
+            _ => false,
+        }
+    }
+
     /// Two different functions (or closures) where one type is needed:
     /// the `fn` pointer both become, as in Rust.
     pub(super) fn fn_lub(&self, a: &Ty, b: &Ty) -> Option<Ty> {
