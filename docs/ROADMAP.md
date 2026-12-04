@@ -326,7 +326,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The OS layer left out of completions in mods, from the compiler's list of what mods are refused: `std::` in a mod doesn't offer `fs`, `env`, `net`, `thread` or `process`, nor `path.exists()` after a dot
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
-- [ ] `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, `Default` for arrays, and arrays' own methods (`map`, `each_ref`, `partial_cmp`)
+- [x] `[CONST; N]` of a type that isn't `Copy` (the constant made again for each element), `Default` for arrays, and `cmp`/`partial_cmp` on arrays
+- [ ] `std::array::from_fn`, and arrays' own `map` and `each_ref`
 
 ## M9: Modular compiler
 

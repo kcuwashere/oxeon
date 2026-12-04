@@ -623,6 +623,10 @@ impl Builder<'_> {
                     }
                     return Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, fields)));
                 }
+                // `Default::default()` for an array: each element's.
+                if args.is_empty() && matches!(ty, Ty::Array(..)) && self.is_default_fn(def) {
+                    return self.array_default(def, &ty);
+                }
                 let args = args
                     .iter()
                     .map(|a| self.expr(a))
@@ -1338,6 +1342,11 @@ impl Builder<'_> {
                     return Err("builds an array of an unknown type".to_owned());
                 };
                 let n = Self::array_len(n)?;
+                // `[EMPTY; 3]` of a constant that needs dropping (a
+                // `String`): the constant made again for each element.
+                if self.drop_cx().needs_drop(&elem, true) {
+                    return self.repeat_made_again(value, &ty, &elem, n);
+                }
                 let v = self.expr(value)?;
                 let x = self.temp((*elem).clone());
                 self.assign(Place::local(x), Rvalue::Use(v));
@@ -1927,6 +1936,55 @@ impl Builder<'_> {
         let def = self.vec_method(vec_def, "__from_moved")?;
         let vec_ty = Ty::Adt(vec_def, vec![(*elem).clone()]);
         Ok(self.call_with(def, vec![*elem], vec![elements], vec_ty))
+    }
+}
+
+impl Builder<'_> {
+    /// `[EMPTY; n]` of a constant that needs dropping: the constant made
+    /// again for each element. (A function of its own, so the large,
+    /// recursive `expr` doesn't grow its frame.)
+    #[inline(never)]
+    fn repeat_made_again(
+        &mut self,
+        value: &ast::Expr,
+        ty: &Ty,
+        elem: &Ty,
+        n: u64,
+    ) -> Result<Operand> {
+        let arr = self.new_local_unscoped(ty.clone(), None);
+        self.each_element(Place::local(arr), elem, n, true, |b, target, _| {
+            let v = b.expr(value)?;
+            b.assign(target, Rvalue::Use(v));
+            Ok(())
+        })?;
+        Ok(Operand::Copy(Place::local(arr)))
+    }
+
+    /// Whether `def` is `Default::default`.
+    fn is_default_fn(&self, def: DefId) -> bool {
+        let d = self.res.def(def);
+        d.name == "default"
+            && d.parent.is_some_and(|t| {
+                let t = self.res.def(t);
+                t.kind == DefKind::Trait && t.name == "Default"
+            })
+    }
+
+    /// `Default::default()` (`def`) for the array type `ty`: each element
+    /// its type's default, as Rust's `impl Default for [T; N]` makes it.
+    #[inline(never)]
+    fn array_default(&mut self, def: DefId, ty: &Ty) -> Result<Operand> {
+        let Ty::Array(elem, n) = ty else {
+            return Ok(self.call_with(def, vec![ty.clone()], Vec::new(), ty.clone()));
+        };
+        let n = Self::array_len(*n)?;
+        let arr = self.new_local_unscoped(ty.clone(), None);
+        self.each_element(Place::local(arr), elem, n, true, |b, target, _| {
+            let v = b.array_default(def, elem)?;
+            b.assign(target, Rvalue::Use(v));
+            Ok(())
+        })?;
+        Ok(Operand::Copy(Place::local(arr)))
     }
 }
 
