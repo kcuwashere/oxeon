@@ -1,0 +1,1 @@
+- `as` casts to a `dyn` type: `&p as &dyn Shape` and `Box::new(p) as Box<dyn Shape>` (in a `vec!` too) are the coercion they write; they weren't compiled.
