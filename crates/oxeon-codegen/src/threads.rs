@@ -12,12 +12,89 @@
 //! - `+8`: whether a second thread was ever started: until then the one
 //!   thread doesn't take the lock (the host sets it, `oxeon_threads_on`,
 //!   while it's still the only thread running, before the new one starts);
-//! - `+16`: the free lists' heads, one per size class (32 of them).
+//! - `+16`: the free lists' heads, one per size class ([`CLASSES`] of them).
 
 use wasm_encoder::{BlockType, Function, Instruction as I, MemArg, ValType};
 
 /// The bytes of the allocator's state.
-pub(crate) const STATE_SIZE: u32 = 144;
+pub(crate) const STATE_SIZE: u32 = 16 + CLASSES * 4;
+
+/// The free-list allocator's size classes: up to 4 KiB, the powers of two
+/// from 16 bytes; above, four to each power of two (5, 6, 7 and 8 eighths
+/// of it), so a block is at most a quarter bigger than asked for (a 130 MiB
+/// `Vec` takes 160 MiB, not 256). Class `4e + m - 5` holds blocks of
+/// `m << (e - 3)` bytes; past 2 GiB there's none.
+pub(crate) const CLASSES: u32 = 128;
+
+/// The code that puts the class of a block for `size` bytes aligned to
+/// `align` (locals) into local `k`, and its size into local `bsize` (see
+/// [`CLASSES`]); `scratch` are three more locals it uses. A `k` of
+/// [`CLASSES`] or more has no class.
+pub(crate) fn size_class_code(
+    size: u32,
+    align: u32,
+    scratch: [u32; 3],
+    k: u32,
+    bsize: u32,
+) -> Vec<I<'static>> {
+    let [n, e, m] = scratch;
+    vec![
+        // n = max(size, align, 16)
+        I::LocalGet(size),
+        I::LocalGet(align),
+        I::LocalGet(size),
+        I::LocalGet(align),
+        I::I32GtU,
+        I::Select,
+        I::LocalTee(n),
+        I::I32Const(16),
+        I::LocalGet(n),
+        I::I32Const(16),
+        I::I32GtU,
+        I::Select,
+        I::LocalSet(n),
+        // e = 32 - clz(n - 1): 2^e is the power of two at or above n.
+        I::I32Const(32),
+        I::LocalGet(n),
+        I::I32Const(1),
+        I::I32Sub,
+        I::I32Clz,
+        I::I32Sub,
+        I::LocalSet(e),
+        // m = ((n - 1) >> (e - 3)) + 1, which is 5 to 8, above 4 KiB; else
+        // 8 (the power of two itself).
+        I::LocalGet(n),
+        I::I32Const(1),
+        I::I32Sub,
+        I::LocalGet(e),
+        I::I32Const(3),
+        I::I32Sub,
+        I::I32ShrU,
+        I::I32Const(1),
+        I::I32Add,
+        I::I32Const(8),
+        I::LocalGet(e),
+        I::I32Const(12),
+        I::I32GtU,
+        I::Select,
+        I::LocalSet(m),
+        // bsize = m << (e - 3); k = 4e + m - 5
+        I::LocalGet(m),
+        I::LocalGet(e),
+        I::I32Const(3),
+        I::I32Sub,
+        I::I32Shl,
+        I::LocalSet(bsize),
+        I::LocalGet(e),
+        I::I32Const(2),
+        I::I32Shl,
+        I::LocalGet(m),
+        I::I32Add,
+        I::I32Const(5),
+        I::I32Sub,
+        I::LocalSet(k),
+    ]
+}
 const HEAP_TOP: u64 = 0;
 const LOCK: u64 = 4;
 const THREADED: u64 = 8;
@@ -92,55 +169,28 @@ fn unlock(f: &mut Function, state: u32, locked: u32) {
     }
 }
 
-/// The size class of the block for `size` bytes aligned to `align`
-/// (locals) into local `k`: the exponent of the power of two at or above
-/// both, and 16 (as [`crate::emit`]'s allocator rounds).
-fn size_class(f: &mut Function, size: u32, align: u32, k: u32) {
-    for i in [
-        I::LocalGet(size),
-        I::LocalGet(align),
-        I::LocalGet(size),
-        I::LocalGet(align),
-        I::I32GtU,
-        I::Select,
-        I::LocalTee(k),
-        I::I32Const(16),
-        I::LocalGet(k),
-        I::I32Const(16),
-        I::I32GtU,
-        I::Select,
-        I::I32Const(1),
-        I::I32Sub,
-        I::I32Clz,
-        I::LocalSet(k),
-        I::I32Const(32),
-        I::LocalGet(k),
-        I::I32Sub,
-        I::LocalSet(k),
-    ] {
-        f.instruction(&i);
-    }
-}
-
 /// `alloc(size, align) -> address`: the first block on its class's list,
 /// or a new one from the heap (aligned to its size, up to 16), growing
 /// memory to fit. Out of memory, it tells the host (`out_of_memory`, the
 /// import at `out_of_memory`) and traps, after giving the lock back.
 pub(crate) fn alloc_fn(state: u32, out_of_memory: u32) -> Function {
     // Locals after the parameters (size 0, align 1): k, slot, p, block
-    // size, block alignment, end, whether it's locked.
+    // size, block alignment, end, whether it's locked, and the class's
+    // scratch.
     let (size, align, k, slot, p, bsize, balign, end, locked) = (0, 1, 2, 3, 4, 5, 6, 7, 8);
-    let mut f = Function::new([(7, ValType::I32)]);
+    let mut f = Function::new([(10, ValType::I32)]);
     let fail = |f: &mut Function| {
         unlock(f, state, locked);
         f.instruction(&I::LocalGet(size));
         f.instruction(&I::Call(out_of_memory));
         f.instruction(&I::Unreachable);
     };
-    size_class(&mut f, size, align, k);
+    for i in size_class_code(size, align, [9, 10, 11], k, bsize) {
+        f.instruction(&i);
+    }
     // Past 2 GiB there's no class (and no memory for it).
     f.instruction(&I::LocalGet(k));
-    f.instruction(&I::I32Const(31));
+    f.instruction(&I::I32Const(CLASSES as i32 - 1));
     f.instruction(&I::I32GtU);
     f.instruction(&I::If(BlockType::Empty));
     f.instruction(&I::LocalGet(size));
@@ -169,11 +219,7 @@ pub(crate) fn alloc_fn(state: u32, out_of_memory: u32) -> Function {
         I::I32Load(arg(0)),
         I::I32Store(arg(0)),
         I::Else,
-        // A new block: 1 << k bytes (at least 16), aligned to 16.
-        I::I32Const(1),
-        I::LocalGet(k),
-        I::I32Shl,
-        I::LocalSet(bsize),
+        // A new block of its class's size, aligned to 16.
         I::I32Const(16),
         I::LocalSet(balign),
         // p = (top + balign - 1) & -balign; end = p + bsize
@@ -242,9 +288,11 @@ pub(crate) fn alloc_fn(state: u32, out_of_memory: u32) -> Function {
 
 /// `free(ptr, size, align)`: the block goes on its class's list.
 pub(crate) fn free_fn(state: u32) -> Function {
-    let (ptr, size, align, k, slot, locked) = (0, 1, 2, 3, 4, 5);
-    let mut f = Function::new([(3, ValType::I32)]);
-    size_class(&mut f, size, align, k);
+    let (ptr, size, align, k, slot, locked, bsize) = (0, 1, 2, 3, 4, 5, 6);
+    let mut f = Function::new([(7, ValType::I32)]);
+    for i in size_class_code(size, align, [7, 8, 9], k, bsize) {
+        f.instruction(&i);
+    }
     for i in [
         I::I32Const(state as i32 + LISTS as i32),
         I::LocalGet(k),
