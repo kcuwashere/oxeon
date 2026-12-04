@@ -534,6 +534,37 @@ impl Builder<'_> {
                     .collect::<Result<Vec<_>>>()?;
                 Ok(self.call_with(def, type_args, args, ty))
             }
+            // `Vec::from(array)`, `array.into()`: a `Vec` of its elements.
+            ExprKind::Call { args, .. } | ExprKind::MethodCall { args, .. }
+                if self.types.array_into_vec.contains(&e.span) =>
+            {
+                let array = match &e.kind {
+                    ExprKind::MethodCall { receiver, .. } => &**receiver,
+                    _ => &args[0],
+                };
+                // Moved into a temporary no scope drops: the `Vec` owns its
+                // elements now.
+                let arr_ty = self.ty(array)?;
+                let Ty::Array(elem, n) = arr_ty.clone() else {
+                    return Err("makes a `Vec` from what isn't an array".to_owned());
+                };
+                let n = Self::array_len(n)?;
+                let value = self.expr(array)?;
+                let t = self.new_local_unscoped(arr_ty.clone(), None);
+                self.assign(Place::local(t), Rvalue::Use(value));
+                let r = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(arr_ty)),
+                    Rvalue::Ref(false, Place::local(t)),
+                );
+                let elements = self.slice_value(
+                    r,
+                    Self::int_const(Ty::Int(IntTy::Usize), n as u128),
+                    (*elem).clone(),
+                    false,
+                );
+                let def = self.vec_method(self.vec_def()?, "__from_moved")?;
+                Ok(self.call_with(def, vec![*elem], vec![elements], ty))
+            }
             ExprKind::Call { func, args } => {
                 let ExprKind::Path(path) = &func.kind else {
                     return Err("calls something that isn't a function name".to_owned());

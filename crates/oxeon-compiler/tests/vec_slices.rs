@@ -389,3 +389,46 @@ fn main() {
 "#
     );
 }
+
+/// `Vec::from` an array (its elements moved, dropped once), a slice (cloned),
+/// `&str` or `String` (the bytes), and `array.into()`.
+#[test]
+fn vec_from_arrays_slices_and_text() {
+    assert_eq!(
+        run(r#"struct Loud(u8);
+impl Drop for Loud {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+
+fn main() {
+    let a = Vec::from([1, 2, 3]);
+    let s: &[u8] = &[4, 5];
+    let b = Vec::from(s);
+    let c: Vec<u8> = Vec::from("hi");
+    let d: Vec<i32> = [7, 8].into();
+    let e = Vec::from(String::from("xy"));
+    let f: Vec<char> = Vec::from(&['a', 'b'][..]);
+    println!("{:?} {:?} {:?} {:?} {:?} {:?}", a, b, c, d, e, f);
+    let names = Vec::from([String::from("ann"), String::from("bo")]);
+    let mut more: Vec<String> = [String::from("cy")].into();
+    more.extend(names);
+    println!("{:?}", more);
+    let louds = Vec::from([Loud(1), Loud(2)]);
+    println!("{}", louds.len());
+    drop(louds);
+    let words = ["x", "yz"];
+    let w = Vec::from(words);
+    println!("{:?} {:?}", w, words);
+    println!("end");
+}
+"#),
+        r#"[1, 2, 3] [4, 5] [104, 105] [7, 8] [120, 121] ['a', 'b']
+["cy", "ann", "bo"]
+2
+drop 1
+drop 2
+["x", "yz"] ["x", "yz"]
+end
+"#
+    );
+}

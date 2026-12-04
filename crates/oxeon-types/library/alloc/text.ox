@@ -1462,3 +1462,20 @@ pub fn __str_len(s: &str) -> usize;
 /// The `&str` of `len` bytes at `ptr`.
 #[intrinsic]
 pub fn __str_from<'a>(ptr: usize, len: usize) -> &'a str;
+
+// ---- Vec from slices and text ------------------------------------------------
+
+impl<T: Clone> From<&[T]> for Vec<T> {
+    /// The slice's elements, cloned (`Vec::from(&v[1..])`).
+    fn from(s: &[T]) -> Vec<T> { s.to_vec() }
+}
+
+impl From<&str> for Vec<u8> {
+    /// The text's bytes.
+    fn from(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
+}
+
+impl From<String> for Vec<u8> {
+    /// The text's bytes (its buffer).
+    fn from(s: String) -> Vec<u8> { s.into_bytes() }
+}

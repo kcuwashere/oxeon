@@ -275,6 +275,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let owner = self.t.res.def(def).parent.expect("checked");
                         let name = self.t.res.def(def).name.clone();
                         let arg = self.expr(&args[0]);
+                        // `Vec::from([1, 2])`: the array's elements, moved
+                        // into a `Vec` (Rust's `From<[T; N]>`).
+                        if Some(owner) == self.t.vec_def
+                            && name == "from"
+                            && let Ty::Array(elem, _) = self.shallow(&arg)
+                        {
+                            self.array_into_vec.push(e.span);
+                            return Ty::Adt(owner, vec![*elem]);
+                        }
                         let chosen = self.select_from(owner, &arg, &name, None).unwrap_or(def);
                         let Some((params, ret, _, generics)) = self.t.signature(chosen) else {
                             return Ty::Unknown;
@@ -414,6 +423,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let vec = self.t.vec_def.map(|v| Ty::Adt(v, vec![elem.clone()]));
                     if method.name == "to_vec" && args.is_empty() {
                         self.array_methods.push(e.span);
+                        return vec.unwrap_or(Ty::Unknown);
+                    }
+                    // `[1, 2].into()`: a `Vec` of its elements, moved (the
+                    // `From` for an array Rust's code uses most).
+                    if method.name == "into"
+                        && args.is_empty()
+                        && matches!(self.deep(&recv), Ty::Array(..))
+                    {
+                        self.array_into_vec.push(e.span);
                         return vec.unwrap_or(Ty::Unknown);
                     }
                     // `[1, 2, 3].into_iter()`: the elements themselves, as

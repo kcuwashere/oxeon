@@ -577,6 +577,9 @@ pub struct TypeckResults {
     /// `sort`, `reverse` and `swap`, copied back). `a.to_vec()` is in it too,
     /// with no method.
     pub array_methods: HashSet<Span>,
+    /// `Vec::from(array)` and `array.into()`, by the call's span: a `Vec`
+    /// of the array's elements, moved.
+    pub array_into_vec: HashSet<Span>,
     /// `&String`s passed as `&str`, by the expression's span: `as_str()`.
     pub string_derefs: HashSet<Span>,
     /// References passed as references to what they dereference to through
@@ -1234,6 +1237,7 @@ struct FnCx<'t, 'a> {
     /// `a.cmp(&b)`: the type must be comparable (`Ord` unless `partial`).
     cmp_checks: Vec<(Span, Ty, bool)>,
     array_methods: Vec<Span>,
+    array_into_vec: Vec<Span>,
     string_derefs: Vec<Span>,
     deref_target_coercions: Vec<(Span, Vec<Ty>)>,
     fn_pointers: Vec<Span>,
