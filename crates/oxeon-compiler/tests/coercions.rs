@@ -63,3 +63,30 @@ pub fn run() -> u32 {
 "#;
     assert_eq!(call_u32(src, "run"), 34_564);
 }
+
+/// `as` casts to a `dyn` type are the coercion, written: `&s as &dyn
+/// Shape`, `Box::new(r) as Box<dyn Shape>`, in a `vec!` too. They weren't
+/// compiled.
+#[test]
+fn as_casts_to_trait_objects() {
+    let src = "trait Shape {\n\
+                   fn area(&self) -> u32;\n\
+                   fn name(&self) -> String { String::from(\"shape\") }\n\
+               }\n\
+               struct Sq(u32);\n\
+               struct Rect(u32, u32);\n\
+               impl Shape for Sq {\n\
+                   fn area(&self) -> u32 { self.0 * self.0 }\n\
+                   fn name(&self) -> String { String::from(\"square\") }\n\
+               }\n\
+               impl Shape for Rect { fn area(&self) -> u32 { self.0 * self.1 } }\n\
+               pub fn f() -> u32 {\n\
+                   let s = Sq(3);\n\
+                   let r = &s as &dyn Shape;\n\
+                   let b = Box::new(Rect(2, 5)) as Box<dyn Shape>;\n\
+                   let all = vec![Box::new(Sq(1)) as Box<dyn Shape>, Box::new(Rect(1, 4)) as Box<dyn Shape>];\n\
+                   let total: u32 = all.iter().map(|x| x.area()).sum();\n\
+                   r.area() * 10000 + b.area() * 100 + total + (r.name().len() + b.name().len()) as u32 * 1000000\n\
+               }";
+    assert_eq!(call_u32(src, "f"), 11_091_005);
+}

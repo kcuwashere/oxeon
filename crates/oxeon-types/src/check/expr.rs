@@ -211,8 +211,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::Cast { expr, ty } => {
                 let t = self.expr(expr);
                 let target = self.lower(ty);
-                // `add as fn(i32, i32) -> i32`
-                if matches!(target, Ty::FnPtr(..)) {
+                // `add as fn(i32, i32) -> i32`, `&p as &dyn Shape`,
+                // `Box::new(p) as Box<dyn Shape>`: the coercion, written.
+                let to_dyn = matches!(&target, Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)));
+                if matches!(target, Ty::FnPtr(..)) || to_dyn {
                     self.coerce(&t, &target, expr.span);
                 }
                 target

@@ -444,8 +444,14 @@ impl Builder<'_> {
                 self.assign_as(place, Rvalue::Use(combined), StatementKind::User);
                 Ok(Operand::unit())
             }
-            // `f as fn(..)`: the operand is already the pointer.
-            ExprKind::Cast { expr, .. } if matches!(ty, Ty::FnPtr(..)) => self.expr(expr),
+            // `f as fn(..)`, `&p as &dyn Shape`: the operand is already the
+            // pointer (the coercion is the operand's).
+            ExprKind::Cast { expr, .. }
+                if matches!(&ty, Ty::FnPtr(..))
+                    || matches!(&ty, Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..))) =>
+            {
+                self.expr(expr)
+            }
             ExprKind::Cast { expr, .. } => {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
