@@ -1338,7 +1338,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 222 everyday uses of Rust's standard library, **220 work** today. The test suite checks each one, so this table is always current:
+Of 223 everyday uses of Rust's standard library, **221 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1361,7 +1361,7 @@ Of 222 everyday uses of Rust's standard library, **220 work** today. The test su
 | `std::path` | 5 of 5 |
 | `std::net` | 6 of 6 |
 | Arrays | 2 of 4 |
-| `std::sync` and atomics | 17 of 17 |
+| `std::sync` and atomics | 18 of 18 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
 
@@ -1571,7 +1571,7 @@ The rest of `std::sync` works as Rust's too:
 - `Barrier` lets a set number of threads wait for each other (`wait`, with one leader).
 - `mpsc::channel` and `mpsc::sync_channel` carry values from any number of `Sender`s (or `SyncSender`s, which wait while a bounded channel is full) to one `Receiver`: `send`, `recv`, `try_recv`, `recv_timeout`, `iter`, `try_iter`, with Rust's errors once the other side is gone. A `sync_channel(0)` holds one value, where Rust's hands each one over directly.
 
-`static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it.
+`static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it. A `static mut` works in `unsafe` code (`unsafe { COUNT += 1; }`, `unsafe { LOG.push(line) }`); using one outside `unsafe` is an error (E0133), as calling an `unsafe fn` there is. As in Rust, nothing stops two threads changing a `static mut` at once: use an atomic or a `Mutex` for what threads share.
 
 Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
 
@@ -2739,6 +2739,9 @@ Merged, not yet released:
 - An array's elements are dropped with it (they weren't): once, after `for x in arr`, `arr.into_iter()`, destructuring and moves, with what a pattern leaves dropped at the scope's end, as in Rust.
 - A `for` loop's item and what `while let` binds are dropped at the end of each turn; all but the last were leaked.
 - Hashing a slice (`&[T]` as a `HashMap` key) works.
+- `static mut`, used in `unsafe` code: read it, assign to it, and change it through its fields, elements, methods and `&mut` (`unsafe { COUNT += 1; LOG.push(line); }`).
+- Using a `static mut`, or calling an `unsafe fn`, outside `unsafe` code is an error (E0133), with rustc's message.
+- Moving out of a `static` (E0507), and assigning to or borrowing `&mut` one that isn't `mut` (E0594, E0596), are reported with rustc's messages.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6272,7 +6275,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 - **Closures are returned** as `impl Fn(..)` or `Box<dyn Fn(..)>`, and called straight from the call (`make_adder(2)(3)`).
 - **No `macro_rules!`**, `async` or `.await`.
-- **`static`s are set on first use**, rather than when the program is built; nothing can tell the difference, as a `static`'s initializer is constant. Under the arena (a mod's call, a frame of a frame loop) they're set again after each, as what they held is freed. There's no `static mut`.
+- **`static`s are set on first use**, rather than when the program is built; nothing can tell the difference, as a `static`'s initializer is constant. Under the arena (a mod's call, a frame of a frame loop) they're set again after each, as what they held is freed. A `static mut` is used in `unsafe` code, as in Rust (using one outside it is E0133). There are no raw pointers, so no `&raw mut X` or `addr_of_mut!(X)`, and a reference to a `static mut` (`&mut X`, `X.push(1)`) isn't warned about as rustc warns (`static_mut_refs`).
 
 ### Panics
 

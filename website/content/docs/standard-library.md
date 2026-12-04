@@ -216,7 +216,7 @@ The rest of `std::sync` works as Rust's too:
 - `Barrier` lets a set number of threads wait for each other (`wait`, with one leader).
 - `mpsc::channel` and `mpsc::sync_channel` carry values from any number of `Sender`s (or `SyncSender`s, which wait while a bounded channel is full) to one `Receiver`: `send`, `recv`, `try_recv`, `recv_timeout`, `iter`, `try_iter`, with Rust's errors once the other side is gone. A `sync_channel(0)` holds one value, where Rust's hands each one over directly.
 
-`static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it.
+`static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it. A `static mut` works in `unsafe` code (`unsafe { COUNT += 1; }`, `unsafe { LOG.push(line) }`); using one outside `unsafe` is an error (E0133), as calling an `unsafe fn` there is. As in Rust, nothing stops two threads changing a `static mut` at once: use an atomic or a `Mutex` for what threads share.
 
 Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
 

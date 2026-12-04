@@ -125,6 +125,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Let chains (`if let Some(x) = a && let Ok(y) = f(x)`, Rust 2024) in `if` and `while`
 - [ ] `core::arch::wasm32`: SIMD (`v128`, `f32x4_add`, ...) and memory intrinsics, with Rust's names
 - [ ] Collections and boxes in components
+- [ ] Raw pointers (`*const T`, `*mut T`), `&raw const`/`&raw mut` and `addr_of!`/`addr_of_mut!`, dereferenced in `unsafe` code (Rust 2024's way to a `static mut`)
 
 ## M4: Bevy bridge
 
@@ -257,7 +258,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::thread::spawn`, `join`, `Builder` and `scope`; `Arc` with atomic counts and `Mutex` with poisoning, behind a `threads = N` grant; an error for deadlocks
 - [x] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
 - [x] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address, set by its initializer on first use (by one thread, the others waiting), and again after the host resets the heap (a mod's call, a frame)
-- [ ] `static mut` (with `unsafe`)
+- [x] `static mut`, used in `unsafe` code: reading, assigning, and changing it through its fields, elements, methods and `&mut`; using one, or calling an `unsafe fn`, outside `unsafe` is E0133, and moving out of a `static` or changing one that isn't `mut` get rustc's messages (E0507, E0594, E0596)
+- [ ] Qualified paths on a type that isn't a name: `<&T as Trait>::f`, `<[u8; 2] as Default>::default()`, `<(u8, bool) as Default>::default()` (refused now)
+- [ ] `<S as B>::f` when two of a type's traits have a method `f`: it calls the first trait's (`<S as A>::f`) rather than `B`'s
 - [ ] Frame slots shared by values that aren't alive at once, and values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), so a large value takes its size of the 1 MiB stack once
 - [ ] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, as plain `while let`'s are
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
@@ -316,6 +319,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`): `RwLock`'s guards with `{}` too
 - [x] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`, `m.lock().unwrap().clone()` the value)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
+- [ ] A width and precision on a lock or cell guard (`{:>8}` of a `MutexGuard`, `RwLockReadGuard` or `Ref`) passed to the value, as Rust's `Display` for guards does (they're ignored now)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 - [ ] `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, and arrays' own methods (`map`, `each_ref`, `partial_cmp`)

@@ -1176,6 +1176,9 @@ struct FnCx<'t, 'a> {
     /// It makes text in the module (`format!`, `print!`, `write!`), in a
     /// `String`, whose methods code generation calls.
     makes_text: bool,
+    /// How many `unsafe` blocks (or an `unsafe fn`'s body) the expression
+    /// being checked is in: a `static mut` is used only there (E0133).
+    unsafe_depth: u32,
     /// What closures whose bodies never finish return: `()`, unless the
     /// rest of the function decides it.
     never_fallbacks: Vec<Ty>,
