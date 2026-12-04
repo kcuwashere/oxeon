@@ -162,7 +162,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
    - `fmt::Write` for `String`;
    - `from_utf8` with its error.
 8. **Collections** (done): `HashMap` and `HashSet`'s missing methods, set operations, then `BTreeMap`, `BTreeSet`, `VecDeque` and `BinaryHeap`, written in Oxeon (`BTreeMap` as a sorted list for now).
-9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`** (done, but `<T as Default>::default()` and `Duration`'s `u128` methods).
+9. **`std::mem`, `cmp::Reverse`, `Default`** (calls, derived values, `Vec::default()`), and **`std::time::Duration`** (done, but `<T as Default>::default()`).
 10. **The compiler gaps above:** `<T as Trait>::f`, `impl Trait` (done), blanket impls (done; next `ToString` for every `Display` type), `Drop`, `Any::downcast_ref`, `Deref`, `Rc`, `Cell` and `RefCell` (done).
 11. **Pure `std`** (done): `std::io`'s traits and types (`Read`, `Write`, `BufRead`, `Cursor`, `io::Error`).
 12. **A freeing allocator for programs.** Mods keep the per-call arena.

@@ -161,6 +161,11 @@ impl<'a> LayoutCx<'a> {
             Ty::Adt(..) | Ty::Tuple(_) | Ty::Closure(..) | Ty::Array(..) => {
                 Class::Memory(self.layout(ty)?)
             }
+            // 128-bit integers: two `u64`s in memory (WebAssembly has no
+            // wider number), whose arithmetic the library does.
+            Ty::Int(oxeon_types::IntTy::I128 | oxeon_types::IntTy::U128) => {
+                Class::Memory(self.layout(ty)?)
+            }
             _ => match scalar(ty, self.res, &HashMap::default())? {
                 Some(s) => Class::Scalar(s),
                 None => Class::None,
@@ -195,6 +200,19 @@ impl<'a> LayoutCx<'a> {
 
     fn compute(&self, ty: &Ty) -> Result<TyLayout> {
         match ty {
+            // The low half first, as little-endian memory has it.
+            Ty::Int(oxeon_types::IntTy::I128 | oxeon_types::IntTy::U128) => {
+                let fields = vec![
+                    ("lo".to_owned(), Ty::Int(oxeon_types::IntTy::U64)),
+                    ("hi".to_owned(), Ty::Int(oxeon_types::IntTy::U64)),
+                ];
+                let (fields, size, align) = self.struct_fields(&fields, 0)?;
+                Ok(TyLayout {
+                    size,
+                    align,
+                    shape: Shape::Struct(fields),
+                })
+            }
             Ty::Ref(_, inner) if matches!(inner.as_ref(), Ty::Str | Ty::Slice(_)) => {
                 let fields = vec![
                     ("ptr".to_owned(), Ty::Int(oxeon_types::IntTy::Usize)),

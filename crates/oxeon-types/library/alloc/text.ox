@@ -143,6 +143,8 @@ impl String {
         self.push_str(with);
         self.vec.extend_from_slice(tail.as_slice());
     }
+    /// `vec` as text, which it must be: the library's own ASCII.
+    pub fn __from_ascii(vec: Vec<u8>) -> String { String { vec: vec } }
     /// The text in `vec`, if it's UTF-8.
     pub fn from_utf8(vec: Vec<u8>) -> Result<String, FromUtf8Error> {
         match text::validate(vec.ptr, vec.len) {

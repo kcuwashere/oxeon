@@ -18,6 +18,7 @@ pub fn core_prelude() -> &'static str {
         "#[oxeon_library]\npub mod __oxeon_lib {\n",
         include_str!("../library/core/types.ox"),
         include_str!("../library/core/num.gen.ox"),
+        include_str!("../library/core/wide.ox"),
         include_str!("../library/core/libm.ox"),
         include_str!("../library/core/libm_f32.gen.ox"),
         include_str!("../library/std/rand.gen.ox"),

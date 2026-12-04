@@ -158,7 +158,7 @@ let coin = rand::random_bool(0.5);
 
 `Default` is Rust's: `T::default()` (with `T: Default`), `Default::default()`, and `Type::default()` for numbers (zero), `bool`, `char`, `()`, tuples, `String`, `Vec`, `Option`, `HashMap`, `HashSet`, types that derive it (each field's default, or an enum's `#[default]` variant) and types with their own `impl Default`.
 
-`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`); `as_millis` and the others giving a `u128` aren't there yet, as 128-bit integers aren't.
+`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`), and `as_millis`, `as_micros` and `as_nanos` give a `u128`.
 
 ```oxeon,fragment
 #[derive(Default, Debug)]

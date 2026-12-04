@@ -1391,7 +1391,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 IntTy::I8 | IntTy::I16 | IntTy::I32 | IntTy::I64 | IntTy::I128 | IntTy::Isize
             );
             let (min, max): (i128, u128) = if signed {
-                (-(1i128 << (bits - 1).min(127)), (1u128 << (bits - 1)) - 1)
+                (i128::MIN >> (128 - bits), (1u128 << (bits - 1)) - 1)
             } else {
                 (
                     0,

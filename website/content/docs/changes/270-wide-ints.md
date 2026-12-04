@@ -1,0 +1,2 @@
+- 128-bit integers: `u128` and `i128` with Rust's operators, casts, methods, `parse`, `{}` and `{:?}` (with widths, `+` and zero padding), `From`/`TryFrom`, `Sum`, `Product` and ranges; and `Duration::as_millis`, `as_micros` and `as_nanos`.
+- Copies of up to 64 bytes are loads and stores rather than `memory.copy`: copying small structs is 3 times faster.

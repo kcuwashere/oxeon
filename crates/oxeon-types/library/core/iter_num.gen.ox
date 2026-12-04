@@ -49,6 +49,16 @@ impl Product<isize> for isize { fn product<I: Iterator<Item = isize>>(mut iter: 
 impl<'a> Sum<&'a isize> for isize { fn sum<I: Iterator<Item = &'a isize>>(mut iter: I) -> isize { let mut s: isize = 0; while let Some(x) = iter.next() { s += *x; } s } }
 impl<'a> Product<&'a isize> for isize { fn product<I: Iterator<Item = &'a isize>>(mut iter: I) -> isize { let mut p: isize = 1; while let Some(x) = iter.next() { p *= *x; } p } }
 impl Step for isize { fn step(&mut self) -> isize { let v = *self; *self = v + 1; v } fn step_back(&mut self) -> isize { *self = *self - 1; *self } fn take_back(&mut self) -> isize { let v = *self; *self = v - 1; v } fn before(&self, end: &isize) -> bool { *self < *end } fn steps_to(&self, end: &isize) -> usize { if *self < *end { (*end as i64 - *self as i64) as usize } else { 0 } } }
+impl Sum<u128> for u128 { fn sum<I: Iterator<Item = u128>>(mut iter: I) -> u128 { let mut s: u128 = 0; while let Some(x) = iter.next() { s += x; } s } }
+impl Product<u128> for u128 { fn product<I: Iterator<Item = u128>>(mut iter: I) -> u128 { let mut p: u128 = 1; while let Some(x) = iter.next() { p *= x; } p } }
+impl<'a> Sum<&'a u128> for u128 { fn sum<I: Iterator<Item = &'a u128>>(mut iter: I) -> u128 { let mut s: u128 = 0; while let Some(x) = iter.next() { s += *x; } s } }
+impl<'a> Product<&'a u128> for u128 { fn product<I: Iterator<Item = &'a u128>>(mut iter: I) -> u128 { let mut p: u128 = 1; while let Some(x) = iter.next() { p *= *x; } p } }
+impl Step for u128 { fn step(&mut self) -> u128 { let v = *self; *self = v + 1; v } fn step_back(&mut self) -> u128 { *self = *self - 1; *self } fn take_back(&mut self) -> u128 { let v = *self; *self = v - 1; v } fn before(&self, end: &u128) -> bool { *self < *end } fn steps_to(&self, end: &u128) -> usize { if *self < *end { (*end as i64 - *self as i64) as usize } else { 0 } } }
+impl Sum<i128> for i128 { fn sum<I: Iterator<Item = i128>>(mut iter: I) -> i128 { let mut s: i128 = 0; while let Some(x) = iter.next() { s += x; } s } }
+impl Product<i128> for i128 { fn product<I: Iterator<Item = i128>>(mut iter: I) -> i128 { let mut p: i128 = 1; while let Some(x) = iter.next() { p *= x; } p } }
+impl<'a> Sum<&'a i128> for i128 { fn sum<I: Iterator<Item = &'a i128>>(mut iter: I) -> i128 { let mut s: i128 = 0; while let Some(x) = iter.next() { s += *x; } s } }
+impl<'a> Product<&'a i128> for i128 { fn product<I: Iterator<Item = &'a i128>>(mut iter: I) -> i128 { let mut p: i128 = 1; while let Some(x) = iter.next() { p *= *x; } p } }
+impl Step for i128 { fn step(&mut self) -> i128 { let v = *self; *self = v + 1; v } fn step_back(&mut self) -> i128 { *self = *self - 1; *self } fn take_back(&mut self) -> i128 { let v = *self; *self = v - 1; v } fn before(&self, end: &i128) -> bool { *self < *end } fn steps_to(&self, end: &i128) -> usize { if *self < *end { (*end as i64 - *self as i64) as usize } else { 0 } } }
 impl Sum<f32> for f32 { fn sum<I: Iterator<Item = f32>>(mut iter: I) -> f32 { let mut s: f32 = 0.0; while let Some(x) = iter.next() { s += x; } s } }
 impl Product<f32> for f32 { fn product<I: Iterator<Item = f32>>(mut iter: I) -> f32 { let mut p: f32 = 1.0; while let Some(x) = iter.next() { p *= x; } p } }
 impl<'a> Sum<&'a f32> for f32 { fn sum<I: Iterator<Item = &'a f32>>(mut iter: I) -> f32 { let mut s: f32 = 0.0; while let Some(x) = iter.next() { s += *x; } s } }

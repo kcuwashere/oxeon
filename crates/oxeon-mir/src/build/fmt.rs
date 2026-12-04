@@ -158,7 +158,7 @@ impl Builder<'_> {
         out: &mut LogArgs,
     ) -> Result<()> {
         // `impl fmt::Display` (or `fmt::Debug`): the text its `fmt` writes.
-        if let Ty::Adt(..) = ty
+        if let Ty::Adt(..) | Ty::Int(IntTy::I128 | IntTy::U128) = ty
             && let Some(text) = self.fmt_text(&place, ty, spec.kind == format::Kind::Debug, spec)?
         {
             let Operand::Copy(text) = text else {
@@ -1357,6 +1357,8 @@ impl Builder<'_> {
         // `usize::MAX` (on wasm32), the library's "none".
         let none = u32::MAX as u128;
         let align = match spec.align {
+            // `{:05}` on a 128-bit integer: zeros after the sign.
+            None if spec.zero && matches!(ty, Ty::Int(IntTy::I128 | IntTy::U128)) => 4,
             None => 0,
             Some(format::Align::Left) => 1,
             Some(format::Align::Center) => 2,

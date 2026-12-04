@@ -748,7 +748,7 @@ let score = score as f32;   // shadowing, with a cast
 |---|---|
 | `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers. `isize` is 32 bits (WebAssembly's address size) |
 | `u8`, `u16`, `u32`, `u64`, `usize` | Unsigned integers. `usize` is 32 bits |
-| `i128`, `u128` | Supported in arithmetic; not in logging yet |
+| `i128`, `u128` | Two `u64`s in memory; each operator is a call, about 20 times slower than a `u64`'s. Not in `{:x}`, `{:o}` or `{:b}` yet |
 | `f32`, `f64` | IEEE floats; NaNs are canonicalized, so results match across platforms |
 
 Integer arithmetic **wraps** on overflow, as in Rust's release builds. Division by zero traps (stops the mod). Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `leading_zeros`, `rotate_left`, `wrapping_add` and more on integers; `sqrt`, `floor`, `round`, `sin`, `cos`, `atan2`, `exp`, `ln`, `powf` and the rest on floats.
@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 210 everyday uses of Rust's standard library, **207 work** today. The test suite checks each one, so this table is always current:
+Of 213 everyday uses of Rust's standard library, **210 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1351,13 +1351,13 @@ Of 210 everyday uses of Rust's standard library, **207 work** today. The test su
 | `str` | 18 of 18 |
 | `String` | 15 of 15 |
 | `char` | 6 of 6 |
-| Numbers | 19 of 19 |
+| Numbers | 21 of 21 |
 | Collections | 9 of 9 |
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
 | `Default` and other traits | 14 of 15 |
-| `std::time` | 1 of 1 |
+| `std::time` | 2 of 2 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
@@ -1514,7 +1514,7 @@ let coin = rand::random_bool(0.5);
 
 `Default` is Rust's: `T::default()` (with `T: Default`), `Default::default()`, and `Type::default()` for numbers (zero), `bool`, `char`, `()`, tuples, `String`, `Vec`, `Option`, `HashMap`, `HashSet`, types that derive it (each field's default, or an enum's `#[default]` variant) and types with their own `impl Default`.
 
-`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`); `as_millis` and the others giving a `u128` aren't there yet, as 128-bit integers aren't.
+`std::mem` has `swap`, `replace`, `take` (which leaves the default), `size_of`, `align_of`, `drop` and `forget`. `std::cmp::Reverse` sorts the other way round (`v.sort_by_key(|x| Reverse(*x))`). `std::time::Duration` has Rust's constructors (`from_secs`, `from_millis`, `from_secs_f32`, ...), accessors (`as_secs_f32`, `subsec_millis`, ...), `+`, `-`, `*` and `/` by `u32`, `checked_*` and `saturating_*`, and prints as Rust's does (`1.5s`, `250ms`), and `as_millis`, `as_micros` and `as_nanos` give a `u128`.
 
 ```rust
 #[derive(Default, Debug)]
@@ -2716,6 +2716,8 @@ Merged, not yet released:
 - `std::str::from_utf8`, which checks a `&[u8]` as text without taking it, with Rust's `Utf8Error`.
 - `split_at_mut` on a `Vec`, a `&mut [T]` and an array.
 - `let v: Vec<_> = it.collect();` decides what's in the `Vec` at once, so the statements after it can call the elements' methods: `let handles: Vec<_> = (0..3).map(|i| thread::spawn(..)).collect();` then `h.join()` in a loop didn't compile.
+- 128-bit integers: `u128` and `i128` with Rust's operators, casts, methods, `parse`, `{}` and `{:?}` (with widths, `+` and zero padding), `From`/`TryFrom`, `Sum`, `Product` and ranges; and `Duration::as_millis`, `as_micros` and `as_nanos`.
+- Copies of up to 64 bytes are loads and stores rather than `memory.copy`: copying small structs is 3 times faster.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

@@ -25,6 +25,7 @@ mod intrinsics;
 mod pat;
 mod place;
 mod scope;
+mod wide;
 
 use fmt::LogArgs;
 use place::int_limit;
@@ -540,6 +541,13 @@ impl Builder<'_> {
     }
 
     fn assign_as(&mut self, place: Place, rvalue: Rvalue, kind: StatementKind) {
+        // An operation on a 128-bit integer: a call (see `wide.rs`).
+        if self.blocks[self.current.index()].terminator.is_none()
+            && let Some(value) = self.wide_operation(&place, &rvalue)
+        {
+            self.assign_as(place, Rvalue::Use(value), kind);
+            return;
+        }
         let span = self.span;
         let block = &mut self.blocks[self.current.index()];
         if block.terminator.is_none() {

@@ -159,8 +159,14 @@ impl<'a> Tables<'a> {
             Ty::Ref(_, t) | Ty::Box(t) => self.printable(t, kind),
             // `dyn Error`: through the text methods its method table has.
             Ty::Dyn(tr, _, _) if self.method(*tr, dyn_text_method(kind)).is_some() => Ok(()),
+            // Through the library's `impl Display` and `impl Debug`.
+            Ty::Int(IntTy::I128 | IntTy::U128)
+                if matches!(kind, format::Kind::Display | format::Kind::Debug) =>
+            {
+                Ok(())
+            }
             Ty::Int(IntTy::I128 | IntTy::U128) => Err(NotPrintable::Unsupported(
-                "logging 128-bit integers isn't supported yet",
+                "formatting 128-bit integers in hexadecimal, octal or binary isn't supported yet",
             )),
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
                 scalar(arg_kind(ty).expect("a scalar"))
@@ -337,7 +343,13 @@ pub fn arg_kind(ty: &Ty) -> Option<format::ArgKind> {
 /// fmt::Debug`), if it has one.
 pub fn fmt_method(impls: &[TraitImpl], trait_: Option<DefId>, ty: &Ty) -> Option<DefId> {
     let trait_ = trait_?;
-    let Ty::Adt(d, _) = ty else { return None };
+    // A primitive's (a 128-bit integer's, written in the library).
+    let Ty::Adt(d, _) = ty else {
+        return impls
+            .iter()
+            .filter(|i| i.trait_ == trait_ && i.self_ty == *ty)
+            .find_map(|i| i.methods.iter().find(|(n, _)| n == "fmt").map(|(_, m)| *m));
+    };
     impls
         .iter()
         .filter(|i| i.trait_ == trait_ && matches!(&i.self_ty, Ty::Adt(o, _) if o == d))
