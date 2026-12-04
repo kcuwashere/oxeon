@@ -259,6 +259,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
 - [x] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address, set by its initializer on first use (by one thread, the others waiting), and again after the host resets the heap (a mod's call, a frame)
 - [x] `static mut`, used in `unsafe` code: reading, assigning, and changing it through its fields, elements, methods and `&mut`; using one, or calling an `unsafe fn`, outside `unsafe` is E0133, and moving out of a `static` or changing one that isn't `mut` get rustc's messages (E0507, E0594, E0596)
+- [x] Qualified paths on any type (`<&T as Trait>::f`, `<(u8, bool) as Default>::default()`), keeping their trait: `<S as B>::f` is `B`'s when another of `S`'s traits has an `f` too (it was the first trait's); as values too (`map(<u32 as Clone>::clone)`)
+- [ ] A blanket impl's method called by its path: `ToString::to_string(&5)`, `<&str as ToString>::to_string(&s)`, `ToString::to_string(d)` for `d: &dyn Display` (as a method, `x.to_string()`, it works)
+- [ ] Frame slots shared by values that aren't alive at once, and values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), so a large value takes its size of the 1 MiB stack once
 - [ ] Qualified paths on a type that isn't a name: `<&T as Trait>::f`, `<[u8; 2] as Default>::default()`, `<(u8, bool) as Default>::default()` (refused now)
 - [ ] `<S as B>::f` when two of a type's traits have a method `f`: it calls the first trait's (`<S as A>::f`) rather than `B`'s
 - [x] Frame slots shared by values that aren't alive at once, as rustc's stack slots are (values of 64 bytes or more that need no drop; what a reference, an iterator or a closure can still reach stays): two 560 KB arrays used in turn fit the 1 MiB stack

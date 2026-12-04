@@ -1,0 +1,2 @@
+- `<T as Trait>::f` on any type, not only a name: `<&str as Show>::show(&s)`, `<(u8, bool) as Default>::default()`, with the trait's arguments (`<u32 as From<u8>>::from(x)`), in generic code, and as a value (`map(<u32 as Clone>::clone)`).
+- `<S as B>::f(..)` calls `B`'s `f` when another of `S`'s traits has an `f` too; it called the first trait's.
