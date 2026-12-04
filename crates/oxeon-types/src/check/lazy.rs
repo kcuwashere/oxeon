@@ -219,6 +219,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
         .extend(part.display_strings.iter().copied());
     out.builtin_cmps
         .extend(part.builtin_cmps.iter().map(|(k, v)| (*k, *v)));
+    out.builtin_ops
+        .extend(part.builtin_ops.iter().map(|(k, v)| (*k, *v)));
     out.call_overrides
         .extend(part.call_overrides.iter().map(|(k, v)| (*k, *v)));
     out.for_iter_methods

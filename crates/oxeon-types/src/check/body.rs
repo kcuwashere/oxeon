@@ -248,6 +248,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             clone_checks: Vec::new(),
             display_strings: Vec::new(),
             builtin_cmps: Vec::new(),
+            builtin_ops: Vec::new(),
             call_overrides: Vec::new(),
             for_iter_methods: Vec::new(),
             key_checks: Vec::new(),
@@ -1040,6 +1041,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         out.display_strings
             .extend(self.display_strings.iter().copied());
         out.builtin_cmps.extend(self.builtin_cmps.iter().copied());
+        out.builtin_ops.extend(self.builtin_ops.iter().copied());
         out.call_overrides
             .extend(self.call_overrides.iter().copied());
         for (span, def, args, ret) in &self.for_iter_methods {
