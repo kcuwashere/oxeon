@@ -534,6 +534,14 @@ impl Utf8Error {
     }
 }
 
+/// `std::str::from_utf8`: the bytes as text, if they're UTF-8.
+pub fn __str_from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
+    match text::validate(v.__addr(), v.len()) {
+        None => Ok(__str_from(v.__addr(), v.len())),
+        Some((valid_up_to, error_len)) => Err(Utf8Error { valid_up_to: valid_up_to, error_len: error_len }),
+    }
+}
+
 /// `String::from_utf8`'s error: the bytes, and why they aren't UTF-8.
 #[derive(Clone, PartialEq, Debug)]
 pub struct FromUtf8Error { bytes: Vec<u8>, error: Utf8Error }
@@ -1107,23 +1115,78 @@ pub mod text {
     pub fn validate(p: usize, n: usize) -> Option<(usize, Option<u8>)> {
         let mut i = 0;
         while i < n {
-            let b0 = byte(p + i);
-            if b0 < 0x80 { i += 1; continue; }
-            let width = if b0 >= 0xC2 && b0 <= 0xDF { 2 } else if b0 >= 0xE0 && b0 <= 0xEF { 3 } else if b0 >= 0xF0 && b0 <= 0xF4 { 4 } else { 0 };
-            if width == 0 { return Some((i, Some(1))); }
-            if i + 1 >= n { return Some((i, None)); }
-            let b1 = byte(p + i + 1);
-            let (lo, hi) = if b0 == 0xE0 { (0xA0, 0xBF) } else if b0 == 0xED { (0x80, 0x9F) } else if b0 == 0xF0 { (0x90, 0xBF) } else if b0 == 0xF4 { (0x80, 0x8F) } else { (0x80, 0xBF) };
-            if b1 < lo || b1 > hi { return Some((i, Some(1))); }
-            if width == 2 { i += 2; continue; }
-            if i + 2 >= n { return Some((i, None)); }
-            if (byte(p + i + 2) & 0xC0) != 0x80 { return Some((i, Some(2))); }
-            if width == 3 { i += 3; continue; }
-            if i + 3 >= n { return Some((i, None)); }
-            if (byte(p + i + 3) & 0xC0) != 0x80 { return Some((i, Some(3))); }
-            i += 4;
+            let b0 = __read::<u8>(p + i);
+            if b0 < 0x80 {
+                // ASCII: 32 bytes at a time while they all are, then
+                // eight at a time, up to the next byte that isn't.
+                i += 1;
+                while i + 32 <= n {
+                    let w = __read::<u64>(p + i) | __read::<u64>(p + i + 8) | __read::<u64>(p + i + 16) | __read::<u64>(p + i + 24);
+                    if (w & 0x8080808080808080) != 0 {
+                        break;
+                    }
+                    i += 32;
+                }
+                while i + 8 <= n {
+                    let high = __read::<u64>(p + i) & 0x8080808080808080;
+                    if high != 0 {
+                        i += (__ctz(high) >> 3) as usize;
+                        break;
+                    }
+                    i += 8;
+                }
+                continue;
+            }
+            // A whole sequence, read at once (in little-endian order, the
+            // first byte lowest), when four bytes are there: one that's
+            // valid goes on, and one that isn't is told apart below.
+            if i + 4 <= n {
+                let w = __read::<u32>(p + i);
+                if (w & 0xC0E0) == 0x80C0 && b0 >= 0xC2 {
+                    i += 2;
+                    continue;
+                }
+                if (w & 0xC0C0F0) == 0x8080E0 {
+                    let c = ((w & 0x0F) << 12) | (((w >> 8) & 0x3F) << 6) | ((w >> 16) & 0x3F);
+                    if c >= 0x800 && (c < 0xD800 || c > 0xDFFF) {
+                        i += 3;
+                        continue;
+                    }
+                }
+                if (w & 0xC0C0C0F8) == 0x808080F0 {
+                    let c = ((w & 0x07) << 18) | (((w >> 8) & 0x3F) << 12) | (((w >> 16) & 0x3F) << 6) | ((w >> 24) & 0x3F);
+                    if c >= 0x10000 && c <= 0x10FFFF {
+                        i += 4;
+                        continue;
+                    }
+                }
+            }
+            // Near the end, or not valid: a byte at a time.
+            match sequence_at(p, i, n) {
+                Ok(width) => i += width,
+                Err(bad) => return Some(bad),
+            }
         }
         None
+    }
+
+    /// The sequence that starts at `p + i` (of `n` bytes): its length, or
+    /// how many bytes are valid and how long the bad sequence is.
+    fn sequence_at(p: usize, i: usize, n: usize) -> Result<usize, (usize, Option<u8>)> {
+        let b0 = __read::<u8>(p + i);
+        let width = if b0 >= 0xC2 && b0 <= 0xDF { 2 } else if b0 >= 0xE0 && b0 <= 0xEF { 3 } else if b0 >= 0xF0 && b0 <= 0xF4 { 4 } else { 0 };
+        if width == 0 { return Err((i, Some(1))); }
+        if i + 1 >= n { return Err((i, None)); }
+        let b1 = byte(p + i + 1);
+        let (lo, hi) = if b0 == 0xE0 { (0xA0, 0xBF) } else if b0 == 0xED { (0x80, 0x9F) } else if b0 == 0xF0 { (0x90, 0xBF) } else if b0 == 0xF4 { (0x80, 0x8F) } else { (0x80, 0xBF) };
+        if b1 < lo || b1 > hi { return Err((i, Some(1))); }
+        if width == 2 { return Ok(2); }
+        if i + 2 >= n { return Err((i, None)); }
+        if (byte(p + i + 2) & 0xC0) != 0x80 { return Err((i, Some(2))); }
+        if width == 3 { return Ok(3); }
+        if i + 3 >= n { return Err((i, None)); }
+        if (byte(p + i + 3) & 0xC0) != 0x80 { return Err((i, Some(3))); }
+        Ok(4)
     }
 
     /// Whether a byte is ASCII whitespace (as `char::is_whitespace` is for
