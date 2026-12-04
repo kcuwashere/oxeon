@@ -221,3 +221,50 @@ true
 "#
     );
 }
+
+/// `Rc`, `Arc`, `Ref`, `RefMut` and the lock guards print as what they
+/// point to, the placeholder passed on: `{:>10}`, `{:08.3}`, `{:+05}`,
+/// `{:*<6}` and `{:#?}` (they were ignored). Also Rust, printing what
+/// rustc's build prints.
+#[test]
+fn pointers_and_guards_format_as_their_value() {
+    assert_eq!(
+        run(r#"use std::cell::RefCell;
+use std::fmt;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, RwLock};
+
+#[derive(Debug, Clone)]
+struct Tag {
+    name: String,
+    n: u8,
+}
+impl fmt::Display for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.pad(&self.name)
+    }
+}
+
+fn main() {
+    let r = Rc::new(2.5f64);
+    let a = Arc::new(String::from("arc"));
+    println!("[{:08.3}] [{:>10}] [{:<6}] [{:^7}]", r, a, a, r);
+    let v = Rc::new(vec![1, 2]);
+    println!("{:?} {:#?}", v, v);
+    let t = Rc::new(Tag { name: "tag".into(), n: 3 });
+    println!("[{:>6}] [{:*<6}] {:?}", t, t, t);
+    let shared = Rc::new(RefCell::new(Tag { name: "cell".into(), n: 4 }));
+    println!("[{:>8}] [{:?}]", shared.borrow(), shared.borrow().n);
+    shared.borrow_mut().n = 9;
+    println!("[{:#?}]", shared.borrow_mut());
+    let m = Arc::new(Mutex::new(-7i32));
+    let l = RwLock::new(vec!["x"]);
+    println!("[{:+05}] [{:?}]", m.lock().unwrap(), l.read().unwrap());
+    println!("[{:>4}] [{:?}]", *m.lock().unwrap(), l.write().unwrap());
+    let nested = Rc::new(Rc::new(5u8));
+    println!("[{:>3}] [{:03}]", nested, nested);
+}
+"#),
+        "[0002.500] [       arc] [arc   ] [  2.5  ]\n[1, 2] [\n    1,\n    2,\n]\n[   tag] [tag***] Tag { name: \"tag\", n: 3 }\n[    cell] [4]\n[Tag {\n    name: \"cell\",\n    n: 9,\n}]\n[-0007] [[\"x\"]]\n[  -7] [[\"x\"]]\n[  5] [005]\n"
+    );
+}

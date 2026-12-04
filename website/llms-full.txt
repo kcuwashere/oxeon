@@ -1574,7 +1574,7 @@ The rest of `std::sync` works as Rust's too:
 
 `static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it. A `static mut` works in `unsafe` code (`unsafe { COUNT += 1; }`, `unsafe { LOG.push(line) }`); using one outside `unsafe` is an error (E0133), as calling an `unsafe fn` there is. As in Rust, nothing stops two threads changing a `static mut` at once: use an atomic or a `Mutex` for what threads share.
 
-Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
+Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes. `Rc`, `Arc`, `Ref`, `RefMut` and the lock guards print as what they point to, with the placeholder as written (`{:>8}`, `{:.2}`, `{:#?}`), as Rust's do.
 
 ```rust
 use std::cell::RefCell;
@@ -2748,6 +2748,7 @@ Merged, not yet released:
 - `oxeon_compiler::Options::target` (`Target::Program`, the default, or `Target::Mod`), which the Bevy plugin sets for mods; an ahead-of-time compiled mod that imports the operating system is refused when it's loaded.
 - `<T as Trait>::f` on any type, not only a name: `<&str as Show>::show(&s)`, `<(u8, bool) as Default>::default()`, with the trait's arguments (`<u32 as From<u8>>::from(x)`), in generic code, and as a value (`map(<u32 as Clone>::clone)`).
 - `<S as B>::f(..)` calls `B`'s `f` when another of `S`'s traits has an `f` too; it called the first trait's.
+- `Rc`, `Arc`, `Ref`, `RefMut`, `MutexGuard`, `RwLockReadGuard` and `RwLockWriteGuard` print as what they point to, with the placeholder as written: a width, precision, sign, fill and alignment (`{:>8}`, `{:08.3}`, `{:+05}`, `{:*<6}`) and `{:#?}`'s pretty printing were ignored.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
