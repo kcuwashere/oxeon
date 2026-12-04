@@ -327,7 +327,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             _ => return None,
         };
-        let (tr, m) = self.t.trait_impls.iter().find_map(|imp| {
+        let blanket = self.t.trait_impls.iter().find_map(|imp| {
             let Ty::Param(g) = &imp.self_ty else {
                 return None;
             };
@@ -336,8 +336,25 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             let m = self.t.method(imp.trait_, &name.ident.name)?;
             Some((imp.trait_, m))
+        });
+        if let Some((tr, m)) = blanket
+            && self.implements(&self_ty, tr, 0)
+        {
+            return Some((m, self_ty));
+        }
+        // `Sq::name(&sq)` for a default method of a trait `Sq` implements
+        // (`<Sq as Shape>::name`).
+        let m = self.t.trait_impls.iter().find_map(|imp| {
+            let same = match (&imp.self_ty, &self_ty) {
+                (Ty::Adt(a, _), Ty::Adt(b, _)) => a == b,
+                (a, b) => a == b,
+            };
+            if !same || imp.negative {
+                return None;
+            }
+            self.t.method(imp.trait_, &name.ident.name)
         })?;
-        self.implements(&self_ty, tr, 0).then_some((m, self_ty))
+        Some((m, self_ty))
     }
 
     /// Whether `ty` has a default: numbers, `bool`, `char`, `()`, tuples of
