@@ -53,7 +53,10 @@ fn kept(attrs: &[ast::Attribute], text: &str, test: bool) -> bool {
 }
 
 /// Removes the items `cfg(test)` leaves out (and, outside tests, the
-/// `#[test]` functions), in inline modules too.
+/// `#[test]` functions), in inline modules too. The dependencies
+/// (`__oxeon_crates`) are compiled as they are outside tests, as Cargo
+/// compiles a crate's dependencies (its own library too, for its program's
+/// tests).
 pub fn strip(items: &mut Vec<Item>, text: &str, test: bool) {
     items.retain(|item| {
         kept(&item.attrs, text, test)
@@ -65,6 +68,7 @@ pub fn strip(items: &mut Vec<Item>, text: &str, test: bool) {
         if let ItemKind::Mod(m) = &mut item.kind
             && let Some(inner) = &mut m.items
         {
+            let test = test && m.name.name != crate::sources::CRATES_MODULE;
             strip(inner, text, test);
         }
     }
