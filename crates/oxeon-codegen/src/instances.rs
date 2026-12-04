@@ -63,6 +63,8 @@ pub(crate) struct Instances<'r> {
     pub(crate) indirect_types: Vec<(Vec<ValType>, Vec<ValType>)>,
     /// Memory from the free-list allocator ([`CodegenOptions::free_list`]).
     pub(crate) free_list: bool,
+    /// A memory threads share ([`CodegenOptions::threads`]).
+    pub(crate) threads: bool,
 }
 
 impl Instances<'_> {

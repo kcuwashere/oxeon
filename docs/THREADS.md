@@ -1,6 +1,6 @@
 # Threads: plan
 
-How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Steps 1 and 2 for mods are built, and so is step 4, `Send` and `Sync`.
+How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Steps 1 and 2 for mods are built, and so are step 4, `Send` and `Sync`, and step 5, what code generation needs.
 
 ## Where things stood
 
@@ -118,6 +118,11 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
    - a shared memory;
    - `memory.atomic.*`, `i32.atomic.rmw.*` and `atomic.fence` for `std::sync::atomic`;
    - a stack per thread, set by the trampoline.
+   - Done, as `CodegenOptions::threads` (`crates/oxeon-codegen/src/threads.rs`), which nothing turns on yet: step 6's runtime will, for a program that spawns, so programs that don't are unchanged.
+     - The memory is imported shared (`env.memory`) and exported again for WASI. String literals are a passive segment that `oxeon_init` copies in once, since every instance would otherwise write them again over the running program's memory.
+     - What every thread must see moves from globals into memory, after the literals: the heap's top, the allocator's lock, and its 32 free lists. The allocator is always the free-list one, as two functions (`alloc`, `free`) instead of code inlined at each use: modules come out 5 to 15% smaller (the reference programs). The lock is a futex-style one (compare-exchange, then `memory.atomic.wait32`), taken only once `oxeon_threads_on` says a second thread was started: an allocation and free cost 14.3 ns where the inlined allocator's cost 12.1 ns, and 31.6 ns with the lock taken. Per-thread caches of free blocks would save the lock, but grow without end when one thread allocates what another frees (a channel), so they wait for a measured need.
+     - A frame that goes below `oxeon_stack_limit` (a global per instance, which the host sets for each thread's stack) calls `oxeon.stack_overflow`; a function out of fuel calls `oxeon.refuel`, so threads can draw from one budget.
+     - `std::sync::atomic`'s types are `__atomic_*` intrinsics over an address: `i32`/`i64.atomic.*` instructions in this mode, and plain loads and stores otherwise (mods, the browser, programs without threads), where nothing else could see the difference. Every `Ordering` is sequentially consistent, which is what WebAssembly has.
 2. **An allocator that frees.** The per-call arena works for systems and for one call of `main`. Threads that run for a long time, and data they share, need memory that's freed when it's dropped:
    - drop elaboration (M2), then a thread-safe free-list allocator;
    - mods keep the arena.
@@ -154,7 +159,7 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
 2. Per-frame fuel per mod, and epoch interruption (done).
 3. Drop elaboration and a freeing allocator (needed by the standard library too: see [STD.md](STD.md)).
 4. `Send`/`Sync` in the type checker (done).
-5. Shared memory, atomics and per-thread stacks in code generation; `std::sync::atomic`.
+5. Shared memory, atomics and per-thread stacks in code generation; `std::sync::atomic` (done).
 6. `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind the `threads` capability; deadlock errors.
 7. Parallel queries in mods (`par_iter`).
 8. Threads in the browser (Web Workers, cross-origin isolation).

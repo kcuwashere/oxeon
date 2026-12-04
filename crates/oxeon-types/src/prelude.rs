@@ -28,6 +28,7 @@ pub fn core_prelude() -> &'static str {
         include_str!("../library/core/convert.ox"),
         include_str!("../library/core/convert_num.gen.ox"),
         include_str!("../library/std/std.ox"),
+        include_str!("../library/std/atomic.gen.ox"),
         "}\n",
     )
 }

@@ -563,6 +563,29 @@ pub enum Op {
     Copysign,
 }
 
+/// What [`Intrinsic::Atomic`] does. The read-modify-writes return the value
+/// they replaced, as Rust's `fetch_*` do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AtomicOp {
+    /// `(addr) -> T`.
+    Load,
+    /// `(addr, value)`.
+    Store,
+    /// `(addr, value) -> T`, for the rest.
+    Swap,
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    /// `(addr, expected, new) -> T`: the value it found; `new` is stored
+    /// if that's `expected`.
+    Cmpxchg,
+    /// `()`: orders memory around it (every atomic is sequentially
+    /// consistent in WebAssembly, so this is `atomic.fence`).
+    Fence,
+}
+
 /// Operations code generation emits directly: memory operations behind the
 /// prelude's `Vec` (and indexing), whose addresses are `usize`s in the mod's
 /// memory, and the instructions behind the primitive types' methods.
@@ -612,6 +635,11 @@ pub enum Intrinsic {
     /// A reference to element `index` of an array of this type starting at
     /// `base` (args: base, index).
     ElementRef(Ty),
+    /// An atomic operation on a value of this type (a whole number of 8,
+    /// 16, 32 or 64 bits) at an address (`std::sync::atomic`): a real
+    /// atomic instruction in a module whose memory threads share, a plain
+    /// load and store otherwise (nothing else can see it in between).
+    Atomic(AtomicOp, Ty),
     /// Something the file doesn't define (a name from the game, a method
     /// that isn't known): its arguments are used, and its result may hold
     /// what they do. Only in MIR built for the borrow checker

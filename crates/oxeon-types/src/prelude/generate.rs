@@ -35,6 +35,7 @@ fn files() -> Vec<(&'static str, String)> {
             primitive_conversions() + &integer_try_conversions(),
         ),
         ("bevy/math.gen.ox", math),
+        ("std/atomic.gen.ox", atomic_module()),
     ]
 }
 
@@ -945,5 +946,243 @@ fn vector(name: &str, fields: &[&str], what: &str) -> String {
         "impl Neg for {name} {{ type Output = {name}; fn neg(self) -> {name} {{ {name} {{ {} }} }} }}\n",
         each(&|c| format!("{c}: -self.{c}"), ", ")
     );
+    t
+}
+
+/// `std::sync::atomic`'s types, in a module of the library's own that
+/// `std::sync::atomic` re-exports: each operation is an `__atomic_*`
+/// intrinsic on the value's address, an atomic instruction when threads
+/// share the memory. Every `Ordering` is sequentially consistent, as
+/// WebAssembly's atomics are.
+fn atomic_module() -> String {
+    let mut t = String::from(
+        r#"
+/// What `std::sync::atomic` re-exports.
+pub mod sync_atomic {
+    use super::std::fmt;
+
+    /// How an atomic operation orders the memory around it. All are
+    /// sequentially consistent here (WebAssembly's atomics are), which is
+    /// at least what each asks for.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub enum Ordering {
+        Relaxed,
+        Release,
+        Acquire,
+        AcqRel,
+        SeqCst,
+    }
+
+    /// Orders memory around it, for every thread.
+    pub fn fence(_order: Ordering) {
+        super::__atomic_fence();
+    }
+
+    /// Keeps the compiler from moving memory operations across it.
+    pub fn compiler_fence(_order: Ordering) {}
+
+    /// A `bool` threads can share and change through `&self`.
+    pub struct AtomicBool {
+        v: u8,
+    }
+
+    impl AtomicBool {
+        pub const fn new(v: bool) -> AtomicBool {
+            AtomicBool { v: v as u8 }
+        }
+        fn addr(&self) -> usize {
+            super::__reinterpret::<&u8, usize>(&self.v)
+        }
+        pub fn load(&self, _order: Ordering) -> bool {
+            super::__atomic_load::<u8>(self.addr()) != 0
+        }
+        pub fn store(&self, v: bool, _order: Ordering) {
+            super::__atomic_store::<u8>(self.addr(), v as u8);
+        }
+        pub fn swap(&self, v: bool, _order: Ordering) -> bool {
+            super::__atomic_swap::<u8>(self.addr(), v as u8) != 0
+        }
+        pub fn compare_exchange(&self, current: bool, new: bool, _success: Ordering, _failure: Ordering) -> Result<bool, bool> {
+            let old = super::__atomic_cmpxchg::<u8>(self.addr(), current as u8, new as u8) != 0;
+            if old == current { Ok(old) } else { Err(old) }
+        }
+        pub fn compare_exchange_weak(&self, current: bool, new: bool, success: Ordering, failure: Ordering) -> Result<bool, bool> {
+            self.compare_exchange(current, new, success, failure)
+        }
+        pub fn fetch_and(&self, v: bool, _order: Ordering) -> bool {
+            super::__atomic_and::<u8>(self.addr(), v as u8) != 0
+        }
+        pub fn fetch_or(&self, v: bool, _order: Ordering) -> bool {
+            super::__atomic_or::<u8>(self.addr(), v as u8) != 0
+        }
+        pub fn fetch_xor(&self, v: bool, _order: Ordering) -> bool {
+            super::__atomic_xor::<u8>(self.addr(), v as u8) != 0
+        }
+        pub fn fetch_nand(&self, v: bool, order: Ordering) -> bool {
+            let mut old = self.load(order);
+            loop {
+                match self.compare_exchange(old, !(old && v), order, order) {
+                    Ok(o) => return o,
+                    Err(o) => old = o,
+                }
+            }
+        }
+        pub fn fetch_not(&self, order: Ordering) -> bool {
+            self.fetch_xor(true, order)
+        }
+        pub fn fetch_update<F: FnMut(bool) -> Option<bool>>(&self, _set: Ordering, fetch: Ordering, mut f: F) -> Result<bool, bool> {
+            let mut old = self.load(fetch);
+            while let Some(new) = f(old) {
+                match self.compare_exchange(old, new, fetch, fetch) {
+                    Ok(o) => return Ok(o),
+                    Err(o) => old = o,
+                }
+            }
+            Err(old)
+        }
+        pub fn get_mut(&mut self) -> &mut bool {
+            super::__mut(super::__reinterpret::<&u8, usize>(&self.v))
+        }
+        pub fn into_inner(self) -> bool {
+            self.v != 0
+        }
+    }
+
+    impl Default for AtomicBool {
+        fn default() -> AtomicBool {
+            AtomicBool::new(false)
+        }
+    }
+
+    impl From<bool> for AtomicBool {
+        fn from(v: bool) -> AtomicBool {
+            AtomicBool::new(v)
+        }
+    }
+
+    impl fmt::Debug for AtomicBool {
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+            write!(f, "{:?}", self.load(Ordering::SeqCst))
+        }
+    }
+"#,
+    );
+    let (max, min) = (
+        "if v > old { v } else { old }",
+        "if v < old { v } else { old }",
+    );
+    for (ty, _, _) in INTEGERS {
+        let name = format!("Atomic{}{}", ty[..1].to_uppercase(), &ty[1..]);
+        t.push_str(&format!(
+            r#"
+    /// A `{ty}` threads can share and change through `&self`.
+    pub struct {name} {{
+        v: {ty},
+    }}
+
+    impl {name} {{
+        pub const fn new(v: {ty}) -> {name} {{
+            {name} {{ v: v }}
+        }}
+        fn addr(&self) -> usize {{
+            super::__reinterpret::<&{ty}, usize>(&self.v)
+        }}
+        pub fn load(&self, _order: Ordering) -> {ty} {{
+            super::__atomic_load::<{ty}>(self.addr())
+        }}
+        pub fn store(&self, v: {ty}, _order: Ordering) {{
+            super::__atomic_store::<{ty}>(self.addr(), v);
+        }}
+        pub fn swap(&self, v: {ty}, _order: Ordering) -> {ty} {{
+            super::__atomic_swap::<{ty}>(self.addr(), v)
+        }}
+        pub fn compare_exchange(&self, current: {ty}, new: {ty}, _success: Ordering, _failure: Ordering) -> Result<{ty}, {ty}> {{
+            let old = super::__atomic_cmpxchg::<{ty}>(self.addr(), current, new);
+            if old == current {{ Ok(old) }} else {{ Err(old) }}
+        }}
+        pub fn compare_exchange_weak(&self, current: {ty}, new: {ty}, success: Ordering, failure: Ordering) -> Result<{ty}, {ty}> {{
+            self.compare_exchange(current, new, success, failure)
+        }}
+        pub fn fetch_add(&self, v: {ty}, _order: Ordering) -> {ty} {{
+            super::__atomic_add::<{ty}>(self.addr(), v)
+        }}
+        pub fn fetch_sub(&self, v: {ty}, _order: Ordering) -> {ty} {{
+            super::__atomic_sub::<{ty}>(self.addr(), v)
+        }}
+        pub fn fetch_and(&self, v: {ty}, _order: Ordering) -> {ty} {{
+            super::__atomic_and::<{ty}>(self.addr(), v)
+        }}
+        pub fn fetch_or(&self, v: {ty}, _order: Ordering) -> {ty} {{
+            super::__atomic_or::<{ty}>(self.addr(), v)
+        }}
+        pub fn fetch_xor(&self, v: {ty}, _order: Ordering) -> {ty} {{
+            super::__atomic_xor::<{ty}>(self.addr(), v)
+        }}
+        pub fn fetch_nand(&self, v: {ty}, order: Ordering) -> {ty} {{
+            let mut old = self.load(order);
+            loop {{
+                match self.compare_exchange(old, !(old & v), order, order) {{
+                    Ok(o) => return o,
+                    Err(o) => old = o,
+                }}
+            }}
+        }}
+        pub fn fetch_max(&self, v: {ty}, order: Ordering) -> {ty} {{
+            let mut old = self.load(order);
+            loop {{
+                match self.compare_exchange(old, {max}, order, order) {{
+                    Ok(o) => return o,
+                    Err(o) => old = o,
+                }}
+            }}
+        }}
+        pub fn fetch_min(&self, v: {ty}, order: Ordering) -> {ty} {{
+            let mut old = self.load(order);
+            loop {{
+                match self.compare_exchange(old, {min}, order, order) {{
+                    Ok(o) => return o,
+                    Err(o) => old = o,
+                }}
+            }}
+        }}
+        pub fn fetch_update<F: FnMut({ty}) -> Option<{ty}>>(&self, _set: Ordering, fetch: Ordering, mut f: F) -> Result<{ty}, {ty}> {{
+            let mut old = self.load(fetch);
+            while let Some(new) = f(old) {{
+                match self.compare_exchange(old, new, fetch, fetch) {{
+                    Ok(o) => return Ok(o),
+                    Err(o) => old = o,
+                }}
+            }}
+            Err(old)
+        }}
+        pub fn get_mut(&mut self) -> &mut {ty} {{
+            &mut self.v
+        }}
+        pub fn into_inner(self) -> {ty} {{
+            self.v
+        }}
+    }}
+
+    impl Default for {name} {{
+        fn default() -> {name} {{
+            {name}::new(0)
+        }}
+    }}
+
+    impl From<{ty}> for {name} {{
+        fn from(v: {ty}) -> {name} {{
+            {name}::new(v)
+        }}
+    }}
+
+    impl fmt::Debug for {name} {{
+        fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {{
+            write!(f, "{{:?}}", self.load(Ordering::SeqCst))
+        }}
+    }}
+"#
+        ));
+    }
+    t.push_str("}\n");
     t
 }

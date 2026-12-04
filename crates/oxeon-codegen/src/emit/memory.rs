@@ -265,6 +265,15 @@ impl Emitter<'_, '_> {
     /// class's list, or a new one from the heap (aligned to its size, up to
     /// 16).
     pub(super) fn emit_fl_alloc(&mut self, size: u32, align: u32, p: u32) {
+        // Threads share the allocator's state: a function of its own,
+        // behind a lock (`crate::threads`).
+        if self.calls.borrow().threads {
+            self.emit(I::LocalGet(size));
+            self.emit(I::LocalGet(align));
+            self.emit(I::Call(super::ALLOC_FN));
+            self.emit(I::LocalSet(p));
+            return;
+        }
         let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
         self.emit_size_class(size, align, k);
         self.emit_free_list_slot(k, slot);
@@ -298,6 +307,13 @@ impl Emitter<'_, '_> {
     /// Puts the block at `ptr` (locals: from `alloc(size, align)`) on its
     /// class's list.
     pub(super) fn emit_fl_free(&mut self, ptr: u32, size: u32, align: u32) {
+        if self.calls.borrow().threads {
+            self.emit(I::LocalGet(ptr));
+            self.emit(I::LocalGet(size));
+            self.emit(I::LocalGet(align));
+            self.emit(I::Call(super::FREE_FN));
+            return;
+        }
         let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
         self.emit_size_class(size, align, k);
         self.emit_free_list_slot(k, slot);

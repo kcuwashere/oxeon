@@ -1087,6 +1087,30 @@ pub fn __realloc(ptr: usize, old: usize, new: usize, align: usize) -> usize;
 /// 64 random bits from the host.
 #[intrinsic]
 pub fn __random() -> u64;
+/// Atomic operations on the `T` (a whole number of 8 to 64 bits) at
+/// `addr`, for `std::sync::atomic`: sequentially consistent, as every
+/// WebAssembly atomic is. The read-modify-writes return the old value.
+#[intrinsic]
+pub fn __atomic_load<T>(addr: usize) -> T;
+#[intrinsic]
+pub fn __atomic_store<T>(addr: usize, value: T);
+#[intrinsic]
+pub fn __atomic_swap<T>(addr: usize, value: T) -> T;
+#[intrinsic]
+pub fn __atomic_add<T>(addr: usize, value: T) -> T;
+#[intrinsic]
+pub fn __atomic_sub<T>(addr: usize, value: T) -> T;
+#[intrinsic]
+pub fn __atomic_and<T>(addr: usize, value: T) -> T;
+#[intrinsic]
+pub fn __atomic_or<T>(addr: usize, value: T) -> T;
+#[intrinsic]
+pub fn __atomic_xor<T>(addr: usize, value: T) -> T;
+/// The value at `addr`, which becomes `new` if it was `expected`.
+#[intrinsic]
+pub fn __atomic_cmpxchg<T>(addr: usize, expected: T, new: T) -> T;
+#[intrinsic]
+pub fn __atomic_fence();
 /// The address of the value a `&dyn Trait` points to (`D` is the
 /// `dyn Trait`).
 #[intrinsic]

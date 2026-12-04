@@ -316,6 +316,16 @@ pub enum IntrinsicFn {
     Fmin,
     Fmax,
     Copysign,
+    AtomicLoad,
+    AtomicStore,
+    AtomicSwap,
+    AtomicAdd,
+    AtomicSub,
+    AtomicAnd,
+    AtomicOr,
+    AtomicXor,
+    AtomicCmpxchg,
+    AtomicFence,
 }
 
 impl IntrinsicFn {
@@ -365,6 +375,16 @@ impl IntrinsicFn {
         ("fmin", IntrinsicFn::Fmin),
         ("fmax", IntrinsicFn::Fmax),
         ("copysign", IntrinsicFn::Copysign),
+        ("atomic_load", IntrinsicFn::AtomicLoad),
+        ("atomic_store", IntrinsicFn::AtomicStore),
+        ("atomic_swap", IntrinsicFn::AtomicSwap),
+        ("atomic_add", IntrinsicFn::AtomicAdd),
+        ("atomic_sub", IntrinsicFn::AtomicSub),
+        ("atomic_and", IntrinsicFn::AtomicAnd),
+        ("atomic_or", IntrinsicFn::AtomicOr),
+        ("atomic_xor", IntrinsicFn::AtomicXor),
+        ("atomic_cmpxchg", IntrinsicFn::AtomicCmpxchg),
+        ("atomic_fence", IntrinsicFn::AtomicFence),
     ];
 
     pub fn from_name(name: &str) -> Option<IntrinsicFn> {

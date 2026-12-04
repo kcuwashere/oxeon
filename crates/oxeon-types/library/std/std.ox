@@ -3052,6 +3052,15 @@ pub mod std {
         unsafe impl<T: Send + Sync> Sync for Arc<T> {}
         unsafe impl<T: Send + Sync> Send for Weak<T> {}
         unsafe impl<T: Send + Sync> Sync for Weak<T> {}
+
+        /// Values threads share and change through `&self`, each operation
+        /// at once (Rust's `std::sync::atomic`).
+        pub mod atomic {
+            pub use crate::sync_atomic::{
+                compiler_fence, fence, AtomicBool, AtomicI16, AtomicI32, AtomicI64, AtomicI8,
+                AtomicIsize, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+            };
+        }
     }
 
     /// Files and directories (WASI; programs only), in the directories the

@@ -5,7 +5,7 @@ use oxeon_syntax::ast;
 use oxeon_types::{IntTy, IntrinsicFn, LangItem, Ty};
 
 use super::{Builder, Result};
-use crate::{AggregateKind, Intrinsic, Op, Operand, Place, Rvalue, Terminator};
+use crate::{AggregateKind, AtomicOp, Intrinsic, Op, Operand, Place, Rvalue, Terminator};
 
 impl Builder<'_> {
     /// Lowers a call of `intrinsic` with `args`, whose result is a `ty`.
@@ -142,6 +142,16 @@ impl Builder<'_> {
             I::Fmin => self.op(Op::Min, span),
             I::Fmax => self.op(Op::Max, span),
             I::Copysign => self.op(Op::Copysign, span),
+            I::AtomicLoad => Intrinsic::Atomic(AtomicOp::Load, self.first_type_arg(span)),
+            I::AtomicStore => Intrinsic::Atomic(AtomicOp::Store, self.first_type_arg(span)),
+            I::AtomicSwap => Intrinsic::Atomic(AtomicOp::Swap, self.first_type_arg(span)),
+            I::AtomicAdd => Intrinsic::Atomic(AtomicOp::Add, self.first_type_arg(span)),
+            I::AtomicSub => Intrinsic::Atomic(AtomicOp::Sub, self.first_type_arg(span)),
+            I::AtomicAnd => Intrinsic::Atomic(AtomicOp::And, self.first_type_arg(span)),
+            I::AtomicOr => Intrinsic::Atomic(AtomicOp::Or, self.first_type_arg(span)),
+            I::AtomicXor => Intrinsic::Atomic(AtomicOp::Xor, self.first_type_arg(span)),
+            I::AtomicCmpxchg => Intrinsic::Atomic(AtomicOp::Cmpxchg, self.first_type_arg(span)),
+            I::AtomicFence => Intrinsic::Atomic(AtomicOp::Fence, self.first_type_arg(span)),
         };
         let mut operands = Vec::new();
         for a in args {

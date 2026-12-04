@@ -51,6 +51,7 @@ mod emit;
 mod instances;
 mod layout;
 mod schedule;
+mod threads;
 use candidates::*;
 use instances::*;
 use schedule::*;
@@ -315,6 +316,13 @@ pub struct CodegenOptions {
     /// host to put things in its memory, and the host doesn't reset its
     /// heap between calls.
     pub free_list: bool,
+    /// A module for a program with threads: its memory is imported and
+    /// shared (each thread is an instance of the module), atomics are real
+    /// atomic instructions, the free-list allocator keeps its state in
+    /// memory behind a lock, each instance's stack has a limit, and running
+    /// out of fuel asks the host for more (`oxeon.refuel`). Implies
+    /// `free_list`.
+    pub threads: bool,
     /// The `#[test]` functions (by export name, `tests::adds`): like a
     /// program's `main`, one returning `Result` reports its `Err` to the
     /// host.
@@ -341,6 +349,8 @@ pub fn generate_with_options(
     own_len: usize,
     options: CodegenOptions,
 ) -> Output {
+    // Threads need memory that's freed: the free-list allocator.
+    let free_list = options.free_list || options.threads;
     let mut layouts = Layouts::default();
     collect_layouts(&file.items, res, &mut layouts);
     let lcx = LayoutCx::new(res, &cx.adts, &types.closures);
@@ -369,7 +379,8 @@ pub fn generate_with_options(
         let calls = RefCell::new(Instances {
             res,
             own_len,
-            free_list: options.free_list,
+            free_list,
+            threads: options.threads,
             keys: Vec::new(),
             index: HashMap::default(),
             generic: generic_fns.keys().copied().collect(),
@@ -391,6 +402,10 @@ pub fn generate_with_options(
             strings: Vec::new(),
             string_addrs: HashMap::default(),
         });
+        // A threads module's allocator tells the host when it runs out.
+        if options.threads {
+            calls.borrow_mut().import("out_of_memory");
+        }
         for c in candidates.iter().filter(|c| own(c)) {
             let key = (Callee::Fn(c.def), Vec::new());
             // A system with parameters returning a `Result` is only ever a
@@ -417,9 +432,7 @@ pub fn generate_with_options(
         }
         // Under the free-list allocator, the host allocates through it.
         let host_alloc = res.lang(oxeon_types::LangItem::HostAlloc);
-        if options.free_list
-            && let Some(def) = host_alloc
-        {
+        if free_list && let Some(def) = host_alloc {
             let key = (Callee::Fn(def), Vec::new());
             if !skipped.contains_key(&key) && !calls.borrow().index.contains_key(&key) {
                 calls.borrow_mut().add(key);
@@ -601,6 +614,9 @@ pub fn generate_with_options(
             // the caught panic's message: its address, length and kind
             "panic_message" => (vec![], vec![ValType::I64]),
             "log_save" | "log_restore" => (vec![], vec![]),
+            // A threads module's: more fuel from the program's budget (it
+            // traps when there's none), and a stack overflow.
+            "refuel" | "stack_overflow" => (vec![], vec![]),
             _ => unreachable!("emit only imports these"),
         };
         let t = type_of(params, results, &mut type_section);
@@ -659,6 +675,16 @@ pub fn generate_with_options(
     }
     // (None: nothing to unwind.)
     let unwinder = (!cleanups.is_empty()).then_some(unwind_fn);
+    // A threads module's allocator and `oxeon_init` come last.
+    let thread_fns = options.threads.then(|| {
+        let first = match unwinder {
+            Some(u) => u + 1 + cleanups.len() as u32,
+            None => unwind_fn,
+        };
+        (first, first + 1, first + 2)
+    });
+    // (And `oxeon_threads_on`, after `oxeon_init`.)
+    let alloc_free = thread_fns.map(|(a, f, _)| (a, f));
     for (i, (c, body)) in compiled.iter().zip(&bodies).enumerate() {
         let params = c.wasm_params();
         let results: Vec<ValType> = match c.ret {
@@ -676,10 +702,16 @@ pub fn generate_with_options(
             };
             export_section.export(&name, ExportKind::Func, i as u32 + n_imports);
         }
-        if options.free_list && Some(c.def) == res.lang(oxeon_types::LangItem::HostAlloc) {
+        if free_list && Some(c.def) == res.lang(oxeon_types::LangItem::HostAlloc) {
             export_section.export("oxeon_alloc", ExportKind::Func, i as u32 + n_imports);
         }
-        code_section.function(&body.finish(n_imports, &indirect, unwinder, cleanup_slots[i]));
+        code_section.function(&body.finish(
+            n_imports,
+            &indirect,
+            unwinder,
+            cleanup_slots[i],
+            alloc_free,
+        ));
     }
     // What `oxeon.catch` calls: the closure in a table slot, with its
     // environment.
@@ -751,20 +783,64 @@ pub fn generate_with_options(
         export_section.export("oxeon_unwind_run", ExportKind::Func, unwind_fn);
         for c in &cleanups {
             func_section.function(cleanup_type);
-            code_section.function(&c.finish(n_imports, &indirect, unwinder, 0));
+            code_section.function(&c.finish(n_imports, &indirect, unwinder, 0, alloc_free));
         }
     }
     // The stack takes the first 1 MiB (as Rust's on wasm32), growing down
     // from its end; string literals come after it, then the host's data. The host grows memory
     // when it needs more room.
-    let data_base = (STACK_TOP + strings.len() as u32).div_ceil(16) * 16;
-    memory_section.memory(MemoryType {
+    // A threads module keeps its allocator's state after the literals
+    // (`threads::STATE_SIZE` bytes), and its heap starts after that.
+    let mut data_base = (STACK_TOP + strings.len() as u32).div_ceil(16) * 16;
+    let state = data_base;
+    if options.threads {
+        data_base += threads::STATE_SIZE;
+    }
+    let memory_type = MemoryType {
         minimum: u64::from(2.max(data_base.div_ceil(65536) + 1)),
         maximum: Some(MAX_MEMORY_PAGES),
         memory64: false,
-        shared: false,
+        // Threads share one memory: each thread's instance imports it
+        // (`env.memory`), and the host makes it.
+        shared: options.threads,
         page_size_log2: None,
-    });
+    };
+    if options.threads {
+        import_section.import("env", "memory", EntityType::Memory(memory_type));
+        // The allocator, and the memory's setup.
+        let (alloc, free, init) = thread_fns.expect("a threads module");
+        let out_of_memory = imports
+            .iter()
+            .position(|n| *n == "out_of_memory")
+            .expect("a threads module imports `out_of_memory`") as u32;
+        func_section.function(type_of(
+            vec![ValType::I32, ValType::I32],
+            vec![ValType::I32],
+            &mut type_section,
+        ));
+        code_section.function(&threads::alloc_fn(state, out_of_memory));
+        func_section.function(type_of(
+            vec![ValType::I32, ValType::I32, ValType::I32],
+            vec![],
+            &mut type_section,
+        ));
+        code_section.function(&threads::free_fn(state));
+        func_section.function(type_of(vec![], vec![], &mut type_section));
+        code_section.function(&threads::init_fn(
+            STACK_TOP,
+            strings.len() as u32,
+            state,
+            data_base,
+        ));
+        func_section.function(type_of(vec![], vec![], &mut type_section));
+        code_section.function(&threads::threads_on_fn(state));
+        export_section.export("oxeon_free", ExportKind::Func, free);
+        export_section.export("oxeon_init", ExportKind::Func, init);
+        export_section.export("oxeon_threads_on", ExportKind::Func, init + 1);
+        let _ = alloc;
+    } else {
+        memory_section.memory(memory_type);
+    }
     export_section.export("memory", ExportKind::Memory, 0);
     let mut global_section = GlobalSection::new();
     global_section.global(
@@ -836,8 +912,20 @@ pub fn generate_with_options(
         };
         export_section.export(exported, ExportKind::Global, index);
     }
+    // A threads module's stack limit, set by the host for each thread.
+    if options.threads {
+        global_section.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(0),
+        );
+        export_section.export("oxeon_stack_limit", ExportKind::Global, emit::STACK_LIMIT);
+    }
     module.section(&type_section);
-    if n_imports > 0 {
+    if n_imports > 0 || options.threads {
         module.section(&import_section);
     }
     module.section(&func_section);
@@ -854,7 +942,9 @@ pub fn generate_with_options(
         });
         module.section(&tables);
     }
-    module.section(&memory_section);
+    if !options.threads {
+        module.section(&memory_section);
+    }
     module.section(&global_section);
     module.section(&export_section);
     if !table.is_empty() {
@@ -867,14 +957,24 @@ pub fn generate_with_options(
         );
         module.section(&elements);
     }
+    // (`memory.init` needs the count of data segments, before the code.)
+    if options.threads && !strings.is_empty() {
+        module.section(&wasm_encoder::DataCountSection { count: 1 });
+    }
     module.section(&code_section);
     if !strings.is_empty() {
         let mut data = wasm_encoder::DataSection::new();
-        data.active(
-            0,
-            &ConstExpr::i32_const(STACK_TOP as i32),
-            strings.iter().copied(),
-        );
+        if options.threads {
+            // Copied once, by `oxeon_init`: each thread's instance would
+            // copy an active segment again.
+            data.passive(strings.iter().copied());
+        } else {
+            data.active(
+                0,
+                &ConstExpr::i32_const(STACK_TOP as i32),
+                strings.iter().copied(),
+            );
+        }
         module.section(&data);
     }
     // `format!`'s messages, for the runtime that fills them in: every
