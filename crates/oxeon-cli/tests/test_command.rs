@@ -274,3 +274,33 @@ fn cfg_test_is_left_out_elsewhere() {
     assert_eq!(code, Some(1));
     assert!(err.contains("not_defined"), "{err}");
 }
+
+/// A package's program is tested with its library as a dependency, as
+/// Cargo builds it: without the library's `#[cfg(test)]` items. A library
+/// test that doesn't compile is noted once, for the library's own tests,
+/// not again under the dependency's inner name.
+#[test]
+fn a_librarys_tests_are_noted_once() {
+    let d = Fresh::new("noted-once");
+    write(
+        &d.0.join("Oxeon.toml"),
+        "[package]\nname = \"twice\"\nversion = \"0.1.0\"\n",
+    );
+    write(
+        &d.0.join("src/lib.ox"),
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(1, 2), 3);\n    }\n\n    #[test]\n    fn not_compiled() {\n        let v: Vec<i32> = vec![1];\n        assert!(std::panic::catch_unwind(|| v.len()).is_ok());\n        let t = (1, 2);\n        assert_eq!(t.no_such_method(), 3);\n    }\n}\n",
+    );
+    write(
+        &d.0.join("src/main.ox"),
+        "fn main() {\n    println!(\"{}\", twice::add(1, 2));\n}\n\n#[test]\nfn runs() {\n    assert_eq!(twice::add(2, 2), 4);\n}\n",
+    );
+    let (_, out, err) = oxeon(&d.0, &["test"]);
+    assert_eq!(
+        err.matches("isn't compiled to WebAssembly yet").count(),
+        1,
+        "{err}"
+    );
+    assert!(!err.contains("__oxeon"), "{err}");
+    assert!(out.contains("test tests::adds ... ok"), "{out}");
+    assert!(out.contains("test runs ... ok"), "{out}");
+}
