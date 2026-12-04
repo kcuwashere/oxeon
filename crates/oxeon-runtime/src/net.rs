@@ -297,6 +297,25 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             0
         },
     )?;
+    // `tcp_clone(h, out)`: another handle to the connection `h`, at `out`.
+    linker.func_wrap(
+        m,
+        "tcp_clone",
+        |mut caller: Caller<'_, HostState>, h: i32, out: i32| -> i32 {
+            let Some(s) = stream(&caller, h) else {
+                return EBADF;
+            };
+            let copy = match s.tcp().try_clone() {
+                Ok(c) => c,
+                Err(e) => return errno(&e),
+            };
+            let handle = caller.data().net.add(Socket::Stream(copy));
+            if !write_u32(&mut caller, out, handle) {
+                return EFAULT;
+            }
+            0
+        },
+    )?;
     // `tcp_shutdown(h, how)`: 0 reading, 1 writing, 2 both.
     linker.func_wrap(
         m,

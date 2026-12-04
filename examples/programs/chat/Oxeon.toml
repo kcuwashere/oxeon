@@ -1,0 +1,7 @@
+# A server: it runs until its clients have come and gone, with a thread
+# per client and one that broadcasts.
+[sandbox]
+fuel = "unlimited"
+allow = ["log", "args"]
+net = { listen = ["127.0.0.1:*"] }
+threads = 64

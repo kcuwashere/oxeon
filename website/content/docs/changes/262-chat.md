@@ -1,0 +1,2 @@
+- Program 5, `examples/programs/chat/`: a chat server with a thread per client, shared connections behind a `Mutex` and a channel to a broadcasting thread, which prints what rustc's build prints.
+- `TcpStream::try_clone`.
