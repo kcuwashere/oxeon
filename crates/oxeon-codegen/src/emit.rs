@@ -306,7 +306,11 @@ pub(crate) fn function<'r>(
         });
     }
     let cleanup: Vec<usize> = cleanup_blocks.iter().map(|b| b.index()).collect();
-    let shared = crate::frame::share(body, lcx, &sizes, &cleanup);
+    let result = match ret {
+        RetRepr::Memory => Some(lcx.layout(&body.locals[0].ty)?.size),
+        _ => None,
+    };
+    let shared = crate::frame::share(body, lcx, &sizes, &cleanup, result);
     let region = if shared.size > 0 {
         e.alloc_bytes(shared.size, shared.align)
     } else {
@@ -320,6 +324,15 @@ pub(crate) fn function<'r>(
             e.reprs[i] = Repr::Memory {
                 base: e.fp,
                 offset: region + at,
+            };
+            continue;
+        }
+        // Built in the result: the caller's memory, whose address is the
+        // first parameter.
+        if let Some(at) = shared.offset_in_result(i) {
+            e.reprs[i] = Repr::Memory {
+                base: 0,
+                offset: at,
             };
             continue;
         }

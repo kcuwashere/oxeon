@@ -277,10 +277,17 @@ impl Builder<'_> {
         let mut place = self.place_or_temp(arr)?;
         let mut ty = self.ty(arr)?;
         let mut through_ref = false;
-        while let Ty::Ref(_, inner) = ty {
+        // (Through a box too: `b[i]` on a `Box<[u8; N]>`.)
+        loop {
+            ty = match ty {
+                Ty::Ref(_, inner) => {
+                    through_ref = true;
+                    *inner
+                }
+                Ty::Box(inner) => *inner,
+                _ => break,
+            };
             place.projection.push(Projection::Deref);
-            ty = *inner;
-            through_ref = true;
         }
         let Ty::Array(elem, n) = ty else {
             return Err("uses something that isn't an array as one".to_owned());
@@ -678,7 +685,7 @@ impl Builder<'_> {
     /// element behind a reference.
     pub(super) fn index_place(&mut self, vec: &ast::Expr, index: &ast::Expr) -> Result<Place> {
         let vec_ty = self.ty(vec)?;
-        if let Ty::Array(elem, n) = strip_refs(&vec_ty).clone() {
+        if let Ty::Array(elem, n) = strip_pointers(&vec_ty).clone() {
             return self.array_index_place(vec, index, &elem, n);
         }
         if matches!(strip_refs(&vec_ty), Ty::Slice(_)) {
@@ -713,10 +720,10 @@ impl Builder<'_> {
         {
             return self.map_index_place(vec, index, *d, targs.clone());
         }
-        // The `Vec` itself, through however many references.
+        // The `Vec` itself, through however many references (or boxes).
         let mut place = self.place_or_temp(vec)?;
         let mut ty = vec_ty;
-        while let Ty::Ref(_, inner) = ty {
+        while let Ty::Ref(_, inner) | Ty::Box(inner) = ty {
             place.projection.push(Projection::Deref);
             ty = *inner;
         }
@@ -933,4 +940,12 @@ pub(super) fn int_limit(path: &ast::Path) -> Option<Constant> {
         ty: Ty::Int(int),
         value: ConstValue::Int(value),
     })
+}
+
+/// `ty` through its references and boxes: what `v[i]` indexes.
+fn strip_pointers(ty: &Ty) -> &Ty {
+    match ty {
+        Ty::Ref(_, inner) | Ty::Box(inner) => strip_pointers(inner),
+        t => t,
+    }
 }

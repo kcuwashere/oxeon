@@ -204,6 +204,126 @@ fn main() {
     assert_eq!(printed(&mut instance, &sites), "9 1000 1099 2000 2099\n");
 }
 
+/// A value is built where it goes: a struct literal's array field in the
+/// struct, a function's result in the caller's memory (through a struct it
+/// returns too), so a 600 KB array takes its size of the 1 MiB stack once
+/// (it took it twice, and overflowed). Not when something alive overlaps
+/// it: a value copied twice, read again, or built while what it goes into
+/// is still read. Also Rust, printing what rustc's build prints.
+#[test]
+fn values_are_built_where_they_go() {
+    let (mut instance, sites) = instance(
+        r#"
+#[derive(Clone, Copy)]
+struct Big { a: [u8; 600_000], n: u32 }
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct W { a: [u32; 32], b: [u32; 32] }
+fn array() -> [u8; 600_000] { [2; 600_000] }
+fn big(n: u32) -> Big { Big { a: [n as u8; 600_000], n } }
+fn swap(w: &W) -> W { W { a: w.b, b: w.a } }
+fn main() {
+    let s = Big { a: [1; 600_000], n: 3 };
+    println!("{} {}", s.a[599_999], s.n);
+    let a = array();
+    println!("{}", a[599_999]);
+    let b = big(4);
+    println!("{} {}", b.a[0], b.n);
+    // Built in place only when nothing alive overlaps.
+    let x = [1u32; 32];
+    let both = W { a: x, b: x };
+    let y = [2u32; 32];
+    let mut v = W { a: y, b: [3; 32] };
+    let z = y;
+    v.b = [4; 32];
+    let mut acc = W { a: [0; 32], b: [0; 32] };
+    for i in 1..4 {
+        let prev = acc;
+        let t = [i; 32];
+        acc = W { a: t, b: prev.a };
+    }
+    let mut late = W { a: [0; 32], b: [0; 32] };
+    for i in 1..4 {
+        let t = [i * 10; 32];
+        let prev = late;
+        late = W { a: t, b: prev.a };
+    }
+    let mut w = W { a: [5; 32], b: [6; 32] };
+    w = swap(&w);
+    println!("{} {} {} {} {:?} {:?} {:?}", both.a[0] + both.b[31], v.a[0], v.b[0], z[31], (acc.a[0], acc.b[0]), (late.a[0], late.b[0]), (w.a[0], w.b[0]));
+}
+"#,
+    );
+    instance.call("main", &[]).unwrap();
+    assert_eq!(
+        printed(&mut instance, &sites),
+        "1 3\n2\n4 4\n2 2 4 2 (3, 2) (30, 20) (6, 5)\n"
+    );
+}
+
+/// `Box::new(value)` builds the value in the box when it can't panic: a
+/// 2 MB array, a struct with a 1.5 MB array field, a tuple. They went
+/// through the 1 MiB stack, and overflowed. A value that may panic (an
+/// index) is built first, as before, and a panic in it leaves no box. A
+/// boxed array is indexed through the box (`b[i]`, `b[i] = x`, also a
+/// boxed `Vec`). Also Rust, printing what rustc's build prints.
+#[test]
+fn boxed_values_are_built_in_the_box() {
+    let (mut instance, sites) = instance(
+        r#"
+struct Big { buf: [u8; 1_500_000], len: usize, tag: (u32, [u16; 4]) }
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct S { buf: [u8; 100], n: u32, pair: (u16, [u8; 3]) }
+fn make(n: u32) -> S { S { buf: [n as u8; 100], n, pair: (n as u16, [1, 2, 3]) } }
+fn boxed<T>(x: T) -> Box<T> { Box::new(x) }
+trait Area { fn area(&self) -> u32; }
+impl Area for S { fn area(&self) -> u32 { self.n * 2 } }
+fn main() {
+    let mut b = Box::new([3u8; 2_000_000]);
+    b[1_999_999] = 4;
+    println!("{} {} {}", b.len(), b[0], b[1_999_999]);
+    drop(b);
+    let s = Box::new(Big { buf: [7; 1_500_000], len: 9, tag: (1, [2; 4]) });
+    println!("{} {} {}", s.buf[1_499_999], s.len, s.tag.1[3]);
+    drop(s);
+    let t = Box::new((5u64, [1u32; 200_000]));
+    let mut v = Box::new(vec![1u8, 2]);
+    v[1] += 3;
+    println!("{} {} {}", t.0, t.1[199_999], v[1]);
+    let w = vec![1u8, 2, 3];
+    let a = Box::new([w[2]; 50]);
+    let m = Box::new(make(4));
+    let mut total = 0u32;
+    let mut boxes = Vec::new();
+    for i in 0..5u32 {
+        let x = Box::new(S { buf: [i as u8; 100], n: i, pair: (7, [i as u8; 3]) });
+        total += x.n + x.buf[99] as u32 + x.pair.1[2] as u32;
+        boxes.push(x);
+    }
+    let named = [9u8; 100];
+    let c = Box::new(S { buf: named, n: 1, pair: (2, [3; 3]) });
+    let d = Box::new({ let k = 6u8; [k; 64] });
+    let e = Box::new(if total > 10 { [1u16; 40] } else { [2u16; 40] });
+    let f = boxed([5u32; 20]);
+    let mut stopped = 0;
+    loop {
+        let g = Box::new([if stopped > 2 { break } else { stopped }; 8]);
+        stopped = g[7] + 1;
+    }
+    let h: Box<dyn Area> = Box::new(S { buf: [0; 100], n: 21, pair: (0, [0; 3]) });
+    println!("{} {} {} {} {} {} {} {} {} {} {}", a[49], m.n, m.pair.1[1], total, boxes.len(), c.buf[0] + c.pair.1[2], d[63], e[39], f[19], stopped, h.area());
+    let r = std::panic::catch_unwind(|| { let i = 7; let w = vec![1u8]; Box::new([w[i]; 10]) });
+    println!("{}", r.is_err());
+}
+"#,
+    );
+    instance.call("main", &[]).unwrap();
+    assert_eq!(
+        printed(&mut instance, &sites),
+        "2000000 3 4\n7 9 2\n5 1 5\n3 4 2 30 5 12 6 1 5 3 42\n\
+         panicked at 43:83: index out of bounds: the len is 1 but the index is 7true\n"
+    );
+}
+
 #[test]
 fn an_overflow_is_named_and_not_caught() {
     let (mut instance, sites) = instance(
