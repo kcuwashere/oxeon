@@ -119,6 +119,49 @@ pub mod std {
                 }
                 Ok(())
             }
+            /// Writes a number's digits (`-` and all) as the placeholder
+            /// says numbers are written: `+` if asked for, padded on the
+            /// left unless aligned otherwise, or with zeros after the sign
+            /// (`{:05}`, alignment 4).
+            pub fn __pad_number(&mut self, digits: &str) -> Result {
+                let negative = digits.starts_with('-');
+                let sign = if negative { "-" } else if self.plus { "+" } else { "" };
+                let body = if negative { &digits[1..] } else { digits };
+                let count = sign.len() + body.len();
+                let missing = if self.width != usize::MAX && self.width > count {
+                    self.width - count
+                } else {
+                    0
+                };
+                if self.align == 4 {
+                    self.buf.push_str(sign);
+                    let mut i = 0;
+                    while i < missing {
+                        self.buf.push('0');
+                        i += 1;
+                    }
+                    self.buf.push_str(body);
+                    return Ok(());
+                }
+                let (before, after) = match self.align {
+                    1 => (0, missing),
+                    2 => (missing / 2, missing - missing / 2),
+                    _ => (missing, 0),
+                };
+                let mut i = 0;
+                while i < before {
+                    self.buf.push(self.fill);
+                    i += 1;
+                }
+                self.buf.push_str(sign);
+                self.buf.push_str(body);
+                let mut j = 0;
+                while j < after {
+                    self.buf.push(self.fill);
+                    j += 1;
+                }
+                Ok(())
+            }
             /// Writes `s`.
             pub fn write_str(&mut self, s: &str) -> Result {
                 self.buf.push_str(s);
@@ -1758,6 +1801,26 @@ pub mod std {
         }
         impl Error for crate::FromUtf8Error {}
 
+        impl Display for u128 {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.__pad_number(&self.__u128_digits())
+            }
+        }
+        impl Debug for u128 {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.__pad_number(&self.__u128_digits())
+            }
+        }
+        impl Display for i128 {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.__pad_number(&self.__i128_digits())
+            }
+        }
+        impl Debug for i128 {
+            fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
+                f.__pad_number(&self.__i128_digits())
+            }
+        }
         impl Display for super::fmt::Error {
             fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
                 f.write_str("an error occurred when formatting an argument")
@@ -6245,6 +6308,9 @@ pub mod std {
             pub fn as_secs(&self) -> u64 { self.secs }
             pub fn as_secs_f64(&self) -> f64 { self.secs as f64 + self.nanos as f64 / 1_000_000_000.0 }
             pub fn as_secs_f32(&self) -> f32 { self.as_secs_f64() as f32 }
+            pub fn as_millis(&self) -> u128 { self.secs as u128 * 1000 + (self.nanos / 1_000_000) as u128 }
+            pub fn as_micros(&self) -> u128 { self.secs as u128 * 1_000_000 + (self.nanos / 1000) as u128 }
+            pub fn as_nanos(&self) -> u128 { self.secs as u128 * 1_000_000_000 + self.nanos as u128 }
             pub fn subsec_millis(&self) -> u32 { self.nanos / 1_000_000 }
             pub fn subsec_micros(&self) -> u32 { self.nanos / 1000 }
             pub fn subsec_nanos(&self) -> u32 { self.nanos }

@@ -160,6 +160,17 @@ pub(crate) struct Emitter<'g, 'r> {
     mirrors: Vec<(usize, u32)>,
     /// Where the code registering the cleanup has its table slot.
     slot_at: Option<usize>,
+    /// Locals a small copy reuses: its two addresses, and the `i64`s and
+    /// `i32`s it holds the bytes in.
+    copy_locals: CopyLocals,
+}
+
+/// See [`Emitter::copy_bytes`].
+#[derive(Default)]
+struct CopyLocals {
+    addrs: Option<(u32, u32)>,
+    i64s: Vec<u32>,
+    i32s: Vec<u32>,
 }
 
 /// Compiles a body whose parameters arrive as `params` (in order) and whose
@@ -195,6 +206,7 @@ pub(crate) fn function<'r>(
         registering: Vec::new(),
         mirrors: Vec::new(),
         slot_at: None,
+        copy_locals: CopyLocals::default(),
     };
     // Parameters first, in WebAssembly's numbering: the result pointer (if
     // any), then each parameter.
@@ -463,6 +475,7 @@ fn cleanup_function<'r>(
         registering: Vec::new(),
         mirrors: Vec::new(),
         slot_at: None,
+        copy_locals: CopyLocals::default(),
     };
     // The function's frame.
     let frame = e.new_local(POINTER);

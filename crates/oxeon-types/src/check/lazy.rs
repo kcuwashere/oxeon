@@ -372,6 +372,10 @@ pub(super) fn check_used_prelude(
                         let name = pending[i].f.sig.name.name.as_str();
                         CALLED_BY_CODEGEN.contains(&name)
                             || (pending[i].in_trait_impl && called.contains(name))
+                            // A 128-bit integer's operators (`a + b` is
+                            // `a.__u128_add(b)`).
+                            || name.starts_with("__u128_")
+                            || name.starts_with("__i128_")
                     }),
             );
         }

@@ -50,6 +50,16 @@ impl isize {
 pub fn to_string(&self) -> String { format!("{}", self) }
 }
 
+impl u128 {
+/// The value as text, as `{}` shows it.
+pub fn to_string(&self) -> String { format!("{}", self) }
+}
+
+impl i128 {
+/// The value as text, as `{}` shows it.
+pub fn to_string(&self) -> String { format!("{}", self) }
+}
+
 impl f32 {
 /// The value as text, as `{}` shows it.
 pub fn to_string(&self) -> String { format!("{}", self) }
@@ -446,6 +456,83 @@ if v < (isize::MIN + d) / r { return Err(ParseIntError { kind: IntErrorKind::Neg
 v = v * r - d;
 } else {
 if v > (isize::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
+v = v * r + d;
+}
+i += 1;
+}
+let _ = neg;
+Ok(v)
+}
+}
+
+impl FromStr for u128 {
+type Err = ParseIntError;
+fn from_str(s: &str) -> Result<u128, ParseIntError> { u128::from_str_radix(s, 10) }
+}
+impl u128 {
+/// The number written in `s` in base `radix` (2 to 36; digits past 9 are
+/// letters, either case), with an optional sign: `u128::from_str_radix("ff", 16)`.
+pub fn from_str_radix(s: &str, radix: u32) -> Result<u128, ParseIntError> {
+if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `[2, 36]`"); }
+let r = radix as u128;
+let p = __str_ptr(s);
+let n = __str_len(s);
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
+let mut i = 0;
+let mut neg = false;
+let first = text::byte(p);
+if first == 43 || first == 45 {
+if first == 45 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
+i = 1;
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
+}
+let mut v: u128 = 0;
+while i < n {
+let b = text::byte(p + i);
+let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
+let d = digit as u128;
+if v > (u128::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
+v = v * r + d;
+i += 1;
+}
+let _ = neg;
+Ok(v)
+}
+}
+
+impl FromStr for i128 {
+type Err = ParseIntError;
+fn from_str(s: &str) -> Result<i128, ParseIntError> { i128::from_str_radix(s, 10) }
+}
+impl i128 {
+/// The number written in `s` in base `radix` (2 to 36; digits past 9 are
+/// letters, either case), with an optional sign: `i128::from_str_radix("ff", 16)`.
+pub fn from_str_radix(s: &str, radix: u32) -> Result<i128, ParseIntError> {
+if radix < 2 || radix > 36 { panic!("from_str_radix_int: must lie in the range `[2, 36]`"); }
+let r = radix as i128;
+let p = __str_ptr(s);
+let n = __str_len(s);
+if n == 0 { return Err(ParseIntError { kind: IntErrorKind::Empty }); }
+let mut i = 0;
+let mut neg = false;
+let first = text::byte(p);
+if first == 43 || first == 45 {
+neg = first == 45;
+i = 1;
+if n == 1 { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
+}
+let mut v: i128 = 0;
+while i < n {
+let b = text::byte(p + i);
+let digit: u32 = if b >= 48 && b <= 57 { (b - 48) as u32 } else if b >= 97 && b <= 122 { (b - 87) as u32 } else if b >= 65 && b <= 90 { (b - 55) as u32 } else { 99 };
+if digit >= radix { return Err(ParseIntError { kind: IntErrorKind::InvalidDigit }); }
+let d = digit as i128;
+if neg {
+if v < (i128::MIN + d) / r { return Err(ParseIntError { kind: IntErrorKind::NegOverflow }); }
+v = v * r - d;
+} else {
+if v > (i128::MAX - d) / r { return Err(ParseIntError { kind: IntErrorKind::PosOverflow }); }
 v = v * r + d;
 }
 i += 1;

@@ -15,7 +15,7 @@ fn files() -> Vec<(&'static str, String)> {
     num.push_str(&float_methods("f32", "u32"));
     num.push_str(&float_methods("f64", "u64"));
     let mut iter_num = String::new();
-    for (ty, _, _) in INTEGERS {
+    for (ty, _, _) in INTEGERS.iter().chain(WIDE) {
         iter_num.push_str(&number_iter_impls(ty, "0", "1", true));
     }
     iter_num.push_str(&number_iter_impls("f32", "0.0", "1.0", false));
@@ -151,19 +151,30 @@ fn primitive_conversions() -> String {
             "u8",
             &[
                 "u16", "u32", "u64", "usize", "i16", "i32", "i64", "isize", "f32", "f64", "char",
+                "u128", "i128",
             ],
         ),
-        ("u16", &["u32", "u64", "usize", "i32", "i64", "f32", "f64"]),
-        ("u32", &["u64", "i64", "f64"]),
-        ("i8", &["i16", "i32", "i64", "isize", "f32", "f64"]),
-        ("i16", &["i32", "i64", "isize", "f32", "f64"]),
-        ("i32", &["i64", "f64"]),
+        (
+            "u16",
+            &[
+                "u32", "u64", "usize", "i32", "i64", "f32", "f64", "u128", "i128",
+            ],
+        ),
+        ("u32", &["u64", "i64", "f64", "u128", "i128"]),
+        ("i8", &["i16", "i32", "i64", "isize", "f32", "f64", "i128"]),
+        ("i16", &["i32", "i64", "isize", "f32", "f64", "i128"]),
+        ("i32", &["i64", "f64", "i128"]),
         ("f32", &["f64"]),
-        ("char", &["u32", "u64"]),
+        ("char", &["u32", "u64", "u128"]),
+        ("u64", &["u128", "i128"]),
+        ("usize", &["u128", "i128"]),
+        ("i64", &["i128"]),
+        ("isize", &["i128"]),
         (
             "bool",
             &[
-                "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize",
+                "u8", "u16", "u32", "u64", "usize", "i8", "i16", "i32", "i64", "isize", "u128",
+                "i128",
             ],
         ),
     ];
@@ -188,8 +199,8 @@ fn primitive_conversions() -> String {
 /// `try_from`, as `into` goes through `from`.)
 fn integer_try_conversions() -> String {
     let mut out = String::new();
-    for (from, _, _) in INTEGERS {
-        for (to, _, _) in INTEGERS {
+    for (from, _, _) in INTEGERS.iter().chain(WIDE) {
+        for (to, _, _) in INTEGERS.iter().chain(WIDE) {
             if from == to {
                 continue;
             }
@@ -208,6 +219,7 @@ fn text_impls() -> String {
     let mut t = String::new();
     for ty in INTEGERS
         .iter()
+        .chain(WIDE)
         .map(|(ty, _, _)| *ty)
         .chain(["f32", "f64", "bool", "char"])
     {
@@ -218,7 +230,7 @@ fn text_impls() -> String {
              }}\n"
         );
     }
-    for (ty, _, signed) in INTEGERS {
+    for (ty, _, signed) in INTEGERS.iter().chain(WIDE) {
         // A negative number is built downwards, so `MIN` fits.
         let (minus, accumulate) = if *signed {
             (
@@ -306,6 +318,10 @@ fn number_iter_impls(ty: &str, zero: &str, one: &str, integer: bool) -> String {
     }
     out
 }
+
+/// 128-bit integers: their impls are the others', but their methods are
+/// written by hand (`library/core/wide.ox`), on two `u64`s.
+const WIDE: &[(&str, u32, bool)] = &[("u128", 128, false), ("i128", 128, true)];
 
 const INTEGERS: &[(&str, u32, bool)] = &[
     ("u8", 8, false),

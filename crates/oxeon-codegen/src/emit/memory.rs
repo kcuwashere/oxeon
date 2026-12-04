@@ -100,8 +100,13 @@ impl Emitter<'_, '_> {
     }
 
     /// Copies `size` bytes; the destination and source addresses are on
-    /// the stack.
+    /// the stack. A small copy is loads and stores, which is several times
+    /// faster than `memory.copy` (a call into the engine, in Wasmtime): all
+    /// the loads first, so the copy is right even when the two overlap.
     pub(super) fn copy_bytes(&mut self, size: u32) {
+        if size <= SMALL_COPY_MAX {
+            return self.copy_small(size);
+        }
         self.emit(I::I32Const(size as i32));
         self.emit(I::MemoryCopy {
             src_mem: 0,
@@ -113,6 +118,92 @@ impl Emitter<'_, '_> {
             self.emit(I::I64Sub);
             self.emit(I::GlobalSet(FUEL));
         }
+    }
+
+    fn copy_small(&mut self, size: u32) {
+        let (dst, src) = match self.copy_locals.addrs {
+            Some(a) => a,
+            None => {
+                let a = (self.new_local(POINTER), self.new_local(POINTER));
+                self.copy_locals.addrs = Some(a);
+                a
+            }
+        };
+        self.emit(I::LocalSet(src));
+        self.emit(I::LocalSet(dst));
+        let mut chunks = Vec::new();
+        let mut at = 0;
+        for width in [8, 4, 2, 1] {
+            while size - at >= width {
+                chunks.push((at, width));
+                at += width;
+            }
+        }
+        let (mut wide, mut narrow) = (0, 0);
+        let mut held = Vec::new();
+        for &(at, width) in &chunks {
+            let local = if width == 8 {
+                wide += 1;
+                self.copy_local(true, wide - 1)
+            } else {
+                narrow += 1;
+                self.copy_local(false, narrow - 1)
+            };
+            let m = MemArg {
+                offset: u64::from(at),
+                align: 0,
+                target: wasm_encoder::MemArgTarget::Memory(0),
+                ordering: None,
+            };
+            self.emit(I::LocalGet(src));
+            self.emit(match width {
+                8 => I::I64Load(m),
+                4 => I::I32Load(m),
+                2 => I::I32Load16U(m),
+                _ => I::I32Load8U(m),
+            });
+            self.emit(I::LocalSet(local));
+            held.push(local);
+        }
+        for (&(at, width), local) in chunks.iter().zip(held) {
+            let m = MemArg {
+                offset: u64::from(at),
+                align: 0,
+                target: wasm_encoder::MemArgTarget::Memory(0),
+                ordering: None,
+            };
+            self.emit(I::LocalGet(dst));
+            self.emit(I::LocalGet(local));
+            self.emit(match width {
+                8 => I::I64Store(m),
+                4 => I::I32Store(m),
+                2 => I::I32Store16(m),
+                _ => I::I32Store8(m),
+            });
+        }
+    }
+
+    /// The `n`th local a small copy holds bytes in, an `i64` or an `i32`.
+    fn copy_local(&mut self, wide: bool, n: usize) -> u32 {
+        let pool = if wide {
+            &self.copy_locals.i64s
+        } else {
+            &self.copy_locals.i32s
+        };
+        if let Some(&l) = pool.get(n) {
+            return l;
+        }
+        let l = self.new_local(if wide {
+            Scalar::I64 { signed: false }
+        } else {
+            POINTER
+        });
+        if wide {
+            self.copy_locals.i64s.push(l);
+        } else {
+            self.copy_locals.i32s.push(l);
+        }
+        l
     }
 
     /// Charges a `memory.copy` or `memory.fill` of `len` bytes (a local),
@@ -134,6 +225,21 @@ impl Emitter<'_, '_> {
 
     /// Copies the operand (a struct, enum or tuple) to `dst` + `offset`.
     pub(super) fn copy_operand_to(&mut self, op: &Operand, dst: u32, offset: u32) -> Result<()> {
+        // A 128-bit integer constant: its two halves.
+        if let Operand::Const(c) = op
+            && let ConstValue::Int(v) = c.value
+            && matches!(
+                c.ty,
+                Ty::Int(oxeon_types::IntTy::I128 | oxeon_types::IntTy::U128)
+            )
+        {
+            for (half, at) in [(v as u64, 0), ((v >> 64) as u64, 8)] {
+                self.push_address(dst, offset + at);
+                self.emit(I::I64Const(half as i64));
+                self.store(Scalar::I64 { signed: false }, 0);
+            }
+            return Ok(());
+        }
         // Find the source first: it may need loads into locals.
         let Operand::Copy(place) = op else {
             return Err("uses a constant struct".to_owned());
@@ -406,6 +512,10 @@ impl Emitter<'_, '_> {
 /// at 16 times the budget, charges one for each byte; so the program's
 /// count, which this keeps an upper bound of the work, runs out first.
 pub(crate) const BULK_BYTES_PER_FUEL: u32 = 16;
+
+/// The largest copy of a known size made with loads and stores rather than
+/// `memory.copy`.
+const SMALL_COPY_MAX: u32 = 64;
 
 /// A copy of a value this large (or larger) is charged by its bytes; a
 /// smaller one only as the instruction it is.
