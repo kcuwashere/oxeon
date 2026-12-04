@@ -266,7 +266,7 @@ fn main() {
 
 ## Comparing your own way
 
-`#[derive(PartialEq, PartialOrd)]` compares field by field. To compare some other way, implement the traits yourself: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` call your `partial_cmp`. `cmp` and `partial_cmp` give a `std::cmp::Ordering` (`Less`, `Equal` or `Greater`) for numbers, text and every comparable type, and `sort_by` sorts by one:
+`#[derive(PartialEq, PartialOrd)]` compares field by field. To compare some other way, implement the traits yourself: `==` and `!=` call your `eq`, and `<`, `<=`, `>` and `>=` call your `partial_cmp`. `cmp` and `partial_cmp` give a `std::cmp::Ordering` (`Less`, `Equal` or `Greater`) for numbers, text and every comparable type, and `sort_by` sorts by one (these methods can also be called by path, as in Rust: `PartialEq::eq(&a, &b)`, `P::clone(&p)`, `Into::<u64>::into(x)`):
 
 ```oxeon,program
 use std::cmp::Ordering;

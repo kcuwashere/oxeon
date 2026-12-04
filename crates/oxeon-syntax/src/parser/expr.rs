@@ -66,24 +66,47 @@ fn assign_op(kind: TokenKind) -> Option<BinaryOp> {
     })
 }
 
-/// `ToString::to_string`, `Clone::clone`, `Into::into`, `ToOwned::to_owned`
-/// or `String::from` (any `T::from`) used as a value, not called: the
-/// closure that calls it, `|value| value.to_string()` or
-/// `|value| String::from(value)`. What these call is decided by the
-/// argument's type (an impl of the compiler's own traits, `#[derive(Clone)]`,
-/// the `From` impl for it), so the call has to be written out.
-///
-/// The parts get spans inside the path's, each different, because later
-/// stages key their tables by span.
 /// `Trait::method` (or `<T as Trait>::method`) for a method of a trait the
 /// compiler knows by name rather than by a definition (`Clone`,
-/// `ToString`, `PartialEq`, ...): the method's name. Not with the trait's
-/// arguments written (`Into::<u64>::into`), which a method call can't say.
-fn compiler_trait_method(path: &Path) -> Option<Ident> {
+/// `ToString`, `PartialEq`, ...), or `Type::method` for such a method of a
+/// type (`P::clone` with `#[derive(Clone)]`, `String::clone`,
+/// `u64::cmp`): the method call it stands for. Types' names start with a
+/// capital or are primitives'; a module's function (`util::clone(x)`) is
+/// left alone.
+struct KnownMethod {
+    method: Ident,
+    /// `Into::<u64>::into`: the trait's argument, the target.
+    turbofish: Option<GenericArgs>,
+    /// `u64::cmp(&5, &x)`: the primitive type an unsuffixed number
+    /// receiver has.
+    primitive: Option<String>,
+}
+
+const NUMBER_TYPES: &[&str] = &[
+    "i8", "i16", "i32", "i64", "i128", "isize", "u8", "u16", "u32", "u64", "u128", "usize", "f32",
+    "f64",
+];
+
+/// Whether a path's segment names a type: a capital (`P`, `Self`,
+/// `String`) or a primitive's name.
+fn names_a_type(seg: &PathSegment) -> bool {
+    let n = seg.ident.name.as_str();
+    n.starts_with(|c: char| c.is_ascii_uppercase())
+        || NUMBER_TYPES.contains(&n)
+        || matches!(n, "str" | "bool" | "char")
+}
+
+/// The number type a segment names (`u64` in `u64::cmp`), if it does.
+fn number_type(seg: &PathSegment) -> Option<String> {
+    let n = seg.ident.name.as_str();
+    NUMBER_TYPES.contains(&n).then(|| n.to_owned())
+}
+
+fn compiler_trait_method(path: &Path) -> Option<KnownMethod> {
     let [.., tr, method] = path.segments.as_slice() else {
         return None;
     };
-    if tr.args.is_some() || method.args.is_some() {
+    if method.args.is_some() {
         return None;
     }
     let known = matches!(
@@ -94,30 +117,107 @@ fn compiler_trait_method(path: &Path) -> Option<Ident> {
             | ("PartialOrd", "partial_cmp")
             | ("Ord", "cmp" | "max" | "min" | "clamp")
             | ("Into", "into")
+            | ("TryInto", "try_into")
     );
-    known.then(|| method.ident.clone())
-}
-
-/// `PartialEq::eq`, `PartialOrd::lt` and the like by path: the operator
-/// they are.
-fn comparison_by_path(path: &Path) -> Option<BinaryOp> {
-    let [.., tr, method] = path.segments.as_slice() else {
-        return None;
-    };
-    if tr.args.is_some() || method.args.is_some() {
-        return None;
+    if known {
+        // `Into::<u64>::into(x)`: the trait's argument is what `x` becomes.
+        // (The others' arguments, `PartialOrd::<Rhs>`, can't be said by a
+        // method call.)
+        let turbofish = match (&tr.args, method.ident.name.as_str()) {
+            (None, _) => None,
+            (Some(args @ GenericArgs::AngleBracketed { .. }), "into" | "try_into") => {
+                Some(args.clone())
+            }
+            (Some(_), _) => return None,
+        };
+        return Some(KnownMethod {
+            method: method.ident.clone(),
+            turbofish,
+            primitive: None,
+        });
     }
-    Some(match (tr.ident.name.as_str(), method.ident.name.as_str()) {
-        ("PartialEq", "eq") => BinaryOp::Eq,
-        ("PartialEq", "ne") => BinaryOp::Ne,
-        ("PartialOrd", "lt") => BinaryOp::Lt,
-        ("PartialOrd", "le") => BinaryOp::Le,
-        ("PartialOrd", "gt") => BinaryOp::Gt,
-        ("PartialOrd", "ge") => BinaryOp::Ge,
-        _ => return None,
+    // `P::clone(&p)`, `String::to_owned`, `u64::cmp(&a, &b)`: through a
+    // type. (`f32::max` and `Vec3::max` are the types' own methods, found
+    // by path already.)
+    let through_type = path.qself.is_none()
+        && names_a_type(tr)
+        && matches!(
+            method.ident.name.as_str(),
+            "clone" | "to_string" | "to_owned" | "into" | "try_into" | "cmp" | "partial_cmp"
+        );
+    through_type.then(|| KnownMethod {
+        method: method.ident.clone(),
+        turbofish: None,
+        primitive: number_type(tr),
     })
 }
 
+/// `PartialEq::eq`, `PartialOrd::lt` and the like by path, or through a
+/// type (`P::eq`, `u8::lt`): the operator they are, and the number type
+/// the path names, if it does.
+fn comparison_by_path(path: &Path) -> Option<(BinaryOp, Option<String>)> {
+    let [.., tr, method] = path.segments.as_slice() else {
+        return None;
+    };
+    if method.args.is_some() {
+        return None;
+    }
+    let op = match method.ident.name.as_str() {
+        "eq" => BinaryOp::Eq,
+        "ne" => BinaryOp::Ne,
+        "lt" => BinaryOp::Lt,
+        "le" => BinaryOp::Le,
+        "gt" => BinaryOp::Gt,
+        "ge" => BinaryOp::Ge,
+        _ => return None,
+    };
+    // (`PartialEq::<Rhs>::eq` isn't an operator's: left as a call.)
+    let by_trait = match tr.ident.name.as_str() {
+        "PartialEq" => Some(matches!(op, BinaryOp::Eq | BinaryOp::Ne)),
+        "PartialOrd" => Some(!matches!(op, BinaryOp::Eq | BinaryOp::Ne)),
+        _ => None,
+    };
+    if let Some(known) = by_trait {
+        return (known && tr.args.is_none()).then_some((op, None));
+    }
+    (path.qself.is_none() && names_a_type(tr)).then(|| (op, number_type(tr)))
+}
+
+/// `&5` in `u64::cmp(&5, &x)`: the number gets the type the path names,
+/// as Rust's `Self` gives it, rather than the default `i32` an unsuffixed
+/// receiver would get.
+fn suffix_number(e: &mut Expr, ty: &str) {
+    match &mut e.kind {
+        ExprKind::Ref { expr: inner, .. }
+        | ExprKind::Paren(inner)
+        | ExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr: inner,
+        } => suffix_number(inner, ty),
+        ExprKind::Lit(lit) => {
+            // (An integer for a float type, `f64::max(1, ..)`, isn't Rust.)
+            let fits = match lit.kind {
+                LitKind::Int => !ty.starts_with('f'),
+                LitKind::Float => ty.starts_with('f'),
+                _ => false,
+            };
+            if fits && !NUMBER_TYPES.iter().any(|n| lit.text.ends_with(n)) {
+                lit.text.push_str(ty);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// `ToString::to_string`, `Clone::clone`, `Into::into`, `ToOwned::to_owned`
+/// or `String::from` (any `T::from`) used as a value, not called: the
+/// closure that calls it, `|value| value.to_string()` or
+/// `|value| String::from(value)`. What these call is decided by the
+/// argument's type (an impl of the compiler's own traits, `#[derive(Clone)]`,
+/// the `From` impl for it), so the call has to be written out.
+///
+/// The parts get spans inside the path's, each different, because later
+/// stages key their tables by span.
 fn eta_expand(path: &Path) -> Option<Closure> {
     let [first, .., last] = path.segments.as_slice() else {
         return None;
@@ -390,13 +490,17 @@ impl Parser<'_> {
                     // `Clone::clone(&v)`, `ToString::to_string(&x)`: the
                     // method on its first argument, as `v.clone()`. These
                     // traits are the compiler's, known by name, with no
-                    // definitions to call by path.
-                    // `PartialEq::eq(&a, &b)`: `a == b` (and `ne`, `lt`, `le`,
-                    // `gt`, `ge`).
+                    // definitions to call by path. So is `P::clone(&p)`
+                    // through a type that derives them.
+                    // `PartialEq::eq(&a, &b)` (or `P::eq`): `a == b` (and
+                    // `ne`, `lt`, `le`, `gt`, `ge`).
                     if let ExprKind::Path(path) = &e.kind
-                        && let Some(op) = comparison_by_path(path)
+                        && let Some((op, number)) = comparison_by_path(path)
                         && args.len() == 2
                     {
+                        if let Some(ty) = &number {
+                            args.iter_mut().for_each(|a| suffix_number(a, ty));
+                        }
                         let span = self.span_from(start);
                         // (`&a` is `a`: the reference's own value.)
                         let deref = |a: Expr| {
@@ -425,15 +529,18 @@ impl Parser<'_> {
                         continue;
                     }
                     if let ExprKind::Path(path) = &e.kind
-                        && let Some(method) = compiler_trait_method(path)
+                        && let Some(known) = compiler_trait_method(path)
                         && !args.is_empty()
                     {
-                        let receiver = args.remove(0);
+                        let mut receiver = args.remove(0);
+                        if let Some(ty) = &known.primitive {
+                            suffix_number(&mut receiver, ty);
+                        }
                         e = expr(
                             ExprKind::MethodCall {
                                 receiver: Box::new(receiver),
-                                method,
-                                turbofish: None,
+                                method: known.method,
+                                turbofish: known.turbofish,
                                 args,
                             },
                             self.span_from(start),

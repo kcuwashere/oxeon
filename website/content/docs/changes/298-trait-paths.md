@@ -1,0 +1,2 @@
+- Trait methods called by path through a type compile: `P::clone(&p)` with `#[derive(Clone)]`, `String::clone(&s)`, `P::eq(&a, &b)`, `u8::lt(&1, &2)`, `Option::<u8>::eq`, `f64::partial_cmp`, and `u64::cmp(&5, &x)`, whose `5` is a `u64` as in Rust.
+- Trait paths with the trait's argument written: `Into::<u64>::into(x)`, `TryInto::<u8>::try_into(x)`, and `AsRef::<str>::as_ref(&s)`, whose result type was unknown, so `AsRef::<str>::as_ref(&String::from("q")).len()` was refused as a temporary dropped while borrowed.

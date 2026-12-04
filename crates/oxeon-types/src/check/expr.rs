@@ -371,6 +371,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 _ => Vec::new(),
                             };
                             self.explicit_owner = None;
+                        } else if let ExprKind::Path(p) = &func.kind {
+                            // `AsRef::<str>::as_ref(&s)`: the trait's
+                            // arguments, with `Self` from the arguments.
+                            self.explicit_trait_args = self.written_trait_args(p);
                         }
                         self.call(def, args, None, e.span)
                     }
@@ -908,6 +912,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             let to = self.lower(to);
                             self.unify(&target, &to);
                         }
+                        // `Into::<u64>::into(x)`, which the parser makes
+                        // `x.into()` with the trait's argument.
+                        self.unify_written_target(&target, turbofish.as_ref());
                         self.into_checks
                             .push((e.span, recv.clone(), target.clone()));
                         target
@@ -920,6 +927,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         && let Some(result) = self.t.result_def() =>
                     {
                         let target = self.fresh(VarKind::General);
+                        self.unify_written_target(&target, turbofish.as_ref());
                         let error = self.fresh(VarKind::General);
                         self.try_into_checks.push((
                             e.span,
@@ -1633,6 +1641,44 @@ impl FnCx<'_, '_> {
     /// `PartialOrd`'s) for a type without such a method of its own: the
     /// comparison, `a == b`, `a < b`. (A function of its own, so the large,
     /// recursive `expr_inner` doesn't grow its frame.)
+    /// `Trait::<A>::f`: the trait's arguments as written, when the segment
+    /// before the function's name is a trait.
+    #[inline(never)]
+    fn written_trait_args(&mut self, p: &ast::Path) -> Vec<Ty> {
+        let Some(seg) = p.segments.iter().rev().nth(1) else {
+            return Vec::new();
+        };
+        let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &seg.args else {
+            return Vec::new();
+        };
+        let is_trait = self
+            .t
+            .res
+            .use_at(seg.ident.span.start)
+            .is_some_and(|d| self.t.res.def(d).kind == DefKind::Trait);
+        if !is_trait {
+            return Vec::new();
+        }
+        args.iter()
+            .filter_map(|a| match a {
+                ast::GenericArg::Type(t) => Some(self.lower(t)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// `x.into()` with a target written (`Into::<u64>::into(x)`): the
+    /// target. (Apart from `expr_inner`, whose frame is large already.)
+    #[inline(never)]
+    fn unify_written_target(&mut self, target: &Ty, written: Option<&ast::GenericArgs>) {
+        if let Some(ast::GenericArgs::AngleBracketed { args, .. }) = written
+            && let [ast::GenericArg::Type(t)] = args.as_slice()
+        {
+            let to = self.lower(t);
+            self.unify(target, &to);
+        }
+    }
+
     #[inline(never)]
     fn builtin_op(
         &mut self,
