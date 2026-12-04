@@ -288,7 +288,7 @@
 11 letters</code></pre>
 </figure>
 <h2 id="comparing-your-own-way">Comparing your own way</h2>
-<p><code>#[derive(PartialEq, PartialOrd)]</code> compares field by field. To compare some other way, implement the traits yourself: <code>==</code> and <code>!=</code> call your <code>eq</code>, and <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> call your <code>partial_cmp</code>. <code>cmp</code> and <code>partial_cmp</code> give a <code>std::cmp::Ordering</code> (<code>Less</code>, <code>Equal</code> or <code>Greater</code>) for numbers, text and every comparable type, and <code>sort_by</code> sorts by one:</p>
+<p><code>#[derive(PartialEq, PartialOrd)]</code> compares field by field. To compare some other way, implement the traits yourself: <code>==</code> and <code>!=</code> call your <code>eq</code>, and <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> call your <code>partial_cmp</code>. <code>cmp</code> and <code>partial_cmp</code> give a <code>std::cmp::Ordering</code> (<code>Less</code>, <code>Equal</code> or <code>Greater</code>) for numbers, text and every comparable type, and <code>sort_by</code> sorts by one (these methods can also be called by path, as in Rust: <code>PartialEq::eq(&amp;a, &amp;b)</code>, <code>P::clone(&amp;p)</code>, <code>Into::&lt;u64&gt;::into(x)</code>):</p>
 <div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">use</span> std::cmp::<span class="t">Ordering</span>;
 

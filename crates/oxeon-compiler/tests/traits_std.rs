@@ -434,3 +434,47 @@ fn main() {
         "[5] [  text] [owned] [p   ]\np 3 2.5 c true \np,3,2.5,c,true\n[\"[1, 2]\", \"Q { n: 4 }\", \"\\\"q\\\"\"]\n5 5\ntrue true true false\n"
     );
 }
+
+/// More trait methods by path: through a type (`P::clone(&p)` with
+/// `#[derive(Clone)]`, `String::clone`, `u64::cmp(&5, &x)`, whose `5` is
+/// the type's), with the trait's argument written (`Into::<u64>::into`,
+/// `TryInto::<u8>::try_into`, and a library trait's, `AsRef::<str>::as_ref`,
+/// whose result was unknown, so borrowing a temporary looked longer than
+/// it is). They didn't compile. A module's function by the same name stays
+/// a call. Also Rust, printing what rustc's build prints.
+#[test]
+fn trait_methods_through_types_and_written_arguments() {
+    assert_eq!(
+        run(r#"use std::cmp::Ordering;
+use std::convert::TryInto;
+use std::rc::Rc;
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct P(u8, String);
+mod util {
+    pub fn clone(x: i32) -> i32 { x + 1 }
+}
+fn main() {
+    let n = AsRef::<str>::as_ref(&String::from("abc")).len();
+    let p = P(1, "a".into());
+    let q = P::clone(&p);
+    let r = P(2, "b".into());
+    let c = (P::eq(&p, &q), P::ne(&p, &r), P::lt(&p, &r), P::ge(&p, &r));
+    let o: Ordering = P::cmp(&r, &p);
+    let po = P::partial_cmp(&p, &r);
+    let s = String::clone(&String::from("s"));
+    let x: u64 = 9;
+    let prims = (i32::clone(&5), u8::eq(&1, &2), u64::cmp(&5, &x), i64::lt(&-5, &-3));
+    let f = f64::partial_cmp(&1.5, &0.5);
+    let opt = Option::<u8>::eq(&Some(1), &None);
+    let v = Vec::<u8>::clone(&vec![1, 2]);
+    let big = Into::<u64>::into(7u32) << 40;
+    let fit: Result<u8, _> = TryInto::<u8>::try_into(300u32);
+    let rc = Rc::new(4);
+    let rc2 = Rc::clone(&rc);
+    println!("{} {:?} {:?} {:?} {:?} {} {:?} {:?} {} {:?} {} {} {} {}",
+        n, q, c, o, po, s, prims, f, opt, v, big, fit.is_err(), Rc::strong_count(&rc2), util::clone(4));
+}
+"#),
+        "3 P(1, \"a\") (true, true, true, false) Greater Some(Less) s (5, false, Less, true) Some(Greater) false [1, 2] 7696581394432 true 2 5\n"
+    );
+}
