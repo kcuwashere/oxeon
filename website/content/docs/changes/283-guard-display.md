@@ -1,0 +1,1 @@
+- `RwLock`'s read and write guards print what they guard with `{}` (`println!("{}", lock.read().unwrap())`), as `MutexGuard`, `Ref` and `RefMut` do.
