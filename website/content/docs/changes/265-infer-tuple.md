@@ -1,0 +1,1 @@
+- An integer in a tuple passed where a trait bound is expected takes its type from the only impl the tuple could be, as in Rust: `TcpStream::connect(("localhost", 8080))` and `UdpSocket::bind(("127.0.0.1", 0))` give the port a `u16`. It was an `i32`, and the call didn't compile.
