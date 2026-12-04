@@ -2722,6 +2722,7 @@ Merged, not yet released:
 - `from` and `into()` choose the impl for the type they give, so `Box::from(e)` for a `Box<dyn Error>` and for a `Box<i32>` each find theirs; and an `Into<X>` bound needs a `From` for `X` (a generic `From` for another type made any type pass).
 - `Vec::clone`, `to_vec` and `extend_from_slice` copy `Copy` elements all at once, and so does a `String`'s `clone`: cloning 16 MB of bytes takes 2.1 ms instead of 75 ms, and costs fuel by the 16 bytes rather than by the byte.
 - Programs that reuse freed memory (threads, `fuel = "unlimited"`) round a large block up by at most a quarter rather than to the next power of two: a 130 MiB `Vec` takes 160 MiB of `max_memory`, not 256.
+- A number literal looked up in a map or set takes its key type, as in Rust: `map.get(&(1 << 40))` with `u64` keys finds the key (the literal was an `i32`, which overflowed, and the lookup missed).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

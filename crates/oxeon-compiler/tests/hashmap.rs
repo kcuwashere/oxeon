@@ -161,3 +161,48 @@ fn main() {
          {1, 3, 5} Some(1) Some(5) true\n"
     );
 }
+
+/// A number literal looked up in a map or set takes the key's type, as
+/// Rust infers it: `m.get(&(1 << 40))` with `u64` keys finds the key (it
+/// was an `i32`, which overflowed, and missed).
+#[test]
+fn literal_keys_take_the_key_type() {
+    assert_eq!(
+        run(
+            r#"use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+fn main() {
+    let mut m: HashMap<u64, &str> = HashMap::new();
+    m.insert(1 << 40, "big");
+    m.insert(3_000_000_000, "three billion");
+    m.insert(7, "seven");
+    println!("{:?} {:?} {:?}", m.get(&(1 << 40)), m.get(&3_000_000_000), m.get(&7));
+    println!("{} {:?}", m.contains_key(&(1 << 40)), m.remove(&3_000_000_000));
+    if let Some(v) = m.get_mut(&7) {
+        *v = "SEVEN";
+    }
+    println!("{:?} {}", m.get(&7), m.len());
+    let mut s: HashSet<i64> = HashSet::new();
+    s.insert(-5_000_000_000);
+    println!("{} {}", s.contains(&-5_000_000_000), s.contains(&5));
+    let mut b: BTreeMap<u128, char> = BTreeMap::new();
+    b.insert(1 << 100, 'x');
+    println!("{:?}", b.get(&(1 << 100)));
+    let mut t: BTreeSet<u8> = BTreeSet::new();
+    t.insert(200);
+    println!("{} {}", t.contains(&200), t.remove(&200));
+    let names: HashMap<String, u32> = [(String::from("a"), 1)].into_iter().collect();
+    println!("{:?}", names.get("a"));
+}
+"#
+        ),
+        r#"Some("big") Some("three billion") Some("seven")
+true Some("three billion")
+Some("SEVEN") 2
+true false
+Some('x')
+true true
+Some(1)
+"#
+    );
+}
