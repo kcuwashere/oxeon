@@ -47,12 +47,14 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Panics unwind:** a panic drops what the frames it leaves hold, up to the `catch_unwind` that catches it or out of `main`, as in Rust, so a program that catches panics doesn't leak (MEMORY.md).
 - **Dependencies from git** (`{ git = "..", tag = ".." }`, or a `branch` or `rev`), fetched with the `git` command into `~/.oxeon` and locked to a commit in `Oxeon.lock`, which `oxeon update` moves.
 - **UDP:** `std::net::UdpSocket`, with no grant of its own: binding is listening (`listen`), and sending needs `connect` except to an address the socket has heard from, so a server answers its clients with `listen` alone. Built, a round trip of 64 bytes over loopback takes 2.2 µs connected (`send`/`recv`) and 2.7 µs with `send_to`/`recv_from`, against 1.3 and 1.5 µs for rustc's `-O` build.
+- **Bulk memory:** `Vec::resize`, `fill` and `vec![x; n]` of `Copy` elements use WebAssembly's `memory.fill` and `memory.copy`: resizing a `Vec<u32>` to 4 million elements takes 0.7 ms, as rustc's `-O` build does (3.6 ms before, 12.2 ms for `u8`).
 - **Threads:** `std::thread` (`spawn`, `join`, `Builder`, `scope`, `current`), `Mutex` with poisoning, `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier`, `mpsc` channels, and `Arc` with atomic counts, behind a `threads = N` grant. Each thread is an instance of the module on one shared memory; the threads share WASI, the connections and the fuel budget, and a deadlock ends the program with an error (THREADS.md).
 
 **Missing:**
 
 - **The outside world:** TLS (the network is TCP both ways and UDP, without it), and processes (STD.md's OS layer).
 - **Threads:** `static`s of the `sync` types (THREADS.md).
+- **Memory:** a program can't use more than 64 MiB, whatever its `max_memory` says (each module declares that maximum).
 - **Language gaps** programs hit (STD.md step 10):
   - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
   - `macro_rules!`;

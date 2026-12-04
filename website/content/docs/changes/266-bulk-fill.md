@@ -1,0 +1,2 @@
+- `Vec::resize`, `Vec::fill` and `vec![x; n]` of `Copy` elements fill memory with WebAssembly's `memory.fill` and `memory.copy`, as fast as Rust's: resizing a `Vec<u32>` to 4 million elements takes 0.7 ms (3.6 ms before).
+- Bulk copies cost fuel by their size, one unit per 16 bytes, so a program can't copy without limit for the fuel of one instruction.

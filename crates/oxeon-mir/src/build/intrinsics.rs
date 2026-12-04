@@ -108,6 +108,7 @@ impl Builder<'_> {
             I::PanicMessage => Intrinsic::PanicMessage,
             I::Exit => Intrinsic::Exit,
             I::Copy => Intrinsic::Copy,
+            I::Fill => Intrinsic::Fill,
             I::Catch => Intrinsic::Catch(self.first_type_arg(span)),
             I::Wait => Intrinsic::Wait,
             I::Notify => Intrinsic::Notify,
@@ -118,6 +119,10 @@ impl Builder<'_> {
                 let t = self.first_type_arg(span);
                 let needs = self.drop_cx().needs_drop(&t, self.checking);
                 return Ok(Self::int_const(Ty::Bool, u128::from(needs)));
+            }
+            I::IsCopy => {
+                let t = self.first_type_arg(span);
+                return Ok(Self::int_const(Ty::Bool, u128::from(self.plainly_copy(&t))));
             }
             I::AlignOf => Intrinsic::AlignOf(self.first_type_arg(span)),
             I::ArrayBytes => Intrinsic::ArrayBytes(self.first_type_arg(span)),

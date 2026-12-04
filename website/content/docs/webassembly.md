@@ -28,7 +28,7 @@ The prelude (Option, Vec, the math functions, ...) is compiled in, but only the 
 
 ## Fuel
 
-The compiler counts fuel in the module itself: each function and each loop iteration subtracts the work it does from `oxeon_fuel`, and running out traps. This works the same natively and in browsers, which have no fuel of their own. Natively, Wasmtime's own fuel is a backstop. The host sets the budget for each call (`RuntimeConfig::fuel_per_instance`, 10 million by default).
+The compiler counts fuel in the module itself: each function and each loop iteration subtracts the work it does from `oxeon_fuel`, a bulk copy or fill of memory one more for every 16 bytes, and running out traps. This works the same natively and in browsers, which have no fuel of their own. Natively, Wasmtime's own fuel is a backstop, at 16 times the budget (it charges a bulk copy one for each byte, so the module's count runs out first). The host sets the budget for each call (`RuntimeConfig::fuel_per_instance`, 10 million by default).
 
 ## Building and running with the CLI
 

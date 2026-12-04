@@ -143,6 +143,7 @@ impl Emitter<'_, '_> {
                     src_mem: 0,
                     dst_mem: 0,
                 });
+                self.charge_bytes(old);
                 self.emit_fl_free(ptr, old, align);
                 self.emit(I::End);
                 self.emit(I::LocalGet(p));
@@ -175,6 +176,7 @@ impl Emitter<'_, '_> {
                     src_mem: 0,
                     dst_mem: 0,
                 });
+                self.charge_bytes(old);
                 self.emit(I::End);
                 self.emit(I::LocalGet(p));
                 self.store_result(dest, u32_s)
@@ -451,14 +453,20 @@ impl Emitter<'_, '_> {
                     },
                 )
             }
-            Intrinsic::Copy => {
-                for a in args {
-                    self.operand(a)?;
-                }
-                self.emit(I::MemoryCopy {
-                    src_mem: 0,
-                    dst_mem: 0,
+            Intrinsic::Copy | Intrinsic::Fill => {
+                let len = local_of(self, &args[2])?;
+                self.operand(&args[0])?;
+                self.operand(&args[1])?;
+                self.emit(I::LocalGet(len));
+                self.emit(if matches!(kind, Intrinsic::Fill) {
+                    I::MemoryFill(0)
+                } else {
+                    I::MemoryCopy {
+                        src_mem: 0,
+                        dst_mem: 0,
+                    }
                 });
+                self.charge_bytes(len);
                 Ok(())
             }
             Intrinsic::Opaque => Err("uses something that isn't defined in this file".to_owned()),

@@ -380,6 +380,15 @@ impl<T> Vec<T> {
         v.push(elem);
         v
     }
+    /// `vec![elem; n]` of a `Copy` type: `elem`, copied byte for byte.
+    pub fn __from_copy(elem: T, n: usize) -> Vec<T> {
+        let mut v = Vec::with_capacity(n);
+        if n == 0 { return v; }
+        __write(v.ptr, elem);
+        v.__spread(0, n);
+        v.len = n;
+        v
+    }
     /// An empty list with room for `capacity` elements.
     pub fn with_capacity(capacity: usize) -> Vec<T> {
         if capacity == 0 { return Vec::new(); }
@@ -710,7 +719,33 @@ impl<T> Vec<T> {
     /// with clones of `value`.
     pub fn resize(&mut self, new_len: usize, value: T) where T: Clone {
         if new_len <= self.len { self.truncate(new_len); return; }
+        if __is_copy::<T>() {
+            self.reserve(new_len - self.len);
+            __write(self.ptr + self.len * __size_of::<T>(), value);
+            self.__spread(self.len, new_len);
+            self.len = new_len;
+            return;
+        }
         while self.len < new_len { self.push(value.clone()); }
+    }
+    /// Copies the element at `at` over the room up to `end` (`T` is `Copy`):
+    /// `memory.fill` for single bytes, else copies that double each time.
+    fn __spread(&mut self, at: usize, end: usize) {
+        let size = __size_of::<T>();
+        if size == 0 || end <= at + 1 { return; }
+        let base = self.ptr + at * size;
+        let total = (end - at) * size;
+        if size == 1 {
+            let byte: u8 = __read(base);
+            __fill(base + 1, byte, total - 1);
+            return;
+        }
+        let mut done = size;
+        while done < total {
+            let n = if done < total - done { done } else { total - done };
+            __copy(base + done, base, n);
+            done += n;
+        }
     }
     /// Makes the list `new_len` long, with what `f` makes for new elements.
     pub fn resize_with<F: FnMut() -> T>(&mut self, new_len: usize, mut f: F) {
@@ -723,6 +758,13 @@ impl<T> Vec<T> {
     }
     /// Sets every element to a clone of `value`.
     pub fn fill(&mut self, value: T) where T: Clone {
+        if __is_copy::<T>() {
+            if self.len > 0 {
+                __write(self.ptr, value);
+                self.__spread(0, self.len);
+            }
+            return;
+        }
         let size = __size_of::<T>();
         let mut i = 0;
         while i < self.len {
@@ -1239,6 +1281,9 @@ pub fn __size_of<T>() -> usize;
 /// `impl Drop`), known when compiling.
 #[intrinsic]
 pub fn __needs_drop<T>() -> bool;
+/// Whether `T` is `Copy`: its values can be copied byte for byte.
+#[intrinsic]
+pub fn __is_copy<T>() -> bool;
 #[intrinsic]
 pub fn __align_of<T>() -> usize;
 /// The size of `count` values of `T`; too many to address traps.
@@ -1254,6 +1299,9 @@ pub fn __ref<'a, T>(addr: usize) -> &'a T;
 pub fn __mut<'a, T>(addr: usize) -> &'a mut T;
 #[intrinsic]
 pub fn __copy(dst: usize, src: usize, len: usize);
+/// `memory.fill`: `len` bytes at `dst` set to `byte`.
+#[intrinsic]
+pub fn __fill(dst: usize, byte: u8, len: usize);
 /// The box owning the value at `addr`.
 #[intrinsic]
 pub fn __box<T>(addr: usize) -> Box<T>;

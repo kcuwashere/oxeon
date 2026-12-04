@@ -107,6 +107,29 @@ impl Emitter<'_, '_> {
             src_mem: 0,
             dst_mem: 0,
         });
+        if size >= BULK_CHARGE_MIN {
+            self.emit(I::GlobalGet(FUEL));
+            self.emit(I::I64Const(i64::from(size / BULK_BYTES_PER_FUEL)));
+            self.emit(I::I64Sub);
+            self.emit(I::GlobalSet(FUEL));
+        }
+    }
+
+    /// Charges a `memory.copy` or `memory.fill` of `len` bytes (a local),
+    /// one fuel for each [`BULK_BYTES_PER_FUEL`], after it. The next charge
+    /// point (a function's start, a loop's turn) checks what's left.
+    pub(super) fn charge_bytes(&mut self, len: u32) {
+        for i in [
+            I::GlobalGet(FUEL),
+            I::LocalGet(len),
+            I::I64ExtendI32U,
+            I::I64Const(i64::from(BULK_BYTES_PER_FUEL.trailing_zeros())),
+            I::I64ShrU,
+            I::I64Sub,
+            I::GlobalSet(FUEL),
+        ] {
+            self.emit(i);
+        }
     }
 
     /// Copies the operand (a struct, enum or tuple) to `dst` + `offset`.
@@ -377,3 +400,13 @@ impl Emitter<'_, '_> {
         });
     }
 }
+
+/// Bulk memory work (`memory.copy`, `memory.fill`) costs one fuel for this
+/// many bytes, besides its instruction. Wasmtime's own fuel, the backstop
+/// at 16 times the budget, charges one for each byte; so the program's
+/// count, which this keeps an upper bound of the work, runs out first.
+pub(crate) const BULK_BYTES_PER_FUEL: u32 = 16;
+
+/// A copy of a value this large (or larger) is charged by its bytes; a
+/// smaller one only as the instruction it is.
+const BULK_CHARGE_MIN: u32 = 256;
