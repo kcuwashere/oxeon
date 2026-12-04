@@ -64,7 +64,7 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 ## The operating system, for programs
 
-A program (never a mod) can reach the operating system through WASI, as far as its sandbox says. Each part is off unless granted:
+A program (never a mod) can reach the operating system through WASI, as far as its sandbox says. A mod is refused it when it's compiled: naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, standard input and output (`std::io::stdin`, `stdout`, `stderr`) or the clocks (`std::time::Instant`, `SystemTime`) in a mod is an error where it's first named ("`std::fs` isn't available to mods: they reach the game only through its systems"), and the runtime never gives a mod an OS function anyway. A mod gets the time from Bevy's `Time`, and `println!` writes to the game's log. Each part is off for a program unless granted:
 
 | Capability | What it gives |
 |---|---|

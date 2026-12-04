@@ -152,7 +152,7 @@ let coin = rand::random_bool(0.5);
 
 ## Exiting
 
-`fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. In a mod, either is a failure the game reports.
+`fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. A mod can't end the game: `std::process` isn't available to mods ([Runtime capabilities](/docs/latest/capabilities/)).
 
 ## Defaults, `std::mem` and `Duration`
 

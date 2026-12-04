@@ -12,10 +12,13 @@ pub use oxeon_diagnostics::{Diagnostic, Severity, Span};
 
 pub mod layout;
 pub mod metadata;
+pub mod sandbox;
 pub mod sources;
 pub mod testing;
+
 use oxeon_syntax::ast;
 pub use oxeon_syntax::{Token, TokenKind};
+pub use sandbox::Target;
 
 /// File extension for Oxeon source files.
 pub const SOURCE_EXTENSION: &str = "ox";
@@ -216,6 +219,9 @@ pub struct Options {
     /// [`oxeon_codegen::CodegenOptions::max_memory_bytes`]); without it,
     /// 64 MiB.
     pub max_memory_bytes: Option<usize>,
+    /// A program, or a mod, which can't reach the operating system
+    /// ([`sandbox`]).
+    pub target: Target,
 }
 
 /// [`compile_with_prelude`], with options.
@@ -720,6 +726,10 @@ fn compile_file(
         own_len as u32,
         &options.experimental,
     ));
+    // A mod reaches the game, not the operating system.
+    if options.target == Target::Mod {
+        diagnostics.extend(sandbox::os_uses(&resolution, &types, own_len));
+    }
     let (mut errors, mut warnings): (Vec<_>, Vec<_>) = diagnostics
         .into_iter()
         .partition(|d| d.severity == Severity::Error);
@@ -750,6 +760,12 @@ fn compile_file(
             max_memory_bytes: options.max_memory_bytes,
         },
     );
+    // (What the names refused above should have kept out.)
+    if options.target == Target::Mod
+        && let Some(refused) = sandbox::refuse_os_imports(&output.wasm)
+    {
+        return Err(vec![refused]);
+    }
     let mut declared = Vec::new();
     declared_types(
         &file.items,
