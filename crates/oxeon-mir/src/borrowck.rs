@@ -100,7 +100,9 @@ struct Access {
     place: Place,
     kind: AccessKind,
     span: Span,
-    /// An assignment the user wrote (checked for mutability).
+    /// Checked for mutability: an assignment the user wrote, or a `&mut`
+    /// but the one lowering takes to fill a variable in place (`let a =
+    /// [0; N]`, which needn't be `mut`).
     user: bool,
 }
 
@@ -232,7 +234,7 @@ impl Checker<'_> {
                             two_phase: info.kind == StatementKind::TwoPhaseBorrow,
                         },
                         span,
-                        user: false,
+                        user: info.kind != StatementKind::Binding,
                     }),
                     Rvalue::QueryLen(_) => {}
                     Rvalue::QueryItem { index, .. } => Self::read_operand(index, span, &mut acc),
@@ -593,7 +595,7 @@ impl Checker<'_> {
         for (loc, a) in all {
             let changes = match a.kind {
                 AccessKind::Write => a.user,
-                AccessKind::Borrow { mutable: true, .. } => true,
+                AccessKind::Borrow { mutable: true, .. } => a.user,
                 _ => false,
             };
             if !changes {

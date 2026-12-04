@@ -780,7 +780,7 @@ let m = &mut n;             // a mutable reference
 *m += 1;
 ```
 
-Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), at most 65,536. `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`, and `into_iter()` gives its elements themselves, as in Rust 2021.
+Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), of any size. An array is a local value, on the 1 MiB stack (Rust's on wasm32): `let a = [0u8; 1_000_000];` fits, but several large ones in one function may not, so keep big data in a `Vec` (`vec![0; n]`). `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`, and `into_iter()` gives its elements themselves, as in Rust 2021.
 
 A slice, `&[T]` (or `&mut [T]`), borrows a run of elements in a row: all of a `Vec` or an array, or part of one. A function that takes `&[T]` takes a `&Vec<T>` or a `&[T; N]` too:
 
@@ -1338,7 +1338,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 218 everyday uses of Rust's standard library, **218 work** today. The test suite checks each one, so this table is always current:
+Of 223 everyday uses of Rust's standard library, **221 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1350,7 +1350,7 @@ Of 218 everyday uses of Rust's standard library, **218 work** today. The test su
 | `String` | 15 of 15 |
 | `char` | 6 of 6 |
 | Numbers | 21 of 21 |
-| Collections | 10 of 10 |
+| Collections | 11 of 11 |
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
@@ -1360,6 +1360,7 @@ Of 218 everyday uses of Rust's standard library, **218 work** today. The test su
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
 | `std::net` | 6 of 6 |
+| Arrays | 2 of 4 |
 | `std::sync` and atomics | 18 of 18 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
@@ -2434,7 +2435,7 @@ The function uses something that type-checks but that code generation doesn't su
 | `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
 | `panicked at src/main.ox:4:13: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`), at that call |
 | `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
-| `stack overflow: the calls go too deep, or their values are too big` | Recursion that doesn't stop, or local values over the 1 MiB stack (Rust's stack on wasm32). Put big arrays in a `Vec` or a `Box` |
+| `stack overflow: the calls go too deep, or their values are too big` | Recursion that doesn't stop, or local values over the 1 MiB stack (Rust's stack on wasm32). Put big arrays in a `Vec` (`vec![0; n]`): `Box::new([0; N])` makes the array on the stack first |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
 A failed call changes nothing, and what failed never runs again. By default, a mod's panic panics the game (a `ModPanic` the game can catch), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](https://oxeon.dev/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again.
@@ -2733,6 +2734,11 @@ Merged, not yet released:
 - `RwLock`'s read and write guards print what they guard with `{}` (`println!("{}", lock.read().unwrap())`), as `MutexGuard`, `Ref` and `RefMut` do.
 - `x.clone()` on a guard clones what it guards, as in Rust: `cell.borrow().clone()` gives the `String`, `m.lock().unwrap().clone()` the value.
 - Qualified paths in expressions: `<Sq as Shape>::sides()`, `<u8 as Default>::default()`, `<Vec<u8>>::new()`, `<T as Trait>::f` in generic code; and a trait's default method called by the type's name (`Sq::name(&sq)`).
+- Arrays of any length (`[u8; 100_000]`; the limit was 65,536). Long arrays are compared, hashed, cloned, printed and dropped in loops, so a 10,000-element array no longer takes seconds to compile, and 20,000 compiles at all; `[x; n]` fills about as fast as a `memset`, and a `match` on a long array looks only at the elements its arms name.
+- `let a = [0; N]` is filled where it is, and a `let` takes the value made for it (a call's result) without a copy, when it needs no drop: a 1 MB array fits the 1 MiB stack.
+- An array's elements are dropped with it (they weren't): once, after `for x in arr`, `arr.into_iter()`, destructuring and moves, with what a pattern leaves dropped at the scope's end, as in Rust.
+- A `for` loop's item and what `while let` binds are dropped at the end of each turn; all but the last were leaked.
+- Hashing a slice (`&[T]` as a `HashMap` key) works.
 - `static mut`, used in `unsafe` code: read it, assign to it, and change it through its fields, elements, methods and `&mut` (`unsafe { COUNT += 1; LOG.push(line); }`).
 - Using a `static mut`, or calling an `unsafe fn`, outside `unsafe` code is an error (E0133), with rustc's message.
 - Moving out of a `static` (E0507), and assigning to or borrowing `&mut` one that isn't `mut` (E0594, E0596), are reported with rustc's messages.
@@ -6246,7 +6252,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant, at most 65,536.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant; `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, and arrays' own `map` aren't there yet. A function's large temporaries each take their own room on the 1 MiB stack, where rustc reuses it, so a function with several big arrays overflows sooner than under rustc: keep big data in a `Vec`.
 - **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 

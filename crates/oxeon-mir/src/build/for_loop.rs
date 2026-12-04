@@ -20,12 +20,48 @@ impl Builder<'_> {
         let (place, elem, n, _) = self.array_place(iter)?;
         let mutable = by_ref == Some(true);
         let arr_ty = Ty::Array(Box::new(elem.clone()), n);
+        // Elements to drop, taken by value: moved into a `Vec`, whose
+        // iterator hands them out and drops what a `break` leaves, as
+        // Rust's array iterator does.
+        if by_ref.is_none() && self.drop_cx().needs_drop(&elem, true) {
+            let vec = self.array_value_to_vec(Operand::Copy(place), arr_ty)?;
+            let (value, found) = self.vec_into_iter(vec, &elem)?;
+            return self.for_iterator_value(label, pat, value, found, body);
+        }
         let base = self.rvalue_temp(
             Ty::Ref(mutable, Box::new(arr_ty)),
             Rvalue::Ref(mutable, place),
         );
         let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
         self.for_elements(label, pat, base, len, elem, by_ref, body)
+    }
+
+    /// `vec.into_iter()` for a `Vec<elem>`: the iterator, and its `next`,
+    /// type and item, for [`Self::for_iterator_value`].
+    pub(super) fn vec_into_iter(
+        &mut self,
+        vec: Operand,
+        elem: &Ty,
+    ) -> Result<(Operand, (DefId, Ty, Ty))> {
+        let vec_def = self.vec_def()?;
+        let into_iter = self.vec_method(vec_def, "into_iter")?;
+        let iter_def = self
+            .res
+            .defs
+            .iter()
+            .position(|d| {
+                d.kind == DefKind::Struct
+                    && d.name == "IntoIter"
+                    && d.parent.is_some_and(|m| self.res.def(m).name == "iter")
+            })
+            .map(|i| DefId(i as u32))
+            .ok_or("uses `Vec`'s `IntoIter`, which is missing")?;
+        let iter_ty = Ty::Adt(iter_def, vec![elem.clone()]);
+        let value = self.call_with(into_iter, vec![elem.clone()], vec![vec], iter_ty.clone());
+        let found = self
+            .iterator_of_ty(iter_ty)
+            .ok_or("uses `Vec`'s `IntoIter`, which isn't an iterator")?;
+        Ok((value, found))
     }
 
     /// A loop over the `len` elements at `base`: references to them
@@ -369,7 +405,8 @@ impl Builder<'_> {
             name: "0".to_owned(),
             ty: elem.clone(),
         });
-        self.bind_pat(pat, item, elem)?;
+        // The item is the turn's own: dropped at its end (or by `break` and
+        // `continue`, which leave the scope), as each of Rust's is.
         self.loops.push(LoopScope {
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
@@ -377,7 +414,10 @@ impl Builder<'_> {
             continue_to: latch,
             result: None,
         });
+        self.push_scope();
+        self.bind_pat(pat, item, elem)?;
         self.block(body)?;
+        self.pop_scope();
         self.loops.pop();
         self.goto(latch);
         self.current = latch;

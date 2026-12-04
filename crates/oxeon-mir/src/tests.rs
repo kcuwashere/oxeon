@@ -40,14 +40,12 @@ fn f(_1: i32, _2: i32) -> i32 {
     let _0: i32;
     let _1: i32; // a
     let _2: i32; // b
-    let _3: i32;
-    let _4: i32; // c
-    let _5: i32;
+    let _3: i32; // c
+    let _4: i32;
     bb0: {
         _3 = Mul(copy _1, const 2_i32);
-        _4 = copy _3;
-        _5 = Add(copy _4, copy _2);
-        _0 = copy _5;
+        _4 = Add(copy _3, copy _2);
+        _0 = copy _4;
         return;
     }
 }
@@ -97,7 +95,7 @@ fn fields_through_references_are_projections() {
 #[test]
 fn unsupported_code_gives_a_reason() {
     let results = lower(
-        "fn a(x: i32) -> i32 { let v = [x; 70000]; x }\n\
+        "fn a(x: [i32; 3]) -> i32 { let [first, rest @ ..] = x; first }\n\
          fn b() { m!(); }\n\
          fn c(x: i32) -> i32 { x.pow(2) }",
     );
@@ -105,7 +103,7 @@ fn unsupported_code_gives_a_reason() {
     assert_eq!(
         reasons,
         [
-            "uses an array of more than 65536 elements",
+            "binds the middle of an array (`rest @ ..`)",
             "calls the macro `m!`",
             "calls the method `pow`, which isn't defined in this file"
         ]
