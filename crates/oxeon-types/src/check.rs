@@ -1135,6 +1135,8 @@ struct FnCx<'t, 'a> {
     /// Values `vec![value; n]` copies, checked to be `Copy` once their
     /// types are known.
     copy_checks: Vec<(Span, Ty)>,
+    /// `vec![value; n]`'s values: their type must be `Clone`.
+    vec_clone_checks: Vec<(Span, Ty)>,
     /// Arguments of logging macros and how they're formatted, checked to
     /// be printable once their types are known.
     format_checks: Vec<(Span, Ty, format::Kind)>,

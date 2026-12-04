@@ -1543,8 +1543,9 @@ mod tests {
         assert!(call("too_big", &[I64(1 << 30)]).is_err());
     }
 
+    /// `vec![value; n]` clones the value: it must be `Clone`.
     #[test]
-    fn vec_repeat_needs_copy() {
+    fn vec_repeat_needs_clone() {
         let errors = |body: &str| {
             super::compile(&format!("struct P {{ x: i32 }}\nfn f() {{ {body} }}"))
                 .err()
@@ -1555,12 +1556,12 @@ mod tests {
         };
         assert_eq!(
             errors("let v = vec![P { x: 1 }; 3];"),
-            ["`[value; n]` and `vec![value; n]` copy the value, but `P` isn't `Copy`"]
+            ["the trait bound `P: Clone` is not satisfied"]
         );
         // Copies of a `&mut` would alias it.
         assert_eq!(
             errors("let mut x = 1; let v = vec![&mut x; 2];"),
-            ["`[value; n]` and `vec![value; n]` copy the value, but `&mut i32` isn't `Copy`"]
+            ["the trait bound `&mut i32: Clone` is not satisfied"]
         );
     }
 
