@@ -89,6 +89,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             ExprKind::Lit(lit) => self.lit(lit),
             ExprKind::Path(path) => {
                 let callee = std::mem::take(&mut self.callee_path);
+                self.check_static_mut(path, e.span);
                 let ty = self.path_value(path);
                 match ty {
                     Ty::FnDef(def, _) if !callee => {
@@ -1174,7 +1175,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     self.block(block)
                 }
             },
-            ExprKind::Unsafe(b) | ExprKind::Const(b) => self.block(b),
+            ExprKind::Unsafe(b) => {
+                self.unsafe_depth += 1;
+                let t = self.block(b);
+                self.unsafe_depth -= 1;
+                t
+            }
+            ExprKind::Const(b) => self.block(b),
             ExprKind::Async { block, .. } => {
                 let saved = std::mem::replace(&mut self.ret, Ty::Unknown);
                 self.block(block);

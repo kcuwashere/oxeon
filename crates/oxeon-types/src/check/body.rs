@@ -233,6 +233,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             overloaded_derefs: Vec::new(),
             io_writes: Vec::new(),
             makes_text: false,
+            unsafe_depth: 0,
             never_fallbacks: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
@@ -358,6 +359,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     pub(super) fn check_fn(&mut self, f: &ast::FnItem, body: &ast::Block) {
+        self.unsafe_depth = u32::from(f.sig.is_unsafe);
         if let Some(span) = self.t.missing_lifetime(&f.sig) {
             let what = if f.sig.params.is_empty() && f.sig.self_param.is_none() {
                 "this function's return type has a borrowed value, but there's no value for it to be borrowed from"

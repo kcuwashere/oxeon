@@ -214,17 +214,144 @@ fn main() {}
 #[test]
 fn statics_are_not_moved_or_changed() {
     for (body, error) in [
-        ("let v = NAMES;", "cannot move out of `NAMES`"),
-        ("LIMIT = 4;", "cannot assign to `LIMIT`"),
+        ("let v = NAMES;", "cannot move out of static item `NAMES`"),
+        (
+            "LIMIT = 4;",
+            "cannot assign to immutable static item `LIMIT`",
+        ),
         (
             "let r = &mut LIMIT; *r = 1;",
-            "cannot borrow as mutable `LIMIT`",
+            "cannot borrow immutable static item `LIMIT` as mutable",
+        ),
+        (
+            "let c = CONFIG; CONFIG.limit = 2;",
+            "cannot assign to `CONFIG.limit`, as `CONFIG` is an immutable static item",
         ),
     ] {
         let src = format!(
-            "use std::sync::Mutex;\nstatic NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());\nstatic LIMIT: u32 = 3;\nfn main() {{ {body} }}\n"
+            "use std::sync::Mutex;\nstatic NAMES: Mutex<Vec<String>> = Mutex::new(Vec::new());\nstatic LIMIT: u32 = 3;\n#[derive(Clone, Copy)]\nstruct Config {{ limit: u32 }}\nstatic CONFIG: Config = Config {{ limit: 3 }};\nfn main() {{ {body} }}\n"
         );
         let (ok, _, err) = run("errors", &src, &[]);
         assert!(!ok && err.contains(error), "{body}: {err}");
     }
+}
+
+/// `static mut`, used in `unsafe` code: read, assigned, changed through
+/// its fields, elements and methods, borrowed `&mut`, and set on first use
+/// like any `static`. As rustc's build prints it.
+#[test]
+fn static_mut_in_unsafe_code() {
+    let (ok, out, err) = run(
+        "static_mut",
+        r##"use std::collections::HashMap;
+
+static mut COUNTER: u32 = 0;
+static mut LOG: Vec<String> = Vec::new();
+static mut GRID: [u8; 4] = [0; 4];
+static mut NAMES: Option<HashMap<u32, String>> = None;
+
+#[derive(Debug, Clone, Copy)]
+struct Settings {
+    level: u8,
+    name: &'static str,
+}
+static mut SETTINGS: Settings = Settings { level: 1, name: "low" };
+
+fn bump() -> u32 {
+    unsafe {
+        COUNTER += 1;
+        COUNTER
+    }
+}
+
+unsafe fn record(s: &str) {
+    LOG.push(s.to_string());
+}
+
+fn name(id: u32) -> String {
+    unsafe {
+        let names = NAMES.get_or_insert_with(HashMap::new);
+        names.entry(id).or_insert_with(|| format!("#{id}")).clone()
+    }
+}
+
+fn main() {
+    for _ in 0..3 {
+        bump();
+    }
+    let c = unsafe { COUNTER };
+    println!("counter {c}");
+    unsafe {
+        record("a");
+        record("b");
+        GRID[2] = 7;
+        SETTINGS.level = 3;
+        SETTINGS.name = "high";
+        let g = &mut GRID;
+        g[0] = 1;
+    }
+    let n = unsafe { LOG.len() };
+    let g = unsafe { GRID };
+    let s = unsafe { SETTINGS };
+    println!("log {n} grid {:?} settings {:?}", g, s);
+    println!("{} {} {}", name(4), name(5), name(4));
+    let joined = unsafe { LOG.join(",") };
+    println!("{joined}");
+}
+"##,
+        &[],
+    );
+    assert!(ok, "{err}");
+    assert_eq!(
+        out,
+        "counter 3\nlog 2 grid [1, 0, 7, 0] settings Settings { level: 3, name: \"high\" }\n#4 #5 #4\na,b\n"
+    );
+}
+
+/// Using a `static mut`, or calling an `unsafe fn`, outside `unsafe` code
+/// is E0133, with rustc's message; inside an `unsafe` block, an `unsafe
+/// fn`'s body or a closure in an `unsafe` block, it isn't.
+#[test]
+fn static_mut_needs_unsafe() {
+    let prelude = "static mut N: u32 = 0;\nstatic mut V: Vec<u8> = Vec::new();\nstruct S;\nimpl S { unsafe fn m(&self) -> u32 { 1 } }\nunsafe fn get() -> u32 { N }\n";
+    for (body, error) in [
+        (
+            "N += 1;",
+            "use of mutable static is unsafe and requires unsafe function or block",
+        ),
+        (
+            "let x = N;",
+            "use of mutable static is unsafe and requires unsafe function or block",
+        ),
+        (
+            "V.push(1);",
+            "use of mutable static is unsafe and requires unsafe function or block",
+        ),
+        (
+            "let f = || N; unsafe { f(); }",
+            "use of mutable static is unsafe and requires unsafe function or block",
+        ),
+        (
+            "get();",
+            "call to unsafe function `get` is unsafe and requires unsafe function or block",
+        ),
+        (
+            "S.m();",
+            "call to unsafe function `S::m` is unsafe and requires unsafe function or block",
+        ),
+        (
+            "let v = unsafe { V };",
+            "cannot move out of static item `V`",
+        ),
+    ] {
+        let src = format!("{prelude}fn main() {{ {body} }}\n");
+        let (ok, _, err) = run("unsafe_errors", &src, &[]);
+        assert!(!ok && err.contains(error), "{body}: {err}");
+    }
+    let src = format!(
+        "{prelude}fn main() {{ unsafe {{ N += 1; V.push(2); let f = || N + V[0] as u32; println!(\"{{}} {{}} {{}}\", f(), get(), S.m()); }} }}\n"
+    );
+    let (ok, out, err) = run("unsafe_ok", &src, &[]);
+    assert!(ok, "{err}");
+    assert_eq!(out, "3 1 1\n");
 }

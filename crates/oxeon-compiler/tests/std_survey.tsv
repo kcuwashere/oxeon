@@ -220,3 +220,4 @@ sync	ok	use std::sync::mpsc; use std::thread;	let (tx, rx) = mpsc::channel(); fo
 sync	ok	use std::sync::OnceLock;	let o: OnceLock<i32> = OnceLock::new(); let _ = o.get_or_init(|| 1);
 sync	ok	use std::sync::atomic::{AtomicUsize, Ordering}; static NEXT: AtomicUsize = AtomicUsize::new(0);	let _ = NEXT.fetch_add(1, Ordering::SeqCst);
 sync	ok	use std::sync::Mutex; static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());	LOG.lock().unwrap().push(String::from("a"));
+sync	ok	static mut COUNT: u32 = 0; static mut LOG: Vec<String> = Vec::new();	unsafe { COUNT += 1; LOG.push(String::from("a")); let _ = COUNT + LOG.len() as u32; }

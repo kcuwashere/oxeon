@@ -374,6 +374,8 @@ impl<'a> Resolver<'a> {
             ItemKind::Static(s) => {
                 let decl = self.header(item.span, &item.attrs, s.name.span.end, true);
                 let def = self.new_def(DefKind::Static, &s.name, decl, doc, parent);
+                // `static mut`: used only in `unsafe` code.
+                self.out.defs[def.0 as usize].mutable = s.mutability == Mutability::Mut;
                 self.declare_in_module(module, Ns::Value, def);
             }
             ItemKind::TypeAlias(t) => {

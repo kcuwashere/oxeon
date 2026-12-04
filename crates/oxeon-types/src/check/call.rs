@@ -11,6 +11,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         receiver: Option<&Ty>,
         span: Span,
     ) -> Ty {
+        self.check_unsafe_call(def, span);
         // Explicit type arguments (`f::<T>`), and `Self` for `T::f(..)`,
         // are for this call only.
         let explicit = std::mem::take(&mut self.explicit_type_args);
@@ -265,6 +266,53 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         ret
+    }
+
+    /// An `unsafe fn` is called only in `unsafe` code (E0133), as in Rust.
+    fn check_unsafe_call(&mut self, def: DefId, span: Span) {
+        if self.unsafe_depth > 0 || !self.t.fns.get(&def).is_some_and(|f| f.sig.is_unsafe) {
+            return;
+        }
+        let d = self.t.res.def(def);
+        let name = match d.parent.map(|p| self.t.res.def(p)) {
+            Some(owner) if d.kind == DefKind::Method => format!("{}::{}", owner.name, d.name),
+            _ => d.name.clone(),
+        };
+        self.diagnostics.push(
+            Diagnostic::error(
+                format!("call to unsafe function `{name}` is unsafe and requires unsafe function or block"),
+                span,
+            )
+            .with_code("E0133")
+            .with_label(span, "call to unsafe function")
+            .with_note(
+                "consult the function's documentation for information on how to avoid undefined behavior",
+            ),
+        );
+    }
+
+    /// A `static mut` is used only in `unsafe` code (E0133), as in Rust.
+    pub(super) fn check_static_mut(&mut self, path: &ast::Path, span: Span) {
+        if self.unsafe_depth > 0 {
+            return;
+        }
+        let Some(def) = self.t.path_def(path) else {
+            return;
+        };
+        let d = self.t.res.def(def);
+        if d.kind == DefKind::Static && d.mutable {
+            self.diagnostics.push(
+                Diagnostic::error(
+                    "use of mutable static is unsafe and requires unsafe function or block",
+                    span,
+                )
+                .with_code("E0133")
+                .with_label(span, "use of mutable static")
+                .with_note(
+                    "mutable statics can be mutated by multiple threads: aliasing violations or data races will cause undefined behavior",
+                ),
+            );
+        }
     }
 
     pub(super) fn path_value(&mut self, path: &ast::Path) -> Ty {

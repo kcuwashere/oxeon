@@ -339,12 +339,13 @@ impl Builder<'_> {
     /// The place of the `static` `def` (of type `ty`): behind the reference
     /// to it [`Intrinsic::Static`] gives, so it can't be moved out of or
     /// changed but through what it holds (`NEXT.fetch_add(1, ..)`), as in
-    /// Rust.
+    /// Rust. A `static mut`'s is a `&mut`, so `unsafe` code changes it.
     pub(super) fn static_place(&mut self, def: DefId, ty: Ty) -> Place {
         // Named for the borrow checker's errors (`cannot move out of
         // `NAMES``): see `borrowck`'s `describe`.
         let name = format!("static {}", self.res.def(def).name);
-        let r = self.new_local_unscoped(Ty::Ref(false, Box::new(ty)), Some(name));
+        let mutable = self.res.def(def).mutable;
+        let r = self.new_local_unscoped(Ty::Ref(mutable, Box::new(ty)), Some(name));
         // (Set at each use, a loop's too: not a `let` binding.)
         self.locals[r.index()].mutable = true;
         let target = self.new_block();

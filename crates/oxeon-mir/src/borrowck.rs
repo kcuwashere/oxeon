@@ -337,6 +337,16 @@ impl Checker<'_> {
 
     // ---- Names -------------------------------------------------------------------
 
+    /// The name of the `static` a place is in, when the reference it's
+    /// behind is the static's own (`X.f`, not what a reference in `X`
+    /// points at).
+    fn static_item(&self, place: &Place) -> Option<String> {
+        let name = self.body.locals[place.local.index()].name.as_ref()?;
+        let name = name.strip_prefix("static ")?;
+        let (reference, _) = self.through_reference(place)?;
+        (reference.local == place.local && reference.projection.is_empty()).then(|| name.to_owned())
+    }
+
     /// How the user would write a place: `p.x`, `*r`, or `value` for a
     /// temporary.
     fn describe(&self, place: &Place) -> String {
@@ -591,7 +601,34 @@ impl Checker<'_> {
             }
             let what = self.describe(&a.place);
             if let Some((reference, ty)) = self.through_reference(&a.place) {
-                if let Ty::Ref(false, _) = ty {
+                if let Ty::Ref(false, _) = ty
+                    && let Some(item) = self.static_item(&a.place)
+                {
+                    // As rustc says it (E0594, E0596).
+                    let (message, code) = match (a.kind == AccessKind::Write, what == item) {
+                        (true, true) => (
+                            format!("cannot assign to immutable static item `{item}`"),
+                            "E0594",
+                        ),
+                        (true, false) => (
+                            format!(
+                                "cannot assign to `{what}`, as `{item}` is an immutable static item"
+                            ),
+                            "E0594",
+                        ),
+                        (false, true) => (
+                            format!("cannot borrow immutable static item `{item}` as mutable"),
+                            "E0596",
+                        ),
+                        (false, false) => (
+                            format!(
+                                "cannot borrow `{what}` as mutable, as `{item}` is an immutable static item"
+                            ),
+                            "E0596",
+                        ),
+                    };
+                    self.error(Diagnostic::error(message, a.span).with_code(code));
+                } else if let Ty::Ref(false, _) = ty {
                     let verb = if a.kind == AccessKind::Write {
                         "assign to"
                     } else {
@@ -769,7 +806,16 @@ impl Checker<'_> {
                             self.error(d);
                         }
                         if a.kind == AccessKind::Move {
-                            if report && self.through_reference(&a.place).is_some() {
+                            if report && let Some(item) = self.static_item(&a.place) {
+                                self.error(
+                                    Diagnostic::error(
+                                        format!("cannot move out of static item `{item}`"),
+                                        a.span,
+                                    )
+                                    .with_code("E0507")
+                                    .with_note("borrow it instead, or clone it"),
+                                );
+                            } else if report && self.through_reference(&a.place).is_some() {
                                 let what = self.describe(&a.place);
                                 self.error(
                                     Diagnostic::error(
