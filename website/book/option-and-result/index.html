@@ -209,7 +209,7 @@ true</code></pre>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>3 lives</code></pre>
 </figure>
-<p><code>std::process::exit(code)</code> ends a program at once with that status. In a mod, both are failures the game reports: a mod can&rsquo;t end the game.</p>
+<p><code>std::process::exit(code)</code> ends a program at once with that status. A mod can&rsquo;t end the game: it has no <code>std::process</code> (the compiler refuses it there).</p>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/enums-and-match/">&larr; 10. Enums and match</a><a href="/book/collections/">12. Collections &rarr;</a></nav>
       </div>

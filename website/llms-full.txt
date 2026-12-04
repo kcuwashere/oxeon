@@ -625,6 +625,7 @@ version = "0.1.0"            # optional
 description = "Rocks in space"
 authors = ["Ada"]
 license = "MIT OR Apache-2.0"
+kind = "program"             # or "mod": code a game loads, which can't reach the operating system
 
 [dependencies]
 physics = { path = "../physics" }
@@ -647,7 +648,7 @@ In the editor, a package is analyzed as a whole: errors in any of its files show
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
-Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)).
+A package with `kind = "mod"` is checked and built as a mod: naming the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks) in it is an error, as it is in the mods a game loads ([Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/)). Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)).
 
 ## Language syntax
 
@@ -1507,7 +1508,7 @@ let coin = rand::random_bool(0.5);
 
 ### Exiting
 
-`fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. In a mod, either is a failure the game reports.
+`fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. A mod can't end the game: `std::process` isn't available to mods ([Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/)).
 
 ### Defaults, `std::mem` and `Duration`
 
@@ -2244,7 +2245,7 @@ allow = ["log", "random"]   # only these; or: deny = ["random"]
 
 ### The operating system, for programs
 
-A program (never a mod) can reach the operating system through WASI, as far as its sandbox says. Each part is off unless granted:
+A program (never a mod) can reach the operating system through WASI, as far as its sandbox says. A mod is refused it when it's compiled: naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, standard input and output (`std::io::stdin`, `stdout`, `stderr`) or the clocks (`std::time::Instant`, `SystemTime`) in a mod is an error where it's first named ("`std::fs` isn't available to mods: they reach the game only through its systems"), and the runtime never gives a mod an OS function anyway. A mod gets the time from Bevy's `Time`, and `println!` writes to the game's log. Each part is off for a program unless granted:
 
 | Capability | What it gives |
 |---|---|
@@ -2742,6 +2743,9 @@ Merged, not yet released:
 - `static mut`, used in `unsafe` code: read it, assign to it, and change it through its fields, elements, methods and `&mut` (`unsafe { COUNT += 1; LOG.push(line); }`).
 - Using a `static mut`, or calling an `unsafe fn`, outside `unsafe` code is an error (E0133), with rustc's message.
 - Moving out of a `static` (E0507), and assigning to or borrowing `&mut` one that isn't `mut` (E0594, E0596), are reported with rustc's messages.
+- Mods are refused the operating system by the compiler, as the runtime already refused it: naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, `std::io::stdin`/`stdout`/`stderr` or `std::time::Instant`/`SystemTime` in a mod is an error where it's first named ("`std::fs` isn't available to mods: they reach the game only through its systems"). `println!`, `Duration`, `Path` as text and `std::io`'s traits stay.
+- `[package] kind = "mod"` checks and builds a package as a mod; the language server shows the same errors for it, and for a file with a game's bindings.
+- `oxeon_compiler::Options::target` (`Target::Program`, the default, or `Target::Mod`), which the Bevy plugin sets for mods; an ahead-of-time compiled mod that imports the operating system is refused when it's loaded.
 - `Rc`, `Arc`, `Ref`, `RefMut`, `MutexGuard`, `RwLockReadGuard` and `RwLockWriteGuard` print as what they point to, with the placeholder as written: a width, precision, sign, fill and alignment (`{:>8}`, `{:08.3}`, `{:+05}`, `{:*<6}`) and `{:#?}`'s pretty printing were ignored.
 
 ### 0.0.13 (VS Code extension 0.0.12)
@@ -4569,7 +4573,7 @@ fn main() -> Result<(), String> {
 3 lives
 ```
 
-`std::process::exit(code)` ends a program at once with that status. In a mod, both are failures the game reports: a mod can't end the game.
+`std::process::exit(code)` ends a program at once with that status. A mod can't end the game: it has no `std::process` (the compiler refuses it there).
 
 ## 12. Collections
 
@@ -5644,7 +5648,7 @@ $ oxeon run --deny random
 error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
-A program (never a mod) can also be granted parts of the operating system: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, directories to read or write with `std::fs`, and hosts to connect to with `std::net`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
+A mod never reaches the operating system: the compiler refuses a mod that names `std::fs`, `std::env`, `std::net`, threads, processes, standard input and output or the clocks, and the runtime gives mods none of it. A program can be granted parts of it: its command-line arguments (`args`), its input (`stdin`), the clock (`clock`), environment variables by name, directories to read or write with `std::fs`, and hosts to connect to with `std::net`. Each is off unless granted, in `Oxeon.toml` or with `oxeon run`'s options:
 
 ```sh
 oxeon run tool.ox --allow log,stdin,args --fs-read data -- data/in.txt

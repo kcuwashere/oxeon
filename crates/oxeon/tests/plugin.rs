@@ -1696,7 +1696,8 @@ fn a_mod_catches_its_own_panic() {
     assert!(logs.iter().any(|(_, t)| t == "guard dropped"), "{logs:?}");
 }
 
-/// `std::process::exit` in a mod is a failure: a mod can't end the game.
+/// `std::process::exit` in a mod: a mod can't end the game, and the
+/// compiler refuses it (the runtime would make it a failure).
 #[test]
 fn a_mod_cant_exit_the_game() {
     let mut app = game("tests");
@@ -1705,14 +1706,15 @@ fn a_mod_cant_exit_the_game() {
         "fn quit() { std::process::exit(0); }\n\
          pub fn plugin(app: &mut App) { app.add_systems(Update, quit); }",
     );
-    let seen = failures(&mut app, 3);
-    assert_eq!(seen, [("quit".to_owned(), FailureAction::DisableMod)]);
-    let status = app.world().resource::<ModStatus>();
-    let health = status.get("playground/heal.ox").expect("loaded");
-    assert_eq!(
-        health.failures[0].error,
-        "a mod can't end the game: it called `std::process::exit(0)`"
-    );
+    match &next_reports(&mut app)[..] {
+        [ModReport::CompileFailed { errors, .. }] => {
+            assert!(
+                errors[0].contains("`std::process` isn't available to mods"),
+                "{errors:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// A mod's systems are ordered as Bevy orders them: `.chain()`, `.before`
@@ -2016,4 +2018,27 @@ fn precompiled_mods_run() {
     app.update();
     assert!((health(&app, e) - before - 0.2).abs() < 1e-4);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A mod that names the operating system (`std::env` here) doesn't
+/// compile: the compiler refuses it where it's named, before the runtime
+/// would refuse the module.
+#[test]
+fn mods_are_refused_the_operating_system() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "fn heal(mut q: Query<&mut Health>) {\n    let bonus = std::env::var(\"BONUS\").map(|v| v.len()).unwrap_or(0);\n    for mut h in &mut q { h.0 += bonus as f32; }\n}\npub fn plugin(app: &mut App) { app.add_systems(Update, heal); }",
+    );
+    match &next_reports(&mut app)[..] {
+        [ModReport::CompileFailed { errors, .. }] => {
+            assert!(
+                errors[0].contains(
+                    "`std::env` isn't available to mods: they reach the game only through its systems"
+                ),
+                "{errors:?}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
 }

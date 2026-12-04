@@ -558,21 +558,24 @@ fn compile_mods(
                 .get_path(id)
                 .map_or_else(|| "mod".to_owned(), |p| p.to_string()),
         };
+        // A mod: it reaches the game, never the operating system.
         let options = oxeon_compiler::Options {
             file: Some(path.clone()),
+            target: oxeon_compiler::Target::Mod,
             ..Default::default()
         };
         // A module compiled ahead of time: its metadata, for this game's
         // bindings; otherwise, the source compiled.
         let result = match &source.module {
-            Some(module) => {
-                oxeon_compiler::metadata::load(module, &bindings.prelude).map_err(|e| {
+            Some(module) => match oxeon_compiler::sandbox::refuse_os_imports(module) {
+                Some(refused) => Err(vec![refused]),
+                None => oxeon_compiler::metadata::load(module, &bindings.prelude).map_err(|e| {
                     vec![oxeon_compiler::Diagnostic::error(
                         e,
                         oxeon_compiler::Span::default(),
                     )]
-                })
-            }
+                }),
+            },
             None => {
                 oxeon_compiler::compile_with_options(&source.source, &bindings.prelude, &options)
             }

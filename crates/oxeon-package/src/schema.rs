@@ -51,6 +51,11 @@ pub const TABLES: &[Table] = &[
                 snippet: "\"$1\"",
             },
             Key {
+                name: "kind",
+                doc: "What it's compiled as: `\"program\"` (the default) or `\"mod\"`, code a game loads, which can't reach the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clock).",
+                snippet: "\"$1\"",
+            },
+            Key {
                 name: "experimental",
                 doc: "Experimental features its code uses, as `#![feature(..)]` enables them. They also apply to the programs that depend on it.",
                 snippet: "[\"$1\"]",

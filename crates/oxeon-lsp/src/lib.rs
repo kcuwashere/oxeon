@@ -221,6 +221,9 @@ struct Document {
     /// The program of several files the document is part of, if it is:
     /// then that's what's analyzed.
     view: Option<program::View>,
+    /// On its own: a game's mod (its bindings were found), which can't
+    /// reach the operating system, or a program.
+    target: oxeon_compiler::Target,
 }
 
 /// The name of the file a game writes its bindings to (see
@@ -234,6 +237,7 @@ impl Document {
             text,
             full: String::new(),
             view: None,
+            target: oxeon_compiler::Target::Program,
         };
         doc.update(uri, bindings);
         doc
@@ -241,14 +245,20 @@ impl Document {
 
     /// Recomputes `full` after the text (or the bindings) changed.
     fn update(&mut self, uri: &Uri, bindings: Option<&str>) {
-        self.full = format!("{}\n{}", self.text, prelude_for(uri, bindings));
+        let (prelude, game) = prelude_for(uri, bindings);
+        self.full = format!("{}\n{prelude}", self.text);
+        self.target = if game {
+            oxeon_compiler::Target::Mod
+        } else {
+            oxeon_compiler::Target::Program
+        };
     }
 
     /// Its analysis: `analyses`' of the same text, if it has one.
     fn analysis(&self, analyses: &Analyses) -> Analysis<'_> {
         match &self.view {
             Some(v) => Analysis::of(
-                analyses.of(&v.full, v.own_len, &v.experimental),
+                analyses.of(&v.full, v.own_len, &v.experimental, v.target),
                 &v.full,
                 v.start,
                 self.text.len() as u32,
@@ -258,7 +268,7 @@ impl Document {
             None => {
                 let len = self.text.len() as u32;
                 Analysis::of(
-                    analyses.of(&self.full, len, &[]),
+                    analyses.of(&self.full, len, &[], self.target),
                     &self.full,
                     0,
                     len,
@@ -293,6 +303,7 @@ struct KeptAnalysis {
     /// The program's own length, before the prelude.
     own_len: u32,
     experimental: Vec<String>,
+    target: oxeon_compiler::Target,
     analyzed: Rc<Analyzed>,
 }
 
@@ -301,10 +312,19 @@ impl Analyses {
     const KEPT: usize = 4;
 
     /// What analyzing `text` gives, analyzed now if it isn't kept.
-    fn of(&self, text: &str, own_len: u32, experimental: &[String]) -> Rc<Analyzed> {
+    fn of(
+        &self,
+        text: &str,
+        own_len: u32,
+        experimental: &[String],
+        target: oxeon_compiler::Target,
+    ) -> Rc<Analyzed> {
         let mut recent = self.recent.borrow_mut();
         let found = recent.iter().position(|k| {
-            k.own_len == own_len && k.experimental.as_slice() == experimental && k.text == text
+            k.own_len == own_len
+                && k.target == target
+                && k.experimental.as_slice() == experimental
+                && k.text == text
         });
         let entry = match found {
             Some(i) => recent.remove(i),
@@ -312,7 +332,8 @@ impl Analyses {
                 text: text.to_owned(),
                 own_len,
                 experimental: experimental.to_vec(),
-                analyzed: Rc::new(Analyzed::new(text, own_len, experimental)),
+                target,
+                analyzed: Rc::new(Analyzed::new(text, own_len, experimental, target)),
             },
         };
         let analyzed = entry.analyzed.clone();
@@ -326,21 +347,25 @@ impl Analyses {
 
 /// What a mod is compiled with: the language's prelude, Bevy's types, and
 /// the game's bindings: `bindings` if given, or a bindings file if one is
-/// found.
-fn prelude_for(uri: &Uri, bindings: Option<&str>) -> String {
+/// found. And whether there were the game's bindings: then the file is a
+/// game's mod.
+fn prelude_for(uri: &Uri, bindings: Option<&str>) -> (String, bool) {
     let mut prelude = format!(
         "{}{}",
         oxeon_types::prelude::core_prelude(),
         oxeon_types::prelude::bevy_prelude()
     );
+    let mut game = true;
     if let Some(bindings) = bindings {
         prelude.push_str(bindings);
     } else if let Some(path) = file_path(uri)
         && let Some(bindings) = game_bindings(&path)
     {
         prelude.push_str(&bindings);
+    } else {
+        game = false;
     }
-    prelude
+    (prelude, game)
 }
 
 /// The game's bindings for the mod at `path`: the bindings file the game
@@ -1787,6 +1812,40 @@ mod tests {
         assert_eq!(shutdown[0]["id"], 3);
         // Not JSON-RPC: ignored.
         assert!(server.handle_json("not json").is_empty());
+    }
+
+    /// A game's mod (one with the game's bindings) is shown the compiler's
+    /// refusal of the operating system as you type; a file without them
+    /// isn't a mod, and isn't.
+    #[test]
+    fn mods_are_shown_the_operating_system_refused() {
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let open = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": "inmemory://playground/mods/env.ox", "languageId": "oxeon", "version": 1,
+                "text": "fn f() -> usize { std::env::var(\"HOME\").map(|v| v.len()).unwrap_or(0) }"
+            }}}),
+        );
+        assert_eq!(diagnostics(&open), Vec::<String>::new());
+        let bound = send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "oxeon/setBindings", "params": {
+                "text": "pub struct Ship { pub speed: f32 }"
+            }}),
+        );
+        let errors = diagnostics(&bound);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(
+            errors[0].starts_with(
+                "`std::env` isn't available to mods: they reach the game only through its systems"
+            ),
+            "{errors:?}"
+        );
     }
 
     /// `textDocument/formatting`: small whitespace edits, or none for a file
