@@ -169,6 +169,7 @@ fmt	ok		let _ = format!("{:08.3} {:+} {:#x} {:#b} {:e}", 1.5, 2, 255, 5, 1500.0)
 fmt	ok		let w = 5; let _ = format!("{:w$}", 1);
 fmt	ok		let _ = format!("{:?}", (1, "a", [1, 2], Some(3)));
 fmt	ok		let _ = format!("{:#?}", vec![1]);
+fmt	ok	use std::fmt::Display;	let v: Vec<Box<dyn Display>> = vec![Box::new(1), Box::new("a")]; let _ = v.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",");
 ops	ok		let r = 1..5; let _ = r.contains(&3) && !r.is_empty();
 ops	ok		let r = 1..=5; let _ = (*r.start(), *r.end());
 ops	ok		let _ = (0..10).len();

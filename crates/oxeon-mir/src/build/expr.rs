@@ -717,6 +717,46 @@ impl Builder<'_> {
                 self.fmt_text(&place, &rty, false, &format::Spec::default())?
                     .ok_or_else(|| "calls `to_string` on a type without `Display`".to_owned())
             }
+            // `a.eq(&b)`, `a.lt(&b)`: the comparison.
+            ExprKind::MethodCall { receiver, args, .. }
+                if self.types.builtin_ops.contains_key(&e.span) =>
+            {
+                let op = self.types.builtin_ops[&e.span];
+                let mut a = self.place_or_temp(receiver)?;
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty.clone()
+                    && !matches!(*inner, Ty::Str | Ty::Slice(_))
+                {
+                    a.projection.push(Projection::Deref);
+                    rty = *inner;
+                }
+                // `&b` (or `&&b`, ..): down to the same type as `a`.
+                let other = self.expr(&args[0])?;
+                let mut other_ty = self.ty(&args[0])?;
+                let mut b = Place::local(self.temp_of(other_ty.clone(), other));
+                while other_ty != rty {
+                    let Ty::Ref(_, inner) = other_ty else { break };
+                    b.projection.push(Projection::Deref);
+                    other_ty = *inner;
+                }
+                if Self::is_scalar(&rty) {
+                    return Ok(self.rvalue_temp(
+                        Ty::Bool,
+                        Rvalue::Binary(op, Operand::Copy(a), Operand::Copy(b)),
+                    ));
+                }
+                if matches!(op, BinaryOp::Eq | BinaryOp::Ne) {
+                    let eq = self.eq_places(a, b, &rty)?;
+                    return Ok(if op == BinaryOp::Ne {
+                        self.rvalue_temp(Ty::Bool, Rvalue::Unary(UnaryOp::Not, eq))
+                    } else {
+                        eq
+                    });
+                }
+                let c = self.cmp_places(a, b, &rty)?;
+                let zero = Self::int_const(Ty::Int(IntTy::I32), 0);
+                Ok(self.rvalue_temp(Ty::Bool, Rvalue::Binary(op, c, zero)))
+            }
             // `a.cmp(&b)`, `a.partial_cmp(&b)`: as `<` compares.
             ExprKind::MethodCall { receiver, args, .. }
                 if self.types.builtin_cmps.contains_key(&e.span) =>

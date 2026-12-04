@@ -468,7 +468,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // makes method calls.
                 if matches!(
                     method.name.as_str(),
-                    "to_string" | "clone" | "cmp" | "partial_cmp" | "max" | "min" | "clamp"
+                    "to_string"
+                        | "clone"
+                        | "cmp"
+                        | "partial_cmp"
+                        | "max"
+                        | "min"
+                        | "clamp"
+                        | "eq"
+                        | "ne"
+                        | "lt"
+                        | "le"
+                        | "gt"
+                        | "ge"
                 ) && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
                 {
                     match self.vars[v as usize].0 {
@@ -912,6 +924,34 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             error.clone(),
                         ));
                         Ty::Adt(result, vec![target, error])
+                    }
+                    // `a.eq(&b)`, `a.lt(&b)` and the like (`PartialEq`'s and
+                    // `PartialOrd`'s): the comparison, `a == b`, `a < b`.
+                    None if matches!(
+                        method.name.as_str(),
+                        "eq" | "ne" | "lt" | "le" | "gt" | "ge"
+                    ) && args.len() == 1 =>
+                    {
+                        use oxeon_syntax::ast::BinaryOp as B;
+                        let op = match method.name.as_str() {
+                            "eq" => B::Eq,
+                            "ne" => B::Ne,
+                            "lt" => B::Lt,
+                            "le" => B::Le,
+                            "gt" => B::Gt,
+                            _ => B::Ge,
+                        };
+                        let want = match self.shallow(&recv) {
+                            Ty::Ref(_, inner) => Ty::Ref(false, inner),
+                            _ => Ty::Ref(false, Box::new(base.clone())),
+                        };
+                        let t = self.expr(&args[0]);
+                        self.coerce(&t, &want, args[0].span);
+                        if !matches!(op, B::Eq | B::Ne) {
+                            self.cmp_checks.push((method.span, base.clone(), true));
+                        }
+                        self.builtin_ops.push((e.span, op));
+                        Ty::Bool
                     }
                     // `a.cmp(&b)` and `a.partial_cmp(&b)`: as `<` compares.
                     None if matches!(method.name.as_str(), "cmp" | "partial_cmp")

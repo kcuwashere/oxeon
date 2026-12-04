@@ -387,3 +387,50 @@ fn main() {
         "[1, 2] 5 a 5x true Less 11 true P(7, \"z\") [\"a\", \"b\"]\n"
     );
 }
+
+/// `dyn Display` and `dyn Debug`, of any type that prints (numbers, text,
+/// `Vec`s, types with their own `fmt`), boxed in a `Vec` too, with the
+/// placeholder's width; `to_string()` on one; and `eq`, `ne`, `lt`, `le`,
+/// `gt` and `ge` as methods. None of them compiled. Also Rust, printing
+/// what rustc's build prints.
+#[test]
+fn dyn_display_and_comparison_methods() {
+    assert_eq!(
+        run(r#"use std::fmt::{self, Debug, Display};
+
+struct P;
+impl Display for P {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.pad("p")
+    }
+}
+#[derive(Debug)]
+struct Q {
+    n: u8,
+}
+
+fn show(items: &[Box<dyn Display>]) -> String {
+    items.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(",")
+}
+
+fn main() {
+    let d: &dyn Display = &5;
+    let s: &dyn Display = &"text";
+    let owned: &dyn Display = &String::from("owned");
+    let p: &dyn Display = &P;
+    println!("[{}] [{:>6}] [{}] [{:<4}]", d, s, owned, p);
+    let v: Vec<Box<dyn Display>> = vec![Box::new(P), Box::new(3), Box::new(2.5), Box::new('c'), Box::new(true)];
+    for x in &v {
+        print!("{} ", x);
+    }
+    println!();
+    println!("{}", show(&v));
+    let dbg: Vec<Box<dyn Debug>> = vec![Box::new(vec![1, 2]), Box::new(Q { n: 4 }), Box::new("q")];
+    println!("{:?}", dbg.iter().map(|x| format!("{:?}", x)).collect::<Vec<_>>());
+    println!("{} {}", d.to_string(), ToString::to_string(d));
+    println!("{} {} {} {}", 1.ne(&2), 3.lt(&4), 5u8.ge(&5), 'a'.gt(&'b'));
+}
+"#),
+        "[5] [  text] [owned] [p   ]\np 3 2.5 c true \np,3,2.5,c,true\n[\"[1, 2]\", \"Q { n: 4 }\", \"\\\"q\\\"\"]\n5 5\ntrue true true false\n"
+    );
+}

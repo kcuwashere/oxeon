@@ -538,6 +538,9 @@ pub struct TypeckResults {
     /// without such a method of its own (numbers, text, types that derive
     /// `Ord` or `PartialOrd`), by the call's span: compared as `<` compares.
     pub builtin_cmps: HashMap<Span, bool>,
+    /// `a.eq(&b)`, `a.lt(&b)` and the like for a type without such a method
+    /// of its own, by the call's span: the comparison (`a == b`, `a < b`).
+    pub builtin_ops: HashMap<Span, oxeon_syntax::ast::BinaryOp>,
     /// Calls of `T::from(x)` for a type with several `From` impls, by the
     /// call's span: the impl's `from` that takes `x`'s type. Its type
     /// arguments are in [`TypeckResults::call_type_args`].
@@ -1220,6 +1223,7 @@ struct FnCx<'t, 'a> {
     clones: Vec<Span>,
     display_strings: Vec<Span>,
     builtin_cmps: Vec<(Span, bool)>,
+    builtin_ops: Vec<(Span, oxeon_syntax::ast::BinaryOp)>,
     call_overrides: Vec<(Span, DefId)>,
     for_iter_methods: Vec<(Span, DefId, Vec<Ty>, Ty)>,
     /// A `HashMap`'s or `HashSet`'s key type, used at this method call: it

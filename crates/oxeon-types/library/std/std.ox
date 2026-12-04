@@ -215,6 +215,13 @@ pub mod std {
         #[lang = "display"]
         pub trait Display {
             fn fmt(&self, f: &mut Formatter) -> Result;
+
+            /// Its text, for printing a `dyn Display` and its `to_string`.
+            /// (Not Rust's: Oxeon's method tables can't hold its built-in
+            /// formatting.)
+            fn __display(&self) -> crate::String {
+                format!("{}", self)
+            }
         }
 
         /// How a type prints with `{:?}`, when `#[derive(Debug)]` isn't what
@@ -222,6 +229,11 @@ pub mod std {
         #[lang = "debug"]
         pub trait Debug {
             fn fmt(&self, f: &mut Formatter) -> Result;
+
+            /// Its `{:?}` text, for printing a `dyn Debug`.
+            fn __debug(&self) -> crate::String {
+                format!("{:?}", self)
+            }
         }
     }
 

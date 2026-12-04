@@ -21,7 +21,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.mismatch(&Ty::Dyn(tr, args.clone(), auto), &inner, span);
             }
         }
-        if let Ty::Adt(d, _) = inner {
+        // `dyn Display` (`dyn Debug`): what prints with `{}` (`{:?}`), whose
+        // formatting may be the compiler's (`Vec`'s `Debug`).
+        let printable = [
+            (LangItem::Display, format::Kind::Display),
+            (LangItem::Debug, format::Kind::Debug),
+        ]
+        .into_iter()
+        .any(|(item, kind)| {
+            self.t.res.lang(item) == Some(tr) && self.t.printable(&inner, kind).is_ok()
+        });
+        if let Ty::Adt(d, _) = inner
+            && !printable
+        {
             // Its own impl, or a blanket one (`impl<T: 'static> Any for T`).
             if !self.implements(&inner, tr, 0) {
                 let ty = self.t.res.def(d).name.clone();

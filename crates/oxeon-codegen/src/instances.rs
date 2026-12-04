@@ -204,7 +204,32 @@ impl Instances<'_> {
         let methods = self.traits.get(&trait_def).cloned().unwrap_or_default();
         // Slot 0: what drops a boxed one (`DYN_DROP`); the methods follow.
         let mut slots = vec![self.dyn_drop(ty)?];
-        for m in methods {
+        // `dyn Display` (`dyn Debug`) of a type the compiler formats (a
+        // number, `Vec`'s `Debug`): no `fmt` to put in the table. Printing a
+        // `dyn` goes through `__display` (`__debug`), which the table holds;
+        // its slot stands in for `fmt`, which nothing calls through a `dyn`.
+        let text_trait = [oxeon_types::LangItem::Display, oxeon_types::LangItem::Debug]
+            .into_iter()
+            .any(|item| self.res.lang(item) == Some(trait_def));
+        let text_slot = |me: &mut Self| -> Result<Option<u32>> {
+            let Some(text) = methods
+                .iter()
+                .find(|m| matches!(me.res.def(**m).name.as_str(), "__display" | "__debug"))
+            else {
+                return Ok(None);
+            };
+            Ok(Some(me.callee(*text, std::slice::from_ref(ty), None)?))
+        };
+        for &m in &methods {
+            let (runs, _) = self.resolve_trait_method(m, std::slice::from_ref(ty));
+            if text_trait
+                && runs == m
+                && self.res.def(m).name == "fmt"
+                && let Some(slot) = text_slot(self)?
+            {
+                slots.push(slot);
+                continue;
+            }
             // Object safety: called through a pointer, a method must take
             // `self` by reference. Look at the method that runs (the type's,
             // or the trait's default): a declaration has no typed `self`.
