@@ -174,7 +174,7 @@ impl Parser<'_> {
     }
 
     /// `<T as Trait>::Name`
-    fn qualified_path_ty(&mut self) -> Option<TyKind> {
+    pub(crate) fn qualified_path_ty(&mut self) -> Option<TyKind> {
         self.expect_split(T::Lt)?;
         let self_ty = Box::new(self.ty()?);
         let trait_ref = if self.eat(T::As) {

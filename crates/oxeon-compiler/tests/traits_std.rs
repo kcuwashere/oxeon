@@ -245,3 +245,38 @@ fn comparing_without_the_traits_is_an_error() {
         ["`S` doesn't implement `Display`"]
     );
 }
+
+/// Qualified paths in expressions: `<Sq as Shape>::sides()`,
+/// `<u8 as Default>::default()`, `<Vec<u8>>::new()`, `<T as Shape>::f` in
+/// generic code, and a trait's default method called by the type's name.
+#[test]
+fn qualified_paths() {
+    assert_eq!(
+        run(r#"trait Shape {
+    fn sides() -> u32;
+    fn name(&self) -> String { String::from("shape") }
+}
+struct Sq;
+impl Shape for Sq {
+    fn sides() -> u32 { 4 }
+}
+impl Default for Sq {
+    fn default() -> Sq { Sq }
+}
+
+fn total<T: Shape>() -> u32 { <T as Shape>::sides() * 2 }
+
+fn main() {
+    let a = <u8 as Default>::default();
+    let v = <Vec<u8>>::new();
+    let s = <Sq as Shape>::sides();
+    let n = <Sq as Shape>::name(&Sq);
+    let d: Sq = <Sq as Default>::default();
+    let parsed = <i64 as std::str::FromStr>::from_str("42").unwrap();
+    println!("{} {} {} {} {} {} {}", a, v.len(), s, n, total::<Sq>(), parsed, <Sq as Shape>::name(&d));
+}
+"#),
+        r#"0 0 4 shape 8 42 shape
+"#
+    );
+}

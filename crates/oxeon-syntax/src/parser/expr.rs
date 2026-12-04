@@ -697,6 +697,33 @@ impl Parser<'_> {
                     label: self.opt_lifetime(),
                 }
             }
+            // `<Sq as Shape>::sides()`, `<Vec<u8>>::new()`: the type's own
+            // path, with what follows it (the impl for the type is found by
+            // the name, as for `Sq::sides()`).
+            Some(T::Lt) => {
+                let Some(TyKind::QualifiedPath { self_ty, rest, .. }) = self.qualified_path_ty()
+                else {
+                    return None;
+                };
+                match self_ty.kind {
+                    TyKind::Path(p) => {
+                        let mut segments = p.segments;
+                        segments.extend(rest);
+                        ExprKind::Path(Path {
+                            global: p.global,
+                            segments,
+                            span: self.span_from(start),
+                        })
+                    }
+                    _ => {
+                        self.error(
+                            "a qualified path on a type that isn't a name (`<&T as Trait>::f`) isn't supported yet",
+                            self.span_from(start),
+                        );
+                        return None;
+                    }
+                }
+            }
             _ if self.at_path_start() => {
                 let path = self.path(PathMode::Expr)?;
                 if self.at(T::Not)

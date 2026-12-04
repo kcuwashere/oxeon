@@ -1338,7 +1338,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 217 everyday uses of Rust's standard library, **216 work** today. The test suite checks each one, so this table is always current:
+Of 217 everyday uses of Rust's standard library, **217 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1354,7 +1354,7 @@ Of 217 everyday uses of Rust's standard library, **216 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
-| `Default` and other traits | 16 of 17 |
+| `Default` and other traits | 17 of 17 |
 | `std::time` | 2 of 2 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2732,6 +2732,7 @@ Merged, not yet released:
 - `HashSet::into_iter`: `set.into_iter().collect()` and `for x in set` give its values.
 - `RwLock`'s read and write guards print what they guard with `{}` (`println!("{}", lock.read().unwrap())`), as `MutexGuard`, `Ref` and `RefMut` do.
 - `x.clone()` on a guard clones what it guards, as in Rust: `cell.borrow().clone()` gives the `String`, `m.lock().unwrap().clone()` the value.
+- Qualified paths in expressions: `<Sq as Shape>::sides()`, `<u8 as Default>::default()`, `<Vec<u8>>::new()`, `<T as Trait>::f` in generic code; and a trait's default method called by the type's name (`Sq::name(&sq)`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

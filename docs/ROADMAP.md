@@ -249,7 +249,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Vec`'s elements dropped with it (`IntoIter`, `drain`, `truncate` and the rest dropping exactly what they don't hand out), and with it `VecDeque`'s and `BTreeMap`'s; `v[i] = x` and `*r = x` drop the old value
 - [x] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
 - [x] A 1 MiB stack, as Rust's on wasm32 (it was 64 KiB, so a `[u64; 4096]` overflowed it), and an overflow named as one (not an out-of-bounds access) and undone for the host's next call
-- [ ] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`)
+- [x] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`), on a type that's a name; a trait's default method by the type's name (`Sq::name(&sq)`)
 - [ ] Arrays of more than 65536 elements (`[u8; 100_000]`): an array is laid out element by element
 - [x] `Rc` and `Arc` freeing their block with the last reference, and `Weak` (which keeps the block, not the value)
 - [x] `Send` and `Sync` in the type checker: auto traits computed from what a type holds (closures' captures, `dyn Trait + Send`, `unsafe impl`, negative impls in the library), with rustc's E0277 messages

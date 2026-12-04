@@ -57,7 +57,6 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 - **The outside world:** TLS (the network is TCP both ways and UDP, without it), and processes (STD.md's OS layer).
 - **Language gaps** programs hit (STD.md step 10):
-  - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
   - `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
 - **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
