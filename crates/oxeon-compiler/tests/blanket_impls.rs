@@ -132,7 +132,8 @@ fn main() {
 }
 
 /// A trait implemented for tuples (`impl ToSocketAddrs for (&str, u16)`),
-/// called through a bound.
+/// called through a bound and on a tuple directly (whose literals take the
+/// impl's types, as in Rust).
 #[test]
 fn impls_for_tuples() {
     let out = run(r#"
@@ -160,7 +161,13 @@ fn main() {
     let port: u16 = 80;
     println!("{}", show(("example.com", port)));
     println!("{}", show((7u8, true, 'x')));
+    let t = ("localhost", 8080);
+    println!("{} {}", t.describe(), (1, false, 'y').describe());
 }
 "#);
-    assert_eq!(out, "example.com:80\n7 true x\n");
+    assert_eq!(out, "example.com:80\n7 true x\nlocalhost:8080 1 false y\n");
+    assert_eq!(
+        errors("fn main() { let t = (1, 2); t.nope(); }"),
+        ["no method named `nope` found for `(_, _)`"]
+    );
 }

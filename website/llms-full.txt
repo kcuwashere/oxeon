@@ -2646,6 +2646,7 @@ Merged, not yet released:
 - `v[w[0]] = x` only reads `w`: an index was borrowed mutably along with the place it picks, so `w` had to be `mut` and couldn't be behind a `&`.
 - `oxeon check` checks the `#[cfg(test)]` code and the `#[test]` functions too, as `cargo check --all-targets` does, for a file or a package.
 - A test that can't be one (`fn t(x: i32)`) no longer hides the program's other errors: they're reported with it.
+- A trait's method can be called on a tuple directly (`("localhost", 8080).describe()` with `impl Describe for (&str, u16)`), and its literals take the impl's types, as in Rust. A method a tuple doesn't have is an error (E0599) instead of a note that the function isn't compiled.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
