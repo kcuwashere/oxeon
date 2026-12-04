@@ -469,7 +469,7 @@ fn logged_values_must_be_printable() {
              info!(\"{:?}\", ff);\n\
              info!(\"{:?}\", g);\n\
              info!(\"{}\", 1u128);\n\
-             info!(\"{:x}\", 1u128);\n\
+             info!(\"{:e}\", 1u128);\n\
              info!(\"{}\", \"text\");\n\
          }",
     );
@@ -483,7 +483,7 @@ fn logged_values_must_be_printable() {
             "`E` doesn't implement `Display`",
             "`F` doesn't implement `Debug`",
             "`Hidden` doesn't implement `Debug`",
-            "formatting 128-bit integers in hexadecimal, octal or binary isn't supported yet",
+            "formatting 128-bit integers with `{:e}` isn't supported yet",
         ]
     );
 }

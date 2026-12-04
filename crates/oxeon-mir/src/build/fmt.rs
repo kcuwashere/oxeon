@@ -1334,21 +1334,49 @@ impl Builder<'_> {
         debug: bool,
         spec: &format::Spec,
     ) -> Result<Option<Operand>> {
-        let trait_ = self.res.lang(if debug {
-            LangItem::Debug
-        } else {
-            LangItem::Display
-        });
-        let Some(fmt) = oxeon_types::fmt_method(&self.types.trait_impls, trait_, ty) else {
-            return Ok(None);
+        // `{:x}` (`{:X}`, `{:o}`, `{:b}`) on a 128-bit integer: the
+        // library's `__u128_fmt_radix` (`__i128_`), with the base.
+        let radix = match (ty, spec.kind) {
+            (Ty::Int(IntTy::I128 | IntTy::U128), format::Kind::LowerHex) => Some((16, false)),
+            (Ty::Int(IntTy::I128 | IntTy::U128), format::Kind::UpperHex) => Some((16, true)),
+            (Ty::Int(IntTy::I128 | IntTy::U128), format::Kind::Octal) => Some((8, false)),
+            (Ty::Int(IntTy::I128 | IntTy::U128), format::Kind::Binary) => Some((2, false)),
+            _ => None,
         };
-        let imp = self
-            .types
-            .trait_impls
-            .iter()
-            .find(|i| i.methods.iter().any(|(_, m)| *m == fmt))
-            .expect("the impl of its method");
-        let type_args = Self::impl_type_args(imp, ty);
+        let (fmt, type_args) = match radix {
+            Some(_) => {
+                let name = if matches!(ty, Ty::Int(IntTy::I128)) {
+                    "__i128_fmt_radix"
+                } else {
+                    "__u128_fmt_radix"
+                };
+                let def = self
+                    .res
+                    .defs
+                    .iter()
+                    .position(|d| d.name == name && d.kind == DefKind::Method)
+                    .map(|i| DefId(i as u32))
+                    .ok_or_else(|| format!("formats with `{name}`, which is missing"))?;
+                (def, Vec::new())
+            }
+            None => {
+                let trait_ = self.res.lang(if debug {
+                    LangItem::Debug
+                } else {
+                    LangItem::Display
+                });
+                let Some(fmt) = oxeon_types::fmt_method(&self.types.trait_impls, trait_, ty) else {
+                    return Ok(None);
+                };
+                let imp = self
+                    .types
+                    .trait_impls
+                    .iter()
+                    .find(|i| i.methods.iter().any(|(_, m)| *m == fmt))
+                    .expect("the impl of its method");
+                (fmt, Self::impl_type_args(imp, ty))
+            }
+        };
         let formatter = self.lang(LangItem::Formatter, "fmt::Formatter")?;
         let f_ty = Ty::Adt(formatter, Vec::new());
         // The placeholder's spec, for `f.width()`, `f.pad(..)` and the like.
@@ -1391,7 +1419,12 @@ impl Builder<'_> {
         // Its own `write!`s are messages of their own: what the message being
         // formatted has sent so far waits meanwhile.
         self.host_call(HostFn::LogSave, Vec::new(), Ty::Unit);
-        self.call_with(fmt, type_args, vec![v_ref, f_ref], result_ty);
+        let mut args = vec![v_ref, f_ref];
+        if let Some((base, upper)) = radix {
+            args.push(Self::int_const(Ty::Int(IntTy::U32), base));
+            args.push(Self::int_const(Ty::Bool, u128::from(upper)));
+        }
+        self.call_with(fmt, type_args, args, result_ty);
         self.host_call(HostFn::LogRestore, Vec::new(), Ty::Unit);
         let into_text = self.method_of(formatter, "into_text")?;
         let string_def = self
