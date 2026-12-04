@@ -262,6 +262,37 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     callee = self.shallow(inner);
                 }
                 match callee {
+                    // `HashMap::from([(1, "a")])`: the collection's `from`
+                    // of a `Vec`, given the array's elements moved into one
+                    // (Rust's `From<[T; N]>`).
+                    Ty::FnDef(def, _)
+                        if args.len() == 1
+                            && self.t.res.def(def).name == "from"
+                            && self.t.res.def(def).kind == DefKind::Method
+                            && self.t.res.def(def).parent.is_some_and(|o| {
+                                matches!(
+                                    self.t.res.def(o).name.as_str(),
+                                    "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet"
+                                )
+                            }) =>
+                    {
+                        let arg = self.expr(&args[0]);
+                        let Some((params, ret, _, generics)) = self.t.signature(def) else {
+                            return Ty::Unknown;
+                        };
+                        let map = self.instantiate(&generics);
+                        let param = params.first().map_or(Ty::Unknown, |p| p.subst(&map));
+                        match (self.shallow(&arg), self.t.vec_def) {
+                            (Ty::Array(elem, _), Some(v)) => {
+                                self.coerce(&Ty::Adt(v, vec![*elem]), &param, args[0].span);
+                                self.array_into_vec.push(args[0].span);
+                            }
+                            _ => self.coerce(&arg, &param, args[0].span),
+                        }
+                        self.call_type_args
+                            .push((e.span, generics.iter().map(|g| map[g].clone()).collect()));
+                        ret.subst(&map)
+                    }
                     // `i64::from(x)`, `AppError::from(e)`: the type's `From`
                     // impl for `x`'s type.
                     Ty::FnDef(def, _)

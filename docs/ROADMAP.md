@@ -309,7 +309,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] 128-bit arithmetic inline rather than as calls (a `u128` multiply-add took 60 ns, 23 times a `u64`'s; now 9.8 ns): `+ - * & | ^ << >> ! -x`, comparisons and casts between integers; division stays a call
 - [x] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`), in `Option`s and tuples too
 - [x] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`), a `String`, and `array.into()`
-- [ ] `HashMap::from`, `BTreeMap::from` and `HashSet::from` an array (`HashMap::from([(1, "a")])`)
+- [x] `HashMap::from`, `BTreeMap::from` and `HashSet::from` an array (`HashMap::from([(1, "a")])`), and `BTreeSet::from`
+- [ ] `HashSet::into_iter` (`set.into_iter().collect()`; `iter()` works)
 - [ ] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`; `*` first works)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)

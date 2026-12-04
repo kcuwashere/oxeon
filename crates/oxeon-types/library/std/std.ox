@@ -272,6 +272,15 @@ pub mod std {
         }
 
         impl<K, V> HashMap<K, V> {
+            /// A map of these entries (`HashMap::from([(1, "a"), (2, "b")])`);
+            /// a later entry with the same key replaces an earlier one.
+            pub fn from(entries: crate::Vec<(K, V)>) -> HashMap<K, V> {
+                let mut map = HashMap::with_capacity(entries.len());
+                for (k, v) in entries {
+                    map.insert(k, v);
+                }
+                map
+            }
             /// An empty map.
             pub fn new() -> HashMap<K, V> {
                 HashMap { states: crate::Vec::new(), keys: 0, values: 0, cap: 0, len: 0, used: 0 }
@@ -735,6 +744,14 @@ pub mod std {
         }
 
         impl<T> HashSet<T> {
+            /// A set of these values (`HashSet::from([1, 2])`).
+            pub fn from(values: crate::Vec<T>) -> HashSet<T> {
+                let mut set = HashSet::with_capacity(values.len());
+                for v in values {
+                    set.insert(v);
+                }
+                set
+            }
             /// An empty set.
             pub fn new() -> HashSet<T> {
                 HashSet { map: HashMap::new() }
@@ -1128,6 +1145,15 @@ pub mod std {
         }
 
         impl<K: Ord, V> BTreeMap<K, V> {
+            /// A map of these entries (`BTreeMap::from([(1, "a"), (2, "b")])`);
+            /// a later entry with the same key replaces an earlier one.
+            pub fn from(entries: crate::Vec<(K, V)>) -> BTreeMap<K, V> {
+                let mut map = BTreeMap::new();
+                for (k, v) in entries {
+                    map.insert(k, v);
+                }
+                map
+            }
             pub fn new() -> BTreeMap<K, V> {
                 BTreeMap { entries: crate::Vec::new() }
             }
@@ -1382,6 +1408,14 @@ pub mod std {
         }
 
         impl<T: Ord> BTreeSet<T> {
+            /// A set of these values (`BTreeSet::from([1, 2])`).
+            pub fn from(values: crate::Vec<T>) -> BTreeSet<T> {
+                let mut set = BTreeSet::new();
+                for v in values {
+                    set.insert(v);
+                }
+                set
+            }
             pub fn new() -> BTreeSet<T> {
                 BTreeSet { items: crate::Vec::new() }
             }

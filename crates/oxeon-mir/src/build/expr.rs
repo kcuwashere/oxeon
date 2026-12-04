@@ -210,6 +210,14 @@ impl Builder<'_> {
         let value = self.expr_value(e);
         self.span = saved;
         let mut value = value?;
+        // An array passed where a `Vec` is taken (`HashMap::from([..])`):
+        // a `Vec` of its elements.
+        if self.types.array_into_vec.contains(&e.span)
+            && !matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. })
+        {
+            let arr_ty = self.ty(e)?;
+            return self.array_value_to_vec(value, arr_ty);
+        }
         // A function, or a closure capturing nothing, as a `fn` pointer.
         if self.types.fn_pointers.contains(&e.span) {
             let f = self.ty(e)?;
@@ -542,28 +550,9 @@ impl Builder<'_> {
                     ExprKind::MethodCall { receiver, .. } => &**receiver,
                     _ => &args[0],
                 };
-                // Moved into a temporary no scope drops: the `Vec` owns its
-                // elements now.
                 let arr_ty = self.ty(array)?;
-                let Ty::Array(elem, n) = arr_ty.clone() else {
-                    return Err("makes a `Vec` from what isn't an array".to_owned());
-                };
-                let n = Self::array_len(n)?;
                 let value = self.expr(array)?;
-                let t = self.new_local_unscoped(arr_ty.clone(), None);
-                self.assign(Place::local(t), Rvalue::Use(value));
-                let r = self.rvalue_temp(
-                    Ty::Ref(false, Box::new(arr_ty)),
-                    Rvalue::Ref(false, Place::local(t)),
-                );
-                let elements = self.slice_value(
-                    r,
-                    Self::int_const(Ty::Int(IntTy::Usize), n as u128),
-                    (*elem).clone(),
-                    false,
-                );
-                let def = self.vec_method(self.vec_def()?, "__from_moved")?;
-                Ok(self.call_with(def, vec![*elem], vec![elements], ty))
+                self.array_value_to_vec(value, arr_ty)
             }
             ExprKind::Call { func, args } => {
                 let ExprKind::Path(path) = &func.kind else {
@@ -1741,5 +1730,33 @@ fn extend_temporaries(b: &Builder<'_>, e: &ast::Expr, out: &mut Vec<Span>) {
             }
         }
         _ => {}
+    }
+}
+
+impl Builder<'_> {
+    /// A `Vec` of the elements of `value`, an array (of type `arr_ty`),
+    /// moved: into a temporary no scope drops, then copied byte for byte
+    /// into the `Vec`, which owns them now.
+    pub(super) fn array_value_to_vec(&mut self, value: Operand, arr_ty: Ty) -> Result<Operand> {
+        let Ty::Array(elem, n) = arr_ty.clone() else {
+            return Err("makes a `Vec` from what isn't an array".to_owned());
+        };
+        let n = Self::array_len(n)?;
+        let t = self.new_local_unscoped(arr_ty.clone(), None);
+        self.assign(Place::local(t), Rvalue::Use(value));
+        let r = self.rvalue_temp(
+            Ty::Ref(false, Box::new(arr_ty)),
+            Rvalue::Ref(false, Place::local(t)),
+        );
+        let elements = self.slice_value(
+            r,
+            Self::int_const(Ty::Int(IntTy::Usize), n as u128),
+            (*elem).clone(),
+            false,
+        );
+        let vec_def = self.vec_def()?;
+        let def = self.vec_method(vec_def, "__from_moved")?;
+        let vec_ty = Ty::Adt(vec_def, vec![(*elem).clone()]);
+        Ok(self.call_with(def, vec![*elem], vec![elements], vec_ty))
     }
 }
