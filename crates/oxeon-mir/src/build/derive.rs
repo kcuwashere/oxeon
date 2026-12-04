@@ -425,6 +425,18 @@ impl Builder<'_> {
             Ty::Tuple(ts) => ts.iter().all(|t| self.owns_nothing(t, depth + 1)),
             Ty::Range(t) | Ty::Array(t, _) => self.owns_nothing(t, depth + 1),
             Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::Vec) => false,
+            // A type with a `clone` or a `drop` of its own (`Rc`, whose
+            // fields are an address) isn't copied by its bytes.
+            Ty::Adt(d, _)
+                if crate::drops::has_drop_impl(self.res, self.types, *d)
+                    || self.res.defs.iter().any(|m| {
+                        m.kind == oxeon_types::resolve::DefKind::Method
+                            && m.parent == Some(*d)
+                            && m.name == "clone"
+                    }) =>
+            {
+                false
+            }
             Ty::Adt(d, args) => match self.variants_of(ty) {
                 Some(variants) => variants
                     .iter()
