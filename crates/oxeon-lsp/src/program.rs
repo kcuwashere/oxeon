@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use lsp_types::Uri;
+use oxeon_compiler::Target;
 use oxeon_compiler::sources::{self, Files, Layout, Program};
 use oxeon_diagnostics::Diagnostic;
 
@@ -34,6 +35,9 @@ pub struct View {
     pub paths: Vec<PathBuf>,
     /// Experimental features its packages enable in `Oxeon.toml`.
     pub experimental: Vec<String>,
+    /// A mod (`[package] kind = "mod"`, or a game's mod), which can't
+    /// reach the operating system, or a program.
+    pub target: Target,
 }
 
 /// Open documents' text, over the files on disk.
@@ -51,12 +55,13 @@ impl Files for Overlay<'_> {
 
 /// The program the document at `path` (with `text`) is part of, if any.
 /// `mod_prelude` is what a mod is compiled with (Bevy's types and the
-/// game's); a package gets the core prelude.
+/// game's), and whether the game's bindings were found (so it's a game's
+/// mod); a package gets the core prelude.
 pub fn view(
     path: &Path,
     text: &str,
     open: &HashMap<PathBuf, String>,
-    mod_prelude: impl FnOnce() -> String,
+    mod_prelude: impl FnOnce() -> (String, bool),
 ) -> Option<View> {
     if cfg!(target_arch = "wasm32") {
         return None;
@@ -76,7 +81,9 @@ pub fn view(
         return None;
     }
     let program = sources::load_file_with(&path, &files, Layout::Contiguous);
-    make(program, &path, &mod_prelude(), Vec::new())
+    let (prelude, game) = mod_prelude();
+    let target = if game { Target::Mod } else { Target::Program };
+    make(program, &path, &prelude, Vec::new(), target)
 }
 
 /// The program of the package whose `src` the file is in: its program
@@ -108,13 +115,29 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
         let program = sources::load_with(&crates, files, Layout::Contiguous);
         if program.map.files.iter().any(|f| f.path == path) {
             let prelude = oxeon_types::prelude::core_prelude().to_owned();
-            return make(program, path, &prelude, project.experimental(index));
+            let is_mod = package
+                .manifest
+                .package
+                .as_ref()
+                .is_some_and(|p| p.kind == oxeon_package::Kind::Mod);
+            let target = if is_mod {
+                oxeon_compiler::Target::Mod
+            } else {
+                oxeon_compiler::Target::Program
+            };
+            return make(program, path, &prelude, project.experimental(index), target);
         }
     }
     None
 }
 
-fn make(program: Program, path: &Path, prelude: &str, experimental: Vec<String>) -> Option<View> {
+fn make(
+    program: Program,
+    path: &Path,
+    prelude: &str,
+    experimental: Vec<String>,
+    target: Target,
+) -> Option<View> {
     let doc = program.map.files.iter().position(|f| f.path == path)?;
     let (start, _) = program.map.window(doc)?;
     let files = (0..program.map.files.len())
@@ -137,6 +160,7 @@ fn make(program: Program, path: &Path, prelude: &str, experimental: Vec<String>)
         load_errors: program.errors,
         paths,
         experimental,
+        target,
     })
 }
 

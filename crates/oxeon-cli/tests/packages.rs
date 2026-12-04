@@ -300,6 +300,41 @@ fn experimental_features_are_checked() {
     assert!(err.contains(&at), "{err}");
 }
 
+/// `[package] kind = "mod"`: the package is checked as a mod, which can't
+/// reach the operating system; a program (the default) can.
+#[test]
+fn a_mod_package_is_refused_the_operating_system() {
+    let d = fresh("mod-kind");
+    write(&d.join("Oxeon.toml"), "[package]\nname = \"m\"\n");
+    write(
+        &d.join("src/lib.ox"),
+        "pub fn count() -> usize {\n    std::env::args().count()\n}\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(ok, "{err}");
+    write(
+        &d.join("Oxeon.toml"),
+        "[package]\nname = \"m\"\nkind = \"mod\"\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "`std::env` isn't available to mods: they reach the game only through its systems"
+        ),
+        "{err}"
+    );
+    let at = ["src", "lib.ox:2:10"].join(std::path::MAIN_SEPARATOR_STR);
+    assert!(err.contains(&at), "{err}");
+    write(
+        &d.join("Oxeon.toml"),
+        "[package]\nname = \"m\"\nkind = \"plugin\"\n",
+    );
+    let (ok, _, err) = oxeon(&d, &["check"]);
+    assert!(!ok);
+    assert!(err.contains("plugin"), "{err}");
+}
+
 /// A program ends as a Rust program does: `main` returning `Err` prints
 /// `Error: ` and its `Debug` text with status 1, and
 /// `std::process::exit(code)` exits with that code, with `oxeon run` and
