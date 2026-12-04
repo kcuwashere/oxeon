@@ -52,12 +52,20 @@ pub struct Analyzed {
     pub borrow: Vec<oxeon_diagnostics::Diagnostic>,
     /// Unknown experimental features, and uses of ones it doesn't enable.
     pub features: Vec<oxeon_diagnostics::Diagnostic>,
+    /// In a mod, its uses of the operating system (as the compiler
+    /// refuses them).
+    pub os: Vec<oxeon_diagnostics::Diagnostic>,
 }
 
 impl Analyzed {
     /// Parses, resolves and checks a program's `text`: its files
     /// (`own_len` bytes), then the prelude.
-    pub fn new(text: &str, own_len: u32, experimental: &[String]) -> Analyzed {
+    pub fn new(
+        text: &str,
+        own_len: u32,
+        experimental: &[String],
+        target: oxeon_compiler::Target,
+    ) -> Analyzed {
         ANALYSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let parse = oxeon_syntax::parse(text);
         let mut resolution = oxeon_types::resolve(&parse.file, text);
@@ -85,6 +93,12 @@ impl Analyzed {
             own_len,
             experimental,
         );
+        let os = match target {
+            oxeon_compiler::Target::Mod => {
+                oxeon_compiler::sandbox::os_uses(&resolution, &types, own_len as usize)
+            }
+            oxeon_compiler::Target::Program => Vec::new(),
+        };
         resolution
             .references
             .extend(types.member_refs.iter().copied());
@@ -94,6 +108,7 @@ impl Analyzed {
             types,
             borrow,
             features,
+            os,
         }
     }
 }
@@ -208,12 +223,14 @@ impl<'a> Analysis<'a> {
             &[]
         };
         let features = if clean { &self.features[..] } else { &[] };
+        let os = if clean { &self.os[..] } else { &[] };
         self.parse
             .diagnostics
             .iter()
             .chain(resolution)
             .chain(types)
             .chain(features)
+            .chain(os)
             .chain(self.borrow.iter())
             .filter(|d| d.span.start < self.own_len)
     }

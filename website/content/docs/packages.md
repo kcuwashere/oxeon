@@ -204,6 +204,7 @@ version = "0.1.0"            # optional
 description = "Rocks in space"
 authors = ["Ada"]
 license = "MIT OR Apache-2.0"
+kind = "program"             # or "mod": code a game loads, which can't reach the operating system
 
 [dependencies]
 physics = { path = "../physics" }
@@ -226,4 +227,4 @@ In the editor, a package is analyzed as a whole: errors in any of its files show
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
-Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)).
+A package with `kind = "mod"` is checked and built as a mod: naming the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks) in it is an error, as it is in the mods a game loads ([Runtime capabilities](/docs/latest/capabilities/)). Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)).

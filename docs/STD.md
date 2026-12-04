@@ -113,12 +113,14 @@ oxeon run --allow clock,stdin --fs-read data --fs-write out --env HOME
 
 Four checks, so one mistake doesn't open a hole:
 
-1. **The compiler:**
-   - A crate compiled as a mod (`OxeonPlugin`, or `kind = "mod"` in `[package]`) can't name the OS layer. `use std::fs;` in a mod is an error: "`std::fs` isn't available to mods: they reach the game only through its systems".
-   - The language server shows the same error.
-2. **The prelude:** the OS modules are marked `#[oxeon(program_only)]`, so they're not offered for completion in mods.
-3. **The runtime:** the game's `Linker` never defines WASI or OS imports, and capability checking refuses any module that imports them.
-4. **The plugin:** `RuntimeConfig` for mods has no OS capability fields at all, so a game can't grant them by accident.
+1. **The compiler** (done):
+   - Code compiled as a mod (`Options::target` is `Target::Mod`: the plugin's mods, a package with `kind = "mod"` in `[package]`) can't name the OS layer. `use std::fs;` in a mod is an error, where it's first named: "`std::fs` isn't available to mods: they reach the game only through its systems", with what a mod does instead (Bevy's `Time`, the game's log).
+   - Refused: `std::fs`, `std::env`, `std::net`, `std::thread` (`sleep` too), `std::process` (`exit` too), `std::io`'s `stdin`, `stdout` and `stderr`, `std::time::Instant` and `SystemTime`, and `Path`'s methods that look at the file system (`exists`, `metadata`, `read_dir`, ...). `println!` and the logging macros stay (the game's log), and so do `Duration`, `Path` as text and `std::io`'s traits.
+   - A module compiled for a mod that still imports an OS function (WASI's, `oxeon_net`'s, `oxeon_thread`'s) is refused, and so is such a module compiled ahead of time when the plugin loads it.
+   - The language server shows the same error, for a package with `kind = "mod"` and for a file with a game's bindings.
+2. **The prelude:** the OS modules are marked `#[oxeon(program_only)]`, so they're not offered for completion in mods (to do).
+3. **The runtime** (done): the game's `Linker` never defines WASI or OS imports, and capability checking refuses any module that imports them.
+4. **The plugin** (done): `RuntimeConfig` for mods has no OS capability fields at all, so a game can't grant them by accident; it compiles mods as mods.
 
 ## What it needs from the rest of the compiler
 

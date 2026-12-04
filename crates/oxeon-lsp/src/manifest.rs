@@ -298,6 +298,19 @@ pub fn completions(text: &str, position: Position) -> Vec<CompletionItem> {
             (Some("sandbox"), "allow" | "deny") => {
                 (CAPABILITIES.to_vec(), CompletionItemKind::ENUM_MEMBER)
             }
+            (Some("package"), "kind") => (
+                vec![
+                    (
+                        "program",
+                        "A program (the default): it may reach the operating system through its `[sandbox]`'s grants.",
+                    ),
+                    (
+                        "mod",
+                        "Code a game loads: it reaches the game through its systems, never the operating system.",
+                    ),
+                ],
+                CompletionItemKind::ENUM_MEMBER,
+            ),
             (Some("package"), "experimental") => (
                 FEATURES.iter().map(|f| (f.name, f.summary)).collect(),
                 CompletionItemKind::ENUM_MEMBER,
@@ -542,6 +555,7 @@ mod tests {
                 "description",
                 "authors",
                 "license",
+                "kind",
                 "experimental"
             ]
         );

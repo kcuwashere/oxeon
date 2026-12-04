@@ -281,7 +281,18 @@ fn compile_for(
         .map(|(c, _)| c)
         .unwrap_or_default();
     let options = crate::program_options(&config, &project.experimental(index));
+    // `[package] kind = "mod"`: it reaches the game, not the system.
+    let is_mod = project.packages[index]
+        .manifest
+        .package
+        .as_ref()
+        .is_some_and(|p| p.kind == oxeon_package::Kind::Mod);
     let options = oxeon_compiler::Options {
+        target: if is_mod {
+            oxeon_compiler::Target::Mod
+        } else {
+            oxeon_compiler::Target::Program
+        },
         root: Some(project.root.clone()),
         free_list: target == Target::Bin && options.free_list,
         test,

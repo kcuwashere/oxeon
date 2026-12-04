@@ -179,10 +179,25 @@ pub struct Package {
     #[serde(default)]
     pub authors: Vec<String>,
     pub license: Option<String>,
+    /// What it's compiled as: a program, or a mod, which can't reach the
+    /// operating system.
+    #[serde(default)]
+    pub kind: Kind,
     /// Experimental features its code uses, as `#![feature(..)]` would
     /// enable them.
     #[serde(default)]
     pub experimental: Vec<String>,
+}
+
+/// `[package] kind`: `"program"` (the default) or `"mod"`.
+#[derive(Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    #[default]
+    Program,
+    /// Code a game loads: it reaches the game through its systems, never
+    /// the operating system (`std::fs`, `std::env`, ...).
+    Mod,
 }
 
 /// A dependency: `name = { path = "../name" }`, or `name = { git = ".." }`
