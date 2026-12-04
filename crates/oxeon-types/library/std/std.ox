@@ -2619,6 +2619,9 @@ pub mod std {
                 write!(f, "{}", v)
             }
         }
+
+        impl<T> !Sync for Cell<T> {}
+        impl<T> !Sync for RefCell<T> {}
     }
 
     /// Shared ownership: `Rc` and `Weak`.
@@ -2828,13 +2831,227 @@ pub mod std {
                 }
             }
         }
+
+        impl<T> !Send for Rc<T> {}
+        impl<T> !Sync for Rc<T> {}
+        impl<T> !Send for Weak<T> {}
+        impl<T> !Sync for Weak<T> {}
     }
 
-    /// Shared ownership across threads: `Arc` (as `Rc`, while mods and
-    /// programs have one thread).
+    /// Shared ownership across threads: `Arc` and its `Weak` (Rust's
+    /// `std::sync`). Their counts aren't atomic yet: programs have one
+    /// thread (docs/THREADS.md).
     pub mod sync {
-        pub use super::rc::Rc as Arc;
-        pub use super::rc::Weak;
+        use crate::{Deref, Drop};
+
+        /// What an `Arc` points to: how many `Arc`s and `Weak`s there are,
+        /// and the value. As in Rust, the `Arc`s together hold one weak
+        /// reference, so the block is freed when the last `Arc` and the
+        /// last `Weak` are gone.
+        struct ArcInner<T> {
+            strong: usize,
+            weak: usize,
+            value: T,
+        }
+
+        /// Gives back an `ArcInner<T>`'s block when nothing points to it.
+        fn release_weak<T>(ptr: usize) {
+            let b: &mut ArcInner<T> = crate::__mut(ptr);
+            b.weak -= 1;
+            if b.weak == 0 {
+                crate::__free(ptr, crate::__size_of::<ArcInner<T>>(), crate::__align_of::<ArcInner<T>>());
+            }
+        }
+
+        /// A value owned by every `Arc` that points to it (`Arc::clone`
+        /// makes another), dropped when the last one is (Rust's `Arc`).
+        pub struct Arc<T> {
+            ptr: usize,
+        }
+
+        impl<T> Arc<T> {
+            pub fn new(value: T) -> Arc<T> {
+                let p = crate::__alloc(crate::__size_of::<ArcInner<T>>(), crate::__align_of::<ArcInner<T>>());
+                crate::__write(p, ArcInner { strong: 1, weak: 1, value: value });
+                Arc { ptr: p }
+            }
+            fn inner(&self) -> &mut ArcInner<T> {
+                crate::__mut(self.ptr)
+            }
+            /// How many `Arc`s point to the value.
+            pub fn strong_count(this: &Arc<T>) -> usize {
+                this.inner().strong
+            }
+            /// How many `Weak`s point to the value.
+            pub fn weak_count(this: &Arc<T>) -> usize {
+                this.inner().weak - 1
+            }
+            /// A `Weak` to the value, which doesn't keep it alive.
+            pub fn downgrade(this: &Arc<T>) -> Weak<T> {
+                this.inner().weak += 1;
+                Weak { ptr: this.ptr }
+            }
+            /// Whether two `Arc`s point to the same value.
+            pub fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool {
+                this.ptr == other.ptr
+            }
+            /// The value, to change, if this is the only `Arc` to it and no
+            /// `Weak` points to it.
+            pub fn get_mut(this: &mut Arc<T>) -> Option<&mut T> {
+                if this.inner().strong == 1 && this.inner().weak == 1 {
+                    Some(&mut this.inner().value)
+                } else {
+                    None
+                }
+            }
+            /// The value, if this is the only `Arc` to it; else the `Arc` back.
+            pub fn try_unwrap(this: Arc<T>) -> Result<T, Arc<T>> {
+                if this.inner().strong != 1 {
+                    return Err(this);
+                }
+                let at: usize = crate::__reinterpret::<&T, usize>(&this.inner().value);
+                let value: T = crate::__read(at);
+                this.inner().strong = 0;
+                let ptr = this.ptr;
+                crate::__forget(this);
+                release_weak::<T>(ptr);
+                Ok(value)
+            }
+            /// The value, if this is the only `Arc` to it; else `None`, and
+            /// this `Arc` is dropped.
+            pub fn into_inner(this: Arc<T>) -> Option<T> {
+                Arc::try_unwrap(this).ok()
+            }
+        }
+
+        impl<T: Clone> Arc<T> {
+            /// The value, to change: cloned into a new `Arc` first if
+            /// another `Arc` or a `Weak` points to it.
+            pub fn make_mut(this: &mut Arc<T>) -> &mut T {
+                if this.inner().strong != 1 || this.inner().weak != 1 {
+                    let copy = Arc::new(this.inner().value.clone());
+                    *this = copy;
+                }
+                &mut this.inner().value
+            }
+            /// The value: taken if this is the only `Arc` to it, else cloned.
+            pub fn unwrap_or_clone(this: Arc<T>) -> T {
+                match Arc::try_unwrap(this) {
+                    Ok(value) => value,
+                    Err(rc) => rc.inner().value.clone(),
+                }
+            }
+        }
+
+        impl<T> Clone for Arc<T> {
+            fn clone(&self) -> Arc<T> {
+                self.inner().strong += 1;
+                Arc { ptr: self.ptr }
+            }
+        }
+
+        impl<T> Deref for Arc<T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.inner().value
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for Arc<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        impl<T: super::fmt::Display> super::fmt::Display for Arc<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{}", v)
+            }
+        }
+
+        impl<T> Drop for Arc<T> {
+            fn drop(&mut self) {
+                let b = self.inner();
+                b.strong -= 1;
+                if b.strong == 0 {
+                    crate::drop_in_place(&mut b.value);
+                    release_weak::<T>(self.ptr);
+                }
+            }
+        }
+
+        /// A reference to an `Arc`'s value that doesn't keep it alive
+        /// (Rust's `Weak`): `upgrade` gives an `Arc` while one is left.
+        pub struct Weak<T> {
+            /// The `ArcInner`, or 0 for `Weak::new()`, which points to nothing.
+            ptr: usize,
+        }
+
+        impl<T> Weak<T> {
+            /// A `Weak` that points to nothing: `upgrade` gives `None`.
+            pub fn new() -> Weak<T> {
+                Weak { ptr: 0 }
+            }
+            fn inner(&self) -> &mut ArcInner<T> {
+                crate::__mut(self.ptr)
+            }
+            /// An `Arc` to the value, if it hasn't been dropped.
+            pub fn upgrade(&self) -> Option<Arc<T>> {
+                if self.ptr == 0 || self.inner().strong == 0 {
+                    return None;
+                }
+                self.inner().strong += 1;
+                Some(Arc { ptr: self.ptr })
+            }
+            /// How many `Arc`s point to the value.
+            pub fn strong_count(&self) -> usize {
+                if self.ptr == 0 { 0 } else { self.inner().strong }
+            }
+            /// How many `Weak`s point to the value (0 once it's dropped).
+            pub fn weak_count(&self) -> usize {
+                if self.ptr == 0 || self.inner().strong == 0 { 0 } else { self.inner().weak - 1 }
+            }
+            /// Whether two `Weak`s point to the same value.
+            pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
+                self.ptr == other.ptr
+            }
+        }
+
+        impl<T> Clone for Weak<T> {
+            fn clone(&self) -> Weak<T> {
+                if self.ptr != 0 {
+                    self.inner().weak += 1;
+                }
+                Weak { ptr: self.ptr }
+            }
+        }
+
+        impl<T> Default for Weak<T> {
+            fn default() -> Weak<T> {
+                Weak::new()
+            }
+        }
+
+        impl<T> super::fmt::Debug for Weak<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "(Weak)")
+            }
+        }
+
+        impl<T> Drop for Weak<T> {
+            fn drop(&mut self) {
+                if self.ptr != 0 {
+                    release_weak::<T>(self.ptr);
+                }
+            }
+        }
+
+        unsafe impl<T: Send + Sync> Send for Arc<T> {}
+        unsafe impl<T: Send + Sync> Sync for Arc<T> {}
+        unsafe impl<T: Send + Sync> Send for Weak<T> {}
+        unsafe impl<T: Send + Sync> Sync for Weak<T> {}
     }
 
     /// Files and directories (WASI; programs only), in the directories the

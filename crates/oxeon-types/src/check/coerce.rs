@@ -6,7 +6,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// A pointer to `ai` becoming a pointer to `ei`, a `dyn Trait`: checks
     /// that the type implements the trait and records where it happens.
     pub(super) fn dyn_coercion(&mut self, ai: &Ty, ei: &Ty, span: Span) -> bool {
-        let Ty::Dyn(tr, args) = self.shallow(ei) else {
+        let Ty::Dyn(tr, args, auto) = self.shallow(ei) else {
             unreachable!()
         };
         let inner = self.deep(ai);
@@ -18,7 +18,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 && params.iter().zip(ps).all(|(a, b)| self.unify(a, b))
                 && self.unify(&ret, r);
             if !ok {
-                self.mismatch(&Ty::Dyn(tr, args.clone()), &inner, span);
+                self.mismatch(&Ty::Dyn(tr, args.clone(), auto), &inner, span);
             }
         }
         if let Ty::Adt(d, _) = inner {
@@ -35,6 +35,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         );
             }
         }
+        // `dyn Trait + Send`: the value must be.
+        self.check_auto_traits(&inner, auto, span);
         self.dyn_coercions.push((span, inner, tr));
         true
     }
@@ -271,7 +273,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         while let Ty::Ref(_, inner) | Ty::Box(inner) = ty {
             ty = self.shallow(&inner);
         }
-        let Ty::Dyn(tr, args) = ty else {
+        let Ty::Dyn(tr, args, _) = ty else {
             return None;
         };
         if !matches!(self.t.res.def(tr).name.as_str(), "Fn" | "FnMut" | "FnOnce") {

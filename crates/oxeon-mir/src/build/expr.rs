@@ -297,8 +297,11 @@ impl Builder<'_> {
         let ty = self.types.normalize(&ty.subst(&self.subst));
         // A `Box<T>` becomes a `Box<dyn Trait>`; a reference a `&dyn Trait`.
         let dyn_ty = match self.ty(e)? {
-            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def, Vec::new()))),
-            _ => Ty::Ref(false, Box::new(Ty::Dyn(trait_def, Vec::new()))),
+            Ty::Box(_) => Ty::Box(Box::new(Ty::Dyn(trait_def, Vec::new(), Default::default()))),
+            _ => Ty::Ref(
+                false,
+                Box::new(Ty::Dyn(trait_def, Vec::new(), Default::default())),
+            ),
         };
         Ok(self.rvalue_temp(
             dyn_ty,
@@ -429,7 +432,7 @@ impl Builder<'_> {
                     place.projection.push(Projection::Deref);
                     t = *inner;
                 }
-                let Ty::Dyn(trait_def, _) = t else {
+                let Ty::Dyn(trait_def, _, _) = t else {
                     return Err("calls a `dyn Fn` that isn't one".to_owned());
                 };
                 let m = self.res.def(trait_def).name == "FnMut";
@@ -829,7 +832,7 @@ impl Builder<'_> {
                 }
                 // A method of a `dyn Trait`: through its method table (not
                 // one of `impl dyn Any`'s, which is called as any other).
-                if let Ty::Dyn(trait_def, _) = target
+                if let Ty::Dyn(trait_def, _, _) = target
                     && let Some(method) = self
                         .traits
                         .get(&trait_def)

@@ -125,8 +125,9 @@ pub enum Ty {
     /// `dyn Trait`, behind a reference: `&dyn Shape` is a pointer to some
     /// type implementing the trait, plus that type's method table. With the
     /// trait's arguments: for `dyn Fn(A, B) -> R`, the tuple `(A, B)` and
-    /// `R` (as Rust's `Fn<(A, B), Output = R>`).
-    Dyn(DefId, Vec<Ty>),
+    /// `R` (as Rust's `Fn<(A, B), Output = R>`). And the auto traits it
+    /// lists (`dyn Fn() + Send`).
+    Dyn(DefId, Vec<Ty>, AutoTraits),
     /// An associated type of a type: `I::Item` or `Self::Item`, with the
     /// trait's declaration of it. It stands for itself inside generic code,
     /// and becomes the impl's type once the type is known
@@ -157,6 +158,36 @@ fn lengths_match(a: u64, b: u64) -> bool {
     a == b || a == ARRAY_LEN_UNKNOWN || b == ARRAY_LEN_UNKNOWN
 }
 
+/// The auto traits a `dyn` type lists: `Send` and `Sync` (`dyn Fn() +
+/// Send`). They don't make another type: equality and hashing ignore them,
+/// as code generation does, and the checker checks them where a value is
+/// made into a `dyn` and where a bound asks for one.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct AutoTraits(pub u8);
+
+impl AutoTraits {
+    pub const SEND: u8 = 1;
+    pub const SYNC: u8 = 2;
+    pub fn send(self) -> bool {
+        self.0 & Self::SEND != 0
+    }
+    pub fn sync(self) -> bool {
+        self.0 & Self::SYNC != 0
+    }
+}
+
+impl PartialEq for AutoTraits {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for AutoTraits {}
+
+impl std::hash::Hash for AutoTraits {
+    fn hash<H: std::hash::Hasher>(&self, _: &mut H) {}
+}
+
 /// The length of an array whose length isn't known (see [`Ty::Array`]).
 pub const ARRAY_LEN_UNKNOWN: u64 = u64::MAX;
 
@@ -165,7 +196,7 @@ impl Ty {
     pub fn is_known(&self) -> bool {
         match self {
             Ty::Unknown | Ty::Infer(_) => false,
-            Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts) | Ty::Closure(_, ts) => {
+            Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts, _) | Ty::Closure(_, ts) => {
                 ts.iter().all(Ty::is_known)
             }
             Ty::Query(items) => items.iter().all(|(_, t)| t.is_known()),
@@ -233,17 +264,22 @@ impl Ty {
                 }
             }
             Ty::Closure(..) => "{closure}".to_owned(),
-            Ty::Dyn(t, args) => match args.as_slice() {
-                [Ty::Tuple(ps), r] => {
-                    let ps: Vec<String> = ps.iter().map(|p| p.display(res)).collect();
-                    let r = match r {
-                        Ty::Unit => String::new(),
-                        r => format!(" -> {}", r.display(res)),
-                    };
-                    format!("dyn {}({}){r}", res.def(*t).name, ps.join(", "))
-                }
-                _ => format!("dyn {}", res.def(*t).name),
-            },
+            Ty::Dyn(t, args, auto) => {
+                let principal = match args.as_slice() {
+                    [Ty::Tuple(ps), r] => {
+                        let ps: Vec<String> = ps.iter().map(|p| p.display(res)).collect();
+                        let r = match r {
+                            Ty::Unit => String::new(),
+                            r => format!(" -> {}", r.display(res)),
+                        };
+                        format!("dyn {}({}){r}", res.def(*t).name, ps.join(", "))
+                    }
+                    _ => format!("dyn {}", res.def(*t).name),
+                };
+                let send = if auto.send() { " + Send" } else { "" };
+                let sync = if auto.sync() { " + Sync" } else { "" };
+                format!("{principal}{send}{sync}")
+            }
             Ty::Assoc(t, d) => format!("{}::{}", t.display(res), res.def(*d).name),
             Ty::Infer(_) | Ty::Unknown => "_".to_owned(),
         }
@@ -271,7 +307,9 @@ impl Ty {
                 ps.iter().map(|t| t.subst(map)).collect(),
                 Box::new(r.subst(map)),
             ),
-            Ty::Dyn(d, args) => Ty::Dyn(*d, args.iter().map(|t| t.subst(map)).collect()),
+            Ty::Dyn(d, args, auto) => {
+                Ty::Dyn(*d, args.iter().map(|t| t.subst(map)).collect(), *auto)
+            }
             t => t.clone(),
         }
     }
@@ -375,7 +413,7 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
         Ty::Query(items) => Ty::Query(items.iter().map(|(m, t)| (*m, n(t))).collect()),
         Ty::FnDef(d, args) => Ty::FnDef(*d, args.iter().map(n).collect()),
         Ty::FnPtr(ps, r) => Ty::FnPtr(ps.iter().map(n).collect(), Box::new(n(r))),
-        Ty::Dyn(d, args) => Ty::Dyn(*d, args.iter().map(n).collect()),
+        Ty::Dyn(d, args, auto) => Ty::Dyn(*d, args.iter().map(n).collect(), *auto),
         t => t.clone(),
     }
 }
@@ -425,6 +463,8 @@ pub struct TraitImpl {
     pub generics: Vec<DefId>,
     /// Its methods, by name.
     pub methods: Vec<(String, DefId)>,
+    /// `impl !Send for Rc<T>`: the type doesn't implement it.
+    pub negative: bool,
 }
 
 /// What a slice was made from, where the checker found a coercion to one.

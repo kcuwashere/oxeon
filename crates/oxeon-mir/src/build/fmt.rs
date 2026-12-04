@@ -220,7 +220,7 @@ impl Builder<'_> {
             // `&dyn Error` or `Box<dyn Error>`: the text its method table's
             // `__display` (or `__debug`) gives.
             Ty::Ref(_, inner) | Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => {
-                let Ty::Dyn(trait_def, _) = **inner else {
+                let Ty::Dyn(trait_def, _, _) = **inner else {
                     unreachable!()
                 };
                 let name = oxeon_types::dyn_text_method(spec.kind);

@@ -1,6 +1,6 @@
 # Threads: plan
 
-How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Steps 1 and 2 for mods are built.
+How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Steps 1 and 2 for mods are built, and so is step 4, `Send` and `Sync`.
 
 ## Where things stood
 
@@ -124,6 +124,7 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
 3. **`Send` and `Sync`:**
    - auto traits, computed from a type's fields, with Rust's rules (`Rc` and `&Cell` aren't `Send`; raw pointers are neither);
    - required by `spawn`, `scope`'s `spawn`, and `par_iter`'s closure.
+   - Done: `Send` and `Sync` are lang items in `core`, and the checker works them out (`check/traits.rs`, `auto_trait_culprit`). An impl for the type decides first: a negative one (`impl<T> !Send for Rc<T>`, in the library) or an `unsafe impl` whose bounds it must meet. Otherwise the type's fields and its type arguments decide: the library's collections hold their elements by address, so their arguments stand for what they own. Closures go by their captures, `dyn` types by the `+ Send` they list (kept beside the trait, and ignored by type equality, as an upcast drops them). The error names the type inside that isn't, as rustc's does.
 4. **The `std::sync` types,** written in Oxeon on atomics:
    - `Mutex`, `RwLock` and `Condvar` on `memory.atomic.wait32`/`notify`, with poisoning as in Rust;
    - `Arc` on atomic reference counts;
@@ -152,7 +153,7 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
    - the warning about unordered conflicting systems.
 2. Per-frame fuel per mod, and epoch interruption (done).
 3. Drop elaboration and a freeing allocator (needed by the standard library too: see [STD.md](STD.md)).
-4. `Send`/`Sync` in the type checker.
+4. `Send`/`Sync` in the type checker (done).
 5. Shared memory, atomics and per-thread stacks in code generation; `std::sync::atomic`.
 6. `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind the `threads` capability; deadlock errors.
 7. Parallel queries in mods (`par_iter`).

@@ -1,4 +1,11 @@
 
+/// Types whose values can move to another thread (Rust's auto trait):
+/// what a type is made of decides, unless an impl says otherwise.
+#[lang = "send"]
+pub unsafe trait Send {}
+/// Types that can be shared between threads by reference (`&T: Send`).
+#[lang = "sync"]
+pub unsafe trait Sync {}
 /// What closures, functions and `fn` pointers implement. A bound
 /// (`F: Fn(i32) -> i32`) is the type checker's own; these give
 /// `dyn Fn(i32) -> i32` its trait.

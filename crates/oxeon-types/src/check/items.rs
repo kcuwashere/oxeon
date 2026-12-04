@@ -408,17 +408,32 @@ impl<'a> Tables<'a> {
                 ),
             ),
             // `dyn Trait` for a trait in the file.
-            TyKind::DynTrait(bounds) => bounds
-                .iter()
-                .find_map(|b| match b {
-                    ast::GenericBound::Trait { path, .. } => self
-                        .path_def(path)
-                        .filter(|d| self.res.def(*d).kind == DefKind::Trait),
-                    _ => None,
-                })
-                .map_or(Ty::Unknown, |d| {
-                    Ty::Dyn(d, self.dyn_args(bounds, self_ty, allowed))
-                }),
+            TyKind::DynTrait(bounds) => {
+                let traits: Vec<DefId> = bounds
+                    .iter()
+                    .filter_map(|b| match b {
+                        ast::GenericBound::Trait { path, .. } => self
+                            .path_def(path)
+                            .filter(|d| self.res.def(*d).kind == DefKind::Trait),
+                        _ => None,
+                    })
+                    .collect();
+                // `+ Send` and `+ Sync`, around the trait itself.
+                let mut auto = AutoTraits::default();
+                for &t in &traits {
+                    if self.res.lang(LangItem::Send) == Some(t) {
+                        auto.0 |= AutoTraits::SEND;
+                    } else if self.res.lang(LangItem::Sync) == Some(t) {
+                        auto.0 |= AutoTraits::SYNC;
+                    }
+                }
+                traits
+                    .into_iter()
+                    .find(|d| !self.res.is_auto_trait(*d))
+                    .map_or(Ty::Unknown, |d| {
+                        Ty::Dyn(d, self.dyn_args(bounds, self_ty, allowed), auto)
+                    })
+            }
             // `<I as Iterator>::Item`: the trait's (or a supertrait's)
             // associated type, for the type.
             TyKind::QualifiedPath {
@@ -873,7 +888,7 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
             Ty::Ref(m, inner)
         }
         // `impl dyn Any { .. }`: a trait object's own methods.
-        Ty::Dyn(tr, args) if item.trait_ref.is_none() => Ty::Dyn(tr, args),
+        Ty::Dyn(tr, args, auto) if item.trait_ref.is_none() => Ty::Dyn(tr, args, auto),
         // `impl<T: Display> Shout for T`: a blanket impl.
         Ty::Param(g) if item.trait_ref.is_some() && allowed.contains(&g) => Ty::Param(g),
         // `impl<T: AsRef<str>> AsRef<str> for &T`: one for every reference
@@ -1005,6 +1020,7 @@ impl Visitor for Collect<'_, '_> {
                         self_ty: ctx.self_ty.clone(),
                         generics: ctx.generics.clone(),
                         methods,
+                        negative: i.negative,
                     });
                 }
                 for assoc in &i.items {

@@ -64,7 +64,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 ps.iter().map(|t| self.deep(t)).collect(),
                 Box::new(self.deep(&r)),
             ),
-            Ty::Dyn(d, ts) => Ty::Dyn(d, ts.iter().map(|t| self.deep(t)).collect()),
+            Ty::Dyn(d, ts, a) => Ty::Dyn(d, ts.iter().map(|t| self.deep(t)).collect(), a),
             t => t,
         }
     }
@@ -93,7 +93,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 ps.iter().map(|t| self.finalize(t)).collect(),
                 Box::new(self.finalize(&r)),
             ),
-            Ty::Dyn(d, ts) => Ty::Dyn(d, ts.iter().map(|t| self.finalize(t)).collect()),
+            Ty::Dyn(d, ts, a) => Ty::Dyn(d, ts.iter().map(|t| self.finalize(t)).collect(), a),
             t => t,
         }
     }
@@ -169,7 +169,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     && self.unify(a, b)
             }
             (Ty::Closure(x, _), Ty::Closure(y, _)) => x == y,
-            (Ty::Dyn(x, xs), Ty::Dyn(y, ys)) => {
+            (Ty::Dyn(x, xs, _), Ty::Dyn(y, ys, _)) => {
                 x == y
                     && (xs.is_empty()
                         || ys.is_empty()
@@ -208,7 +208,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     pub(super) fn walk_ty(&self, ty: &Ty, f: &mut impl FnMut(&Ty)) {
         f(ty);
         match ty {
-            Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts) => {
+            Ty::Tuple(ts) | Ty::Adt(_, ts) | Ty::Dyn(_, ts, _) => {
                 ts.iter().for_each(|t| self.walk_ty(t, f))
             }
             Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
