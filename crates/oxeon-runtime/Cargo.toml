@@ -26,8 +26,10 @@ default = ["compiler"]
 compiler = ["wasmtime/default", "dep:target-lexicon"]
 # Programs' operating-system access through WASI (`std::env`, `std::io::stdin`,
 # `std::fs`, ...), granted per run. Games running mods leave it off: their
-# runtime can't link the operating system at all.
-wasi = ["dep:wasmtime-wasi"]
+# runtime can't link the operating system at all. Programs' threads share
+# memory (Wasmtime's `threads`), and share WASI's context behind a lock that
+# its call hook gives back (`call-hook`).
+wasi = ["dep:wasmtime-wasi", "wasmtime/threads", "wasmtime/call-hook"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true

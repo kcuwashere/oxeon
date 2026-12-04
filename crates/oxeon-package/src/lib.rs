@@ -339,6 +339,9 @@ pub struct Sandbox {
     pub fs: Option<FsGrant>,
     /// Where a program can connect (`std::net`).
     pub net: Option<NetGrant>,
+    /// How many threads besides `main` a program may run at once
+    /// (`std::thread::spawn`); none if not given.
+    pub threads: Option<u32>,
 }
 
 /// `fuel` in `[sandbox]` (and `oxeon run --fuel`): how many instructions,

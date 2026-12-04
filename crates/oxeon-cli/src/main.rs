@@ -705,6 +705,7 @@ fn run(
     };
     // What it logs is printed as it logs it.
     let sites = std::sync::Arc::new(compiled.log_sites.clone());
+    oxeon_standalone::on_thread_failure(&mut instance, sites.clone(), "error: ".to_owned(), 1);
     instance.set_log_sink(Some(Box::new(move |site, args| {
         if let Some(site) = sites.get(site as usize) {
             print_log(site, args);
@@ -1010,6 +1011,9 @@ struct SandboxArgs {
     /// Where the program can listen: `host:port`, or `host:*` (repeatable)
     #[arg(long = "net-listen", value_name = "HOST:PORT", value_parser = net_connect_arg)]
     net_listen: Vec<String>,
+    /// How many threads besides `main` the program may run at once
+    #[arg(long, value_name = "N")]
+    threads: Option<u32>,
     /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
@@ -1228,6 +1232,7 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
         fs_write,
         net_connect,
         net_listen,
+        threads: args.threads.or(table.threads).unwrap_or(0),
     }
 }
 

@@ -326,6 +326,9 @@ pub enum IntrinsicFn {
     AtomicXor,
     AtomicCmpxchg,
     AtomicFence,
+    Wait,
+    Notify,
+    Panicking,
 }
 
 impl IntrinsicFn {
@@ -385,6 +388,9 @@ impl IntrinsicFn {
         ("atomic_xor", IntrinsicFn::AtomicXor),
         ("atomic_cmpxchg", IntrinsicFn::AtomicCmpxchg),
         ("atomic_fence", IntrinsicFn::AtomicFence),
+        ("wait", IntrinsicFn::Wait),
+        ("notify", IntrinsicFn::Notify),
+        ("panicking", IntrinsicFn::Panicking),
     ];
 
     pub fn from_name(name: &str) -> Option<IntrinsicFn> {
@@ -813,10 +819,9 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                     // (`#[wasi]` and `#[net]` declarations: see
                     // `collect_wasi`.)
                     let wasi = item.attrs.iter().any(|a| {
-                        a.path
-                            .segments
-                            .last()
-                            .is_some_and(|s| s.ident.name == "wasi" || s.ident.name == "net")
+                        a.path.segments.last().is_some_and(|s| {
+                            matches!(s.ident.name.as_str(), "wasi" | "net" | "thread")
+                        })
                     });
                     if !wasi && (attr.is_some() || f.body.is_none()) {
                         found.push((f, attr.map(|a| a.span)));
@@ -875,7 +880,8 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
 /// Records the library's imports from the operating system: body-less
 /// functions marked `#[wasi]`, named `__wasi_<function>`, and `#[net]`,
 /// named `__net_<function>` (Oxeon's own, imported from `oxeon_net`, and
-/// recorded as `oxeon_net/<function>`).
+/// recorded as `oxeon_net/<function>`), and `#[thread]`, the same way from
+/// `oxeon_thread`.
 fn collect_wasi(items: &[Item], out: &mut Resolution) {
     for item in items {
         let marked = |name: &str| {
@@ -884,12 +890,17 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
                 .any(|a| a.path.segments.last().is_some_and(|s| s.ident.name == name))
         };
         match &item.kind {
-            ItemKind::Fn(f) if f.body.is_none() && (marked("wasi") || marked("net")) => {
+            ItemKind::Fn(f)
+                if f.body.is_none() && (marked("wasi") || marked("net") || marked("thread")) =>
+            {
                 let name = &f.sig.name;
                 if let Some(def) = out.def_named(&name.name, name.span) {
-                    let import = match name.name.strip_prefix("__net_") {
-                        Some(net) => format!("oxeon_net/{net}"),
-                        None => name.name.trim_start_matches("__wasi_").to_owned(),
+                    let import = if let Some(net) = name.name.strip_prefix("__net_") {
+                        format!("oxeon_net/{net}")
+                    } else if let Some(thread) = name.name.strip_prefix("__thread_") {
+                        format!("oxeon_thread/{thread}")
+                    } else {
+                        name.name.trim_start_matches("__wasi_").to_owned()
                     };
                     out.wasi_fns.insert(def, import);
                 }
