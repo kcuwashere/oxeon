@@ -389,6 +389,17 @@ impl<T> Vec<T> {
         v.len = n;
         v
     }
+    /// `Vec::from(array)`: the elements of an array moved out of it (the
+    /// compiler doesn't drop the array), copied byte for byte.
+    pub fn __from_moved(elements: &[T]) -> Vec<T> {
+        let n = elements.len();
+        let mut v = Vec::with_capacity(n);
+        if n > 0 {
+            __copy(v.ptr, elements.__addr(), n * __size_of::<T>());
+            v.len = n;
+        }
+        v
+    }
     /// An empty list with room for `capacity` elements.
     pub fn with_capacity(capacity: usize) -> Vec<T> {
         if capacity == 0 { return Vec::new(); }

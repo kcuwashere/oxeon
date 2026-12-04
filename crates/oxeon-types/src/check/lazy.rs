@@ -144,6 +144,7 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     // `vec![value; n]` of a type that isn't `Copy`, and of one that is.
     "__from_elem",
     "__from_copy",
+    "__from_moved",
 ];
 
 /// A library function checked on its own, once ([`check_library_bodies`]):
@@ -229,6 +230,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
     out.try_conversions
         .extend(part.try_conversions.iter().map(|(k, v)| (*k, v.clone())));
     out.array_methods.extend(part.array_methods.iter().copied());
+    out.array_into_vec
+        .extend(part.array_into_vec.iter().copied());
     out.string_derefs.extend(part.string_derefs.iter().copied());
     out.deref_target_coercions.extend(
         part.deref_target_coercions

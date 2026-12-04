@@ -1338,13 +1338,13 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 215 everyday uses of Rust's standard library, **212 work** today. The test suite checks each one, so this table is always current:
+Of 215 everyday uses of Rust's standard library, **213 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 7 of 7 |
-| `Vec` and slices | 31 of 32 |
+| `Vec` and slices | 32 of 32 |
 | Iterators | 26 of 26 |
 | `str` | 18 of 18 |
 | `String` | 15 of 15 |
@@ -1392,7 +1392,7 @@ pub fn safe_quarter(n: i32) -> i32 {
 
 ### Vec and Box
 
-`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search` (and `_by`, `_by_key`), `drain` (any range: `v.drain(..2)`, `v.drain(1..)`), `split_off`, `resize` and `resize_with`, `extend_from_slice`, `fill` and `fill_with`, `rotate_left` and `rotate_right`, `retain_mut`, `dedup_by_key`, `starts_with` and `ends_with`, `repeat`, `split_first` and `split_last`, `copy_from_slice`, `concat` (of lists, or of text into a `String`) and `join` (of text, with a separator), `as_slice`, `to_vec`, `split_at` and `split_at_mut`, `windows`, `chunks` and `chunks_exact` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, and `vec![a, b]` / `vec![x; n]`. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
+`Vec<T>`: `new`, `with_capacity`, `push`, `pop`, `get`, `get_mut`, `first`, `last`, `first_mut`, `last_mut`, `clone`, `len`, `is_empty`, `capacity`, `clear`, `insert`, `remove`, `swap_remove`, `swap`, `truncate`, `reverse`, `retain`, `extend`, `append`, `contains`, `dedup`, `sort` and `sort_unstable` (stable merge sorts), `sort_by_key`, `sort_by` (with a function giving an `Ordering`), `binary_search` (and `_by`, `_by_key`), `drain` (any range: `v.drain(..2)`, `v.drain(1..)`), `split_off`, `resize` and `resize_with`, `extend_from_slice`, `fill` and `fill_with`, `rotate_left` and `rotate_right`, `retain_mut`, `dedup_by_key`, `starts_with` and `ends_with`, `repeat`, `split_first` and `split_last`, `copy_from_slice`, `concat` (of lists, or of text into a `String`) and `join` (of text, with a separator), `as_slice`, `to_vec`, `split_at` and `split_at_mut`, `windows`, `chunks` and `chunks_exact` (slices of it, as iterators), `v[i]` (panics when out of range, as do `remove` and `insert` with Rust's messages), `iter()` and `into_iter()` (see below), `for x in &v` and `&mut v`, `vec![a, b]` / `vec![x; n]`, and `Vec::from` an array (its elements moved), a slice (cloned), a `&str` or a `String` (the bytes), as `[1, 2].into()` makes one too. `&v[a..b]` borrows part of it as a slice (`&[T]`), which has the same reading methods. Memory comes from an arena that's freed after each system call, so a `Vec` lives for one call; keep lasting state in components and resources.
 
 ### Assertions
 
@@ -2726,6 +2726,7 @@ Merged, not yet released:
 - `u128` and `i128` print in hexadecimal, octal and binary (`{:x}`, `{:X}`, `{:o}`, `{:b}`, with `#`, widths and zero padding), as in Rust.
 - 128-bit integers' operators (`+ - * & | ^ << >> ! -x`, comparisons, casts between integers) are inline rather than calls: a `u128` multiply-add takes 9.8 ns instead of 61 ns, a division 42 ns instead of 98. `u128` and `i128` get `rotate_left` and `rotate_right`.
 - An `if` or `match` whose type holds a `Box<dyn Trait>` (`Result<_, Box<dyn Error>>`, `Option<Box<dyn Shape>>`, a tuple) coerces what each branch boxes, as Rust does: `if bad { Err(Box::new(e)) } else { Ok(1) }` compiles.
+- `Vec::from` an array (its elements moved), a slice (cloned), a `&str` or a `String` (their bytes), and `[1, 2].into()` for a `Vec`.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
