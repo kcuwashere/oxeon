@@ -57,11 +57,14 @@ fn works(runtime: &Runtime, u: &Use) -> Result<(), String> {
     {
         return Err(note.message.clone());
     }
-    // A use of threads runs as a program, with a grant for them (a mod
-    // can't start threads).
-    let mut instance = if u.body.contains("thread::") {
+    // A use of threads or sockets runs as a program, with a grant for them
+    // (a mod can't start threads or reach the network).
+    let mut instance = if u.body.contains("thread::") || u.items.contains("std::net::UdpSocket") {
+        let loopback = vec!["127.0.0.1:*".to_owned()];
         let grants = oxeon_runtime::OsGrants {
             threads: 4,
+            connect: loopback.clone(),
+            listen: loopback,
             ..Default::default()
         };
         let module = runtime

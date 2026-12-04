@@ -189,6 +189,9 @@ traits	ok	fn show(x: impl std::fmt::Display) -> String { format!("{}", x) }	let 
 net	ok		let a: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap(); let _ = (a.ip(), a.port(), a.to_string());
 net	ok	use std::net::IpAddr;	let ip: IpAddr = "::1".parse().unwrap(); let _ = (ip.is_loopback(), ip.to_string());
 net	ok		let _ = std::net::Ipv4Addr::new(10, 0, 0, 1).to_string();
+net	ok	use std::net::UdpSocket;	let a = UdpSocket::bind("127.0.0.1:0").unwrap(); let b = UdpSocket::bind("127.0.0.1:0").unwrap(); a.send_to(b"hi", b.local_addr().unwrap()).unwrap(); let mut buf = [0u8; 16]; let (n, from) = b.recv_from(&mut buf).unwrap(); assert_eq!((n, from), (2, a.local_addr().unwrap()));
+net	ok	use std::net::UdpSocket;	let s = UdpSocket::bind("127.0.0.1:0").unwrap(); s.connect(s.local_addr().unwrap()).unwrap(); s.send(b"ping").unwrap(); let mut buf = [0u8; 8]; assert_eq!(s.recv(&mut buf).unwrap(), 4);
+net	missing	use std::net::UdpSocket;	let _ = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
 vec	ok		let mut v = vec![String::new(); 3]; v[1].push_str("b"); let _ = vec![vec![0u8; 2]; 3];
 sync	ok	use std::sync::atomic::{AtomicUsize, Ordering};	let a = AtomicUsize::new(0); a.fetch_add(1, Ordering::SeqCst); let _ = a.load(Ordering::SeqCst);
 sync	ok	use std::sync::atomic::{AtomicBool, Ordering};	let b = AtomicBool::new(false); let _ = b.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire);

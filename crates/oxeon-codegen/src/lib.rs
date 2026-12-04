@@ -1397,6 +1397,13 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         "oxeon_net/tcp_addr" | "oxeon_net/tcp_accept" => (vec![I32, I32, I32, I32, I32], vec![I32]),
         "oxeon_net/tcp_listen" => (vec![I32, I32, I32], vec![I32]),
         "oxeon_net/tcp_clone" => (vec![I32, I32], vec![I32]),
+        "oxeon_net/udp_bind" => (vec![I32, I32, I32], vec![I32]),
+        "oxeon_net/udp_connect" | "oxeon_net/udp_get" => (vec![I32, I32, I32], vec![I32]),
+        "oxeon_net/udp_send" | "oxeon_net/udp_recv" => {
+            (vec![I32, I32, I32, I32, I32, I32], vec![I32])
+        }
+        "oxeon_net/udp_set" => (vec![I32, I32, I64], vec![I32]),
+        "oxeon_net/udp_send_addr" => (vec![I32, I32, I32, I32, I32], vec![I32]),
         "sched_yield" => (vec![], vec![I32]),
         // Threads (`oxeon-runtime`'s `threads.rs`): table slot,
         // environment, stack size, the thread's handle; an error number.

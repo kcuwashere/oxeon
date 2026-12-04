@@ -1008,7 +1008,7 @@ struct SandboxArgs {
     /// Where the program can connect: `host:port`, or `host:*` (repeatable)
     #[arg(long = "net-connect", value_name = "HOST:PORT", value_parser = net_connect_arg)]
     net_connect: Vec<String>,
-    /// Where the program can listen: `host:port`, or `host:*` (repeatable)
+    /// Where the program can listen or bind a UDP socket: `host:port`, or `host:*` (repeatable)
     #[arg(long = "net-listen", value_name = "HOST:PORT", value_parser = net_connect_arg)]
     net_listen: Vec<String>,
     /// How many threads besides `main` the program may run at once

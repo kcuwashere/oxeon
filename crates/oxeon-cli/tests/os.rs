@@ -514,3 +514,238 @@ fn listening_where_the_sandbox_allows() {
     assert!(!ok);
     assert!(err.contains("a `listen` grant"), "{err}");
 }
+
+const UDP: &str = r#"use std::net::{SocketAddr, UdpSocket};
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    let a = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let b = UdpSocket::bind(("127.0.0.1", 0u16)).unwrap();
+    let a_addr = a.local_addr().unwrap();
+    let b_addr = b.local_addr().unwrap();
+    println!("bound {} {} {}", a_addr.ip(), a_addr.port() != 0, a_addr != b_addr);
+    println!("unconnected {:?}", a.peer_addr().map_err(|e| e.kind()));
+
+    let sent = a.send_to(b"hello there", b_addr).unwrap();
+    let mut buf = [0u8; 64];
+    let (n, from) = b.peek_from(&mut buf).unwrap();
+    println!("peeked {} {:?} {}", n, String::from_utf8_lossy(&buf[..n]), from == a_addr);
+    let mut small = [0u8; 5];
+    match b.recv_from(&mut small) {
+        Ok((n, from)) => println!("sent {} got {} {:?} {}", sent, n, String::from_utf8_lossy(&small[..n]), from == a_addr),
+        // Windows fills the buffer and gives an error.
+        Err(_) => println!("sent {} cut {:?}", sent, String::from_utf8_lossy(&small)),
+    }
+
+    b.send_to(b"back", format!("127.0.0.1:{}", a_addr.port())).unwrap();
+    let (n, _) = a.recv_from(&mut buf).unwrap();
+    println!("reply {:?}", String::from_utf8_lossy(&buf[..n]));
+
+    a.connect(b_addr).unwrap();
+    println!("peer {}", a.peer_addr().unwrap() == b_addr);
+    a.send(b"connected").unwrap();
+    let n = b.recv(&mut buf).unwrap();
+    println!("recv {:?}", String::from_utf8_lossy(&buf[..n]));
+    b.send_to(b"to a", a_addr).unwrap();
+    let n = a.peek(&mut buf).unwrap();
+    let m = a.recv(&mut buf).unwrap();
+    println!("peek {} recv {} {:?}", n, m, String::from_utf8_lossy(&buf[..m]));
+
+    println!("timeout {:?}", a.read_timeout().unwrap());
+    println!("zero {:?}", a.set_read_timeout(Some(Duration::ZERO)).map_err(|e| e.kind()));
+    a.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+    println!("timeout {:?}", a.read_timeout().unwrap());
+    let waited = a.recv(&mut buf).map_err(|e| e.kind());
+    println!("waited {:?}", waited);
+    a.set_read_timeout(None).unwrap();
+    a.set_nonblocking(true).unwrap();
+    println!("nonblocking {:?}", a.recv(&mut buf).map_err(|e| e.kind()));
+    a.set_nonblocking(false).unwrap();
+
+    a.set_ttl(42).unwrap();
+    a.set_broadcast(true).unwrap();
+    println!("ttl {} broadcast {}", a.ttl().unwrap(), a.broadcast().unwrap());
+
+    // An echo server on a thread of its own, answering whoever writes.
+    let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let server_addr = server.local_addr().unwrap();
+    let echo = thread::spawn(move || {
+        let mut buf = [0u8; 256];
+        let mut served = 0;
+        loop {
+            let (n, from) = server.recv_from(&mut buf).unwrap();
+            if &buf[..n] == b"stop" {
+                return served;
+            }
+            let mut reply = b"echo ".to_vec();
+            reply.extend_from_slice(&buf[..n]);
+            server.send_to(&reply, from).unwrap();
+            served += 1;
+        }
+    });
+    let client = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let reader = client.try_clone().unwrap();
+    client.connect(server_addr).unwrap();
+    for word in ["one", "two", "three"] {
+        client.send(word.as_bytes()).unwrap();
+        let n = reader.recv(&mut buf).unwrap();
+        println!("{}", String::from_utf8_lossy(&buf[..n]));
+    }
+    client.send(b"stop").unwrap();
+    println!("served {}", echo.join().unwrap());
+    let any: SocketAddr = "0.0.0.0:0".parse().unwrap();
+    println!("{}", any);
+}
+"#;
+
+/// What `UDP` prints, as rustc's build prints it.
+fn udp_expected() -> String {
+    // A receive that times out is `WouldBlock` on Unix and `TimedOut` on
+    // Windows, as Rust's `set_read_timeout` documents.
+    let waited = if cfg!(windows) {
+        "TimedOut"
+    } else {
+        "WouldBlock"
+    };
+    // A datagram longer than the buffer: cut to it, and on Windows an
+    // error too, as Rust's `recv_from` documents.
+    let cut = if cfg!(windows) {
+        "cut \"hello\""
+    } else {
+        "got 5 \"hello\" true"
+    };
+    format!(
+        "bound 127.0.0.1 true true\n\
+         unconnected Err(NotConnected)\n\
+         peeked 11 \"hello there\" true\n\
+         sent 11 {cut}\n\
+         reply \"back\"\n\
+         peer true\n\
+         recv \"connected\"\n\
+         peek 4 recv 4 \"to a\"\n\
+         timeout None\n\
+         zero Err(InvalidInput)\n\
+         timeout Some(50ms)\n\
+         waited Err({waited})\n\
+         nonblocking Err(WouldBlock)\n\
+         ttl 42 broadcast true\n\
+         echo one\n\
+         echo two\n\
+         echo three\n\
+         served 3\n\
+         0.0.0.0:0\n"
+    )
+}
+
+/// `std::net::UdpSocket` as Rust's: datagrams sent and received, peeked
+/// and cut to the buffer, a connected socket, timeouts, not blocking, its
+/// options, a clone, and an echo server on a thread of its own.
+#[test]
+fn udp_as_rust() {
+    let d = dir(
+        "udp",
+        Some(
+            "[sandbox]\nallow = [\"log\"]\nthreads = 1\n\
+             net = { listen = [\"127.0.0.1:*\"], connect = [\"127.0.0.1:*\"] }\n",
+        ),
+    );
+    std::fs::write(d.join("os.ox"), UDP).unwrap();
+    let (ok, out, err) = run(&d, &[], "");
+    assert!(ok, "{err}");
+    assert_eq!(out, udp_expected());
+    // Built by rustc, it prints the same.
+    #[cfg(unix)]
+    {
+        let exe = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("udp");
+        let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+        let status = Command::new(&rustc)
+            .args(["--edition", "2021", "-o"])
+            .arg(&exe)
+            .arg(d.join("os.ox"))
+            .status()
+            .expect("rustc runs");
+        assert!(status.success(), "rustc failed on `udp`");
+        let native = Command::new(&exe).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&native.stdout), udp_expected());
+    }
+}
+
+const UDP_SERVER: &str = r#"use std::net::UdpSocket;
+fn main() {
+    println!("{:?}", UdpSocket::bind("0.0.0.0:0").map_err(|e| e.kind()));
+    let socket = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let other = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let to_other = socket.send_to(b"hi", other.local_addr().unwrap());
+    println!("{:?}", to_other.map_err(|e| e.kind()));
+    println!("{:?}", socket.send_to(b"hi", "example.com:53").map_err(|e| e.kind()));
+    println!("port {}", socket.local_addr().unwrap().port());
+    let mut buf = [0u8; 64];
+    let (n, from) = socket.recv_from(&mut buf).unwrap();
+    let mut reply = b"echo ".to_vec();
+    reply.extend_from_slice(&buf[..n]);
+    socket.send_to(&reply, from).unwrap();
+    socket.connect(from).unwrap();
+    socket.send(b"connected").unwrap();
+    println!("served {}", String::from_utf8_lossy(&buf[..n]));
+}
+"#;
+
+/// A UDP socket binds where the sandbox's `listen` lists and answers
+/// whoever sends to it, without a `connect` grant; sending anywhere else
+/// is `PermissionDenied`, before any name is looked up, and without a
+/// `listen` grant it's refused at load.
+#[test]
+fn udp_where_the_sandbox_allows() {
+    use std::io::{BufRead, BufReader, Read};
+    let d = dir(
+        "udp-listen",
+        Some("[sandbox]\nallow = [\"log\"]\nnet = { listen = [\"127.0.0.1:*\"] }\n"),
+    );
+    std::fs::write(d.join("os.ox"), UDP_SERVER).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .arg("run")
+        .arg(d.join("os.ox"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("oxeon runs");
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut lines = Vec::new();
+    let port: u16 = loop {
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        if let Some(port) = line.trim().strip_prefix("port ") {
+            break port.parse().unwrap();
+        }
+        assert!(!line.is_empty(), "{lines:?}");
+        lines.push(line);
+    };
+    assert_eq!(
+        lines.concat(),
+        "Err(PermissionDenied)\nErr(PermissionDenied)\nErr(PermissionDenied)\n"
+    );
+    let me = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    me.send_to(b"ping", ("127.0.0.1", port)).unwrap();
+    let mut buf = [0u8; 64];
+    let (n, from) = me.recv_from(&mut buf).unwrap();
+    assert_eq!((&buf[..n], from.port()), (&b"echo ping"[..], port));
+    let (n, _) = me.recv_from(&mut buf).unwrap();
+    assert_eq!(&buf[..n], b"connected");
+    let mut rest = String::new();
+    out.read_to_string(&mut rest).unwrap();
+    assert_eq!(rest, "served ping\n");
+    assert!(child.wait().unwrap().success());
+    // Sending isn't binding.
+    std::fs::write(
+        d.join("Oxeon.toml"),
+        "[sandbox]\nallow = [\"log\"]\nnet = { connect = [\"127.0.0.1:*\"] }\n",
+    )
+    .unwrap();
+    let (ok, _, err) = run(&d, &[], "");
+    assert!(!ok);
+    assert!(
+        err.contains("`std::net::UdpSocket::bind` (a `listen` grant)"),
+        "{err}"
+    );
+}

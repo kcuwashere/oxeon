@@ -1,4 +1,5 @@
-//! A program's connections (`std::net::TcpStream`): host functions of
+//! A program's sockets (`std::net`'s `TcpStream`, `TcpListener` and
+//! `UdpSocket`): host functions of
 //! Oxeon's own, imported from [`crate::NET_MODULE`], since WASI Preview 1
 //! can't open a connection and Preview 2's sockets are only for components.
 //!
@@ -6,9 +7,16 @@
 //! into an `io::Error` as it does a file's. The host blocks as `std::net`
 //! does. Where a program may connect is its grants' `connect` list, checked
 //! here before any name is looked up ([`crate::connect_allowed`]).
+//!
+//! UDP uses the same two lists: binding a socket is listening (anyone may
+//! send to it, as anyone may connect to a listener), so it needs `listen`;
+//! sending is reaching out, so it needs `connect`, except to an address the
+//! socket has heard from, as an accepted connection answers whoever opened
+//! it.
 
+use std::collections::HashMap;
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpListener, TcpStream};
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -30,10 +38,37 @@ pub(crate) struct NetState {
     streams: Arc<Mutex<Vec<Option<Arc<Socket>>>>>,
 }
 
-/// What a handle is: a connection, or a socket listening for them.
+/// What a handle is: a connection, a socket listening for them, or a UDP
+/// socket.
 enum Socket {
     Stream(TcpStream),
     Listener(TcpListener),
+    Udp(UdpSocket, Arc<Mutex<Heard>>),
+}
+
+/// The addresses a UDP socket has received from, which it may answer
+/// without a `connect` grant: the most recent [`Heard::MAX`], so a flood
+/// of senders can't grow it. Clones of the socket share it.
+#[derive(Default)]
+struct Heard {
+    /// Each address, and when it was last heard from.
+    at: HashMap<SocketAddr, u64>,
+    clock: u64,
+}
+
+impl Heard {
+    const MAX: usize = 1024;
+
+    fn add(&mut self, from: SocketAddr) {
+        self.clock += 1;
+        if self.at.len() >= Self::MAX && !self.at.contains_key(&from) {
+            let oldest = self.at.iter().min_by_key(|(_, t)| **t).map(|(a, _)| *a);
+            if let Some(oldest) = oldest {
+                self.at.remove(&oldest);
+            }
+        }
+        self.at.insert(from, self.clock);
+    }
 }
 
 impl NetState {
@@ -138,13 +173,139 @@ fn stream(caller: &Caller<'_, HostState>, handle: i32) -> Option<Arc<Socket>> {
     socket(caller, handle).filter(|s| matches!(**s, Socket::Stream(_)))
 }
 
+/// The open UDP socket `handle`, and whom it has heard from.
+fn udp(caller: &Caller<'_, HostState>, handle: i32) -> Option<(Arc<Socket>, Arc<Mutex<Heard>>)> {
+    let s = socket(caller, handle)?;
+    let heard = match &*s {
+        Socket::Udp(_, heard) => heard.clone(),
+        _ => return None,
+    };
+    Some((s, heard))
+}
+
 impl Socket {
     /// The connection (a socket [`stream`] found).
     fn tcp(&self) -> &TcpStream {
         match self {
             Socket::Stream(s) => s,
-            Socket::Listener(_) => unreachable!("found as a stream"),
+            _ => unreachable!("found as a stream"),
         }
+    }
+
+    /// The UDP socket (a socket [`udp`] found).
+    fn udp(&self) -> &UdpSocket {
+        match self {
+            Socket::Udp(s, _) => s,
+            _ => unreachable!("found as a UDP socket"),
+        }
+    }
+}
+
+/// The text at `[at, at + len)`, as UTF-8.
+fn read_text(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Result<String, i32> {
+    let bytes = read_bytes(caller, at, len).ok_or(EFAULT)?;
+    String::from_utf8(bytes).map_err(|_| EINVAL)
+}
+
+/// Where `host:port` (`text`) is, if the grants list it, as Rust's
+/// `ToSocketAddrs` gives it: the first address it looks up.
+fn lookup(text: &str, grants: &[String]) -> Result<Vec<SocketAddr>, i32> {
+    if !crate::connect_allowed(text, grants) {
+        return Err(EACCES);
+    }
+    let addrs: Vec<SocketAddr> = std::net::ToSocketAddrs::to_socket_addrs(text)
+        .map_err(|_| ELOOKUP)?
+        .collect();
+    if addrs.is_empty() {
+        Err(ELOOKUP)
+    } else {
+        Ok(addrs)
+    }
+}
+
+/// Where a UDP socket may send to `text`: an address its grants' `connect`
+/// list, or one it has heard from (an address, not a name, so nothing is
+/// looked up for it).
+fn send_target(text: &str, grants: &[String], heard: &Mutex<Heard>) -> Result<SocketAddr, i32> {
+    if let Ok(addr) = text.parse::<SocketAddr>() {
+        let heard = heard.lock().unwrap_or_else(|e| e.into_inner());
+        if heard.at.contains_key(&addr) {
+            return Ok(addr);
+        }
+    }
+    lookup(text, grants).map(|a| a[0])
+}
+
+/// A socket address as the library passes it: its version (4 or 6), a
+/// byte of nothing, its port (little-endian), and the address's bytes (an
+/// IPv4 address in the first 4 of 16).
+const ADDR_BYTES: usize = 20;
+
+fn addr_to_bytes(addr: SocketAddr) -> [u8; ADDR_BYTES] {
+    let mut b = [0; ADDR_BYTES];
+    b[2..4].copy_from_slice(&addr.port().to_le_bytes());
+    match addr.ip() {
+        std::net::IpAddr::V4(ip) => {
+            b[0] = 4;
+            b[4..8].copy_from_slice(&ip.octets());
+        }
+        std::net::IpAddr::V6(ip) => {
+            b[0] = 6;
+            b[4..20].copy_from_slice(&ip.octets());
+        }
+    }
+    b
+}
+
+fn addr_from_bytes(b: &[u8]) -> Option<SocketAddr> {
+    let port = u16::from_le_bytes([b[2], b[3]]);
+    let ip: std::net::IpAddr = match b[0] {
+        4 => <[u8; 4]>::try_from(&b[4..8]).ok()?.into(),
+        6 => <[u8; 16]>::try_from(&b[4..20]).ok()?.into(),
+        _ => return None,
+    };
+    Some(SocketAddr::new(ip, port))
+}
+
+/// Sends `bytes` from the UDP socket `h` to `to` (`None`: the address it's
+/// connected to), and writes how many went at `out`.
+fn udp_send(
+    caller: &mut Caller<'_, HostState>,
+    h: i32,
+    bytes: &[u8],
+    to: Option<Result<SocketAddr, String>>,
+    out: i32,
+) -> i32 {
+    let Some((s, heard)) = udp(caller, h) else {
+        return EBADF;
+    };
+    let to = match to {
+        None => None,
+        Some(Ok(addr)) => {
+            let heard_from = heard
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .at
+                .contains_key(&addr);
+            if !heard_from && !crate::connect_allowed(&addr.to_string(), &caller.data().net.connect)
+            {
+                return EACCES;
+            }
+            Some(addr)
+        }
+        Some(Err(text)) => match send_target(&text, &caller.data().net.connect, &heard) {
+            Ok(addr) => Some(addr),
+            Err(e) => return e,
+        },
+    };
+    let sent = match to {
+        None => s.udp().send(bytes),
+        Some(to) => s.udp().send_to(bytes, to),
+    };
+    match sent {
+        Ok(n) if write_u32(caller, out, n as u32) => 0,
+        Ok(_) => EFAULT,
+        Err(e) => errno(&e),
     }
 }
 
@@ -277,7 +438,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             };
             let accepted = match &*socket {
                 Socket::Listener(l) => l.accept(),
-                Socket::Stream(_) => return EINVAL,
+                _ => return EINVAL,
             };
             let (stream, from) = match accepted {
                 Ok(a) => a,
@@ -297,19 +458,25 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             0
         },
     )?;
-    // `tcp_clone(h, out)`: another handle to the connection `h`, at `out`.
+    // `tcp_clone(h, out)`: another handle to the connection or UDP socket
+    // `h`, at `out`.
     linker.func_wrap(
         m,
         "tcp_clone",
         |mut caller: Caller<'_, HostState>, h: i32, out: i32| -> i32 {
-            let Some(s) = stream(&caller, h) else {
+            let Some(s) = socket(&caller, h) else {
                 return EBADF;
             };
-            let copy = match s.tcp().try_clone() {
+            let copy = match &*s {
+                Socket::Stream(s) => s.try_clone().map(Socket::Stream),
+                Socket::Udp(s, heard) => s.try_clone().map(|c| Socket::Udp(c, heard.clone())),
+                Socket::Listener(_) => return EINVAL,
+            };
+            let copy = match copy {
                 Ok(c) => c,
                 Err(e) => return errno(&e),
             };
-            let handle = caller.data().net.add(Socket::Stream(copy));
+            let handle = caller.data().net.add(copy);
             if !write_u32(&mut caller, out, handle) {
                 return EFAULT;
             }
@@ -334,7 +501,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             }
         },
     )?;
-    // `tcp_close(h)`: closes the connection; the handle is never reused.
+    // `tcp_close(h)`: closes the socket (of any kind); the handle is never
+    // reused.
     linker.func_wrap(
         m,
         "tcp_close",
@@ -381,6 +549,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Socket::Stream(s) => s.local_addr(),
                 Socket::Listener(_) if peer == 1 => return ENOTCONN,
                 Socket::Listener(l) => l.local_addr(),
+                Socket::Udp(s, _) if peer == 1 => s.peer_addr(),
+                Socket::Udp(s, _) => s.local_addr(),
             };
             let text = match addr {
                 Ok(a) => a.to_string(),
@@ -395,6 +565,206 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 return EFAULT;
             }
             0
+        },
+    )?;
+    // `udp_bind(addr, len, out)`: a UDP socket at `host:port` (the text at
+    // `addr`), if the grants' `listen` lists it, its handle at `out`.
+    linker.func_wrap(
+        m,
+        "udp_bind",
+        |mut caller: Caller<'_, HostState>, addr: i32, len: i32, out: i32| -> i32 {
+            let text = match read_text(&mut caller, addr, len) {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
+            let addrs = match lookup(&text, &caller.data().net.listen) {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
+            let socket = match UdpSocket::bind(&addrs[..]) {
+                Ok(s) => s,
+                Err(e) => return errno(&e),
+            };
+            let handle = caller.data().net.add(Socket::Udp(socket, Arc::default()));
+            if !write_u32(&mut caller, out, handle) {
+                return EFAULT;
+            }
+            0
+        },
+    )?;
+    // `udp_connect(h, addr, len)`: sends to `host:port` (the text at `addr`)
+    // by default, and receives only from it.
+    linker.func_wrap(
+        m,
+        "udp_connect",
+        |mut caller: Caller<'_, HostState>, h: i32, addr: i32, len: i32| -> i32 {
+            let text = match read_text(&mut caller, addr, len) {
+                Ok(t) => t,
+                Err(e) => return e,
+            };
+            let Some((s, heard)) = udp(&caller, h) else {
+                return EBADF;
+            };
+            let to = match send_target(&text, &caller.data().net.connect, &heard) {
+                Ok(a) => a,
+                Err(e) => return e,
+            };
+            s.udp().connect(to).map_or_else(|e| errno(&e), |()| 0)
+        },
+    )?;
+    // `udp_send(h, buf, len, addr, addr_len, out)`: sends the `len` bytes at
+    // `buf` as one datagram to `host:port` (the text at `addr`), or, with
+    // `addr_len` 0, to the address it's connected to; how many it sent at
+    // `out`.
+    linker.func_wrap(
+        m,
+        "udp_send",
+        |mut caller: Caller<'_, HostState>,
+         h: i32,
+         buf: i32,
+         len: i32,
+         addr: i32,
+         addr_len: i32,
+         out: i32|
+         -> i32 {
+            let Some(bytes) = read_bytes(&mut caller, buf, len) else {
+                return EFAULT;
+            };
+            let to = if addr_len == 0 {
+                None
+            } else {
+                match read_text(&mut caller, addr, addr_len) {
+                    Ok(t) => Some(Err(t)),
+                    Err(e) => return e,
+                }
+            };
+            udp_send(&mut caller, h, &bytes, to, out)
+        },
+    )?;
+    // `udp_send_addr(h, buf, len, addr, out)`: `udp_send` to the address at
+    // `addr` (20 bytes: [`ADDR_BYTES`]), with nothing to look up.
+    linker.func_wrap(
+        m,
+        "udp_send_addr",
+        |mut caller: Caller<'_, HostState>,
+         h: i32,
+         buf: i32,
+         len: i32,
+         addr: i32,
+         out: i32|
+         -> i32 {
+            let Some(bytes) = read_bytes(&mut caller, buf, len) else {
+                return EFAULT;
+            };
+            let Some(to) = read_bytes(&mut caller, addr, ADDR_BYTES as i32) else {
+                return EFAULT;
+            };
+            let Some(to) = addr_from_bytes(&to) else {
+                return EINVAL;
+            };
+            udp_send(&mut caller, h, &bytes, Some(Ok(to)), out)
+        },
+    )?;
+    // `udp_recv(h, buf, len, peek, out, from)`: waits for a datagram and
+    // reads at most `len` bytes of it into `buf` (the rest is lost), or
+    // only looks at it with `peek` 1; how many at `out`, and the address it
+    // came from at `from` (20 bytes: [`ADDR_BYTES`]), unless `from` is 0.
+    linker.func_wrap(
+        m,
+        "udp_recv",
+        |mut caller: Caller<'_, HostState>,
+         h: i32,
+         buf: i32,
+         len: i32,
+         peek: i32,
+         out: i32,
+         from: i32|
+         -> i32 {
+            // No datagram is larger than 64 KiB.
+            let mut bytes = vec![0; (len as u32 as usize).min(1 << 16)];
+            let Some((s, heard)) = udp(&caller, h) else {
+                return EBADF;
+            };
+            let got = if peek == 1 {
+                s.udp().peek_from(&mut bytes)
+            } else {
+                s.udp().recv_from(&mut bytes)
+            };
+            let (n, addr) = match got {
+                Ok(g) => g,
+                Err(e) => {
+                    // Windows fills the buffer with the start of a datagram
+                    // longer than it, and gives an error (WSAEMSGSIZE), as
+                    // Rust's `recv_from` documents: the program gets both.
+                    if cfg!(windows)
+                        && e.raw_os_error() == Some(10040)
+                        && !write_bytes(&mut caller, buf, &bytes)
+                    {
+                        return EFAULT;
+                    }
+                    return errno(&e);
+                }
+            };
+            heard.lock().unwrap_or_else(|e| e.into_inner()).add(addr);
+            if !write_bytes(&mut caller, buf, &bytes[..n]) || !write_u32(&mut caller, out, n as u32)
+            {
+                return EFAULT;
+            }
+            if from != 0 && !write_bytes(&mut caller, from, &addr_to_bytes(addr)) {
+                return EFAULT;
+            }
+            0
+        },
+    )?;
+    // `udp_set(h, which, value)`: the read (0) or write (1) timeout in
+    // nanoseconds (0, none), broadcasting (2), the time to live (3), or
+    // not blocking (4).
+    linker.func_wrap(
+        m,
+        "udp_set",
+        |caller: Caller<'_, HostState>, h: i32, which: i32, value: i64| -> i32 {
+            let Some((s, _)) = udp(&caller, h) else {
+                return EBADF;
+            };
+            let s = s.udp();
+            let timeout = (value != 0).then(|| Duration::from_nanos(value as u64));
+            let set = match which {
+                0 => s.set_read_timeout(timeout),
+                1 => s.set_write_timeout(timeout),
+                2 => s.set_broadcast(value != 0),
+                3 => match u32::try_from(value) {
+                    Ok(ttl) => s.set_ttl(ttl),
+                    Err(_) => return EINVAL,
+                },
+                4 => s.set_nonblocking(value != 0),
+                _ => return EINVAL,
+            };
+            set.map_or_else(|e| errno(&e), |()| 0)
+        },
+    )?;
+    // `udp_get(h, which, out)`: what `udp_set` sets (0 to 3), as a `u64` at
+    // `out`.
+    linker.func_wrap(
+        m,
+        "udp_get",
+        |mut caller: Caller<'_, HostState>, h: i32, which: i32, out: i32| -> i32 {
+            let Some((s, _)) = udp(&caller, h) else {
+                return EBADF;
+            };
+            let s = s.udp();
+            let nanos = |d: Option<Duration>| d.map_or(0, |d| d.as_nanos() as u64);
+            let got = match which {
+                0 => s.read_timeout().map(nanos),
+                1 => s.write_timeout().map(nanos),
+                2 => s.broadcast().map(u64::from),
+                3 => s.ttl().map(u64::from),
+                _ => return EINVAL,
+            };
+            match got {
+                Ok(v) if write_bytes(&mut caller, out, &v.to_le_bytes()) => 0,
+                Ok(_) => EFAULT,
+                Err(e) => errno(&e),
+            }
         },
     )?;
     Ok(())

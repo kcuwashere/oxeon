@@ -194,6 +194,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Every mod on oxeon.dev/examples/ comes with the Bevy game it runs in (a Cargo example, shown in a Rust tab), and the tests run each pair; a test checks each example's `works` and `partial` claims against what compiles
 - [x] The book's programs run in the page (Run, with editable code), on the compiler and the browser runtime in a Web Worker; the book's tests and the page share `oxeon-runner`
 - [x] The Oxeon book (oxeon.dev/book/): the language, programs and modding, from the start; every example is compiled, and every program's output checked, by `cargo test`
+- [ ] The language server analyzes once per edit, not several times
 - [ ] Programs' command-line arguments, and terminal input (keys, cursor) for `oxeon run`, behind a capability
 - [x] Dependencies from git (`git`, with a `branch`, `tag` or `rev`), fetched with the `git` command into `~/.oxeon`, locked to a commit in `Oxeon.lock`, moved by `oxeon update`; the language server reads them without fetching
 - [ ] Dependencies from a registry
@@ -289,14 +290,19 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `impl Trait` in arguments (`f: impl Fn(i32) -> i32`, `x: impl Display`, `&mut impl FnMut(u8)`), as an anonymous type parameter
 - [x] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
 - [x] Closures dropping what they capture by value: a `Fn` or `FnMut` call borrows the closure, a `FnOnce` call (whose body moves a capture out) consumes it
+- [x] `std::net::TcpStream` going out (`connect`, `Read`, `Write`, timeouts, `shutdown`, addresses), where `net = { connect = [..] }` grants, through host functions of Oxeon's own (WASI Preview 1 has no connect); `SocketAddr`, `IpAddr`, `Ipv4Addr`, `Ipv6Addr`
+- [x] `std::net::TcpListener` (`bind`, `accept`, `incoming`, `local_addr`), where `net = { listen = [..] }` grants; `Read` and `Write` for `&mut R`
+- [x] `std::net::UdpSocket` (`bind`, `send_to`, `recv_from`, `connect`, `send`, `recv`, peeking, timeouts, options, `try_clone`), bound where `listen` grants and sending where `connect` grants or to whoever it has heard from
+- [ ] `("host", 8080)` inferring `u16` through `ToSocketAddrs` (`TcpStream::connect(("localhost", 8080))`)
+- [ ] `Vec::resize` and `fill` with `memory.fill` and `memory.copy` for `Copy` elements
+- [ ] A faster `String::from_utf8` (it holds `read_to_string` to about 500 MB/s), and `std::str::from_utf8`
+- [ ] Gaps `std::thread`'s tests hit: `Vec::split_at_mut`, `Duration::as_micros` and `as_nanos` (`u128`), and `Vec<_>` from `map(..).collect()` when the closure's result decides the element type (`(0..3).map(|i| thread::spawn(..)).collect()`)
+- [ ] Non-`move` closures that move a capture capture it by value, as Rust's do (they get E0507)
+- [ ] A generic `impl From<T> for X<T>` satisfying `T: Into<X<T>>` bounds (it breaks `Into`-bound checking)
 - [ ] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`)
 - [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
-- [x] `std::net::TcpStream` going out (`connect`, `Read`, `Write`, timeouts, `shutdown`, addresses), where `net = { connect = [..] }` grants, through host functions of Oxeon's own (WASI Preview 1 has no connect); `SocketAddr`, `IpAddr`, `Ipv4Addr`, `Ipv6Addr`
-- [x] `std::net::TcpListener` (`bind`, `accept`, `incoming`, `local_addr`), where `net = { listen = [..] }` grants; `Read` and `Write` for `&mut R`
-- [ ] `std::net::UdpSocket`
-- [ ] Gaps `std::thread`'s tests hit: `Vec::split_at_mut`, `Duration::as_micros` and `as_nanos` (`u128`), and `Vec<_>` from `map(..).collect()` when the closure's result decides the element type (`(0..3).map(|i| thread::spawn(..)).collect()`)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 
