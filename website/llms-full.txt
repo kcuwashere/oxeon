@@ -1339,7 +1339,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 225 everyday uses of Rust's standard library, **223 work** today. The test suite checks each one, so this table is always current:
+Of 226 everyday uses of Rust's standard library, **224 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1357,7 +1357,7 @@ Of 225 everyday uses of Rust's standard library, **223 work** today. The test su
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
 | `Default` and other traits | 19 of 19 |
 | `std::time` | 2 of 2 |
-| Formatting | 4 of 4 |
+| Formatting | 5 of 5 |
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
 | `std::net` | 6 of 6 |
@@ -2753,6 +2753,8 @@ Merged, not yet released:
 - What a `while let` chain binds (`while let Some(x) = it.next() && x.0 < 3`) is dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails, as in Rust; all but the last value leaked.
 - The methods of the traits the compiler knows by name compile when called by path: `ToString::to_string(&x)` (and `<&str as ToString>::to_string`), `Clone::clone(&v)`, `ToOwned::to_owned(s)`, `Into::into(x)`, `Ord::cmp`, `max`, `min` and `clamp`, `PartialOrd::partial_cmp`, and `PartialEq::eq`/`ne` and `PartialOrd::lt`/`le`/`gt`/`ge`, which are the comparisons they stand for.
 - In a mod, the editor doesn't offer what mods can't use: `std::` leaves out `fs`, `env`, `net`, `thread` and `process`, and a `Path`'s methods leave out `exists`, `metadata` and the others that look at the file system.
+- `dyn Display` and `dyn Debug`: `&dyn Display`, `Box<dyn Display>` and `Vec<Box<dyn Display>>` of numbers, text, `Vec`s and types with their own `fmt`, printed with the placeholder's width, and their `to_string()`. None of them compiled.
+- `eq`, `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`, `1.ne(&2)`), as `a < b` and the rest compare.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

@@ -180,7 +180,9 @@ impl<'a> Tables<'a> {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char => {
                 scalar(arg_kind(ty).expect("a scalar"))
             }
-            Ty::Unknown | Ty::Never => Ok(()),
+            // (Not known yet, when a value is made a `dyn Debug`: what it
+            // becomes is checked where it's printed.)
+            Ty::Unknown | Ty::Never | Ty::Infer(_) => Ok(()),
             Ty::Str => scalar(format::ArgKind::Str),
             Ty::Unit | Ty::Tuple(_) if kind != format::Kind::Debug => {
                 Err(NotPrintable::Trait(ty.display(self.res), kind))

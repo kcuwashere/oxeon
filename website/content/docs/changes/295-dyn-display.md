@@ -1,0 +1,2 @@
+- `dyn Display` and `dyn Debug`: `&dyn Display`, `Box<dyn Display>` and `Vec<Box<dyn Display>>` of numbers, text, `Vec`s and types with their own `fmt`, printed with the placeholder's width, and their `to_string()`. None of them compiled.
+- `eq`, `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`, `1.ne(&2)`), as `a < b` and the rest compare.
