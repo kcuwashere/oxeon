@@ -3670,6 +3670,13 @@ pub mod std {
             }
         }
 
+        impl<'a, T: super::fmt::Display> super::fmt::Display for RwLockReadGuard<'a, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{}", v)
+            }
+        }
+
         /// A write of a `RwLock`, while it lasts.
         pub struct RwLockWriteGuard<'a, T> {
             lock: &'a RwLock<T>,
@@ -3704,6 +3711,13 @@ pub mod std {
             fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
                 let v: &T = &**self;
                 write!(f, "{:?}", v)
+            }
+        }
+
+        impl<'a, T: super::fmt::Display> super::fmt::Display for RwLockWriteGuard<'a, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{}", v)
             }
         }
 

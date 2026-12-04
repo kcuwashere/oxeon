@@ -275,3 +275,40 @@ fn main() {
          Doc {\n    id: 1,\n    body: \"x\\ty\",\n}\n"
     );
 }
+
+/// Lock and cell guards print what they guard, with `{}` and `{:?}`.
+#[test]
+fn guards_print_what_they_guard() {
+    assert_eq!(
+        run(r#"use std::cell::RefCell;
+use std::sync::{Mutex, RwLock};
+
+fn main() {
+    let m = Mutex::new(5);
+    let l = RwLock::new(String::from("text"));
+    let c = RefCell::new(vec![1, 2]);
+    println!("{}", m.lock().unwrap());
+    println!("{:?}", m.lock().unwrap());
+    println!("{}", l.read().unwrap());
+    println!("{:?}", l.read().unwrap());
+    {
+        let mut w = l.write().unwrap();
+        w.push('!');
+        println!("{} [{}]", w, w);
+    }
+    println!("{:?}", l.write().unwrap());
+    println!("{:?}", c.borrow());
+    println!("{:?}", c.borrow_mut());
+}
+"#),
+        r#"5
+5
+text
+"text"
+text! [text!]
+"text!"
+[1, 2]
+[1, 2]
+"#
+    );
+}
