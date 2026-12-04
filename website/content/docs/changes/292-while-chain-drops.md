@@ -1,0 +1,1 @@
+- What a `while let` chain binds (`while let Some(x) = it.next() && x.0 < 3`) is dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails, as in Rust; all but the last value leaked.

@@ -1,0 +1,1 @@
+- The methods of the traits the compiler knows by name compile when called by path: `ToString::to_string(&x)` (and `<&str as ToString>::to_string`), `Clone::clone(&v)`, `ToOwned::to_owned(s)`, `Into::into(x)`, `Ord::cmp`, `max`, `min` and `clamp`, `PartialOrd::partial_cmp`, and `PartialEq::eq`/`ne` and `PartialOrd::lt`/`le`/`gt`/`ge`, which are the comparisons they stand for.

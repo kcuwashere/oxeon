@@ -1339,7 +1339,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 225 everyday uses of Rust's standard library, **222 work** today. The test suite checks each one, so this table is always current:
+Of 225 everyday uses of Rust's standard library, **223 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1355,7 +1355,7 @@ Of 225 everyday uses of Rust's standard library, **222 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
-| `Default` and other traits | 18 of 19 |
+| `Default` and other traits | 19 of 19 |
 | `std::time` | 2 of 2 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2750,6 +2750,8 @@ Merged, not yet released:
 - `<S as B>::f(..)` calls `B`'s `f` when another of `S`'s traits has an `f` too; it called the first trait's.
 - `Rc`, `Arc`, `Ref`, `RefMut`, `MutexGuard`, `RwLockReadGuard` and `RwLockWriteGuard` print as what they point to, with the placeholder as written: a width, precision, sign, fill and alignment (`{:>8}`, `{:08.3}`, `{:+05}`, `{:*<6}`) and `{:#?}`'s pretty printing were ignored.
 - Large values (64 bytes or more) that aren't alive at the same time share their room in a function's frame, as rustc's stack slots do: two arrays of 560 KB used one after the other fit the 1 MiB stack (they overflowed it), and a function's frame often shrinks by half or more. A value stays put while a reference, an iterator or a closure can still reach it. `OXEON_NO_FRAME_SHARING=1` turns it off.
+- What a `while let` chain binds (`while let Some(x) = it.next() && x.0 < 3`) is dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails, as in Rust; all but the last value leaked.
+- The methods of the traits the compiler knows by name compile when called by path: `ToString::to_string(&x)` (and `<&str as ToString>::to_string`), `Clone::clone(&v)`, `ToOwned::to_owned(s)`, `Into::into(x)`, `Ord::cmp`, `max`, `min` and `clamp`, `PartialOrd::partial_cmp`, and `PartialEq::eq`/`ne` and `PartialOrd::lt`/`le`/`gt`/`ge`, which are the comparisons they stand for.
 - In a mod, the editor doesn't offer what mods can't use: `std::` leaves out `fs`, `env`, `net`, `thread` and `process`, and a `Path`'s methods leave out `exists`, `metadata` and the others that look at the file system.
 
 ### 0.0.13 (VS Code extension 0.0.12)
