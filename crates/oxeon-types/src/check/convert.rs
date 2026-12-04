@@ -19,13 +19,31 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .collect()
     }
 
-    /// Which of the type's `from` functions takes `arg`: the one for exactly
-    /// its type, then (for a number literal) `i32`'s or `f64`'s, as Rust
-    /// defaults them.
-    pub(super) fn select_from(&self, owner: DefId, arg: &Ty, name: &str) -> Option<DefId> {
-        let candidates = self.conversion_fns(owner, name);
+    /// Which of the type's `from` functions takes `arg` (and, when it's
+    /// known, gives a `target`): the one for exactly its type, then (for a
+    /// number literal) `i32`'s or `f64`'s, as Rust defaults them, then a
+    /// generic one whose bounds `arg` meets (`impl<E: Error> From<E> for
+    /// Box<dyn Error>`) before one without bounds (`impl<T> From<T> for
+    /// Box<T>`).
+    pub(super) fn select_from(
+        &self,
+        owner: DefId,
+        arg: &Ty,
+        name: &str,
+        target: Option<&Ty>,
+    ) -> Option<DefId> {
         let arg = self.deep(arg);
+        let candidates = self.candidate_froms(owner, &arg, name, target);
         let scalar = |t: &Ty| matches!(t, Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char);
+        let bounded = |p: &Ty| matches!(p, Ty::Param(g) if self.t.trait_bounds.get(g).is_some_and(|b| !b.is_empty()));
+        let passes = |p: &Ty| {
+            !(scalar(&arg) && scalar(p))
+                && self.could_pass(&arg, p)
+                && match p {
+                    Ty::Param(g) if arg.is_known() => self.meets_bounds(&arg, *g, 0),
+                    _ => true,
+                }
+        };
         candidates
             .iter()
             .find(|(_, p)| *p == arg)
@@ -41,18 +59,52 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 _ => None,
             })
             .or_else(|| {
-                candidates.iter().find(|(_, p)| {
-                    !(scalar(&arg) && scalar(p))
-                        && self.could_pass(&arg, p)
-                        // `impl<E: Error> From<E> for Box<dyn Error>`: only
-                        // for an `E` that meets the bounds.
-                        && match p {
-                            Ty::Param(g) if arg.is_known() => self.meets_bounds(&arg, *g, 0),
-                            _ => true,
-                        }
-                })
+                candidates
+                    .iter()
+                    .find(|(_, p)| !matches!(p, Ty::Param(_)) && passes(p))
             })
+            // A bound is only met by a type that's known.
+            .or_else(|| {
+                candidates
+                    .iter()
+                    .find(|(_, p)| arg.is_known() && bounded(p) && passes(p))
+            })
+            .or_else(|| candidates.iter().find(|(_, p)| !bounded(p) && passes(p)))
+            .or_else(|| candidates.iter().find(|(_, p)| passes(p)))
             .map(|(d, _)| *d)
+    }
+
+    /// The type's `from` (or `try_from`) functions that give `target` (when
+    /// it's known: `Box<T>`'s for a `Box<i32>`, not `Box<dyn Error>`'s),
+    /// with what each takes once the target decides the impl's parameters,
+    /// and only those that can take `arg`.
+    pub(super) fn candidate_froms(
+        &self,
+        owner: DefId,
+        arg: &Ty,
+        name: &str,
+        target: Option<&Ty>,
+    ) -> Vec<(DefId, Ty)> {
+        self.conversion_fns(owner, name)
+            .into_iter()
+            .filter_map(|(d, p)| {
+                let Some(target) = target.filter(|t| t.is_known()) else {
+                    return Some((d, p));
+                };
+                let (_, ret, _, _) = self.t.signature(d)?;
+                let ret = match (name, ret) {
+                    // `try_from` gives a `Result<Self, _>`.
+                    ("try_from", Ty::Adt(_, args)) if !args.is_empty() => args[0].clone(),
+                    (_, ret) => ret,
+                };
+                let mut map = HashMap::default();
+                if !super::match_ty(&ret, target, &mut map) {
+                    return None;
+                }
+                let p = p.subst(&map);
+                (p == *arg || !p.is_known() || self.could_pass(arg, &p)).then_some((d, p))
+            })
+            .collect()
     }
 
     /// How a `src` becomes a `target`, for `x.into()` and `?`: `Ok(None)`
@@ -72,7 +124,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             return Some(Ok(None));
         }
         let owner = self.conversion_owner(&target);
-        let Some(def) = owner.and_then(|o| self.select_from(o, &src, "from")) else {
+        let Some(def) = owner.and_then(|o| self.select_from(o, &src, "from", Some(&target))) else {
             return Some(Err(()));
         };
         let generics = self.t.signature(def).map(|s| s.3).unwrap_or_default();
@@ -97,7 +149,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// Where a conversion into `target` looks for its `from`s: the type's
     /// definition (`Box`'s for `Box<dyn Error>`), or the primitive's.
-    fn conversion_owner(&self, target: &Ty) -> Option<DefId> {
+    pub(super) fn conversion_owner(&self, target: &Ty) -> Option<DefId> {
         match target {
             Ty::Adt(d, _) => Some(*d),
             Ty::Box(_) => self.t.res.lang(LangItem::Box),
@@ -109,7 +161,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// associated type), into a known type: the target's `from`s that take
     /// a value of a known, non-generic type, one of which each instance
     /// calls. `None` otherwise.
-    pub(super) fn generic_from(&self, src: &Ty, target: &Ty) -> Option<Vec<(DefId, Ty)>> {
+    pub(super) fn generic_from(&self, src: &Ty, target: &Ty) -> Option<Vec<(DefId, Ty, Vec<Ty>)>> {
         let (src, target) = (self.finalize(src), self.finalize(target));
         fn generic(t: &Ty) -> bool {
             match t {
@@ -126,10 +178,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(d, _) => *d,
             t => self.t.primitive(t)?,
         };
-        let from: Vec<(DefId, Ty)> = self
+        // With the impl's parameters the target decides (`u8` for an
+        // `Option<u8>` from `impl<T> From<T> for Option<T>`), and the type
+        // arguments of its `from` for them.
+        let from: Vec<(DefId, Ty, Vec<Ty>)> = self
             .conversion_fns(owner, "from")
             .into_iter()
-            .filter(|(_, p)| p.is_known() && !generic(p))
+            .filter_map(|(d, p)| {
+                let (_, ret, _, generics) = self.t.signature(d)?;
+                let mut map = HashMap::default();
+                if !super::match_ty(&ret, &target, &mut map) {
+                    return None;
+                }
+                let p = p.subst(&map);
+                let args: Option<Vec<Ty>> = generics.iter().map(|g| map.get(g).cloned()).collect();
+                (p.is_known() && !generic(&p)).then_some((d, p, args?))
+            })
             .collect();
         (!from.is_empty()).then_some(from)
     }
@@ -150,7 +214,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(d, _) => Some(*d),
             t => self.t.primitive(t),
         };
-        let Some(def) = owner.and_then(|o| self.select_from(o, &src, "try_from")) else {
+        let Some(def) = owner.and_then(|o| self.select_from(o, &src, "try_from", Some(&target)))
+        else {
             return Some(Err(()));
         };
         let generics = self.t.signature(def).map(|s| s.3).unwrap_or_default();

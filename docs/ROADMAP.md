@@ -300,7 +300,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Gaps `std::thread`'s tests hit: `split_at_mut` (on a `Vec`, a slice or an array), and `let v: Vec<_> = it.collect()` deciding the elements before the statements after it use them (`(0..3).map(|i| thread::spawn(..)).collect()`, then `h.join()`)
 - [x] 128-bit integers (`u128`, `i128`: two `u64`s in memory, their operators calls of the library's functions), and with them `Duration::as_millis`, `as_micros` and `as_nanos`; copies of up to 64 bytes as loads and stores rather than `memory.copy` (3 times faster for small structs)
 - [x] Non-`move` closures that move a capture capture it by value, as Rust's do (they got E0507), shorthand fields (`|| Job { name }`) included; a closure that moves out of what it captured can't be called twice
-- [ ] A generic `impl From<T> for X<T>` satisfying `T: Into<X<T>>` bounds (it breaks `Into`-bound checking)
+- [x] A generic `impl From<T> for X<T>` satisfying `T: Into<X<T>>` bounds (it broke `Into`-bound checking): an `Into` bound needs a `From` for its target, and `from` is chosen by the type it gives; the library's `From<T>` for `Option`, `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex` and `RwLock`
 - [ ] `Vec::clone`, `extend_from_slice` and `to_vec` of `Copy` elements in bulk (they clone an element at a time: a `String`'s `clone` costs fuel by the byte)
 - [ ] The free-list allocator (threads, `fuel = "unlimited"`) rounding a large block up to a power of two: a 130 MiB `Vec` takes 256 MiB
 - [ ] An integer literal taking a map's key type in a lookup (`map.get(&(1 << 40))` for `u64` keys makes the key an `i32`, and misses)
@@ -308,6 +308,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] 128-bit arithmetic inline rather than as calls (a `u128` multiply-add takes 60 ns, 23 times a `u64`'s)
 - [ ] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`)
 - [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
+- [ ] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`; `*` first works)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::process::Command`

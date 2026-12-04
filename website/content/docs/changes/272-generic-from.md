@@ -1,0 +1,2 @@
+- `From<T>` for `Option`, `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex` and `RwLock`, as in Rust (`let o: Option<u32> = 3.into()`, `Box::from(4)`), and generic `From` impls of your own (`impl<T> From<T> for Wrap<T>`).
+- `from` and `into()` choose the impl for the type they give, so `Box::from(e)` for a `Box<dyn Error>` and for a `Box<i32>` each find theirs; and an `Into<X>` bound needs a `From` for `X` (a generic `From` for another type made any type pass).

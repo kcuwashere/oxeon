@@ -19,7 +19,7 @@ What's missing in each area, and the order it comes in, is in the [standard libr
 
 The `?` operator converts errors with the function's error type's `From` impl.
 
-`From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`.
+`From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`. `Option`, `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex` and `RwLock` have Rust's `From<T>` (`let o: Option<u32> = 3.into()`, `Rc::from(s)`), and a generic impl of your own (`impl<T> From<T> for Wrap<T>`) works too: each gives only its own type, so `T: Into<i64>` still needs a `From<T> for i64`.
 
 ```oxeon
 fn half(n: i32) -> Result<i32, u32> {

@@ -166,3 +166,112 @@ fn conversions_that_dont_exist_are_errors() {
         ["type annotations needed: what `into()` makes isn't known"]
     );
 }
+
+/// Generic `From` impls (`impl<T> From<T> for Wrap<T>`, and the library's
+/// for `Option`, `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex` and
+/// `RwLock`): each gives its own type only, so a `Box<i32>` takes
+/// `Box<T>`'s `from` and a `Box<dyn Error>` the error's, and a literal
+/// takes the type the target's `from` does (`let o: Option<u32> = 3.into()`).
+#[test]
+fn generic_from_impls() {
+    assert_eq!(
+        run(r#"#[derive(Debug)]
+struct Wrap<T>(T);
+
+impl<T> From<T> for Wrap<T> {
+    fn from(x: T) -> Wrap<T> { Wrap(x) }
+}
+
+fn name<S: Into<String>>(s: S) -> String { s.into() }
+fn wide<N: Into<i64>>(n: N) -> i64 { n.into() }
+fn wrap_it<T, W: Into<Wrap<T>>>(w: W) -> Wrap<T> { w.into() }
+
+fn main() {
+    println!("{}", name("x"));
+    println!("{}", name(String::from("y")));
+    println!("{}", wide(3u8) + wide(4i32));
+    println!("{:?}", wrap_it::<u8, u8>(5));
+    let o: Option<u32> = 3.into();
+    println!("{:?}", o);
+    let b: Box<i32> = Box::from(4);
+    println!("{}", b);
+    let w: Wrap<&str> = "z".into();
+    println!("{:?}", w);
+}
+"#),
+        r#"x
+y
+7
+Wrap(5)
+Some(3)
+4
+Wrap("z")
+"#
+    );
+    assert_eq!(
+        run(r#"use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::{Arc, Mutex, RwLock};
+use std::error::Error;
+use std::fmt;
+
+#[derive(Debug)]
+struct Mine(i32);
+impl fmt::Display for Mine {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "mine {}", self.0) }
+}
+impl Error for Mine {}
+
+fn wrapped<T: Into<Option<u8>>>(x: T) -> Option<u8> { x.into() }
+
+fn fails(bad: bool) -> Result<i32, Box<dyn Error>> {
+    if bad {
+        return Err(Box::from(Mine(4)));
+    }
+    Err(Mine(5))?
+}
+
+fn main() {
+    let r: Rc<String> = String::from("rc").into();
+    let a: Arc<Vec<i32>> = Arc::from(vec![1, 2]);
+    let c: Cell<u32> = 5.into();
+    let rc = RefCell::from(String::from("x"));
+    rc.borrow_mut().push('y');
+    let m: Mutex<i32> = Mutex::from(6);
+    let l = RwLock::from(7u8);
+    println!("{} {:?} {} {} {} {}", r, a, c.get(), rc.borrow(), *m.lock().unwrap(), *l.read().unwrap());
+    let b: Box<(i32, char)> = (1, 'b').into();
+    println!("{:?} {:?} {:?}", b, wrapped(3u8), wrapped(None));
+    let o: Option<f64> = 2.5.into();
+    println!("{:?}", o);
+    match fails(true) { Err(e) => println!("{}", e), Ok(_) => {} }
+    match fails(false) { Err(e) => println!("{}", e), Ok(_) => {} }
+    let e: Box<dyn Error> = "text".into();
+    println!("{}", e);
+}
+"#),
+        r#"rc [1, 2] 5 xy 6 7
+(1, 'b') Some(3) None
+Some(2.5)
+mine 4
+mine 5
+text
+"#
+    );
+}
+
+/// `T: Into<X>` needs a `From<T>` for `X`, not for anything: a generic
+/// `From` impl for another type doesn't meet it.
+#[test]
+fn an_into_bound_needs_a_from_for_its_target() {
+    assert_eq!(
+        errors(
+            "struct Wrap<T>(T);\n\
+             impl<T> From<T> for Wrap<T> { fn from(x: T) -> Wrap<T> { Wrap(x) } }\n\
+             fn f<T: Into<i64>>(x: T) -> i64 { x.into() }\n\
+             struct C(i32);\n\
+             fn main() { f(C(1)); }\n"
+        ),
+        ["the trait `Into<i64>` isn't implemented for `C`"]
+    );
+}

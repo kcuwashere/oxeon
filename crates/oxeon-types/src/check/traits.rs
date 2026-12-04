@@ -578,6 +578,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if !unsolved || depth > 4 {
             return;
         }
+        // `T: Into<Option<u8>>` given a `None`: Rust's `impl<T> From<T> for
+        // T` makes an `Option<_>` the target itself.
+        if self.t.res.def(tr).name == "Into"
+            && let [target] = bound_args
+            && let (Ty::Adt(a, _), Ty::Adt(b, _)) = (&ty, &self.deep(target))
+            && a == b
+        {
+            let target = target.clone();
+            self.unify(&ty, &target);
+            return;
+        }
         let fits: Vec<TraitImpl> = match &ty {
             Ty::Adt(head, _) => self
                 .t
@@ -720,6 +731,37 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .collect()
     }
 
+    /// The target of `g: Into<Target>` in `def`'s bounds, for a call whose
+    /// type arguments are `map`, when it's known.
+    fn bound_into_target(
+        &self,
+        def: DefId,
+        g: DefId,
+        tr: DefId,
+        map: &HashMap<DefId, Ty>,
+    ) -> Option<Ty> {
+        if self.t.res.def(tr).name != "Into" {
+            return None;
+        }
+        let info = self.t.fns.get(&def)?;
+        let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+        let to = self.t.bound_args.get(&(g, tr))?.first()?;
+        let to = self.deep(&self.t.lower(to, &info.self_ty, &allowed).subst(map));
+        (to.is_known() && !matches!(to, Ty::Param(_))).then_some(to)
+    }
+
+    /// Whether `ty: Into<target>` (for the trait `tr`, `Into`): the
+    /// target's `from` for `ty`, as `ty.into()` finds it and Rust's blanket
+    /// impl gives (`impl<T> From<T> for Option<T>` makes a `T` an
+    /// `Option<T>`, not anything else). While a type isn't known, any
+    /// `From` for `ty` (or a bound saying so) will do.
+    pub(super) fn converts_into(&self, ty: &Ty, target: &Ty, tr: DefId) -> bool {
+        match self.conversion(ty, target) {
+            Some(result) => result.is_ok(),
+            None => self.implements(ty, tr, 0),
+        }
+    }
+
     pub(super) fn check_trait_bounds(
         &mut self,
         def: DefId,
@@ -799,8 +841,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             // `i32` (a float one as an `f64`), as Rust defaults them.
             if let Some(prim) = self.primitive_for_bounds(&ty) {
                 for tr in traits {
+                    let into = self.bound_into_target(def, *g, tr, map);
                     if !self.bound_applies(def, *g, tr)
-                        || self.implements(&prim, tr, 0)
+                        || into.as_ref().map_or(self.implements(&prim, tr, 0), |to| {
+                            // (A literal not yet settled as Rust
+                            // defaults it.)
+                            self.converts_into(&self.finalize(&ty), to, tr)
+                        })
                         || builtin_operator(&prim, &self.t.res.def(tr).name)
                     {
                         continue;
@@ -823,6 +870,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
             for tr in traits {
                 // Another method's `where` bound on the impl's parameter.
                 if !self.bound_applies(def, *g, tr) {
+                    continue;
+                }
+                // `T: Into<i64>`: an `impl From<T> for i64`, not just any
+                // `From<T>`.
+                if let Some(to) = self.bound_into_target(def, *g, tr, map) {
+                    if !self.converts_into(&ty, &to, tr) {
+                        let shown = ty.display(self.t.res);
+                        let to = to.display(self.t.res);
+                        self.diagnostics.push(
+                            Diagnostic::error(
+                                format!("the trait `Into<{to}>` isn't implemented for `{shown}`"),
+                                span,
+                            )
+                            .with_code("trait_not_implemented")
+                            .with_help(format!("add `impl From<{shown}> for {to} {{ ... }}`")),
+                        );
+                    }
                     continue;
                 }
                 // `T: fmt::Debug` (`Display`): what `{:?}` (`{}`) prints, the
