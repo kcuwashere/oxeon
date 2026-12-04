@@ -41,3 +41,25 @@ fn vec_elements_coerce_to_the_expected_trait_object() {
     );
     assert_eq!(total, 19);
 }
+
+/// `&Arc<P<u8>>` where a generic function takes `&P<T>`: dereferenced
+/// through `Deref`, its type arguments inferred, as in Rust. (The address
+/// of the `Arc` itself was passed, so the function read the `Arc`'s pointer
+/// as the value.)
+#[test]
+fn deref_to_a_generic_struct() {
+    let src = r#"
+use std::rc::Rc;
+use std::sync::Arc;
+struct P<T> { a: u32, b: T }
+fn show<T: Copy + Into<u32>>(p: &P<T>, _extra: T) -> u32 { p.a * 10 + p.b.into() }
+fn total<T>(p: &P<T>) -> u32 { p.a }
+pub fn run() -> u32 {
+    let a = Arc::new(P { a: 3, b: 4u8 });
+    let r = Rc::new(P { a: 5, b: "x" });
+    let b = Box::new(P { a: 6, b: 1u16 });
+    show(&a, 1u8) * 1000 + total(&r) * 100 + total(&b) * 10 + show(&*a, 0) % 10
+}
+"#;
+    assert_eq!(call_u32(src, "run"), 34_564);
+}

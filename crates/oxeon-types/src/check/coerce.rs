@@ -81,11 +81,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
             a = Ty::Ref(false, Box::new(Ty::Str));
         }
         // `&PathBuf` where `&Path` is expected: what it dereferences to
-        // through `Deref`, as in Rust (only to a type that's known).
+        // through `Deref`, as in Rust (to a type that's known, or a struct
+        // or enum whose arguments are still to be inferred: `&Arc<P<u8>>`
+        // for a `&P<T>`).
         if let (Ty::Ref(_, ai), Ty::Ref(false, ei)) = (&a, &e)
-            && let Ty::Adt(..) = self.shallow(ai)
+            && let Ty::Adt(from, _) = self.shallow(ai)
             && let target = self.deep(ei)
-            && target.is_known()
+            && (target.is_known() || matches!(&target, Ty::Adt(d, _) if *d != from))
             && self.deep(ai) != target
             && !matches!(target, Ty::Dyn(..) | Ty::Slice(_))
         {
@@ -96,10 +98,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     break;
                 };
                 let next = self.deep(&next);
+                let same_adt = !target.is_known()
+                    && matches!((&next, &target), (Ty::Adt(x, _), Ty::Adt(y, _)) if x == y);
+                if same_adt {
+                    self.unify(&next, &target);
+                }
+                let next = self.deep(&next);
                 steps.push(next.clone());
-                if next == target {
+                if same_adt || next == target {
                     self.deref_target_coercions.push((span, steps));
-                    a = Ty::Ref(false, Box::new(target));
+                    a = Ty::Ref(false, Box::new(next));
                     break;
                 }
                 cur = next;

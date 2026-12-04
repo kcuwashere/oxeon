@@ -2660,6 +2660,7 @@ Merged, not yet released:
 - A generic function as a `fn` pointer takes its type arguments from the turbofish (`let f: fn(usize) = show::<String>;`).
 - Closures drop what they capture by value, as in Rust: an `Rc`, `Arc` or `String` moved into a closure was never released. A closure that moves a capture out drops the rest when called (even by a panic); one that only uses its captures leaves them to its owner, who drops them with it.
 - A closure that calls an `F: FnOnce` it captured takes it by value, as in Rust.
+- A `&Arc<T>`, `&Rc<T>` or `&Box<T>` passed where a generic function takes `&P<T>` (a struct whose arguments are still to be inferred) is dereferenced, as in Rust: the function was given the smart pointer itself, and read it as the value.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
