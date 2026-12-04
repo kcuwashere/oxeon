@@ -30,6 +30,7 @@ mod atomics;
 mod calls;
 mod memory;
 mod values;
+mod wide;
 
 use oxeon_types::fast::HashSet;
 use std::cell::RefCell;

@@ -50,47 +50,45 @@ impl Builder<'_> {
                     let n = self.wide_narrow(b, &tb, &u32_ty);
                     return Some(self.rvalue_temp(dest, Rvalue::Binary(*op, a.clone(), n)));
                 }
-                let name = match op {
-                    BinaryOp::Add => "add",
-                    BinaryOp::Sub => "sub",
-                    BinaryOp::Mul => "mul",
-                    BinaryOp::Div => "div",
-                    BinaryOp::Rem => "rem",
-                    BinaryOp::BitAnd => "and",
-                    BinaryOp::BitOr => "or",
-                    BinaryOp::BitXor => "xor",
-                    BinaryOp::Shl => "shl",
-                    BinaryOp::Shr => "shr",
-                    BinaryOp::Eq => "eq",
-                    BinaryOp::Ne => "ne",
-                    BinaryOp::Lt => "lt",
-                    BinaryOp::Le => "le",
-                    BinaryOp::Gt => "gt",
-                    BinaryOp::Ge => "ge",
-                    BinaryOp::And | BinaryOp::Or => return None,
-                };
-                let b = if shift {
-                    self.wide_narrow(b, &tb, &u32_ty)
-                } else {
-                    b.clone()
-                };
-                Some(self.wide_call(&ta, name, vec![a.clone(), b], dest))
-            }
-            Rvalue::Unary(op, a) => {
-                let ta = self.operand_type(a);
-                if !is_wide(&ta) {
-                    return None;
+                // `x << n`: inline once the amount is a `u32`.
+                if shift {
+                    if tb == u32_ty {
+                        return None;
+                    }
+                    let n = self.wide_narrow(b, &tb, &u32_ty);
+                    return Some(self.rvalue_temp(dest, Rvalue::Binary(*op, a.clone(), n)));
                 }
                 let name = match op {
-                    UnaryOp::Neg => "neg",
-                    UnaryOp::Not => "not",
-                    UnaryOp::Deref => return None,
+                    // Done inline by code generation (`emit/wide.rs`).
+                    BinaryOp::Add
+                    | BinaryOp::Mul
+                    | BinaryOp::Shl
+                    | BinaryOp::Shr
+                    | BinaryOp::Sub
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::Eq
+                    | BinaryOp::Ne
+                    | BinaryOp::Lt
+                    | BinaryOp::Le
+                    | BinaryOp::Gt
+                    | BinaryOp::Ge => return None,
+                    BinaryOp::Div => "div",
+                    BinaryOp::Rem => "rem",
+                    BinaryOp::And | BinaryOp::Or => return None,
                 };
-                Some(self.wide_call(&ta, name, vec![a.clone()], dest))
+                Some(self.wide_call(&ta, name, vec![a.clone(), b.clone()], dest))
             }
+            // `-x` and `!x` are done inline by code generation, as above.
             Rvalue::Cast(a, to) => {
                 let from = self.operand_type(a);
                 if !is_wide(&from) && !is_wide(to) {
+                    return None;
+                }
+                // Between integers, inline (`emit/wide.rs`); a float's is
+                // the library's.
+                if !matches!(from, Ty::Float(_)) && !matches!(to, Ty::Float(_)) {
                     return None;
                 }
                 Some(self.wide_cast(a, &from, to))

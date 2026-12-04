@@ -299,3 +299,81 @@ ffffffffffffffffffffffffffffffff
 "##
     );
 }
+
+/// Shifts by every amount, signed and unsigned, multiplication, the bit
+/// operators and comparisons (inline in WebAssembly), against rustc's.
+#[test]
+fn shifts_and_products_agree_with_rustc() {
+    let src = r##"fn next(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    *s
+}
+
+fn main() {
+    let mut s: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut acc: u128 = 0;
+    let mut sacc: i128 = 0;
+    for round in 0..40u32 {
+        let a = ((next(&mut s) as u128) << 64) | next(&mut s) as u128;
+        let b = ((next(&mut s) as u128) << 64) | next(&mut s) as u128;
+        let x = a as i128;
+        for n in 0..128u32 {
+            acc = acc.wrapping_add((a << n) ^ (b >> n)).rotate_left(1);
+            sacc = sacc.wrapping_add(x >> n) ^ ((x << n) as i128);
+        }
+        acc = acc.wrapping_add(a.wrapping_mul(b)) ^ (a & b) ^ (a | !b);
+        sacc = sacc.wrapping_sub(x.wrapping_mul(-(b as i128)));
+        if a < b || x <= -5 || a >= b && x > 0 {
+            acc = acc.wrapping_add(round as u128);
+        }
+        let k: u8 = (round * 3) as u8;
+        acc ^= a << k;
+        sacc ^= x >> (k as u64);
+    }
+    println!("{} {}", acc, sacc);
+    println!("{} {}", u128::MAX.wrapping_mul(u128::MAX), (-7i128).wrapping_mul(i128::MIN + 3));
+    println!("{} {} {}", 1u128 << 127 >> 127, -1i128 >> 100, (i128::MIN >> 64) as i64);
+    println!("{} {}", 0u128.wrapping_sub(1) == u128::MAX, -(5i128) + 3);
+}
+"##;
+    assert_eq!(
+        run(src),
+        r##"180003249115921016004050165243811304569 -82845252473340791904493600066995402988
+1 170141183460469231731687303715884105707
+1 -1 -9223372036854775808
+true -2
+"##
+    );
+}
+
+/// The operators are inline rather than calls: 100,000 rounds of a
+/// multiply, add, shifts and a comparison take 56 million fuel (as calls
+/// of the library's functions, 362 million; on `u64`, 9.5 million).
+#[test]
+fn operators_are_inline() {
+    let src = r##"fn main() {
+    let mut x: u128 = 12345;
+    let mut acc: u128 = 0;
+    for i in 0..100_000u32 {
+        x = x.wrapping_mul(6364136223846793005).wrapping_add(i as u128);
+        acc ^= (x >> 17) & (x << 3) | (x - 1);
+        if acc < x { acc += 1; }
+    }
+    println!("{}", acc % 1000);
+}
+"##;
+    let compiled = oxeon_compiler::compile(src).unwrap_or_else(|e| panic!("{e:#?}"));
+    let fuel = 1_000_000_000;
+    let rt = Runtime::new(RuntimeConfig {
+        fuel_per_instance: fuel,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    assert!(instance.call("main", &[]).is_ok());
+    let used = fuel - instance.remaining_fuel();
+    assert!(used < 100_000_000, "{used}");
+}
