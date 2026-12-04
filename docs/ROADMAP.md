@@ -310,7 +310,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`), in `Option`s and tuples too
 - [x] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`), a `String`, and `array.into()`
 - [x] `HashMap::from`, `BTreeMap::from` and `HashSet::from` an array (`HashMap::from([(1, "a")])`), and `BTreeSet::from`
-- [ ] `HashSet::into_iter` (`set.into_iter().collect()`; `iter()` works)
+- [x] `HashSet::into_iter` (`set.into_iter().collect()`, `for x in set`)
 - [ ] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`; `*` first works)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
