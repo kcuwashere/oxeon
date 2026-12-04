@@ -218,7 +218,7 @@ The rest of `std::sync` works as Rust's too:
 
 `static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it. A `static mut` works in `unsafe` code (`unsafe { COUNT += 1; }`, `unsafe { LOG.push(line) }`); using one outside `unsafe` is an error (E0133), as calling an `unsafe fn` there is. As in Rust, nothing stops two threads changing a `static mut` at once: use an atomic or a `Mutex` for what threads share.
 
-Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
+Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes. `Rc`, `Arc`, `Ref`, `RefMut` and the lock guards print as what they point to, with the placeholder as written (`{:>8}`, `{:.2}`, `{:#?}`), as Rust's do.
 
 ```oxeon,fragment
 use std::cell::RefCell;

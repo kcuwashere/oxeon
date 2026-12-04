@@ -319,7 +319,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`): `RwLock`'s guards with `{}` too
 - [x] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`, `m.lock().unwrap().clone()` the value)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
-- [ ] A width and precision on a lock or cell guard (`{:>8}` of a `MutexGuard`, `RwLockReadGuard` or `Ref`) passed to the value, as Rust's `Display` for guards does (they're ignored now)
+- [x] `Rc`, `Arc`, `Ref`, `RefMut` and the lock guards printed as what they point to with the placeholder as written: `{:>8}`, `{:08.3}`, `{:+05}`, `{:*<6}` and `{:#?}` were ignored
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 - [ ] `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, and arrays' own methods (`map`, `each_ref`, `partial_cmp`)
