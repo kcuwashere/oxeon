@@ -26,6 +26,7 @@
 //! passed as a pointer to a copy the callee owns, and returned by writing
 //! through a hidden first parameter.
 
+mod atomics;
 mod calls;
 mod memory;
 mod values;
@@ -66,6 +67,13 @@ pub(crate) const UNWINDING: u32 = 6;
 /// Provisional index of the function that unwinds (calls the registered
 /// cleanups), in calls.
 pub(crate) const UNWIND_FN: u32 = IMPORT_BASE - 1;
+/// Provisional indices of a threads module's allocator functions
+/// ([`crate::threads`]).
+pub(crate) const FREE_FN: u32 = IMPORT_BASE - 2;
+pub(crate) const ALLOC_FN: u32 = IMPORT_BASE - 3;
+/// In a threads module, the lowest address this instance's stack may
+/// reach (`oxeon_stack_limit`): its frames are checked against it.
+pub(crate) const STACK_LIMIT: u32 = 7;
 
 /// How a MIR local is stored.
 #[derive(Clone)]
@@ -314,6 +322,7 @@ pub(crate) fn function<'r>(
     e.emit(I::I32Sub);
     e.emit(I::LocalTee(e.fp));
     e.emit(I::GlobalSet(SP));
+    e.stack_check();
     for (w, offset, s) in spills {
         e.emit(I::LocalGet(e.fp));
         e.emit(I::LocalGet(w));
@@ -349,7 +358,7 @@ pub(crate) fn function<'r>(
         if frame == 0 {
             // No frame: drop the prologue (five instructions) and the
             // epilogues (four) around this constant, their second one.
-            let len = if n == 0 { 5 } else { 4 };
+            let len = if n == 0 { e.prologue_len() } else { 4 };
             e.code[at - 1..at - 1 + len].fill(I::Nop);
         } else {
             e.code[at] = I::I32Const(frame);
@@ -385,6 +394,7 @@ pub(crate) fn function<'r>(
         )?)),
         _ => None,
     };
+    let refuel = e.refuel();
     Ok(Emitted {
         locals: e.local_types,
         code: e.code,
@@ -392,6 +402,7 @@ pub(crate) fn function<'r>(
         registering,
         slot_at,
         cleanup,
+        refuel,
     })
 }
 
@@ -503,6 +514,7 @@ fn cleanup_function<'r>(
     e.emit(I::I32Sub);
     e.emit(I::LocalTee(e.fp));
     e.emit(I::GlobalSet(SP));
+    e.stack_check();
     e.analyze();
     e.do_tree(root)?;
     e.emit(I::Unreachable);
@@ -511,13 +523,14 @@ fn cleanup_function<'r>(
         if size == 0 {
             // As in `function`: the prologue's five instructions, each
             // epilogue's four.
-            let len = if n == 0 { 5 } else { 4 };
+            let len = if n == 0 { e.prologue_len() } else { 4 };
             e.code[at - 1..at - 1 + len].fill(I::Nop);
         } else {
             e.code[at] = I::I32Const(size);
         }
     }
     e.code.retain(|i| !matches!(i, I::Nop));
+    let refuel = e.refuel();
     Ok(Emitted {
         locals: e.local_types,
         code: e.code,
@@ -525,6 +538,7 @@ fn cleanup_function<'r>(
         registering: Vec::new(),
         slot_at: None,
         cleanup: None,
+        refuel,
     })
 }
 
@@ -542,6 +556,9 @@ pub(crate) struct Emitted {
     slot_at: Option<usize>,
     /// Its cleanup, a function of its own.
     pub cleanup: Option<Box<Emitted>>,
+    /// In a threads module, the import running out of fuel calls
+    /// (`oxeon.refuel`, provisional), instead of trapping.
+    refuel: Option<u32>,
 }
 
 impl Emitted {
@@ -564,7 +581,7 @@ impl Emitted {
                 | I::I64DivU
                 | I::I64RemS
                 | I::I64RemU => throws = true,
-                I::Call(x) if *x < UNWIND_FN => calls.push(*x),
+                I::Call(x) if *x < ALLOC_FN => calls.push(*x),
                 _ => {}
             }
         }
@@ -596,10 +613,17 @@ impl Emitted {
         indirect_types: &[u32],
         unwind_fn: Option<u32>,
         cleanup_slot: u32,
+        alloc_free: Option<(u32, u32)>,
     ) -> Function {
         let mut f = Function::new_with_locals_types(self.locals.clone());
         let charges = fuel_charges(&self.code);
         let mut next_charge = charges.iter().peekable();
+        // Out of fuel, a threads module asks the host for more from the
+        // program's budget; the host traps when there's none.
+        let out = match self.refuel {
+            Some(import) => I::Call(import - IMPORT_BASE),
+            None => I::Unreachable,
+        };
         let charge = |f: &mut Function, cost: u64| {
             for i in [
                 I::GlobalGet(FUEL),
@@ -610,7 +634,7 @@ impl Emitted {
                 I::I64Const(0),
                 I::I64LtS,
                 I::If(BlockType::Empty),
-                I::Unreachable,
+                out.clone(),
                 I::End,
             ] {
                 f.instruction(&i);
@@ -631,6 +655,12 @@ impl Emitted {
                     f.instruction(&I::I32Const(cleanup_slot as i32))
                 }
                 I::Call(x) if *x >= IMPORT_BASE => f.instruction(&I::Call(x - IMPORT_BASE)),
+                I::Call(ALLOC_FN) => {
+                    f.instruction(&I::Call(alloc_free.expect("a threads module").0))
+                }
+                I::Call(FREE_FN) => {
+                    f.instruction(&I::Call(alloc_free.expect("a threads module").1))
+                }
                 I::Call(x) => f.instruction(&I::Call(x + imports)),
                 I::CallIndirect {
                     type_index,
@@ -779,6 +809,44 @@ impl Emitter<'_, '_> {
         self.emit(I::I32Const(0));
         self.emit(I::I32Add);
         self.emit(I::GlobalSet(SP));
+    }
+
+    /// Whether the module's memory is shared by threads.
+    fn threads(&self) -> bool {
+        self.calls.borrow().threads
+    }
+
+    /// In a threads module, the host function running out of fuel calls.
+    fn refuel(&self) -> Option<u32> {
+        self.threads()
+            .then(|| self.calls.borrow_mut().import("refuel"))
+    }
+
+    /// In a threads module, after the prologue: a frame below this
+    /// thread's stack (`oxeon_stack_limit`) is a stack overflow, which the
+    /// host is told of before the trap (the stacks of threads other than
+    /// the first are in the heap, where nothing else would stop them).
+    fn stack_check(&mut self) {
+        if !self.threads() {
+            return;
+        }
+        let overflow = self.calls.borrow_mut().import("stack_overflow");
+        for i in [
+            I::LocalGet(self.fp),
+            I::GlobalGet(STACK_LIMIT),
+            I::I32LtU,
+            I::If(BlockType::Empty),
+            I::Call(overflow),
+            I::Unreachable,
+            I::End,
+        ] {
+            self.emit(i);
+        }
+    }
+
+    /// The prologue's length: `sp -= frame; fp = sp`, and the stack check.
+    fn prologue_len(&self) -> usize {
+        if self.threads() { 12 } else { 5 }
     }
 
     // ---- Control-flow graph ----------------------------------------------------

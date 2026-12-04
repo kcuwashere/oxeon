@@ -252,8 +252,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Arrays of more than 65536 elements (`[u8; 100_000]`): an array is laid out element by element
 - [x] `Rc` and `Arc` freeing their block with the last reference, and `Weak` (which keeps the block, not the value)
 - [x] `Send` and `Sync` in the type checker: auto traits computed from what a type holds (closures' captures, `dyn Trait + Send`, `unsafe impl`, negative impls in the library), with rustc's E0277 messages
-- [ ] Shared memory, atomics and a stack per thread in code generation; `std::sync::atomic`
+- [x] Shared memory, atomics and a stack per thread in code generation (a mode the runtime turns on for programs that spawn); `std::sync::atomic`
 - [ ] `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind a `threads` capability; an error for deadlocks
+- [ ] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 

@@ -189,6 +189,7 @@ impl Emitter<'_, '_> {
                 self.emit(I::I32Const(v as i32));
                 self.store_result(dest, u32_s)
             }
+            Intrinsic::Atomic(op, t) => self.atomic(*op, t, args, dest),
             Intrinsic::Op(op, t) => {
                 let s = self
                     .scalar_of(t)?

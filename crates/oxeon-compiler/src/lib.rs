@@ -204,6 +204,9 @@ pub struct Options {
     /// program that runs for long (`fuel = "unlimited"`, frame loops), in
     /// place of the per-call arena (see [`oxeon_codegen::CodegenOptions`]).
     pub free_list: bool,
+    /// A module whose memory threads share (see
+    /// [`oxeon_codegen::CodegenOptions::threads`]).
+    pub threads: bool,
     /// Compiles for `oxeon test`: with the `#[cfg(test)]` items, and the
     /// `#[test]` functions listed in [`Compiled::tests`]. Otherwise both
     /// are left out, as Rust leaves them out.
@@ -737,6 +740,7 @@ fn compile_file(
         own_len,
         oxeon_codegen::CodegenOptions {
             free_list: options.free_list,
+            threads: options.threads,
             tests: tests.iter().map(|t| t.name.clone()).collect(),
         },
     );

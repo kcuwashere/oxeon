@@ -984,3 +984,237 @@ fn references_to_references_coerce() {
     );
     assert_eq!(r.call::<(), u32>("run", ()), 42);
 }
+
+/// [`build`] for a module whose memory threads share.
+fn build_threads(src: &str) -> Output {
+    let parsed = oxeon_syntax::parse(src);
+    assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+    let res = oxeon_types::resolve(&parsed.file, src);
+    let types = oxeon_types::check(&parsed.file, &res);
+    assert!(types.diagnostics.is_empty(), "{:?}", types.diagnostics);
+    let cx = oxeon_mir::Context::new(&parsed.file, &res, &types);
+    let options = CodegenOptions {
+        threads: true,
+        ..CodegenOptions::default()
+    };
+    let out = generate_with_options(&cx, &parsed.file, &res, &types, src.len(), options);
+    let mut features = wasmparser::WasmFeatures::default();
+    features.insert(wasmparser::WasmFeatures::THREADS);
+    wasmparser::Validator::new_with_features(features)
+        .validate_all(&out.wasm)
+        .expect("generated module is valid");
+    out
+}
+
+/// What the threads tests' host functions saw.
+#[derive(Default)]
+struct ThreadsHost {
+    refuels: u32,
+    overflowed: bool,
+}
+
+/// A threads module's instances, each on its own store, sharing a memory.
+struct Shared {
+    engine: Engine,
+    module: wasmtime::Module,
+    memory: wasmtime::SharedMemory,
+    linker: wasmtime::Linker<ThreadsHost>,
+}
+
+impl Shared {
+    fn new(out: &Output) -> Self {
+        let mut config = wasmtime::Config::new();
+        config.wasm_threads(true).shared_memory(true);
+        let engine = Engine::new(&config).unwrap();
+        let module = wasmtime::Module::new(&engine, &out.wasm).expect("module compiles");
+        let memory =
+            wasmtime::SharedMemory::new(&engine, wasmtime::MemoryType::shared(32, 1024).unwrap())
+                .expect("a shared memory");
+        let mut linker = wasmtime::Linker::new(&engine);
+        linker.define_unknown_imports_as_traps(&module).unwrap();
+        linker.allow_shadowing(true);
+        linker
+            .func_wrap("oxeon", "out_of_memory", |_: u32| -> wasmtime::Result<()> {
+                Err(wasmtime::Error::msg("out of memory"))
+            })
+            .unwrap();
+        linker
+            .func_wrap(
+                "oxeon",
+                "refuel",
+                |mut caller: wasmtime::Caller<'_, ThreadsHost>| -> wasmtime::Result<()> {
+                    caller.data_mut().refuels += 1;
+                    let fuel = caller
+                        .get_export("oxeon_fuel")
+                        .unwrap()
+                        .into_global()
+                        .unwrap();
+                    fuel.set(&mut caller, wasmtime::Val::I64(1_000))?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        linker
+            .func_wrap(
+                "oxeon",
+                "stack_overflow",
+                |mut caller: wasmtime::Caller<'_, ThreadsHost>| {
+                    caller.data_mut().overflowed = true;
+                },
+            )
+            .unwrap();
+        Shared {
+            engine,
+            module,
+            memory,
+            linker,
+        }
+    }
+
+    fn instance(&self) -> (Store<ThreadsHost>, Instance) {
+        let mut store = Store::new(&self.engine, ThreadsHost::default());
+        let mut linker = self.linker.clone();
+        linker
+            .define(&store, "env", "memory", self.memory.clone())
+            .unwrap();
+        let instance = linker
+            .instantiate(&mut store, &self.module)
+            .expect("module instantiates");
+        (store, instance)
+    }
+}
+
+const THREAD_INTRINSICS: &str = "#[intrinsic] fn __alloc(size: usize, align: usize) -> usize;\n\
+     #[intrinsic] fn __free(ptr: usize, size: usize, align: usize);\n\
+     #[intrinsic] fn __atomic_add<T>(addr: usize, value: T) -> T;\n\
+     #[intrinsic] fn __atomic_load<T>(addr: usize) -> T;\n\
+     #[intrinsic] fn __atomic_cmpxchg<T>(addr: usize, expected: T, new: T) -> T;\n\
+     #[intrinsic] fn __write<T>(addr: usize, value: T);\n\
+     #[intrinsic] fn __read<T>(addr: usize) -> T;\n";
+
+/// Threads allocate and free at once from one heap, and count with an
+/// atomic add: no block is handed to two threads, and no count is lost.
+#[test]
+fn threads_share_the_allocator_and_atomics() {
+    let src = format!(
+        "{THREAD_INTRINSICS}\
+         fn counter() -> usize {{ let p = __alloc(8, 8); __write::<u64>(p, 0); p }}\n\
+         fn count(p: usize) -> u64 {{ __atomic_load::<u64>(p) }}\n\
+         fn churn(p: usize, n: u32, tag: u32) -> u32 {{\n\
+             let mut bad = 0;\n\
+             let mut i = 0;\n\
+             while i < n {{\n\
+                 let size = 16 << (i % 6) as usize;\n\
+                 let a = __alloc(size, 8);\n\
+                 let b = __alloc(24, 4);\n\
+                 __write::<u32>(a, tag);\n\
+                 __write::<u32>(a + size - 4, tag);\n\
+                 __write::<u32>(b, tag + 1);\n\
+                 __atomic_add::<u64>(p, 1);\n\
+                 if __read::<u32>(a) != tag || __read::<u32>(a + size - 4) != tag || __read::<u32>(b) != tag + 1 {{ bad += 1; }}\n\
+                 __free(b, 24, 4);\n\
+                 __free(a, size, 8);\n\
+                 i += 1;\n\
+             }}\n\
+             bad\n\
+         }}\n\
+         fn swap_in(p: usize, old: u32, new: u32) -> u32 {{ __atomic_cmpxchg::<u32>(p, old, new) }}"
+    );
+    let out = build_threads(&src);
+    let shared = std::sync::Arc::new(Shared::new(&out));
+    let (mut store, main) = shared.instance();
+    for setup in ["oxeon_init", "oxeon_threads_on"] {
+        main.get_typed_func::<(), ()>(&mut store, setup)
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap();
+    }
+    let counter = main
+        .get_typed_func::<(), u32>(&mut store, "counter")
+        .unwrap()
+        .call(&mut store, ())
+        .unwrap();
+    const TURNS: u32 = 20_000;
+    let threads: Vec<_> = (0..4u32)
+        .map(|t| {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let (mut store, instance) = shared.instance();
+                instance
+                    .get_typed_func::<(u32, u32, u32), u32>(&mut store, "churn")
+                    .unwrap()
+                    .call(&mut store, (counter, TURNS, t * 16))
+                    .unwrap()
+            })
+        })
+        .collect();
+    for t in threads {
+        assert_eq!(t.join().unwrap(), 0, "a block was handed out twice");
+    }
+    let count = main
+        .get_typed_func::<u32, u64>(&mut store, "count")
+        .unwrap()
+        .call(&mut store, counter)
+        .unwrap();
+    assert_eq!(count, 4 * u64::from(TURNS));
+    // A compare-exchange: replaced only when the value is the one expected.
+    let swap = main
+        .get_typed_func::<(u32, u32, u32), u32>(&mut store, "swap_in")
+        .unwrap();
+    assert_eq!(swap.call(&mut store, (counter, 1, 7)).unwrap(), 80_000);
+    assert_eq!(swap.call(&mut store, (counter, 80_000, 7)).unwrap(), 80_000);
+    assert_eq!(swap.call(&mut store, (counter, 80_000, 9)).unwrap(), 7);
+}
+
+/// A thread's frames are checked against its stack's limit: past it, the
+/// host is told of the overflow, then it traps.
+#[test]
+fn threads_stacks_have_limits() {
+    let out = build_threads(
+        "fn deep(n: i32) -> i32 {\n\
+             let p = (n, 1);\n\
+             if n == 0 { 0 } else { deep(n - 1) + p.1 }\n\
+         }",
+    );
+    let shared = Shared::new(&out);
+    let (mut store, instance) = shared.instance();
+    let deep = instance
+        .get_typed_func::<i32, i32>(&mut store, "deep")
+        .unwrap();
+    assert_eq!(deep.call(&mut store, 100).unwrap(), 100);
+    let limit = instance
+        .get_global(&mut store, "oxeon_stack_limit")
+        .unwrap();
+    let top = instance.get_global(&mut store, "oxeon_stack").unwrap();
+    let sp = top.get(&mut store).i32().unwrap();
+    limit
+        .set(&mut store, wasmtime::Val::I32(sp - 4096))
+        .unwrap();
+    assert_eq!(deep.call(&mut store, 10).unwrap(), 10);
+    assert!(!store.data().overflowed);
+    assert!(deep.call(&mut store, 1000).is_err());
+    assert!(store.data().overflowed, "the host is told");
+}
+
+/// Out of fuel, a threads module asks the host for more instead of
+/// trapping.
+#[test]
+fn threads_refuel() {
+    let out = build_threads(
+        "fn sum(n: u64) -> u64 {\n\
+             let mut s = 0;\n\
+             let mut i = 0;\n\
+             while i < n { s += i; i += 1; }\n\
+             s\n\
+         }",
+    );
+    let shared = Shared::new(&out);
+    let (mut store, instance) = shared.instance();
+    let fuel = instance.get_global(&mut store, "oxeon_fuel").unwrap();
+    fuel.set(&mut store, wasmtime::Val::I64(10)).unwrap();
+    let sum = instance
+        .get_typed_func::<u64, u64>(&mut store, "sum")
+        .unwrap();
+    assert_eq!(sum.call(&mut store, 10_000).unwrap(), 49_995_000);
+    assert!(store.data().refuels > 10, "{}", store.data().refuels);
+}
