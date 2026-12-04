@@ -250,3 +250,24 @@ fn utf8_is_checked_a_word_at_a_time() {
     assert_eq!(out, "14417920 1441792\n");
     assert!(used < 500_000_000, "{used}");
 }
+
+/// A `String`'s `clone` copies its bytes at once, costing fuel by the 16
+/// bytes: ten clones of 1 MB take about 2 million fuel (844 million when
+/// they were cloned a byte at a time).
+#[test]
+fn cloning_text_copies_it_at_once() {
+    let src = r#"
+fn main() {
+    let text = "lorem ipsum dolor sit amet ".repeat(40_000);
+    let mut total = 0;
+    for _ in 0..10 {
+        let s = text.clone();
+        total += s.len();
+    }
+    println!("{}", total);
+}
+"#;
+    let (out, used) = run_with_fuel(src, 2_000_000_000);
+    assert_eq!(out, "10800000\n");
+    assert!(used < 20_000_000, "{used}");
+}

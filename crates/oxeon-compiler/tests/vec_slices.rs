@@ -341,3 +341,51 @@ fn main() {
         "[2, 10] [30, 4, 5]\n[2, 10, 130, 104, 105]\n[10, 130, 209] [105]\n[3, 2, 3]\n"
     );
 }
+
+/// `clone`, `to_vec` and `extend_from_slice` copy `Copy` elements all at
+/// once, and clone the others one by one; both as Rust's do.
+#[test]
+fn clone_and_extend_copy_in_bulk() {
+    assert_eq!(
+        run(r#"#[derive(Debug, Clone, Copy, PartialEq)]
+struct P { x: f32, y: u8 }
+
+fn main() {
+    let a: Vec<u16> = vec![1, 2, 3];
+    let mut b = a.clone();
+    b.push(4);
+    b.extend_from_slice(&a[1..]);
+    b.extend_from_slice(&[]);
+    println!("{:?} {:?} {}", a, b, b.capacity() >= b.len());
+    let ps = vec![P { x: 1.5, y: 2 }, P { x: -0.5, y: 9 }];
+    let mut qs = ps.to_vec();
+    qs[0].y = 7;
+    qs.extend_from_slice(&ps);
+    println!("{:?} {:?}", ps, qs);
+    let names = vec![String::from("a"), String::from("bc")];
+    let mut more = names.clone();
+    more.extend_from_slice(&names[..1]);
+    more[0].push('!');
+    println!("{:?} {:?}", names, more);
+    let empty: Vec<(u8, char)> = Vec::new();
+    let e2 = empty.clone();
+    let s = String::from("héllo");
+    let mut t = s.clone();
+    t.push_str(" wörld");
+    println!("{} {} {} {}", e2.len(), s, t, [1u64, 2].to_vec().len());
+    let tuples = vec![(1u8, 'x'), (2, 'y')];
+    let mut grown: Vec<(u8, char)> = Vec::with_capacity(1);
+    for _ in 0..3 {
+        grown.extend_from_slice(&tuples);
+    }
+    println!("{:?}", grown);
+}
+"#),
+        r#"[1, 2, 3] [1, 2, 3, 4, 2, 3] true
+[P { x: 1.5, y: 2 }, P { x: -0.5, y: 9 }] [P { x: 1.5, y: 7 }, P { x: -0.5, y: 9 }, P { x: 1.5, y: 2 }, P { x: -0.5, y: 9 }]
+["a", "bc"] ["a!", "bc", "a"]
+0 héllo héllo wörld 2
+[(1, 'x'), (2, 'y'), (1, 'x'), (2, 'y'), (1, 'x'), (2, 'y')]
+"#
+    );
+}

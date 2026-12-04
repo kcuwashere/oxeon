@@ -473,10 +473,18 @@ impl<T> Vec<T> {
         if size == 0 { panic!("chunk size must be non-zero"); }
         iter::Chunks { ptr: self.ptr, len: self.len, size: size, i: 0 }
     }
-    /// A copy of the list, cloning each element.
+    /// A copy of the list, cloning each element (copying them all at once
+    /// when they're `Copy`).
     pub fn clone(&self) -> Vec<T> where T: Clone {
         let mut out = Vec::with_capacity(self.len);
         let size = __size_of::<T>();
+        if __is_copy::<T>() {
+            if self.len > 0 {
+                __copy(out.ptr, self.ptr, self.len * size);
+                out.len = self.len;
+            }
+            return out;
+        }
         let mut i = 0;
         while i < self.len {
             let e: &T = __ref(self.ptr + i * size);
@@ -759,8 +767,18 @@ impl<T> Vec<T> {
         if new_len <= self.len { self.truncate(new_len); return; }
         while self.len < new_len { self.push(f()); }
     }
-    /// Adds clones of a slice's elements at the end.
+    /// Adds clones of a slice's elements at the end (copies of them all at
+    /// once when they're `Copy`).
     pub fn extend_from_slice(&mut self, other: &[T]) where T: Clone {
+        if __is_copy::<T>() {
+            let n = other.len();
+            if n == 0 { return; }
+            self.reserve(n);
+            let size = __size_of::<T>();
+            __copy(self.ptr + self.len * size, other.__addr(), n * size);
+            self.len += n;
+            return;
+        }
         for x in other.iter() { self.push(x.clone()); }
     }
     /// Sets every element to a clone of `value`.
