@@ -440,6 +440,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         None => self.fresh(VarKind::General),
                     };
                     if let Some(init) = &l.init {
+                        let first_call = self.bounded_calls.len();
                         let t = self.expr_expecting(init, &declared);
                         // `let a: u8 = "text";`: the annotation says so.
                         self.cause =
@@ -447,6 +448,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 .map(|t| (t.span, "expected due to this".to_owned()));
                         self.coerce(&t, &declared, init.span);
                         self.cause = None;
+                        // `let v: Vec<_> = it.collect();`: the annotation
+                        // decides the call's result now, and its bounds
+                        // what's in it (`FromIterator<Item>`), before the
+                        // statements after use it (`for h in v { h.join() }`).
+                        if l.ty.is_some() {
+                            for i in first_call..self.bounded_calls.len() {
+                                let call = &self.bounded_calls[i];
+                                let (def, generics, map) =
+                                    (call.def, call.generics.clone(), call.map.clone());
+                                self.infer_from_impls(def, &generics, &map);
+                            }
+                        }
                     }
                     if let Some(e) = &l.else_block {
                         self.block(e);

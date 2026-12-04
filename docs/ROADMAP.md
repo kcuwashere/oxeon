@@ -297,7 +297,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Vec::resize`, `fill` and `vec![x; n]` with `memory.fill` and `memory.copy` for `Copy` elements, as fast as Rust's; bulk copies cost fuel by the byte (one per 16)
 - [x] A program's `max_memory` above 64 MiB: its module declares the sandbox's limit as its maximum (64 MiB stays the default, and a mod's)
 - [x] A faster `String::from_utf8` (32 ASCII bytes at a time, a multi-byte sequence at once: `read_to_string` from 476 to 3,596 MB/s), and `std::str::from_utf8`
-- [ ] Gaps `std::thread`'s tests hit: `Vec::split_at_mut`, `Duration::as_micros` and `as_nanos` (`u128`), and `Vec<_>` from `map(..).collect()` when the closure's result decides the element type (`(0..3).map(|i| thread::spawn(..)).collect()`)
+- [x] Gaps `std::thread`'s tests hit: `split_at_mut` (on a `Vec`, a slice or an array), and `let v: Vec<_> = it.collect()` deciding the elements before the statements after it use them (`(0..3).map(|i| thread::spawn(..)).collect()`, then `h.join()`)
+- [ ] 128-bit integers (`u128`, `i128`: two `i64`s in WebAssembly), and with them `Duration::as_millis`, `as_micros` and `as_nanos`
 - [ ] Non-`move` closures that move a capture capture it by value, as Rust's do (they get E0507)
 - [ ] A generic `impl From<T> for X<T>` satisfying `T: Into<X<T>>` bounds (it breaks `Into`-bound checking)
 - [ ] `Vec::clone`, `extend_from_slice` and `to_vec` of `Copy` elements in bulk (they clone an element at a time: a `String`'s `clone` costs fuel by the byte)

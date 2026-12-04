@@ -306,3 +306,38 @@ fn main() {
          [1, 2, 7] 1 1\n[\"z\", \"z\", \"z\", \"z\"]\n"
     );
 }
+
+/// `split_at_mut` on a `Vec`, a `&mut [T]` and an array: two parts that
+/// don't overlap, each to change.
+#[test]
+fn split_at_mut_gives_two_parts_to_change() {
+    let src = r#"fn bump(part: &mut [i32]) {
+    for x in part.iter_mut() {
+        *x += 100;
+    }
+}
+
+fn main() {
+    let mut v = vec![1, 2, 3, 4, 5];
+    let (a, b) = v.split_at_mut(2);
+    a[0] = 10;
+    b[0] = 30;
+    a.swap(0, 1);
+    println!("{:?} {:?}", a, b);
+    bump(b);
+    println!("{:?}", v);
+    let s: &mut [i32] = &mut v[1..];
+    let (left, right) = s.split_at_mut(3);
+    left[2] += right[0];
+    println!("{:?} {:?}", left, right);
+    let mut arr = [1u8, 2, 3];
+    let (x, y) = arr.split_at_mut(1);
+    x[0] = y[1];
+    println!("{:?}", arr);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[2, 10] [30, 4, 5]\n[2, 10, 130, 104, 105]\n[10, 130, 209] [105]\n[3, 2, 3]\n"
+    );
+}
