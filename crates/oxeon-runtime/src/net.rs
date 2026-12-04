@@ -692,7 +692,18 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             };
             let (n, addr) = match got {
                 Ok(g) => g,
-                Err(e) => return errno(&e),
+                Err(e) => {
+                    // Windows fills the buffer with the start of a datagram
+                    // longer than it, and gives an error (WSAEMSGSIZE), as
+                    // Rust's `recv_from` documents: the program gets both.
+                    if cfg!(windows)
+                        && e.raw_os_error() == Some(10040)
+                        && !write_bytes(&mut caller, buf, &bytes)
+                    {
+                        return EFAULT;
+                    }
+                    return errno(&e);
+                }
             };
             heard.lock().unwrap_or_else(|e| e.into_inner()).add(addr);
             if !write_bytes(&mut caller, buf, &bytes[..n]) || !write_u32(&mut caller, out, n as u32)

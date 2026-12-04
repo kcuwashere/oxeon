@@ -113,7 +113,7 @@ fn one_analysis_per_edit_in_a_package() {
     let util = "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n";
     std::fs::write(root.join("src/main.ox"), main).unwrap();
     std::fs::write(root.join("src/util.ox"), util).unwrap();
-    let uri = |file: &str| format!("file://{}", root.join("src").join(file).display());
+    let uri = |file: &str| file_uri(&root.join("src").join(file));
     let mut server = LanguageServer::new();
     let mut id = 0;
     for (file, text) in [("main.ox", main), ("util.ox", util)] {
@@ -139,4 +139,15 @@ fn one_analysis_per_edit_in_a_package() {
     }
     assert_eq!(oxeon_lsp::analyses_run() - before, 3);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A `file:` URI for a local path (`file:///C:/...` on Windows).
+fn file_uri(path: &std::path::Path) -> String {
+    let path = path.to_string_lossy().replace('\\', "/");
+    let path = path.replace(' ', "%20");
+    if path.starts_with('/') {
+        format!("file://{path}")
+    } else {
+        format!("file:///{path}")
+    }
 }
