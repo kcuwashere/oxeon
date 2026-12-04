@@ -334,6 +334,13 @@ struct Captures<'t, 'a> {
     changed: HashSet<DefId>,
     /// Captured variables the closure calls (`f()`).
     called: HashSet<DefId>,
+    /// Uses of variables as values (`let n = name;`, `f(name)`, `name` as
+    /// the result), by the use's span: what moves the value if its type
+    /// isn't `Copy`.
+    moved: Vec<(DefId, Span)>,
+    /// Methods called on a variable (`name.into_bytes()`), by the method
+    /// name's span: what moves it if the method takes `self`.
+    receivers: Vec<(DefId, Span)>,
 }
 
 /// Whether `ty` is Bevy's `Entity` (from the host bindings), which queries

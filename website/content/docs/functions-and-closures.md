@@ -62,7 +62,7 @@ pub fn count_to(limit: u32) -> u32 {
 
 ## Closures
 
-Closures have their own types and capture variables by reference (`&`, or `&mut` for variables they change), or by value with `move`. Their parameter types are inferred from how they're used.
+Closures have their own types and capture variables as Rust's do: by reference (`&`, or `&mut` for variables they change), by value when they move the variable (`|| drop(name)`, `|| name + "!"`), and everything by value with `move`. A closure that moves out of what it captured can be called only once (Rust's `FnOnce`). Their parameter types are inferred from how they're used.
 
 ```oxeon
 fn apply_twice<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {
@@ -111,6 +111,4 @@ pub fn adders() -> i32 {
 }
 ```
 
-## Not yet
-
-A closure doesn't drop what it captured by value yet (a `move` closure's `String`s stay until the call ends). Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).
+Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](/docs/latest/standard-library/).

@@ -457,3 +457,111 @@ end
 "#
     );
 }
+
+/// A closure without `move` takes a variable by value when it moves it
+/// (`let n = name;`, `drop(s)`, `for w in words`, a method taking `self`,
+/// the result, `s + "!"`), and by reference otherwise, as Rust's does.
+#[test]
+fn closures_take_what_they_move() {
+    let compiled = compile(
+        r#"#[derive(Debug)]
+struct Job { name: String, n: u32 }
+
+fn take(s: String) -> usize { s.len() }
+
+fn run<F: FnOnce() -> usize>(f: F) -> usize { f() }
+
+fn main() {
+    let name = String::from("job");
+    let v = vec![1, 2, 3];
+    let f = || {
+        let n = name;
+        println!("{} {}", n, v.len());
+    };
+    f();
+    println!("{:?}", v);
+
+    let s = String::from("abc");
+    let count = 5;
+    println!("{}", run(|| take(s) + count));
+    println!("{}", count);
+
+    let words = vec![String::from("a"), String::from("bb")];
+    let g = || {
+        let mut total = 0;
+        for w in words {
+            total += w.len();
+        }
+        total
+    };
+    println!("{}", g());
+
+    let text = String::from("xyz");
+    let h = || text.into_bytes().len();
+    println!("{}", h());
+
+    let job = Job { name: String::from("j"), n: 2 };
+    let k = || job;
+    println!("{:?}", k());
+
+    let label = String::from("l");
+    let m = || {
+        let shown = &label;
+        println!("{} {}", shown, label.len());
+    };
+    m();
+    m();
+    println!("{}", label);
+
+    let greeting = String::from("hi");
+    let p = || greeting + "!";
+    println!("{}", p());
+
+    let o: Option<String> = Some(String::from("o"));
+    let q = || { if true { o } else { None } };
+    println!("{:?}", q());
+}
+"#,
+    );
+    assert_eq!(
+        run(&compiled, "main").1,
+        r#"job 3
+[1, 2, 3]
+8
+5
+3
+3
+Job { name: "j", n: 2 }
+l 1
+l 1
+l
+hi!
+Some("o")
+"#
+    );
+}
+
+/// `Job { name }` in a closure captures `name` (by value: it moves it).
+#[test]
+fn closures_capture_shorthand_fields() {
+    let compiled = compile(
+        r#"#[derive(Debug)]
+struct Job { name: String, n: u32 }
+fn main() {
+    let name = String::from("j");
+    let n = 3;
+    let k = || Job { name, n };
+    println!("{:?} {}", k(), n);
+    let tag = String::from("t");
+    let show = || format!("{} {}", tag, tag.len());
+    println!("{} {} {}", show(), show(), tag);
+}
+"#,
+    );
+    assert_eq!(
+        run(&compiled, "main").1,
+        r#"Job { name: "j", n: 3 } 3
+t 1 t 1 t
+"#
+    );
+}

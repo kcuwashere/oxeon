@@ -231,6 +231,22 @@ fn moves() {
     );
     // Reading a field (a number) doesn't move the struct.
     assert!(errors("let p = P { x: 1 }; let a = p.x; let b = p.x; take(p);").is_empty());
+    // A closure that moves what it captured moves itself when called.
+    assert_eq!(
+        errors("let p = P { x: 1 }; let f = || take(p); f(); f();"),
+        ["use of moved value `f`"]
+    );
+    assert_eq!(
+        errors("let p = P { x: 1 }; let f = move || { let q = p; }; f(); f();"),
+        ["use of moved value `f`"]
+    );
+    // One that only reads it can be called again.
+    assert!(errors("let p = P { x: 1 }; let f = || p.x; f(); f(); take(p);").is_empty());
+    // And a variable it moves can't be used after it.
+    assert_eq!(
+        errors("let p = P { x: 1 }; let f = || take(p); f(); take(p);"),
+        ["use of moved value `p`"]
+    );
 }
 
 #[test]

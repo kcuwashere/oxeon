@@ -299,7 +299,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A faster `String::from_utf8` (32 ASCII bytes at a time, a multi-byte sequence at once: `read_to_string` from 476 to 3,596 MB/s), and `std::str::from_utf8`
 - [x] Gaps `std::thread`'s tests hit: `split_at_mut` (on a `Vec`, a slice or an array), and `let v: Vec<_> = it.collect()` deciding the elements before the statements after it use them (`(0..3).map(|i| thread::spawn(..)).collect()`, then `h.join()`)
 - [x] 128-bit integers (`u128`, `i128`: two `u64`s in memory, their operators calls of the library's functions), and with them `Duration::as_millis`, `as_micros` and `as_nanos`; copies of up to 64 bytes as loads and stores rather than `memory.copy` (3 times faster for small structs)
-- [ ] Non-`move` closures that move a capture capture it by value, as Rust's do (they get E0507)
+- [x] Non-`move` closures that move a capture capture it by value, as Rust's do (they got E0507), shorthand fields (`|| Job { name }`) included; a closure that moves out of what it captured can't be called twice
 - [ ] A generic `impl From<T> for X<T>` satisfying `T: Into<X<T>>` bounds (it breaks `Into`-bound checking)
 - [ ] `Vec::clone`, `extend_from_slice` and `to_vec` of `Copy` elements in bulk (they clone an element at a time: a `String`'s `clone` costs fuel by the byte)
 - [ ] The free-list allocator (threads, `fuel = "unlimited"`) rounding a large block up to a power of two: a 130 MiB `Vec` takes 256 MiB

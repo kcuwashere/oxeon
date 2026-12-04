@@ -24,7 +24,11 @@ pub struct Lowering {
 /// The analyses `check` runs on each of the program's functions, in order.
 pub const ANALYSES: &[Analysis] = &[Analysis {
     name: "borrow checking",
-    run: |cx, body| borrowck::check(body, cx.res, cx.types, &cx.adts),
+    run: |cx, body| {
+        borrowck::check(body, cx.res, cx.types, &cx.adts, &|id, generics| {
+            crate::drops::closure_moves_out(cx, id, generics)
+        })
+    },
 }];
 
 /// The lowering passes run on each function before code generation, in
