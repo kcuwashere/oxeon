@@ -564,3 +564,104 @@ fn fetch_is_rust() {
         );
     }
 }
+
+/// What the chat server prints for [`chat_session`] (after the line with
+/// the port it listens on).
+const CHAT_LOG: &str = "join 1 alice\njoin 2 bob\nmessage 1 alice: hi bob\nmessage 2 bob: hello\njoin 3 carol\nmessage 3 carol: bye all\nleave 1 alice\nleave 2 bob\nleave 3 carol\ndone: 3 clients, 3 messages\n";
+
+/// Runs the chat server with `cmd` (port 0, three clients) and talks to it:
+/// three clients join, talk and leave in turn, each step waiting until
+/// everyone has heard it, so the server's log is the same each run. Checks
+/// what each client hears; gives back what the server printed after its
+/// first line, and its status.
+fn chat_session(mut cmd: Command) -> (String, i32) {
+    use std::io::{BufRead, BufReader};
+    use std::net::{Shutdown, TcpStream};
+    use std::time::Duration;
+    let mut server = cmd
+        .args(["0", "3"])
+        .current_dir(programs().join("chat"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .expect("the server runs");
+    let mut out = BufReader::new(server.stdout.take().unwrap());
+    let mut first = String::new();
+    out.read_line(&mut first).unwrap();
+    let port: u16 = first
+        .trim()
+        .rsplit_once(':')
+        .and_then(|(_, p)| p.parse().ok())
+        .unwrap_or_else(|| panic!("a port in {first:?}"));
+    let mut clients: Vec<(&str, TcpStream, BufReader<TcpStream>)> = Vec::new();
+    let connect = |name: &'static str,
+                   clients: &mut Vec<(&str, TcpStream, BufReader<TcpStream>)>| {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        writeln!(s, "{name}").unwrap();
+        let r = BufReader::new(s.try_clone().unwrap());
+        clients.push((name, s, r));
+    };
+    let hear = |clients: &mut Vec<(&str, TcpStream, BufReader<TcpStream>)>, line: &str| {
+        for (name, _, r) in clients.iter_mut() {
+            let mut got = String::new();
+            r.read_line(&mut got).unwrap();
+            assert_eq!(got.trim_end(), line, "what {name} hears");
+        }
+    };
+    let say =
+        |clients: &mut Vec<(&str, TcpStream, BufReader<TcpStream>)>, who: usize, text: &str| {
+            writeln!(clients[who].1, "{text}").unwrap();
+        };
+    let leave = |clients: &mut Vec<(&str, TcpStream, BufReader<TcpStream>)>| {
+        let (_, s, _) = clients.remove(0);
+        s.shutdown(Shutdown::Both).unwrap();
+    };
+    connect("alice", &mut clients);
+    hear(&mut clients, "* alice joined");
+    connect("bob", &mut clients);
+    hear(&mut clients, "* bob joined");
+    say(&mut clients, 0, "hi bob");
+    hear(&mut clients, "alice: hi bob");
+    say(&mut clients, 1, "hello");
+    hear(&mut clients, "bob: hello");
+    connect("carol", &mut clients);
+    hear(&mut clients, "* carol joined");
+    say(&mut clients, 2, "bye all");
+    hear(&mut clients, "carol: bye all");
+    leave(&mut clients);
+    hear(&mut clients, "* alice left");
+    leave(&mut clients);
+    hear(&mut clients, "* bob left");
+    leave(&mut clients);
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut out, &mut log).unwrap();
+    let status = server.wait().unwrap().code().unwrap_or(-1);
+    (log, status)
+}
+
+/// Program 5, the chat server: a thread per client, `Arc<Mutex<HashMap>>`
+/// of their connections and a channel to the thread that broadcasts, run
+/// by `oxeon run` in the sandbox its `Oxeon.toml` gives it.
+#[test]
+fn chat_chats() {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxeon"));
+    cmd.args(["run", "chat.ox", "--"]);
+    assert_eq!(chat_session(cmd), (CHAT_LOG.to_owned(), 0));
+}
+
+/// Built by rustc, the chat server does the same.
+#[cfg(unix)]
+#[test]
+fn chat_is_rust() {
+    let exe = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("chat");
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_owned());
+    let status = Command::new(&rustc)
+        .args(["--edition", "2021", "-o"])
+        .arg(&exe)
+        .arg(programs().join("chat/chat.ox"))
+        .status()
+        .expect("rustc runs");
+    assert!(status.success(), "rustc failed on `chat`");
+    assert_eq!(chat_session(Command::new(&exe)), (CHAT_LOG.to_owned(), 0));
+}

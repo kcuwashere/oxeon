@@ -5774,6 +5774,17 @@ pub mod std {
                 self.addr(1)
             }
 
+            /// Another handle to the same connection (one thread reads
+            /// while another writes); each closes on its own.
+            pub fn try_clone(&self) -> io::Result<TcpStream> {
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__net_tcp_clone(self.handle, out);
+                let handle: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(TcpStream { handle: handle })
+            }
+
             /// This end's address.
             pub fn local_addr(&self) -> io::Result<SocketAddr> {
                 self.addr(0)

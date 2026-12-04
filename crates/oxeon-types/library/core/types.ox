@@ -1199,6 +1199,8 @@ pub fn __net_tcp_addr(handle: u32, peer: i32, buf: usize, len: usize, out: usize
 #[net]
 pub fn __net_tcp_listen(addr: usize, len: usize, out: usize) -> i32;
 #[net]
+pub fn __net_tcp_clone(handle: u32, out: usize) -> i32;
+#[net]
 pub fn __net_tcp_accept(handle: u32, out: usize, buf: usize, len: usize, out_len: usize) -> i32;
 /// Threads (`std::thread`): Oxeon's own functions, imported from
 /// `oxeon_thread`. `spawn` starts a thread that calls `f(env)`, with a
