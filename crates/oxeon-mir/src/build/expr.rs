@@ -964,13 +964,18 @@ impl Builder<'_> {
                     let v = match &f.value {
                         Some(v) => self.expr(v)?,
                         // Shorthand `Point { x }` uses the variable `x`.
+                        // (In a closure, `x` may be a capture.)
                         None => {
-                            let var = self
-                                .res
-                                .def_at(f.name.span.start)
-                                .and_then(|d| self.vars.get(&d).copied())
-                                .ok_or("uses a shorthand field it can't resolve")?;
-                            Operand::Copy(Place::local(var))
+                            let def = self.res.def_at(f.name.span.start);
+                            match def.and_then(|d| self.captured.get(&d)) {
+                                Some(place) => Operand::Copy(place.clone()),
+                                None => {
+                                    let var = def
+                                        .and_then(|d| self.vars.get(&d).copied())
+                                        .ok_or("uses a shorthand field it can't resolve")?;
+                                    Operand::Copy(Place::local(var))
+                                }
+                            }
                         }
                     };
                     values.push((f.name.name.clone(), v));

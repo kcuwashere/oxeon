@@ -29,22 +29,61 @@ use crate::{
     Terminator,
 };
 
-/// Checks a body; returns the errors.
+/// Checks a body; returns the errors. `consumes` says whether calling a
+/// closure (by its id and generic arguments) consumes it.
 pub fn check(
     body: &Body,
     res: &Resolution,
     types: &TypeckResults,
     adts: &crate::adt::AdtTable,
+    consumes: &dyn Fn(u32, &[Ty]) -> bool,
 ) -> Vec<Diagnostic> {
     let cx = Checker {
         body,
         res,
         types,
         adts,
+        consumes,
         errors: Vec::new(),
         reported: HashSet::default(),
     };
     cx.run()
+}
+
+/// Whether values of `ty` are copied rather than moved, for the borrow
+/// checker.
+pub(crate) fn is_copy(res: &Resolution, types: &TypeckResults, ty: &Ty) -> bool {
+    match ty {
+        Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
+        Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Str | Ty::Query(_) | Ty::Unknown | Ty::Infer(_) => true,
+        // `&mut T` isn't `Copy` in Rust, but passing one reborrows it
+        // implicitly; treating it as `Copy` gives the same answers here.
+        Ty::Ref(..) => true,
+        Ty::Tuple(ts) => ts.iter().all(|t| is_copy(res, types, t)),
+        Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => is_copy(res, types, t),
+        Ty::Adt(d, args) => {
+            res.copy_types.contains(d) && args.iter().all(|t| is_copy(res, types, t))
+        }
+        Ty::Closure(id, args) => types.closures.get(id).is_none_or(|c| {
+            let map = c
+                .generics
+                .iter()
+                .copied()
+                .zip(args.iter().cloned())
+                .collect();
+            c.captures
+                .iter()
+                .all(|cap| is_copy(res, types, &cap.stored_ty().subst(&map)))
+        }),
+        // A box owns its value: moved, like Rust's.
+        Ty::Param(p) => types.copy_params.contains(p),
+        Ty::Dyn(..) | Ty::Box(_) => false,
+        // `I::Item` in generic code: moved, unless it's known.
+        Ty::Assoc(..) => match types.normalize(ty) {
+            Ty::Assoc(..) => false,
+            t => is_copy(res, types, &t),
+        },
+    }
 }
 
 /// How a statement touches a place.
@@ -84,6 +123,9 @@ struct Checker<'a> {
     res: &'a Resolution,
     types: &'a TypeckResults,
     adts: &'a crate::adt::AdtTable,
+    /// Whether calling a closure consumes it (Rust's `FnOnce`): its body
+    /// moves out of what it captured.
+    consumes: &'a dyn Fn(u32, &[Ty]) -> bool,
     errors: Vec<Diagnostic>,
     /// (message, span) already reported, so loops don't repeat errors.
     reported: HashSet<(String, u32)>,
@@ -126,39 +168,7 @@ impl Checker<'_> {
     }
 
     fn is_copy(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit | Ty::Never => true,
-            Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Str | Ty::Query(_) | Ty::Unknown | Ty::Infer(_) => {
-                true
-            }
-            // `&mut T` isn't `Copy` in Rust, but passing one reborrows it
-            // implicitly; treating it as `Copy` gives the same answers here.
-            Ty::Ref(..) => true,
-            Ty::Tuple(ts) => ts.iter().all(|t| self.is_copy(t)),
-            Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => self.is_copy(t),
-            Ty::Adt(d, args) => {
-                self.res.copy_types.contains(d) && args.iter().all(|t| self.is_copy(t))
-            }
-            Ty::Closure(id, args) => self.types.closures.get(id).is_none_or(|c| {
-                let map = c
-                    .generics
-                    .iter()
-                    .copied()
-                    .zip(args.iter().cloned())
-                    .collect();
-                c.captures
-                    .iter()
-                    .all(|cap| self.is_copy(&cap.stored_ty().subst(&map)))
-            }),
-            // A box owns its value: moved, like Rust's.
-            Ty::Param(p) => self.types.copy_params.contains(p),
-            Ty::Dyn(..) | Ty::Box(_) => false,
-            // `I::Item` in generic code: moved, unless it's known.
-            Ty::Assoc(..) => match self.types.normalize(ty) {
-                Ty::Assoc(..) => false,
-                t => self.is_copy(&t),
-            },
-        }
+        is_copy(self.res, self.types, ty)
     }
 
     fn operand_access(&self, op: &Operand, span: Span, accesses: &mut Vec<Access>) {
@@ -251,6 +261,19 @@ impl Checker<'_> {
             match &block.terminator {
                 Terminator::SwitchInt { discr, .. } => Self::read_operand(discr, span, &mut acc),
                 Terminator::Call { args, dest: d, .. } => {
+                    for a in args {
+                        self.operand_access(a, span, &mut acc);
+                    }
+                    dest = Some(d);
+                }
+                Terminator::CallClosure {
+                    closure,
+                    generics,
+                    args,
+                    dest: d,
+                    ..
+                } if (self.consumes)(*closure, generics) => {
+                    // A call that consumes the closure moves it.
                     for a in args {
                         self.operand_access(a, span, &mut acc);
                     }
@@ -696,14 +719,23 @@ impl Checker<'_> {
                                 AccessKind::Borrow { .. } => "borrow of",
                                 _ => "use of",
                             };
-                            let mut d =
+                            let ty = self.body.place_ty(m);
+                            let d =
                                 Diagnostic::error(format!("{verb} moved value `{what}`"), a.span)
                                     .with_code("use_of_moved_value")
-                                    .with_label(*at, "value moved here")
-                                    .with_note("it isn't `Copy`, so using it moves it")
-                                    .with_help(format!("borrow it instead: `&{what}`"));
-                            let ty = self.body.place_ty(m);
-                            if self.cloneable(&ty) {
+                                    .with_label(*at, "value moved here");
+                            let mut d = if matches!(ty, Ty::Closure(..)) {
+                                d.with_note(
+                                    "calling it moves it: its body moves something out of \
+                                     what it captured (Rust's `FnOnce`)",
+                                )
+                                .with_help("call it once, or have it clone what it moves out")
+                            } else {
+                                d.with_note("it isn't `Copy`, so using it moves it")
+                                    .with_help(format!("borrow it instead: `&{what}`"))
+                            };
+                            if matches!(ty, Ty::Closure(..)) {
+                            } else if self.cloneable(&ty) {
                                 d = d.with_help(format!(
                                     "or clone it where it moves: `{what}.clone()`"
                                 ));

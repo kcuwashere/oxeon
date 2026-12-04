@@ -58,6 +58,10 @@ pub struct Context<'a> {
     /// Whether each closure, for its generic arguments, consumes itself
     /// when called ([`drops::closure_consumes`]), once worked out.
     pub consumes: std::sync::Mutex<HashMap<(u32, Vec<Ty>), bool>>,
+    /// Whether each closure's body moves anything (not only what needs
+    /// dropping) out of what it captured ([`drops::closure_moves_out`]):
+    /// a second call is then a use of a moved value.
+    pub moves_out: std::sync::Mutex<HashMap<(u32, Vec<Ty>), bool>>,
 }
 
 impl<'a> Context<'a> {
@@ -73,6 +77,7 @@ impl<'a> Context<'a> {
             self_refs: collect_self_refs(&file.items, res),
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
+            moves_out: Default::default(),
         }
     }
 
@@ -105,6 +110,7 @@ impl<'a> Context<'a> {
             self_refs: collect_self_refs(&file.items, res),
             impl_refs: collect_impl_refs(&file.items, res),
             consumes: Default::default(),
+            moves_out: Default::default(),
         }
     }
 

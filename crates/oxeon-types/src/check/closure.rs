@@ -17,10 +17,106 @@ impl Captures<'_, '_> {
             _ => None,
         }
     }
+
+    /// `e`, whose value is taken: a variable it is (or a block, `if` or
+    /// `match` gives) is moved, unless its type is `Copy`.
+    pub(super) fn value_use(&mut self, e: &ast::Expr) {
+        match &e.kind {
+            ExprKind::Path(p) => {
+                if let Some(def) = self.t.path_def(p) {
+                    self.moved.push((def, e.span));
+                }
+            }
+            ExprKind::Paren(x) => self.value_use(x),
+            ExprKind::Block { block, .. } | ExprKind::Unsafe(block) => {
+                if let Some(t) = block.tail() {
+                    self.value_use(t);
+                }
+            }
+            ExprKind::If { then, else_, .. } => {
+                if let Some(t) = then.tail() {
+                    self.value_use(t);
+                }
+                if let Some(e) = else_ {
+                    self.value_use(e);
+                }
+            }
+            ExprKind::Match { arms, .. } => {
+                for arm in arms {
+                    self.value_use(&arm.body);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Visitor for Captures<'_, '_> {
+    fn visit_stmt(&mut self, s: &ast::Stmt) {
+        // `let n = name;` moves `name` (`let _ = name;` doesn't).
+        if let ast::StmtKind::Let(l) = &s.kind
+            && let Some(init) = &l.init
+            && !matches!(
+                l.pat.kind,
+                ast::PatKind::Wild | ast::PatKind::Ident { by_ref: true, .. }
+            )
+        {
+            self.value_use(init);
+        }
+        visit::walk_stmt(self, s);
+    }
+
     fn visit_expr(&mut self, e: &ast::Expr) {
+        match &e.kind {
+            ExprKind::Call { args, .. } => args.iter().for_each(|a| self.value_use(a)),
+            ExprKind::MethodCall {
+                receiver,
+                method,
+                args,
+                ..
+            } => {
+                args.iter().for_each(|a| self.value_use(a));
+                let mut r = &**receiver;
+                while let ExprKind::Paren(x) = &r.kind {
+                    r = x;
+                }
+                if let ExprKind::Path(p) = &r.kind
+                    && let Some(def) = self.t.path_def(p)
+                {
+                    self.receivers.push((def, method.span));
+                }
+            }
+            ExprKind::Tuple(es) | ExprKind::Array(es) => es.iter().for_each(|x| self.value_use(x)),
+            ExprKind::Struct { fields, .. } => {
+                for f in fields {
+                    match &f.value {
+                        Some(v) => self.value_use(v),
+                        // `Job { name }` uses the variable `name`.
+                        None => {
+                            if let Some(def) = self.t.res.use_at(f.name.span.start) {
+                                self.use_var(def);
+                                self.moved.push((def, f.name.span));
+                            }
+                        }
+                    }
+                }
+            }
+            ExprKind::Assign { rhs, .. } => self.value_use(rhs),
+            ExprKind::Return(Some(x)) | ExprKind::Break { value: Some(x), .. } => self.value_use(x),
+            ExprKind::For { iter, .. } => self.value_use(iter),
+            // `name + "!"` on a `String` takes it.
+            ExprKind::Binary {
+                op:
+                    ast::BinaryOp::Add
+                    | ast::BinaryOp::Sub
+                    | ast::BinaryOp::Mul
+                    | ast::BinaryOp::Div
+                    | ast::BinaryOp::Rem,
+                lhs,
+                ..
+            } => self.value_use(lhs),
+            _ => {}
+        }
         let changed = match &e.kind {
             ExprKind::Assign { lhs, .. } | ExprKind::AssignOp { lhs, .. } => self.root(lhs),
             ExprKind::Ref {
@@ -43,15 +139,24 @@ impl Visitor for Captures<'_, '_> {
         }
         if let ExprKind::Path(p) = &e.kind
             && let Some(def) = self.t.path_def(p)
-            && matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param)
         {
-            let at = self.t.res.def(def).name_span.start;
-            let inside = self.span.start <= at && at < self.span.end;
-            if !inside && !self.found.contains(&def) {
-                self.found.push(def);
-            }
+            self.use_var(def);
         }
         visit::walk_expr(self, e);
+    }
+}
+
+impl Captures<'_, '_> {
+    /// A use of `def`: a capture if it's a variable declared outside.
+    fn use_var(&mut self, def: DefId) {
+        if !matches!(self.t.res.def(def).kind, DefKind::Local | DefKind::Param) {
+            return;
+        }
+        let at = self.t.res.def(def).name_span.start;
+        let inside = self.span.start <= at && at < self.span.end;
+        if !inside && !self.found.contains(&def) {
+            self.found.push(def);
+        }
     }
 }
 
@@ -123,8 +228,39 @@ impl<'t, 'a> FnCx<'t, 'a> {
             found: Vec::new(),
             changed: HashSet::default(),
             called: HashSet::default(),
+            moved: Vec::new(),
+            receivers: Vec::new(),
         };
+        // The body's value is the closure's result: `|| name` moves it.
+        finder.value_use(&c.body);
         finder.visit_expr(&c.body);
+        // A non-`move` closure takes a variable by value when it moves it,
+        // as Rust's does: used as a value, or as the `self` of a method that
+        // takes `self`, when its type isn't `Copy`.
+        let mut moves: HashSet<DefId> = HashSet::default();
+        let not_copy = |cx: &Self, def: DefId| {
+            let ty = cx.locals.get(&def).cloned().unwrap_or(Ty::Unknown);
+            !cx.is_copy(&cx.deep(&ty))
+        };
+        for &(def, _) in &finder.moved {
+            if not_copy(self, def) {
+                moves.insert(def);
+            }
+        }
+        for &(def, span) in &finder.receivers {
+            let by_value = self
+                .member_refs
+                .iter()
+                .rev()
+                .find(|r| r.span == span)
+                .and_then(|r| self.t.signature(r.def))
+                .is_some_and(|(params, _, has_self, _)| {
+                    has_self && !matches!(params.first(), Some(Ty::Ref(..)))
+                });
+            if by_value && not_copy(self, def) {
+                moves.insert(def);
+            }
+        }
         let captures = finder
             .found
             .iter()
@@ -138,7 +274,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .map(|(def, ty, consumed)| Capture {
                 def,
                 ty,
-                mode: if c.is_move || consumed {
+                mode: if c.is_move || consumed || moves.contains(&def) {
                     CaptureMode::Value
                 } else if finder.changed.contains(&def) {
                     CaptureMode::Mut

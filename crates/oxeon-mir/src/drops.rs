@@ -167,23 +167,64 @@ pub fn closure_consumes(cx: &Context, id: u32, generics: &[Ty]) -> bool {
     consumes
 }
 
+/// Whether calling the closure with this id (for these generic arguments)
+/// moves anything that isn't `Copy` out of what it captured: Rust's
+/// `FnOnce`, which can't be called twice. (A move of what doesn't need
+/// dropping doesn't change who drops it: see [`closure_consumes`].)
+pub fn closure_moves_out(cx: &Context, id: u32, generics: &[Ty]) -> bool {
+    let key = (id, generics.to_vec());
+    if let Some(&known) = cx
+        .moves_out
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&key)
+    {
+        return known;
+    }
+    let moves = closure_consumes(cx, id, generics)
+        || cx.types.closures.get(&id).is_some_and(|info| {
+            let subst: HashMap<DefId, Ty> = info
+                .generics
+                .iter()
+                .copied()
+                .zip(generics.iter().cloned())
+                .collect();
+            crate::build_closure(cx, id, &subst).is_ok_and(|body| {
+                env_moves(cx, &body, &|t| {
+                    !crate::borrowck::is_copy(cx.res, cx.types, t)
+                })
+            })
+        });
+    cx.moves_out
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(key, moves);
+    moves
+}
+
 /// Whether a closure's body moves something that needs dropping out of
 /// its captures.
 fn moves_out_of_env(cx: &Context, body: &Body) -> bool {
-    let Some(env) = body.env else {
-        return false;
-    };
     let dcx = DropCx {
         res: cx.res,
         types: cx.types,
         adts: &cx.adts,
+    };
+    env_moves(cx, body, &|t| dcx.needs_drop(t, false))
+}
+
+/// Whether a closure's body moves a value of a type `counts` out of its
+/// captures.
+fn env_moves(cx: &Context, body: &Body, counts: &dyn Fn(&Ty) -> bool) -> bool {
+    let Some(env) = body.env else {
+        return false;
     };
     let moves = |op: &Operand| {
         matches!(op, Operand::Copy(p)
             if p.local == env
                 && matches!(p.projection.first(), Some(Projection::Field { .. }))
                 && !p.projection.contains(&Projection::Deref)
-                && dcx.needs_drop(&body.place_ty(p), false))
+                && counts(&body.place_ty(p)))
     };
     body.blocks.iter().any(|b| {
         b.statements

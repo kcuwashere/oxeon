@@ -880,7 +880,7 @@ pub fn count_to(limit: u32) -> u32 {
 
 ### Closures
 
-Closures have their own types and capture variables by reference (`&`, or `&mut` for variables they change), or by value with `move`. Their parameter types are inferred from how they're used.
+Closures have their own types and capture variables as Rust's do: by reference (`&`, or `&mut` for variables they change), by value when they move the variable (`|| drop(name)`, `|| name + "!"`), and everything by value with `move`. A closure that moves out of what it captured can be called only once (Rust's `FnOnce`). Their parameter types are inferred from how they're used.
 
 ```rust
 fn apply_twice<F: Fn(i32) -> i32>(f: F, x: i32) -> i32 {
@@ -929,9 +929,7 @@ pub fn adders() -> i32 {
 }
 ```
 
-### Not yet
-
-A closure doesn't drop what it captured by value yet (a `move` closure's `String`s stay until the call ends). Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
+Closures with iterators (`.map(|x| x * 2)`) are in the [Standard library](https://oxeon.dev/docs/latest/standard-library/).
 
 ## Structs and enums
 
@@ -2718,6 +2716,8 @@ Merged, not yet released:
 - `let v: Vec<_> = it.collect();` decides what's in the `Vec` at once, so the statements after it can call the elements' methods: `let handles: Vec<_> = (0..3).map(|i| thread::spawn(..)).collect();` then `h.join()` in a loop didn't compile.
 - 128-bit integers: `u128` and `i128` with Rust's operators, casts, methods, `parse`, `{}` and `{:?}` (with widths, `+` and zero padding), `From`/`TryFrom`, `Sum`, `Product` and ranges; and `Duration::as_millis`, `as_micros` and `as_nanos`.
 - Copies of up to 64 bytes are loads and stores rather than `memory.copy`: copying small structs is 3 times faster.
+- A closure without `move` takes a variable by value when it moves it (`let n = name;`, `drop(s)`, `for w in words`, a method taking `self`, `Job { name }`), as Rust's does, rather than failing with "cannot move out of ... behind a reference".
+- A closure that moves out of what it captured can't be called twice: the second call is a use of a moved value, as in Rust.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
