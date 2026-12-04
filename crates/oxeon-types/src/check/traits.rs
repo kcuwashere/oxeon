@@ -563,21 +563,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// [`infer_from_impls`](Self::infer_from_impls) for `ty: tr<bound_args>`;
     /// then the same for the impl's own bounds, so `Option<Vec<_>>` from
     /// `Option<i32>`s finds `Vec<i32>`.
+    ///
+    /// A tuple or a reference is matched against each impl's type: the
+    /// integer in `("localhost", 8080)` is a `u16` when the only impl it
+    /// could be is `ToSocketAddrs for (&str, u16)`.
     pub(super) fn infer_impl(&mut self, ty: &Ty, tr: DefId, bound_args: &[Ty], depth: u32) {
         let ty = self.deep(ty);
-        let Ty::Adt(head, _) = &ty else {
-            return;
-        };
-        let fits: Vec<TraitImpl> = self
-            .t
-            .trait_impls
-            .iter()
-            .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
-            .cloned()
-            .collect();
-        let [imp] = fits.as_slice() else {
-            return;
-        };
         // Something left to decide, on either side.
         let mut unsolved = false;
         for t in std::iter::once(&ty).chain(bound_args) {
@@ -587,6 +578,32 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if !unsolved || depth > 4 {
             return;
         }
+        let fits: Vec<TraitImpl> = match &ty {
+            Ty::Adt(head, _) => self
+                .t
+                .trait_impls
+                .iter()
+                .filter(|i| i.trait_ == tr && matches!(&i.self_ty, Ty::Adt(d, _) if d == head))
+                .cloned()
+                .collect(),
+            Ty::Tuple(_) | Ty::Ref(..) | Ty::Array(..) | Ty::Slice(_) => {
+                let candidates: Vec<TraitImpl> = self
+                    .t
+                    .trait_impls
+                    .iter()
+                    .filter(|i| i.trait_ == tr && !i.negative)
+                    .cloned()
+                    .collect();
+                candidates
+                    .into_iter()
+                    .filter(|i| self.could_be(&ty, i))
+                    .collect()
+            }
+            _ => return,
+        };
+        let [imp] = fits.as_slice() else {
+            return;
+        };
         let fresh = self.instantiate(&imp.generics);
         let imp_self = imp.self_ty.subst(&fresh);
         self.unify(&imp_self, &ty);
@@ -611,6 +628,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.infer_impl(&fresh[g], inner, &args, depth + 1);
             }
         }
+    }
+
+    /// Whether `ty` could be `imp`'s type, its unsolved parts as they may
+    /// yet be decided: tried, then undone.
+    fn could_be(&mut self, ty: &Ty, imp: &TraitImpl) -> bool {
+        let saved = self.vars.clone();
+        let fresh = self.instantiate(&imp.generics);
+        let fits = self.unify(&imp.self_ty.subst(&fresh), ty);
+        self.vars = saved;
+        fits
     }
 
     /// A function passed where an `Fn(bparams) -> bret` is expected: its

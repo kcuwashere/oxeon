@@ -156,3 +156,48 @@ fn main() {
 "#);
     assert_eq!(out, "3 3.5 3 Some(7)\n3\n");
 }
+
+/// An integer in a tuple (or behind a reference) passed where a bound is
+/// expected takes its type from the only impl the tuple could be, as in
+/// Rust: `TcpStream::connect(("localhost", 8080))` needs a `u16`, from
+/// `impl ToSocketAddrs for (&str, u16)`.
+#[test]
+fn integers_take_their_type_from_the_only_impl_that_fits() {
+    let src = r#"
+trait Addr {
+    fn text(&self) -> String;
+}
+impl Addr for (&str, u16) {
+    fn text(&self) -> String { format!("{}:{} u16 {}", self.0, self.1, self.1 == u16::MAX) }
+}
+impl Addr for (String, u16) {
+    fn text(&self) -> String { format!("{}:{} String", self.0, self.1) }
+}
+impl Addr for (u8, u8, u8, u8) {
+    fn text(&self) -> String { format!("{}.{}.{}.{}", self.0, self.1, self.2, self.3) }
+}
+impl<'a, T: Addr + ?Sized> Addr for &'a T {
+    fn text(&self) -> String { (**self).text() }
+}
+fn show<A: Addr>(a: A) -> String {
+    a.text()
+}
+struct Host;
+impl Host {
+    fn connect<A: Addr>(&self, a: A) -> String { a.text() }
+}
+fn main() {
+    println!("{}", show(("localhost", 8080)));
+    println!("{}", show(("max", 65535)));
+    println!("{}", show((String::from("owned"), 80)));
+    println!("{}", show((127, 0, 0, 1)));
+    println!("{}", show(&("by reference", 1)));
+    println!("{}", Host.connect(("method", 443)));
+}
+"#;
+    assert_eq!(
+        run(src),
+        "localhost:8080 u16 false\nmax:65535 u16 true\nowned:80 String\n127.0.0.1\n\
+         by reference:1 u16 false\nmethod:443 u16 false\n"
+    );
+}

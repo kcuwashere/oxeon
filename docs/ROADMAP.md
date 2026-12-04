@@ -293,7 +293,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `std::net::TcpStream` going out (`connect`, `Read`, `Write`, timeouts, `shutdown`, addresses), where `net = { connect = [..] }` grants, through host functions of Oxeon's own (WASI Preview 1 has no connect); `SocketAddr`, `IpAddr`, `Ipv4Addr`, `Ipv6Addr`
 - [x] `std::net::TcpListener` (`bind`, `accept`, `incoming`, `local_addr`), where `net = { listen = [..] }` grants; `Read` and `Write` for `&mut R`
 - [x] `std::net::UdpSocket` (`bind`, `send_to`, `recv_from`, `connect`, `send`, `recv`, peeking, timeouts, options, `try_clone`), bound where `listen` grants and sending where `connect` grants or to whoever it has heard from
-- [ ] `("host", 8080)` inferring `u16` through `ToSocketAddrs` (`TcpStream::connect(("localhost", 8080))`)
+- [x] `("host", 8080)` inferring `u16` through `ToSocketAddrs` (`TcpStream::connect(("localhost", 8080))`): a tuple or a reference passed where a bound is expected takes its unsolved parts from the only impl it could be
 - [ ] `Vec::resize` and `fill` with `memory.fill` and `memory.copy` for `Copy` elements
 - [ ] A faster `String::from_utf8` (it holds `read_to_string` to about 500 MB/s), and `std::str::from_utf8`
 - [ ] Gaps `std::thread`'s tests hit: `Vec::split_at_mut`, `Duration::as_micros` and `as_nanos` (`u128`), and `Vec<_>` from `map(..).collect()` when the closure's result decides the element type (`(0..3).map(|i| thread::spawn(..)).collect()`)

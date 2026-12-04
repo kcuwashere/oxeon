@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 206 everyday uses of Rust's standard library, **202 work** today. The test suite checks each one, so this table is always current:
+Of 206 everyday uses of Rust's standard library, **203 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1361,7 +1361,7 @@ Of 206 everyday uses of Rust's standard library, **202 work** today. The test su
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
-| `std::net` | 5 of 6 |
+| `std::net` | 6 of 6 |
 | `std::sync` and atomics | 15 of 16 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
@@ -2708,6 +2708,7 @@ Merged, not yet released:
 - `std::net::UdpSocket`: `bind`, `send_to`, `recv_from`, `peek_from`, `connect`, `send`, `recv`, `peek`, the timeouts, `set_nonblocking`, `set_broadcast`, `set_ttl`, `local_addr`, `peer_addr` and `try_clone`. Binding needs `net`'s `listen` grant and sending its `connect` grant, except to an address the socket has received from, so a UDP server answers its clients with `listen` alone.
 - `TcpStream::peer_addr`, `local_addr` and `TcpListener::accept` no longer read an address the host didn't write when they fail.
 - The language server analyzes a text once, however many requests ask about it: an edit used to be parsed, resolved and checked again for each of the requests an editor sends after it, and once for each open file of the same package. Inlay hints look up only the calls in the range they're asked for. An edit and the requests after it take about 75 ms, where they took 560 ms in a mod and 1 s in a package of two open files.
+- An integer in a tuple passed where a trait bound is expected takes its type from the only impl the tuple could be, as in Rust: `TcpStream::connect(("localhost", 8080))` and `UdpSocket::bind(("127.0.0.1", 0))` give the port a `u16`. It was an `i32`, and the call didn't compile.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

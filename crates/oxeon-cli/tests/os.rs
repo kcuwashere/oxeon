@@ -521,7 +521,7 @@ use std::time::Duration;
 
 fn main() {
     let a = UdpSocket::bind("127.0.0.1:0").unwrap();
-    let b = UdpSocket::bind(("127.0.0.1", 0u16)).unwrap();
+    let b = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
     let a_addr = a.local_addr().unwrap();
     let b_addr = b.local_addr().unwrap();
     println!("bound {} {} {}", a_addr.ip(), a_addr.port() != 0, a_addr != b_addr);
