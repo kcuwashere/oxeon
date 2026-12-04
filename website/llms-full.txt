@@ -2656,6 +2656,8 @@ Merged, not yet released:
 - `std::sync::atomic`: `AtomicBool`, `AtomicU8` to `AtomicU64`, `AtomicI8` to `AtomicI64`, `AtomicUsize`, `AtomicIsize`, `Ordering` and `fence`, with Rust's methods.
 - Code generation for programs whose threads share memory (shared memory, a locked allocator, a stack limit per thread, a shared fuel budget), which `std::thread` will use.
 - `Option::take` no longer frees the value it returns (and `replace`, which uses it): with the free-list allocator, the next allocation of its size wrote over it.
+- `#[derive(Clone)]` clones an `Rc` or `Arc` field with its `clone` (it copied the address without counting it, so the value could be freed while the copy still pointed to it).
+- A generic function as a `fn` pointer takes its type arguments from the turbofish (`let f: fn(usize) = show::<String>;`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
