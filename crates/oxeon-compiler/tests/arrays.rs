@@ -1,6 +1,6 @@
-//! Arrays: `[a, b]` and `[x; N]` (with a constant `N`), indexing with a
-//! bounds check, `for` loops, `Vec`'s methods on arrays, patterns,
-//! printing, comparing and cloning.
+//! Arrays: `[a, b]` and `[x; N]` (with a constant `N`, of any length),
+//! indexing with a bounds check, `for` loops, `Vec`'s methods on arrays,
+//! patterns, printing, comparing, cloning and dropping.
 
 use oxeon_compiler::format::render;
 use oxeon_runtime::{HostCall, Runtime, RuntimeConfig};
@@ -136,4 +136,240 @@ fn main() {
 }
 "#);
     assert_eq!(out, "3 18 [\"a!\", \"b!\"] [0, 7, 8]\n");
+}
+
+/// Arrays of any length (`[u8; 100_000]`): laid out by a stride, not one
+/// field per element; long ones compared, hashed, cloned and printed in
+/// loops; a match on one looks only at the elements its arms name. Also
+/// Rust, printing what it prints under rustc.
+#[test]
+fn arrays_of_any_length() {
+    let out = run(r#"
+use std::collections::HashSet;
+
+#[derive(Clone, Debug, PartialEq)]
+struct Samples {
+    values: [u32; 1_000],
+    name: &'static str,
+}
+
+fn ramp(step: u32) -> [u32; 70_000] {
+    let mut a = [0; 70_000];
+    a[69_999] = step * 69_999;
+    a
+}
+
+fn kind(a: &[u8; 100_000]) -> &'static str {
+    match a {
+        [0, ..] => "starts with 0",
+        [_, .., 0] => "ends with 0",
+        [_, ..] => "other",
+    }
+}
+
+fn main() {
+    let mut a = [1u8; 100_000];
+    a[0] = 0;
+    a[99_999] = 7;
+    let b = a;
+    println!("{} {} {}", a.len(), a == b, a[99_999]);
+    let [first, second, .., last] = a;
+    println!("{first} {second} {last} {}", kind(&a));
+    a[0] = 5;
+    a[99_999] = 0;
+    println!("{}", kind(&a));
+    let r = ramp(3);
+    println!("{} {}", r[69_999], r.len());
+    println!("{}", [(); 100_000].len());
+
+    let mut x = [2u16; 1_000];
+    let y = x;
+    x[999] = 3;
+    println!("{} {} {} {}", x == y, x != y, x < y, y < x);
+    let mut seen = HashSet::new();
+    seen.insert(y);
+    println!("{} {}", seen.contains(&y), seen.contains(&x));
+    let s = Samples { values: [7; 1_000], name: "s" };
+    let mut t = s.clone();
+    println!("{}", s == t);
+    t.values[999] = 8;
+    println!("{} {}", s == t, s.name);
+    println!("{:?}", [7u16; 20]);
+    let text = format!("{:?}", [3u32; 300]);
+    println!("{} {}", text.len(), &text[..9]);
+    println!("{:?}", [[0u8; 2]; 17]);
+}
+"#);
+    assert_eq!(
+        out,
+        "100000 true 7\n\
+         0 1 7 starts with 0\n\
+         ends with 0\n\
+         209997 70000\n\
+         100000\n\
+         false true false true\n\
+         true false\n\
+         true\n\
+         false s\n\
+         [7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7, 7]\n\
+         900 [3, 3, 3,\n\
+         [[0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0], [0, 0]]\n"
+    );
+}
+
+/// `let a = [x; N]` is filled where it is: a 1 MB array fits the 1 MiB
+/// stack (a copy made first wouldn't).
+#[test]
+fn long_array_filled_in_place() {
+    let out = run(r#"
+fn megabyte(at: usize) -> u8 {
+    let a = [9u8; 1_000_000];
+    a[at]
+}
+fn main() {
+    println!("{}", megabyte(999_999));
+}
+"#);
+    assert_eq!(out, "9\n");
+}
+
+/// An array's elements are dropped with it, once: not when they're moved
+/// out (destructured, `for x in arr`, `into_iter`, passed by value), and
+/// what a pattern leaves is dropped at the scope's end. As rustc prints.
+#[test]
+fn array_elements_dropped() {
+    let out = run(r#"
+struct Loud(&'static str);
+impl Drop for Loud {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+struct Holder {
+    items: [Loud; 2],
+}
+fn take(a: [Loud; 2]) -> usize {
+    a.len()
+}
+fn make() -> [Loud; 2] {
+    [Loud("m0"), Loud("m1")]
+}
+fn main() {
+    {
+        let [a, b] = [Loud("a"), Loud("b")];
+        println!("destructured {} {}", a.0, b.0);
+    }
+    {
+        let arr = [Loud("p0"), Loud("p1"), Loud("p2")];
+        let [first, ..] = arr;
+        println!("partial {}", first.0);
+    }
+    {
+        let arr = [Loud("f0"), Loud("f1")];
+        for x in arr {
+            println!("loop {}", x.0);
+        }
+        println!("after loop");
+    }
+    {
+        let arr = [Loud("i0"), Loud("i1")];
+        let v: Vec<Loud> = arr.into_iter().collect();
+        println!("collected {}", v.len());
+    }
+    {
+        let arr = [Loud("t0"), Loud("t1")];
+        println!("took {}", take(arr));
+    }
+    {
+        let h = Holder { items: [Loud("h0"), Loud("h1")] };
+        println!("holder {}", h.items[1].0);
+    }
+    {
+        let m = make();
+        match m {
+            [x, _] => println!("matched {}", x.0),
+        }
+        println!("after match");
+    }
+    {
+        let mut arr = [Loud("r0"), Loud("r1")];
+        arr[0] = Loud("r2");
+        println!("replaced");
+    }
+    {
+        let many = [Loud("n0"), Loud("n1"), Loud("n2"), Loud("n3"), Loud("n4"), Loud("n5"), Loud("n6"), Loud("n7"), Loud("n8"), Loud("n9"), Loud("n10"), Loud("n11"), Loud("n12"), Loud("n13"), Loud("n14"), Loud("n15"), Loud("n16"), Loud("n17"), Loud("n18"), Loud("n19")];
+        println!("many {} {}", many.len(), many[19].0);
+    }
+    println!("end");
+}
+"#);
+    assert_eq!(
+        out,
+        "destructured a b\n\
+         drop b\n\
+         drop a\n\
+         partial p0\n\
+         drop p0\n\
+         drop p1\n\
+         drop p2\n\
+         loop f0\n\
+         drop f0\n\
+         loop f1\n\
+         drop f1\n\
+         after loop\n\
+         collected 2\n\
+         drop i0\n\
+         drop i1\n\
+         drop t0\n\
+         drop t1\n\
+         took 2\n\
+         holder h1\n\
+         drop h0\n\
+         drop h1\n\
+         matched m0\n\
+         drop m0\n\
+         after match\n\
+         drop m1\n\
+         drop r0\n\
+         replaced\n\
+         drop r2\n\
+         drop r1\n\
+         many 20 n19\n\
+         drop n0\n\
+         drop n1\n\
+         drop n2\n\
+         drop n3\n\
+         drop n4\n\
+         drop n5\n\
+         drop n6\n\
+         drop n7\n\
+         drop n8\n\
+         drop n9\n\
+         drop n10\n\
+         drop n11\n\
+         drop n12\n\
+         drop n13\n\
+         drop n14\n\
+         drop n15\n\
+         drop n16\n\
+         drop n17\n\
+         drop n18\n\
+         drop n19\n\
+         end\n"
+    );
+}
+
+/// The witness for a long array names only its ends, as rustc's does.
+#[test]
+fn long_array_exhaustiveness() {
+    let errors = |src: &str| -> Vec<String> {
+        match oxeon_compiler::compile(src) {
+            Ok(_) => Vec::new(),
+            Err(e) => e.into_iter().map(|d| d.message).collect(),
+        }
+    };
+    assert_eq!(
+        errors("pub fn f(a: [u8; 100_000]) -> u8 { match a { [0, .., 9] => 1, [1, ..] => 2 } }"),
+        ["non-exhaustive patterns: `[2..=u8::MAX, ..]` not covered"]
+    );
 }

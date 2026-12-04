@@ -632,7 +632,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
             .map(|(_, t)| self.finalize(t))
             .collect();
         walk_types.extend(self.locals.values().map(|t| self.finalize(t)));
+        // An array of values that may need dropping, which code generation
+        // moves into a `Vec` to hand out by value (`for x in arr`,
+        // `arr.into_iter()`).
+        let mut array_of_values = false;
         while let Some(t) = walk_types.pop() {
+            if let Ty::Array(elem, _) = &t
+                && !matches!(
+                    **elem,
+                    Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Ref(..) | Ty::Unit
+                )
+            {
+                array_of_values = true;
+            }
             match t {
                 Ty::Adt(d, args) => {
                     u.owners.push(d);
@@ -658,6 +670,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
                 _ => {}
             }
+        }
+        if array_of_values {
+            u.owners.extend(self.t.vec_def);
+            let into_iterator = self
+                .t
+                .res
+                .defs
+                .iter()
+                .position(|d| d.kind == DefKind::Trait && d.name == "IntoIterator");
+            u.defs
+                .extend(into_iterator.and_then(|t| self.t.method(DefId(t as u32), "into_iter")));
         }
         u
     }

@@ -250,7 +250,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `HashMap` and `HashSet` dropping their entries (when dropped, and in `clear`, `retain` and `remove`, which drops the key), and freeing their slots
 - [x] A 1 MiB stack, as Rust's on wasm32 (it was 64 KiB, so a `[u64; 4096]` overflowed it), and an overflow named as one (not an out-of-bounds access) and undone for the host's next call
 - [x] Qualified paths in expressions (`<u8 as Default>::default()`, `<Vec<u8>>::new()`), on a type that's a name; a trait's default method by the type's name (`Sq::name(&sq)`)
-- [ ] Arrays of more than 65536 elements (`[u8; 100_000]`): an array is laid out element by element
+- [x] Arrays of any length (`[u8; 100_000]`; the limit was 65,536): laid out by a stride, not one field per element; long ones compared, hashed, cloned, printed and dropped in loops, `[x; n]` filled by copies that double, and a match on one looks only at the elements its arms name. An array's elements are dropped with it (they weren't), and a `for` loop's item and `while let`'s bindings at the end of each turn (all but the last leaked). `let a = [0; N]`, and a `let` of a value made for it (a call's result) that needs no drop, take no second copy in the frame
 - [x] `Rc` and `Arc` freeing their block with the last reference, and `Weak` (which keeps the block, not the value)
 - [x] `Send` and `Sync` in the type checker: auto traits computed from what a type holds (closures' captures, `dyn Trait + Send`, `unsafe impl`, negative impls in the library), with rustc's E0277 messages
 - [x] Shared memory, atomics and a stack per thread in code generation (a mode the runtime turns on for programs that spawn); `std::sync::atomic`
@@ -258,6 +258,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
 - [x] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address, set by its initializer on first use (by one thread, the others waiting), and again after the host resets the heap (a mod's call, a frame)
 - [ ] `static mut` (with `unsafe`)
+- [ ] Frame slots shared by values that aren't alive at once, and values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), so a large value takes its size of the 1 MiB stack once
+- [ ] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, as plain `while let`'s are
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 
@@ -316,6 +318,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
+- [ ] `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, and arrays' own methods (`map`, `each_ref`, `partial_cmp`)
 
 ## M9: Modular compiler
 

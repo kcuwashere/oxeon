@@ -34,6 +34,10 @@ fn drop_trait(res: &Resolution) -> Option<DefId> {
 }
 
 /// The library's `drop_in_place`.
+/// The longest array whose elements get a drop flag each when some are
+/// moved out (`let [a, ..] = arr;`), so the others are dropped.
+const PARTLY_MOVED_ARRAY: u64 = 64;
+
 pub(crate) fn drop_in_place(res: &Resolution) -> Option<DefId> {
     res.lang(LangItem::DropInPlace)
 }
@@ -422,6 +426,11 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                 .map(|(i, t)| (i.to_string(), t.clone()))
                 .collect(),
             Ty::Closure(id, generics) => closure_fields(cx.types, *id, generics),
+            // An array, by its elements (a flag each: only for a short one;
+            // what a long one has left isn't dropped).
+            Ty::Array(t, n) if *n <= PARTLY_MOVED_ARRAY => {
+                (0..*n).map(|i| (i.to_string(), (**t).clone())).collect()
+            }
             _ => continue,
         };
         let mut list = Vec::new();
@@ -716,6 +725,7 @@ pub fn elaborate(cx: &Context, body: &mut Body) -> Result<(), String> {
                                 .into_iter()
                                 .find(|(n, _)| n == name)
                                 .map(|(_, t)| t),
+                            Ty::Array(t, _) => Some((**t).clone()),
                             _ => None,
                         }
                         .unwrap_or(Ty::Unknown);

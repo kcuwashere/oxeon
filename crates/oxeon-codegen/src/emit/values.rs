@@ -129,23 +129,18 @@ impl Emitter<'_, '_> {
             }
             _ => None,
         };
-        let slots = layout
-            .fields_at(variant)
-            .ok_or("builds a value whose layout doesn't match")?
-            .to_vec();
         for (name, op) in fields {
-            let slot = slots
-                .iter()
-                .find(|f| f.name == *name)
+            let (at, ty) = layout
+                .field_at(variant, name)
                 .ok_or("builds a value with an unknown field")?;
-            match self.class(&slot.ty)? {
+            match self.class(&ty)? {
                 Class::None => {}
                 Class::Scalar(s) => {
                     self.emit(I::LocalGet(base));
                     self.operand(op)?;
-                    self.store(s, offset + slot.offset);
+                    self.store(s, offset + at);
                 }
-                Class::Memory(_) => self.copy_operand_to(op, base, offset + slot.offset)?,
+                Class::Memory(_) => self.copy_operand_to(op, base, offset + at)?,
             }
         }
         Ok(())

@@ -151,6 +151,14 @@ impl Builder<'_> {
                     );
                 }
             }
+            // An array: each element, in a loop.
+            Ty::Array(elem, n) if self.drop_cx().needs_drop(elem, false) => {
+                let n = Self::array_len(*n)?;
+                self.each_element(value.clone(), elem, n, true, |b, element, _| {
+                    drop_part(b, element, (**elem).clone());
+                    Ok(())
+                })?;
+            }
             // A closure: what it captured by value.
             Ty::Closure(id, generics) => {
                 for (name, fty) in crate::drops::closure_fields(self.types, *id, generics) {

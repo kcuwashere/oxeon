@@ -36,7 +36,7 @@ The function uses something that type-checks but that code generation doesn't su
 | `panicked at mods/regen.ox:12:9: index out of bounds: the len is 2 but the index is 5` | A panic, with where it happened: `panic!`, `unreachable!`, `todo!`, an index past the end of a `Vec`. The message is Rust's |
 | `panicked at src/main.ox:4:13: called `Option::unwrap()` on a `None` value` | `unwrap()` on `None` (or on an `Err`), at that call |
 | `attempt to divide by zero` | Dividing an integer by zero, or taking the remainder (`%`) |
-| `stack overflow: the calls go too deep, or their values are too big` | Recursion that doesn't stop, or local values over the 1 MiB stack (Rust's stack on wasm32). Put big arrays in a `Vec` or a `Box` |
+| `stack overflow: the calls go too deep, or their values are too big` | Recursion that doesn't stop, or local values over the 1 MiB stack (Rust's stack on wasm32). Put big arrays in a `Vec` (`vec![0; n]`): `Box::new([0; N])` makes the array on the stack first |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
 A failed call changes nothing, and what failed never runs again. By default, a mod's panic panics the game (a `ModPanic` the game can catch), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again.

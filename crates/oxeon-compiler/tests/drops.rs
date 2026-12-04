@@ -952,3 +952,126 @@ fn main() {
         "once 0\ncount 1\ntwice 0\ntwice 0\ncount 1\ncount 2\ncount 1\nmoved out taken 0\ndrop taken\ncount 1\n3\ncount 1\ndrop unwound\ncount 1 true\nend\n"
     );
 }
+
+/// A `for` loop's item and what `while let` binds are each turn's own:
+/// dropped at the turn's end, at `break`, `continue`, `return` and `?`
+/// (they were dropped once, after the loop, so all but the last leaked).
+#[test]
+fn loop_items_dropped_each_turn() {
+    let out = run(r#"
+struct Loud(String);
+impl Drop for Loud {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+fn l(s: &str) -> Loud { Loud(s.to_string()) }
+
+fn early(v: Vec<Loud>) -> usize {
+    for x in v {
+        if x.0 == "e1" {
+            return 1;
+        }
+        println!("saw {}", x.0);
+    }
+    0
+}
+
+fn question(v: Vec<Loud>) -> Result<(), String> {
+    for x in v {
+        let n: u32 = x.0.parse().map_err(|_| format!("bad {}", x.0))?;
+        println!("num {n}");
+    }
+    Ok(())
+}
+
+fn main() {
+    for x in vec![l("b0"), l("b1"), l("b2")] {
+        if x.0 == "b1" { break; }
+        println!("b {}", x.0);
+    }
+    println!("--");
+    for x in vec![l("c0"), l("c1"), l("c2")] {
+        if x.0 == "c1" { continue; }
+        println!("c {}", x.0);
+    }
+    println!("--");
+    println!("early {}", early(vec![l("e0"), l("e1"), l("e2")]));
+    println!("--");
+    println!("{:?}", question(vec![l("1"), l("x"), l("3")]));
+    println!("--");
+    for (a, b) in vec![(l("p0"), l("q0")), (l("p1"), l("q1"))] {
+        println!("pair {} {}", a.0, b.0);
+    }
+    println!("--");
+    let mut it = vec![l("w0"), l("w1")].into_iter();
+    while let Some(x) = it.next() {
+        println!("w {}", x.0);
+    }
+    println!("--");
+    for x in [l("a0"), l("a1"), l("a2"), l("a3")] {
+        if x.0 == "a2" { break; }
+        println!("a {}", x.0);
+    }
+    println!("--");
+    let arr = [l("k0"), l("k1")];
+    for x in &arr {
+        println!("ref {}", x.0);
+    }
+    let collected: Vec<String> = [l("m0"), l("m1")].into_iter().map(|x| x.0.clone()).collect();
+    println!("{:?}", collected);
+    println!("end");
+}
+"#);
+    assert_eq!(
+        out,
+        "b b0\n\
+         drop b0\n\
+         drop b1\n\
+         drop b2\n\
+         --\n\
+         c c0\n\
+         drop c0\n\
+         drop c1\n\
+         c c2\n\
+         drop c2\n\
+         --\n\
+         saw e0\n\
+         drop e0\n\
+         drop e1\n\
+         drop e2\n\
+         early 1\n\
+         --\n\
+         num 1\n\
+         drop 1\n\
+         drop x\n\
+         drop 3\n\
+         Err(\"bad x\")\n\
+         --\n\
+         pair p0 q0\n\
+         drop q0\n\
+         drop p0\n\
+         pair p1 q1\n\
+         drop q1\n\
+         drop p1\n\
+         --\n\
+         w w0\n\
+         drop w0\n\
+         w w1\n\
+         drop w1\n\
+         --\n\
+         a a0\n\
+         drop a0\n\
+         a a1\n\
+         drop a1\n\
+         drop a2\n\
+         drop a3\n\
+         --\n\
+         ref k0\n\
+         ref k1\n\
+         drop m0\n\
+         drop m1\n\
+         [\"m0\", \"m1\"]\n\
+         end\n\
+         drop k0\n\
+         drop k1\n"
+    );
+}

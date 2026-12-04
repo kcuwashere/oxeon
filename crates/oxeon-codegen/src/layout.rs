@@ -32,6 +32,13 @@ pub(crate) enum Shape {
     Struct(Vec<FieldSlot>),
     /// Each variant's fields; the tag is a `u32` at offset 0.
     Enum(Vec<(DefId, Vec<FieldSlot>)>),
+    /// `[T; N]`: element `i` (the field named `i`) at `i * stride`, so an
+    /// array of any length takes no more room here than one of one.
+    Array {
+        elem: Ty,
+        stride: u32,
+        len: u64,
+    },
 }
 
 #[derive(Debug)]
@@ -61,6 +68,36 @@ impl TyLayout {
             (Shape::Enum(variants), Some(i)) => variants.get(i).map(|(_, f)| f.as_slice()),
             _ => None,
         }
+    }
+
+    /// The offset and type of the field `name` of a struct, tuple or array
+    /// (`None`) or of an enum's variant.
+    pub fn field(&self, variant: Option<DefId>, name: &str) -> Option<(u32, Ty)> {
+        if let Some(element) = self.array_element(variant.is_none(), name) {
+            return element;
+        }
+        let slot = self.fields(variant)?.iter().find(|f| f.name == name)?;
+        Some((slot.offset, slot.ty.clone()))
+    }
+
+    /// [`Self::field`], with the variant by its index.
+    pub fn field_at(&self, variant: Option<usize>, name: &str) -> Option<(u32, Ty)> {
+        if let Some(element) = self.array_element(variant.is_none(), name) {
+            return element;
+        }
+        let slot = self.fields_at(variant)?.iter().find(|f| f.name == name)?;
+        Some((slot.offset, slot.ty.clone()))
+    }
+
+    /// For an array, its element `name` (`Some(None)` when there's no such
+    /// element); `None` for anything else.
+    fn array_element(&self, no_variant: bool, name: &str) -> Option<Option<(u32, Ty)>> {
+        let Shape::Array { elem, stride, len } = &self.shape else {
+            return None;
+        };
+        let i = name.parse::<u64>().ok().filter(|i| no_variant && i < len);
+        // The array's size fits in a `u32`, so its offsets do.
+        Some(i.map(|i| ((i * u64::from(*stride)) as u32, elem.clone())))
     }
 }
 
@@ -259,23 +296,31 @@ impl<'a> LayoutCx<'a> {
                     shape: Shape::Struct(fields),
                 })
             }
-            // `[T; N]`: like a tuple of `N` `T`s, each at a multiple of
-            // `T`'s size (which is a multiple of its alignment).
+            // `[T; N]`: `N` `T`s, each at a multiple of `T`'s size (which
+            // is a multiple of its alignment).
             Ty::Array(t, n) => {
                 if *n == oxeon_types::check::ARRAY_LEN_UNKNOWN {
                     return Err("uses an array whose length isn't known".to_owned());
                 }
-                if *n > 1 << 16 {
-                    return Err("uses an array of more than 65536 elements".to_owned());
-                }
-                let fields: Vec<(String, Ty)> =
-                    (0..*n).map(|i| (i.to_string(), (**t).clone())).collect();
-                let (fields, size, align) = self.struct_fields(&fields, 0)?;
-                let align = align.max(self.layout(t)?.align);
+                let elem = self.layout(t)?;
+                let stride = align_to(elem.size, elem.align);
+                let size = u32::try_from(u64::from(stride) * *n)
+                    .ok()
+                    .filter(|s| *s <= i32::MAX as u32)
+                    .ok_or_else(|| {
+                        format!(
+                            "uses `{}`, which is larger than WebAssembly's memory",
+                            ty.display(self.res)
+                        )
+                    })?;
                 Ok(TyLayout {
-                    size: align_to(size, align),
-                    align,
-                    shape: Shape::Struct(fields),
+                    size,
+                    align: elem.align,
+                    shape: Shape::Array {
+                        elem: (**t).clone(),
+                        stride,
+                        len: *n,
+                    },
                 })
             }
             Ty::Tuple(ts) => {

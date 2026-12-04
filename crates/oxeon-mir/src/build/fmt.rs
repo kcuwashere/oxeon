@@ -287,8 +287,11 @@ impl Builder<'_> {
             // `[1, 2, 3]`, as Rust's `Debug` writes arrays.
             Ty::Array(elem, n) => {
                 let n = Self::array_len(*n)?;
-                if n > 256 {
-                    return Err("logs an array of more than 256 elements".to_owned());
+                // A long one as the slice it is, in a loop.
+                if n > Self::UNROLLED_ARRAY {
+                    let slice = self.array_as_slice(place, elem, n);
+                    let slice_ty = Ty::Ref(false, Box::new(Ty::Slice(elem.clone())));
+                    return self.log_value(slice, &slice_ty, spec, indent, out);
                 }
                 let spec = format::Spec {
                     kind: format::Kind::Debug,
@@ -930,6 +933,7 @@ impl Builder<'_> {
             Ty::Tuple(ts) => ts.iter().try_fold(Fit::default(), |fit, t| {
                 Some(fit.and(self.host_fit(t, true, in_enum, depth + 1)?))
             }),
+            Ty::Array(_, n) if *n > Self::UNROLLED_ARRAY => None,
             Ty::Array(elem, n) => {
                 let n = Self::array_len(*n).ok()?;
                 let one = self.host_fit(elem, true, in_enum, depth + 1)?;

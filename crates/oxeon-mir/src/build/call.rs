@@ -225,6 +225,25 @@ impl Builder<'_> {
                 | "rotate_left"
                 | "rotate_right"
         );
+        // `arr.into_iter()` on elements to drop: the array moved into a
+        // `Vec` of its own, which hands them out, so the array doesn't drop
+        // them too.
+        if method.name == "into_iter"
+            && let Ty::Array(elem, _) = self.ty(receiver)?
+            && self.drop_cx().needs_drop(&elem, true)
+        {
+            let arr_ty = self.ty(receiver)?;
+            let arr = self.expr(receiver)?;
+            let vec = self.array_value_to_vec(arr, arr_ty)?;
+            let def = self
+                .types
+                .member_refs
+                .iter()
+                .find(|r| r.span == method.span)
+                .map(|r| r.def)
+                .ok_or("calls an array method it can't find")?;
+            return Ok(self.call(def, vec![vec], ty, span));
+        }
         let (ptr, len, elem) = self.seq_parts(receiver, mutable)?;
         // `into_iter` takes the `Vec` itself.
         let view = if method.name == "into_iter" {

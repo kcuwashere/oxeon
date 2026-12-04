@@ -1,0 +1,5 @@
+- Arrays of any length (`[u8; 100_000]`; the limit was 65,536). Long arrays are compared, hashed, cloned, printed and dropped in loops, so a 10,000-element array no longer takes seconds to compile, and 20,000 compiles at all; `[x; n]` fills about as fast as a `memset`, and a `match` on a long array looks only at the elements its arms name.
+- `let a = [0; N]` is filled where it is, and a `let` takes the value made for it (a call's result) without a copy, when it needs no drop: a 1 MB array fits the 1 MiB stack.
+- An array's elements are dropped with it (they weren't): once, after `for x in arr`, `arr.into_iter()`, destructuring and moves, with what a pattern leaves dropped at the scope's end, as in Rust.
+- A `for` loop's item and what `while let` binds are dropped at the end of each turn; all but the last were leaked.
+- Hashing a slice (`&[T]` as a `HashMap` key) works.
