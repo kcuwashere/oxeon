@@ -241,3 +241,34 @@ Some(["x"])
 "#
     );
 }
+
+/// A `HashSet`'s values themselves: `set.into_iter()` and `for x in set`.
+#[test]
+fn a_set_into_its_values() {
+    assert_eq!(
+        run(r#"use std::collections::HashSet;
+
+fn main() {
+    let mut seen = HashSet::new();
+    seen.insert(3);
+    seen.insert(1);
+    seen.insert(3);
+    let mut s: Vec<_> = seen.into_iter().collect();
+    s.sort();
+    println!("{:?}", s);
+    let words: HashSet<String> = ["b", "a", "b"].iter().map(|w| w.to_string()).collect();
+    let mut total = 0;
+    for w in words {
+        total += w.len();
+    }
+    let names = HashSet::from([String::from("x"), String::from("yz")]);
+    let mut lens: Vec<usize> = names.into_iter().map(|n| n.len()).collect();
+    lens.sort();
+    println!("{} {:?}", total, lens);
+}
+"#),
+        r#"[1, 3]
+2 [1, 2]
+"#
+    );
+}

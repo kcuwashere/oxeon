@@ -244,6 +244,30 @@ pub mod std {
             used: usize,
         }
 
+        impl<T> crate::IntoIterator for HashSet<T> {
+            type Item = T;
+            type IntoIter = SetIntoIter<T>;
+            /// The values themselves: `set.into_iter()`, `for x in set`.
+            fn into_iter(self) -> SetIntoIter<T> {
+                SetIntoIter { entries: self.map.into_iter() }
+            }
+        }
+
+        /// A set's values themselves (its map's keys).
+        pub struct SetIntoIter<T> {
+            entries: IntoIter<T, bool>,
+        }
+
+        impl<T> crate::Iterator for SetIntoIter<T> {
+            type Item = T;
+            fn next(&mut self) -> Option<T> {
+                match self.entries.next() {
+                    Some((x, _)) => Some(x),
+                    None => None,
+                }
+            }
+        }
+
         impl<K, V> crate::IntoIterator for HashMap<K, V> {
             type Item = (K, V);
             type IntoIter = IntoIter<K, V>;
