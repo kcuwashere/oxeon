@@ -288,7 +288,7 @@ fn a_librarys_tests_are_noted_once() {
     );
     write(
         &d.0.join("src/lib.ox"),
-        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(1, 2), 3);\n    }\n\n    #[test]\n    fn not_compiled() {\n        let v: Vec<i32> = vec![1];\n        assert!(std::panic::catch_unwind(|| v.len()).is_ok());\n        let t = (1, 2);\n        assert_eq!(t.no_such_method(), 3);\n    }\n}\n",
+        "pub fn add(a: i32, b: i32) -> i32 {\n    a + b\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn adds() {\n        assert_eq!(super::add(1, 2), 3);\n    }\n\n    #[test]\n    fn not_compiled() {\n        let v: Vec<i32> = vec![1];\n        assert!(std::panic::catch_unwind(|| v.len()).is_ok());\n        let big = [0u8; 70000];\n        assert_eq!(big.len(), 70000);\n    }\n}\n",
     );
     write(
         &d.0.join("src/main.ox"),
