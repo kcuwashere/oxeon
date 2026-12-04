@@ -194,7 +194,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Every mod on oxeon.dev/examples/ comes with the Bevy game it runs in (a Cargo example, shown in a Rust tab), and the tests run each pair; a test checks each example's `works` and `partial` claims against what compiles
 - [x] The book's programs run in the page (Run, with editable code), on the compiler and the browser runtime in a Web Worker; the book's tests and the page share `oxeon-runner`
 - [x] The Oxeon book (oxeon.dev/book/): the language, programs and modding, from the start; every example is compiled, and every program's output checked, by `cargo test`
-- [ ] The language server analyzes once per edit, not several times
+- [x] The language server analyzes once per edit, not several times: requests share the analysis of the text they ask about, and the open files of a program share their program's; inlay hints look up only the calls in their range
 - [ ] Programs' command-line arguments, and terminal input (keys, cursor) for `oxeon run`, behind a capability
 - [x] Dependencies from git (`git`, with a `branch`, `tag` or `rev`), fetched with the `git` command into `~/.oxeon`, locked to a commit in `Oxeon.lock`, moved by `oxeon update`; the language server reads them without fetching
 - [ ] Dependencies from a registry
