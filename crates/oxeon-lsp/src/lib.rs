@@ -279,6 +279,15 @@ impl Document {
         }
     }
 
+    /// For a mod, the length of its program's own text (before the
+    /// preludes); `None` for a program.
+    fn mod_len(&self) -> Option<u32> {
+        match &self.view {
+            Some(v) => (v.target == oxeon_compiler::Target::Mod).then_some(v.own_len),
+            None => (self.target == oxeon_compiler::Target::Mod).then_some(self.text.len() as u32),
+        }
+    }
+
     /// What's analyzed, and where the document is in it.
     fn analyzed(&self) -> (&str, u32) {
         match &self.view {
@@ -562,7 +571,13 @@ impl LanguageServer {
                     let doc = s.documents.get(&p.text_document.uri)?;
                     let (text, start) = doc.analyzed();
                     Some(lsp_types::CompletionResponse::Array(
-                        completion::completions(text, start, doc.text.len() as u32, p.position),
+                        completion::completions(
+                            text,
+                            start,
+                            doc.text.len() as u32,
+                            p.position,
+                            doc.mod_len(),
+                        ),
                     ))
                 }),
             lsp_types::request::SignatureHelpRequest::METHOD => {
@@ -1812,6 +1827,55 @@ mod tests {
         assert_eq!(shutdown[0]["id"], 3);
         // Not JSON-RPC: ignored.
         assert!(server.handle_json("not json").is_empty());
+    }
+
+    /// A game's mod isn't offered the operating system it can't use
+    /// (`std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`);
+    /// a program is.
+    #[test]
+    fn mods_are_not_offered_the_operating_system() {
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let uri = "inmemory://playground/mods/os.ox";
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+                "uri": uri, "languageId": "oxeon", "version": 1,
+                "text": "fn f() { std:: }"
+            }}}),
+        );
+        let labels = |server: &mut LanguageServer, id: u32| -> Vec<String> {
+            let out = send(
+                server,
+                serde_json::json!({"jsonrpc": "2.0", "id": id, "method": "textDocument/completion", "params": {
+                    "textDocument": {"uri": uri}, "position": {"line": 0, "character": 14}
+                }}),
+            );
+            out[0]["result"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["label"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let program = labels(&mut server, 2);
+        for name in ["fs", "env", "collections"] {
+            assert!(program.iter().any(|l| l == name), "{name}: {program:?}");
+        }
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "method": "oxeon/setBindings", "params": {
+                "text": "pub struct Ship { pub speed: f32 }"
+            }}),
+        );
+        let in_mod = labels(&mut server, 3);
+        assert!(in_mod.iter().any(|l| l == "collections"), "{in_mod:?}");
+        for name in ["fs", "env", "net", "thread", "process"] {
+            assert!(!in_mod.iter().any(|l| l == name), "{name}: {in_mod:?}");
+        }
     }
 
     /// A game's mod (one with the game's bindings) is shown the compiler's

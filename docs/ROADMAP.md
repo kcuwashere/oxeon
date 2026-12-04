@@ -324,6 +324,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `dyn Display` and `dyn Debug` of anything that prints (numbers, text, `Vec`s, types with their own `fmt`; `Vec<Box<dyn Display>>`), with the placeholder's width, and their `to_string()`; `eq`, `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`)
 - [ ] `as` casts to a `dyn` type (`&p as &dyn Shape`, `Box::new(p) as Box<dyn Shape>`); coercions (`let s: &dyn Shape = &p;`) work
 - [ ] The OS layer left out of completions in mods (`#[oxeon(program_only)]` on its modules)
+- [x] The OS layer left out of completions in mods, from the compiler's list of what mods are refused: `std::` in a mod doesn't offer `fs`, `env`, `net`, `thread` or `process`, nor `path.exists()` after a dot
+- [ ] `to_string()` on a `&dyn Display` (`d.to_string()`, `ToString::to_string(d)`), and `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 - [ ] `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, `Default` for arrays, and arrays' own methods (`map`, `each_ref`, `partial_cmp`)

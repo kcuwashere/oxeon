@@ -32,11 +32,14 @@ fn is_ident_char(c: char) -> bool {
 
 /// Completions at `position` in the document at `doc_start..doc_start +
 /// doc_len` of `text` (with the prelude after it).
+/// `mod_len`: for a mod, the length of its own text (before the preludes),
+/// so the operating system it can't use isn't offered.
 pub fn completions(
     text: &str,
     doc_start: u32,
     doc_len: u32,
     position: Position,
+    mod_len: Option<u32>,
 ) -> Vec<CompletionItem> {
     let offset = LineIndex::window(text, doc_start, doc_len).offset(position) as usize;
     let before = &text[..offset];
@@ -50,7 +53,7 @@ pub fn completions(
 
     let parsed = oxeon_syntax::parse(&probe_text);
     if after_dot {
-        return member_completions(&parsed, &probe_text, probe_offset as u32);
+        return member_completions(&parsed, &probe_text, probe_offset as u32, mod_len);
     }
     let (resolution, completion) =
         oxeon_types::complete_at(&parsed.file, &probe_text, probe_offset as u32);
@@ -63,6 +66,12 @@ pub fn completions(
         .candidates
         .iter()
         .filter(|(name, _)| name != MARKER)
+        // A mod isn't offered what it can't use (`std::fs`, `std::env`, ...).
+        .filter(|(_, id)| {
+            mod_len.is_none_or(|len| {
+                !oxeon_compiler::sandbox::reaches_os(&resolution, *id, len as usize)
+            })
+        })
         .map(|(name, id)| {
             let def = resolution.def(*id);
             let decl = probe_text[def.decl.range()]
@@ -149,6 +158,7 @@ fn member_completions(
     parsed: &oxeon_syntax::Parse,
     text: &str,
     offset: u32,
+    mod_len: Option<u32>,
 ) -> Vec<CompletionItem> {
     use oxeon_syntax::ast::{Expr, ExprKind};
     use oxeon_syntax::visit::{self, Visitor};
@@ -212,6 +222,19 @@ fn member_completions(
     resolution
         .defs
         .iter()
+        .enumerate()
+        // A mod isn't offered what reaches the operating system
+        // (`path.exists()`).
+        .filter(|&(i, _)| {
+            mod_len.is_none_or(|len| {
+                !oxeon_compiler::sandbox::reaches_os(
+                    &resolution,
+                    oxeon_types::DefId(i as u32),
+                    len as usize,
+                )
+            })
+        })
+        .map(|(_, d)| d)
         .filter(|d| d.parent.is_some_and(|p| owners.contains(&p)))
         .filter(|d| matches!(d.kind, DefKind::Field | DefKind::Method))
         // Only methods that take `self` can be called with `.`.

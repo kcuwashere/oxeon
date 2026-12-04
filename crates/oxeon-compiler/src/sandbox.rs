@@ -190,6 +190,12 @@ pub fn os_uses(resolution: &Resolution, types: &TypeckResults, own_len: usize) -
     out
 }
 
+/// Whether the library's `def` is (or is in) the operating system mods are
+/// refused: the language server leaves it out of their completions.
+pub fn reaches_os(resolution: &Resolution, def: DefId, own_len: usize) -> bool {
+    refused(resolution, def, own_len).is_some()
+}
+
 /// Which of [`REFUSED`] the library's `def` is (or is in), if any.
 fn refused(resolution: &Resolution, def: DefId, own_len: usize) -> Option<usize> {
     // Only the library's: a mod's own `fs` module is its own.
