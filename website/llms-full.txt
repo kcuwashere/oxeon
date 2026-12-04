@@ -748,7 +748,7 @@ let score = score as f32;   // shadowing, with a cast
 |---|---|
 | `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers. `isize` is 32 bits (WebAssembly's address size) |
 | `u8`, `u16`, `u32`, `u64`, `usize` | Unsigned integers. `usize` is 32 bits |
-| `i128`, `u128` | Two `u64`s in memory; each operator is a call, about 20 times slower than a `u64`'s. Not in `{:x}`, `{:o}` or `{:b}` yet |
+| `i128`, `u128` | Two `u64`s in memory; each operator is a call, about 20 times slower than a `u64`'s. Printed with `{}`, `{:?}`, `{:x}`, `{:X}`, `{:o}` and `{:b}` |
 | `f32`, `f64` | IEEE floats; NaNs are canonicalized, so results match across platforms |
 
 Integer arithmetic **wraps** on overflow, as in Rust's release builds. Division by zero traps (stops the mod). Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `leading_zeros`, `rotate_left`, `wrapping_add` and more on integers; `sqrt`, `floor`, `round`, `sin`, `cos`, `atan2`, `exp`, `ln`, `powf` and the rest on floats.
@@ -2723,6 +2723,7 @@ Merged, not yet released:
 - `Vec::clone`, `to_vec` and `extend_from_slice` copy `Copy` elements all at once, and so does a `String`'s `clone`: cloning 16 MB of bytes takes 2.1 ms instead of 75 ms, and costs fuel by the 16 bytes rather than by the byte.
 - Programs that reuse freed memory (threads, `fuel = "unlimited"`) round a large block up by at most a quarter rather than to the next power of two: a 130 MiB `Vec` takes 160 MiB of `max_memory`, not 256.
 - A number literal looked up in a map or set takes its key type, as in Rust: `map.get(&(1 << 40))` with `u64` keys finds the key (the literal was an `i32`, which overflowed, and the lookup missed).
+- `u128` and `i128` print in hexadecimal, octal and binary (`{:x}`, `{:X}`, `{:o}`, `{:b}`, with `#`, widths and zero padding), as in Rust.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

@@ -20,7 +20,7 @@ let score = score as f32;   // shadowing, with a cast
 |---|---|
 | `i8`, `i16`, `i32`, `i64`, `isize` | Signed integers. `isize` is 32 bits (WebAssembly's address size) |
 | `u8`, `u16`, `u32`, `u64`, `usize` | Unsigned integers. `usize` is 32 bits |
-| `i128`, `u128` | Two `u64`s in memory; each operator is a call, about 20 times slower than a `u64`'s. Not in `{:x}`, `{:o}` or `{:b}` yet |
+| `i128`, `u128` | Two `u64`s in memory; each operator is a call, about 20 times slower than a `u64`'s. Printed with `{}`, `{:?}`, `{:x}`, `{:X}`, `{:o}` and `{:b}` |
 | `f32`, `f64` | IEEE floats; NaNs are canonicalized, so results match across platforms |
 
 Integer arithmetic **wraps** on overflow, as in Rust's release builds. Division by zero traps (stops the mod). Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `leading_zeros`, `rotate_left`, `wrapping_add` and more on integers; `sqrt`, `floor`, `round`, `sin`, `cos`, `atan2`, `exp`, `ln`, `powf` and the rest on floats.

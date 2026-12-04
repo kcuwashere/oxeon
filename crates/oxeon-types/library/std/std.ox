@@ -127,6 +127,20 @@ pub mod std {
                 let negative = digits.starts_with('-');
                 let sign = if negative { "-" } else if self.plus { "+" } else { "" };
                 let body = if negative { &digits[1..] } else { digits };
+                self.__pad_parts(sign, body)
+            }
+            /// Digits in another base: as [`__pad_number`](Self::__pad_number),
+            /// with `prefix` (`0x`) after the sign when `#` asks for it.
+            pub fn __pad_radix(&mut self, prefix: &str, digits: &str) -> Result {
+                let mut head = crate::String::from(if self.plus { "+" } else { "" });
+                if self.alternate {
+                    head.push_str(prefix);
+                }
+                self.__pad_parts(&head, digits)
+            }
+            /// `sign` (and any prefix), then `body`, padded: zeros between
+            /// them for `{:05}`, else the fill on the alignment's side.
+            fn __pad_parts(&mut self, sign: &str, body: &str) -> Result {
                 let count = sign.len() + body.len();
                 let missing = if self.width != usize::MAX && self.width > count {
                     self.width - count
@@ -1819,6 +1833,34 @@ pub mod std {
         impl Debug for i128 {
             fn fmt(&self, f: &mut Formatter) -> super::fmt::Result {
                 f.__pad_number(&self.__i128_digits())
+            }
+        }
+        impl u128 {
+            /// `{:x}`, `{:X}`, `{:o}` and `{:b}` (`radix` 16, 8 or 2): the
+            /// digits, after `0x` (`0o`, `0b`) for `{:#x}`, padded as the
+            /// placeholder says.
+            pub fn __u128_fmt_radix(&self, f: &mut Formatter, radix: u32, upper: bool) -> super::fmt::Result {
+                let bits: u32 = if radix == 16 { 4 } else if radix == 8 { 3 } else { 1 };
+                let mask = (radix - 1) as u128;
+                let mut digits: Vec<u8> = Vec::with_capacity(128);
+                let mut n = *self;
+                loop {
+                    let d = (n & mask) as u8;
+                    digits.push(if d < 10 { b'0' + d } else if upper { b'A' + d - 10 } else { b'a' + d - 10 });
+                    n = n >> bits;
+                    if n == 0 {
+                        break;
+                    }
+                }
+                digits.reverse();
+                let prefix = if radix == 16 { "0x" } else if radix == 8 { "0o" } else { "0b" };
+                f.__pad_radix(prefix, &String::__from_ascii(digits))
+            }
+        }
+        impl i128 {
+            /// As `u128`'s: the two's complement bits, as Rust shows them.
+            pub fn __i128_fmt_radix(&self, f: &mut Formatter, radix: u32, upper: bool) -> super::fmt::Result {
+                self.__i128_bits().__u128_fmt_radix(f, radix, upper)
             }
         }
         impl Display for super::fmt::Error {

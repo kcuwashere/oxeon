@@ -267,3 +267,35 @@ fn main() {
         run(src)
     );
 }
+
+/// `{:x}`, `{:X}`, `{:o}` and `{:b}`, with `#`, widths, alignment, `+`
+/// and zeros after the prefix; an `i128` as its two's complement bits.
+#[test]
+fn hexadecimal_octal_and_binary() {
+    let src = r##"fn main() {
+    let a: u128 = 0xDEAD_BEEF_0123_4567_89AB_CDEF_FEDC_BA98;
+    let b: i128 = -42;
+    println!("{:x} {:X} {:o}", a, a, a);
+    println!("{:b}", 5u128 << 70);
+    println!("{:x} {:#x} {:#b}", b, b, -1i128);
+    println!("[{:#034x}] [{:>40x}] [{:<8X}] [{:^9o}] [{:+x}]", 255u128, a, 3u128, 8u128, 10u128);
+    println!("{:x} {:o} {:b} {:#X}", 0u128, 0u128, 0u128, 0u128);
+    println!("{:032x}", u128::MAX);
+    println!("{:?}", format!("{:x}-{:#o}", 1u128 << 127, 1i128 << 126));
+    let h: u128 = (0..16u32).fold(0, |acc, i| (acc << 8) | (i * 17) as u128);
+    println!("{:032x}", h);
+}
+"##;
+    assert_eq!(
+        run(src),
+        r##"deadbeef0123456789abcdeffedcba98 DEADBEEF0123456789ABCDEFFEDCBA98 3365333735700221505317046536336777667135230
+1010000000000000000000000000000000000000000000000000000000000000000000000
+ffffffffffffffffffffffffffffffd6 0xffffffffffffffffffffffffffffffd6 0b11111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111
+[0x000000000000000000000000000000ff] [        deadbeef0123456789abcdeffedcba98] [3       ] [   10    ] [+a]
+0 0 0 0x0
+ffffffffffffffffffffffffffffffff
+"80000000000000000000000000000000-0o1000000000000000000000000000000000000000000"
+00112233445566778899aabbccddeeff
+"##
+    );
+}
