@@ -225,9 +225,8 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
         ast::TyKind::DynTrait(bounds) => bounds
             .iter()
             .find_map(|b| match b {
-                ast::GenericBound::Trait { path, .. } => {
-                    path_def(res, path).filter(|d| res.def(*d).kind == DefKind::Trait)
-                }
+                ast::GenericBound::Trait { path, .. } => path_def(res, path)
+                    .filter(|d| res.def(*d).kind == DefKind::Trait && !res.is_auto_trait(*d)),
                 _ => None,
             })
             .map_or(Ty::Unknown, |d| {
@@ -249,7 +248,7 @@ pub fn lower_ty(ty: &ast::Ty, res: &Resolution) -> Ty {
                         _ => None,
                     })
                     .unwrap_or_default();
-                Ty::Dyn(d, args)
+                Ty::Dyn(d, args, Default::default())
             }),
         _ => Ty::Unknown,
     }

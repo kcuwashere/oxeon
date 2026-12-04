@@ -259,7 +259,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let next = self.deep(&next);
             let found = match &next {
                 Ty::Adt(d, _) => self.t.method(*d, name),
-                Ty::Dyn(tr, _) => self.t.method(*tr, name),
+                Ty::Dyn(tr, _, _) => self.t.method(*tr, name),
                 Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => {
                     self.t.primitive(&next).and_then(|p| self.t.method(p, name))
                 }
@@ -393,6 +393,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
             return false;
         }
         let ty = self.deep(ty);
+        // `Send` and `Sync`: by what the type is made of.
+        if self.t.res.is_auto_trait(tr) {
+            let sync = self.t.res.lang(LangItem::Sync) == Some(tr);
+            return self.auto_trait_culprit(&ty, sync).is_none();
+        }
         // `Default`: what has a default (the library's blanket impl gives
         // the built-in ones, but not to every type).
         if self.t.res.lang(LangItem::Default) == Some(tr) {
@@ -741,10 +746,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         for g in generics {
-            let Some(traits) = self.t.trait_bounds.get(g).cloned() else {
+            let Some(mut traits) = self.t.trait_bounds.get(g).cloned() else {
                 continue;
             };
             let ty = self.deep(&map[g]);
+            // `F: Send`, `T: Sync`: checked for any type, closures too.
+            let res = self.t.res;
+            for tr in traits.iter().filter(|tr| res.is_auto_trait(**tr)) {
+                if self.bound_applies(def, *g, *tr) {
+                    let auto = AutoTraits(if res.lang(LangItem::Sync) == Some(*tr) {
+                        AutoTraits::SYNC
+                    } else {
+                        AutoTraits::SEND
+                    });
+                    self.check_auto_traits(&ty, auto, span);
+                }
+            }
+            traits.retain(|tr| !res.is_auto_trait(*tr));
             // A number, `bool`, `char` or text (or a reference to one): its
             // impls, the operators the language gives numbers, and what
             // prints; an integer literal not yet settled is checked as an
@@ -821,6 +839,193 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
         }
+    }
+
+    /// Reports where `ty` isn't one of the auto traits in `auto` (E0277),
+    /// as rustc does: the type inside it that isn't, and the captured
+    /// variable it came through.
+    pub(super) fn check_auto_traits(&mut self, ty: &Ty, auto: AutoTraits, span: Span) {
+        for sync in [false, true] {
+            if (sync && !auto.sync()) || (!sync && !auto.send()) {
+                continue;
+            }
+            let Some((culprit, through, sync)) = self.auto_trait_culprit(ty, sync) else {
+                continue;
+            };
+            let res = self.t.res;
+            let shown = self.finalize(&culprit).display(res);
+            let (what, trait_name) = if sync {
+                ("shared between threads safely", "Sync")
+            } else {
+                ("sent between threads safely", "Send")
+            };
+            let mut d = Diagnostic::error(format!("`{shown}` cannot be {what}"), span)
+                .with_code("E0277")
+                .with_help(format!(
+                    "the trait `{trait_name}` is not implemented for `{shown}`"
+                ));
+            if let Some(var) = through {
+                d = d.with_note(format!(
+                    "required because `{}` is used within this closure",
+                    res.def(var).name
+                ));
+            }
+            self.diagnostics.push(d);
+        }
+    }
+
+    /// Why `ty` isn't `Send` (or `Sync`, if `sync`): the type inside it
+    /// that isn't, and the variable a closure captured it through. `None`
+    /// when it is, or can't be told yet (unsolved types, a trait's `Self`).
+    ///
+    /// As Rust's auto traits: numbers, text and functions are both; `&T`
+    /// is `Send` if `T` is `Sync`, `&mut T` if `T` is `Send`; tuples,
+    /// arrays and closures (by their captures) are if what they hold is; a
+    /// `dyn` type if it lists the trait. A struct or enum is if an impl
+    /// says so (`unsafe impl<T: Send> Send for Mutex<T>`, whose bounds it
+    /// must meet), isn't if a negative one does (`impl !Send for Rc<T>`),
+    /// and otherwise is if its fields and its type arguments are: the
+    /// library's collections hold their elements by address, so their
+    /// arguments stand for what they own.
+    pub(super) fn auto_trait_culprit(&self, ty: &Ty, sync: bool) -> Option<Culprit> {
+        let mut seen = Vec::new();
+        self.auto_walk(ty, sync, &mut seen)
+    }
+
+    fn auto_walk(&self, ty: &Ty, sync: bool, seen: &mut Vec<(Ty, bool)>) -> Option<Culprit> {
+        let ty = self.deep(ty);
+        // A type that holds itself (`Option<Box<Node>>` in `Node`) is
+        // what its other parts make it; and a limit for runaway nesting.
+        if seen.len() > 64 || seen.contains(&(ty.clone(), sync)) {
+            return None;
+        }
+        let res = self.t.res;
+        let tr = res.lang(if sync { LangItem::Sync } else { LangItem::Send })?;
+        let fail = Some((ty.clone(), None, sync));
+        seen.push((ty.clone(), sync));
+        let found = match &ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str | Ty::Unit | Ty::Never => {
+                None
+            }
+            Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Infer(_) | Ty::Unknown | Ty::Query(_) => None,
+            // `&T` is `Send` only if `T` is `Sync`; `&mut T` is like `T`.
+            Ty::Ref(mutable, inner) => self.auto_walk(inner, sync || !*mutable, seen),
+            Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                self.auto_walk(t, sync, seen)
+            }
+            Ty::Tuple(ts) => ts.iter().find_map(|t| self.auto_walk(t, sync, seen)),
+            Ty::Dyn(_, _, auto) => {
+                if (sync && auto.sync()) || (!sync && auto.send()) {
+                    None
+                } else {
+                    fail
+                }
+            }
+            // A trait's `Self`: what implements it decides, later.
+            Ty::Param(g) if res.def(*g).kind == DefKind::Trait => None,
+            Ty::Param(_) => {
+                if self.t.bounds_of(&ty).contains(&tr) {
+                    None
+                } else {
+                    fail
+                }
+            }
+            Ty::Assoc(..) => match self.t.normalize(&ty) {
+                Ty::Assoc(..) => None,
+                t => self.auto_walk(&t, sync, seen),
+            },
+            Ty::Closure(id, args) => {
+                let info = self.closures.get(id);
+                match info {
+                    None => None,
+                    Some(info) => {
+                        let map: HashMap<DefId, Ty> = info
+                            .generics
+                            .iter()
+                            .copied()
+                            .zip(args.iter().cloned())
+                            .collect();
+                        let captures = info.captures.clone();
+                        captures.iter().find_map(|c| {
+                            let t = c.ty.subst(&map);
+                            let t = match c.mode {
+                                CaptureMode::Value => t,
+                                CaptureMode::Ref => Ty::Ref(false, Box::new(t)),
+                                CaptureMode::Mut => Ty::Ref(true, Box::new(t)),
+                            };
+                            self.auto_walk(&t, sync, seen)
+                                .map(|(culprit, through, s)| (culprit, through.or(Some(c.def)), s))
+                        })
+                    }
+                }
+            }
+            Ty::Adt(d, args) => self.auto_adt(&ty, *d, args, tr, sync, seen),
+        };
+        seen.pop();
+        found
+    }
+
+    /// [`Self::auto_walk`] for a struct or enum.
+    fn auto_adt(
+        &self,
+        ty: &Ty,
+        d: DefId,
+        args: &[Ty],
+        tr: DefId,
+        sync: bool,
+        seen: &mut Vec<(Ty, bool)>,
+    ) -> Option<Culprit> {
+        let res = self.t.res;
+        // An impl for the type decides.
+        for imp in &self.t.trait_impls {
+            if imp.trait_ != tr || !matches!(&imp.self_ty, Ty::Adt(o, _) if *o == d) {
+                continue;
+            }
+            let mut map = HashMap::default();
+            if !super::match_ty(&imp.self_ty, ty, &mut map) {
+                continue;
+            }
+            if imp.negative {
+                return Some((ty.clone(), None, sync));
+            }
+            // `unsafe impl<T: Send> Sync for Mutex<T>`: its bounds, for
+            // this type's arguments; an auto bound names the type inside
+            // that isn't.
+            for g in &imp.generics {
+                let Some(t) = map.get(g) else { continue };
+                for b in self.t.trait_bounds.get(g).into_iter().flatten() {
+                    if res.is_auto_trait(*b) {
+                        let b_sync = res.lang(LangItem::Sync) == Some(*b);
+                        if let Some(found) = self.auto_walk(t, b_sync, seen) {
+                            return Some(found);
+                        }
+                    } else if !self.implements(t, *b, 1) {
+                        return Some((ty.clone(), None, sync));
+                    }
+                }
+            }
+            return None;
+        }
+        // Otherwise, what it's made of: its type arguments, then each
+        // field (each variant's, for an enum).
+        if let Some(found) = args.iter().find_map(|t| self.auto_walk(t, sync, seen)) {
+            return Some(found);
+        }
+        let fields: Vec<Ty> = if res.def(d).kind == DefKind::Enum {
+            res.defs
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.kind == DefKind::Variant && v.parent == Some(d))
+                .flat_map(|(i, _)| {
+                    self.t
+                        .struct_fields(DefId(i as u32), args)
+                        .unwrap_or_default()
+                })
+                .collect()
+        } else {
+            self.t.struct_fields(d, args).unwrap_or_default()
+        };
+        fields.iter().find_map(|t| self.auto_walk(t, sync, seen))
     }
 
     /// Whether `==` (and, if `ordered`, `<` and friends) can compare values
@@ -945,6 +1150,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
         );
     }
 }
+
+/// Why a type isn't `Send` or `Sync`: the type inside it that isn't, the
+/// variable a closure captured it through, and whether it's `Sync` it
+/// lacks (`&Cell<i32>` isn't `Send` because `Cell<i32>` isn't `Sync`).
+pub(super) type Culprit = (Ty, Option<DefId>, bool);
 
 /// Whether the language gives `ty` (a primitive, or a reference to one)
 /// the operator trait `name`: arithmetic for numbers, bitwise operators

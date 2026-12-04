@@ -154,7 +154,7 @@ impl Builder<'_> {
             // A `Box<dyn Trait>`: through its method table, which knows the
             // type behind it.
             Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => {
-                let Ty::Dyn(trait_def, _) = **inner else {
+                let Ty::Dyn(trait_def, _, _) = **inner else {
                     unreachable!("matched above")
                 };
                 let mut boxed = value.clone();

@@ -190,6 +190,9 @@ pub enum LangItem {
     HashMix,
     HashStr,
     App,
+    /// The auto traits `Send` and `Sync`.
+    Send,
+    Sync,
 }
 
 impl LangItem {
@@ -247,6 +250,8 @@ impl LangItem {
         ("hash_mix", LangItem::HashMix),
         ("hash_str", LangItem::HashStr),
         ("app", LangItem::App),
+        ("send", LangItem::Send),
+        ("sync", LangItem::Sync),
     ];
 
     pub fn from_name(name: &str) -> Option<LangItem> {
@@ -883,6 +888,12 @@ impl Resolution {
     /// The library's lang item `item`, if the library has it.
     pub fn lang(&self, item: LangItem) -> Option<DefId> {
         self.lang_items.get(&item).copied()
+    }
+
+    /// Whether `def` is an auto trait, `Send` or `Sync`: one a type has by
+    /// what it's made of, unless an impl says otherwise.
+    pub fn is_auto_trait(&self, def: DefId) -> bool {
+        self.lang(LangItem::Send) == Some(def) || self.lang(LangItem::Sync) == Some(def)
     }
 
     /// The intrinsic `def` declares, if it's one.
