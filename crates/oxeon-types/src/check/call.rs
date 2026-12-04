@@ -487,6 +487,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 global: p.global,
                 segments: p.segments[..n].to_vec(),
                 span: p.span,
+                qself: None,
             }),
             span: p.span,
         };

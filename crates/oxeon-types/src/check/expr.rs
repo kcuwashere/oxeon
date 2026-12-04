@@ -94,6 +94,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 match ty {
                     Ty::FnDef(def, _) if !callee => {
                         let value = self.fn_item_value(def);
+                        // `<u32 as Clone>::clone` as a value: the trait's
+                        // `Self` (its first parameter) is the type.
+                        if let Some(qself) = &path.qself
+                            && let Ty::FnDef(_, args) = &value
+                            && let Some(first) = self
+                                .t
+                                .signature(def)
+                                .and_then(|(_, _, _, generics)| generics.first().copied())
+                            && self.t.res.def(first).kind == DefKind::Trait
+                        {
+                            let st = self.lower(qself);
+                            let v = args[0].clone();
+                            self.unify(&v, &st);
+                        }
                         // `show::<T>` as a value: its own type arguments
                         // (the last ones, after its impl's).
                         let written = match path.segments.last().and_then(|s| s.args.as_ref()) {
@@ -332,6 +346,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     Ty::FnDef(def, fargs) if fargs.is_empty() => {
                         self.explicit_type_args = explicit;
                         self.explicit_owner = owner;
+                        // `<T as Trait<A>>::f(..)`: `T` is the trait's `Self`,
+                        // and `A` its arguments.
+                        if let ExprKind::Path(p) = &func.kind
+                            && let Some(qself) = &p.qself
+                        {
+                            self.explicit_self = Some(self.lower(qself));
+                            self.explicit_trait_args = match p
+                                .segments
+                                .iter()
+                                .rev()
+                                .nth(1)
+                                .and_then(|s| s.args.as_ref())
+                            {
+                                Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                    .iter()
+                                    .filter_map(|a| match a {
+                                        ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                        _ => None,
+                                    })
+                                    .collect(),
+                                _ => Vec::new(),
+                            };
+                            self.explicit_owner = None;
+                        }
                         self.call(def, args, None, e.span)
                     }
                     // A generic function stored in a variable: its own

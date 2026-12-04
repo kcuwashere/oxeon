@@ -114,6 +114,7 @@ fn eta_expand(path: &Path) -> Option<Closure> {
                     args: None,
                 }],
                 span: Span::new(at, at + 1),
+                qself: None,
             }),
             Span::new(at, at + 1),
         )
@@ -697,31 +698,51 @@ impl Parser<'_> {
                     label: self.opt_lifetime(),
                 }
             }
-            // `<Sq as Shape>::sides()`, `<Vec<u8>>::new()`: the type's own
-            // path, with what follows it (the impl for the type is found by
-            // the name, as for `Sq::sides()`).
+            // `<Sq as Shape>::sides()`, `<&u8 as Show>::show(..)`: the
+            // trait's `sides`, with the type as its `Self`. `<Vec<u8>>::new()`:
+            // the type's own path, with what follows it.
             Some(T::Lt) => {
-                let Some(TyKind::QualifiedPath { self_ty, rest, .. }) = self.qualified_path_ty()
+                let Some(TyKind::QualifiedPath {
+                    self_ty,
+                    trait_ref,
+                    rest,
+                }) = self.qualified_path_ty()
                 else {
                     return None;
                 };
-                match self_ty.kind {
-                    TyKind::Path(p) => {
-                        let mut segments = p.segments;
+                let path = match (trait_ref, &self_ty.kind) {
+                    (Some(tr), _) => {
+                        let mut segments = tr.segments;
                         segments.extend(rest);
-                        ExprKind::Path(Path {
+                        Path {
+                            global: tr.global,
+                            segments,
+                            span: self.span_from(start),
+                            qself: Some(self_ty),
+                        }
+                    }
+                    (None, TyKind::Path(p)) => {
+                        let mut segments = p.segments.clone();
+                        segments.extend(rest);
+                        Path {
                             global: p.global,
                             segments,
                             span: self.span_from(start),
-                        })
+                            qself: None,
+                        }
                     }
-                    _ => {
+                    (None, _) => {
                         self.error(
-                            "a qualified path on a type that isn't a name (`<&T as Trait>::f`) isn't supported yet",
+                            "a qualified path on a type that isn't a name needs its trait: `<&T as Trait>::f`",
                             self.span_from(start),
                         );
                         return None;
                     }
+                };
+                // `map(<u32 as Clone>::clone)`: as `Clone::clone` is.
+                match eta_expand(&path) {
+                    Some(closure) if !self.at(T::OpenParen) => ExprKind::Closure(closure),
+                    _ => ExprKind::Path(path),
                 }
             }
             _ if self.at_path_start() => {
@@ -991,6 +1012,7 @@ impl Parser<'_> {
                                 global: false,
                                 segments: vec![PathSegment { ident, args: None }],
                                 span: name_span,
+                                qself: None,
                             };
                             args.push(expr(ExprKind::Path(path), name_span));
                         }

@@ -1338,7 +1338,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 223 everyday uses of Rust's standard library, **221 work** today. The test suite checks each one, so this table is always current:
+Of 225 everyday uses of Rust's standard library, **222 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1354,7 +1354,7 @@ Of 223 everyday uses of Rust's standard library, **221 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
-| `Default` and other traits | 17 of 17 |
+| `Default` and other traits | 18 of 19 |
 | `std::time` | 2 of 2 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -2742,6 +2742,8 @@ Merged, not yet released:
 - `static mut`, used in `unsafe` code: read it, assign to it, and change it through its fields, elements, methods and `&mut` (`unsafe { COUNT += 1; LOG.push(line); }`).
 - Using a `static mut`, or calling an `unsafe fn`, outside `unsafe` code is an error (E0133), with rustc's message.
 - Moving out of a `static` (E0507), and assigning to or borrowing `&mut` one that isn't `mut` (E0594, E0596), are reported with rustc's messages.
+- `<T as Trait>::f` on any type, not only a name: `<&str as Show>::show(&s)`, `<(u8, bool) as Default>::default()`, with the trait's arguments (`<u32 as From<u8>>::from(x)`), in generic code, and as a value (`map(<u32 as Clone>::clone)`).
+- `<S as B>::f(..)` calls `B`'s `f` when another of `S`'s traits has an `f` too; it called the first trait's.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

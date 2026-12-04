@@ -146,6 +146,7 @@ impl<'a> Resolver<'a> {
             global: path.global,
             segments: path.segments[..path.segments.len() - 1].to_vec(),
             span: path.span,
+            qself: None,
         };
         let owner = self.lookup_path(&qualifier, Ns::Type);
         let mut candidates = Vec::new();

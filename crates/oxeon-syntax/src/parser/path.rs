@@ -52,6 +52,7 @@ impl Parser<'_> {
             global,
             segments,
             span: self.span_from(start),
+            qself: None,
         })
     }
 
@@ -95,6 +96,7 @@ impl Parser<'_> {
             global,
             segments,
             span: self.span_from(start),
+            qself: None,
         })
     }
 

@@ -67,6 +67,7 @@ fn ty(t: &mut Ty, source: &str, added: &mut Vec<(Ident, Vec<GenericBound>)>) {
                 global: false,
                 segments: vec![PathSegment { ident, args: None }],
                 span: t.span,
+                qself: None,
             });
         }
         TyKind::Ref { ty: inner, .. } | TyKind::Ptr { ty: inner, .. } | TyKind::Slice(inner) => {
