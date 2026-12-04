@@ -1222,6 +1222,10 @@ struct FnCx<'t, 'a> {
     /// `x.into()`: the call, `x`'s type and the target type, which the rest
     /// of the function decides.
     into_checks: Vec<(Span, Ty, Ty)>,
+    /// Lookups in a map or set (`map.get(&k)`): its key type, and the
+    /// argument's span. A number literal there takes the key's type, as
+    /// Rust infers it through `K: Borrow<Q>`.
+    key_lookups: Vec<(Ty, Span)>,
     /// `x.try_into()`: the receiver, the target and the error type.
     try_into_checks: Vec<(Span, Ty, Ty, Ty)>,
     /// `x?` with a different error type than the function's: the `?`, the

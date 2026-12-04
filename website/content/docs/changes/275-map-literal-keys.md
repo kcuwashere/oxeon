@@ -1,0 +1,1 @@
+- A number literal looked up in a map or set takes its key type, as in Rust: `map.get(&(1 << 40))` with `u64` keys finds the key (the literal was an `i32`, which overflowed, and the lookup missed).

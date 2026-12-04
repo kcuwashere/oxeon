@@ -568,6 +568,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     let recv = Ty::Ref(false, Box::new(Ty::Str));
                     return self.call(m, args, Some(&recv), e.span);
                 }
+                // `map.get(&(1 << 40))`: the key's type for a literal.
+                if let [arg] = args.as_slice()
+                    && matches!(
+                        method.name.as_str(),
+                        "get"
+                            | "get_mut"
+                            | "contains_key"
+                            | "remove"
+                            | "contains"
+                            | "get_key_value"
+                    )
+                    && let Ty::Adt(d, targs) = &base
+                    && matches!(
+                        self.t.res.def(*d).name.as_str(),
+                        "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet"
+                    )
+                    && let Some(key) = targs.first()
+                {
+                    self.key_lookups.push((key.clone(), arg.span));
+                }
                 // The trait a type parameter's bound gave the method.
                 let mut via_bound: Option<DefId> = None;
                 let found = match base {

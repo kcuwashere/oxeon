@@ -251,6 +251,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             for_iter_methods: Vec::new(),
             key_checks: Vec::new(),
             into_checks: Vec::new(),
+            key_lookups: Vec::new(),
             try_into_checks: Vec::new(),
             try_checks: Vec::new(),
             cmp_checks: Vec::new(),
@@ -428,6 +429,31 @@ impl<'t, 'a> FnCx<'t, 'a> {
 
     /// (Before what the body uses is collected.)
     fn settle_into_literals(&mut self) {
+        // `map.get(&(1 << 40))` with `u64` keys: the literal is a `u64`.
+        for (key, span) in std::mem::take(&mut self.key_lookups) {
+            let Some(arg) = self
+                .expr_types
+                .iter()
+                .find(|(s, _)| *s == span)
+                .map(|(_, t)| t.clone())
+            else {
+                continue;
+            };
+            let Ty::Ref(_, inner) = self.deep(&arg) else {
+                continue;
+            };
+            let (Ty::Infer(v), key) = (self.deep(&inner), self.deep(&key)) else {
+                continue;
+            };
+            let fits = match self.vars[v as usize].0 {
+                VarKind::Int => matches!(key, Ty::Int(_)),
+                VarKind::Float => matches!(key, Ty::Float(_)),
+                VarKind::General => false,
+            };
+            if fits {
+                self.unify(&inner, &key);
+            }
+        }
         // `let o: Option<u32> = 3.into();`: a number literal takes the type
         // the target's only `From` for that kind of number takes, as Rust
         // infers it (`impl<T> From<T> for Option<T>`).
