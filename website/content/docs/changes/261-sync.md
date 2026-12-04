@@ -1,0 +1,3 @@
+- `std::sync`: `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier`, and `mpsc` channels (`channel`, `sync_channel`, `Sender`, `SyncSender`, `Receiver` with `recv`, `try_recv`, `recv_timeout`, `iter`), as Rust's.
+- `Mutex` spins briefly before it sleeps, and `Condvar` notifies through the host only when a thread waits: four threads contending for a lock take 167 ns a lock (was 230 ns).
+- A threaded program whose `main` waits for good before any thread could wake it is reported as a deadlock.

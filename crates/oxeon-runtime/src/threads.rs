@@ -328,7 +328,7 @@ impl ThreadShared {
     }
 
     /// Starts the deadlock check, once.
-    fn watch(self: &Arc<Self>) {
+    pub(crate) fn watch(self: &Arc<Self>) {
         if self.watching.swap(true, Ordering::SeqCst) {
             return;
         }
@@ -479,7 +479,6 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 .typed::<u32, u32>(&caller)?;
             let stack_at = alloc.call(&mut caller, stack)?;
             shared.running.fetch_add(1, Ordering::SeqCst);
-            shared.watch();
             let theirs = shared.clone();
             let started = std::thread::Builder::new()
                 .name("oxeon-thread".to_owned())

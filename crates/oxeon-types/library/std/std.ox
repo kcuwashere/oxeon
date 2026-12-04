@@ -3086,6 +3086,17 @@ pub mod std {
                 return;
             }
             let at = crate::__reinterpret::<&atomic::AtomicU32, usize>(state);
+            // A holder usually gives it back soon: spin a little first, as
+            // Rust's does, before sleeping.
+            let mut spins = 0;
+            while spins < 100 {
+                if state.load(atomic::Ordering::Relaxed) == 0
+                    && state.compare_exchange(0, 1, atomic::Ordering::Acquire, atomic::Ordering::Relaxed).is_ok()
+                {
+                    return;
+                }
+                spins += 1;
+            }
             // Marked contended (2), so whoever gives it back wakes a waiter.
             while state.swap(2, atomic::Ordering::Acquire) != 0 {
                 crate::__wait(at, 2, -1);
@@ -3302,6 +3313,838 @@ pub mod std {
         unsafe impl<T: Send> Sync for Mutex<T> {}
         impl<'a, T> !Send for MutexGuard<'a, T> {}
         unsafe impl<'a, T: Sync> Sync for MutexGuard<'a, T> {}
+
+        /// A wait's time limit in nanoseconds, for `__wait`.
+        fn nanos(dur: super::time::Duration) -> i64 {
+            if dur.as_secs() >= 9_223_372_036 {
+                9_223_372_036_854_775_807i64
+            } else {
+                (dur.as_secs() * 1_000_000_000 + dur.subsec_nanos() as u64) as i64
+            }
+        }
+
+        /// The address of a lock's word.
+        fn word_at(word: &atomic::AtomicU32) -> usize {
+            crate::__reinterpret::<&atomic::AtomicU32, usize>(word)
+        }
+
+        /// A value many threads may read at once, or one may write (Rust's
+        /// `RwLock`). A writer that panics holding it poisons it.
+        pub struct RwLock<T> {
+            /// How many read it, or `WRITING`.
+            state: atomic::AtomicU32,
+            poisoned: atomic::AtomicBool,
+            data: T,
+        }
+
+        /// A `RwLock`'s state while a writer holds it.
+        const WRITING: u32 = 4294967295;
+
+        impl<T> RwLock<T> {
+            pub const fn new(value: T) -> RwLock<T> {
+                RwLock { state: atomic::AtomicU32::new(0), poisoned: atomic::AtomicBool::new(false), data: value }
+            }
+            fn try_read_word(&self) -> bool {
+                let n = self.state.load(atomic::Ordering::Acquire);
+                n != WRITING && self.state.compare_exchange(n, n + 1, atomic::Ordering::Acquire, atomic::Ordering::Relaxed).is_ok()
+            }
+            /// Waits until no one writes, and reads.
+            pub fn read(&self) -> LockResult<RwLockReadGuard<T>> {
+                while !self.try_read_word() {
+                    let n = self.state.load(atomic::Ordering::Acquire);
+                    if n == WRITING {
+                        crate::__wait(word_at(&self.state), WRITING, -1);
+                    }
+                }
+                let guard = RwLockReadGuard { lock: self };
+                if self.is_poisoned() { Err(PoisonError::new(guard)) } else { Ok(guard) }
+            }
+            /// Waits until no one reads or writes, and writes.
+            pub fn write(&self) -> LockResult<RwLockWriteGuard<T>> {
+                loop {
+                    let n = self.state.load(atomic::Ordering::Acquire);
+                    if n == 0 {
+                        if self.state.compare_exchange(0, WRITING, atomic::Ordering::Acquire, atomic::Ordering::Relaxed).is_ok() {
+                            break;
+                        }
+                    } else {
+                        crate::__wait(word_at(&self.state), n, -1);
+                    }
+                }
+                self.write_guard()
+            }
+            fn write_guard(&self) -> LockResult<RwLockWriteGuard<T>> {
+                let guard = RwLockWriteGuard { lock: self, panicking: super::thread::panicking() };
+                if self.is_poisoned() { Err(PoisonError::new(guard)) } else { Ok(guard) }
+            }
+            /// Reads if no one writes.
+            pub fn try_read(&self) -> TryLockResult<RwLockReadGuard<T>> {
+                if !self.try_read_word() {
+                    return Err(TryLockError::WouldBlock);
+                }
+                let guard = RwLockReadGuard { lock: self };
+                if self.is_poisoned() { Err(TryLockError::Poisoned(PoisonError::new(guard))) } else { Ok(guard) }
+            }
+            /// Writes if no one reads or writes.
+            pub fn try_write(&self) -> TryLockResult<RwLockWriteGuard<T>> {
+                if self.state.compare_exchange(0, WRITING, atomic::Ordering::Acquire, atomic::Ordering::Relaxed).is_err() {
+                    return Err(TryLockError::WouldBlock);
+                }
+                match self.write_guard() {
+                    Ok(g) => Ok(g),
+                    Err(e) => Err(TryLockError::Poisoned(e)),
+                }
+            }
+            pub fn is_poisoned(&self) -> bool {
+                self.poisoned.load(atomic::Ordering::Relaxed)
+            }
+            pub fn clear_poison(&self) {
+                self.poisoned.store(false, atomic::Ordering::Relaxed);
+            }
+            /// The value, taken out of the lock.
+            pub fn into_inner(self) -> LockResult<T> {
+                let poisoned = self.is_poisoned();
+                let at: usize = crate::__reinterpret::<&T, usize>(&self.data);
+                let value: T = crate::__read(at);
+                crate::__forget(self);
+                if poisoned { Err(PoisonError::new(value)) } else { Ok(value) }
+            }
+            /// The value, to change, through a unique reference.
+            pub fn get_mut(&mut self) -> LockResult<&mut T> {
+                let poisoned = self.is_poisoned();
+                let value = &mut self.data;
+                if poisoned { Err(PoisonError::new(value)) } else { Ok(value) }
+            }
+        }
+
+        impl<T: crate::Default> crate::Default for RwLock<T> {
+            fn default() -> RwLock<T> {
+                RwLock::new(T::default())
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for RwLock<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let poisoned = self.is_poisoned();
+                match self.try_read() {
+                    Ok(g) => {
+                        let v: &T = &*g;
+                        write!(f, "RwLock {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                    }
+                    Err(TryLockError::Poisoned(e)) => {
+                        let v: &T = &**e.get_ref();
+                        write!(f, "RwLock {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                    }
+                    Err(TryLockError::WouldBlock) => write!(f, "RwLock {{ data: <locked>, poisoned: {}, .. }}", poisoned),
+                }
+            }
+        }
+
+        /// A read of a `RwLock`, while it lasts.
+        pub struct RwLockReadGuard<'a, T> {
+            lock: &'a RwLock<T>,
+        }
+
+        impl<'a, T> Deref for RwLockReadGuard<'a, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.lock.data
+            }
+        }
+
+        impl<'a, T> Drop for RwLockReadGuard<'a, T> {
+            fn drop(&mut self) {
+                // The last reader wakes a writer.
+                if self.lock.state.fetch_sub(1, atomic::Ordering::Release) == 1 {
+                    crate::__notify(word_at(&self.lock.state), 4294967295);
+                }
+            }
+        }
+
+        impl<'a, T: super::fmt::Debug> super::fmt::Debug for RwLockReadGuard<'a, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        /// A write of a `RwLock`, while it lasts.
+        pub struct RwLockWriteGuard<'a, T> {
+            lock: &'a RwLock<T>,
+            panicking: bool,
+        }
+
+        impl<'a, T> Deref for RwLockWriteGuard<'a, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.lock.data
+            }
+        }
+
+        impl<'a, T> crate::DerefMut for RwLockWriteGuard<'a, T> {
+            fn deref_mut(&mut self) -> &mut T {
+                let at: usize = crate::__reinterpret::<&T, usize>(&self.lock.data);
+                crate::__mut(at)
+            }
+        }
+
+        impl<'a, T> Drop for RwLockWriteGuard<'a, T> {
+            fn drop(&mut self) {
+                if !self.panicking && super::thread::panicking() {
+                    self.lock.poisoned.store(true, atomic::Ordering::Relaxed);
+                }
+                self.lock.state.store(0, atomic::Ordering::Release);
+                crate::__notify(word_at(&self.lock.state), 4294967295);
+            }
+        }
+
+        impl<'a, T: super::fmt::Debug> super::fmt::Debug for RwLockWriteGuard<'a, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        unsafe impl<T: Send> Send for RwLock<T> {}
+        unsafe impl<T: Send + Sync> Sync for RwLock<T> {}
+        impl<'a, T> !Send for RwLockReadGuard<'a, T> {}
+        impl<'a, T> !Send for RwLockWriteGuard<'a, T> {}
+
+        /// Whether a `Condvar`'s wait with a time limit ran out of time.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub struct WaitTimeoutResult(bool);
+
+        impl WaitTimeoutResult {
+            pub fn timed_out(&self) -> bool {
+                self.0
+            }
+        }
+
+        /// Lets threads wait for a change another makes under a `Mutex`
+        /// (Rust's `Condvar`): `wait` gives the lock back and waits for a
+        /// `notify_one` or `notify_all`, then takes the lock again.
+        pub struct Condvar {
+            /// Counts notifications: a wait sleeps until it changes.
+            seq: atomic::AtomicU32,
+            /// How many threads wait: a notification with none asks nothing
+            /// of the host.
+            waiting: atomic::AtomicU32,
+        }
+
+        impl Condvar {
+            pub const fn new() -> Condvar {
+                Condvar { seq: atomic::AtomicU32::new(0), waiting: atomic::AtomicU32::new(0) }
+            }
+            /// Gives the lock back, waits to be notified, and takes it again.
+            pub fn wait<'a, T>(&self, guard: MutexGuard<'a, T>) -> LockResult<MutexGuard<'a, T>> {
+                let seq = self.seq.load(atomic::Ordering::SeqCst);
+                self.waiting.fetch_add(1, atomic::Ordering::SeqCst);
+                let lock: &'a Mutex<T> = guard.lock;
+                crate::drop(guard);
+                crate::__wait(word_at(&self.seq), seq, -1);
+                self.waiting.fetch_sub(1, atomic::Ordering::SeqCst);
+                lock.lock()
+            }
+            /// Waits while `condition` holds for the value.
+            pub fn wait_while<'a, T, F: FnMut(&mut T) -> bool>(&self, guard: MutexGuard<'a, T>, mut condition: F) -> LockResult<MutexGuard<'a, T>> {
+                let mut guard = guard;
+                loop {
+                    if !condition(&mut *guard) {
+                        return Ok(guard);
+                    }
+                    guard = match self.wait(guard) {
+                        Ok(g) => g,
+                        Err(e) => return Err(e),
+                    };
+                }
+            }
+            /// `wait`, for at most `dur`.
+            pub fn wait_timeout<'a, T>(&self, guard: MutexGuard<'a, T>, dur: super::time::Duration) -> LockResult<(MutexGuard<'a, T>, WaitTimeoutResult)> {
+                let seq = self.seq.load(atomic::Ordering::SeqCst);
+                self.waiting.fetch_add(1, atomic::Ordering::SeqCst);
+                let lock: &'a Mutex<T> = guard.lock;
+                crate::drop(guard);
+                let woke = crate::__wait(word_at(&self.seq), seq, nanos(dur));
+                self.waiting.fetch_sub(1, atomic::Ordering::SeqCst);
+                let timed_out = WaitTimeoutResult(woke == 2);
+                match lock.lock() {
+                    Ok(g) => Ok((g, timed_out)),
+                    Err(e) => Err(PoisonError::new((e.into_inner(), timed_out))),
+                }
+            }
+            /// Wakes one waiting thread.
+            pub fn notify_one(&self) {
+                self.seq.fetch_add(1, atomic::Ordering::SeqCst);
+                if self.waiting.load(atomic::Ordering::SeqCst) > 0 {
+                    crate::__notify(word_at(&self.seq), 1);
+                }
+            }
+            /// Wakes every waiting thread.
+            pub fn notify_all(&self) {
+                self.seq.fetch_add(1, atomic::Ordering::SeqCst);
+                if self.waiting.load(atomic::Ordering::SeqCst) > 0 {
+                    crate::__notify(word_at(&self.seq), 4294967295);
+                }
+            }
+        }
+
+        impl crate::Default for Condvar {
+            fn default() -> Condvar {
+                Condvar::new()
+            }
+        }
+
+        impl super::fmt::Debug for Condvar {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "Condvar {{ .. }}")
+            }
+        }
+
+        /// Runs a function once (Rust's `Once`): other threads calling
+        /// `call_once` meanwhile wait for it to finish.
+        pub struct Once {
+            /// 0 not run, 1 running, 2 done, 3 poisoned (the function panicked).
+            state: atomic::AtomicU32,
+        }
+
+        impl Once {
+            pub const fn new() -> Once {
+                Once { state: atomic::AtomicU32::new(0) }
+            }
+            /// Calls `f` if no call has yet, and waits for one that's running.
+            pub fn call_once<F: FnOnce()>(&self, f: F) {
+                loop {
+                    match self.state.load(atomic::Ordering::Acquire) {
+                        2 => return,
+                        3 => panic!("Once instance has previously been poisoned"),
+                        0 => {
+                            if self.state.compare_exchange(0, 1, atomic::Ordering::Acquire, atomic::Ordering::Relaxed).is_ok() {
+                                let ran: Result<(), Box<dyn super::any::Any + Send>> = super::panic::catch_unwind(f);
+                                let done = match &ran {
+                                    Ok(_) => 2,
+                                    Err(_) => 3,
+                                };
+                                self.state.store(done, atomic::Ordering::Release);
+                                crate::__notify(word_at(&self.state), 4294967295);
+                                if let Err(payload) = ran {
+                                    super::panic::resume_unwind(payload);
+                                }
+                                return;
+                            }
+                        }
+                        _ => {
+                            crate::__wait(word_at(&self.state), 1, -1);
+                        }
+                    }
+                }
+            }
+            /// Whether a call finished.
+            pub fn is_completed(&self) -> bool {
+                self.state.load(atomic::Ordering::Acquire) == 2
+            }
+        }
+
+        impl super::fmt::Debug for Once {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "Once {{ .. }}")
+            }
+        }
+
+        /// A value set once, by whichever thread comes first (Rust's
+        /// `OnceLock`).
+        pub struct OnceLock<T> {
+            once: Once,
+            value: Option<T>,
+        }
+
+        impl<T> OnceLock<T> {
+            pub const fn new() -> OnceLock<T> {
+                OnceLock { once: Once::new(), value: None }
+            }
+            fn slot(&self) -> &mut Option<T> {
+                crate::__mut(crate::__reinterpret::<&Option<T>, usize>(&self.value))
+            }
+            /// The value, if it's set.
+            pub fn get(&self) -> Option<&T> {
+                if self.once.is_completed() { self.value.as_ref() } else { None }
+            }
+            /// The value, to change, if it's set.
+            pub fn get_mut(&mut self) -> Option<&mut T> {
+                if self.once.is_completed() { self.value.as_mut() } else { None }
+            }
+            /// Sets the value, if it isn't set; else gives `value` back.
+            pub fn set(&self, value: T) -> Result<(), T> {
+                let mut given = Some(value);
+                let slot = self.slot();
+                self.once.call_once(|| *slot = given.take());
+                match given {
+                    Some(v) => Err(v),
+                    None => Ok(()),
+                }
+            }
+            /// The value, set first by `f` if it isn't.
+            pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
+                let slot = self.slot();
+                self.once.call_once(|| *slot = Some(f()));
+                self.value.as_ref().expect("a OnceLock's value, once set")
+            }
+            /// The value, if it's set.
+            pub fn into_inner(self) -> Option<T> {
+                let at: usize = crate::__reinterpret::<&Option<T>, usize>(&self.value);
+                let value: Option<T> = crate::__read(at);
+                crate::__forget(self);
+                value
+            }
+            /// Takes the value out, leaving it unset.
+            pub fn take(&mut self) -> Option<T> {
+                let value = self.value.take();
+                self.once = Once::new();
+                value
+            }
+        }
+
+        impl<T> crate::Default for OnceLock<T> {
+            fn default() -> OnceLock<T> {
+                OnceLock::new()
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for OnceLock<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match self.get() {
+                    Some(v) => write!(f, "OnceLock({:?})", v),
+                    None => write!(f, "OnceLock(<uninit>)"),
+                }
+            }
+        }
+
+        unsafe impl<T: Send> Send for OnceLock<T> {}
+        unsafe impl<T: Send + Sync> Sync for OnceLock<T> {}
+
+        /// Lets a set number of threads wait for each other (Rust's
+        /// `Barrier`): each `wait` returns once that many have called it.
+        pub struct Barrier {
+            /// How many are waiting, and how many rounds there have been.
+            state: Mutex<(usize, usize)>,
+            all_here: Condvar,
+            count: usize,
+        }
+
+        /// Whether this thread's `wait` was the round's leader (the last).
+        #[derive(Debug)]
+        pub struct BarrierWaitResult(bool);
+
+        impl BarrierWaitResult {
+            pub fn is_leader(&self) -> bool {
+                self.0
+            }
+        }
+
+        impl Barrier {
+            pub fn new(n: usize) -> Barrier {
+                Barrier { state: Mutex::new((0, 0)), all_here: Condvar::new(), count: n }
+            }
+            /// Waits for the others; one of them is the leader.
+            pub fn wait(&self) -> BarrierWaitResult {
+                let mut state = self.state.lock().unwrap();
+                let round = state.1;
+                state.0 += 1;
+                if state.0 < self.count {
+                    while round == state.1 {
+                        state = self.all_here.wait(state).unwrap();
+                    }
+                    BarrierWaitResult(false)
+                } else {
+                    state.0 = 0;
+                    state.1 += 1;
+                    self.all_here.notify_all();
+                    BarrierWaitResult(true)
+                }
+            }
+        }
+
+        impl super::fmt::Debug for Barrier {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "Barrier {{ .. }}")
+            }
+        }
+
+        /// Channels between threads (Rust's `std::sync::mpsc`): any number
+        /// of senders, one receiver; a value sent is received once, in the
+        /// order sent.
+        pub mod mpsc {
+            use super::{Arc, Condvar, Mutex};
+            use crate::std::collections::VecDeque;
+
+            /// What a channel's ends share.
+            struct State<T> {
+                queue: VecDeque<T>,
+                senders: usize,
+                receiving: bool,
+                /// A `sync_channel`'s bound.
+                bound: Option<usize>,
+            }
+
+            struct Chan<T> {
+                state: Mutex<State<T>>,
+                /// Waited on by the receiver while it's empty.
+                filled: Condvar,
+                /// Waited on by senders while it's full.
+                emptied: Condvar,
+            }
+
+            fn chan<T>(bound: Option<usize>) -> Arc<Chan<T>> {
+                Arc::new(Chan {
+                    state: Mutex::new(State { queue: VecDeque::new(), senders: 1, receiving: true, bound: bound }),
+                    filled: Condvar::new(),
+                    emptied: Condvar::new(),
+                })
+            }
+
+            /// A channel without a bound: `send` never waits.
+            pub fn channel<T>() -> (Sender<T>, Receiver<T>) {
+                let c = chan::<T>(None);
+                (Sender { chan: Arc::clone(&c) }, Receiver { chan: c })
+            }
+
+            /// A channel that holds at most `bound` values: `send` waits
+            /// while it's full. (A bound of 0 holds one, where Rust's hands
+            /// each value over directly.)
+            pub fn sync_channel<T>(bound: usize) -> (SyncSender<T>, Receiver<T>) {
+                let c = chan::<T>(Some(if bound == 0 { 1 } else { bound }));
+                (SyncSender { chan: Arc::clone(&c) }, Receiver { chan: c })
+            }
+
+            /// The value of a `send` the receiver is gone for.
+            pub struct SendError<T>(pub T);
+
+            impl<T> crate::std::fmt::Debug for SendError<T> {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    write!(f, "SendError {{ .. }}")
+                }
+            }
+            impl<T> crate::std::fmt::Display for SendError<T> {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    write!(f, "sending on a closed channel")
+                }
+            }
+            impl<T> crate::std::error::Error for SendError<T> {}
+
+            /// Why `try_send` didn't send: with the value.
+            pub enum TrySendError<T> {
+                Full(T),
+                Disconnected(T),
+            }
+
+            impl<T> crate::std::fmt::Debug for TrySendError<T> {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    match self {
+                        TrySendError::Full(_) => write!(f, "Full(..)"),
+                        TrySendError::Disconnected(_) => write!(f, "Disconnected(..)"),
+                    }
+                }
+            }
+            impl<T> crate::std::fmt::Display for TrySendError<T> {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    match self {
+                        TrySendError::Full(_) => write!(f, "sending on a full channel"),
+                        TrySendError::Disconnected(_) => write!(f, "sending on a closed channel"),
+                    }
+                }
+            }
+            impl<T> crate::std::error::Error for TrySendError<T> {}
+
+            /// `recv` on a channel whose senders are all gone.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub struct RecvError;
+
+            impl crate::std::fmt::Display for RecvError {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    write!(f, "receiving on a closed channel")
+                }
+            }
+            impl crate::std::error::Error for RecvError {}
+
+            /// Why `try_recv` gave nothing.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum TryRecvError {
+                Empty,
+                Disconnected,
+            }
+
+            impl crate::std::fmt::Display for TryRecvError {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    match self {
+                        TryRecvError::Empty => write!(f, "receiving on an empty channel"),
+                        TryRecvError::Disconnected => write!(f, "receiving on an empty and disconnected channel"),
+                    }
+                }
+            }
+            impl crate::std::error::Error for TryRecvError {}
+
+            /// Why `recv_timeout` gave nothing.
+            #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+            pub enum RecvTimeoutError {
+                Timeout,
+                Disconnected,
+            }
+
+            impl crate::std::fmt::Display for RecvTimeoutError {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    match self {
+                        RecvTimeoutError::Timeout => write!(f, "timed out waiting on channel"),
+                        RecvTimeoutError::Disconnected => write!(f, "channel is empty and sending half is closed"),
+                    }
+                }
+            }
+            impl crate::std::error::Error for RecvTimeoutError {}
+
+            /// Puts `value` in, waiting while a bounded channel is full
+            /// (if `wait`): `Err` with it back if it can't.
+            fn put<T>(chan: &Chan<T>, value: T, wait: bool) -> Result<(), TrySendError<T>> {
+                let mut state = chan.state.lock().unwrap();
+                loop {
+                    if !state.receiving {
+                        return Err(TrySendError::Disconnected(value));
+                    }
+                    let full = match state.bound {
+                        Some(b) => state.queue.len() >= b,
+                        None => false,
+                    };
+                    if !full {
+                        break;
+                    }
+                    if !wait {
+                        return Err(TrySendError::Full(value));
+                    }
+                    state = chan.emptied.wait(state).unwrap();
+                }
+                state.queue.push_back(value);
+                crate::drop(state);
+                chan.filled.notify_one();
+                Ok(())
+            }
+
+            /// Sends values to the channel's `Receiver`; clones send too.
+            pub struct Sender<T> {
+                chan: Arc<Chan<T>>,
+            }
+
+            impl<T> Sender<T> {
+                /// Sends `value`; `Err` with it back if the receiver is gone.
+                pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+                    match put(&self.chan, value, false) {
+                        Ok(()) => Ok(()),
+                        Err(TrySendError::Disconnected(v)) => Err(SendError(v)),
+                        Err(TrySendError::Full(v)) => Err(SendError(v)),
+                    }
+                }
+            }
+
+            impl<T> Clone for Sender<T> {
+                fn clone(&self) -> Sender<T> {
+                    self.chan.state.lock().unwrap().senders += 1;
+                    Sender { chan: Arc::clone(&self.chan) }
+                }
+            }
+
+            /// The last sender gone wakes the receiver, which then sees
+            /// the channel closed.
+            fn sender_gone<T>(chan: &Chan<T>) {
+                let mut state = chan.state.lock().unwrap();
+                state.senders -= 1;
+                let last = state.senders == 0;
+                crate::drop(state);
+                if last {
+                    chan.filled.notify_all();
+                }
+            }
+
+            impl<T> Drop for Sender<T> {
+                fn drop(&mut self) {
+                    sender_gone(&self.chan);
+                }
+            }
+
+            impl<T> crate::std::fmt::Debug for Sender<T> {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    write!(f, "Sender {{ .. }}")
+                }
+            }
+
+            /// Sends to a `sync_channel`, waiting while it's full.
+            pub struct SyncSender<T> {
+                chan: Arc<Chan<T>>,
+            }
+
+            impl<T> SyncSender<T> {
+                /// Sends `value`, waiting for room; `Err` with it back if
+                /// the receiver is gone.
+                pub fn send(&self, value: T) -> Result<(), SendError<T>> {
+                    match put(&self.chan, value, true) {
+                        Ok(()) => Ok(()),
+                        Err(TrySendError::Disconnected(v)) => Err(SendError(v)),
+                        Err(TrySendError::Full(v)) => Err(SendError(v)),
+                    }
+                }
+                /// Sends `value` if there's room now.
+                pub fn try_send(&self, value: T) -> Result<(), TrySendError<T>> {
+                    put(&self.chan, value, false)
+                }
+            }
+
+            impl<T> Clone for SyncSender<T> {
+                fn clone(&self) -> SyncSender<T> {
+                    self.chan.state.lock().unwrap().senders += 1;
+                    SyncSender { chan: Arc::clone(&self.chan) }
+                }
+            }
+
+            impl<T> Drop for SyncSender<T> {
+                fn drop(&mut self) {
+                    sender_gone(&self.chan);
+                }
+            }
+
+            impl<T> crate::std::fmt::Debug for SyncSender<T> {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    write!(f, "SyncSender {{ .. }}")
+                }
+            }
+
+            /// Receives what the channel's senders send.
+            pub struct Receiver<T> {
+                chan: Arc<Chan<T>>,
+            }
+
+            impl<T> Receiver<T> {
+                /// Waits for a value; `Err` once it's empty and every sender
+                /// is gone.
+                pub fn recv(&self) -> Result<T, RecvError> {
+                    let mut state = self.chan.state.lock().unwrap();
+                    loop {
+                        if let Some(v) = state.queue.pop_front() {
+                            crate::drop(state);
+                            self.chan.emptied.notify_one();
+                            return Ok(v);
+                        }
+                        if state.senders == 0 {
+                            return Err(RecvError);
+                        }
+                        state = self.chan.filled.wait(state).unwrap();
+                    }
+                }
+                /// A value if there's one now.
+                pub fn try_recv(&self) -> Result<T, TryRecvError> {
+                    let mut state = self.chan.state.lock().unwrap();
+                    if let Some(v) = state.queue.pop_front() {
+                        crate::drop(state);
+                        self.chan.emptied.notify_one();
+                        return Ok(v);
+                    }
+                    if state.senders == 0 { Err(TryRecvError::Disconnected) } else { Err(TryRecvError::Empty) }
+                }
+                /// `recv`, waiting at most `timeout` for each wake.
+                pub fn recv_timeout(&self, timeout: crate::std::time::Duration) -> Result<T, RecvTimeoutError> {
+                    let mut state = self.chan.state.lock().unwrap();
+                    loop {
+                        if let Some(v) = state.queue.pop_front() {
+                            crate::drop(state);
+                            self.chan.emptied.notify_one();
+                            return Ok(v);
+                        }
+                        if state.senders == 0 {
+                            return Err(RecvTimeoutError::Disconnected);
+                        }
+                        let (s, waited) = self.chan.filled.wait_timeout(state, timeout).unwrap();
+                        state = s;
+                        if waited.timed_out() && state.queue.is_empty() && state.senders > 0 {
+                            return Err(RecvTimeoutError::Timeout);
+                        }
+                    }
+                }
+                /// Values as they come, until every sender is gone.
+                pub fn iter(&self) -> Iter<T> {
+                    Iter { rx: self }
+                }
+                /// The values there now.
+                pub fn try_iter(&self) -> TryIter<T> {
+                    TryIter { rx: self }
+                }
+            }
+
+            impl<T> Drop for Receiver<T> {
+                fn drop(&mut self) {
+                    self.chan.state.lock().unwrap().receiving = false;
+                    self.chan.emptied.notify_all();
+                }
+            }
+
+            impl<T> crate::std::fmt::Debug for Receiver<T> {
+                fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+                    write!(f, "Receiver {{ .. }}")
+                }
+            }
+
+            /// `Receiver::iter`.
+            pub struct Iter<'a, T> {
+                rx: &'a Receiver<T>,
+            }
+
+            impl<'a, T> Iterator for Iter<'a, T> {
+                type Item = T;
+                fn next(&mut self) -> Option<T> {
+                    self.rx.recv().ok()
+                }
+            }
+
+            /// `Receiver::try_iter`.
+            pub struct TryIter<'a, T> {
+                rx: &'a Receiver<T>,
+            }
+
+            impl<'a, T> Iterator for TryIter<'a, T> {
+                type Item = T;
+                fn next(&mut self) -> Option<T> {
+                    self.rx.try_recv().ok()
+                }
+            }
+
+            /// A `Receiver` as an iterator, until every sender is gone.
+            pub struct IntoIter<T> {
+                rx: Receiver<T>,
+            }
+
+            impl<T> Iterator for IntoIter<T> {
+                type Item = T;
+                fn next(&mut self) -> Option<T> {
+                    self.rx.recv().ok()
+                }
+            }
+
+            impl<T> IntoIterator for Receiver<T> {
+                type Item = T;
+                type IntoIter = IntoIter<T>;
+                fn into_iter(self) -> IntoIter<T> {
+                    IntoIter { rx: self }
+                }
+            }
+
+            impl<'a, T> IntoIterator for &'a Receiver<T> {
+                type Item = T;
+                type IntoIter = Iter<'a, T>;
+                fn into_iter(self) -> Iter<'a, T> {
+                    self.iter()
+                }
+            }
+
+            unsafe impl<T: Send> Send for Sender<T> {}
+            unsafe impl<T: Send> Sync for Sender<T> {}
+            unsafe impl<T: Send> Send for SyncSender<T> {}
+            unsafe impl<T: Send> Sync for SyncSender<T> {}
+            unsafe impl<T: Send> Send for Receiver<T> {}
+            impl<T> !Sync for Receiver<T> {}
+        }
 
         unsafe impl<T: Send + Sync> Send for Arc<T> {}
         unsafe impl<T: Send + Sync> Sync for Arc<T> {}

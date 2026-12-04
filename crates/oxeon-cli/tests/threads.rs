@@ -270,3 +270,141 @@ fn main() {
     );
     assert_eq!((status, out.as_str()), (7, "start\n"));
 }
+
+const SYNC: &str = r#"use std::sync::mpsc;
+use std::sync::{Arc, Barrier, Condvar, Mutex, Once, OnceLock, RwLock};
+use std::thread;
+use std::time::Duration;
+
+fn main() {
+    // RwLock: readers at once, a writer alone.
+    let lock = Arc::new(RwLock::new(vec![1, 2, 3]));
+    let readers: Vec<thread::JoinHandle<i32>> = (0..3)
+        .map(|_| {
+            let l = Arc::clone(&lock);
+            thread::spawn(move || l.read().unwrap().iter().sum::<i32>())
+        })
+        .collect();
+    let sums: Vec<i32> = readers.into_iter().map(|h| h.join().unwrap()).collect();
+    lock.write().unwrap().push(4);
+    println!("{:?} {:?} {:?}", sums, *lock.read().unwrap(), lock);
+    {
+        let r = lock.read().unwrap();
+        println!("try_write while reading: {} {}", lock.try_write().is_err(), r.len());
+    }
+
+    // Condvar: a flag one thread sets and another waits for.
+    let pair = Arc::new((Mutex::new(false), Condvar::new()));
+    let pair2 = Arc::clone(&pair);
+    let h = thread::spawn(move || {
+        let (m, c) = &*pair2;
+        *m.lock().unwrap() = true;
+        c.notify_one();
+    });
+    let (m, c) = &*pair;
+    let ready = c.wait_while(m.lock().unwrap(), |r| !*r).unwrap();
+    println!("ready {}", *ready);
+    drop(ready);
+    h.join().unwrap();
+    let (g, t) = c.wait_timeout(m.lock().unwrap(), Duration::from_millis(10)).unwrap();
+    println!("timed out {} {}", t.timed_out(), *g);
+    drop(g);
+
+    // Channels: several senders, one receiver.
+    let (tx, rx) = mpsc::channel();
+    let mut senders = Vec::new();
+    for id in 0..3 {
+        let tx = tx.clone();
+        senders.push(thread::spawn(move || {
+            for j in 0..3 {
+                tx.send(id * 10 + j).unwrap();
+            }
+        }));
+    }
+    drop(tx);
+    for s in senders {
+        s.join().unwrap();
+    }
+    let mut got: Vec<i32> = rx.iter().collect();
+    got.sort();
+    println!("{:?} {:?}", got, rx.try_recv());
+    let (stx, srx) = mpsc::sync_channel::<String>(1);
+    stx.send(String::from("a")).unwrap();
+    println!("{:?}", stx.try_send(String::from("b")).is_err());
+    let consumer = thread::spawn(move || srx.recv().unwrap() + &srx.recv().unwrap());
+    stx.send(String::from("c")).unwrap();
+    println!("{}", consumer.join().unwrap());
+    println!("{}", stx.send(String::from("d")).is_err());
+    let (etx, erx) = mpsc::channel::<u8>();
+    println!("{:?}", erx.recv_timeout(Duration::from_millis(5)));
+    drop(etx);
+    println!("{:?} {}", erx.recv(), mpsc::RecvError);
+
+    // Once, OnceLock, Barrier.
+    let once = Once::new();
+    let mut runs = 0;
+    once.call_once(|| runs += 1);
+    once.call_once(|| runs += 1);
+    println!("once {} {}", runs, once.is_completed());
+    let cell: Arc<OnceLock<String>> = Arc::new(OnceLock::new());
+    let firsts: Vec<thread::JoinHandle<String>> = (0..3)
+        .map(|i| {
+            let c = Arc::clone(&cell);
+            thread::spawn(move || c.get_or_init(|| format!("first {}", i * 0)).clone())
+        })
+        .collect();
+    for h in firsts {
+        println!("{}", h.join().unwrap());
+    }
+    println!("{:?} {:?}", cell.set(String::from("late")), cell);
+    let barrier = Arc::new(Barrier::new(3));
+    let leaders: Vec<thread::JoinHandle<bool>> = (0..3)
+        .map(|_| {
+            let b = Arc::clone(&barrier);
+            thread::spawn(move || b.wait().is_leader())
+        })
+        .collect();
+    let n = leaders.into_iter().filter_map(|h| h.join().ok()).filter(|l| *l).count();
+    println!("leaders {}", n);
+}
+"#;
+
+/// `RwLock`, `Condvar` (`wait_while`, `wait_timeout`), channels (`channel`,
+/// `sync_channel`, `recv_timeout`, closing), `Once`, `OnceLock` and
+/// `Barrier`, between threads: as `rustc`'s build prints them.
+#[test]
+fn the_sync_types_as_rust_runs_them() {
+    let (status, out, err) = run("sync", SYNC, &["--threads", "4", "--allow", "log,clock"]);
+    assert_eq!(
+        (status, out.as_str()),
+        (
+            0,
+            "[6, 6, 6] [1, 2, 3, 4] RwLock { data: [1, 2, 3, 4], poisoned: false, .. }\ntry_write while reading: true 4\nready true\ntimed out true true\n[0, 1, 2, 10, 11, 12, 20, 21, 22] Err(Disconnected)\ntrue\nac\ntrue\nErr(Timeout)\nErr(RecvError) receiving on a closed channel\nonce 1 true\nfirst 0\nfirst 0\nfirst 0\nErr(\"late\") OnceLock(\"first 0\")\nleaders 1\n"
+        ),
+        "{err}"
+    );
+}
+
+/// `main` waiting for good before any thread is left to wake it (a
+/// channel's `recv` with a sender kept by `main` itself) is a deadlock too.
+#[test]
+fn main_alone_waiting_is_a_deadlock() {
+    let (status, out, err) = run(
+        "lonely",
+        r#"use std::sync::mpsc;
+use std::thread;
+fn main() {
+    let (tx, rx) = mpsc::channel::<i32>();
+    let keep = tx.clone();
+    let h = thread::spawn(move || drop(tx));
+    h.join().unwrap();
+    println!("waiting");
+    let _ = rx.recv();
+    drop(keep);
+}
+"#,
+        &["--threads", "2"],
+    );
+    assert_eq!((status, out.as_str()), (1, "waiting\n"));
+    assert!(err.contains("deadlock: every thread is waiting"), "{err}");
+}
