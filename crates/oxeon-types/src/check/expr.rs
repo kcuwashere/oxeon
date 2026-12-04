@@ -25,7 +25,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if matches!(e.kind, ExprKind::Call { .. } | ExprKind::MethodCall { .. }) {
             self.call_expected = expected.as_ref().map(|t| (e.span, t.clone()));
         }
-        self.branches = expected.filter(|t| self.is_coercion_target(t));
+        self.branches =
+            expected.filter(|t| self.is_coercion_target(t) || self.holds_coercion_target(t));
         if matches!(
             e.kind,
             ExprKind::Lit(_)
@@ -1047,6 +1048,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
             ExprKind::Tuple(es) if es.is_empty() => Ty::Unit,
+            // `(n, Box::new(Sq(1.0)))` where a `(u32, Box<dyn Shape>)` is
+            // expected: each part becomes its expected type.
+            ExprKind::Tuple(es)
+                if let Some(Ty::Tuple(ts)) = branches.as_ref().map(|t| self.shallow(t))
+                    && ts.len() == es.len() =>
+            {
+                for (e, t) in es.iter().zip(&ts) {
+                    let got = self.expr_expecting(e, t);
+                    self.coerce(&got, t, e.span);
+                }
+                Ty::Tuple(ts)
+            }
             ExprKind::Tuple(es) => Ty::Tuple(es.iter().map(|e| self.expr(e)).collect()),
             ExprKind::Array(es) => {
                 let elem = self.fresh(VarKind::General);

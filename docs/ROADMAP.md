@@ -306,7 +306,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] An integer literal taking a map's key type in a lookup (`map.get(&(1 << 40))` for `u64` keys made the key an `i32`, and missed), in `HashMap`, `HashSet`, `BTreeMap` and `BTreeSet`
 - [x] 128-bit integers in `{:x}`, `{:X}`, `{:o}` and `{:b}` (with `#`, widths and zeros; an `i128` as its two's complement bits)
 - [x] 128-bit arithmetic inline rather than as calls (a `u128` multiply-add took 60 ns, 23 times a `u64`'s; now 9.8 ns): `+ - * & | ^ << >> ! -x`, comparisons and casts between integers; division stays a call
-- [ ] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`)
+- [x] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`), in `Option`s and tuples too
 - [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
 - [ ] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`; `*` first works)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
