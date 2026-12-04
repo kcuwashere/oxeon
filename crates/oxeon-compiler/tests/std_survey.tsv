@@ -198,7 +198,7 @@ traits	ok	fn show(x: impl std::fmt::Display) -> String { format!("{}", x) }	let 
 traits	ok		let o: Option<u32> = 3.into(); let b: Box<i32> = Box::from(4); let _ = (o, b);
 traits	ok	use std::rc::Rc;	let r: Rc<String> = String::from("a").into(); let _ = r.len();
 traits	ok		let t = <(u8, bool) as Default>::default(); let n = <u32 as From<u8>>::from(7); let _ = (t.0 as u32 + n);
-traits	missing		let _ = ToString::to_string(&5);
+traits	ok		let _ = (ToString::to_string(&5), Clone::clone(&vec![1]), Ord::max(3, 9), PartialEq::eq(&1, &2));
 net	ok		let a: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap(); let _ = (a.ip(), a.port(), a.to_string());
 net	ok	use std::net::IpAddr;	let ip: IpAddr = "::1".parse().unwrap(); let _ = (ip.is_loopback(), ip.to_string());
 net	ok		let _ = std::net::Ipv4Addr::new(10, 0, 0, 1).to_string();

@@ -75,6 +75,49 @@ fn assign_op(kind: TokenKind) -> Option<BinaryOp> {
 ///
 /// The parts get spans inside the path's, each different, because later
 /// stages key their tables by span.
+/// `Trait::method` (or `<T as Trait>::method`) for a method of a trait the
+/// compiler knows by name rather than by a definition (`Clone`,
+/// `ToString`, `PartialEq`, ...): the method's name. Not with the trait's
+/// arguments written (`Into::<u64>::into`), which a method call can't say.
+fn compiler_trait_method(path: &Path) -> Option<Ident> {
+    let [.., tr, method] = path.segments.as_slice() else {
+        return None;
+    };
+    if tr.args.is_some() || method.args.is_some() {
+        return None;
+    }
+    let known = matches!(
+        (tr.ident.name.as_str(), method.ident.name.as_str()),
+        ("Clone", "clone")
+            | ("ToString", "to_string")
+            | ("ToOwned", "to_owned")
+            | ("PartialOrd", "partial_cmp")
+            | ("Ord", "cmp" | "max" | "min" | "clamp")
+            | ("Into", "into")
+    );
+    known.then(|| method.ident.clone())
+}
+
+/// `PartialEq::eq`, `PartialOrd::lt` and the like by path: the operator
+/// they are.
+fn comparison_by_path(path: &Path) -> Option<BinaryOp> {
+    let [.., tr, method] = path.segments.as_slice() else {
+        return None;
+    };
+    if tr.args.is_some() || method.args.is_some() {
+        return None;
+    }
+    Some(match (tr.ident.name.as_str(), method.ident.name.as_str()) {
+        ("PartialEq", "eq") => BinaryOp::Eq,
+        ("PartialEq", "ne") => BinaryOp::Ne,
+        ("PartialOrd", "lt") => BinaryOp::Lt,
+        ("PartialOrd", "le") => BinaryOp::Le,
+        ("PartialOrd", "gt") => BinaryOp::Gt,
+        ("PartialOrd", "ge") => BinaryOp::Ge,
+        _ => return None,
+    })
+}
+
 fn eta_expand(path: &Path) -> Option<Closure> {
     let [first, .., last] = path.segments.as_slice() else {
         return None;
@@ -342,6 +385,59 @@ impl Parser<'_> {
                         && args.len() == 1
                     {
                         e = args.remove(0);
+                        continue;
+                    }
+                    // `Clone::clone(&v)`, `ToString::to_string(&x)`: the
+                    // method on its first argument, as `v.clone()`. These
+                    // traits are the compiler's, known by name, with no
+                    // definitions to call by path.
+                    // `PartialEq::eq(&a, &b)`: `a == b` (and `ne`, `lt`, `le`,
+                    // `gt`, `ge`).
+                    if let ExprKind::Path(path) = &e.kind
+                        && let Some(op) = comparison_by_path(path)
+                        && args.len() == 2
+                    {
+                        let span = self.span_from(start);
+                        // (`&a` is `a`: the reference's own value.)
+                        let deref = |a: Expr| {
+                            if let ExprKind::Ref { expr: inner, .. } = a.kind {
+                                return *inner;
+                            }
+                            let at = a.span;
+                            expr(
+                                ExprKind::Unary {
+                                    op: UnaryOp::Deref,
+                                    expr: Box::new(a),
+                                },
+                                at,
+                            )
+                        };
+                        let rhs = deref(args.pop().expect("two"));
+                        let lhs = deref(args.pop().expect("two"));
+                        e = expr(
+                            ExprKind::Binary {
+                                op,
+                                lhs: Box::new(lhs),
+                                rhs: Box::new(rhs),
+                            },
+                            span,
+                        );
+                        continue;
+                    }
+                    if let ExprKind::Path(path) = &e.kind
+                        && let Some(method) = compiler_trait_method(path)
+                        && !args.is_empty()
+                    {
+                        let receiver = args.remove(0);
+                        e = expr(
+                            ExprKind::MethodCall {
+                                receiver: Box::new(receiver),
+                                method,
+                                turbofish: None,
+                                args,
+                            },
+                            self.span_from(start),
+                        );
                         continue;
                     }
                     e = expr(
