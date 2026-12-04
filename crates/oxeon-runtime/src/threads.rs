@@ -84,7 +84,7 @@ unsafe impl Sync for SharedWasi {}
 /// An instance's WASI context: its own, or the one its program's threads
 /// share, and whether it holds that one now.
 pub(crate) enum Wasi {
-    Own(wasmtime_wasi::p1::WasiP1Ctx),
+    Own(Box<wasmtime_wasi::p1::WasiP1Ctx>),
     Shared { wasi: Arc<SharedWasi>, held: bool },
 }
 
@@ -186,7 +186,7 @@ pub(crate) struct ThreadState {
     block: u32,
 }
 
-/// The parts of a program [`ThreadShared::new`] takes.
+/// The parts of a program [`ThreadShared::start`] takes.
 pub(crate) struct Parts {
     pub(crate) engine: Engine,
     pub(crate) module: Module,
@@ -201,7 +201,7 @@ pub(crate) struct Parts {
 }
 
 impl ThreadShared {
-    pub(crate) fn new(parts: Parts) -> ThreadState {
+    pub(crate) fn start(parts: Parts) -> ThreadState {
         let fuel = parts.config.fuel_per_instance;
         ThreadState {
             shared: Arc::new(ThreadShared {

@@ -1066,6 +1066,7 @@ mod tests {
                 fs_write: vec!["out".to_owned()],
                 net_connect: vec!["example.com:443".to_owned()],
                 net_listen: vec!["127.0.0.1:8080".to_owned()],
+                threads: 3,
             },
             frames: Some(Frames {
                 function: "frame".to_owned(),

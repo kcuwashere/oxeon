@@ -297,7 +297,7 @@ impl Runtime {
                 Some(if shared_memory.is_some() {
                     crate::threads::Wasi::shared(ctx)
                 } else {
-                    crate::threads::Wasi::Own(ctx)
+                    crate::threads::Wasi::Own(Box::new(ctx))
                 }),
                 net,
                 limit,
@@ -374,7 +374,7 @@ impl Runtime {
                 .as_ref()
                 .and_then(|w| w.shared_ctx())
                 .expect("a threads program's WASI is shared");
-            let thread = crate::threads::ThreadShared::new(crate::threads::Parts {
+            let thread = crate::threads::ThreadShared::start(crate::threads::Parts {
                 engine: self.engine.clone(),
                 module: module.module.clone(),
                 linker: linker.clone(),
