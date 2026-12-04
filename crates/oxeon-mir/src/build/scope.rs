@@ -151,6 +151,12 @@ impl Builder<'_> {
                     );
                 }
             }
+            // A closure: what it captured by value.
+            Ty::Closure(id, generics) => {
+                for (name, fty) in crate::drops::closure_fields(self.types, *id, generics) {
+                    drop_part(self, Self::field_place(&value, &name, fty.clone()), fty);
+                }
+            }
             // A `Box<dyn Trait>`: through its method table, which knows the
             // type behind it.
             Ty::Box(inner) if matches!(**inner, Ty::Dyn(..)) => {

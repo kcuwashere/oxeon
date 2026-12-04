@@ -55,6 +55,9 @@ pub struct Context<'a> {
     /// references their `Self` is (here 1). Those impls belong with the
     /// type behind the references, but their `Self` isn't that type.
     pub impl_refs: HashMap<DefId, usize>,
+    /// Whether each closure, for its generic arguments, consumes itself
+    /// when called ([`drops::closure_consumes`]), once worked out.
+    pub consumes: std::sync::Mutex<HashMap<(u32, Vec<Ty>), bool>>,
 }
 
 impl<'a> Context<'a> {
@@ -69,6 +72,7 @@ impl<'a> Context<'a> {
             traits: collect_traits(&file.items, res),
             self_refs: collect_self_refs(&file.items, res),
             impl_refs: collect_impl_refs(&file.items, res),
+            consumes: Default::default(),
         }
     }
 
@@ -100,6 +104,7 @@ impl<'a> Context<'a> {
             traits: collect_traits(&file.items, res),
             self_refs: collect_self_refs(&file.items, res),
             impl_refs: collect_impl_refs(&file.items, res),
+            consumes: Default::default(),
         }
     }
 
@@ -392,6 +397,9 @@ pub struct Body {
     /// what the function still holds, then [`Terminator::Resume`]. Drop
     /// elaboration adds them.
     pub cleanup: Option<BasicBlock>,
+    /// A closure's body: the parameter that is the closure value (its
+    /// captures).
+    pub env: Option<Local>,
 }
 
 #[derive(Debug, Clone)]
