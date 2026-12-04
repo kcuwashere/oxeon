@@ -231,6 +231,7 @@ impl Runtime {
         }
         let mut instance = self.instantiate_with(module, Some(wasi.build_p1()))?;
         instance.store.data_mut().net.connect = grants.connect.clone();
+        instance.store.data_mut().net.listen = grants.listen.clone();
         Ok(instance)
     }
 

@@ -262,6 +262,8 @@ pub struct OsGrants {
     /// Where it may connect (`std::net::TcpStream::connect`): `host:port`,
     /// or `host:*` for any port.
     pub connect: Vec<String>,
+    /// Where it may listen (`std::net::TcpListener::bind`), the same way.
+    pub listen: Vec<String>,
 }
 
 /// Whether `addr`, as a program asked to connect to it (`host:port`), is
@@ -328,7 +330,16 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
             return None;
         }
         n if n.starts_with("sock_") => ("net", false, "WASI's sockets (not available)"),
-        n if n.starts_with("oxeon_net/") => ("net", !grants.connect.is_empty(), "`std::net`"),
+        "oxeon_net/tcp_listen" | "oxeon_net/tcp_accept" => (
+            "net",
+            !grants.listen.is_empty(),
+            "`std::net::TcpListener` (a `listen` grant)",
+        ),
+        n if n.starts_with("oxeon_net/") => (
+            "net",
+            !grants.connect.is_empty() || !grants.listen.is_empty(),
+            "`std::net`",
+        ),
         _ => (
             "an unknown part of the operating system",
             false,

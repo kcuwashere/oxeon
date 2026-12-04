@@ -8,7 +8,7 @@
 //! here before any name is looked up ([`crate::connect_allowed`]).
 
 use std::io::{ErrorKind, Read, Write};
-use std::net::{Shutdown, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::time::Duration;
 
 use wasmtime::{Caller, Linker};
@@ -18,10 +18,26 @@ use crate::native::HostState;
 /// The connections of one instance, and where it may connect.
 #[derive(Default)]
 pub(crate) struct NetState {
-    /// `host:port` or `host:*`.
+    /// Where it may connect: `host:port` or `host:*`.
     pub(crate) connect: Vec<String>,
+    /// Where it may listen, the same way.
+    pub(crate) listen: Vec<String>,
     /// By handle, less one: `None` once closed.
-    streams: Vec<Option<TcpStream>>,
+    streams: Vec<Option<Socket>>,
+}
+
+/// What a handle is: a connection, or a socket listening for them.
+enum Socket {
+    Stream(TcpStream),
+    Listener(TcpListener),
+}
+
+impl NetState {
+    /// A new handle for `socket`.
+    fn add(&mut self, socket: Socket) -> u32 {
+        self.streams.push(Some(socket));
+        self.streams.len() as u32
+    }
 }
 
 // WASI's error numbers.
@@ -84,10 +100,18 @@ fn write_u32(caller: &mut Caller<'_, HostState>, at: i32, value: u32) -> bool {
     write_bytes(caller, at, &value.to_le_bytes())
 }
 
-/// The open connection `handle`.
-fn stream<'a>(caller: &'a mut Caller<'_, HostState>, handle: i32) -> Option<&'a mut TcpStream> {
+/// The open socket `handle`.
+fn socket<'a>(caller: &'a mut Caller<'_, HostState>, handle: i32) -> Option<&'a mut Socket> {
     let i = (handle as u32 as usize).checked_sub(1)?;
     caller.data_mut().net.streams.get_mut(i)?.as_mut()
+}
+
+/// The open connection `handle` (not a listener).
+fn stream<'a>(caller: &'a mut Caller<'_, HostState>, handle: i32) -> Option<&'a mut TcpStream> {
+    match socket(caller, handle)? {
+        Socket::Stream(s) => Some(s),
+        Socket::Listener(_) => None,
+    }
 }
 
 /// The functions, added to a program's linker.
@@ -118,9 +142,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Ok(s) => s,
                 Err(e) => return errno(&e),
             };
-            let streams = &mut caller.data_mut().net.streams;
-            streams.push(Some(stream));
-            let handle = streams.len() as u32;
+            let handle = caller.data_mut().net.add(Socket::Stream(stream));
             if !write_u32(&mut caller, out, handle) {
                 return EFAULT;
             }
@@ -165,6 +187,75 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Err(e) => return errno(&e),
             };
             if !write_u32(&mut caller, out, n as u32) {
+                return EFAULT;
+            }
+            0
+        },
+    )?;
+    // `tcp_listen(addr, len, out)`: listens at `host:port` (the text at
+    // `addr`), if the grants list it, and writes the listener's handle at
+    // `out`.
+    linker.func_wrap(
+        m,
+        "tcp_listen",
+        |mut caller: Caller<'_, HostState>, addr: i32, len: i32, out: i32| -> i32 {
+            let Some(text) = read_bytes(&mut caller, addr, len) else {
+                return EFAULT;
+            };
+            let Ok(text) = String::from_utf8(text) else {
+                return EINVAL;
+            };
+            if !crate::connect_allowed(&text, &caller.data().net.listen) {
+                return EACCES;
+            }
+            let addrs: Vec<std::net::SocketAddr> =
+                match std::net::ToSocketAddrs::to_socket_addrs(text.as_str()) {
+                    Ok(a) => a.collect(),
+                    Err(_) => return ELOOKUP,
+                };
+            let listener = match TcpListener::bind(&addrs[..]) {
+                Ok(l) => l,
+                Err(e) => return errno(&e),
+            };
+            let handle = caller.data_mut().net.add(Socket::Listener(listener));
+            if !write_u32(&mut caller, out, handle) {
+                return EFAULT;
+            }
+            0
+        },
+    )?;
+    // `tcp_accept(h, out, buf, len, out_len)`: waits for a connection on
+    // the listener `h`; writes its handle at `out`, and the address it's
+    // from, as text, in `buf` (at most `len` bytes) and its length at
+    // `out_len`.
+    linker.func_wrap(
+        m,
+        "tcp_accept",
+        |mut caller: Caller<'_, HostState>,
+         h: i32,
+         out: i32,
+         buf: i32,
+         len: i32,
+         out_len: i32|
+         -> i32 {
+            let accepted = match socket(&mut caller, h) {
+                Some(Socket::Listener(l)) => l.accept(),
+                Some(Socket::Stream(_)) => return EINVAL,
+                None => return EBADF,
+            };
+            let (stream, from) = match accepted {
+                Ok(a) => a,
+                Err(e) => return errno(&e),
+            };
+            let text = from.to_string();
+            if text.len() > len as u32 as usize {
+                return EINVAL;
+            }
+            let handle = caller.data_mut().net.add(Socket::Stream(stream));
+            if !write_u32(&mut caller, out, handle)
+                || !write_bytes(&mut caller, buf, text.as_bytes())
+                || !write_u32(&mut caller, out_len, text.len() as u32)
+            {
                 return EFAULT;
             }
             0
@@ -237,13 +328,12 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
          len: i32,
          out: i32|
          -> i32 {
-            let Some(s) = stream(&mut caller, h) else {
-                return EBADF;
-            };
-            let addr = if peer == 1 {
-                s.peer_addr()
-            } else {
-                s.local_addr()
+            let addr = match socket(&mut caller, h) {
+                None => return EBADF,
+                Some(Socket::Stream(s)) if peer == 1 => s.peer_addr(),
+                Some(Socket::Stream(s)) => s.local_addr(),
+                Some(Socket::Listener(_)) if peer == 1 => return ENOTCONN,
+                Some(Socket::Listener(l)) => l.local_addr(),
             };
             let text = match addr {
                 Ok(a) => a.to_string(),

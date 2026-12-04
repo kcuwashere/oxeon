@@ -1248,7 +1248,8 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         "oxeon_net/tcp_shutdown" => (vec![I32, I32], vec![I32]),
         "oxeon_net/tcp_close" => (vec![I32], vec![I32]),
         "oxeon_net/tcp_set_timeout" => (vec![I32, I32, I64], vec![I32]),
-        "oxeon_net/tcp_addr" => (vec![I32, I32, I32, I32, I32], vec![I32]),
+        "oxeon_net/tcp_addr" | "oxeon_net/tcp_accept" => (vec![I32, I32, I32, I32, I32], vec![I32]),
+        "oxeon_net/tcp_listen" => (vec![I32, I32, I32], vec![I32]),
         _ => return None,
     })
 }

@@ -48,7 +48,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 **Missing:**
 
-- **The outside world:** connections only go out (no `TcpListener` yet), without TLS; no processes (STD.md's OS layer).
+- **The outside world:** TCP both ways (`TcpStream`, `TcpListener`), without TLS; no processes (STD.md's OS layer).
 - **Threads:** none (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
   - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
@@ -169,7 +169,7 @@ The reference programs, in the order they can work:
 1. **Programs 1–3: tools that read and write.** WASI for arguments, stdin and files; the freeing allocator; the runner binary with ahead-of-time code; `oxeon inspect` (done).
 2. **Program 9: tests and packages.** `oxeon test` and dependencies from git (done); then a registry.
 3. **Program 6: long-running.** Unlimited fuel, `[run]` frame loops, `Instant`/`sleep`, `Rc`/`RefCell`, unwinding panics (done).
-4. **Programs 4–5: the network and threads.** `std::net::TcpStream` going out and program 4 over `http://` (done); TLS through the host for `https://`; `TcpListener`, then THREADS.md's `std::thread` and `std::sync` for program 5.
+4. **Programs 4–5: the network and threads.** `std::net::TcpStream` going out and program 4 over `http://`, and `TcpListener` (done); TLS through the host for `https://`; then THREADS.md's `std::thread` and `std::sync` for program 5.
 5. **Program 7: the terminal.** Raw terminal input as a capability.
 6. **Cross-platform builds,** with downloaded, checked runners; bundled files.
 7. **Host extensions,** then **program 8: the Bevy runner.**

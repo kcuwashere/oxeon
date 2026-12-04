@@ -426,12 +426,16 @@ pub struct NetGrant {
     /// `[::1]:80`) as itself.
     #[serde(default)]
     pub connect: Vec<String>,
+    /// Where it can listen (`std::net::TcpListener::bind`), the same way:
+    /// `127.0.0.1:8080`, `0.0.0.0:*`.
+    #[serde(default)]
+    pub listen: Vec<String>,
 }
 
 impl NetGrant {
     /// Each address is `host:port` (or `host:*`).
     pub fn check(&self) -> Result<(), String> {
-        for addr in &self.connect {
+        for addr in self.connect.iter().chain(&self.listen) {
             check_connect(addr)?;
         }
         Ok(())
@@ -440,7 +444,7 @@ impl NetGrant {
 
 /// Whether `addr` can be in `net`'s `connect`: `host:port` or `host:*`.
 pub fn check_connect(addr: &str) -> Result<(), String> {
-    let bad = |why: &str| Err(format!("`{addr}` in `net.connect`: {why}"));
+    let bad = |why: &str| Err(format!("`{addr}` in `net`: {why}"));
     let Some((host, port)) = addr.rsplit_once(':') else {
         return bad("give it a port (`host:port`, or `host:*` for any)");
     };
@@ -1160,7 +1164,15 @@ mod tests {
         );
         assert!(error("[sandbox]\nnet = { connect = [\":80\"] }\n").contains("host is missing"));
         assert!(error("[sandbox]\nnet = { connect = [\"a:99999\"] }\n").contains("0 to 65535"));
-        assert!(error("[sandbox]\nnet = { listen = [\"a:1\"] }\n").contains("listen"));
+        assert_eq!(
+            net("[sandbox]\nnet = { listen = [\"127.0.0.1:8080\", \"0.0.0.0:*\"] }\n")
+                .unwrap()
+                .unwrap()
+                .listen,
+            ["127.0.0.1:8080", "0.0.0.0:*"]
+        );
+        assert!(error("[sandbox]\nnet = { listen = [\"0.0.0.0\"] }\n").contains("give it a port"));
+        assert!(error("[sandbox]\nnet = { accept = [\"a:1\"] }\n").contains("accept"));
     }
 
     /// A fresh folder with `files` in it.

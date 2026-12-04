@@ -1148,6 +1148,10 @@ pub fn __net_tcp_close(handle: u32) -> i32;
 pub fn __net_tcp_set_timeout(handle: u32, which: i32, nanos: u64) -> i32;
 #[net]
 pub fn __net_tcp_addr(handle: u32, peer: i32, buf: usize, len: usize, out: usize) -> i32;
+#[net]
+pub fn __net_tcp_listen(addr: usize, len: usize, out: usize) -> i32;
+#[net]
+pub fn __net_tcp_accept(handle: u32, out: usize, buf: usize, len: usize, out_len: usize) -> i32;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 #[intrinsic]
 pub fn __catch<F: FnOnce()>(f: F) -> bool;

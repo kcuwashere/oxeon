@@ -1007,6 +1007,9 @@ struct SandboxArgs {
     /// Where the program can connect: `host:port`, or `host:*` (repeatable)
     #[arg(long = "net-connect", value_name = "HOST:PORT", value_parser = net_connect_arg)]
     net_connect: Vec<String>,
+    /// Where the program can listen: `host:port`, or `host:*` (repeatable)
+    #[arg(long = "net-listen", value_name = "HOST:PORT", value_parser = net_connect_arg)]
+    net_listen: Vec<String>,
     /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
@@ -1211,19 +1214,24 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
     let (mut fs_read, mut fs_write) = (fs.read, fs.write);
     fs_read.extend(args.fs_read.iter().cloned());
     fs_write.extend(args.fs_write.iter().cloned());
-    let mut net_connect = table.net.clone().unwrap_or_default().connect;
+    let net = table.net.clone().unwrap_or_default();
+    let mut net_connect = net.connect;
     net_connect.extend(args.net_connect.iter().cloned());
     net_connect.dedup();
+    let mut net_listen = net.listen;
+    net_listen.extend(args.net_listen.iter().cloned());
+    net_listen.dedup();
     ProgramGrants {
         os,
         env,
         fs_read,
         fs_write,
         net_connect,
+        net_listen,
     }
 }
 
-/// `--net-connect`'s value, checked as `net.connect`'s are.
+/// `--net-connect`'s and `--net-listen`'s value, checked as `net`'s are.
 fn net_connect_arg(addr: &str) -> Result<String, String> {
     oxeon_package::check_connect(addr).map(|()| addr.to_owned())
 }

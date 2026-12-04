@@ -24,8 +24,8 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// The payload's format. 3: the code compiled ahead of time, after the
 /// module. 4: first, the version of oxeon that built it and the platform.
 /// 5: last, its `[run]` frames. 6: where it can connect, after its
-/// directories.
-pub const VERSION: u32 = 6;
+/// directories. 7: where it can listen, after that.
+pub const VERSION: u32 = 7;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -33,7 +33,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 6\n"
+    " format 7\n"
 );
 
 /// The version and payload format of the runner whose file is `bytes`, if
@@ -493,6 +493,12 @@ impl std::fmt::Display for Inspection {
                     .net_connect
                     .iter()
                     .map(|a| format!("{} (connect)", text(a)))
+                    .chain(
+                        p.grants
+                            .net_listen
+                            .iter()
+                            .map(|a| format!("{} (listen)", text(a)))
+                    )
                     .collect()
             )
         )
@@ -713,6 +719,8 @@ pub struct ProgramGrants {
     pub fs_write: Vec<String>,
     /// Where it can connect: `host:port` or `host:*`.
     pub net_connect: Vec<String>,
+    /// Where it can listen, the same way.
+    pub net_listen: Vec<String>,
 }
 
 impl ProgramGrants {
@@ -751,6 +759,7 @@ impl ProgramGrants {
                 .chain(self.fs_write.iter().map(|d| dir(d, true)))
                 .collect(),
             connect: self.net_connect.clone(),
+            listen: self.net_listen.clone(),
         }
     }
 }
@@ -793,6 +802,7 @@ fn encode(p: &Payload) -> Vec<u8> {
         &p.grants.fs_read,
         &p.grants.fs_write,
         &p.grants.net_connect,
+        &p.grants.net_listen,
     ] {
         w.u32(names.len() as u32);
         for name in names {
@@ -850,13 +860,20 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
             span: None,
         });
     }
-    let mut lists = [Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut lists = [
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+        Vec::new(),
+    ];
     for list in &mut lists {
         for _ in 0..r.u32()? {
             list.push(r.str()?);
         }
     }
-    let [os, env, fs_read, fs_write, net_connect] = lists;
+    let [os, env, fs_read, fs_write, net_connect, net_listen] = lists;
     let frames = match r.u8()? {
         0 => None,
         1 => {
@@ -899,6 +916,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 fs_read,
                 fs_write,
                 net_connect,
+                net_listen,
             },
             frames,
         },
@@ -1014,6 +1032,7 @@ mod tests {
                 fs_read: vec!["data".to_owned()],
                 fs_write: vec!["out".to_owned()],
                 net_connect: vec!["example.com:443".to_owned()],
+                net_listen: vec!["127.0.0.1:8080".to_owned()],
             },
             frames: Some(Frames {
                 function: "frame".to_owned(),
