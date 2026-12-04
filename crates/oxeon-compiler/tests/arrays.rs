@@ -373,3 +373,44 @@ fn long_array_exhaustiveness() {
         ["non-exhaustive patterns: `[2..=u8::MAX, ..]` not covered"]
     );
 }
+
+/// `Default` for arrays (`[T; N]`, nested, long, by `<[T; N] as Default>`
+/// too), `[CONST; N]` of a type that isn't `Copy` (each element the
+/// constant made again), and `cmp`/`partial_cmp` on arrays. None of them
+/// compiled. Also Rust, printing what rustc's build prints.
+#[test]
+fn array_defaults_constants_and_ordering() {
+    let out = run(r#"
+const EMPTY: String = String::new();
+const NONE: Option<Vec<u8>> = None;
+
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Cell {
+    n: u8,
+    tag: String,
+}
+
+fn main() {
+    let a: [u8; 4] = Default::default();
+    let s: [String; 3] = Default::default();
+    let b = <[bool; 2] as Default>::default();
+    let nested: [[u16; 2]; 3] = Default::default();
+    let cells: [Cell; 20] = Default::default();
+    println!("{:?} {:?} {:?} {:?} {}", a, s, b, nested, cells[19] == Cell::default());
+    let mut names = [EMPTY; 3];
+    names[1].push_str("bee");
+    names[2] = String::from("sea");
+    let mut lists = [NONE; 18];
+    lists[0] = Some(vec![1]);
+    lists[17].get_or_insert_with(Vec::new).push(9);
+    println!("{:?} {:?} {:?} {}", names, lists[0], lists[17], lists[5].is_none());
+    let x = [1, 2, 3];
+    let y = [1, 3, 0];
+    println!("{:?} {:?} {:?}", x.cmp(&y), y.partial_cmp(&x), x.cmp(&x));
+}
+"#);
+    assert_eq!(
+        out,
+        "[0, 0, 0, 0] [\"\", \"\", \"\"] [false, false] [[0, 0], [0, 0], [0, 0]] true\n[\"\", \"bee\", \"sea\"] Some([1]) Some([9]) true\nLess Some(Greater) Equal\n"
+    );
+}

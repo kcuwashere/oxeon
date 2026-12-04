@@ -325,7 +325,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] `to_string()` on a `&dyn Display` (`d.to_string()`, `ToString::to_string(d)`), and `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
-- [ ] `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, `Default` for arrays, and arrays' own methods (`map`, `each_ref`, `partial_cmp`)
+- [x] `[CONST; N]` of a type that isn't `Copy` (the constant made again for each element), `Default` for arrays, and `cmp`/`partial_cmp` on arrays
+- [ ] `std::array::from_fn`, and arrays' own `map` and `each_ref`
 
 ## M9: Modular compiler
 
