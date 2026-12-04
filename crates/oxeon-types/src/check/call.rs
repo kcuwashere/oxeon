@@ -28,12 +28,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
         };
         // Each call has its own type arguments; `f::<T>` gives the last ones.
         let map = self.instantiate(&generics);
-        if let (Some(st), Some(first)) = (explicit_self, generics.first())
+        if let Some(first) = generics.first()
             && self.t.res.def(*first).kind == DefKind::Trait
         {
-            let v = map[first].clone();
-            self.unify(&v, &st);
-            // Then the trait's own parameters.
+            if let Some(st) = explicit_self {
+                let v = map[first].clone();
+                self.unify(&v, &st);
+            }
+            // Then the trait's own parameters (`AsRef::<str>::as_ref(&s)`
+            // gives them without `Self`, which the arguments decide).
             for (g, t) in generics[1..].iter().zip(&explicit_trait_args) {
                 let v = map[g].clone();
                 self.unify(&v, t);

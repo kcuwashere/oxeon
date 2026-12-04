@@ -323,11 +323,13 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Mods refused the OS layer by the compiler and the plugin, as the runtime refuses it: `Target::Mod` (the plugin's mods, `[package] kind = "mod"`, and in the language server a file with a game's bindings); naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, standard input and output or the clocks is an error where it's named, and a mod's module that still imports the OS is refused
 - [x] `dyn Display` and `dyn Debug` of anything that prints (numbers, text, `Vec`s, types with their own `fmt`; `Vec<Box<dyn Display>>`), with the placeholder's width, and their `to_string()`; `eq`, `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`)
 - [x] `as` casts to a `dyn` type (`&p as &dyn Shape`, `Box::new(p) as Box<dyn Shape>`), as the coercion they write
+- [x] Trait methods by path through a type (`P::clone(&p)` with `#[derive(Clone)]`, `String::clone`, `u8::eq`, `Option::<u8>::eq`, `u64::cmp(&5, &x)`) and with the trait's argument written (`Into::<u64>::into(x)`, `TryInto::<u8>::try_into(x)`, `AsRef::<str>::as_ref(&s)`, whose result was unknown, so a borrowed temporary looked used after its statement)
 - [x] The OS layer left out of completions in mods, from the compiler's list of what mods are refused: `std::` in a mod doesn't offer `fs`, `env`, `net`, `thread` or `process`, nor `path.exists()` after a dot
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 - [x] `[CONST; N]` of a type that isn't `Copy` (the constant made again for each element), `Default` for arrays, and `cmp`/`partial_cmp` on arrays
 - [ ] `std::array::from_fn`, and arrays' own `map` and `each_ref`
+- [ ] `max`, `min` and `clamp` on types that derive or implement `Ord` (`p.max(q)`, `P::max(p, q)`)
 
 ## M9: Modular compiler
 
