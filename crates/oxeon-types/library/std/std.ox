@@ -3675,7 +3675,7 @@ pub mod std {
             /// Sets the value, if it isn't set; else gives `value` back.
             pub fn set(&self, value: T) -> Result<(), T> {
                 let mut given = Some(value);
-                let slot = self.slot();
+                let mut slot = self.slot();
                 self.once.call_once(|| *slot = given.take());
                 match given {
                     Some(v) => Err(v),
@@ -3684,7 +3684,7 @@ pub mod std {
             }
             /// The value, set first by `f` if it isn't.
             pub fn get_or_init<F: FnOnce() -> T>(&self, f: F) -> &T {
-                let slot = self.slot();
+                let mut slot = self.slot();
                 self.once.call_once(|| *slot = Some(f()));
                 self.value.as_ref().expect("a OnceLock's value, once set")
             }
