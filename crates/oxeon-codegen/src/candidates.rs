@@ -44,6 +44,8 @@ pub(crate) struct Candidate<'a> {
     pub(crate) item: Option<&'a ast::FnItem>,
     /// For a closure body: the closure's id.
     pub(crate) closure: Option<u32>,
+    /// A `static`'s initializer (`def`).
+    pub(crate) static_init: bool,
     /// Including `self` (and a closure's environment).
     pub(crate) params: Vec<(DefId, ParamRepr)>,
     pub(crate) param_tys: Vec<Ty>,
@@ -503,6 +505,7 @@ pub(crate) fn candidate<'a>(
         export_name: format!("{prefix}{}", f.sig.name.name),
         item: Some(f),
         closure: None,
+        static_init: false,
         params,
         param_tys,
         ret,

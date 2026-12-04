@@ -176,6 +176,26 @@ pub fn build_fallible_system(
     Ok(b.finish(Operand::unit(), &Ty::Unit, params.len()))
 }
 
+/// Lowers the initializer of the `static` `def` as a function of no
+/// parameters that returns its value.
+pub fn build_static(cx: &Context, def: DefId) -> Result<Body> {
+    let value = *cx
+        .consts
+        .get(&def)
+        .ok_or("uses a `static` without a value")?;
+    let subst = HashMap::default();
+    let ty = cx
+        .types
+        .expr_types
+        .get(&value.span)
+        .cloned()
+        .ok_or("uses a `static` whose type isn't known")?;
+    let ty = cx.types.normalize(&ty);
+    let mut b = Builder::new(cx, ty.clone(), &subst);
+    let v = b.expr(value)?;
+    Ok(b.finish(v, &ty, 0))
+}
+
 /// Lowers the body of the closure with this id as a function: its first
 /// parameter is the closure value (its captures, by value), then the
 /// closure's own parameters.
@@ -304,6 +324,14 @@ pub fn collect_consts<'a>(
             ast::ItemKind::Const(c) => {
                 if let (Some(name), Some(value)) = (&c.name, &c.value)
                     && let Some(def) = def_named(res, name)
+                {
+                    out.insert(def, value);
+                }
+            }
+            // A `static`'s initializer, which its first use runs.
+            ast::ItemKind::Static(s) => {
+                if let Some(value) = &s.value
+                    && let Some(def) = def_named(res, &s.name)
                 {
                     out.insert(def, value);
                 }

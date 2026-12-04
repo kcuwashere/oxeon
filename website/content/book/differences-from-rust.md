@@ -39,7 +39,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 - **Closures are returned** as `impl Fn(..)` or `Box<dyn Fn(..)>`, and called straight from the call (`make_adder(2)(3)`).
 - **No `macro_rules!`**, `async` or `.await`.
-- **No `static` items.** `const` works.
+- **`static`s are set on first use**, rather than when the program is built; nothing can tell the difference, as a `static`'s initializer is constant. Under the arena (a mod's call, a frame of a frame loop) they're set again after each, as what they held is freed. There's no `static mut`.
 
 ## Panics
 

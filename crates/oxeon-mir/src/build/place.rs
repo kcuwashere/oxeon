@@ -24,6 +24,10 @@ impl Builder<'_> {
                     if let Some(place) = self.captured.get(&def) {
                         return Ok(place.clone());
                     }
+                    if self.res.def(def).kind == DefKind::Static {
+                        let ty = self.ty(e)?;
+                        return Ok(self.static_place(def, ty));
+                    }
                 }
                 Err("assigns to something other than a variable".to_owned())
             }
@@ -171,9 +175,11 @@ impl Builder<'_> {
     /// The place for `e`, or a temporary holding its value.
     pub(super) fn place_or_temp(&mut self, e: &ast::Expr) -> Result<Place> {
         let is_place = match &e.kind {
-            ExprKind::Path(path) => self
-                .path_def(path)
-                .is_some_and(|d| self.vars.contains_key(&d) || self.captured.contains_key(&d)),
+            ExprKind::Path(path) => self.path_def(path).is_some_and(|d| {
+                self.vars.contains_key(&d)
+                    || self.captured.contains_key(&d)
+                    || self.res.def(d).kind == DefKind::Static
+            }),
             ExprKind::Paren(inner) => return self.place_or_temp(inner),
             ExprKind::Field { .. }
             | ExprKind::Index { .. }
@@ -328,6 +334,30 @@ impl Builder<'_> {
             StatementKind::View,
         );
         Ok(Operand::Copy(Place::local(r)))
+    }
+
+    /// The place of the `static` `def` (of type `ty`): behind the reference
+    /// to it [`Intrinsic::Static`] gives, so it can't be moved out of or
+    /// changed but through what it holds (`NEXT.fetch_add(1, ..)`), as in
+    /// Rust.
+    pub(super) fn static_place(&mut self, def: DefId, ty: Ty) -> Place {
+        // Named for the borrow checker's errors (`cannot move out of
+        // `NAMES``): see `borrowck`'s `describe`.
+        let name = format!("static {}", self.res.def(def).name);
+        let r = self.new_local_unscoped(Ty::Ref(false, Box::new(ty)), Some(name));
+        // (Set at each use, a loop's too: not a `let` binding.)
+        self.locals[r.index()].mutable = true;
+        let target = self.new_block();
+        self.terminate(Terminator::Intrinsic {
+            kind: crate::Intrinsic::Static(def),
+            args: Vec::new(),
+            dest: Place::local(r),
+            target,
+        });
+        self.current = target;
+        let mut place = Place::local(r);
+        place.projection.push(Projection::Deref);
+        place
     }
 
     /// A `Vec` of the `len` elements at `ptr` that doesn't own them: its

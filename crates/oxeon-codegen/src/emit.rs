@@ -75,6 +75,10 @@ pub(crate) const ALLOC_FN: u32 = IMPORT_BASE - 3;
 /// In a threads module, the lowest address this instance's stack may
 /// reach (`oxeon_stack_limit`): its frames are checked against it.
 pub(crate) const STACK_LIMIT: u32 = 7;
+/// In a module without threads, the current run of its `static`s
+/// (`oxeon_statics_epoch`): one whose state word differs is initialized
+/// again on its next use.
+pub(crate) const STATICS_EPOCH: u32 = 7;
 
 /// How a MIR local is stored.
 #[derive(Clone)]

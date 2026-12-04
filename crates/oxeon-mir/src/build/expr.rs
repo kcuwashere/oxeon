@@ -1455,6 +1455,12 @@ impl Builder<'_> {
                     .ok_or("uses a variable it can't store")?;
                 Ok(Operand::Copy(Place::local(local)))
             }
+            // A `static`'s value: read from its place (a `Copy` one; anything
+            // else would move out of it, which the borrow checker refuses).
+            DefKind::Static => {
+                let place = self.static_place(def, ty.clone());
+                Ok(Operand::Copy(place))
+            }
             DefKind::Const | DefKind::AssocConst => {
                 let value = *self
                     .consts

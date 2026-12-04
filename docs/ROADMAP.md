@@ -256,7 +256,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Shared memory, atomics and a stack per thread in code generation (a mode the runtime turns on for programs that spawn); `std::sync::atomic`
 - [x] `std::thread::spawn`, `join`, `Builder` and `scope`; `Arc` with atomic counts and `Mutex` with poisoning, behind a `threads = N` grant; an error for deadlocks
 - [x] `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels
-- [ ] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address
+- [x] `static`s with interior mutability (`static NEXT: AtomicUsize`, `static M: Mutex<..>`): a `static` kept in memory, at one address, set by its initializer on first use (by one thread, the others waiting), and again after the host resets the heap (a mod's call, a frame)
+- [ ] `static mut` (with `unsafe`)
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 
@@ -308,6 +309,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] 128-bit arithmetic inline rather than as calls (a `u128` multiply-add took 60 ns, 23 times a `u64`'s; now 9.8 ns): `+ - * & | ^ << >> ! -x`, comparisons and casts between integers; division stays a call
 - [x] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`), in `Option`s and tuples too
 - [x] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`), a `String`, and `array.into()`
+- [ ] `HashMap::from`, `BTreeMap::from` and `HashSet::from` an array (`HashMap::from([(1, "a")])`)
 - [ ] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`; `*` first works)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)

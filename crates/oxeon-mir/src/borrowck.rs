@@ -343,6 +343,17 @@ impl Checker<'_> {
         let Some(name) = &self.body.locals[place.local.index()].name else {
             return "value".to_owned();
         };
+        // A `static` is behind the reference its use takes: `*static X`
+        // is `X`.
+        if let Some(name) = name.strip_prefix("static ") {
+            let mut text = name.to_owned();
+            for p in place.projection.iter().skip(1) {
+                if let Projection::Field { name, .. } = p {
+                    text = format!("{text}.{name}");
+                }
+            }
+            return text;
+        }
         // Captured variables in a closure body are `env.N`: name them.
         let mut text = name.clone();
         for (i, p) in place.projection.iter().enumerate() {

@@ -24,7 +24,9 @@ pub mod passes;
 mod pretty;
 
 pub use adt::AdtTable;
-pub use build::{build, build_closure, build_fallible_system, build_fn, collect_consts};
+pub use build::{
+    build, build_closure, build_fallible_system, build_fn, build_static, collect_consts,
+};
 
 use oxeon_types::fast::HashMap;
 
@@ -661,6 +663,9 @@ pub enum Intrinsic {
     Wait,
     /// Wakes threads waiting at an address (`oxeon.notify`).
     Notify,
+    /// A reference to a `static` (no arguments): its value has a place of
+    /// its own in memory, set by its initializer the first time it's used.
+    Static(DefId),
     /// Whether a panic is unwinding.
     Panicking,
     /// Something the file doesn't define (a name from the game, a method

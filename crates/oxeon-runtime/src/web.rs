@@ -441,6 +441,18 @@ impl ModInstance {
         }
     }
 
+    /// Starts the module's heap again at `heap`, freeing everything it
+    /// held (the arena between a mod's calls, or a program's frames), and
+    /// with it its `static`s: their next use sets them again
+    /// (`oxeon_statics_epoch` moves on, never to 0, which is "never set").
+    pub fn reset_heap(&mut self, heap: i32) {
+        self.set_global_i32("oxeon_heap", heap);
+        if let Some(epoch) = self.global_i32("oxeon_statics_epoch") {
+            let next = epoch.wrapping_add(1);
+            self.set_global_i32("oxeon_statics_epoch", if next == 0 { 1 } else { next });
+        }
+    }
+
     /// The value of an exported `i32` global, if the module has one.
     pub fn global_i32(&mut self, name: &str) -> Option<i32> {
         self.global(name)?.value().as_f64().map(|v| v as i32)
