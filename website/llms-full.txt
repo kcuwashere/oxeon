@@ -2697,6 +2697,7 @@ Merged, not yet released:
 - `std::sync::Mutex` (with poisoning, `try_lock`, `into_inner`), and `Arc` with atomic counts.
 - Executables' payload format 8 carries the `threads` grant, which `oxeon inspect` shows.
 - `{:?}` of a `Box<dyn Any>` prints `Any { .. }`, as Rust's, so `join().unwrap()` on a thread that may panic compiles.
+- A `&Arc<T>`, `&Rc<T>` or `&Box<T>` passed where a generic function takes `&P<T>` (a struct whose arguments are still to be inferred) is dereferenced, as in Rust: the function was given the smart pointer itself, and read it as the value.
 - `std::sync`: `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier`, and `mpsc` channels (`channel`, `sync_channel`, `Sender`, `SyncSender`, `Receiver` with `recv`, `try_recv`, `recv_timeout`, `iter`), as Rust's.
 - `Mutex` spins briefly before it sleeps, and `Condvar` notifies through the host only when a thread waits: four threads contending for a lock take 167 ns a lock (was 230 ns).
 - A threaded program whose `main` waits for good before any thread could wake it is reported as a deadlock.
