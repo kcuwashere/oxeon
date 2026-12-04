@@ -96,7 +96,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `&dyn Trait`: fat pointers (data pointer, method table index) and `call_indirect` through a function table; object-safety checked
 - [x] A heap: a bump allocator over a per-call arena, with a memory limit
 - [x] `Vec<T>` (written in Oxeon on memory intrinsics): `push`, `pop`, `get`, `get_mut`, `first`, `last`, `len`, `is_empty`, `capacity`, `clear`, `with_capacity`, `v[i]` (bounds-checked), `for x in &v` / `&mut v`; lists of trait objects as `Vec<&dyn Trait>`
-- [x] `vec![a, b]` and `vec![x; n]` (`x` must be `Copy`; a size too large to address traps)
+- [x] `vec![a, b]` and `vec![x; n]` (`x` is cloned, as in Rust; a size too large to address traps)
 - [x] The prelude's functions are type-checked as the program uses them (`check_with`): its own functions, then what they name, the methods code generation calls on the types its values have, and the impls of the trait methods it calls for those types
 - [x] Cache the parsed prelude across compiles (parsed once per host prelude, at a place past the program; a small mod's compile from about 10 ms to 6.5 ms)
 - [x] Cache the resolved prelude too (the library resolved and checked once per process, M9)

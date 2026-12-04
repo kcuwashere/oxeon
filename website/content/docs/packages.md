@@ -24,7 +24,7 @@ In the package, or any folder inside it:
 
 ```sh
 oxeon run      # compile src/main.ox and call `main` in the sandbox
-oxeon check    # report errors, without writing anything
+oxeon check    # report errors (in the tests too), without writing anything
 oxeon build    # write target/asteroids, a standalone executable
 oxeon fmt      # format every .ox file in src/ (--check to only list them)
 ```

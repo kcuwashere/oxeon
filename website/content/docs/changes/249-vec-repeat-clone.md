@@ -1,0 +1,2 @@
+- `vec![value; n]` clones the value, as in Rust, so it works for `String`s, lists and any type that's `Clone` (`vec![String::new(); n]`, `vec![vec![0; w]; h]`), not only `Copy` ones: `n - 1` clones, then the value itself. A type that isn't `Clone` is E0277. `[value; n]` still needs `Copy`.
+- Generic code that clones (`T::clone`) calls a type's own `impl Clone`, instead of copying the value.

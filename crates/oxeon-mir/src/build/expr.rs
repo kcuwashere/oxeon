@@ -1523,6 +1523,21 @@ impl Builder<'_> {
         Ok(Operand::Copy(Place::local(result)))
     }
 
+    /// Whether values of `ty` are certainly `Copy`, as `vec![value; n]`
+    /// copies them (a type parameter isn't known to be).
+    fn plainly_copy(&self, ty: &Ty) -> bool {
+        match ty {
+            Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit => true,
+            Ty::Ref(mutable, _) => !mutable,
+            Ty::Tuple(ts) => ts.iter().all(|t| self.plainly_copy(t)),
+            Ty::Array(t, _) => self.plainly_copy(t),
+            Ty::Adt(d, args) => {
+                self.res.copy_types.contains(d) && args.iter().all(|t| self.plainly_copy(t))
+            }
+            _ => false,
+        }
+    }
+
     pub(super) fn vec_macro(&mut self, e: &ast::Expr, args: &ast::MacroArgs) -> Result<Operand> {
         let vec_ty = self.ty(e)?;
         let Ty::Adt(vec_def, targs) = &vec_ty else {
@@ -1538,6 +1553,7 @@ impl Builder<'_> {
                 .ok_or_else(|| format!("builds a `Vec`, but `Vec::{name}` is missing"))
         };
         let (with_capacity, push) = (method("with_capacity")?, method("push")?);
+        let from_elem = method("__from_elem");
         let usize_ty = Ty::Int(IntTy::Usize);
         let v = self.temp(vec_ty.clone());
         let push_value = |b: &mut Self, value: Operand| {
@@ -1560,6 +1576,19 @@ impl Builder<'_> {
             }
             ast::MacroArgs::Format(_) => unreachable!("lowered by `log_macro`"),
             ast::MacroArgs::Matches { .. } => unreachable!("lowered by `matches_macro`"),
+            // `vec![value; n]` of a type that isn't plainly `Copy`: the
+            // library's `Vec::__from_elem`, which clones it as Rust does.
+            ast::MacroArgs::Repeat { value, count } if !self.plainly_copy(&elem) => {
+                let value = self.expr(value)?;
+                let count = self.expr(count)?;
+                let made = self.call_with(
+                    from_elem?,
+                    vec![elem.clone()],
+                    vec![value, count],
+                    vec_ty.clone(),
+                );
+                self.assign(Place::local(v), Rvalue::Use(made));
+            }
             ast::MacroArgs::Repeat { value, count } => {
                 let value = self.expr(value)?;
                 let x = self.temp(elem.clone());

@@ -370,7 +370,7 @@ fn oxeon() -> ExitCode {
         }
         Command::Check { .. } => {
             let program = load(file);
-            match oxeon_compiler::compile_program_with(&program, "", &options(&[])) {
+            match oxeon_compiler::check_program_with(&program, "", &options(&[])) {
                 Ok(compiled) => report_program(&program, &compiled.warnings),
                 Err(errors) => report_program(&program, &errors),
             }

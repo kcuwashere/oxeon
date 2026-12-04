@@ -445,7 +445,7 @@ In the package, or any folder inside it:
 
 ```sh
 oxeon run      # compile src/main.ox and call `main` in the sandbox
-oxeon check    # report errors, without writing anything
+oxeon check    # report errors (in the tests too), without writing anything
 oxeon build    # write target/asteroids, a standalone executable
 oxeon fmt      # format every .ox file in src/ (--check to only list them)
 ```
@@ -1340,13 +1340,13 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 186 everyday uses of Rust's standard library, **184 work** today. The test suite checks each one, so this table is always current:
+Of 187 everyday uses of Rust's standard library, **185 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 7 of 7 |
-| `Vec` and slices | 29 of 30 |
+| `Vec` and slices | 30 of 31 |
 | `str` | 18 of 18 |
 | `String` | 13 of 13 |
 | `char` | 6 of 6 |
@@ -2641,6 +2641,12 @@ Merged, not yet released:
 - Reading is about 50 times faster: `read_to_end` (and so `fs::read`, `read_to_string` and `fs::read_to_string`) reads straight into the list's own room, in chunks that grow to 1 MiB, and files and connections read and write straight from the program's buffer instead of copying it byte by byte. A 4 MB file reads at about 900 MB/s, from 17 MB/s.
 - `oxeon test` compiles a package's library without its `#[cfg(test)]` items when it tests the package's program, as Cargo does: a library test that doesn't compile is noted once, not again under an inner name (`__oxeon_crates::..`).
 - `let A | B = ..` is an error, as in Rust: a `let`'s or-pattern goes in parentheses (`let (A | B) = ..`).
+- `vec![value; n]` clones the value, as in Rust, so it works for `String`s, lists and any type that's `Clone` (`vec![String::new(); n]`, `vec![vec![0; w]; h]`), not only `Copy` ones: `n - 1` clones, then the value itself. A type that isn't `Clone` is E0277. `[value; n]` still needs `Copy`.
+- Generic code that clones (`T::clone`) calls a type's own `impl Clone`, instead of copying the value.
+- `v[w[0]] = x` only reads `w`: an index was borrowed mutably along with the place it picks, so `w` had to be `mut` and couldn't be behind a `&`.
+- `oxeon check` checks the `#[cfg(test)]` code and the `#[test]` functions too, as `cargo check --all-targets` does, for a file or a package.
+- A test that can't be one (`fn t(x: i32)`) no longer hides the program's other errors: they're reported with it.
+- A trait's method can be called on a tuple directly (`("localhost", 8080).describe()` with `impl Describe for (&str, u16)`), and its literals take the impl's types, as in Rust. A method a tuple doesn't have is an error (E0599) instead of a note that the function isn't compiled.
 - **`std::net::TcpListener`** for programs: `bind`, `accept`, `incoming` and `local_addr`, as in Rust, where the sandbox lists (`net = { listen = ["127.0.0.1:8080", "0.0.0.0:*"] }`, or `oxeon run --net-listen HOST:PORT`). Elsewhere is `PermissionDenied`; a program that listens without a `listen` grant is refused before it runs. `oxeon inspect` shows the grant.
 - `Read` and `Write` for `&mut R`, as in Rust (`BufReader::new(&mut stream)`).
 
@@ -4511,7 +4517,7 @@ fn main() {
 true
 ```
 
-`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` copies of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`, and the methods that change a list, below.
+`vec![a, b, c]` makes a list of those values, and `vec![x; n]` one of `n` clones of `x`. `v[i]` reads an element, and `v.get(i)` returns an `Option` instead. Also: `first`, `last`, `is_empty`, `clear`, `with_capacity`, `capacity`, `get_mut`, and the methods that change a list, below.
 
 Reading an element that isn't there panics: the program stops, saying why and where, as a Rust program does:
 

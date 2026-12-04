@@ -551,6 +551,44 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let owner = self.t.res.dyn_owners.get(&tr)?;
                         self.t.method(*owner, &method.name)
                     }),
+                    // `(1, 2).describe()` with `impl Describe for (i32,
+                    // i32)`: the impl for that tuple, or the only one for
+                    // tuples as long that has the method (its types then
+                    // say what the tuple's literals are).
+                    Ty::Tuple(ref ts) => {
+                        let deep = self.deep(&base);
+                        let with = |exact: bool| {
+                            let found: Vec<DefId> = self
+                                .t
+                                .trait_impls
+                                .iter()
+                                .filter(|i| match &i.self_ty {
+                                    Ty::Tuple(its) if its.len() == ts.len() => {
+                                        !exact || {
+                                            let mut map = HashMap::default();
+                                            match_ty(&i.self_ty, &deep, &mut map)
+                                        }
+                                    }
+                                    _ => false,
+                                })
+                                .filter_map(|i| {
+                                    i.methods
+                                        .iter()
+                                        .find(|(n, _)| *n == method.name)
+                                        .map(|(_, d)| *d)
+                                })
+                                .collect();
+                            found
+                        };
+                        let exact = with(true);
+                        match exact.first() {
+                            Some(m) => Some(*m),
+                            None => match with(false).as_slice() {
+                                [only] => Some(*only),
+                                _ => None,
+                            },
+                        }
+                    }
                     // `x.count_ones()`: the prelude's `impl u32 { .. }`.
                     Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Str => self
                         .t
@@ -799,6 +837,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 ));
                             }
                             self.diagnostics.push(d);
+                        } else if let Ty::Tuple(ts) = &base
+                            && self.t.vec_def.is_some()
+                            && !ts.iter().any(|t| {
+                                matches!(self.deep(t), Ty::FnDef(..) | Ty::FnPtr(..) | Ty::Tuple(_))
+                            })
+                        {
+                            // A tuple's methods are its traits' impls (a
+                            // tuple of systems' `chain`, `before`, .. are
+                            // Bevy's, not modeled: no error for those).
+                            self.diagnostics.push(
+                                Diagnostic::error(
+                                    format!(
+                                        "no method named `{}` found for `{}`",
+                                        method.name,
+                                        base.display(self.t.res)
+                                    ),
+                                    method.span,
+                                )
+                                .with_code("E0599"),
+                            );
                         }
                         for a in args {
                             self.expr(a);

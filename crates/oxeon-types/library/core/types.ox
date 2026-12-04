@@ -361,6 +361,16 @@ impl<T> Vec<T> {
     pub fn __set_len(&mut self, len: usize) { self.len = len; }
     /// An empty list.
     pub fn new() -> Vec<T> { Vec { ptr: 0, len: 0, cap: 0 } }
+    /// `vec![elem; n]` of a type that isn't `Copy`: `n - 1` clones of
+    /// `elem`, then `elem` itself (and none, dropping it, for 0), as Rust's.
+    pub fn __from_elem(elem: T, n: usize) -> Vec<T> where T: Clone {
+        let mut v = Vec::with_capacity(n);
+        if n == 0 { return v; }
+        let mut i = 1;
+        while i < n { v.push(elem.clone()); i += 1; }
+        v.push(elem);
+        v
+    }
     /// An empty list with room for `capacity` elements.
     pub fn with_capacity(capacity: usize) -> Vec<T> {
         if capacity == 0 { return Vec::new(); }
