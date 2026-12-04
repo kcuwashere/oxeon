@@ -12,14 +12,22 @@ use oxeon_syntax::ast::{Expr, ExprKind};
 use oxeon_syntax::visit::{self, Visitor};
 use oxeon_types::{Def, DefId};
 
-/// Calls through a path, with their callee definitions.
+/// Calls through a path, with their callee definitions: those that overlap
+/// `start..=end` (looking a callee up isn't cheap, and the prelude has
+/// thousands of calls).
 struct Calls<'r> {
     analysis: &'r Analysis<'r>,
+    start: u32,
+    end: u32,
     found: Vec<(Span, Span, DefId, Vec<Span>)>, // (call, callee, def, arg spans)
 }
 
 impl Visitor for Calls<'_> {
     fn visit_expr(&mut self, expr: &Expr) {
+        // What's inside an expression is inside its span.
+        if expr.span.end < self.start || expr.span.start > self.end {
+            return;
+        }
         if let ExprKind::Call { func, args } = &expr.kind
             && let ExprKind::Path(path) = &func.kind
             && let Some(last) = path.segments.last()
@@ -36,9 +44,15 @@ impl Visitor for Calls<'_> {
     }
 }
 
-fn calls<'r>(analysis: &'r Analysis<'r>) -> Vec<(Span, Span, DefId, Vec<Span>)> {
+fn calls<'r>(
+    analysis: &'r Analysis<'r>,
+    start: u32,
+    end: u32,
+) -> Vec<(Span, Span, DefId, Vec<Span>)> {
     let mut v = Calls {
         analysis,
+        start,
+        end,
         found: Vec::new(),
     };
     v.visit_file(&analysis.parse.file);
@@ -53,7 +67,7 @@ impl Analysis<'_> {
     pub fn signature_help(&self, position: Position) -> Option<SignatureHelp> {
         let offset = self.index.offset(position);
         // The innermost call whose parentheses contain the cursor.
-        let (_, callee, id, _) = calls(self)
+        let (_, callee, id, _) = calls(self, offset, offset)
             .into_iter()
             .filter(|(call, callee, _, _)| callee.end < offset && offset <= call.end)
             .min_by_key(|(call, ..)| call.len())?;
@@ -127,10 +141,7 @@ impl Analysis<'_> {
         // The prelude, analyzed after the document, gets no hints.
         let end = end.min(self.doc_start + self.doc_len);
         let mut hints = self.type_hints(start, end);
-        for (call, _, id, args) in calls(self) {
-            if call.end < start || call.start > end {
-                continue;
-            }
+        for (_, _, id, args) in calls(self, start, end) {
             let def = self.resolution.def(id);
             for (param, arg) in def.params.iter().zip(&args) {
                 let Some(name) = &param.name else { continue };

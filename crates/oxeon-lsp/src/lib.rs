@@ -27,8 +27,10 @@ mod signature;
 mod symbols;
 mod workspace;
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::error::Error;
+use std::rc::Rc;
 
 use line_index::LineIndex;
 use lsp_server::{Connection, ExtractError, Message, Notification, Request, Response};
@@ -44,10 +46,16 @@ use lsp_types::{
     Diagnostic, DiagnosticSeverity, DocumentSymbolResponse, PublishDiagnosticsParams,
     ServerCapabilities, ServerInfo, Uri,
 };
-use navigation::Analysis;
+use navigation::{Analysis, Analyzed};
 use oxeon_diagnostics::Severity;
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
+
+/// How many times this process has analyzed a text (parsed, resolved,
+/// type-checked and borrow-checked it): for tests that an edit costs one.
+pub fn analyses_run() -> usize {
+    navigation::ANALYSES.load(std::sync::atomic::Ordering::Relaxed)
+}
 
 /// Custom request returning the parsed syntax tree of a document as text.
 pub enum SyntaxTreeRequest {}
@@ -192,6 +200,8 @@ pub struct LanguageServer {
     manifests: HashMap<Uri, String>,
     /// Bindings from [`SetBindings`], used instead of a bindings file.
     bindings: Option<String>,
+    /// The texts analyzed last.
+    analyses: Analyses,
     /// Messages to send, gathered while handling one.
     outbox: Vec<Message>,
 }
@@ -234,17 +244,28 @@ impl Document {
         self.full = format!("{}\n{}", self.text, prelude_for(uri, bindings));
     }
 
-    fn analysis(&self) -> Analysis<'_> {
+    /// Its analysis: `analyses`' of the same text, if it has one.
+    fn analysis(&self, analyses: &Analyses) -> Analysis<'_> {
         match &self.view {
-            Some(v) => Analysis::in_program(
+            Some(v) => Analysis::of(
+                analyses.of(&v.full, v.own_len, &v.experimental),
                 &v.full,
                 v.start,
                 self.text.len() as u32,
                 v.own_len,
                 v.files.clone(),
-                &v.experimental,
             ),
-            None => Analysis::with_prelude(&self.full, self.text.len()),
+            None => {
+                let len = self.text.len() as u32;
+                Analysis::of(
+                    analyses.of(&self.full, len, &[]),
+                    &self.full,
+                    0,
+                    len,
+                    len,
+                    Vec::new(),
+                )
+            }
         }
     }
 
@@ -254,6 +275,52 @@ impl Document {
             Some(v) => (&v.full, v.start),
             None => (&self.full, 0),
         }
+    }
+}
+
+/// The texts analyzed last, and what analyzing each gave: an edit is
+/// analyzed once, however many requests follow it, and the open files of
+/// one program share their program's analysis.
+#[derive(Default)]
+struct Analyses {
+    /// The least recently used first.
+    recent: RefCell<Vec<KeptAnalysis>>,
+}
+
+/// A text [`Analyses`] keeps, and what analyzing it gave.
+struct KeptAnalysis {
+    text: String,
+    /// The program's own length, before the prelude.
+    own_len: u32,
+    experimental: Vec<String>,
+    analyzed: Rc<Analyzed>,
+}
+
+impl Analyses {
+    /// How many texts it keeps: a mod or two open beside a program.
+    const KEPT: usize = 4;
+
+    /// What analyzing `text` gives, analyzed now if it isn't kept.
+    fn of(&self, text: &str, own_len: u32, experimental: &[String]) -> Rc<Analyzed> {
+        let mut recent = self.recent.borrow_mut();
+        let found = recent.iter().position(|k| {
+            k.own_len == own_len && k.experimental.as_slice() == experimental && k.text == text
+        });
+        let entry = match found {
+            Some(i) => recent.remove(i),
+            None => KeptAnalysis {
+                text: text.to_owned(),
+                own_len,
+                experimental: experimental.to_vec(),
+                analyzed: Rc::new(Analyzed::new(text, own_len, experimental)),
+            },
+        };
+        let analyzed = entry.analyzed.clone();
+        recent.push(entry);
+        if recent.len() > Self::KEPT {
+            recent.remove(0);
+        }
+        analyzed
     }
 }
 
@@ -345,6 +412,7 @@ impl LanguageServer {
             documents: HashMap::new(),
             manifests: HashMap::new(),
             bindings: None,
+            analyses: Analyses::default(),
             outbox: Vec::new(),
         }
     }
@@ -429,14 +497,14 @@ impl LanguageServer {
                 let p = params.text_document_position_params;
                 let doc = s.documents.get(&p.text_document.uri)?;
                 let location = doc
-                    .analysis()
+                    .analysis(&s.analyses)
                     .definition(&p.text_document.uri, p.position)?;
                 Some(lsp_types::GotoDefinitionResponse::Scalar(location))
             }),
             References::METHOD => self.respond::<References>(request, |s, params| {
                 let p = params.text_document_position;
                 let doc = s.documents.get(&p.text_document.uri)?;
-                let analysis = doc.analysis();
+                let analysis = doc.analysis(&s.analyses);
                 Some(analysis.references(
                     &p.text_document.uri,
                     p.position,
@@ -447,7 +515,7 @@ impl LanguageServer {
                 self.respond::<DocumentHighlightRequest>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
-                    Some(doc.analysis().highlights(p.position))
+                    Some(doc.analysis(&s.analyses).highlights(p.position))
                 })
             }
             HoverRequest::METHOD => self.respond::<HoverRequest>(request, |s, params| {
@@ -456,7 +524,7 @@ impl LanguageServer {
                     return manifest::hover(text, p.position);
                 }
                 let doc = s.documents.get(&p.text_document.uri)?;
-                doc.analysis().hover(p.position)
+                doc.analysis(&s.analyses).hover(p.position)
             }),
             lsp_types::request::Completion::METHOD => self
                 .respond::<lsp_types::request::Completion>(request, |s, params| {
@@ -476,26 +544,26 @@ impl LanguageServer {
                 self.respond::<lsp_types::request::SignatureHelpRequest>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
-                    doc.analysis().signature_help(p.position)
+                    doc.analysis(&s.analyses).signature_help(p.position)
                 })
             }
             lsp_types::request::PrepareRenameRequest::METHOD => {
                 self.respond::<lsp_types::request::PrepareRenameRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    doc.analysis().prepare_rename(params.position)
+                    doc.analysis(&s.analyses).prepare_rename(params.position)
                 })
             }
             lsp_types::request::Rename::METHOD => self.handle_rename(request),
             lsp_types::request::InlayHintRequest::METHOD => {
                 self.respond::<lsp_types::request::InlayHintRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    Some(doc.analysis().inlay_hints(params.range))
+                    Some(doc.analysis(&s.analyses).inlay_hints(params.range))
                 })
             }
             lsp_types::request::SelectionRangeRequest::METHOD => {
                 self.respond::<lsp_types::request::SelectionRangeRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    let analysis = doc.analysis();
+                    let analysis = doc.analysis(&s.analyses);
                     Some(
                         params
                             .positions
@@ -508,7 +576,7 @@ impl LanguageServer {
             lsp_types::request::CodeActionRequest::METHOD => {
                 self.respond::<lsp_types::request::CodeActionRequest>(request, |s, params| {
                     let doc = s.documents.get(&params.text_document.uri)?;
-                    let analysis = doc.analysis();
+                    let analysis = doc.analysis(&s.analyses);
                     let mut actions =
                         analysis.code_actions(&params.text_document.uri, params.range);
                     actions.extend(import_actions(
@@ -547,7 +615,7 @@ impl LanguageServer {
                     let mut seen = std::collections::HashSet::new();
                     let mut out = Vec::new();
                     for (uri, doc) in &s.documents {
-                        for symbol in doc.analysis().symbols(uri, &params.query) {
+                        for symbol in doc.analysis(&s.analyses).symbols(uri, &params.query) {
                             let key = (symbol.location.uri.to_string(), symbol.location.range);
                             if seen.insert(format!("{key:?}")) {
                                 out.push(symbol);
@@ -562,7 +630,7 @@ impl LanguageServer {
                 self.respond::<lsp_types::request::CallHierarchyPrepare>(request, |s, params| {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
-                    doc.analysis()
+                    doc.analysis(&s.analyses)
                         .prepare_call_hierarchy(&p.text_document.uri, p.position)
                 })
             }
@@ -573,7 +641,7 @@ impl LanguageServer {
                         let item = params.item;
                         let doc = s.document_for(&item.uri)?;
                         Some(
-                            doc.analysis()
+                            doc.analysis(&s.analyses)
                                 .incoming_calls(&item.uri, item.selection_range.start),
                         )
                     },
@@ -586,7 +654,7 @@ impl LanguageServer {
                         let item = params.item;
                         let doc = s.document_for(&item.uri)?;
                         Some(
-                            doc.analysis()
+                            doc.analysis(&s.analyses)
                                 .outgoing_calls(&item.uri, item.selection_range.start),
                         )
                     },
@@ -605,7 +673,7 @@ impl LanguageServer {
                     let p = params.text_document_position_params;
                     let doc = s.documents.get(&p.text_document.uri)?;
                     let locations = doc
-                        .analysis()
+                        .analysis(&s.analyses)
                         .implementations(&p.text_document.uri, p.position);
                     Some(lsp_types::GotoDefinitionResponse::Array(locations))
                 })
@@ -615,7 +683,7 @@ impl LanguageServer {
                     request,
                     |s, params| {
                         let doc = s.documents.get(&params.text_document.uri)?;
-                        let data = semantic_tokens::semantic_tokens(&doc.analysis());
+                        let data = semantic_tokens::semantic_tokens(&doc.analysis(&s.analyses));
                         Some(lsp_types::SemanticTokensResult::Tokens(
                             lsp_types::SemanticTokens {
                                 result_id: None,
@@ -655,10 +723,11 @@ impl LanguageServer {
         let Some(doc) = self.documents.get(&p.text_document.uri) else {
             return Response::new_ok(id, None::<lsp_types::WorkspaceEdit>);
         };
-        match doc
-            .analysis()
-            .rename(&p.text_document.uri, p.position, &params.new_name)
-        {
+        match doc.analysis(&self.analyses).rename(
+            &p.text_document.uri,
+            p.position,
+            &params.new_name,
+        ) {
             Ok(edit) => Response::new_ok(id, edit),
             Err(message) => {
                 Response::new_err(id, lsp_server::ErrorCode::RequestFailed as i32, message)
@@ -857,7 +926,7 @@ impl LanguageServer {
         };
         // Part of a program: every file's problems, to each file.
         if let Some(view) = &doc.view {
-            let analysis = doc.analysis();
+            let analysis = doc.analysis(&self.analyses);
             let codegen = analysis.codegen_diagnostics();
             let all: Vec<&oxeon_diagnostics::Diagnostic> = analysis
                 .own_diagnostics()
@@ -881,7 +950,7 @@ impl LanguageServer {
             }
             return;
         }
-        let analysis = doc.analysis();
+        let analysis = doc.analysis(&self.analyses);
         let codegen = analysis.codegen_diagnostics();
         let diagnostics = analysis
             .diagnostics()

@@ -6,6 +6,8 @@ use lsp_types::{
     DocumentHighlight, DocumentHighlightKind, Hover, HoverContents, Location, MarkupContent,
     MarkupKind, Position, Uri,
 };
+use std::rc::Rc;
+
 use oxeon_syntax::Parse;
 use oxeon_types::{DefId, DefKind, Resolution, TypeckResults};
 
@@ -26,6 +28,21 @@ pub struct Analysis<'a> {
     pub own_len: u32,
     /// The program's other files, for results in them.
     pub files: Vec<ProgramFile>,
+    /// What analyzing `text` gave (shared by the requests on the same
+    /// text: see [`crate::Analyses`]); its fields read as the analysis's.
+    pub analyzed: Rc<Analyzed>,
+    pub index: LineIndex<'a>,
+}
+
+impl std::ops::Deref for Analysis<'_> {
+    type Target = Analyzed;
+    fn deref(&self) -> &Analyzed {
+        &self.analyzed
+    }
+}
+
+/// What analyzing a text gives, for any document in it.
+pub struct Analyzed {
     pub parse: Parse,
     /// Name resolution, plus the field and method uses (`.name`) the type
     /// checker linked, so navigation and rename cover those too.
@@ -35,35 +52,13 @@ pub struct Analysis<'a> {
     pub borrow: Vec<oxeon_diagnostics::Diagnostic>,
     /// Unknown experimental features, and uses of ones it doesn't enable.
     pub features: Vec<oxeon_diagnostics::Diagnostic>,
-    pub index: LineIndex<'a>,
 }
 
-/// Another file of the program a document is in: where it is in the
-/// program's text.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ProgramFile {
-    pub uri: Uri,
-    pub start: u32,
-    pub len: u32,
-}
-
-impl<'a> Analysis<'a> {
-    /// Analyzes `text`, whose first `doc_len` bytes are the document and the
-    /// rest the prelude.
-    pub fn with_prelude(text: &'a str, doc_len: usize) -> Self {
-        Self::in_program(text, 0, doc_len as u32, doc_len as u32, Vec::new(), &[])
-    }
-
-    /// Analyzes a program's `text` (its files, `own_len` bytes, then the
-    /// prelude), for the document at `doc_start`.
-    pub fn in_program(
-        text: &'a str,
-        doc_start: u32,
-        doc_len: u32,
-        own_len: u32,
-        files: Vec<ProgramFile>,
-        experimental: &[String],
-    ) -> Self {
+impl Analyzed {
+    /// Parses, resolves and checks a program's `text`: its files
+    /// (`own_len` bytes), then the prelude.
+    pub fn new(text: &str, own_len: u32, experimental: &[String]) -> Analyzed {
+        ANALYSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let parse = oxeon_syntax::parse(text);
         let mut resolution = oxeon_types::resolve(&parse.file, text);
         let types = oxeon_types::check(&parse.file, &resolution);
@@ -93,17 +88,46 @@ impl<'a> Analysis<'a> {
         resolution
             .references
             .extend(types.member_refs.iter().copied());
+        Analyzed {
+            parse,
+            resolution,
+            types,
+            borrow,
+            features,
+        }
+    }
+}
+
+/// How many texts have been analyzed, in this process ([`crate::analyses_run`]).
+pub(crate) static ANALYSES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Another file of the program a document is in: where it is in the
+/// program's text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProgramFile {
+    pub uri: Uri,
+    pub start: u32,
+    pub len: u32,
+}
+
+impl<'a> Analysis<'a> {
+    /// The analysis of the document at `doc_start` in `text`, from what
+    /// analyzing `text` gave.
+    pub fn of(
+        analyzed: Rc<Analyzed>,
+        text: &'a str,
+        doc_start: u32,
+        doc_len: u32,
+        own_len: u32,
+        files: Vec<ProgramFile>,
+    ) -> Self {
         Self {
             text,
             doc_start,
             doc_len,
             own_len,
             files,
-            parse,
-            resolution,
-            types,
-            borrow,
-            features,
+            analyzed,
             index: LineIndex::window(text, doc_start, doc_len),
         }
     }

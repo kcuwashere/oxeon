@@ -2707,6 +2707,7 @@ Merged, not yet released:
 - `TcpStream::try_clone`.
 - `std::net::UdpSocket`: `bind`, `send_to`, `recv_from`, `peek_from`, `connect`, `send`, `recv`, `peek`, the timeouts, `set_nonblocking`, `set_broadcast`, `set_ttl`, `local_addr`, `peer_addr` and `try_clone`. Binding needs `net`'s `listen` grant and sending its `connect` grant, except to an address the socket has received from, so a UDP server answers its clients with `listen` alone.
 - `TcpStream::peer_addr`, `local_addr` and `TcpListener::accept` no longer read an address the host didn't write when they fail.
+- The language server analyzes a text once, however many requests ask about it: an edit used to be parsed, resolved and checked again for each of the requests an editor sends after it, and once for each open file of the same package. Inlay hints look up only the calls in the range they're asked for. An edit and the requests after it take about 75 ms, where they took 560 ms in a mod and 1 s in a package of two open files.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
