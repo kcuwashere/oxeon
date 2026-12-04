@@ -44,6 +44,29 @@ fn errors(src: &str) -> Vec<String> {
         .collect()
 }
 
+/// A generic function as a `fn` pointer takes its type arguments from the
+/// turbofish (`show::<String>`), also inside generic code (`show::<T>`),
+/// where its arguments say nothing of them.
+#[test]
+fn turbofish_on_a_function_pointer() {
+    let out = run(r#"
+fn show<T: std::fmt::Debug + Default>(n: usize) {
+    println!("{} {:?}", n, T::default());
+}
+fn pick<T: std::fmt::Debug + Default>() -> fn(usize) {
+    let f: fn(usize) = show::<T>;
+    f
+}
+fn main() {
+    let f = pick::<u8>();
+    f(3);
+    let g: fn(usize) = show::<String>;
+    g(4);
+}
+"#);
+    assert_eq!(out, "3 0\n4 \"\"\n");
+}
+
 #[test]
 fn functions_where_closures_go() {
     let out = run(r#"

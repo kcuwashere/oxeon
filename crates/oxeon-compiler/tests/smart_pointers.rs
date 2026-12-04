@@ -34,6 +34,27 @@ fn run(src: &str) -> String {
     out
 }
 
+/// `#[derive(Clone)]` clones an `Rc` or `Arc` field with its own `clone`
+/// (one more owner), not by copying its address: the copy wasn't counted,
+/// so the value was freed while the clone still pointed to it.
+#[test]
+fn derived_clone_counts_rc_and_arc_fields() {
+    let out = run(r#"
+use std::rc::Rc;
+use std::sync::Arc;
+#[derive(Clone)]
+struct S { r: Rc<i32>, a: Arc<String>, n: u8 }
+fn main() {
+    let s = S { r: Rc::new(1), a: Arc::new(String::from("x")), n: 7 };
+    let t = s.clone();
+    println!("{} {} {}", Rc::strong_count(&t.r), Arc::strong_count(&t.a), t.n);
+    drop(s);
+    println!("{} {} {}", Rc::strong_count(&t.r), t.a, t.r);
+}
+"#);
+    assert_eq!(out, "2 2 7\n1 x 1\n");
+}
+
 /// `*x` through `Deref` and `DerefMut`, and methods through a chain of them (a type to `String` to `str`), with a generic `Debug` that dereferences.
 #[test]
 fn deref_and_deref_mut() {

@@ -90,7 +90,31 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 let callee = std::mem::take(&mut self.callee_path);
                 let ty = self.path_value(path);
                 match ty {
-                    Ty::FnDef(def, _) if !callee => self.fn_item_value(def),
+                    Ty::FnDef(def, _) if !callee => {
+                        let value = self.fn_item_value(def);
+                        // `show::<T>` as a value: its own type arguments
+                        // (the last ones, after its impl's).
+                        let written = match path.segments.last().and_then(|s| s.args.as_ref()) {
+                            Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                                .iter()
+                                .filter_map(|a| match a {
+                                    ast::GenericArg::Type(t) => Some(self.lower(t)),
+                                    _ => None,
+                                })
+                                .collect(),
+                            _ => Vec::new(),
+                        };
+                        if let Ty::FnDef(_, args) = &value
+                            && !written.is_empty()
+                            && written.len() <= args.len()
+                        {
+                            let own = &args[args.len() - written.len()..];
+                            for (v, t) in own.to_vec().iter().zip(&written) {
+                                self.unify(v, t);
+                            }
+                        }
+                        value
+                    }
                     ty => ty,
                 }
             }
