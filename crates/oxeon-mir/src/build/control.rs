@@ -410,9 +410,15 @@ impl Builder<'_> {
         let exit = self.new_block();
         self.goto(header);
         self.current = header;
-        self.cond_chain(cond, exit)?;
+        // What the condition binds is the turn's own: dropped at its end, by
+        // `break` and `continue`, and when a later part of the condition
+        // fails (what it bound so far), as in Rust.
+        let depth = self.drop_scopes.len();
+        self.push_scope();
+        let fail = self.new_block();
+        self.cond_chain(cond, fail)?;
         self.loops.push(LoopScope {
-            depth: self.drop_scopes.len(),
+            depth,
             label: label.map(|l| l.name.clone()),
             break_to: exit,
             continue_to: header,
@@ -420,7 +426,14 @@ impl Builder<'_> {
         });
         self.block(body)?;
         self.loops.pop();
+        let bound: Vec<Local> = self.drop_scopes.last().cloned().unwrap_or_default();
+        self.pop_scope();
         self.goto(header);
+        self.current = fail;
+        for local in bound.into_iter().rev() {
+            self.emit_drop(local);
+        }
+        self.goto(exit);
         self.current = exit;
         Ok(Operand::unit())
     }

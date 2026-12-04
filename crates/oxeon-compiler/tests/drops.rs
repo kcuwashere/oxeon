@@ -1075,3 +1075,44 @@ fn main() {
          drop k1\n"
     );
 }
+
+/// A `while let` chain's bindings are each turn's own too: dropped at the
+/// turn's end, at `break` and `continue`, and when a later part of the
+/// chain fails (what it had bound). All but the last leaked.
+#[test]
+fn while_let_chains_drop_each_turn() {
+    let out = run(r#"
+struct Loud(u32);
+impl Drop for Loud {
+    fn drop(&mut self) { println!("drop {}", self.0); }
+}
+fn main() {
+    let mut it = vec![Loud(1), Loud(2), Loud(3), Loud(4)].into_iter();
+    while let Some(x) = it.next() && x.0 < 3 {
+        println!("got {}", x.0);
+    }
+    println!("--");
+    let mut it = vec![Loud(10), Loud(11), Loud(12), Loud(13)].into_iter();
+    while let Some(x) = it.next() && let Some(y) = it.next() {
+        if x.0 == 12 {
+            println!("break at {} {}", x.0, y.0);
+            break;
+        }
+        println!("pair {} {}", x.0, y.0);
+    }
+    println!("--");
+    let mut it = vec![Loud(20), Loud(21), Loud(22)].into_iter();
+    while let Some(x) = it.next() && x.0 != 0 {
+        if x.0 == 21 {
+            continue;
+        }
+        println!("kept {}", x.0);
+    }
+    println!("end");
+}
+"#);
+    assert_eq!(
+        out,
+        "got 1\ndrop 1\ngot 2\ndrop 2\ndrop 3\n--\npair 10 11\ndrop 11\ndrop 10\nbreak at 12 13\ndrop 13\ndrop 12\n--\nkept 20\ndrop 20\ndrop 21\nkept 22\ndrop 22\nend\ndrop 4\n"
+    );
+}

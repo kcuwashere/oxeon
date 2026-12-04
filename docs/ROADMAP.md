@@ -261,12 +261,9 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `static mut`, used in `unsafe` code: reading, assigning, and changing it through its fields, elements, methods and `&mut`; using one, or calling an `unsafe fn`, outside `unsafe` is E0133, and moving out of a `static` or changing one that isn't `mut` get rustc's messages (E0507, E0594, E0596)
 - [x] Qualified paths on any type (`<&T as Trait>::f`, `<(u8, bool) as Default>::default()`), keeping their trait: `<S as B>::f` is `B`'s when another of `S`'s traits has an `f` too (it was the first trait's); as values too (`map(<u32 as Clone>::clone)`)
 - [ ] A blanket impl's method called by its path: `ToString::to_string(&5)`, `<&str as ToString>::to_string(&s)`, `ToString::to_string(d)` for `d: &dyn Display` (as a method, `x.to_string()`, it works)
-- [ ] Frame slots shared by values that aren't alive at once, and values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), so a large value takes its size of the 1 MiB stack once
-- [ ] Qualified paths on a type that isn't a name: `<&T as Trait>::f`, `<[u8; 2] as Default>::default()`, `<(u8, bool) as Default>::default()` (refused now)
-- [ ] `<S as B>::f` when two of a type's traits have a method `f`: it calls the first trait's (`<S as A>::f`) rather than `B`'s
+- [x] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails (all but the last leaked)
 - [x] Frame slots shared by values that aren't alive at once, as rustc's stack slots are (values of 64 bytes or more that need no drop; what a reference, an iterator or a closure can still reach stays): two 560 KB arrays used in turn fit the 1 MiB stack
 - [ ] Values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), and frame slots shared by values that need dropping (those the cleanup drops keep slots of their own), so a large value takes its size of the stack once
-- [ ] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, as plain `while let`'s are
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 
