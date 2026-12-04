@@ -261,7 +261,6 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `static mut`, used in `unsafe` code: reading, assigning, and changing it through its fields, elements, methods and `&mut`; using one, or calling an `unsafe fn`, outside `unsafe` is E0133, and moving out of a `static` or changing one that isn't `mut` get rustc's messages (E0507, E0594, E0596)
 - [ ] Qualified paths on a type that isn't a name: `<&T as Trait>::f`, `<[u8; 2] as Default>::default()`, `<(u8, bool) as Default>::default()` (refused now)
 - [ ] `<S as B>::f` when two of a type's traits have a method `f`: it calls the first trait's (`<S as A>::f`) rather than `B`'s
-- [ ] `static mut` (with `unsafe`)
 - [ ] Frame slots shared by values that aren't alive at once, and values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), so a large value takes its size of the 1 MiB stack once
 - [ ] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, as plain `while let`'s are
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
