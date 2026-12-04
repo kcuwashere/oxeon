@@ -16,86 +16,43 @@ impl u128 {
     pub fn __u128_from_i64(x: i64) -> u128 { u128::__u128_from(x as u64, if x < 0 { 0xFFFF_FFFF_FFFF_FFFF } else { 0 }) }
     pub fn __u128_to_i128(self) -> i128 { __reinterpret::<u128, i128>(self) }
 
-    pub fn __u128_add(self, o: u128) -> u128 {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        let lo = a0 + b0;
-        let carry: u64 = if lo < a0 { 1 } else { 0 };
-        u128::__u128_from(lo, a1 + b1 + carry)
-    }
-    pub fn __u128_sub(self, o: u128) -> u128 {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        let borrow: u64 = if a0 < b0 { 1 } else { 0 };
-        u128::__u128_from(a0 - b0, a1 - b1 - borrow)
-    }
-    pub fn __u128_mul(self, o: u128) -> u128 {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        let (lo, hi) = __mul_u64_wide(a0, b0);
-        u128::__u128_from(lo, hi + a0 * b1 + a1 * b0)
-    }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_add(self, o: u128) -> u128 { self + o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_sub(self, o: u128) -> u128 { self - o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_mul(self, o: u128) -> u128 { self * o }
     pub fn __u128_div(self, o: u128) -> u128 { __divrem_u128(self, o).0 }
     pub fn __u128_rem(self, o: u128) -> u128 { __divrem_u128(self, o).1 }
-    pub fn __u128_and(self, o: u128) -> u128 {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        u128::__u128_from(a0 & b0, a1 & b1)
-    }
-    pub fn __u128_or(self, o: u128) -> u128 {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        u128::__u128_from(a0 | b0, a1 | b1)
-    }
-    pub fn __u128_xor(self, o: u128) -> u128 {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        u128::__u128_from(a0 ^ b0, a1 ^ b1)
-    }
-    pub fn __u128_not(self) -> u128 {
-        let (a0, a1) = self.__u128_parts();
-        u128::__u128_from(!a0, !a1)
-    }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_and(self, o: u128) -> u128 { self & o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_or(self, o: u128) -> u128 { self | o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_xor(self, o: u128) -> u128 { self ^ o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_not(self) -> u128 { !self }
     /// `-x` (only `i128` has it in Rust; its bits are these).
-    pub fn __u128_neg(self) -> u128 { u128::__u128_from(0, 0).__u128_sub(self) }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_neg(self) -> u128 { 0 - self }
     /// `self << n`, the shift taken modulo 128.
-    pub fn __u128_shl(self, n: u32) -> u128 {
-        let n = n & 127;
-        let (a0, a1) = self.__u128_parts();
-        if n == 0 {
-            self
-        } else if n >= 64 {
-            u128::__u128_from(0, a0 << (n - 64))
-        } else {
-            u128::__u128_from(a0 << n, (a1 << n) | (a0 >> (64 - n)))
-        }
-    }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_shl(self, n: u32) -> u128 { self << n }
     /// `self >> n`, filling with zeros.
-    pub fn __u128_shr(self, n: u32) -> u128 {
-        let n = n & 127;
-        let (a0, a1) = self.__u128_parts();
-        if n == 0 {
-            self
-        } else if n >= 64 {
-            u128::__u128_from(a1 >> (n - 64), 0)
-        } else {
-            u128::__u128_from((a0 >> n) | (a1 << (64 - n)), a1 >> n)
-        }
-    }
-    pub fn __u128_eq(self, o: u128) -> bool {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        a0 == b0 && a1 == b1
-    }
-    pub fn __u128_ne(self, o: u128) -> bool { !self.__u128_eq(o) }
-    pub fn __u128_lt(self, o: u128) -> bool {
-        let (a0, a1) = self.__u128_parts();
-        let (b0, b1) = o.__u128_parts();
-        a1 < b1 || (a1 == b1 && a0 < b0)
-    }
-    pub fn __u128_le(self, o: u128) -> bool { !o.__u128_lt(self) }
-    pub fn __u128_gt(self, o: u128) -> bool { o.__u128_lt(self) }
-    pub fn __u128_ge(self, o: u128) -> bool { !self.__u128_lt(o) }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_shr(self, n: u32) -> u128 { self >> n }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_eq(self, o: u128) -> bool { self == o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_ne(self, o: u128) -> bool { self != o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_lt(self, o: u128) -> bool { self < o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_le(self, o: u128) -> bool { self <= o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_gt(self, o: u128) -> bool { self > o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __u128_ge(self, o: u128) -> bool { self >= o }
     /// Rounded to the nearest `f64`, as Rust's `as` does: the top 64 bits,
     /// with a bit standing for any below them, convert with one rounding.
     pub fn __u128_to_f64(self) -> f64 {
@@ -162,6 +119,18 @@ impl u128 {
         String::__from_ascii(digits)
     }
     pub fn max(self, o: u128) -> u128 { if self.__u128_lt(o) { o } else { self } }
+    /// The bits shifted left by `n` (modulo 128), those shifted out coming
+    /// back in on the right.
+    pub fn rotate_left(self, n: u32) -> u128 {
+        let n = n & 127;
+        if n == 0 { self } else { (self << n) | (self >> (128 - n)) }
+    }
+    /// The bits shifted right by `n` (modulo 128), those shifted out coming
+    /// back in on the left.
+    pub fn rotate_right(self, n: u32) -> u128 {
+        let n = n & 127;
+        if n == 0 { self } else { (self >> n) | (self << (128 - n)) }
+    }
     pub fn min(self, o: u128) -> u128 { if o.__u128_lt(self) { o } else { self } }
     pub fn count_ones(self) -> u32 {
         let (a0, a1) = self.__u128_parts();
@@ -188,9 +157,9 @@ impl u128 {
         }
         out
     }
-    pub fn wrapping_add(self, o: u128) -> u128 { self.__u128_add(o) }
-    pub fn wrapping_sub(self, o: u128) -> u128 { self.__u128_sub(o) }
-    pub fn wrapping_mul(self, o: u128) -> u128 { self.__u128_mul(o) }
+    pub fn wrapping_add(self, o: u128) -> u128 { self + o }
+    pub fn wrapping_sub(self, o: u128) -> u128 { self - o }
+    pub fn wrapping_mul(self, o: u128) -> u128 { self * o }
     pub fn checked_add(self, o: u128) -> Option<u128> {
         let s = self.__u128_add(o);
         if s.__u128_lt(self) { None } else { Some(s) }
@@ -224,9 +193,12 @@ impl i128 {
         if self.__i128_negative() { self.__i128_bits().__u128_neg() } else { self.__i128_bits() }
     }
 
-    pub fn __i128_add(self, o: i128) -> i128 { self.__i128_bits().__u128_add(o.__i128_bits()).__u128_to_i128() }
-    pub fn __i128_sub(self, o: i128) -> i128 { self.__i128_bits().__u128_sub(o.__i128_bits()).__u128_to_i128() }
-    pub fn __i128_mul(self, o: i128) -> i128 { self.__i128_bits().__u128_mul(o.__i128_bits()).__u128_to_i128() }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_add(self, o: i128) -> i128 { self + o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_sub(self, o: i128) -> i128 { self - o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_mul(self, o: i128) -> i128 { self * o }
     /// Rounded toward zero, as Rust's `/` is.
     pub fn __i128_div(self, o: i128) -> i128 {
         let q = __divrem_u128(self.__i128_magnitude(), o.__i128_magnitude()).0;
@@ -237,35 +209,33 @@ impl i128 {
         let r = __divrem_u128(self.__i128_magnitude(), o.__i128_magnitude()).1;
         if self.__i128_negative() { r.__u128_neg().__u128_to_i128() } else { r.__u128_to_i128() }
     }
-    pub fn __i128_and(self, o: i128) -> i128 { self.__i128_bits().__u128_and(o.__i128_bits()).__u128_to_i128() }
-    pub fn __i128_or(self, o: i128) -> i128 { self.__i128_bits().__u128_or(o.__i128_bits()).__u128_to_i128() }
-    pub fn __i128_xor(self, o: i128) -> i128 { self.__i128_bits().__u128_xor(o.__i128_bits()).__u128_to_i128() }
-    pub fn __i128_not(self) -> i128 { self.__i128_bits().__u128_not().__u128_to_i128() }
-    pub fn __i128_neg(self) -> i128 { self.__i128_bits().__u128_neg().__u128_to_i128() }
-    pub fn __i128_shl(self, n: u32) -> i128 { self.__i128_bits().__u128_shl(n).__u128_to_i128() }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_and(self, o: i128) -> i128 { self & o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_or(self, o: i128) -> i128 { self | o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_xor(self, o: i128) -> i128 { self ^ o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_not(self) -> i128 { !self }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_neg(self) -> i128 { -self }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_shl(self, n: u32) -> i128 { self << n }
     /// `self >> n`, filling with the sign.
-    pub fn __i128_shr(self, n: u32) -> i128 {
-        let n = n & 127;
-        let (a0, a1) = self.__i128_bits().__u128_parts();
-        let hi = a1 as i64;
-        if n == 0 {
-            self
-        } else if n >= 64 {
-            u128::__u128_from((hi >> (n - 64)) as u64, (hi >> 63) as u64).__u128_to_i128()
-        } else {
-            u128::__u128_from((a0 >> n) | (a1 << (64 - n)), (hi >> n) as u64).__u128_to_i128()
-        }
-    }
-    pub fn __i128_eq(self, o: i128) -> bool { self.__i128_bits().__u128_eq(o.__i128_bits()) }
-    pub fn __i128_ne(self, o: i128) -> bool { !self.__i128_eq(o) }
-    pub fn __i128_lt(self, o: i128) -> bool {
-        let (a0, a1) = self.__i128_bits().__u128_parts();
-        let (b0, b1) = o.__i128_bits().__u128_parts();
-        (a1 as i64) < (b1 as i64) || (a1 == b1 && a0 < b0)
-    }
-    pub fn __i128_le(self, o: i128) -> bool { !o.__i128_lt(self) }
-    pub fn __i128_gt(self, o: i128) -> bool { o.__i128_lt(self) }
-    pub fn __i128_ge(self, o: i128) -> bool { !self.__i128_lt(o) }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_shr(self, n: u32) -> i128 { self >> n }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_eq(self, o: i128) -> bool { self == o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_ne(self, o: i128) -> bool { self != o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_lt(self, o: i128) -> bool { self < o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_le(self, o: i128) -> bool { self <= o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_gt(self, o: i128) -> bool { self > o }
+    /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
+    pub fn __i128_ge(self, o: i128) -> bool { self >= o }
     pub fn __i128_to_f64(self) -> f64 {
         let m = self.__i128_magnitude().__u128_to_f64();
         if self.__i128_negative() { -m } else { m }
@@ -293,6 +263,10 @@ impl i128 {
         self.__i128_magnitude().__u128_digits_after(self.__i128_negative())
     }
     pub fn max(self, o: i128) -> i128 { if self.__i128_lt(o) { o } else { self } }
+    /// As `u128`'s, on the bits.
+    pub fn rotate_left(self, n: u32) -> i128 { self.__i128_bits().rotate_left(n).__u128_to_i128() }
+    /// As `u128`'s, on the bits.
+    pub fn rotate_right(self, n: u32) -> i128 { self.__i128_bits().rotate_right(n).__u128_to_i128() }
     pub fn min(self, o: i128) -> i128 { if o.__i128_lt(self) { o } else { self } }
     pub fn abs(self) -> i128 { self.__i128_magnitude().__u128_to_i128() }
     pub fn signum(self) -> i128 {
@@ -307,9 +281,9 @@ impl i128 {
     pub fn is_negative(self) -> bool { self.__i128_negative() }
     pub fn unsigned_abs(self) -> u128 { self.__i128_magnitude() }
     pub fn pow(self, exp: u32) -> i128 { self.__i128_bits().pow(exp).__u128_to_i128() }
-    pub fn wrapping_add(self, o: i128) -> i128 { self.__i128_add(o) }
-    pub fn wrapping_sub(self, o: i128) -> i128 { self.__i128_sub(o) }
-    pub fn wrapping_mul(self, o: i128) -> i128 { self.__i128_mul(o) }
+    pub fn wrapping_add(self, o: i128) -> i128 { self + o }
+    pub fn wrapping_sub(self, o: i128) -> i128 { self - o }
+    pub fn wrapping_mul(self, o: i128) -> i128 { self * o }
     pub fn to_le_bytes(self) -> [u8; 16] { __reinterpret::<i128, [u8; 16]>(self) }
     pub fn from_le_bytes(bytes: [u8; 16]) -> i128 { __reinterpret::<[u8; 16], i128>(bytes) }
 }

@@ -23,6 +23,12 @@ impl Emitter<'_, '_> {
                 offset,
                 layout,
             } => match rvalue {
+                // `a + b` and the like on 128-bit integers, inline.
+                Rvalue::Binary(..) | Rvalue::Unary(..) | Rvalue::Cast(..)
+                    if self.wide_assign(rvalue, base, offset)? =>
+                {
+                    Ok(())
+                }
                 Rvalue::Use(op) => self.copy_operand_to(op, base, offset),
                 // A string literal: its address in the module's memory, and
                 // its length.
@@ -246,6 +252,8 @@ impl Emitter<'_, '_> {
                 self.emit(I::I32Const(slot as i32));
                 Ok(())
             }
+            // `a < b` on 128-bit integers, inline.
+            Rvalue::Binary(op, a, b) if self.wide_compare(*op, a, b)? => Ok(()),
             Rvalue::Binary(op, a, b) => {
                 let s = self.operand_scalar(a)?.ok_or("does arithmetic on `()`")?;
                 let rhs = self.operand_scalar(b)?;
@@ -297,6 +305,8 @@ impl Emitter<'_, '_> {
                 }
                 Ok(())
             }
+            // `x as u64` for a 128-bit `x`: its low half.
+            Rvalue::Cast(op, to) if self.wide_narrow(op, to)? => Ok(()),
             Rvalue::Cast(op, to) => {
                 let from = self.operand_scalar(op)?.ok_or("casts `()`")?;
                 let to = self.scalar_of(to)?.ok_or("casts to `()`")?;

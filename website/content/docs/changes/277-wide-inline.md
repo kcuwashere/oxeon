@@ -1,0 +1,1 @@
+- 128-bit integers' operators (`+ - * & | ^ << >> ! -x`, comparisons, casts between integers) are inline rather than calls: a `u128` multiply-add takes 9.8 ns instead of 61 ns, a division 42 ns instead of 98. `u128` and `i128` get `rotate_left` and `rotate_right`.
