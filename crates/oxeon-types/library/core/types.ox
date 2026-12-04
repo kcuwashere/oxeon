@@ -93,7 +93,9 @@ impl<T> Option<T> {
     pub fn take(&mut self) -> Option<T> {
         let at: usize = __reinterpret::<&mut Option<T>, usize>(self);
         let out: Option<T> = __read(at);
-        *self = None;
+        // Written over, not assigned: the old value is `out` now, not to
+        // be dropped.
+        __write::<Option<T>>(at, None);
         out
     }
     /// Whether this is `Some`.
