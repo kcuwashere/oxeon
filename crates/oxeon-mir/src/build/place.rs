@@ -159,6 +159,15 @@ impl Builder<'_> {
         place
     }
 
+    /// An index's value (`w[0]` in `v[w[0]] = x`): read, whatever is done
+    /// with the place it picks.
+    fn index_value(&mut self, index: &ast::Expr) -> Result<Operand> {
+        let saved = std::mem::replace(&mut self.writing, false);
+        let i = self.expr(index);
+        self.writing = saved;
+        i
+    }
+
     /// The place for `e`, or a temporary holding its value.
     pub(super) fn place_or_temp(&mut self, e: &ast::Expr) -> Result<Place> {
         let is_place = match &e.kind {
@@ -245,7 +254,7 @@ impl Builder<'_> {
             Ty::Ref(mutable, Box::new(arr_ty)),
             Rvalue::Ref(mutable, place),
         );
-        let i = self.expr(index)?;
+        let i = self.index_value(index)?;
         let len = Self::int_const(Ty::Int(IntTy::Usize), n as u128);
         let ok = self.rvalue_temp(
             Ty::Bool,
@@ -600,7 +609,7 @@ impl Builder<'_> {
             let mutable = self.writing;
             let (ptr, len, elem) = self.seq_parts(vec, mutable)?;
             let len = self.rvalue_temp(Ty::Int(IntTy::Usize), Rvalue::Use(len));
-            let i = self.expr(index)?;
+            let i = self.index_value(index)?;
             let ok = self.rvalue_temp(
                 Ty::Bool,
                 Rvalue::Binary(BinaryOp::Lt, i.clone(), len.clone()),
@@ -677,7 +686,7 @@ impl Builder<'_> {
         let ref_ty = Ty::Ref(mutable, Box::new(ty));
         let r = self.temp(ref_ty);
         self.assign(Place::local(r), Rvalue::Ref(mutable, place));
-        let i = self.expr(index)?;
+        let i = self.index_value(index)?;
         let len = Self::vec_field(r, "len");
         let ok = self.rvalue_temp(
             Ty::Bool,
@@ -744,7 +753,7 @@ impl Builder<'_> {
             ty = *inner;
         }
         let r = self.rvalue_temp(Ty::Ref(false, Box::new(ty)), Rvalue::Ref(false, place));
-        let k = self.expr(index)?;
+        let k = self.index_value(index)?;
         let value = targs[1].clone();
         let mut type_args = targs;
         type_args.push(*key);

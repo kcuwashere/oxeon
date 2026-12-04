@@ -2643,6 +2643,7 @@ Merged, not yet released:
 - `let A | B = ..` is an error, as in Rust: a `let`'s or-pattern goes in parentheses (`let (A | B) = ..`).
 - `vec![value; n]` clones the value, as in Rust, so it works for `String`s, lists and any type that's `Clone` (`vec![String::new(); n]`, `vec![vec![0; w]; h]`), not only `Copy` ones: `n - 1` clones, then the value itself. A type that isn't `Clone` is E0277. `[value; n]` still needs `Copy`.
 - Generic code that clones (`T::clone`) calls a type's own `impl Clone`, instead of copying the value.
+- `v[w[0]] = x` only reads `w`: an index was borrowed mutably along with the place it picks, so `w` had to be `mut` and couldn't be behind a `&`.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

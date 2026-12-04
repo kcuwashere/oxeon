@@ -1,0 +1,1 @@
+- `v[w[0]] = x` only reads `w`: an index was borrowed mutably along with the place it picks, so `w` had to be `mut` and couldn't be behind a `&`.
