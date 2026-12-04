@@ -5650,7 +5650,12 @@ pub mod std {
         /// panicked and wasn't joined.
         pub fn scope<'env, F: FnOnce(&Scope) -> T, T>(f: F) -> T {
             let scope = Scope { data: Arc::new(ScopeData { running: AtomicU32::new(0), panicked: AtomicBool::new(false) }) };
-            let result = super::panic::catch_unwind(|| f(&scope));
+            // By its address: what `f` returns doesn't borrow the scope.
+            let at = crate::__reinterpret::<&Scope, usize>(&scope);
+            let result = super::panic::catch_unwind(move || {
+                let s: &Scope = crate::__mut(at);
+                f(s)
+            });
             let running = &scope.data.running;
             let at = crate::__reinterpret::<&AtomicU32, usize>(running);
             loop {
