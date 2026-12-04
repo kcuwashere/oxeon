@@ -93,7 +93,9 @@ impl<T> Option<T> {
     pub fn take(&mut self) -> Option<T> {
         let at: usize = __reinterpret::<&mut Option<T>, usize>(self);
         let out: Option<T> = __read(at);
-        *self = None;
+        // Written over, not assigned: the old value is `out` now, not to
+        // be dropped.
+        __write::<Option<T>>(at, None);
         out
     }
     /// Whether this is `Some`.
@@ -1111,6 +1113,19 @@ pub fn __atomic_xor<T>(addr: usize, value: T) -> T;
 pub fn __atomic_cmpxchg<T>(addr: usize, expected: T, new: T) -> T;
 #[intrinsic]
 pub fn __atomic_fence();
+/// Waits while the `u32` at `addr` is `expected`, until `__notify` wakes
+/// it or `timeout` nanoseconds pass (negative: no limit): 0 when woken, 1
+/// when the value wasn't `expected`, 2 when the time ran out. Where no
+/// other thread could change the value, a wait without a limit is a
+/// deadlock, and the program stops.
+#[intrinsic]
+pub fn __wait(addr: usize, expected: u32, timeout: i64) -> u32;
+/// Wakes at most `count` threads waiting at `addr`: how many it woke.
+#[intrinsic]
+pub fn __notify(addr: usize, count: u32) -> u32;
+/// Whether a panic is unwinding (`std::thread::panicking`).
+#[intrinsic]
+pub fn __panicking() -> bool;
 /// The address of the value a `&dyn Trait` points to (`D` is the
 /// `dyn Trait`).
 #[intrinsic]
@@ -1140,6 +1155,8 @@ pub fn __wasi_fd_write(fd: i32, iovs: usize, iovs_len: usize, written: usize) ->
 pub fn __wasi_fd_read(fd: i32, iovs: usize, iovs_len: usize, read: usize) -> i32;
 #[wasi]
 pub fn __wasi_clock_time_get(id: u32, precision: u64, time: usize) -> i32;
+#[wasi]
+pub fn __wasi_sched_yield() -> i32;
 #[wasi]
 pub fn __wasi_poll_oneoff(subscriptions: usize, events: usize, count: usize, written: usize) -> i32;
 #[wasi]
@@ -1183,6 +1200,17 @@ pub fn __net_tcp_addr(handle: u32, peer: i32, buf: usize, len: usize, out: usize
 pub fn __net_tcp_listen(addr: usize, len: usize, out: usize) -> i32;
 #[net]
 pub fn __net_tcp_accept(handle: u32, out: usize, buf: usize, len: usize, out_len: usize) -> i32;
+/// Threads (`std::thread`): Oxeon's own functions, imported from
+/// `oxeon_thread`. `spawn` starts a thread that calls `f(env)`, with a
+/// stack of `stack` bytes (0, or a WASI error number); `current` is the
+/// `thread` it was started with (0 in `main`'s), and `next_id` a new
+/// thread's id.
+#[thread]
+pub fn __thread_spawn(f: fn(usize), env: usize, stack: usize, thread: usize) -> i32;
+#[thread]
+pub fn __thread_current() -> usize;
+#[thread]
+pub fn __thread_next_id() -> u64;
 /// Calls `f`; `false` if it panicked (`std::panic::catch_unwind`).
 #[intrinsic]
 pub fn __catch<F: FnOnce()>(f: F) -> bool;

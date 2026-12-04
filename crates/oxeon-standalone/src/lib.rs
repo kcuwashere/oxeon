@@ -24,8 +24,9 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// The payload's format. 3: the code compiled ahead of time, after the
 /// module. 4: first, the version of oxeon that built it and the platform.
 /// 5: last, its `[run]` frames. 6: where it can connect, after its
-/// directories. 7: where it can listen, after that.
-pub const VERSION: u32 = 7;
+/// directories. 7: where it can listen, after that. 8: how many threads it
+/// may start, after that.
+pub const VERSION: u32 = 8;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -501,6 +502,14 @@ impl std::fmt::Display for Inspection {
                     )
                     .collect()
             )
+        )?;
+        writeln!(
+            f,
+            "  threads: {}",
+            match p.grants.threads {
+                0 => "none".to_owned(),
+                n => n.to_string(),
+            }
         )
     }
 }
@@ -721,6 +730,8 @@ pub struct ProgramGrants {
     pub net_connect: Vec<String>,
     /// Where it can listen, the same way.
     pub net_listen: Vec<String>,
+    /// How many threads besides `main` it may run at once.
+    pub threads: u32,
 }
 
 impl ProgramGrants {
@@ -760,6 +771,7 @@ impl ProgramGrants {
                 .collect(),
             connect: self.net_connect.clone(),
             listen: self.net_listen.clone(),
+            threads: self.threads as usize,
         }
     }
 }
@@ -809,6 +821,7 @@ fn encode(p: &Payload) -> Vec<u8> {
             w.str(name);
         }
     }
+    w.u32(p.grants.threads);
     match &p.frames {
         None => w.u8(0),
         Some(frames) => {
@@ -874,6 +887,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         }
     }
     let [os, env, fs_read, fs_write, net_connect, net_listen] = lists;
+    let threads = r.u32()?;
     let frames = match r.u8()? {
         0 => None,
         1 => {
@@ -917,6 +931,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 fs_write,
                 net_connect,
                 net_listen,
+                threads,
             },
             frames,
         },

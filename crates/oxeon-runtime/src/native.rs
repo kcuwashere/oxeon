@@ -1,6 +1,9 @@
 //! The native backend: Wasmtime, which compiles modules to machine code.
 
-use wasmtime::{Caller, Config, Engine, Instance, Linker, Module, Store, Trap, Val, ValType};
+use wasmtime::{
+    AsContext, AsContextMut, Caller, Config, Engine, Extern, Instance, Linker, Module, Store, Trap,
+    Val, ValType,
+};
 
 use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
 
@@ -66,6 +69,10 @@ fn engine_config(config: &RuntimeConfig) -> Config {
         .gc_support(false)
         .wasm_exceptions(false)
         .wasm_threads(false);
+    // A program's threads share its memory: the runner has Wasmtime's
+    // threads too, and the same settings.
+    #[cfg(feature = "wasi")]
+    wasm_config.wasm_threads(true).shared_memory(true);
     wasm_config
 }
 
@@ -178,7 +185,9 @@ impl Runtime {
             .imports()
             .filter_map(|i| match i.module() {
                 crate::WASI_MODULE => Some(i.name().to_owned()),
-                crate::NET_MODULE => Some(format!("{}/{}", crate::NET_MODULE, i.name())),
+                crate::NET_MODULE | crate::THREAD_MODULE => {
+                    Some(format!("{}/{}", i.module(), i.name()))
+                }
                 _ => None,
             })
             .collect();
@@ -229,10 +238,8 @@ impl Runtime {
                     ))
                 })?;
         }
-        let mut instance = self.instantiate_with(module, Some(wasi.build_p1()))?;
-        instance.store.data_mut().net.connect = grants.connect.clone();
-        instance.store.data_mut().net.listen = grants.listen.clone();
-        Ok(instance)
+        let net = crate::net::NetState::new(grants.connect.clone(), grants.listen.clone());
+        self.instantiate_inner(module, Some((wasi.build_p1(), net, grants.threads)))
     }
 
     /// Creates an isolated instance with its own memory and fuel budget.
@@ -253,21 +260,55 @@ impl Runtime {
     fn instantiate_with(
         &self,
         module: &LoadedModule,
-        wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
+        _wasi: Option<()>,
     ) -> Result<ModInstance, RuntimeError> {
-        let program = wasi.is_some();
-        self.instantiate_inner(module, wasi, program)
+        self.instantiate_inner(module, None)
     }
 
+    /// An instance; a program's (`os`) with its operating system: WASI's
+    /// context, its connections and how many threads it may start.
     fn instantiate_inner(
         &self,
         module: &LoadedModule,
-        #[cfg(feature = "wasi")] wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
-        #[cfg(feature = "wasi")] program: bool,
+        #[cfg(feature = "wasi")] os: Option<(
+            wasmtime_wasi::p1::WasiP1Ctx,
+            crate::net::NetState,
+            usize,
+        )>,
     ) -> Result<ModInstance, RuntimeError> {
+        let instantiate = |e: wasmtime::Error| RuntimeError::Instantiate(format!("{e:#}"));
+        // A module whose memory threads share imports it.
+        let shared_memory = module.module.imports().find_map(|i| match i.ty() {
+            wasmtime::ExternType::Memory(m) if i.module() == "env" && m.is_shared() => Some(m),
+            _ => None,
+        });
+        #[cfg(feature = "wasi")]
+        let program = os.is_some();
+        #[cfg(not(feature = "wasi"))]
+        let program = false;
+        if shared_memory.is_some() && !program {
+            return Err(RuntimeError::Instantiate(
+                "a module whose memory threads share runs only as a program".to_owned(),
+            ));
+        }
+        #[cfg(feature = "wasi")]
+        let (wasi, net, thread_limit) = match os {
+            Some((ctx, net, limit)) => (
+                Some(if shared_memory.is_some() {
+                    crate::threads::Wasi::shared(ctx)
+                } else {
+                    crate::threads::Wasi::Own(ctx)
+                }),
+                net,
+                limit,
+            ),
+            None => (None, crate::net::NetState::default(), 0),
+        };
         let state = HostState {
             #[cfg(feature = "wasi")]
             wasi,
+            #[cfg(feature = "wasi")]
+            net: net.clone(),
             limits: wasmtime::StoreLimitsBuilder::new()
                 .memory_size(self.config.max_memory_bytes)
                 // Growing past the limit fails (`memory.grow` gives -1), as
@@ -288,17 +329,15 @@ impl Runtime {
         }
         // Before instantiating: setting up memory can use fuel (on some
         // platforms, data segments are copied by compiled code).
-        store
-            .set_fuel(self.config.fuel_per_instance.saturating_mul(BACKSTOP))
-            .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        let backstop = self.config.fuel_per_instance.saturating_mul(BACKSTOP);
+        store.set_fuel(backstop).map_err(instantiate)?;
         #[allow(unused_mut)]
-        let mut linker =
-            host_functions(&self.engine).map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+        let mut linker = host_functions(&self.engine).map_err(instantiate)?;
         // Only a program's instance links WASI.
         #[cfg(feature = "wasi")]
         if program {
             wasmtime_wasi::p1::add_to_linker_sync(&mut linker, |s: &mut HostState| {
-                s.wasi.as_mut().expect("a program's instance has WASI")
+                s.wasi.as_mut().expect("a program's instance has WASI").ctx()
             })
             .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
             // Wasmtime's waits on a timer that ticks each millisecond: a
@@ -310,6 +349,45 @@ impl Runtime {
             linker.allow_shadowing(false);
             crate::net::add_to_linker(&mut linker)
                 .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+            crate::threads::add_to_linker(&mut linker).map_err(instantiate)?;
+        }
+        // Threads share one memory, which the host makes: as big as the
+        // module may grow it, within the limit (a memory made by the host
+        // isn't the store's, so the limit is its maximum).
+        #[cfg(feature = "wasi")]
+        if let Some(ty) = &shared_memory {
+            let page = 65536u64;
+            let limit = (self.config.max_memory_bytes as u64 / page).max(ty.minimum());
+            let maximum = ty.maximum().map_or(limit, |m| m.min(limit));
+            let memory = wasmtime::SharedMemory::new(
+                &self.engine,
+                wasmtime::MemoryType::shared(ty.minimum() as u32, maximum as u32)
+                    .map_err(instantiate)?,
+            )
+            .map_err(instantiate)?;
+            let template = store
+                .data()
+                .wasi
+                .as_ref()
+                .and_then(|w| w.shared_ctx())
+                .expect("a threads program's WASI is shared");
+            let thread = crate::threads::ThreadShared::new(crate::threads::Parts {
+                engine: self.engine.clone(),
+                module: module.module.clone(),
+                linker: linker.clone(),
+                memory: memory.clone(),
+                wasi: template,
+                net,
+                format_sites: module.format_sites.clone(),
+                config: self.config.clone(),
+                backstop,
+                limit: thread_limit,
+            });
+            store.data_mut().thread = Some(thread);
+            crate::threads::hook(&mut store);
+            linker
+                .define(&store, "env", "memory", memory)
+                .map_err(instantiate)?;
         }
         let instance = linker
             .instantiate(&mut store, &module.module)
@@ -320,6 +398,10 @@ impl Runtime {
             fuel: self.config.fuel_per_instance,
             time_limit: self.config.call_time_limit,
         };
+        // The memory's setup: its string literals.
+        if shared_memory.is_some() {
+            instance.call("oxeon_init", &[])?;
+        }
         instance.refuel()?;
         Ok(instance)
     }
@@ -343,10 +425,7 @@ fn poll_oneoff(
     const EFAULT: i32 = 21;
     const EINVAL: i32 = 28;
     const ENOTSUP: i32 = 58;
-    let Some(memory) = caller
-        .get_export("memory")
-        .and_then(wasmtime::Extern::into_memory)
-    else {
+    let Some(memory) = GuestMemory::of(&mut caller) else {
         return EFAULT;
     };
     let count = count as u32 as usize;
@@ -354,10 +433,7 @@ fn poll_oneoff(
         return EINVAL;
     }
     let mut table = vec![0u8; count * 48];
-    if memory
-        .read(&caller, subs as u32 as usize, &mut table)
-        .is_err()
-    {
+    if !memory.read(&caller, subs as u32 as usize, &mut table) {
         return EFAULT;
     }
     let start = Instant::now();
@@ -403,16 +479,81 @@ fn poll_oneoff(
         }
     }
     let n = (out.len() / 32) as u32;
-    if memory
-        .write(&mut caller, events as u32 as usize, &out)
-        .is_err()
-        || memory
-            .write(&mut caller, written as u32 as usize, &n.to_le_bytes())
-            .is_err()
+    if !memory.write(&mut caller, events as u32 as usize, &out)
+        || !memory.write(&mut caller, written as u32 as usize, &n.to_le_bytes())
     {
         return EFAULT;
     }
     0
+}
+
+/// A module's exported memory: its own, or the one its threads share.
+pub(crate) enum GuestMemory {
+    Own(wasmtime::Memory),
+    Shared(wasmtime::SharedMemory),
+}
+
+impl GuestMemory {
+    /// The memory the calling module exports.
+    pub(crate) fn of(caller: &mut Caller<'_, HostState>) -> Option<GuestMemory> {
+        match caller.get_export("memory")? {
+            Extern::Memory(m) => Some(GuestMemory::Own(m)),
+            Extern::SharedMemory(m) => Some(GuestMemory::Shared(m)),
+            _ => None,
+        }
+    }
+
+    /// Copies the bytes at `at` into `out`; false if they aren't all in it.
+    pub(crate) fn read(&self, store: impl AsContext, at: usize, out: &mut [u8]) -> bool {
+        match self {
+            GuestMemory::Own(m) => m.read(store, at, out).is_ok(),
+            GuestMemory::Shared(m) => {
+                let Some(bytes) = at
+                    .checked_add(out.len())
+                    .and_then(|end| m.data().get(at..end))
+                else {
+                    return false;
+                };
+                // SAFETY: the range is in the memory, and `UnsafeCell<u8>`
+                // has `u8`'s layout. Another thread may write the bytes
+                // meanwhile, as one may while any host function reads them:
+                // the copy is then of what it wrote, in part.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr().cast::<u8>(),
+                        out.as_mut_ptr(),
+                        out.len(),
+                    );
+                }
+                true
+            }
+        }
+    }
+
+    /// Writes `bytes` at `at`; false if they don't all fit.
+    pub(crate) fn write(&self, store: impl AsContextMut, at: usize, bytes: &[u8]) -> bool {
+        match self {
+            GuestMemory::Own(m) => m.write(store, at, bytes).is_ok(),
+            GuestMemory::Shared(m) => {
+                let Some(to) = at
+                    .checked_add(bytes.len())
+                    .and_then(|end| m.data().get(at..end))
+                else {
+                    return false;
+                };
+                // SAFETY: as in `read`; the cells are written through
+                // their own pointer.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        std::cell::UnsafeCell::raw_get(to.as_ptr()),
+                        bytes.len(),
+                    );
+                }
+                true
+            }
+        }
+    }
 }
 
 pub struct LoadedModule {
@@ -430,6 +571,45 @@ pub struct ModInstance {
 }
 
 impl ModInstance {
+    pub(crate) fn from_parts(
+        store: Store<HostState>,
+        instance: Instance,
+        fuel: u64,
+        time_limit: Option<std::time::Duration>,
+    ) -> ModInstance {
+        ModInstance {
+            store,
+            instance,
+            fuel,
+            time_limit,
+        }
+    }
+
+    /// What its own fuel count has left (not the pool its threads share).
+    #[cfg(feature = "wasi")]
+    pub(crate) fn fuel_count(&mut self) -> u64 {
+        self.global_i64(FUEL_GLOBAL).map_or(0, |f| f.max(0) as u64)
+    }
+
+    /// Sets an exported mutable `i64` global; false if the module has none.
+    pub(crate) fn set_global_i64(&mut self, name: &str, value: i64) -> bool {
+        match self.instance.get_global(&mut self.store, name) {
+            Some(global) => global.set(&mut self.store, Val::I64(value)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// What the program does when one of its threads fails in a way that
+    /// ends it (out of fuel or memory, a stack overflow, a deadlock, or
+    /// `exit`): by default, it says so and ends the process (status 101,
+    /// or `exit`'s).
+    #[cfg(feature = "wasi")]
+    pub fn set_thread_failure(&mut self, failure: crate::ThreadFailure) {
+        if let Some(t) = &self.store.data().thread {
+            *t.shared.failure.lock().unwrap_or_else(|e| e.into_inner()) = failure;
+        }
+    }
+
     /// Calls an exported `fn() -> i32`.
     pub fn call_i32(&mut self, name: &str) -> Result<i32, RuntimeError> {
         match self.call(name, &[])?.as_slice() {
@@ -546,9 +726,19 @@ impl ModInstance {
     /// Gives the next call `fuel` (at most the full budget).
     pub fn refuel_with(&mut self, fuel: u64) -> Result<(), RuntimeError> {
         let fuel = fuel.min(self.fuel);
+        // A program with threads: they share the budget, from a pool; its
+        // instance's count starts with a chunk of it (Wasmtime's backstop
+        // stays the whole budget's).
+        #[cfg(feature = "wasi")]
+        let count = match &self.store.data().thread {
+            Some(t) => t.shared.refill(fuel),
+            None => fuel,
+        };
+        #[cfg(not(feature = "wasi"))]
+        let count = fuel;
         if let Some(global) = self.instance.get_global(&mut self.store, FUEL_GLOBAL) {
             global
-                .set(&mut self.store, Val::I64(fuel.min(i64::MAX as u64) as i64))
+                .set(&mut self.store, Val::I64(count.min(i64::MAX as u64) as i64))
                 .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
         }
         self.store
@@ -569,6 +759,13 @@ impl ModInstance {
 
     /// Writes into the module's exported memory, growing it if needed.
     pub fn write_memory(&mut self, offset: usize, bytes: &[u8]) -> Result<(), RuntimeError> {
+        if let Some(Extern::SharedMemory(m)) = self.instance.get_export(&mut self.store, "memory") {
+            return if GuestMemory::Shared(m).write(&mut self.store, offset, bytes) {
+                Ok(())
+            } else {
+                Err(RuntimeError::Memory("out of bounds".to_owned()))
+            };
+        }
         let memory = self.memory()?;
         let needed = (offset + bytes.len()).div_ceil(65536) as u64;
         let have = memory.size(&self.store);
@@ -584,8 +781,15 @@ impl ModInstance {
 
     /// Reads from the module's exported memory.
     pub fn read_memory(&mut self, offset: usize, len: usize) -> Result<Vec<u8>, RuntimeError> {
-        let memory = self.memory()?;
         let mut bytes = vec![0; len];
+        if let Some(Extern::SharedMemory(m)) = self.instance.get_export(&mut self.store, "memory") {
+            return if GuestMemory::Shared(m).read(&self.store, offset, &mut bytes) {
+                Ok(bytes)
+            } else {
+                Err(RuntimeError::Memory("out of bounds".to_owned()))
+            };
+        }
+        let memory = self.memory()?;
         memory
             .read(&self.store, offset, &mut bytes)
             .map_err(|e| RuntimeError::Memory(e.to_string()))?;
@@ -608,6 +812,15 @@ impl ModInstance {
     /// [`HostCall::Log`]s; `None` records them again. Panics are still
     /// recorded.
     pub fn set_log_sink(&mut self, sink: Option<crate::LogSink>) {
+        // A program's threads log to the same sink, a message at a time.
+        #[cfg(feature = "wasi")]
+        if let Some(t) = &self.store.data().thread {
+            let log = t.shared.log.clone();
+            let shared = sink.is_some();
+            *log.lock().unwrap_or_else(|e| e.into_inner()) = sink;
+            self.store.data_mut().log_sink = shared.then(|| crate::threads::forward(log));
+            return;
+        }
         self.store.data_mut().log_sink = sink;
     }
 
@@ -632,7 +845,16 @@ impl ModInstance {
 
     /// What's left of the call's budget.
     pub fn remaining_fuel(&mut self) -> u64 {
-        match self.global_i64(FUEL_GLOBAL) {
+        #[cfg(feature = "wasi")]
+        let pool = self
+            .store
+            .data()
+            .thread
+            .as_ref()
+            .map_or(0, |t| t.shared.pool());
+        #[cfg(not(feature = "wasi"))]
+        let pool = 0;
+        pool + match self.global_i64(FUEL_GLOBAL) {
             Some(f) => f.max(0) as u64,
             None => self.store.get_fuel().unwrap_or(0) / BACKSTOP,
         }
@@ -661,12 +883,52 @@ pub struct HostState {
     static_messages: std::collections::HashMap<String, u32>,
     /// A program's operating system, through WASI; a mod's is `None`.
     #[cfg(feature = "wasi")]
-    wasi: Option<wasmtime_wasi::p1::WasiP1Ctx>,
+    wasi: Option<crate::threads::Wasi>,
+    /// A program's threads, if its module is made for them.
+    #[cfg(feature = "wasi")]
+    pub(crate) thread: Option<crate::threads::ThreadState>,
     /// A program's connections, and where it may connect.
     #[cfg(feature = "wasi")]
     pub(crate) net: crate::net::NetState,
     /// What the call has recorded so far, against its limits.
     recorded: crate::Recorded,
+}
+
+#[cfg(feature = "wasi")]
+impl HostState {
+    /// The state of an instance for a new thread of a program.
+    pub(crate) fn for_thread(
+        thread: crate::threads::ThreadState,
+        wasi: Option<crate::threads::Wasi>,
+        net: crate::net::NetState,
+        format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
+        rng: crate::Rng,
+        log_sink: Option<crate::LogSink>,
+        config: &RuntimeConfig,
+    ) -> HostState {
+        HostState {
+            wasi,
+            thread: Some(thread),
+            net,
+            format_sites,
+            rng: Some(rng),
+            log_sink,
+            recorded: crate::Recorded::new(config),
+            ..HostState::default()
+        }
+    }
+
+    /// Gives back the WASI context its threads share, if it holds it.
+    pub(crate) fn release_wasi(&mut self) {
+        if let Some(wasi) = &mut self.wasi {
+            wasi.release();
+        }
+    }
+}
+
+/// The error a host function gives when the program is out of fuel.
+pub(crate) fn out_of_fuel() -> wasmtime::Error {
+    wasmtime::Error::new(HostOutOfFuel)
 }
 
 /// A recorded call took the mod's fuel below zero.
@@ -727,15 +989,11 @@ fn write_heap(caller: &mut Caller<'_, HostState>, bytes: &[u8]) -> wasmtime::Res
     {
         let alloc = alloc.typed::<u32, u32>(&*caller)?;
         let ptr = alloc.call(&mut *caller, bytes.len() as u32)?;
-        let memory = caller
-            .get_export("memory")
-            .and_then(|e| e.into_memory())
-            .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
-        memory
-            .data_mut(&mut *caller)
-            .get_mut(ptr as usize..ptr as usize + bytes.len())
-            .ok_or_else(|| wasmtime::Error::msg("a block outside the module's memory"))?
-            .copy_from_slice(bytes);
+        let memory =
+            GuestMemory::of(caller).ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+        if !memory.write(&mut *caller, ptr as usize, bytes) {
+            return Err(wasmtime::Error::msg("a block outside the module's memory"));
+        }
         return Ok(ptr);
     }
     let heap = caller
@@ -760,17 +1018,57 @@ fn write_heap(caller: &mut Caller<'_, HostState>, bytes: &[u8]) -> wasmtime::Res
 
 /// Copies `len` bytes at `ptr` out of the calling mod's memory.
 fn copy_out(caller: &mut Caller<'_, HostState>, ptr: u32, len: u32) -> wasmtime::Result<Vec<u8>> {
-    let memory = caller
-        .get_export("memory")
-        .and_then(|e| e.into_memory())
-        .ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
-    let (start, end) = (ptr as usize, ptr as usize + len as usize);
-    Ok(memory
-        .data(&*caller)
-        .get(start..end)
-        .ok_or_else(|| wasmtime::Error::msg("a value outside the mod's memory"))?
-        .to_vec())
+    let memory =
+        GuestMemory::of(caller).ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+    let mut bytes = vec![0; len as usize];
+    if !memory.read(&*caller, ptr as usize, &mut bytes) {
+        return Err(wasmtime::Error::msg("a value outside the mod's memory"));
+    }
+    Ok(bytes)
 }
+
+/// `oxeon.wait(addr, expected, timeout)`: waits while the `u32` at `addr`
+/// is `expected`, until `oxeon.notify` wakes it or `timeout` nanoseconds
+/// pass (negative: no limit). 0 woken, 1 not `expected`, 2 timed out.
+fn wait(
+    caller: &mut Caller<'_, HostState>,
+    addr: u32,
+    expected: u32,
+    timeout: i64,
+) -> wasmtime::Result<u32> {
+    let memory =
+        GuestMemory::of(caller).ok_or_else(|| wasmtime::Error::msg("the mod has no memory"))?;
+    match memory {
+        #[cfg(feature = "wasi")]
+        GuestMemory::Shared(m) => {
+            crate::threads::wait_shared(caller.data(), &m, addr, expected, timeout)
+        }
+        #[cfg(not(feature = "wasi"))]
+        GuestMemory::Shared(_) => Err(wasmtime::Error::msg("a shared memory in a mod")),
+        GuestMemory::Own(_) => {
+            let mut word = [0; 4];
+            if !memory.read(&*caller, addr as usize, &mut word) {
+                return Err(wasmtime::Error::msg("a wait outside the memory"));
+            }
+            if u32::from_le_bytes(word) != expected {
+                return Ok(1);
+            }
+            // With one thread, nothing else could change it.
+            if timeout < 0 {
+                return Err(wasmtime::Error::msg(DEADLOCK));
+            }
+            // A program waits out its time; a mod's call doesn't wait.
+            #[cfg(feature = "wasi")]
+            if caller.data().wasi.is_some() {
+                std::thread::sleep(std::time::Duration::from_nanos(timeout as u64));
+            }
+            Ok(2)
+        }
+    }
+}
+
+/// What a wait no other thread could end says.
+const DEADLOCK: &str = "deadlock: the thread waits for itself, and no other thread could wake it";
 
 /// The `oxeon` module mods import from. Every function only records a
 /// [`HostCall`], so the mod can't reach the game directly.
@@ -1016,6 +1314,25 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                 .data_mut()
                 .calls
                 .push(HostCall::OutOfMemory { bytes });
+        },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "wait",
+        |mut caller: Caller<'_, HostState>,
+         addr: u32,
+         expected: u32,
+         timeout: i64|
+         -> wasmtime::Result<u32> { wait(&mut caller, addr, expected, timeout) },
+    )?;
+    linker.func_wrap(
+        "oxeon",
+        "notify",
+        |mut caller: Caller<'_, HostState>, addr: u32, count: u32| -> wasmtime::Result<u32> {
+            match GuestMemory::of(&mut caller) {
+                Some(GuestMemory::Shared(m)) => Ok(m.atomic_notify(u64::from(addr), count)?),
+                _ => Ok(0),
+            }
         },
     )?;
     linker.func_wrap(

@@ -640,6 +640,13 @@ pub enum Intrinsic {
     /// atomic instruction in a module whose memory threads share, a plain
     /// load and store otherwise (nothing else can see it in between).
     Atomic(AtomicOp, Ty),
+    /// Waits while the `u32` at an address is a value, for at most a time
+    /// (`oxeon.wait`): 0 woken, 1 not that value, 2 timed out.
+    Wait,
+    /// Wakes threads waiting at an address (`oxeon.notify`).
+    Notify,
+    /// Whether a panic is unwinding.
+    Panicking,
     /// Something the file doesn't define (a name from the game, a method
     /// that isn't known): its arguments are used, and its result may hold
     /// what they do. Only in MIR built for the borrow checker

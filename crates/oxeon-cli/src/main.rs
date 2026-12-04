@@ -1010,6 +1010,9 @@ struct SandboxArgs {
     /// Where the program can listen: `host:port`, or `host:*` (repeatable)
     #[arg(long = "net-listen", value_name = "HOST:PORT", value_parser = net_connect_arg)]
     net_listen: Vec<String>,
+    /// How many threads besides `main` the program may run at once
+    #[arg(long, value_name = "N")]
+    threads: Option<u32>,
     /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
@@ -1228,6 +1231,7 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
         fs_write,
         net_connect,
         net_listen,
+        threads: args.threads.or(table.threads).unwrap_or(0),
     }
 }
 

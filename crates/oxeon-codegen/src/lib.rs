@@ -91,6 +91,11 @@ pub struct Output {
     pub log_sites: Vec<oxeon_syntax::format::Site>,
     /// Notes about functions that couldn't be compiled yet.
     pub notes: Vec<Diagnostic>,
+    /// Whether it starts threads (`std::thread::spawn`).
+    pub spawns: bool,
+    /// Whether it was made for threads ([`CodegenOptions::threads`]): its
+    /// memory is imported, shared.
+    pub threads: bool,
 }
 
 /// An exported function, described with Oxeon types (`u32`, `bool`, ...).
@@ -342,6 +347,34 @@ pub fn generate_with(
 
 /// [`generate_with`], with options.
 pub fn generate_with_options(
+    cx: &oxeon_mir::Context,
+    file: &ast::SourceFile,
+    res: &Resolution,
+    types: &TypeckResults,
+    own_len: usize,
+    options: CodegenOptions,
+) -> Output {
+    // A module that starts threads is made again for them: until it's
+    // known to, it's made as one whose memory is its own, so programs that
+    // don't are unchanged.
+    let output = generate_once(cx, file, res, types, own_len, options.clone());
+    if output.spawns && !options.threads {
+        return generate_once(
+            cx,
+            file,
+            res,
+            types,
+            own_len,
+            CodegenOptions {
+                threads: true,
+                ..options
+            },
+        );
+    }
+    output
+}
+
+fn generate_once(
     cx: &oxeon_mir::Context,
     file: &ast::SourceFile,
     res: &Resolution,
@@ -617,6 +650,14 @@ pub fn generate_with_options(
             // A threads module's: more fuel from the program's budget (it
             // traps when there's none), and a stack overflow.
             "refuel" | "stack_overflow" => (vec![], vec![]),
+            // address, expected value, timeout in nanoseconds; 0 woken, 1
+            // not equal, 2 timed out
+            "wait" => (
+                vec![ValType::I32, ValType::I32, ValType::I64],
+                vec![ValType::I32],
+            ),
+            // address, how many to wake; how many woke
+            "notify" => (vec![ValType::I32, ValType::I32], vec![ValType::I32]),
             _ => unreachable!("emit only imports these"),
         };
         let t = type_of(params, results, &mut type_section);
@@ -659,7 +700,10 @@ pub fn generate_with_options(
     }
     // After the functions (and `oxeon_call`): the unwinder, then the
     // cleanups, which the unwinder calls through the table.
-    let unwind_fn = n_imports + bodies.len() as u32 + u32::from(imports.contains(&"catch"));
+    // `oxeon_call`: what `oxeon.catch` and a new thread call.
+    let calls_closures = imports.contains(&"catch")
+        || imports.contains(&wasi_import_name("oxeon_thread/spawn"));
+    let unwind_fn = n_imports + bodies.len() as u32 + u32::from(calls_closures);
     let mut cleanups: Vec<emit::Emitted> = Vec::new();
     let mut cleanup_slots: Vec<u32> = Vec::new();
     let mut table = table;
@@ -713,9 +757,9 @@ pub fn generate_with_options(
             alloc_free,
         ));
     }
-    // What `oxeon.catch` calls: the closure in a table slot, with its
-    // environment.
-    if imports.contains(&"catch") {
+    // What `oxeon.catch` and a new thread call: the function in a table
+    // slot, with its environment.
+    if calls_closures {
         let type_index = type_of(vec![ValType::I32, ValType::I32], vec![], &mut type_section);
         func_section.function(type_index);
         let index = compiled.len() as u32 + n_imports;
@@ -1170,6 +1214,8 @@ pub fn generate_with_options(
     let mut layouts: Vec<Layout> = layouts.into_values().collect();
     layouts.sort_by(|a, b| a.name.cmp(&b.name));
     Output {
+        spawns: imports.contains(&wasi_import_name("oxeon_thread/spawn")),
+        threads: options.threads,
         wasm: module.finish(),
         exports: compiled
             .iter()
@@ -1350,6 +1396,12 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         "oxeon_net/tcp_set_timeout" => (vec![I32, I32, I64], vec![I32]),
         "oxeon_net/tcp_addr" | "oxeon_net/tcp_accept" => (vec![I32, I32, I32, I32, I32], vec![I32]),
         "oxeon_net/tcp_listen" => (vec![I32, I32, I32], vec![I32]),
+        "sched_yield" => (vec![], vec![I32]),
+        // Threads (`oxeon-runtime`'s `threads.rs`): table slot,
+        // environment, stack size, the thread's handle; an error number.
+        "oxeon_thread/spawn" => (vec![I32, I32, I32, I32], vec![I32]),
+        "oxeon_thread/current" => (vec![], vec![I32]),
+        "oxeon_thread/next_id" => (vec![], vec![I64]),
         _ => return None,
     })
 }

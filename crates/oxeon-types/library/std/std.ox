@@ -2847,18 +2847,29 @@ pub mod std {
         /// What an `Arc` points to: how many `Arc`s and `Weak`s there are,
         /// and the value. As in Rust, the `Arc`s together hold one weak
         /// reference, so the block is freed when the last `Arc` and the
-        /// last `Weak` are gone.
+        /// last `Weak` are gone. The counts change atomically, as threads
+        /// share them.
         struct ArcInner<T> {
             strong: usize,
             weak: usize,
             value: T,
         }
 
+        /// The address of the strong count of the `ArcInner<T>` at `ptr`.
+        fn strong_at<T>(ptr: usize) -> usize {
+            let b: &mut ArcInner<T> = crate::__mut(ptr);
+            crate::__reinterpret::<&usize, usize>(&b.strong)
+        }
+
+        /// The address of its weak count.
+        fn weak_at<T>(ptr: usize) -> usize {
+            let b: &mut ArcInner<T> = crate::__mut(ptr);
+            crate::__reinterpret::<&usize, usize>(&b.weak)
+        }
+
         /// Gives back an `ArcInner<T>`'s block when nothing points to it.
         fn release_weak<T>(ptr: usize) {
-            let b: &mut ArcInner<T> = crate::__mut(ptr);
-            b.weak -= 1;
-            if b.weak == 0 {
+            if crate::__atomic_sub::<usize>(weak_at::<T>(ptr), 1) == 1 {
                 crate::__free(ptr, crate::__size_of::<ArcInner<T>>(), crate::__align_of::<ArcInner<T>>());
             }
         }
@@ -2880,16 +2891,26 @@ pub mod std {
             }
             /// How many `Arc`s point to the value.
             pub fn strong_count(this: &Arc<T>) -> usize {
-                this.inner().strong
+                crate::__atomic_load::<usize>(strong_at::<T>(this.ptr))
             }
             /// How many `Weak`s point to the value.
             pub fn weak_count(this: &Arc<T>) -> usize {
-                this.inner().weak - 1
+                crate::__atomic_load::<usize>(weak_at::<T>(this.ptr)) - 1
             }
             /// A `Weak` to the value, which doesn't keep it alive.
             pub fn downgrade(this: &Arc<T>) -> Weak<T> {
-                this.inner().weak += 1;
+                crate::__atomic_add::<usize>(weak_at::<T>(this.ptr), 1);
                 Weak { ptr: this.ptr }
+            }
+            /// The address of its block, for `std::thread` (each thread's
+            /// `Thread`).
+            pub fn __block(this: &Arc<T>) -> usize {
+                this.ptr
+            }
+            /// Another `Arc` to the block at `ptr` (from `__block`).
+            pub fn __from_block(ptr: usize) -> Arc<T> {
+                crate::__atomic_add::<usize>(strong_at::<T>(ptr), 1);
+                Arc { ptr: ptr }
             }
             /// Whether two `Arc`s point to the same value.
             pub fn ptr_eq(this: &Arc<T>, other: &Arc<T>) -> bool {
@@ -2898,7 +2919,7 @@ pub mod std {
             /// The value, to change, if this is the only `Arc` to it and no
             /// `Weak` points to it.
             pub fn get_mut(this: &mut Arc<T>) -> Option<&mut T> {
-                if this.inner().strong == 1 && this.inner().weak == 1 {
+                if Arc::strong_count(this) == 1 && Arc::weak_count(this) == 0 {
                     Some(&mut this.inner().value)
                 } else {
                     None
@@ -2906,12 +2927,11 @@ pub mod std {
             }
             /// The value, if this is the only `Arc` to it; else the `Arc` back.
             pub fn try_unwrap(this: Arc<T>) -> Result<T, Arc<T>> {
-                if this.inner().strong != 1 {
+                if crate::__atomic_cmpxchg::<usize>(strong_at::<T>(this.ptr), 1, 0) != 1 {
                     return Err(this);
                 }
                 let at: usize = crate::__reinterpret::<&T, usize>(&this.inner().value);
                 let value: T = crate::__read(at);
-                this.inner().strong = 0;
                 let ptr = this.ptr;
                 crate::__forget(this);
                 release_weak::<T>(ptr);
@@ -2928,7 +2948,7 @@ pub mod std {
             /// The value, to change: cloned into a new `Arc` first if
             /// another `Arc` or a `Weak` points to it.
             pub fn make_mut(this: &mut Arc<T>) -> &mut T {
-                if this.inner().strong != 1 || this.inner().weak != 1 {
+                if Arc::strong_count(this) != 1 || Arc::weak_count(this) != 0 {
                     let copy = Arc::new(this.inner().value.clone());
                     *this = copy;
                 }
@@ -2945,7 +2965,7 @@ pub mod std {
 
         impl<T> Clone for Arc<T> {
             fn clone(&self) -> Arc<T> {
-                self.inner().strong += 1;
+                crate::__atomic_add::<usize>(strong_at::<T>(self.ptr), 1);
                 Arc { ptr: self.ptr }
             }
         }
@@ -2973,10 +2993,8 @@ pub mod std {
 
         impl<T> Drop for Arc<T> {
             fn drop(&mut self) {
-                let b = self.inner();
-                b.strong -= 1;
-                if b.strong == 0 {
-                    crate::drop_in_place(&mut b.value);
+                if crate::__atomic_sub::<usize>(strong_at::<T>(self.ptr), 1) == 1 {
+                    crate::drop_in_place(&mut self.inner().value);
                     release_weak::<T>(self.ptr);
                 }
             }
@@ -2999,19 +3017,32 @@ pub mod std {
             }
             /// An `Arc` to the value, if it hasn't been dropped.
             pub fn upgrade(&self) -> Option<Arc<T>> {
-                if self.ptr == 0 || self.inner().strong == 0 {
+                if self.ptr == 0 {
                     return None;
                 }
-                self.inner().strong += 1;
-                Some(Arc { ptr: self.ptr })
+                // One more `Arc`, unless the last one went meanwhile.
+                let at = strong_at::<T>(self.ptr);
+                loop {
+                    let n = crate::__atomic_load::<usize>(at);
+                    if n == 0 {
+                        return None;
+                    }
+                    if crate::__atomic_cmpxchg::<usize>(at, n, n + 1) == n {
+                        return Some(Arc { ptr: self.ptr });
+                    }
+                }
             }
             /// How many `Arc`s point to the value.
             pub fn strong_count(&self) -> usize {
-                if self.ptr == 0 { 0 } else { self.inner().strong }
+                if self.ptr == 0 { 0 } else { crate::__atomic_load::<usize>(strong_at::<T>(self.ptr)) }
             }
             /// How many `Weak`s point to the value (0 once it's dropped).
             pub fn weak_count(&self) -> usize {
-                if self.ptr == 0 || self.inner().strong == 0 { 0 } else { self.inner().weak - 1 }
+                if self.strong_count() == 0 {
+                    0
+                } else {
+                    crate::__atomic_load::<usize>(weak_at::<T>(self.ptr)) - 1
+                }
             }
             /// Whether two `Weak`s point to the same value.
             pub fn ptr_eq(&self, other: &Weak<T>) -> bool {
@@ -3022,7 +3053,7 @@ pub mod std {
         impl<T> Clone for Weak<T> {
             fn clone(&self) -> Weak<T> {
                 if self.ptr != 0 {
-                    self.inner().weak += 1;
+                    crate::__atomic_add::<usize>(weak_at::<T>(self.ptr), 1);
                 }
                 Weak { ptr: self.ptr }
             }
@@ -3047,6 +3078,236 @@ pub mod std {
                 }
             }
         }
+
+        /// A lock's word: 0 free, 1 held, 2 held with threads waiting (a
+        /// futex-based lock, as Rust's on Linux).
+        fn lock_word(state: &atomic::AtomicU32) {
+            if state.compare_exchange(0, 1, atomic::Ordering::Acquire, atomic::Ordering::Relaxed).is_ok() {
+                return;
+            }
+            let at = crate::__reinterpret::<&atomic::AtomicU32, usize>(state);
+            // Marked contended (2), so whoever gives it back wakes a waiter.
+            while state.swap(2, atomic::Ordering::Acquire) != 0 {
+                crate::__wait(at, 2, -1);
+            }
+        }
+
+        /// Gives a lock's word back, waking a thread waiting for it.
+        fn unlock_word(state: &atomic::AtomicU32) {
+            if state.swap(0, atomic::Ordering::Release) == 2 {
+                crate::__notify(crate::__reinterpret::<&atomic::AtomicU32, usize>(state), 1);
+            }
+        }
+
+        /// A lock was poisoned: a thread panicked while it held it. The
+        /// guard is still there (`into_inner`), as in Rust.
+        pub struct PoisonError<T> {
+            guard: T,
+        }
+
+        impl<T> PoisonError<T> {
+            pub fn new(guard: T) -> PoisonError<T> {
+                PoisonError { guard: guard }
+            }
+            pub fn into_inner(self) -> T {
+                self.guard
+            }
+            pub fn get_ref(&self) -> &T {
+                &self.guard
+            }
+            pub fn get_mut(&mut self) -> &mut T {
+                &mut self.guard
+            }
+        }
+
+        impl<T> super::fmt::Debug for PoisonError<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "PoisonError {{ .. }}")
+            }
+        }
+
+        impl<T> super::fmt::Display for PoisonError<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "poisoned lock: another task failed inside")
+            }
+        }
+
+        impl<T> super::error::Error for PoisonError<T> {}
+
+        /// Why `try_lock` failed.
+        pub enum TryLockError<T> {
+            Poisoned(PoisonError<T>),
+            WouldBlock,
+        }
+
+        impl<T> super::fmt::Debug for TryLockError<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match self {
+                    TryLockError::Poisoned(_) => write!(f, "Poisoned(..)"),
+                    TryLockError::WouldBlock => write!(f, "WouldBlock"),
+                }
+            }
+        }
+
+        impl<T> super::fmt::Display for TryLockError<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                match self {
+                    TryLockError::Poisoned(_) => write!(f, "poisoned lock: another task failed inside"),
+                    TryLockError::WouldBlock => write!(f, "try_lock failed because the operation would block"),
+                }
+            }
+        }
+
+        impl<T> super::error::Error for TryLockError<T> {}
+
+        impl<T> crate::From<PoisonError<T>> for TryLockError<T> {
+            fn from(e: PoisonError<T>) -> TryLockError<T> {
+                TryLockError::Poisoned(e)
+            }
+        }
+
+        pub type LockResult<T> = crate::Result<T, PoisonError<T>>;
+        pub type TryLockResult<T> = crate::Result<T, TryLockError<T>>;
+
+        /// A value one thread at a time may use (Rust's `Mutex`): `lock`
+        /// waits until no one else holds it, and gives a guard through
+        /// which it's used, which gives the lock back when dropped. A
+        /// thread that panics holding it poisons it: later `lock`s give
+        /// `Err`, with the guard inside.
+        pub struct Mutex<T> {
+            state: atomic::AtomicU32,
+            poisoned: atomic::AtomicBool,
+            data: T,
+        }
+
+        impl<T> Mutex<T> {
+            pub const fn new(value: T) -> Mutex<T> {
+                Mutex { state: atomic::AtomicU32::new(0), poisoned: atomic::AtomicBool::new(false), data: value }
+            }
+            fn guard(&self) -> LockResult<MutexGuard<T>> {
+                let guard = MutexGuard { lock: self, panicking: super::thread::panicking() };
+                if self.poisoned.load(atomic::Ordering::Relaxed) {
+                    Err(PoisonError::new(guard))
+                } else {
+                    Ok(guard)
+                }
+            }
+            /// Waits for the lock, and takes it.
+            pub fn lock(&self) -> LockResult<MutexGuard<T>> {
+                lock_word(&self.state);
+                self.guard()
+            }
+            /// Takes the lock if no one holds it.
+            pub fn try_lock(&self) -> TryLockResult<MutexGuard<T>> {
+                if self.state.compare_exchange(0, 1, atomic::Ordering::Acquire, atomic::Ordering::Relaxed).is_err() {
+                    return Err(TryLockError::WouldBlock);
+                }
+                match self.guard() {
+                    Ok(g) => Ok(g),
+                    Err(e) => Err(TryLockError::Poisoned(e)),
+                }
+            }
+            pub fn is_poisoned(&self) -> bool {
+                self.poisoned.load(atomic::Ordering::Relaxed)
+            }
+            pub fn clear_poison(&self) {
+                self.poisoned.store(false, atomic::Ordering::Relaxed);
+            }
+            /// The value, taken out of the lock.
+            pub fn into_inner(self) -> LockResult<T> {
+                let poisoned = self.is_poisoned();
+                let at: usize = crate::__reinterpret::<&T, usize>(&self.data);
+                let value: T = crate::__read(at);
+                crate::__forget(self);
+                if poisoned { Err(PoisonError::new(value)) } else { Ok(value) }
+            }
+            /// The value, to change, through a unique reference (no lock needed).
+            pub fn get_mut(&mut self) -> LockResult<&mut T> {
+                let poisoned = self.is_poisoned();
+                let value = &mut self.data;
+                if poisoned { Err(PoisonError::new(value)) } else { Ok(value) }
+            }
+        }
+
+        impl<T: crate::Default> crate::Default for Mutex<T> {
+            fn default() -> Mutex<T> {
+                Mutex::new(T::default())
+            }
+        }
+
+        impl<T> crate::From<T> for Mutex<T> {
+            fn from(value: T) -> Mutex<T> {
+                Mutex::new(value)
+            }
+        }
+
+        impl<T: super::fmt::Debug> super::fmt::Debug for Mutex<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let poisoned = self.is_poisoned();
+                match self.try_lock() {
+                    Ok(g) => {
+                        let v: &T = &*g;
+                        write!(f, "Mutex {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                    }
+                    Err(TryLockError::Poisoned(e)) => {
+                        let v: &T = &**e.get_ref();
+                        write!(f, "Mutex {{ data: {:?}, poisoned: {}, .. }}", v, poisoned)
+                    }
+                    Err(TryLockError::WouldBlock) => write!(f, "Mutex {{ data: <locked>, poisoned: {}, .. }}", poisoned),
+                }
+            }
+        }
+
+        /// The lock on a `Mutex`, while it's held: the value, through
+        /// `Deref` and `DerefMut`. Dropping it gives the lock back.
+        pub struct MutexGuard<'a, T> {
+            lock: &'a Mutex<T>,
+            /// Whether a panic was unwinding when it was taken: a panic
+            /// that starts while it's held poisons the lock.
+            panicking: bool,
+        }
+
+        impl<'a, T> Deref for MutexGuard<'a, T> {
+            type Target = T;
+            fn deref(&self) -> &T {
+                &self.lock.data
+            }
+        }
+
+        impl<'a, T> crate::DerefMut for MutexGuard<'a, T> {
+            fn deref_mut(&mut self) -> &mut T {
+                let at: usize = crate::__reinterpret::<&T, usize>(&self.lock.data);
+                crate::__mut(at)
+            }
+        }
+
+        impl<'a, T> Drop for MutexGuard<'a, T> {
+            fn drop(&mut self) {
+                if !self.panicking && super::thread::panicking() {
+                    self.lock.poisoned.store(true, atomic::Ordering::Relaxed);
+                }
+                unlock_word(&self.lock.state);
+            }
+        }
+
+        impl<'a, T: super::fmt::Debug> super::fmt::Debug for MutexGuard<'a, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        impl<'a, T: super::fmt::Display> super::fmt::Display for MutexGuard<'a, T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let v: &T = &**self;
+                write!(f, "{}", v)
+            }
+        }
+
+        unsafe impl<T: Send> Send for Mutex<T> {}
+        unsafe impl<T: Send> Sync for Mutex<T> {}
+        impl<'a, T> !Send for MutexGuard<'a, T> {}
+        unsafe impl<'a, T: Sync> Sync for MutexGuard<'a, T> {}
 
         unsafe impl<T: Send + Sync> Send for Arc<T> {}
         unsafe impl<T: Send + Sync> Sync for Arc<T> {}
@@ -5080,6 +5341,10 @@ pub mod std {
     /// The running thread: `sleep`. (Programs have one thread for now:
     /// docs/THREADS.md.)
     pub mod thread {
+        use super::any::Any;
+        use super::io;
+        use super::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+        use super::sync::Arc;
         use super::time::Duration;
 
         /// Waits for `dur` at least, as Rust's `thread::sleep` does
@@ -5111,6 +5376,299 @@ pub mod std {
             crate::__free(count, 4, 4);
             crate::__free(event, 32, 8);
             crate::__free(sub, 48, 8);
+        }
+
+        /// Lets other threads run first (WASI's `sched_yield`).
+        pub fn yield_now() {
+            crate::__wasi_sched_yield();
+        }
+
+        /// Whether this thread is unwinding from a panic (in a `drop`).
+        pub fn panicking() -> bool {
+            crate::__panicking()
+        }
+
+        /// A thread's name and id, which its `Thread`s share.
+        struct Inner {
+            name: Option<String>,
+            id: u64,
+        }
+
+        /// A handle to a thread: its name and id (`thread::current()`,
+        /// `JoinHandle::thread`).
+        #[derive(Clone)]
+        pub struct Thread {
+            inner: Arc<Inner>,
+        }
+
+        impl Thread {
+            /// Its name: `Some("main")` for the main thread, `None` for a
+            /// thread started without one.
+            pub fn name(&self) -> Option<&str> {
+                match &self.inner.name {
+                    Some(n) => Some(n.as_str()),
+                    None => None,
+                }
+            }
+            pub fn id(&self) -> ThreadId {
+                ThreadId(self.inner.id)
+            }
+        }
+
+        impl super::fmt::Debug for Thread {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "Thread {{ id: {:?}, name: {:?}, .. }}", self.id(), self.name())
+            }
+        }
+
+        /// A thread's id, never another's while the program runs: 1 for
+        /// the main thread, then in the order they're started.
+        #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+        pub struct ThreadId(u64);
+
+        /// The thread that calls it.
+        pub fn current() -> Thread {
+            let block = crate::__thread_current();
+            if block == 0 {
+                Thread { inner: Arc::new(Inner { name: Some(String::from("main")), id: 1 }) }
+            } else {
+                Thread { inner: Arc::__from_block(block) }
+            }
+        }
+
+        /// What a thread hands back: what its function returned or its
+        /// panic, once `done` is 1.
+        struct Packet<T> {
+            done: AtomicU32,
+            result: Option<Result<T, Box<dyn Any + Send>>>,
+            /// The `ScopeData` of the scope it was started in, or 0.
+            scope: usize,
+        }
+
+        impl<T> Drop for Packet<T> {
+            fn drop(&mut self) {
+                if self.scope != 0 {
+                    // A panic nothing joined makes the scope panic.
+                    let panicked = match &self.result {
+                        Some(Err(_)) => true,
+                        _ => false,
+                    };
+                    let data: &ScopeData = crate::__mut(self.scope);
+                    if panicked {
+                        data.panicked.store(true, Ordering::SeqCst);
+                    }
+                    data.running.fetch_sub(1, Ordering::SeqCst);
+                    crate::__notify(crate::__reinterpret::<&AtomicU32, usize>(&data.running), 1);
+                }
+            }
+        }
+
+        /// Waits until `word` isn't 0 any more.
+        fn wait_set(word: &AtomicU32) {
+            let at = crate::__reinterpret::<&AtomicU32, usize>(word);
+            while word.load(Ordering::SeqCst) == 0 {
+                crate::__wait(at, 0, -1);
+            }
+        }
+
+        /// A thread's result, once `done`.
+        fn take_result<T>(packet: &Arc<Packet<T>>) -> Result<T, Box<dyn Any + Send>> {
+            wait_set(&packet.done);
+            let p: &mut Packet<T> = crate::__mut(crate::__reinterpret::<&Packet<T>, usize>(&**packet));
+            p.result.take().expect("a thread's result, taken once")
+        }
+
+        /// Owns a thread started by `spawn`: `join` waits for it to end.
+        /// Dropping it lets the thread run on, detached.
+        pub struct JoinHandle<T> {
+            packet: Arc<Packet<T>>,
+            thread: Thread,
+        }
+
+        impl<T> JoinHandle<T> {
+            /// Waits for the thread to end: what its function returned, or
+            /// `Err` with its panic's payload.
+            pub fn join(self) -> Result<T, Box<dyn Any + Send>> {
+                take_result(&self.packet)
+            }
+            pub fn thread(&self) -> &Thread {
+                &self.thread
+            }
+            /// Whether its function has returned (or panicked).
+            pub fn is_finished(&self) -> bool {
+                self.packet.done.load(Ordering::SeqCst) != 0
+            }
+        }
+
+        impl<T> super::fmt::Debug for JoinHandle<T> {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "JoinHandle {{ .. }}")
+            }
+        }
+
+        /// The stack a thread gets when its `Builder` doesn't say: 1 MiB,
+        /// as the main thread's.
+        const DEFAULT_STACK: usize = 1048576;
+
+        /// What a new thread calls: takes the function `start` put at `at`,
+        /// and calls it.
+        fn run<M: FnOnce()>(at: usize) {
+            let main: M = crate::__read(at);
+            crate::__free(at, crate::__size_of::<M>(), crate::__align_of::<M>());
+            main();
+        }
+
+        /// Starts a thread running `main`: 0, or the host's error number.
+        fn start<M: FnOnce()>(main: M, stack: usize, thread: usize) -> i32 {
+            // On the heap, as this frame may be gone before it runs: the
+            // host passes the thread its address.
+            let at = crate::__alloc(crate::__size_of::<M>(), crate::__align_of::<M>());
+            crate::__write(at, main);
+            let f: fn(usize) = run::<M>;
+            let errno = crate::__thread_spawn(f, at, stack, thread);
+            if errno != 0 {
+                let main: M = crate::__read(at);
+                crate::__free(at, crate::__size_of::<M>(), crate::__align_of::<M>());
+                crate::drop(main);
+            }
+            errno
+        }
+
+        /// Starts a thread calling `f` (in a scope, if `scope` isn't 0).
+        fn spawn_in<F: FnOnce() -> T, T>(name: Option<String>, stack: Option<usize>, f: F, scope: usize) -> io::Result<JoinHandle<T>> {
+            let thread = Thread { inner: Arc::new(Inner { name: name, id: crate::__thread_next_id() }) };
+            let packet = Arc::new(Packet { done: AtomicU32::new(0), result: None, scope: scope });
+            let their_thread = thread.clone();
+            let their_packet = packet.clone();
+            let block = Arc::__block(&their_thread.inner);
+            let main = move || {
+                let result = super::panic::catch_unwind(f);
+                let p: &mut Packet<T> = crate::__mut(crate::__reinterpret::<&Packet<T>, usize>(&*their_packet));
+                p.result = Some(result);
+                their_packet.done.store(1, Ordering::SeqCst);
+                crate::__notify(crate::__reinterpret::<&AtomicU32, usize>(&their_packet.done), 4294967295);
+                drop(their_packet);
+                drop(their_thread);
+            };
+            let stack = match stack {
+                Some(size) => size,
+                None => DEFAULT_STACK,
+            };
+            let errno = start(main, stack, block);
+            if errno != 0 {
+                return Err(super::io::wasi_error(errno));
+            }
+            Ok(JoinHandle { packet: packet, thread: thread })
+        }
+
+        /// Starts a thread calling `f`: its `JoinHandle` gives what `f`
+        /// returns. Panics if the thread can't start (more threads than
+        /// the program's `threads` grant allows at once).
+        pub fn spawn<F: FnOnce() -> T + Send + 'static, T: Send + 'static>(f: F) -> JoinHandle<T> {
+            Builder::new().spawn(f).expect("failed to spawn thread")
+        }
+
+        /// A thread's settings before it starts: its name and stack size.
+        #[derive(Debug)]
+        pub struct Builder {
+            name: Option<String>,
+            stack_size: Option<usize>,
+        }
+
+        impl Builder {
+            pub fn new() -> Builder {
+                Builder { name: None, stack_size: None }
+            }
+            pub fn name(self, name: String) -> Builder {
+                Builder { name: Some(name), stack_size: self.stack_size }
+            }
+            /// Its stack, in bytes (1 MiB if not set).
+            pub fn stack_size(self, size: usize) -> Builder {
+                Builder { name: self.name, stack_size: Some(size) }
+            }
+            /// Starts the thread; `Err` if it can't start.
+            pub fn spawn<F: FnOnce() -> T + Send + 'static, T: Send + 'static>(self, f: F) -> io::Result<JoinHandle<T>> {
+                spawn_in(self.name, self.stack_size, f, 0)
+            }
+            /// Starts a thread in `scope`.
+            pub fn spawn_scoped<'scope, 'env, F: FnOnce() -> T + Send + 'scope, T: Send + 'scope>(self, scope: &'scope Scope<'scope, 'env>, f: F) -> io::Result<ScopedJoinHandle<'scope, T>> {
+                scope.start(self.name, self.stack_size, f)
+            }
+        }
+
+        /// What a scope's threads share: how many are running, and whether
+        /// one panicked without being joined.
+        struct ScopeData {
+            running: AtomicU32,
+            panicked: AtomicBool,
+        }
+
+        /// Threads that may borrow from the function that made the scope
+        /// (`thread::scope`): it waits for all of them before returning.
+        pub struct Scope<'scope, 'env> {
+            data: Arc<ScopeData>,
+        }
+
+        impl<'scope, 'env> Scope<'scope, 'env> {
+            fn start<F: FnOnce() -> T, T>(&self, name: Option<String>, stack: Option<usize>, f: F) -> io::Result<ScopedJoinHandle<'scope, T>> {
+                self.data.running.fetch_add(1, Ordering::SeqCst);
+                let at = crate::__reinterpret::<&ScopeData, usize>(&*self.data);
+                match spawn_in(name, stack, f, at) {
+                    Ok(handle) => Ok(ScopedJoinHandle { handle: handle }),
+                    Err(e) => {
+                        self.data.running.fetch_sub(1, Ordering::SeqCst);
+                        Err(e)
+                    }
+                }
+            }
+            /// Starts a thread in the scope, calling `f`, which may borrow
+            /// what lives outside the scope.
+            pub fn spawn<F: FnOnce() -> T + Send + 'scope, T: Send + 'scope>(&self, f: F) -> ScopedJoinHandle<'scope, T> {
+                self.start(None, None, f).expect("failed to spawn thread")
+            }
+        }
+
+        /// Owns a thread started in a scope: `join` waits for it.
+        pub struct ScopedJoinHandle<'scope, T> {
+            handle: JoinHandle<T>,
+        }
+
+        impl<'scope, T> ScopedJoinHandle<'scope, T> {
+            pub fn join(self) -> Result<T, Box<dyn Any + Send>> {
+                take_result(&self.handle.packet)
+            }
+            pub fn thread(&self) -> &Thread {
+                &self.handle.thread
+            }
+            pub fn is_finished(&self) -> bool {
+                self.handle.is_finished()
+            }
+        }
+
+        /// Calls `f` with a scope for threads that borrow from here, and
+        /// waits for every one started in it. Panics if one of them
+        /// panicked and wasn't joined.
+        pub fn scope<'env, F: FnOnce(&Scope) -> T, T>(f: F) -> T {
+            let scope = Scope { data: Arc::new(ScopeData { running: AtomicU32::new(0), panicked: AtomicBool::new(false) }) };
+            let result = super::panic::catch_unwind(|| f(&scope));
+            let running = &scope.data.running;
+            let at = crate::__reinterpret::<&AtomicU32, usize>(running);
+            loop {
+                let n = running.load(Ordering::SeqCst);
+                if n == 0 {
+                    break;
+                }
+                crate::__wait(at, n, -1);
+            }
+            match result {
+                Err(payload) => super::panic::resume_unwind(payload),
+                Ok(value) => {
+                    if scope.data.panicked.load(Ordering::SeqCst) {
+                        panic!("a scoped thread panicked");
+                    }
+                    value
+                }
+            }
         }
     }
 

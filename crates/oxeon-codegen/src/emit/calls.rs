@@ -339,16 +339,16 @@ impl Emitter<'_, '_> {
                     self.operand(a)?;
                 }
                 self.emit(I::Call(import));
-                if results.is_empty() {
-                    Ok(())
-                } else {
-                    self.store_result(
+                match results.first() {
+                    None => Ok(()),
+                    Some(ValType::I64) => self.store_result(dest, Scalar::I64 { signed: false }),
+                    Some(_) => self.store_result(
                         dest,
                         Scalar::I32 {
                             signed: true,
                             bits: 32,
                         },
-                    )
+                    ),
                 }
             }
             Intrinsic::PanicMessage => {
@@ -405,6 +405,44 @@ impl Emitter<'_, '_> {
                 self.emit(I::LocalGet(sp));
                 self.emit(I::GlobalSet(SP));
                 self.emit(I::LocalGet(caught));
+                self.store_result(
+                    dest,
+                    Scalar::I32 {
+                        signed: false,
+                        bits: 1,
+                    },
+                )
+            }
+            Intrinsic::Wait => {
+                let import = self.calls.borrow_mut().import("wait");
+                for a in args {
+                    self.operand(a)?;
+                }
+                self.emit(I::Call(import));
+                self.store_result(
+                    dest,
+                    Scalar::I32 {
+                        signed: false,
+                        bits: 32,
+                    },
+                )
+            }
+            Intrinsic::Notify => {
+                let import = self.calls.borrow_mut().import("notify");
+                for a in args {
+                    self.operand(a)?;
+                }
+                self.emit(I::Call(import));
+                self.store_result(
+                    dest,
+                    Scalar::I32 {
+                        signed: false,
+                        bits: 32,
+                    },
+                )
+            }
+            Intrinsic::Panicking => {
+                self.emit(I::GlobalGet(UNWINDING));
                 self.store_result(
                     dest,
                     Scalar::I32 {

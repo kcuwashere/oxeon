@@ -122,6 +122,11 @@ pub const TABLES: &[Table] = &[
                 doc: "Where a program can connect (`std::net::TcpStream`) and listen (`std::net::TcpListener`): `connect` and `listen` list `host:port`, or `host:*` for any port. A name is granted as itself, an address only as itself.",
                 snippet: "{ connect = [\"${1:example.com:80}\"] }",
             },
+            Key {
+                name: "threads",
+                doc: "How many threads besides `main` a program may run at once (`std::thread::spawn`). None if not given: `spawn` then fails.",
+                snippet: "${1:4}",
+            },
         ],
     },
     Table {
