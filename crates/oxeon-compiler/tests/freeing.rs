@@ -155,6 +155,29 @@ fn main() {
     assert!(run(src).contains("memory allocation"));
 }
 
+/// `Option::take` gives the value and leaves `None` without dropping what
+/// it gave: the buffer of the `String` it returns isn't freed (it was, so
+/// the next allocation of its size wrote over it).
+#[test]
+fn take_keeps_the_value_it_gives() {
+    let src = r#"
+fn main() {
+    let mut o: Option<String> = None;
+    o = Some(String::from("hello there"));
+    let s = o.take().unwrap();
+    let t = String::from("XXXXXXXXXXX");
+    println!("{s} {t} {}", o.is_none());
+    let mut slot = Some(vec![1, 2, 3]);
+    let v = slot.replace(vec![4]).unwrap();
+    let w = vec![9, 9, 9];
+    println!("{v:?} {slot:?} {w:?}");
+}
+"#;
+    let expected = "hello there XXXXXXXXXXX true\n[1, 2, 3] Some([4]) [9, 9, 9]\n";
+    assert_eq!(run_free_list(src), expected);
+    assert_eq!(run(src), expected);
+}
+
 /// What `main` prints and the heap's top after it, with the free-list
 /// allocator, for a program whose loop runs `turns` times (`TURNS` in
 /// `src`).
