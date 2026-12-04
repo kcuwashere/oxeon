@@ -640,6 +640,8 @@ pub enum Intrinsic {
     Ref(Ty),
     /// `__copy(dst, src, len)`.
     Copy,
+    /// `__fill(dst, byte, len)`.
+    Fill,
     /// A reference to element `index` of an array of this type starting at
     /// `base` (args: base, index).
     ElementRef(Ty),

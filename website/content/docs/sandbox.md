@@ -25,7 +25,7 @@ A mod in an infinite loop runs out of fuel instead of freezing the game. All of 
 
 What a call asks of the game costs fuel too, since the game does work the mod's instructions don't count: each command (`spawn`, `insert`, `despawn`), message, resource and log costs 1,000 fuel, and one more for every 4 bytes it copies out of the mod's memory. So a mod can't make the game spawn a million entities, or copy gigabytes, for a few instructions. One call may also ask for at most 100,000 of them, copying 16 MiB together, however much fuel the game gives it; asking for more fails the call, before anything more is copied.
 
-Fuel counts instructions, not time. A call can still be slow while it spends little fuel, say in large copies of memory. A game that needs a hard bound sets `call_time_limit`: a call that runs longer stops (checked about every 10 ms) and fails as `TimedOut`. It's off by default because checking the time costs compiled code a little speed. Browsers can't interrupt WebAssembly, so it only applies natively.
+Fuel counts instructions, not time; copying or filling memory in bulk also costs one fuel for every 16 bytes. A call can still be slow while it spends little fuel. A game that needs a hard bound sets `call_time_limit`: a call that runs longer stops (checked about every 10 ms) and fails as `TimedOut`. It's off by default because checking the time costs compiled code a little speed. Browsers can't interrupt WebAssembly, so it only applies natively.
 
 Growing memory past the cap traps.
 

@@ -229,3 +229,80 @@ fn indexes_are_read_when_assigning() {
 "#);
     assert_eq!(out, "[15, 3] [1, 0] [0, 0, 7] [[0, 9], [0, 0]]\n");
 }
+
+/// What `main` prints, with `fuel` (roughly, instructions) for it, and the
+/// fuel it used.
+fn run_with_fuel(src: &str, fuel: u64) -> (String, u64) {
+    let compiled = oxeon_compiler::compile(src).unwrap_or_else(|e| panic!("{e:#?}"));
+    let rt = Runtime::new(RuntimeConfig {
+        fuel_per_instance: fuel,
+        ..RuntimeConfig::default()
+    })
+    .unwrap();
+    let module = rt.load(&compiled.wasm).unwrap();
+    let mut instance = rt.instantiate(&module).unwrap();
+    let result = instance.call("main", &[]);
+    assert!(result.is_ok(), "{result:?}");
+    let used = fuel - instance.remaining_fuel();
+    let mut out = String::new();
+    for call in &instance.take_host_calls() {
+        if let HostCall::Log { site, args } = call {
+            out.push_str(&render(&compiled.log_sites[*site as usize].pieces, args));
+        }
+    }
+    (out, used)
+}
+
+/// `resize`, `fill` and `vec![value; n]` of `Copy` elements copy bytes
+/// (`memory.fill`, and `memory.copy`s that double), not an element at a
+/// time: about 20 MB, charged a fuel for each 16 bytes, in three million
+/// fuel (an element at a time took 400 million). Elements of other types
+/// are still cloned, as in Rust.
+#[test]
+fn copy_elements_are_spread_in_bulk() {
+    let src = r#"#[derive(Clone, Copy, Debug, PartialEq)]
+struct P {
+    x: i16,
+    y: u8,
+}
+
+fn main() {
+    let mut a: Vec<u8> = vec![1, 2];
+    a.resize(2_000_000, 7);
+    let mut b: Vec<u32> = Vec::new();
+    b.resize(1_000_001, 0xDEAD_BEEF);
+    let mut c = vec![P { x: -1, y: 2 }; 3];
+    c.resize(500_000, P { x: 300, y: 9 });
+    let mut d = vec![[1u8, 2, 3]; 700_001];
+    d.fill([4, 5, 6]);
+    let e = vec![(1.5f64, 'z'); 300_000];
+    let mut f = vec![(); 5];
+    f.resize(1_000_000, ());
+    let mut g: Vec<u64> = Vec::new();
+    g.fill(3);
+    g.resize(1, 8);
+    println!("{} {} {} {} {}", a.len(), a[0], a[1], a[2], a[1_999_999]);
+    println!("{} {:x} {:x}", b.len(), b[0], b[1_000_000]);
+    println!("{:?} {:?} {:?}", c[2], c[3], c[499_999]);
+    println!("{:?} {:?} {}", d[0], d[700_000], d.len());
+    println!("{:?} {} {} {:?}", e[299_999], e.len(), f.len(), g);
+    b.fill(1);
+    a.resize(3, 0);
+    println!("{:?} {} {}", a, b[0], b[1_000_000]);
+    let mut s = vec![String::from("x"); 2];
+    s.resize(4, String::from("y"));
+    s.fill(String::from("z"));
+    println!("{:?}", s);
+}
+"#;
+    let (out, used) = run_with_fuel(src, 3_000_000);
+    // The bytes are charged: about 20 MB, a fuel for each 16.
+    assert!(used > 1_250_000, "{used}");
+    assert_eq!(
+        out,
+        "2000000 1 2 7 7\n1000001 deadbeef deadbeef\n\
+         P { x: -1, y: 2 } P { x: 300, y: 9 } P { x: 300, y: 9 }\n\
+         [4, 5, 6] [4, 5, 6] 700001\n(1.5, 'z') 300000 1000000 [8]\n\
+         [1, 2, 7] 1 1\n[\"z\", \"z\", \"z\", \"z\"]\n"
+    );
+}

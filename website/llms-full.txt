@@ -2058,7 +2058,7 @@ The prelude (Option, Vec, the math functions, ...) is compiled in, but only the 
 
 ### Fuel
 
-The compiler counts fuel in the module itself: each function and each loop iteration subtracts the work it does from `oxeon_fuel`, and running out traps. This works the same natively and in browsers, which have no fuel of their own. Natively, Wasmtime's own fuel is a backstop. The host sets the budget for each call (`RuntimeConfig::fuel_per_instance`, 10 million by default).
+The compiler counts fuel in the module itself: each function and each loop iteration subtracts the work it does from `oxeon_fuel`, a bulk copy or fill of memory one more for every 16 bytes, and running out traps. This works the same natively and in browsers, which have no fuel of their own. Natively, Wasmtime's own fuel is a backstop, at 16 times the budget (it charges a bulk copy one for each byte, so the module's count runs out first). The host sets the budget for each call (`RuntimeConfig::fuel_per_instance`, 10 million by default).
 
 ### Building and running with the CLI
 
@@ -2115,7 +2115,7 @@ A mod in an infinite loop runs out of fuel instead of freezing the game. All of 
 
 What a call asks of the game costs fuel too, since the game does work the mod's instructions don't count: each command (`spawn`, `insert`, `despawn`), message, resource and log costs 1,000 fuel, and one more for every 4 bytes it copies out of the mod's memory. So a mod can't make the game spawn a million entities, or copy gigabytes, for a few instructions. One call may also ask for at most 100,000 of them, copying 16 MiB together, however much fuel the game gives it; asking for more fails the call, before anything more is copied.
 
-Fuel counts instructions, not time. A call can still be slow while it spends little fuel, say in large copies of memory. A game that needs a hard bound sets `call_time_limit`: a call that runs longer stops (checked about every 10 ms) and fails as `TimedOut`. It's off by default because checking the time costs compiled code a little speed. Browsers can't interrupt WebAssembly, so it only applies natively.
+Fuel counts instructions, not time; copying or filling memory in bulk also costs one fuel for every 16 bytes. A call can still be slow while it spends little fuel. A game that needs a hard bound sets `call_time_limit`: a call that runs longer stops (checked about every 10 ms) and fails as `TimedOut`. It's off by default because checking the time costs compiled code a little speed. Browsers can't interrupt WebAssembly, so it only applies natively.
 
 Growing memory past the cap traps.
 
@@ -2709,6 +2709,8 @@ Merged, not yet released:
 - `TcpStream::peer_addr`, `local_addr` and `TcpListener::accept` no longer read an address the host didn't write when they fail.
 - The language server analyzes a text once, however many requests ask about it: an edit used to be parsed, resolved and checked again for each of the requests an editor sends after it, and once for each open file of the same package. Inlay hints look up only the calls in the range they're asked for. An edit and the requests after it take about 75 ms, where they took 560 ms in a mod and 1 s in a package of two open files.
 - An integer in a tuple passed where a trait bound is expected takes its type from the only impl the tuple could be, as in Rust: `TcpStream::connect(("localhost", 8080))` and `UdpSocket::bind(("127.0.0.1", 0))` give the port a `u16`. It was an `i32`, and the call didn't compile.
+- `Vec::resize`, `Vec::fill` and `vec![x; n]` of `Copy` elements fill memory with WebAssembly's `memory.fill` and `memory.copy`, as fast as Rust's: resizing a `Vec<u32>` to 4 million elements takes 0.7 ms (3.6 ms before).
+- Bulk copies cost fuel by their size, one unit per 16 bytes, so a program can't copy without limit for the fuel of one instruction.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

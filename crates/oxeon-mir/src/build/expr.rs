@@ -1528,7 +1528,7 @@ impl Builder<'_> {
 
     /// Whether values of `ty` are certainly `Copy`, as `vec![value; n]`
     /// copies them (a type parameter isn't known to be).
-    fn plainly_copy(&self, ty: &Ty) -> bool {
+    pub(super) fn plainly_copy(&self, ty: &Ty) -> bool {
         match ty {
             Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char | Ty::Unit => true,
             Ty::Ref(mutable, _) => !mutable,
@@ -1592,55 +1592,18 @@ impl Builder<'_> {
                 );
                 self.assign(Place::local(v), Rvalue::Use(made));
             }
+            // `vec![value; n]` of a `Copy` type: `Vec::__from_copy`, which
+            // copies its bytes (`memory.fill` and `memory.copy`).
             ast::MacroArgs::Repeat { value, count } => {
                 let value = self.expr(value)?;
-                let x = self.temp(elem.clone());
-                self.assign(Place::local(x), Rvalue::Use(value));
                 let count = self.expr(count)?;
-                let n = self.temp(usize_ty.clone());
-                self.assign(Place::local(n), Rvalue::Use(count));
-                let new = self.call_with(
-                    with_capacity,
+                let made = self.call_with(
+                    method("__from_copy")?,
                     vec![elem.clone()],
-                    vec![Operand::Copy(Place::local(n))],
+                    vec![value, count],
                     vec_ty.clone(),
                 );
-                self.assign(Place::local(v), Rvalue::Use(new));
-                let i = self.temp(usize_ty.clone());
-                self.assign(
-                    Place::local(i),
-                    Rvalue::Use(Self::int_const(usize_ty.clone(), 0)),
-                );
-                let header = self.new_block();
-                let body = self.new_block();
-                let exit = self.new_block();
-                self.goto(header);
-                self.current = header;
-                let more = self.rvalue_temp(
-                    Ty::Bool,
-                    Rvalue::Binary(
-                        BinaryOp::Lt,
-                        Operand::Copy(Place::local(i)),
-                        Operand::Copy(Place::local(n)),
-                    ),
-                );
-                self.terminate(Terminator::SwitchInt {
-                    discr: more,
-                    targets: vec![(0, exit)],
-                    otherwise: body,
-                });
-                self.current = body;
-                push_value(self, Operand::Copy(Place::local(x)));
-                self.assign(
-                    Place::local(i),
-                    Rvalue::Binary(
-                        BinaryOp::Add,
-                        Operand::Copy(Place::local(i)),
-                        Self::int_const(usize_ty, 1),
-                    ),
-                );
-                self.goto(header);
-                self.current = exit;
+                self.assign(Place::local(v), Rvalue::Use(made));
             }
         }
         Ok(Operand::Copy(Place::local(v)))

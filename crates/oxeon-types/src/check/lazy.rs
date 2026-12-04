@@ -141,8 +141,9 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "deref_mut",
     // A value going out of scope (`RefMut` giving its borrow back).
     "drop",
-    // `vec![value; n]` of a type that isn't `Copy`.
+    // `vec![value; n]` of a type that isn't `Copy`, and of one that is.
     "__from_elem",
+    "__from_copy",
 ];
 
 /// A library function checked on its own, once ([`check_library_bodies`]):
