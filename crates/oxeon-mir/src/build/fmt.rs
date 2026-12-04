@@ -157,6 +157,13 @@ impl Builder<'_> {
         indent: usize,
         out: &mut LogArgs,
     ) -> Result<()> {
+        // `Rc`, `Arc`, `Ref`, a lock's guard: what it points to, with the
+        // placeholder as it is (`{:>8}`, `{:.2}`, `{:#?}`), as Rust's impls
+        // pass their formatter on.
+        if let Some(inner) = self.fmt_through(ty) {
+            let behind = self.deref_through(place, &[ty.clone(), inner.clone()], false)?;
+            return self.log_value(behind, &inner, spec, indent, out);
+        }
         // `impl fmt::Display` (or `fmt::Debug`): the text its `fmt` writes.
         if let Ty::Adt(..) | Ty::Int(IntTy::I128 | IntTy::U128) = ty
             && let Some(text) = self.fmt_text(&place, ty, spec.kind == format::Kind::Debug, spec)?
@@ -894,6 +901,29 @@ impl Builder<'_> {
     /// (whose variant's arguments are sent apart). `None` for a list (its
     /// elements are sent apart, however many), text inside an enum, or more
     /// than a few levels of nesting.
+    /// For the library's pointers and guards, whose `Display` and `Debug`
+    /// are those of what they point to (`Rc<T>`, `Arc<T>`, `Ref<T>`,
+    /// `RefMut<T>`, `MutexGuard<T>`, `RwLockReadGuard<T>`,
+    /// `RwLockWriteGuard<T>`): `T`.
+    pub(super) fn fmt_through(&self, ty: &Ty) -> Option<Ty> {
+        let Ty::Adt(d, args) = ty else { return None };
+        let def = self.res.def(*d);
+        let module = self.res.def(def.parent?).name.as_str();
+        let through = matches!(
+            (module, def.name.as_str()),
+            ("rc", "Rc")
+                | (
+                    "sync",
+                    "Arc" | "MutexGuard" | "RwLockReadGuard" | "RwLockWriteGuard"
+                )
+                | ("cell", "Ref" | "RefMut")
+        );
+        if !through || args.len() != 1 {
+            return None;
+        }
+        Some(args[0].clone())
+    }
+
     fn host_fit(&self, ty: &Ty, debug: bool, in_enum: bool, depth: usize) -> Option<Fit> {
         // Text: its length, then up to 8 KiB, 8 bytes to an argument.
         const TEXT: Fit = Fit {
@@ -904,6 +934,9 @@ impl Builder<'_> {
         let text = if in_enum { None } else { Some(TEXT) };
         if depth > 8 {
             return None;
+        }
+        if let Some(inner) = self.fmt_through(ty) {
+            return self.host_fit(&inner, debug, in_enum, depth + 1);
         }
         if let Ty::Adt(..) = ty {
             let trait_ = self.res.lang(if debug {

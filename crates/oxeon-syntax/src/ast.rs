@@ -151,6 +151,9 @@ pub struct Path {
     pub global: bool,
     pub segments: Vec<PathSegment>,
     pub span: Span,
+    /// `<T as Trait>::f`: the type `T`, the `Self` the trait's `f` is
+    /// for (the segments are `Trait::f`).
+    pub qself: Option<Box<Ty>>,
 }
 
 impl Path {

@@ -413,7 +413,13 @@ impl<'a> Resolver<'a> {
     pub(super) fn walk_expr(&mut self, expr: &'a Expr) {
         match &expr.kind {
             ExprKind::Lit(_) => {}
-            ExprKind::Path(p) => self.resolve_path(p, Ns::Value),
+            ExprKind::Path(p) => {
+                // `<&u8 as Show>::show`: the type too.
+                if let Some(qself) = &p.qself {
+                    self.walk_ty(qself);
+                }
+                self.resolve_path(p, Ns::Value)
+            }
             ExprKind::Unary { expr, .. }
             | ExprKind::Ref { expr, .. }
             | ExprKind::Try(expr)

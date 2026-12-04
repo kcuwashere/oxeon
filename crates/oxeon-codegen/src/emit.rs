@@ -295,8 +295,32 @@ pub(crate) fn function<'r>(
             e.reprs[i] = Repr::Memory { base: e.fp, offset };
         }
     }
+    // Large values that are never alive together share their slots
+    // (`frame`): one region of the frame holds them all.
+    let mut sizes = Vec::with_capacity(body.locals.len());
+    for (i, decl) in body.locals.iter().enumerate() {
+        let own = !(1..=body.arg_count).contains(&i) && !(i == 0 && ret == RetRepr::Memory);
+        sizes.push(match own.then(|| lcx.class(&decl.ty)) {
+            Some(Ok(Class::Memory(layout))) => Some((layout.size, layout.align)),
+            _ => None,
+        });
+    }
+    let cleanup: Vec<usize> = cleanup_blocks.iter().map(|b| b.index()).collect();
+    let shared = crate::frame::share(body, lcx, &sizes, &cleanup);
+    let region = if shared.size > 0 {
+        e.alloc_bytes(shared.size, shared.align)
+    } else {
+        0
+    };
     for (i, decl) in body.locals.iter().enumerate() {
         if (1..=body.arg_count).contains(&i) || (i == 0 && ret == RetRepr::Memory) {
+            continue;
+        }
+        if let Some(at) = shared.offset(i) {
+            e.reprs[i] = Repr::Memory {
+                base: e.fp,
+                offset: region + at,
+            };
             continue;
         }
         e.reprs[i] = match lcx.class(&decl.ty)? {

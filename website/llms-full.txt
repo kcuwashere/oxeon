@@ -781,7 +781,7 @@ let m = &mut n;             // a mutable reference
 *m += 1;
 ```
 
-Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), of any size. An array is a local value, on the 1 MiB stack (Rust's on wasm32): `let a = [0u8; 1_000_000];` fits, but several large ones in one function may not, so keep big data in a `Vec` (`vec![0; n]`). `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`, and `into_iter()` gives its elements themselves, as in Rust 2021.
+Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), of any size. An array is a local value, on the 1 MiB stack (Rust's on wasm32): `let a = [0u8; 1_000_000];` fits, and large values that aren't alive at the same time share their room, as with rustc. Several alive at once may not fit, so keep big data in a `Vec` (`vec![0; n]`). `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`, and `into_iter()` gives its elements themselves, as in Rust 2021.
 
 A slice, `&[T]` (or `&mut [T]`), borrows a run of elements in a row: all of a `Vec` or an array, or part of one. A function that takes `&[T]` takes a `&Vec<T>` or a `&[T; N]` too:
 
@@ -1339,7 +1339,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 223 everyday uses of Rust's standard library, **221 work** today. The test suite checks each one, so this table is always current:
+Of 225 everyday uses of Rust's standard library, **222 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1355,7 +1355,7 @@ Of 223 everyday uses of Rust's standard library, **221 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 8 of 8 |
-| `Default` and other traits | 17 of 17 |
+| `Default` and other traits | 18 of 19 |
 | `std::time` | 2 of 2 |
 | Formatting | 4 of 4 |
 | Ranges | 3 of 3 |
@@ -1574,7 +1574,7 @@ The rest of `std::sync` works as Rust's too:
 
 `static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it. A `static mut` works in `unsafe` code (`unsafe { COUNT += 1; }`, `unsafe { LOG.push(line) }`); using one outside `unsafe` is an error (E0133), as calling an `unsafe fn` there is. As in Rust, nothing stops two threads changing a `static mut` at once: use an atomic or a `Mutex` for what threads share.
 
-Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
+Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes. `Rc`, `Arc`, `Ref`, `RefMut` and the lock guards print as what they point to, with the placeholder as written (`{:>8}`, `{:.2}`, `{:#?}`), as Rust's do.
 
 ```rust
 use std::cell::RefCell;
@@ -2746,6 +2746,10 @@ Merged, not yet released:
 - Mods are refused the operating system by the compiler, as the runtime already refused it: naming `std::fs`, `std::env`, `std::net`, `std::thread`, `std::process`, `std::io::stdin`/`stdout`/`stderr` or `std::time::Instant`/`SystemTime` in a mod is an error where it's first named ("`std::fs` isn't available to mods: they reach the game only through its systems"). `println!`, `Duration`, `Path` as text and `std::io`'s traits stay.
 - `[package] kind = "mod"` checks and builds a package as a mod; the language server shows the same errors for it, and for a file with a game's bindings.
 - `oxeon_compiler::Options::target` (`Target::Program`, the default, or `Target::Mod`), which the Bevy plugin sets for mods; an ahead-of-time compiled mod that imports the operating system is refused when it's loaded.
+- `<T as Trait>::f` on any type, not only a name: `<&str as Show>::show(&s)`, `<(u8, bool) as Default>::default()`, with the trait's arguments (`<u32 as From<u8>>::from(x)`), in generic code, and as a value (`map(<u32 as Clone>::clone)`).
+- `<S as B>::f(..)` calls `B`'s `f` when another of `S`'s traits has an `f` too; it called the first trait's.
+- `Rc`, `Arc`, `Ref`, `RefMut`, `MutexGuard`, `RwLockReadGuard` and `RwLockWriteGuard` print as what they point to, with the placeholder as written: a width, precision, sign, fill and alignment (`{:>8}`, `{:08.3}`, `{:+05}`, `{:*<6}`) and `{:#?}`'s pretty printing were ignored.
+- Large values (64 bytes or more) that aren't alive at the same time share their room in a function's frame, as rustc's stack slots do: two arrays of 560 KB used one after the other fit the 1 MiB stack (they overflowed it), and a function's frame often shrinks by half or more. A value stays put while a reference, an iterator or a closure can still reach it. `OXEON_NO_FRAME_SHARING=1` turns it off.
 - What a `while let` chain binds (`while let Some(x) = it.next() && x.0 < 3`) is dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails, as in Rust; all but the last value leaked.
 
 ### 0.0.13 (VS Code extension 0.0.12)
@@ -6257,7 +6261,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant; `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, and arrays' own `map` aren't there yet. A function's large temporaries each take their own room on the 1 MiB stack, where rustc reuses it, so a function with several big arrays overflows sooner than under rustc: keep big data in a `Vec`.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant; `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, and arrays' own `map` aren't there yet. Large values that aren't alive at the same time share their room on the 1 MiB stack, as rustc's do, but those that need dropping (holding a `String` or a `Vec`) keep their own, and a struct is built beside the large values it's made of rather than around them, so a function with several big values can still overflow sooner than under rustc: keep big data in a `Vec`.
 - **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 

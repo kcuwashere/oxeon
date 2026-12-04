@@ -489,6 +489,7 @@ impl<'src> Parser<'src> {
             global: false,
             segments: vec![ast::PathSegment { ident, args: None }],
             span: token.span,
+            qself: None,
         };
         Attribute {
             inner,

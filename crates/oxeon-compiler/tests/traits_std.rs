@@ -280,3 +280,80 @@ fn main() {
 "#
     );
 }
+
+/// `<T as Trait>::f` on any type (`&str`, `&u8`, `Vec<u8>`, a tuple), with
+/// the trait's arguments (`<u32 as From<u8>>::from`), in generic code, and
+/// as a value (`map(<u32 as Clone>::clone)`). It was refused on a type
+/// that isn't a name. Also Rust, printing what rustc's build prints.
+#[test]
+fn qualified_paths_on_any_type() {
+    assert_eq!(
+        run(r#"trait Show {
+    fn show(&self) -> String;
+    fn kind() -> &'static str;
+}
+impl Show for u8 {
+    fn show(&self) -> String { format!("u8 {self}") }
+    fn kind() -> &'static str { "byte" }
+}
+impl<'a> Show for &'a str {
+    fn show(&self) -> String { format!("str {self}") }
+    fn kind() -> &'static str { "text" }
+}
+impl<T: Show> Show for Vec<T> {
+    fn show(&self) -> String { format!("{} items", self.len()) }
+    fn kind() -> &'static str { "list" }
+}
+trait Named { fn name(&self) -> String; }
+struct P;
+impl Named for P { fn name(&self) -> String { "named".into() } }
+impl Show for P { fn show(&self) -> String { "shown".into() } fn kind() -> &'static str { "p" } }
+trait Show2 { fn show2(&self) -> String; }
+impl<'a> Show2 for &'a u8 { fn show2(&self) -> String { format!("ref {}", **self) } }
+impl Show2 for u8 { fn show2(&self) -> String { format!("u8 {self}") } }
+fn describe<T: Show>(x: &T) -> String { format!("{} {}", <T as Show>::kind(), <T as Show>::show(x)) }
+fn main() {
+    println!("{} {}", <&str as Show>::show(&"hi"), <&str as Show>::kind());
+    println!("{} {}", <Vec<u8> as Show>::show(&vec![1, 2]), <Vec<u8>>::new().len());
+    println!("{} {}", describe(&7u8), describe(&P));
+    println!("{} {}", <P as Named>::name(&P), <P as Show>::show(&P));
+    let n = <u32 as From<u8>>::from(200u8) + 1;
+    let s = <String as From<&str>>::from("abc");
+    println!("{n} {s} {}", <i64 as Default>::default());
+    let total: u32 = [1u32, 2, 3].iter().map(<u32 as Clone>::clone).sum();
+    println!("{total}");
+    let t = <(u8, bool) as Default>::default();
+    println!("{:?} {}", t, <&u8 as Show2>::show2(&&5));
+}
+"#),
+        "str hi text\n2 items 0\nbyte u8 7 p shown\nnamed shown\n201 abc 0\n6\n(0, false) ref 5\n"
+    );
+}
+
+/// When two of a type's traits have a method by one name, `<S as B>::f`
+/// is `B`'s (it was the first trait's).
+#[test]
+fn qualified_paths_pick_the_trait() {
+    assert_eq!(
+        run(r#"trait A { fn f(&self) -> u32; }
+trait B { fn f(&self) -> u32; }
+struct S;
+impl A for S { fn f(&self) -> u32 { 1 } }
+impl B for S { fn f(&self) -> u32 { 2 } }
+fn main() {
+    println!("{} {}", <S as A>::f(&S), <S as B>::f(&S));
+    println!("{} {}", A::f(&S), B::f(&S));
+}
+"#),
+        "1 2\n1 2\n"
+    );
+}
+
+/// Without a trait, a qualified path needs a type that's a name.
+#[test]
+fn qualified_path_without_a_trait() {
+    assert_eq!(
+        errors("fn main() { let n = <[u8]>::len(&[1u8, 2]); }"),
+        ["a qualified path on a type that isn't a name needs its trait: `<&T as Trait>::f`"]
+    );
+}

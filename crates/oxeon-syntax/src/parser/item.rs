@@ -212,6 +212,7 @@ impl Parser<'_> {
             global,
             segments,
             span: Span::new(start, end),
+            qself: None,
         }
     }
 
