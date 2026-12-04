@@ -1647,7 +1647,8 @@ mod tests {
                 "deny",
                 "env",
                 "fs",
-                "net"
+                "net",
+                "threads"
             ]
         );
         let hover = send(
