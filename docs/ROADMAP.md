@@ -312,7 +312,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `HashMap::from`, `BTreeMap::from` and `HashSet::from` an array (`HashMap::from([(1, "a")])`), and `BTreeSet::from`
 - [x] `HashSet::into_iter` (`set.into_iter().collect()`, `for x in set`)
 - [x] Lock guards printing what they guard (`println!("{}", lock.read().unwrap())`): `RwLock`'s guards with `{}` too
-- [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
+- [x] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`, `m.lock().unwrap().clone()` the value)
 - [ ] Mods refused the OS layer by the compiler and the plugin (the runtime refuses it)
 - [ ] `std::process::Command`
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)

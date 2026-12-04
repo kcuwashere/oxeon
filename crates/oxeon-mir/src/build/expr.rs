@@ -730,13 +730,19 @@ impl Builder<'_> {
             }
             // `x.clone()` of a type without a `clone` method: a copy, as
             // `#[derive(Clone)]` makes.
-            ExprKind::MethodCall { receiver, .. } if self.types.clones.contains(&e.span) => {
+            ExprKind::MethodCall {
+                receiver, method, ..
+            } if self.types.clones.contains(&e.span) => {
                 let mut place = self.place_or_temp(receiver)?;
                 let mut rty = self.ty(receiver)?;
                 while rty != ty {
                     let Ty::Ref(_, inner) = rty else { break };
                     place.projection.push(Projection::Deref);
                     rty = *inner;
+                }
+                // `cell.borrow().clone()`: what the guard dereferences to.
+                if let Some(steps) = self.deref_steps(method.span) {
+                    place = self.deref_through(place, &steps, false)?;
                 }
                 self.clone_place(place, &ty)
             }
