@@ -332,6 +332,8 @@ struct Captures<'t, 'a> {
     /// Captured variables the closure changes: assigned, borrowed `&mut`,
     /// or (if declared `mut`) used as a method receiver.
     changed: HashSet<DefId>,
+    /// Captured variables the closure calls (`f()`).
+    called: HashSet<DefId>,
 }
 
 /// Whether `ty` is Bevy's `Entity` (from the host bindings), which queries
@@ -757,6 +759,10 @@ pub struct CheckedLibrary {
     trait_generics: HashMap<DefId, usize>,
     trait_impls: Vec<TraitImpl>,
     copy_params: HashSet<DefId>,
+    /// Generic parameters bounded by `FnOnce` (not `Fn` or `FnMut`): a
+    /// call moves the value, so a closure that calls one captures it by
+    /// value.
+    fn_once_params: HashSet<DefId>,
     bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,
     supertraits: HashMap<DefId, Vec<DefId>>,
     proj_bounds: HashMap<(DefId, DefId), Vec<DefId>>,
@@ -813,6 +819,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         trait_generics: tables.trait_generics.clone(),
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
+        fn_once_params: tables.fn_once_params.clone(),
         bound_args: tables.bound_args.clone(),
         supertraits: tables.supertraits.clone(),
         proj_bounds: tables.proj_bounds.clone(),
@@ -871,6 +878,8 @@ impl Tables<'_> {
             .extend(lib.trait_generics.iter().map(|(k, v)| (*k, *v)));
         self.trait_impls.extend(lib.trait_impls.iter().cloned());
         self.copy_params.extend(lib.copy_params.iter().cloned());
+        self.fn_once_params
+            .extend(lib.fn_once_params.iter().cloned());
         self.bound_args
             .extend(lib.bound_args.iter().map(|(k, v)| (*k, v.clone())));
         self.supertraits
@@ -1076,6 +1085,8 @@ struct Tables<'a> {
     trait_impls: Vec<TraitImpl>,
     /// See [`TypeckResults::copy_params`].
     copy_params: HashSet<DefId>,
+    /// See `Tables::fn_once_params`.
+    fn_once_params: HashSet<DefId>,
     /// A bound's trait arguments: `Self::Item` in `S: Sum<Self::Item>`, by
     /// the parameter and the trait.
     bound_args: HashMap<(DefId, DefId), Vec<ast::Ty>>,

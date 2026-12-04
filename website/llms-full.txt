@@ -2658,6 +2658,8 @@ Merged, not yet released:
 - `Option::take` no longer frees the value it returns (and `replace`, which uses it): with the free-list allocator, the next allocation of its size wrote over it.
 - `#[derive(Clone)]` clones an `Rc` or `Arc` field with its `clone` (it copied the address without counting it, so the value could be freed while the copy still pointed to it).
 - A generic function as a `fn` pointer takes its type arguments from the turbofish (`let f: fn(usize) = show::<String>;`).
+- Closures drop what they capture by value, as in Rust: an `Rc`, `Arc` or `String` moved into a closure was never released. A closure that moves a capture out drops the rest when called (even by a panic); one that only uses its captures leaves them to its owner, who drops them with it.
+- A closure that calls an `F: FnOnce` it captured takes it by value, as in Rust.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

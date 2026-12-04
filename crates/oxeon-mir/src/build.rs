@@ -228,7 +228,9 @@ pub fn build_closure(cx: &Context, id: u32, subst: &HashMap<DefId, Ty>) -> Resul
         b.bind_pat(pat, Place::local(arg), ty)?;
     }
     let value = b.expr(&closure.body)?;
-    Ok(b.finish(value, &ret, 1 + closure.params.len()))
+    let mut body = b.finish(value, &ret, 1 + closure.params.len());
+    body.env = Some(env);
+    Ok(body)
 }
 
 /// Lowers a function item: finds its parameters (including `self`) and
@@ -469,6 +471,7 @@ impl<'a> Builder<'a> {
             uninit: self.uninit,
             def: None,
             cleanup: None,
+            env: None,
             dead: self.dead,
             blocks: self
                 .blocks

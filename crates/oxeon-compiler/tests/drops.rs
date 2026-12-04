@@ -879,3 +879,76 @@ fn main() {
     // The call fails with the first panic.
     assert_eq!(out, "panicked at 12:5: first");
 }
+
+/// A closure drops what it captured by value, as Rust's: one that moves a
+/// capture out (`FnOnce`) drops the rest when it's called, even by a
+/// panic; one that only uses them (`Fn`, `FnMut`) leaves them to whoever
+/// owns it, who drops them with it, called or not. A closure that calls
+/// an `F: FnOnce` it captured takes it by value. (They used to be left:
+/// an `Rc` moved into a closure was never released.)
+#[test]
+fn closures_drop_what_they_capture() {
+    let src = r#"
+use std::rc::Rc;
+
+struct Noisy(&'static str);
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+fn call_once<F: FnOnce()>(f: F) {
+    f()
+}
+fn call_twice<F: Fn()>(f: F) {
+    f();
+    f();
+}
+fn wrapped<F: FnOnce() -> usize>(f: F) -> usize {
+    let g = || f() + 1;
+    g()
+}
+
+fn main() {
+    let rc = Rc::new(0);
+    let a = rc.clone();
+    call_once(move || println!("once {}", a));
+    println!("count {}", Rc::strong_count(&rc));
+    let b = rc.clone();
+    call_twice(move || println!("twice {}", b));
+    println!("count {}", Rc::strong_count(&rc));
+    let c = rc.clone();
+    let unused = move || println!("{}", c);
+    println!("count {}", Rc::strong_count(&rc));
+    drop(unused);
+    println!("count {}", Rc::strong_count(&rc));
+    let d = rc.clone();
+    let n = Noisy("taken");
+    call_once(move || {
+        let kept = n;
+        println!("moved out {} {}", kept.0, d);
+    });
+    println!("count {}", Rc::strong_count(&rc));
+    let e = rc.clone();
+    println!("{}", wrapped(move || Rc::strong_count(&e)));
+    println!("count {}", Rc::strong_count(&rc));
+    let f = rc.clone();
+    let caught = std::panic::catch_unwind(move || {
+        let _held = Noisy("unwound");
+        if Rc::strong_count(&f) > 1 {
+            panic!("boom");
+        }
+    });
+    println!("count {} {}", Rc::strong_count(&rc), caught.is_err());
+    {
+        let _scoped = move || drop(Noisy("never"));
+    }
+    println!("end");
+}
+"#;
+    assert_eq!(
+        printed(src),
+        "once 0\ncount 1\ntwice 0\ntwice 0\ncount 1\ncount 2\ncount 1\nmoved out taken 0\ndrop taken\ncount 1\n3\ncount 1\ndrop unwound\ncount 1 true\nend\n"
+    );
+}
