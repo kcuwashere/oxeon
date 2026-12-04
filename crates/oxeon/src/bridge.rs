@@ -277,7 +277,7 @@ pub(crate) fn run_plugin(world: &mut World, m: &LoadedMod) -> Result<(), CallFai
     instance.refuel().map_err(|e| e.to_string())?;
     instance.take_host_calls();
     let base = instance.global_i32("oxeon_data_base").unwrap_or(0);
-    instance.set_global_i32("oxeon_heap", (base + 7) / 8 * 8);
+    instance.reset_heap((base + 7) / 8 * 8);
     // `app` is never read: `App`'s methods are host calls.
     let result = instance.call("plugin", &[Value::I32(0)]);
     let calls = instance.take_host_calls();

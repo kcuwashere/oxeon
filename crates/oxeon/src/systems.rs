@@ -669,7 +669,7 @@ impl Call<'_, '_, '_, '_, '_> {
         // The call's heap starts after the data: everything a previous call
         // allocated is free again.
         let heap = (base + buf.len()).div_ceil(8) * 8;
-        instance.set_global_i32("oxeon_heap", heap as i32);
+        instance.reset_heap(heap as i32);
         let result = instance.call(&system.name, &args);
         // (Never more than it drew.)
         m.return_fuel(frame, instance.remaining_fuel().min(fuel));

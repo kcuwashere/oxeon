@@ -22,6 +22,8 @@ pub(crate) enum Callee {
     /// A `#[track_caller]` function, for the call at this place in the
     /// program: its panics say they're there.
     Tracked(DefId, oxeon_diagnostics::Span),
+    /// A `static`'s initializer, as a function returning its value.
+    StaticInit(DefId),
 }
 
 /// The functions in the module, in function-index order. Generic functions
@@ -48,6 +50,9 @@ pub(crate) struct Instances<'r> {
     /// The text of string literals, placed after the stack.
     pub(crate) strings: Vec<u8>,
     pub(crate) string_addrs: HashMap<Vec<u8>, u32>,
+    /// Each `static`'s state word and value, in the data after the string
+    /// literals (zeros: not yet initialized).
+    pub(crate) statics: HashMap<DefId, (u32, u32)>,
     /// Structs the host can build: those with a host [`Layout`].
     pub(crate) host_layouts: HashSet<DefId>,
     pub(crate) types: &'r TypeckResults,
@@ -103,6 +108,43 @@ impl Instances<'_> {
         self.strings.extend_from_slice(bytes);
         self.string_addrs.insert(bytes.to_vec(), addr);
         addr
+    }
+
+    /// Where the `static` `def` (of `size` bytes aligned to `align`) is: its
+    /// state word, then its value, each its own (unlike literals, never
+    /// shared).
+    pub(crate) fn static_slot(&mut self, def: DefId, size: u32, align: u32) -> (u32, u32) {
+        if let Some(&at) = self.statics.get(&def) {
+            return at;
+        }
+        let pad = |s: &mut Vec<u8>, align: u32| {
+            while !(STACK_TOP + s.len() as u32).is_multiple_of(align.max(1)) {
+                s.push(0);
+            }
+        };
+        pad(&mut self.strings, 8);
+        let state = STACK_TOP + self.strings.len() as u32;
+        self.strings.extend_from_slice(&[0; 8]);
+        pad(&mut self.strings, align);
+        let value = STACK_TOP + self.strings.len() as u32;
+        self.strings.extend(std::iter::repeat_n(0, size as usize));
+        self.statics.insert(def, (state, value));
+        (state, value)
+    }
+
+    /// The function index of a `static`'s initializer.
+    pub(crate) fn static_init(&mut self, def: DefId) -> Result<u32> {
+        let key = (Callee::StaticInit(def), Vec::new());
+        if self.skipped.contains_key(&key) {
+            return Err(format!(
+                "uses `{}`, whose initializer isn't compiled yet",
+                self.res.def(def).name
+            ));
+        }
+        Ok(match self.index.get(&key) {
+            Some(&i) => i,
+            None => self.add(key),
+        })
     }
 
     /// The index of a logging call, for `oxeon.log`.
@@ -425,6 +467,11 @@ pub(crate) fn compile_fn_body(
     caller: Option<oxeon_diagnostics::Span>,
 ) -> Result<emit::Emitted> {
     let reprs: Vec<ParamRepr> = c.params.iter().map(|(_, r)| r.clone()).collect();
+    if c.static_init {
+        let mut mir = oxeon_mir::build_static(cx, c.def)?;
+        oxeon_mir::passes::lower(cx, &mut mir)?;
+        return emit::function(&mir, &reprs, c.ret, lcx, calls, caller);
+    }
     if let Some(id) = c.closure {
         let mut mir = oxeon_mir::build_closure(cx, id, &c.subst)?;
         oxeon_mir::passes::lower(cx, &mut mir)?;
@@ -492,8 +539,50 @@ pub(crate) fn closure_candidate<'a>(
         },
         item: None,
         closure: Some(id),
+        static_init: false,
         params,
         param_tys,
+        ret,
+        ret_ty,
+        system: None,
+        fallible_system: None,
+        reports_err: false,
+    })
+}
+
+/// A `static`'s initializer, compiled as a function of no parameters
+/// returning its value.
+pub(crate) fn static_candidate<'a>(
+    def: DefId,
+    types: &TypeckResults,
+    cx: &oxeon_mir::Context,
+    lcx: &LayoutCx,
+) -> Result<Candidate<'a>> {
+    let value = cx
+        .consts
+        .get(&def)
+        .ok_or("uses a `static` without a value")?;
+    let ret_ty = types.normalize(
+        types
+            .expr_types
+            .get(&value.span)
+            .ok_or("uses a `static` whose type isn't known")?,
+    );
+    let ret = match lcx.class(&ret_ty)? {
+        Class::None => RetRepr::None,
+        Class::Scalar(s) => RetRepr::Value(s),
+        Class::Memory(_) => RetRepr::Memory,
+    };
+    Ok(Candidate {
+        def,
+        type_args: Vec::new(),
+        subst: HashMap::default(),
+        export_name: format!("static {}", lcx.res.def(def).name),
+        item: None,
+        closure: None,
+        static_init: true,
+        params: Vec::new(),
+        param_tys: Vec::new(),
         ret,
         ret_ty,
         system: None,

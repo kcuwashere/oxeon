@@ -61,6 +61,98 @@ impl Emitter<'_, '_> {
     }
 
     /// The prelude's memory operations.
+    /// [`Intrinsic::Static`]: the address of the `static` `def`, after
+    /// running its initializer into it if this is its first use (in this
+    /// run of a module without threads; ever, with threads, where one
+    /// thread runs it and the others wait for it).
+    fn static_ref(&mut self, def: DefId, dest: &Place) -> Result<()> {
+        let u32_s = Scalar::I32 {
+            signed: false,
+            bits: 32,
+        };
+        let Ty::Ref(_, ty) = self.body.place_ty(dest) else {
+            return Err("refers to a `static` through something else".to_owned());
+        };
+        let layout = self.lcx.layout(&ty)?;
+        let class = self.lcx.class(&ty)?;
+        let (state, slot) =
+            self.calls
+                .borrow_mut()
+                .static_slot(def, layout.size, layout.align.max(1));
+        let init = self.calls.borrow_mut().static_init(def)?;
+        let (state, slot) = (state as i32, slot as i32);
+        let word = MemArg {
+            offset: 0,
+            align: 2,
+            target: wasm_encoder::MemArgTarget::Memory(0),
+            ordering: None,
+        };
+        // The initializer's value into its place.
+        let run = |e: &mut Self| match class {
+            Class::None => e.emit(I::Call(init)),
+            Class::Scalar(s) => {
+                e.emit(I::I32Const(slot));
+                e.emit(I::Call(init));
+                e.store(s, 0);
+            }
+            Class::Memory(_) => {
+                e.emit(I::I32Const(slot));
+                e.emit(I::Call(init));
+            }
+        };
+        if self.calls.borrow().threads {
+            let wait = self.calls.borrow_mut().import("wait");
+            let notify = self.calls.borrow_mut().import("notify");
+            // 0: not set; 1: a thread is setting it; 2: set.
+            self.emit(I::Block(BlockType::Empty));
+            self.emit(I::Loop(BlockType::Empty));
+            self.emit(I::I32Const(state));
+            self.emit(I::I32AtomicLoad(word));
+            self.emit(I::I32Const(2));
+            self.emit(I::I32Eq);
+            self.emit(I::BrIf(1));
+            self.emit(I::I32Const(state));
+            self.emit(I::I32Const(0));
+            self.emit(I::I32Const(1));
+            self.emit(I::I32AtomicRmwCmpxchg(word));
+            self.emit(I::I32Eqz);
+            self.emit(I::If(BlockType::Empty));
+            run(self);
+            self.emit(I::I32Const(state));
+            self.emit(I::I32Const(2));
+            self.emit(I::I32AtomicStore(word));
+            self.emit(I::I32Const(state));
+            self.emit(I::I32Const(-1));
+            self.emit(I::Call(notify));
+            self.emit(I::Drop);
+            self.emit(I::Br(2));
+            self.emit(I::End);
+            // Another thread is setting it: wait until it has.
+            self.emit(I::I32Const(state));
+            self.emit(I::I32Const(1));
+            self.emit(I::I64Const(-1));
+            self.emit(I::Call(wait));
+            self.emit(I::Drop);
+            self.emit(I::Br(0));
+            self.emit(I::End);
+            self.emit(I::End);
+        } else {
+            self.emit(I::Block(BlockType::Empty));
+            self.emit(I::I32Const(state));
+            self.emit(I::I32Load(word));
+            self.emit(I::GlobalGet(super::STATICS_EPOCH));
+            self.emit(I::I32Eq);
+            self.emit(I::BrIf(0));
+            run(self);
+            self.emit(I::I32Const(state));
+            self.emit(I::GlobalGet(super::STATICS_EPOCH));
+            self.emit(I::I32Store(word));
+            self.emit(I::End);
+        }
+        self.emit(I::I32Const(slot));
+        self.store_result(dest, u32_s)
+    }
+
     pub(super) fn intrinsic(
         &mut self,
         kind: &Intrinsic,
@@ -430,6 +522,7 @@ impl Emitter<'_, '_> {
                     },
                 )
             }
+            Intrinsic::Static(def) => self.static_ref(*def, dest),
             Intrinsic::Notify => {
                 let import = self.calls.borrow_mut().import("notify");
                 for a in args {

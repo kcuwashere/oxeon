@@ -186,7 +186,7 @@ For programs, with directories granted in `[sandbox]` (see [Runtime capabilities
 
 `std::rc::Rc` shares a value: `Rc::clone(&rc)` makes another owner, `Rc::strong_count` counts them, and the value is dropped with the last one. `Rc::downgrade` gives a `std::rc::Weak`, which doesn't keep the value alive: `upgrade()` gives an `Rc` while one is left, and `None` after (a child's link to its parent, as in Rust). `Rc::try_unwrap`, `into_inner`, `make_mut` and `get_mut` are there too. `std::cell::Cell` replaces a value through a shared reference (`get`, `set`, `replace`, `take`), and `RefCell` lends it out with Rust's rules checked as the program runs: any number of `borrow()`s or one `borrow_mut()`, and a conflict panics (`already mutably borrowed: BorrowError`). `Rc<RefCell<T>>` is shared, changeable state, as in Rust. `std::sync::Arc` and its `Weak` work as `Rc`'s, and are types of their own, for `Send` and `Sync`: as in Rust, `Rc` is neither, `Cell` and `RefCell` aren't `Sync`, and `Arc<T>` is both when `T` is. A bound that asks for one (`F: Send`), or a value made into a `dyn Trait + Send`, is checked through what the type holds, closures' captures included: `Rc<i32>` cannot be sent between threads safely (E0277), as rustc says. An `Rc`'s block is given back with its last `Rc` or `Weak`, so a long-running program that makes and drops them doesn't grow.
 
-`std::sync::atomic` has `AtomicBool`, `AtomicU8` to `AtomicU64`, `AtomicI8` to `AtomicI64`, `AtomicUsize` and `AtomicIsize`, with Rust's methods (`load`, `store`, `swap`, `compare_exchange`, `fetch_add`, `fetch_update`, `fetch_max` and the rest), and `fence`. Every `Ordering` is sequentially consistent, as WebAssembly's atomics are, which is never weaker than what's asked. A `static` atomic doesn't work yet: share one through an `Arc`, or keep it in a struct.
+`std::sync::atomic` has `AtomicBool`, `AtomicU8` to `AtomicU64`, `AtomicI8` to `AtomicI64`, `AtomicUsize` and `AtomicIsize`, with Rust's methods (`load`, `store`, `swap`, `compare_exchange`, `fetch_add`, `fetch_update`, `fetch_max` and the rest), and `fence`. Every `Ordering` is sequentially consistent, as WebAssembly's atomics are, which is never weaker than what's asked. A `static` atomic works as in Rust (`static NEXT: AtomicUsize = AtomicUsize::new(0);`).
 
 ## Threads
 
@@ -216,7 +216,7 @@ The rest of `std::sync` works as Rust's too:
 - `Barrier` lets a set number of threads wait for each other (`wait`, with one leader).
 - `mpsc::channel` and `mpsc::sync_channel` carry values from any number of `Sender`s (or `SyncSender`s, which wait while a bounded channel is full) to one `Receiver`: `send`, `recv`, `try_recv`, `recv_timeout`, `iter`, `try_iter`, with Rust's errors once the other side is gone. A `sync_channel(0)` holds one value, where Rust's hands each one over directly.
 
-`static`s of these types (`static M: Mutex<..>`) don't work yet: share them through an `Arc`.
+`static`s of these types (`static M: Mutex<Vec<String>> = Mutex::new(Vec::new());`) work as in Rust: the first use sets one, while other threads wait for it.
 
 Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
 

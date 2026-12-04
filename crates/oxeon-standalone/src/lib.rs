@@ -181,7 +181,7 @@ pub fn run_frames(
         if frame > 0 {
             instance.refuel().map_err(|e| e.to_string())?;
             if let Some(heap) = heap {
-                instance.set_global_i32("oxeon_heap", heap);
+                instance.reset_heap(heap);
             }
         }
         let mut values = args.to_vec();

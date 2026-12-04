@@ -439,6 +439,7 @@ fn generate_once(
             indirect_types: Vec::new(),
             strings: Vec::new(),
             string_addrs: HashMap::default(),
+            statics: HashMap::default(),
         });
         // A threads module's allocator tells the host when it runs out.
         if options.threads {
@@ -485,6 +486,7 @@ fn generate_once(
             i += 1;
             let candidate = match key.0 {
                 Callee::Closure(id) => closure_candidate(id, &key.1, types, &lcx),
+                Callee::StaticInit(def) => instances::static_candidate(def, types, cx, &lcx),
                 Callee::ClosurePointer(id) => {
                     closure_candidate(id, &key.1, types, &lcx).map(|mut c| {
                         c.params[0].1 = ParamRepr::None;
@@ -564,6 +566,7 @@ fn generate_once(
                             Callee::Fn(d) | Callee::System(d) | Callee::Tracked(d, _) => {
                                 res.def(*d).name.clone()
                             }
+                            Callee::StaticInit(d) => format!("static {}", res.def(*d).name),
                             Callee::Closure(id) | Callee::ClosurePointer(id) => {
                                 format!("closure {id}")
                             }
@@ -967,6 +970,25 @@ fn generate_once(
         };
         export_section.export(exported, ExportKind::Global, index);
     }
+    // Which run of the module's `static`s is current: a `static` whose state
+    // word isn't it is set again on its next use. The host moves it on when
+    // it resets the heap (a mod's call, a frame), which frees what they held.
+    // (A threads module's never reset: their state words count 0, 1, 2.)
+    if !options.threads {
+        global_section.global(
+            GlobalType {
+                val_type: ValType::I32,
+                mutable: true,
+                shared: false,
+            },
+            &ConstExpr::i32_const(1),
+        );
+        export_section.export(
+            "oxeon_statics_epoch",
+            ExportKind::Global,
+            emit::STATICS_EPOCH,
+        );
+    }
     // A threads module's stack limit, set by the host for each thread.
     if options.threads {
         global_section.global(
@@ -1066,6 +1088,17 @@ fn generate_once(
     for ((callee, args), reason) in &skipped {
         let def = match callee {
             Callee::Fn(def) | Callee::Tracked(def, _) => def,
+            // Its uses' notes say so.
+            Callee::StaticInit(def) => {
+                notes.push(Diagnostic::note(
+                    format!(
+                        "`{}` isn't compiled to WebAssembly yet: it {reason}",
+                        res.def(*def).name
+                    ),
+                    res.def(*def).name_span,
+                ));
+                continue;
+            }
             Callee::System(def) => {
                 notes.push(Diagnostic::note(
                     format!(

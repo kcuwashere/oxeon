@@ -217,4 +217,5 @@ sync	ok	use std::sync::{Condvar, Mutex};	let p = (Mutex::new(false), Condvar::ne
 sync	ok	use std::sync::{Arc, Barrier}; use std::thread;	let b = Arc::new(Barrier::new(2)); let b2 = Arc::clone(&b); let h = thread::spawn(move || b2.wait().is_leader()); let mine = b.wait().is_leader(); let _ = mine != h.join().unwrap();
 sync	ok	use std::sync::mpsc; use std::thread;	let (tx, rx) = mpsc::channel(); for i in 0..3 { let tx = tx.clone(); thread::spawn(move || tx.send(i).unwrap()); } drop(tx); let _: i32 = rx.iter().sum();
 sync	ok	use std::sync::OnceLock;	let o: OnceLock<i32> = OnceLock::new(); let _ = o.get_or_init(|| 1);
-sync	missing	use std::sync::atomic::{AtomicUsize, Ordering}; static NEXT: AtomicUsize = AtomicUsize::new(0);	let _ = NEXT.fetch_add(1, Ordering::SeqCst);
+sync	ok	use std::sync::atomic::{AtomicUsize, Ordering}; static NEXT: AtomicUsize = AtomicUsize::new(0);	let _ = NEXT.fetch_add(1, Ordering::SeqCst);
+sync	ok	use std::sync::Mutex; static LOG: Mutex<Vec<String>> = Mutex::new(Vec::new());	LOG.lock().unwrap().push(String::from("a"));

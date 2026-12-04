@@ -51,12 +51,11 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Bulk memory:** `Vec::resize`, `fill` and `vec![x; n]` of `Copy` elements use WebAssembly's `memory.fill` and `memory.copy`: resizing a `Vec<u32>` to 4 million elements takes 0.7 ms, as rustc's `-O` build does (3.6 ms before, 12.2 ms for `u8`). `clone`, `to_vec` and `extend_from_slice` copy them at once too, `String`'s `clone` with them: cloning 16 MB of bytes takes 2.1 ms (75 ms before; rustc's build 2.3 to 7.3 ms), and ten clones of 1 MB of text 2.1 million fuel (844 million).
 - **Text from bytes:** `String::from_utf8` (and the new `std::str::from_utf8`) checks 32 ASCII bytes at a time and a multi-byte sequence at once, so `fs::read_to_string` reads 8 MB of English at 3.6 GB/s, and of mixed text at 1.3 GB/s (476 and 334 MB/s before; rustc's `-O` build: 11.8 and 2.8 GB/s).
 - **128-bit integers:** `u128` and `i128`, with Rust's operators, casts, methods, parsing and printing, and `Duration::as_millis`, `as_micros` and `as_nanos`. They're two `u64`s, and their operators are inline but for division, which calls the library: a multiply-add takes 9.8 ns (`u64`: 2.6 ns; rustc's `-O` build: 1.6 ns), a division 42 ns (2.7 ns) and `to_string` 322 ns (16 ns). They print in any base Rust's do.
-- **Threads:** `std::thread` (`spawn`, `join`, `Builder`, `scope`, `current`), `Mutex` with poisoning, `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier`, `mpsc` channels, and `Arc` with atomic counts, behind a `threads = N` grant. Each thread is an instance of the module on one shared memory; the threads share WASI, the connections and the fuel budget, and a deadlock ends the program with an error (THREADS.md).
+- **Threads:** `std::thread` (`spawn`, `join`, `Builder`, `scope`, `current`), `Mutex` with poisoning, `RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier`, `mpsc` channels, and `Arc` with atomic counts, behind a `threads = N` grant. `static`s of them (`static NEXT: AtomicUsize`, `static LOG: Mutex<Vec<String>>`) are set on first use, by whichever thread gets there first while the others wait. Each thread is an instance of the module on one shared memory; the threads share WASI, the connections and the fuel budget, and a deadlock ends the program with an error (THREADS.md).
 
 **Missing:**
 
 - **The outside world:** TLS (the network is TCP both ways and UDP, without it), and processes (STD.md's OS layer).
-- **Threads:** `static`s of the `sync` types (THREADS.md).
 - **Language gaps** programs hit (STD.md step 10):
   - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
   - `macro_rules!`;
