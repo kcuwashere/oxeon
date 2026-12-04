@@ -47,6 +47,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Panics unwind:** a panic drops what the frames it leaves hold, up to the `catch_unwind` that catches it or out of `main`, as in Rust, so a program that catches panics doesn't leak (MEMORY.md).
 - **Dependencies from git** (`{ git = "..", tag = ".." }`, or a `branch` or `rev`), fetched with the `git` command into `~/.oxeon` and locked to a commit in `Oxeon.lock`, which `oxeon update` moves.
 - **UDP:** `std::net::UdpSocket`, with no grant of its own: binding is listening (`listen`), and sending needs `connect` except to an address the socket has heard from, so a server answers its clients with `listen` alone. Built, a round trip of 64 bytes over loopback takes 2.2 µs connected (`send`/`recv`) and 2.7 µs with `send_to`/`recv_from`, against 1.3 and 1.5 µs for rustc's `-O` build.
+- **Large blocks:** the allocator that reuses freed memory (threads, `fuel = "unlimited"`) rounds a block above 4 KiB up by at most a quarter rather than to a power of two: a program holding a 130 MiB `Vec` runs in 190 MiB of `max_memory` (it needed 300), with no change in speed.
 - **Bulk memory:** `Vec::resize`, `fill` and `vec![x; n]` of `Copy` elements use WebAssembly's `memory.fill` and `memory.copy`: resizing a `Vec<u32>` to 4 million elements takes 0.7 ms, as rustc's `-O` build does (3.6 ms before, 12.2 ms for `u8`). `clone`, `to_vec` and `extend_from_slice` copy them at once too, `String`'s `clone` with them: cloning 16 MB of bytes takes 2.1 ms (75 ms before; rustc's build 2.3 to 7.3 ms), and ten clones of 1 MB of text 2.1 million fuel (844 million).
 - **Text from bytes:** `String::from_utf8` (and the new `std::str::from_utf8`) checks 32 ASCII bytes at a time and a multi-byte sequence at once, so `fs::read_to_string` reads 8 MB of English at 3.6 GB/s, and of mixed text at 1.3 GB/s (476 and 334 MB/s before; rustc's `-O` build: 11.8 and 2.8 GB/s).
 - **128-bit integers:** `u128` and `i128`, with Rust's operators, casts, methods, parsing and printing, and `Duration::as_millis`, `as_micros` and `as_nanos`. They're two `u64`s, and each operator calls the library: a multiply-add takes 60 ns (`u64`: 2.6 ns; rustc's `-O` build: 1.6 ns), a division 98 ns (4.2 ns) and `to_string` 361 ns (15 ns).
@@ -56,7 +57,6 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 - **The outside world:** TLS (the network is TCP both ways and UDP, without it), and processes (STD.md's OS layer).
 - **Threads:** `static`s of the `sync` types (THREADS.md).
-- **Memory:** a program whose memory is reused when freed (threads, `fuel = "unlimited"`) takes a power of two for each large block, so a 130 MiB `Vec` takes 256 MiB of its `max_memory`.
 - **Language gaps** programs hit (STD.md step 10):
   - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
   - `macro_rules!`;

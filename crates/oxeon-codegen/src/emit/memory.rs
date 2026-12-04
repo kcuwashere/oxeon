@@ -320,46 +320,22 @@ impl Emitter<'_, '_> {
     }
 
     /// The size class of a block of `size` bytes aligned to `align`
-    /// (locals), into local `k`: the power of two it's rounded up to (at
-    /// least 16, room for the list's link), as its exponent.
-    pub(super) fn emit_size_class(&mut self, size: u32, align: u32, k: u32) {
-        let n = self.new_local(POINTER);
-        self.emit(I::LocalGet(size));
-        self.emit(I::LocalSet(n));
-        for floor in [None, Some(16)] {
-            match floor {
-                None => {
-                    self.emit(I::LocalGet(n));
-                    self.emit(I::LocalGet(align));
-                    self.emit(I::I32LtU);
-                    self.emit(I::If(BlockType::Empty));
-                    self.emit(I::LocalGet(align));
-                    self.emit(I::LocalSet(n));
-                    self.emit(I::End);
-                }
-                Some(f) => {
-                    self.emit(I::LocalGet(n));
-                    self.emit(I::I32Const(f));
-                    self.emit(I::I32LtU);
-                    self.emit(I::If(BlockType::Empty));
-                    self.emit(I::I32Const(f));
-                    self.emit(I::LocalSet(n));
-                    self.emit(I::End);
-                }
-            }
+    /// (locals), into local `k`, and its block's size into `bsize`
+    /// ([`crate::threads::CLASSES`]).
+    pub(super) fn emit_size_class(&mut self, size: u32, align: u32, k: u32, bsize: u32) {
+        let scratch = [
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+        ];
+        for i in crate::threads::size_class_code(size, align, scratch, k, bsize) {
+            self.emit(i);
         }
-        // 32 - clz(n - 1): the exponent of the power of two at or above n.
-        self.emit(I::I32Const(32));
-        self.emit(I::LocalGet(n));
-        self.emit(I::I32Const(1));
-        self.emit(I::I32Sub);
-        self.emit(I::I32Clz);
-        self.emit(I::I32Sub);
-        self.emit(I::LocalSet(k));
     }
 
     /// The address of class `k`'s list head (local), into local `slot`,
-    /// making the table (32 heads, all empty) from the heap the first time.
+    /// making the table (a head for each class, all empty) from the heap
+    /// the first time.
     pub(super) fn emit_free_list_slot(&mut self, k: u32, slot: u32) {
         self.emit(I::GlobalGet(FREE_LISTS));
         self.emit(I::I32Eqz);
@@ -369,14 +345,14 @@ impl Emitter<'_, '_> {
             self.new_local(POINTER),
             self.new_local(POINTER),
         );
-        self.emit(I::I32Const(128));
+        self.emit(I::I32Const(crate::threads::CLASSES as i32 * 4));
         self.emit(I::LocalSet(size));
         self.emit(I::I32Const(4));
         self.emit(I::LocalSet(align));
         self.emit_alloc(size, align, t);
         self.emit(I::LocalGet(t));
         self.emit(I::I32Const(0));
-        self.emit(I::I32Const(128));
+        self.emit(I::I32Const(crate::threads::CLASSES as i32 * 4));
         self.emit(I::MemoryFill(0));
         self.emit(I::LocalGet(t));
         self.emit(I::GlobalSet(FREE_LISTS));
@@ -404,7 +380,18 @@ impl Emitter<'_, '_> {
             return;
         }
         let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
-        self.emit_size_class(size, align, k);
+        let (bsize, balign) = (self.new_local(POINTER), self.new_local(POINTER));
+        self.emit_size_class(size, align, k, bsize);
+        // Past 2 GiB there's no class (and no memory for it).
+        let out_of_memory = self.calls.borrow_mut().import("out_of_memory");
+        self.emit(I::LocalGet(k));
+        self.emit(I::I32Const(crate::threads::CLASSES as i32 - 1));
+        self.emit(I::I32GtU);
+        self.emit(I::If(BlockType::Empty));
+        self.emit(I::LocalGet(size));
+        self.emit(I::Call(out_of_memory));
+        self.emit(I::Unreachable);
+        self.emit(I::End);
         self.emit_free_list_slot(k, slot);
         self.emit(I::LocalGet(slot));
         self.load(POINTER, 0);
@@ -416,19 +403,9 @@ impl Emitter<'_, '_> {
         self.load(POINTER, 0);
         self.store(POINTER, 0);
         self.emit(I::Else);
-        let (bsize, balign) = (self.new_local(POINTER), self.new_local(POINTER));
-        self.emit(I::I32Const(1));
-        self.emit(I::LocalGet(k));
-        self.emit(I::I32Shl);
-        self.emit(I::LocalTee(bsize));
-        self.emit(I::LocalSet(balign));
-        self.emit(I::LocalGet(balign));
-        self.emit(I::I32Const(16));
-        self.emit(I::I32GtU);
-        self.emit(I::If(BlockType::Empty));
+        // A new block of its class's size, aligned to 16.
         self.emit(I::I32Const(16));
         self.emit(I::LocalSet(balign));
-        self.emit(I::End);
         self.emit_alloc(bsize, balign, p);
         self.emit(I::End);
     }
@@ -443,8 +420,12 @@ impl Emitter<'_, '_> {
             self.emit(I::Call(super::FREE_FN));
             return;
         }
-        let (k, slot) = (self.new_local(POINTER), self.new_local(POINTER));
-        self.emit_size_class(size, align, k);
+        let (k, slot, bsize) = (
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+            self.new_local(POINTER),
+        );
+        self.emit_size_class(size, align, k, bsize);
         self.emit_free_list_slot(k, slot);
         // Its link is the old head; it's the new one.
         self.emit(I::LocalGet(ptr));

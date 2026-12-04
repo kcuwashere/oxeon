@@ -244,3 +244,75 @@ fn memory_grows_to_max_memory() {
     assert_eq!(String::from_utf8_lossy(&out.stdout), "64 64\n");
     std::fs::remove_dir_all(d).unwrap();
 }
+
+/// The free-list allocator (unlimited fuel, or threads) rounds a large
+/// block up by at most a quarter, not to the next power of two: 130 MiB
+/// takes 160 MiB, so this runs in 200 MiB (it took 300).
+#[test]
+fn large_blocks_take_little_more_than_they_ask() {
+    let d = std::env::temp_dir().join(format!("oxeon-sandbox-classes-{}", std::process::id()));
+    std::fs::create_dir_all(&d).unwrap();
+    std::fs::write(
+        d.join("big.ox"),
+        r#"fn main() {
+    let mut v: Vec<u8> = Vec::with_capacity(130 << 20);
+    v.resize(130 << 20, 7);
+    let mut w: Vec<[u8; 12]> = Vec::with_capacity(1_000_000);
+    w.push([1; 12]);
+    let mut small: Vec<String> = Vec::new();
+    for i in 0..20_000 {
+        small.push(format!("item {}", i));
+    }
+    small.retain(|s| s.len() % 2 == 0);
+    let mut grown: Vec<u32> = Vec::new();
+    for i in 0..1_000_000 {
+        grown.push(i);
+    }
+    println!("{} {} {} {}", v[v.len() - 1], w.len(), small.len(), grown[999_999]);
+}
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("bigt.ox"),
+        r#"use std::thread;
+fn main() {
+    let h = thread::spawn(|| {
+        let mut v: Vec<u8> = Vec::with_capacity(130 << 20);
+        v.resize(130 << 20, 3);
+        v[1000] as u32 + v.len() as u32 / 1024
+    });
+    let mut parts: Vec<Vec<u16>> = Vec::new();
+    for i in 0..300 {
+        parts.push(vec![i as u16; 5000 + i * 7]);
+    }
+    let total: usize = parts.iter().map(|p| p.len()).sum();
+    println!("{} {}", h.join().unwrap(), total);
+}
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+            .current_dir(&d)
+            .args(args)
+            .output()
+            .expect("oxeon runs");
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    let limits = ["--fuel", "unlimited", "--max-memory", "200MiB"];
+    assert_eq!(
+        run(&[&["run", "big.ox"][..], &limits].concat()),
+        "7 1 10910 999999\n"
+    );
+    assert_eq!(
+        run(&[&["run", "bigt.ox", "--threads", "2"][..], &limits].concat()),
+        "133123 1813950\n"
+    );
+    std::fs::remove_dir_all(&d).ok();
+}

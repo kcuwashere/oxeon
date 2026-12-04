@@ -1,0 +1,1 @@
+- Programs that reuse freed memory (threads, `fuel = "unlimited"`) round a large block up by at most a quarter rather than to the next power of two: a 130 MiB `Vec` takes 160 MiB of `max_memory`, not 256.

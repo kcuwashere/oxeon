@@ -127,8 +127,9 @@ impl Emitter<'_, '_> {
                 let align = local_of(self, &args[3])?;
                 let p = self.new_local(u32_s);
                 let (k_old, k_new) = (self.new_local(u32_s), self.new_local(u32_s));
-                self.emit_size_class(old, align, k_old);
-                self.emit_size_class(size, align, k_new);
+                let bsize = self.new_local(u32_s);
+                self.emit_size_class(old, align, k_old, bsize);
+                self.emit_size_class(size, align, k_new, bsize);
                 self.emit(I::LocalGet(ptr));
                 self.emit(I::LocalSet(p));
                 self.emit(I::LocalGet(k_old));
