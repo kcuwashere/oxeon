@@ -287,7 +287,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A `Box<dyn Trait>` dropping its value (and freeing it): a drop slot in the method table
 - [x] `impl Trait` in arguments (`f: impl Fn(i32) -> i32`, `x: impl Display`, `&mut impl FnMut(u8)`), as an anonymous type parameter
 - [x] `impl Trait` in returns (`-> impl Iterator<Item = u32>`, `-> impl Fn(i32) -> i32`): the body's type, hidden
-- [ ] Closures dropping what they capture by value: a `Fn` or `FnMut` call borrows the closure, a `FnOnce` call (whose body moves a capture out) consumes it
+- [x] Closures dropping what they capture by value: a `Fn` or `FnMut` call borrows the closure, a `FnOnce` call (whose body moves a capture out) consumes it
 - [ ] Coercion to `Box<dyn Trait>` in `if` and `match` arms (`if bad { Err(Box::new(e)) } else { Ok(1) }` for a `Result<_, Box<dyn Error>>`)
 - [ ] `Vec::from` an array, a slice or a `&str` (`Vec::from([1, 2])`)
 - [ ] Trait methods through `Deref` when the type itself doesn't implement the trait (`cell.borrow().clone()` clones the `String`)
