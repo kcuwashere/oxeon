@@ -1,0 +1,1 @@
+- `let A | B = ..` is an error, as in Rust: a `let`'s or-pattern goes in parentheses (`let (A | B) = ..`).

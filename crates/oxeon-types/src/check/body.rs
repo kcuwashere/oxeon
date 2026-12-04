@@ -239,6 +239,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             dyn_coercions: Vec::new(),
             deref_coercions: Vec::new(),
             copy_checks: Vec::new(),
+            vec_clone_checks: Vec::new(),
             format_checks: Vec::new(),
             pat_checks: Vec::new(),
             resource_checks: Vec::new(),
@@ -720,6 +721,28 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let ty = self.finalize(ty);
             if !self.is_copy(&ty) {
                 self.diagnostics_for_copy(&ty, *span, out);
+            }
+        }
+        for (span, ty) in &self.vec_clone_checks {
+            let ty = self.finalize(ty);
+            // `Copy`, `#[derive(Clone)]`, or a `clone` method of its own
+            // (`String`, `Vec`, `Option`, ..).
+            let has_clone = |t: &Ty| match t {
+                Ty::Adt(d, _) => self.t.method(*d, "clone").is_some(),
+                _ => false,
+            };
+            if !self.is_copy(&ty) && !self.cloneable(&ty) && !has_clone(&ty) {
+                let name = ty.display(self.t.res);
+                let mut d = Diagnostic::error(
+                    format!("the trait bound `{name}: Clone` is not satisfied"),
+                    *span,
+                )
+                .with_code("E0277")
+                .with_note("`vec![value; n]` clones the value");
+                if let Ty::Adt(..) = ty {
+                    d = d.with_help("add `#[derive(Clone)]` to the type");
+                }
+                out.diagnostics.push(d);
             }
         }
         for (span, ty, init) in &self.resource_checks {
