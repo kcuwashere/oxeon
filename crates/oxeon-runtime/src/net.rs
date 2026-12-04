@@ -9,21 +9,25 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use wasmtime::{Caller, Linker};
 
-use crate::native::HostState;
+use crate::native::{GuestMemory, HostState};
 
-/// The connections of one instance, and where it may connect.
-#[derive(Default)]
+/// A program's connections, and where it may connect. Its threads share
+/// them (a clone is the same table): the table is locked only to find a
+/// socket, not while it's used, so one thread waiting to read doesn't hold
+/// up the others.
+#[derive(Default, Clone)]
 pub(crate) struct NetState {
     /// Where it may connect: `host:port` or `host:*`.
     pub(crate) connect: Vec<String>,
     /// Where it may listen, the same way.
     pub(crate) listen: Vec<String>,
     /// By handle, less one: `None` once closed.
-    streams: Vec<Option<Socket>>,
+    streams: Arc<Mutex<Vec<Option<Arc<Socket>>>>>,
 }
 
 /// What a handle is: a connection, or a socket listening for them.
@@ -33,10 +37,36 @@ enum Socket {
 }
 
 impl NetState {
+    pub(crate) fn new(connect: Vec<String>, listen: Vec<String>) -> NetState {
+        NetState {
+            connect,
+            listen,
+            streams: Arc::default(),
+        }
+    }
+
+    fn table(&self) -> std::sync::MutexGuard<'_, Vec<Option<Arc<Socket>>>> {
+        self.streams.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// A new handle for `socket`.
-    fn add(&mut self, socket: Socket) -> u32 {
-        self.streams.push(Some(socket));
-        self.streams.len() as u32
+    fn add(&self, socket: Socket) -> u32 {
+        let mut table = self.table();
+        table.push(Some(Arc::new(socket)));
+        table.len() as u32
+    }
+
+    /// The open socket `handle`.
+    fn get(&self, handle: i32) -> Option<Arc<Socket>> {
+        let i = (handle as u32 as usize).checked_sub(1)?;
+        self.table().get(i)?.clone()
+    }
+
+    /// Closes `handle` (a thread using it meanwhile finishes first);
+    /// false if it wasn't open.
+    fn close(&self, handle: i32) -> bool {
+        let i = (handle as u32 as usize).wrapping_sub(1);
+        self.table().get_mut(i).and_then(Option::take).is_some()
     }
 }
 
@@ -83,17 +113,15 @@ fn errno(e: &std::io::Error) -> i32 {
 
 /// The exported memory's bytes `[at, at + len)`, if they're all in it.
 fn read_bytes(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Option<Vec<u8>> {
-    let memory = caller.get_export("memory")?.into_memory()?;
+    let memory = GuestMemory::of(caller)?;
     let mut bytes = vec![0; len as u32 as usize];
-    memory.read(&*caller, at as u32 as usize, &mut bytes).ok()?;
-    Some(bytes)
+    memory
+        .read(&*caller, at as u32 as usize, &mut bytes)
+        .then_some(bytes)
 }
 
 fn write_bytes(caller: &mut Caller<'_, HostState>, at: i32, bytes: &[u8]) -> bool {
-    caller
-        .get_export("memory")
-        .and_then(wasmtime::Extern::into_memory)
-        .is_some_and(|m| m.write(&mut *caller, at as u32 as usize, bytes).is_ok())
+    GuestMemory::of(caller).is_some_and(|m| m.write(&mut *caller, at as u32 as usize, bytes))
 }
 
 fn write_u32(caller: &mut Caller<'_, HostState>, at: i32, value: u32) -> bool {
@@ -101,16 +129,22 @@ fn write_u32(caller: &mut Caller<'_, HostState>, at: i32, value: u32) -> bool {
 }
 
 /// The open socket `handle`.
-fn socket<'a>(caller: &'a mut Caller<'_, HostState>, handle: i32) -> Option<&'a mut Socket> {
-    let i = (handle as u32 as usize).checked_sub(1)?;
-    caller.data_mut().net.streams.get_mut(i)?.as_mut()
+fn socket(caller: &Caller<'_, HostState>, handle: i32) -> Option<Arc<Socket>> {
+    caller.data().net.get(handle)
 }
 
 /// The open connection `handle` (not a listener).
-fn stream<'a>(caller: &'a mut Caller<'_, HostState>, handle: i32) -> Option<&'a mut TcpStream> {
-    match socket(caller, handle)? {
-        Socket::Stream(s) => Some(s),
-        Socket::Listener(_) => None,
+fn stream(caller: &Caller<'_, HostState>, handle: i32) -> Option<Arc<Socket>> {
+    socket(caller, handle).filter(|s| matches!(**s, Socket::Stream(_)))
+}
+
+impl Socket {
+    /// The connection (a socket [`stream`] found).
+    fn tcp(&self) -> &TcpStream {
+        match self {
+            Socket::Stream(s) => s,
+            Socket::Listener(_) => unreachable!("found as a stream"),
+        }
     }
 }
 
@@ -142,7 +176,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Ok(s) => s,
                 Err(e) => return errno(&e),
             };
-            let handle = caller.data_mut().net.add(Socket::Stream(stream));
+            let handle = caller.data().net.add(Socket::Stream(stream));
             if !write_u32(&mut caller, out, handle) {
                 return EFAULT;
             }
@@ -156,10 +190,10 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         "tcp_read",
         |mut caller: Caller<'_, HostState>, h: i32, buf: i32, len: i32, out: i32| -> i32 {
             let mut bytes = vec![0; (len as u32 as usize).min(1 << 20)];
-            let Some(s) = stream(&mut caller, h) else {
+            let Some(s) = stream(&caller, h) else {
                 return EBADF;
             };
-            let n = match s.read(&mut bytes) {
+            let n = match s.tcp().read(&mut bytes) {
                 Ok(n) => n,
                 Err(e) => return errno(&e),
             };
@@ -179,10 +213,10 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some(bytes) = read_bytes(&mut caller, buf, len) else {
                 return EFAULT;
             };
-            let Some(s) = stream(&mut caller, h) else {
+            let Some(s) = stream(&caller, h) else {
                 return EBADF;
             };
-            let n = match s.write(&bytes) {
+            let n = match s.tcp().write(&bytes) {
                 Ok(n) => n,
                 Err(e) => return errno(&e),
             };
@@ -217,7 +251,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Ok(l) => l,
                 Err(e) => return errno(&e),
             };
-            let handle = caller.data_mut().net.add(Socket::Listener(listener));
+            let handle = caller.data().net.add(Socket::Listener(listener));
             if !write_u32(&mut caller, out, handle) {
                 return EFAULT;
             }
@@ -238,10 +272,12 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
          len: i32,
          out_len: i32|
          -> i32 {
-            let accepted = match socket(&mut caller, h) {
-                Some(Socket::Listener(l)) => l.accept(),
-                Some(Socket::Stream(_)) => return EINVAL,
-                None => return EBADF,
+            let Some(socket) = socket(&caller, h) else {
+                return EBADF;
+            };
+            let accepted = match &*socket {
+                Socket::Listener(l) => l.accept(),
+                Socket::Stream(_) => return EINVAL,
             };
             let (stream, from) = match accepted {
                 Ok(a) => a,
@@ -251,7 +287,7 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             if text.len() > len as u32 as usize {
                 return EINVAL;
             }
-            let handle = caller.data_mut().net.add(Socket::Stream(stream));
+            let handle = caller.data().net.add(Socket::Stream(stream));
             if !write_u32(&mut caller, out, handle)
                 || !write_bytes(&mut caller, buf, text.as_bytes())
                 || !write_u32(&mut caller, out_len, text.len() as u32)
@@ -265,14 +301,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
     linker.func_wrap(
         m,
         "tcp_shutdown",
-        |mut caller: Caller<'_, HostState>, h: i32, how: i32| -> i32 {
+        |caller: Caller<'_, HostState>, h: i32, how: i32| -> i32 {
             let how = match how {
                 0 => Shutdown::Read,
                 1 => Shutdown::Write,
                 2 => Shutdown::Both,
                 _ => return EINVAL,
             };
-            match stream(&mut caller, h).map(|s| s.shutdown(how)) {
+            match stream(&caller, h).map(|s| s.tcp().shutdown(how)) {
                 None => EBADF,
                 Some(Ok(())) => 0,
                 Some(Err(e)) => errno(&e),
@@ -283,18 +319,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
     linker.func_wrap(
         m,
         "tcp_close",
-        |mut caller: Caller<'_, HostState>, h: i32| -> i32 {
-            let i = (h as u32 as usize).wrapping_sub(1);
-            match caller
-                .data_mut()
-                .net
-                .streams
-                .get_mut(i)
-                .and_then(Option::take)
-            {
-                Some(_) => 0,
-                None => EBADF,
-            }
+        |caller: Caller<'_, HostState>, h: i32| -> i32 {
+            if caller.data().net.close(h) { 0 } else { EBADF }
         },
     )?;
     // `tcp_set_timeout(h, which, nanos)`: reading's (0) or writing's (1)
@@ -302,14 +328,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
     linker.func_wrap(
         m,
         "tcp_set_timeout",
-        |mut caller: Caller<'_, HostState>, h: i32, which: i32, nanos: i64| -> i32 {
+        |caller: Caller<'_, HostState>, h: i32, which: i32, nanos: i64| -> i32 {
             let timeout = (nanos != 0).then(|| Duration::from_nanos(nanos as u64));
-            let Some(s) = stream(&mut caller, h) else {
+            let Some(s) = stream(&caller, h) else {
                 return EBADF;
             };
             let set = match which {
-                0 => s.set_read_timeout(timeout),
-                1 => s.set_write_timeout(timeout),
+                0 => s.tcp().set_read_timeout(timeout),
+                1 => s.tcp().set_write_timeout(timeout),
                 _ => return EINVAL,
             };
             set.map_or_else(|e| errno(&e), |()| 0)
@@ -328,12 +354,14 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
          len: i32,
          out: i32|
          -> i32 {
-            let addr = match socket(&mut caller, h) {
-                None => return EBADF,
-                Some(Socket::Stream(s)) if peer == 1 => s.peer_addr(),
-                Some(Socket::Stream(s)) => s.local_addr(),
-                Some(Socket::Listener(_)) if peer == 1 => return ENOTCONN,
-                Some(Socket::Listener(l)) => l.local_addr(),
+            let Some(socket) = socket(&caller, h) else {
+                return EBADF;
+            };
+            let addr = match &*socket {
+                Socket::Stream(s) if peer == 1 => s.peer_addr(),
+                Socket::Stream(s) => s.local_addr(),
+                Socket::Listener(_) if peer == 1 => return ENOTCONN,
+                Socket::Listener(l) => l.local_addr(),
             };
             let text = match addr {
                 Ok(a) => a.to_string(),

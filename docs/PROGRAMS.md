@@ -45,11 +45,12 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 - **Program 4, over `http://`:** `examples/programs/fetch/` fetches a page with HTTP/1.1 over `std::net::TcpStream` and reports its status, the headers asked for and the body (by length, chunked, or to the end), exiting as `curl --fail` does. Its sandbox grants `net = { connect = ["localhost:*", "127.0.0.1:*"] }`; `programs.rs` serves it from a test server and checks it does what rustc's build does. `https://` waits for TLS through the host.
 - **Panics unwind:** a panic drops what the frames it leaves hold, up to the `catch_unwind` that catches it or out of `main`, as in Rust, so a program that catches panics doesn't leak (MEMORY.md).
 - **Dependencies from git** (`{ git = "..", tag = ".." }`, or a `branch` or `rev`), fetched with the `git` command into `~/.oxeon` and locked to a commit in `Oxeon.lock`, which `oxeon update` moves.
+- **Threads:** `std::thread` (`spawn`, `join`, `Builder`, `scope`, `current`), `Mutex` with poisoning, and `Arc` with atomic counts, behind a `threads = N` grant. Each thread is an instance of the module on one shared memory; the threads share WASI, the connections and the fuel budget, and a deadlock ends the program with an error (THREADS.md).
 
 **Missing:**
 
 - **The outside world:** TCP both ways (`TcpStream`, `TcpListener`), without TLS; no processes (STD.md's OS layer).
-- **Threads:** none (THREADS.md).
+- **Threads:** `RwLock`, `Condvar`, `Once`/`OnceLock`, `Barrier` and channels (THREADS.md); `std::thread`, `Mutex` and `Arc` are done.
 - **Language gaps** programs hit (STD.md step 10):
   - `<T as Trait>::f` (blanket impls, `Box<dyn Error>` and `impl Trait` are done);
   - `macro_rules!`;

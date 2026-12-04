@@ -188,6 +188,28 @@ For programs, with directories granted in `[sandbox]` (see [Runtime capabilities
 
 `std::sync::atomic` has `AtomicBool`, `AtomicU8` to `AtomicU64`, `AtomicI8` to `AtomicI64`, `AtomicUsize` and `AtomicIsize`, with Rust's methods (`load`, `store`, `swap`, `compare_exchange`, `fetch_add`, `fetch_update`, `fetch_max` and the rest), and `fence`. Every `Ordering` is sequentially consistent, as WebAssembly's atomics are, which is never weaker than what's asked. A `static` atomic doesn't work yet: share one through an `Arc`, or keep it in a struct.
 
+## Threads
+
+`std::thread::spawn` runs a closure on a thread of its own, and its `JoinHandle`'s `join` waits for it: `Ok` with what it returned, or `Err` with its panic's payload, as in Rust (a panic in a thread ends only that thread). `thread::Builder` names a thread and sets its stack (1 MiB if not set), `thread::current()` gives the running thread's `Thread` (`name`, `id`), and `thread::scope` starts threads that borrow from the function that made the scope, and waits for them. `std::sync::Mutex` locks as Rust's does: `lock` waits, gives a guard to the value, and is poisoned when a thread panics while holding it (`lock` then gives `Err(PoisonError)`, with the guard in it); `try_lock`, `into_inner`, `get_mut`, `is_poisoned` and `clear_poison` are there too. `Arc`'s counts change atomically, so `Arc<Mutex<T>>` is shared state between threads, as in Rust. A program needs the `threads` grant to start threads ([Capabilities](/docs/latest/capabilities/)); the closure must be `Send` and `'static`, and what it captures is checked as rustc checks it.
+
+```oxeon,fragment
+use std::sync::{Arc, Mutex};
+use std::thread;
+let count = Arc::new(Mutex::new(0));
+let handles: Vec<thread::JoinHandle<()>> = (0..4)
+    .map(|_| {
+        let count = Arc::clone(&count);
+        thread::spawn(move || *count.lock().unwrap() += 1)
+    })
+    .collect();
+for h in handles {
+    h.join().unwrap();
+}
+info!("{}", *count.lock().unwrap());
+```
+
+`RwLock`, `Condvar`, `Once`, `OnceLock`, `Barrier` and `mpsc` channels come next.
+
 Types implementing `Deref` (and `DerefMut`) work as in Rust: `*x`, and a method or field of what they point to (`rc.len()`, `guard.push(1)`), through as many as it takes.
 
 ```oxeon,fragment

@@ -188,6 +188,35 @@ fn tick() {
 }
 "#;
 
+const THREADS: &str = r#"use std::sync::{Arc, Mutex};
+use std::thread;
+fn main() {
+    let total = Arc::new(Mutex::new(0));
+    let handles: Vec<thread::JoinHandle<()>> = (1..=2)
+        .map(|i| {
+            let total = Arc::clone(&total);
+            thread::spawn(move || *total.lock().unwrap() += i)
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    println!("total {}", *total.lock().unwrap());
+}
+"#;
+
+const DEADLOCK: &str = r#"use std::sync::{Arc, Mutex};
+use std::thread;
+fn main() {
+    let m = Arc::new(Mutex::new(0));
+    let held = m.lock().unwrap();
+    let m2 = Arc::clone(&m);
+    let h = thread::spawn(move || *m2.lock().unwrap() += 1);
+    h.join().unwrap();
+    drop(held);
+}
+"#;
+
 /// Each case: its name, sandbox, program, files, arguments and input.
 #[allow(clippy::type_complexity)]
 const CASES: &[(&str, &str, &str, &[(&str, &str)], &[&str], &str)] = &[
@@ -258,6 +287,9 @@ const CASES: &[(&str, &str, &str, &[(&str, &str)], &[&str], &str)] = &[
     // A panic nothing catches still drops what the frames held, then ends
     // the program with 101, as Rust's.
     ("unwind", "", UNWIND, &[], &[], ""),
+    // Threads, with the grant; and a deadlock among them, which ends it.
+    ("threads", "threads = 2\n", THREADS, &[], &[], ""),
+    ("threads-deadlock", "threads = 2\n", DEADLOCK, &[], &[], ""),
     // `[run]`: three frames, 200 a second, each with its own fuel.
     (
         "frames",
@@ -289,6 +321,14 @@ const CASES: &[(&str, &str, &str, &[(&str, &str)], &[&str], &str)] = &[
 /// What each case gives, run on the runner (or the copy of `oxeon`).
 fn expected(name: &str, (code, out, err): &Ran) {
     match name {
+        "threads" => assert_eq!((code, out.as_str()), (&Some(0), "total 3\n"), "{err}"),
+        "threads-deadlock" => {
+            assert_eq!(code, &Some(101), "{err}");
+            assert!(
+                err.contains("app: deadlock: every thread is waiting"),
+                "{err}"
+            );
+        }
         "os" => assert_eq!(
             (code, out.as_str()),
             (
@@ -452,7 +492,7 @@ fn inspect_shows_the_program_and_its_sandbox() {
     let alone = d.0.join("alone").join(oxeon.file_name().unwrap());
     std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
     std::fs::copy(&oxeon, &alone).unwrap();
-    let sandbox = "fuel = \"unlimited\"\nmax_memory = \"16MiB\"\nseed = 42\nallow = [\"log\", \"args\", \"clock\"]\nenv = [\"HOME\"]\nfs = { read = [\"assets\"], write = [\"data\"] }\nnet = { connect = [\"example.com:443\", \"localhost:*\"], listen = [\"127.0.0.1:8080\"] }\n";
+    let sandbox = "fuel = \"unlimited\"\nmax_memory = \"16MiB\"\nseed = 42\nallow = [\"log\", \"args\", \"clock\"]\nenv = [\"HOME\"]\nfs = { read = [\"assets\"], write = [\"data\"] }\nnet = { connect = [\"example.com:443\", \"localhost:*\"], listen = [\"127.0.0.1:8080\"] }\nthreads = 4\n";
     // It would print, and fail without `assets`: neither happens.
     let pkg = package(
         &d.0,
@@ -502,6 +542,7 @@ fn inspect_shows_the_program_and_its_sandbox() {
                 "  env:    HOME",
                 "  fs:     assets (read), data (read and write)",
                 "  net:    example.com:443 (connect), localhost:* (connect), 127.0.0.1:8080 (listen)",
+                "  threads: 4",
             ],
             "{text}"
         );

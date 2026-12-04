@@ -109,6 +109,9 @@ impl Builder<'_> {
             I::Exit => Intrinsic::Exit,
             I::Copy => Intrinsic::Copy,
             I::Catch => Intrinsic::Catch(self.first_type_arg(span)),
+            I::Wait => Intrinsic::Wait,
+            I::Notify => Intrinsic::Notify,
+            I::Panicking => Intrinsic::Panicking,
             I::SizeOf => Intrinsic::SizeOf(self.first_type_arg(span)),
             // Known now: the function is built for its type arguments.
             I::NeedsDrop => {

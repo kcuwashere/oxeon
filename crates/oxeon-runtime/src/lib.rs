@@ -20,8 +20,12 @@
 mod native;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod net;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod threads;
 #[cfg(not(target_arch = "wasm32"))]
 pub use native::{LoadedModule, ModInstance, Runtime};
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+pub use threads::ThreadFailure;
 
 #[cfg(target_arch = "wasm32")]
 mod web;
@@ -46,6 +50,11 @@ pub(crate) const UNWINDING_GLOBAL: &str = "oxeon_unwinding";
 /// calls, and the host after catching a trap Rust panics on (dividing by
 /// zero), whose frames are still there until it resets the stack.
 pub(crate) const UNWIND_EXPORT: &str = "oxeon_unwind_run";
+
+/// What a wait no other thread could end says (a `Mutex` locked twice by
+/// one thread, where Rust would hang).
+pub(crate) const DEADLOCK: &str =
+    "deadlock: the thread waits for itself, and no other thread could wake it";
 
 /// What an overflowing stack says.
 pub(crate) const STACK_OVERFLOW: &str =
@@ -245,6 +254,10 @@ pub const WASI_MODULE: &str = "wasi_snapshot_preview1";
 /// with WASI's, as `oxeon_net/<function>`.
 pub const NET_MODULE: &str = "oxeon_net";
 
+/// The module a program's threads' functions (`std::thread`) are imported
+/// from: Oxeon's own. Checked with WASI's, as `oxeon_thread/<function>`.
+pub const THREAD_MODULE: &str = "oxeon_thread";
+
 /// What a program may reach of the operating system, through WASI: given
 /// per run (`[sandbox]` and `oxeon run`'s options), never to mods.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -264,6 +277,9 @@ pub struct OsGrants {
     pub connect: Vec<String>,
     /// Where it may listen (`std::net::TcpListener::bind`), the same way.
     pub listen: Vec<String>,
+    /// How many threads besides `main` it may run at once
+    /// (`std::thread::spawn`); 0, none.
+    pub threads: usize,
 }
 
 /// Whether `addr`, as a program asked to connect to it (`host:port`), is
@@ -335,6 +351,13 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
             !grants.listen.is_empty(),
             "`std::net::TcpListener` (a `listen` grant)",
         ),
+        "oxeon_thread/spawn" => (
+            "threads",
+            grants.threads > 0,
+            "`std::thread::spawn` (a `threads` grant)",
+        ),
+        // A thread's own name and id: nothing to grant.
+        "oxeon_thread/current" | "oxeon_thread/next_id" => return None,
         n if n.starts_with("oxeon_net/") => (
             "net",
             !grants.connect.is_empty() || !grants.listen.is_empty(),

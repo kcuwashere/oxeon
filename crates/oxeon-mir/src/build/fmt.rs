@@ -223,6 +223,14 @@ impl Builder<'_> {
                 let Ty::Dyn(trait_def, _, _) = **inner else {
                     unreachable!()
                 };
+                // `dyn Any` (a panic's payload) shows as Rust's does.
+                let def = self.res.def(trait_def);
+                let in_any = def.parent.is_some_and(|m| self.res.def(m).name == "any");
+                if def.name == "Any" && in_any {
+                    out.pieces
+                        .push(format::Piece::Text("Any { .. }".to_owned()));
+                    return Ok(());
+                }
                 let name = oxeon_types::dyn_text_method(spec.kind);
                 let method = self
                     .traits

@@ -24,8 +24,9 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// The payload's format. 3: the code compiled ahead of time, after the
 /// module. 4: first, the version of oxeon that built it and the platform.
 /// 5: last, its `[run]` frames. 6: where it can connect, after its
-/// directories. 7: where it can listen, after that.
-pub const VERSION: u32 = 7;
+/// directories. 7: where it can listen, after that. 8: how many threads it
+/// may start, after that.
+pub const VERSION: u32 = 8;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -33,7 +34,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 7\n"
+    " format 8\n"
 );
 
 /// The version and payload format of the runner whose file is `bytes`, if
@@ -501,6 +502,14 @@ impl std::fmt::Display for Inspection {
                     )
                     .collect()
             )
+        )?;
+        writeln!(
+            f,
+            "  threads: {}",
+            match p.grants.threads {
+                0 => "none".to_owned(),
+                n => n.to_string(),
+            }
         )
     }
 }
@@ -582,6 +591,7 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
         .and_then(|mut instance| {
             // What it logs is printed as it logs it, as `oxeon run` does.
             let sites = std::sync::Arc::new(payload.log_sites.clone());
+            on_thread_failure(&mut instance, sites.clone(), format!("{name}: "), 101);
             let printing = sites.clone();
             instance.set_log_sink(Some(Box::new(move |site, args| {
                 if let Some(site) = printing.get(site as usize) {
@@ -609,6 +619,23 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
         // A failure as a Rust program that panics: status 101.
         Err(stop) => stop.report(&format!("{name}: "), 101),
     }
+}
+
+/// Makes a failure in one of the program's threads (running out of fuel or
+/// memory, a stack overflow, a deadlock, `exit`) end the run as one in
+/// `main` would: reported with `prefix`, with status `failed`.
+pub fn on_thread_failure(
+    instance: &mut oxeon_runtime::ModInstance,
+    sites: std::sync::Arc<Vec<Site>>,
+    prefix: String,
+    failed: u8,
+) {
+    instance.set_thread_failure(std::sync::Arc::new(move |error, calls| {
+        if let Err(stop) = outcome(Err(error), &calls, &sites) {
+            let _ = stop.report(&prefix, failed);
+        }
+        std::process::exit(failed.into());
+    }));
 }
 
 /// How a program's run ended, other than by returning.
@@ -721,6 +748,8 @@ pub struct ProgramGrants {
     pub net_connect: Vec<String>,
     /// Where it can listen, the same way.
     pub net_listen: Vec<String>,
+    /// How many threads besides `main` it may run at once.
+    pub threads: u32,
 }
 
 impl ProgramGrants {
@@ -760,6 +789,7 @@ impl ProgramGrants {
                 .collect(),
             connect: self.net_connect.clone(),
             listen: self.net_listen.clone(),
+            threads: self.threads as usize,
         }
     }
 }
@@ -809,6 +839,7 @@ fn encode(p: &Payload) -> Vec<u8> {
             w.str(name);
         }
     }
+    w.u32(p.grants.threads);
     match &p.frames {
         None => w.u8(0),
         Some(frames) => {
@@ -874,6 +905,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         }
     }
     let [os, env, fs_read, fs_write, net_connect, net_listen] = lists;
+    let threads = r.u32()?;
     let frames = match r.u8()? {
         0 => None,
         1 => {
@@ -917,6 +949,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 fs_write,
                 net_connect,
                 net_listen,
+                threads,
             },
             frames,
         },
@@ -1033,6 +1066,7 @@ mod tests {
                 fs_write: vec!["out".to_owned()],
                 net_connect: vec!["example.com:443".to_owned()],
                 net_listen: vec!["127.0.0.1:8080".to_owned()],
+                threads: 3,
             },
             frames: Some(Frames {
                 function: "frame".to_owned(),

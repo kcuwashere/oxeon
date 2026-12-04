@@ -193,4 +193,14 @@ vec	ok		let mut v = vec![String::new(); 3]; v[1].push_str("b"); let _ = vec![vec
 sync	ok	use std::sync::atomic::{AtomicUsize, Ordering};	let a = AtomicUsize::new(0); a.fetch_add(1, Ordering::SeqCst); let _ = a.load(Ordering::SeqCst);
 sync	ok	use std::sync::atomic::{AtomicBool, Ordering};	let b = AtomicBool::new(false); let _ = b.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire);
 sync	ok	use std::sync::Arc; use std::sync::atomic::{AtomicU64, Ordering};	let a = Arc::new(AtomicU64::new(1)); let b = Arc::clone(&a); b.fetch_add(2, Ordering::Relaxed); let _ = a.load(Ordering::Relaxed);
+sync	ok	use std::sync::Mutex;	let m = Mutex::new(1); *m.lock().unwrap() += 1; let _ = m.into_inner().unwrap();
+sync	ok	use std::sync::{Arc, Mutex};	let m = Arc::new(Mutex::new(Vec::new())); m.lock().unwrap().push(1); let _ = m.try_lock().is_ok();
+sync	ok	use std::thread;	let h = thread::spawn(|| 1 + 1); let _ = h.join().unwrap();
+sync	ok	use std::sync::{Arc, Mutex}; use std::thread;	let c = Arc::new(Mutex::new(0)); let c2 = Arc::clone(&c); thread::spawn(move || *c2.lock().unwrap() += 1).join().unwrap(); let _ = *c.lock().unwrap();
+sync	ok	use std::thread;	let v = vec![1, 2, 3]; let s = thread::scope(|sc| sc.spawn(|| v.iter().sum::<i32>()).join().unwrap()); let _ = s;
+sync	ok	use std::thread;	let _ = thread::current().name(); thread::yield_now();
+sync	missing	use std::sync::RwLock;	let l = RwLock::new(1); let _ = *l.read().unwrap();
+sync	missing	use std::sync::mpsc;	let (tx, rx) = mpsc::channel(); tx.send(1).unwrap(); let _ = rx.recv().unwrap();
+sync	missing	use std::sync::{Condvar, Mutex};	let p = (Mutex::new(false), Condvar::new()); p.1.notify_all(); let _ = p.0.lock().unwrap();
+sync	missing	use std::sync::OnceLock;	let o: OnceLock<i32> = OnceLock::new(); let _ = o.get_or_init(|| 1);
 sync	missing	use std::sync::atomic::{AtomicUsize, Ordering}; static NEXT: AtomicUsize = AtomicUsize::new(0);	let _ = NEXT.fetch_add(1, Ordering::SeqCst);

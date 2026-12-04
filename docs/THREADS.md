@@ -1,6 +1,6 @@
 # Threads: plan
 
-How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Steps 1 and 2 for mods are built, and so are step 4, `Send` and `Sync`, and step 5, what code generation needs.
+How Oxeon code comes to run on more than one thread. Mods get there by running their systems in parallel inside Bevy's scheduler, and standalone programs through `std::thread`, as in Rust. This is a plan; the roadmap tracks it as M7. Steps 1 and 2 for mods are built, and so are step 4, `Send` and `Sync`, step 5, what code generation needs, and step 6's threads and `Mutex`.
 
 ## Where things stood
 
@@ -130,6 +130,13 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
    - auto traits, computed from a type's fields, with Rust's rules (`Rc` and `&Cell` aren't `Send`; raw pointers are neither);
    - required by `spawn`, `scope`'s `spawn`, and `par_iter`'s closure.
    - Done: `Send` and `Sync` are lang items in `core`, and the checker works them out (`check/traits.rs`, `auto_trait_culprit`). An impl for the type decides first: a negative one (`impl<T> !Send for Rc<T>`, in the library) or an `unsafe impl` whose bounds it must meet. Otherwise the type's fields and its type arguments decide: the library's collections hold their elements by address, so their arguments stand for what they own. Closures go by their captures, `dyn` types by the `+ Send` they list (kept beside the trait, and ignored by type equality, as an upcast drops them). The error names the type inside that isn't, as rustc's does.
+   - Done (`crates/oxeon-runtime/src/threads.rs`). A module that calls `oxeon_thread.spawn` is compiled again for threads, so others are unchanged. The host makes the shared memory and runs each thread as an instance of the module on an OS thread of its own; `spawn` takes the thread's stack from the program's heap and the closure's address, which the library put on the heap. What the threads share:
+     - WASI's context, behind a lock the instance takes in `add_to_linker_sync`'s closure and gives back when the function returns (a `Store::call_hook`); WASI's functions return at once, but reading `stdin` holds the lock while it waits, so a thread reading input holds up the others' file calls (a shadowed `fd_read` would lift that);
+     - the connections: a table behind a lock that's only held to find a socket;
+     - the fuel: a pool that instances take a 256th of the budget from at a time (`oxeon.refuel`), and give back what's left when they end;
+     - the log sink, a message at a time.
+   - `oxeon.wait` and `oxeon.notify` are host functions (on the memory's `atomic_wait32`/`atomic_notify`), so the host knows which threads wait: a check every 100 ms ends the program when every thread waits without a time limit and none was woken since the last look. Without threads, a wait without a limit is a deadlock at once (a `Mutex` locked twice).
+   - Each thread costs its stack (1 MiB by default) and an instance; a spawn and join takes about 57 µs (rustc's build: 20 µs), an uncontended `lock` and unlock 62 ns (7.9 ns), and four threads contending for one `Mutex` 230 ns per lock (65 ns).
 4. **The `std::sync` types,** written in Oxeon on atomics:
    - `Mutex`, `RwLock` and `Condvar` on `memory.atomic.wait32`/`notify`, with poisoning as in Rust;
    - `Arc` on atomic reference counts;
@@ -160,6 +167,6 @@ This is WebAssembly's threads proposal (shared memories and atomics). Wasmtime s
 3. Drop elaboration and a freeing allocator (needed by the standard library too: see [STD.md](STD.md)).
 4. `Send`/`Sync` in the type checker (done).
 5. Shared memory, atomics and per-thread stacks in code generation; `std::sync::atomic` (done).
-6. `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind the `threads` capability; deadlock errors.
+6. `std::thread::spawn`, `join` and `scope`; `Arc`, `Mutex`, `RwLock`, `Condvar` and `mpsc`, behind the `threads` capability; deadlock errors. (Done: threads, `scope`, `Arc`, `Mutex`, the capability and deadlock errors.)
 7. Parallel queries in mods (`par_iter`).
 8. Threads in the browser (Web Workers, cross-origin isolation).
