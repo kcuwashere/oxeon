@@ -631,7 +631,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         return self.call(m, args, Some(&recv), e.span);
                     }
                     // Without the prelude (some tests) there's no `Vec`.
-                    if name != "clone" && self.t.vec_def.is_some() {
+                    // `cmp` and `partial_cmp` are the comparisons' own.
+                    if !matches!(name, "clone" | "cmp" | "partial_cmp") && self.t.vec_def.is_some()
+                    {
                         self.diagnostics.push(
                             Diagnostic::error(
                                 format!(
@@ -1199,8 +1201,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 if let Ty::Infer(_) = self.shallow(&c) {
                     self.unify(&c, &Ty::Int(IntTy::Usize));
                 }
-                // `[x; n]` copies `x`.
-                self.copy_checks.push((value.span, t.clone()));
+                // `[x; n]` copies `x`, but for a constant (`[EMPTY; 3]`),
+                // which is made again for each element.
+                let constant = matches!(&value.kind, ExprKind::Path(p)
+                    if self.t.path_def(p).is_some_and(|d| self.t.res.def(d).kind == DefKind::Const));
+                if !constant {
+                    self.copy_checks.push((value.span, t.clone()));
+                }
                 let n = match self.t.const_int(count) {
                     Some(n) => n,
                     None => {

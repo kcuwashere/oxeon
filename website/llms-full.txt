@@ -1339,7 +1339,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 226 everyday uses of Rust's standard library, **224 work** today. The test suite checks each one, so this table is always current:
+Of 227 everyday uses of Rust's standard library, **225 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1361,7 +1361,7 @@ Of 226 everyday uses of Rust's standard library, **224 work** today. The test su
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
 | `std::net` | 6 of 6 |
-| Arrays | 2 of 4 |
+| Arrays | 3 of 5 |
 | `std::sync` and atomics | 18 of 18 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
@@ -2755,6 +2755,9 @@ Merged, not yet released:
 - In a mod, the editor doesn't offer what mods can't use: `std::` leaves out `fs`, `env`, `net`, `thread` and `process`, and a `Path`'s methods leave out `exists`, `metadata` and the others that look at the file system.
 - `dyn Display` and `dyn Debug`: `&dyn Display`, `Box<dyn Display>` and `Vec<Box<dyn Display>>` of numbers, text, `Vec`s and types with their own `fmt`, printed with the placeholder's width, and their `to_string()`. None of them compiled.
 - `eq`, `ne`, `lt`, `le`, `gt` and `ge` as methods (`a.lt(&b)`, `1.ne(&2)`), as `a < b` and the rest compare.
+- `[CONST; N]` of a type that isn't `Copy` (`const EMPTY: String = String::new(); [EMPTY; 3]`), each element the constant made again, as in Rust.
+- `Default` for arrays: `let a: [String; 3] = Default::default();`, nested and long arrays, and `<[T; N] as Default>::default()`.
+- `cmp` and `partial_cmp` on arrays.
 - `as` casts to a `dyn` type: `&p as &dyn Shape` and `Box::new(p) as Box<dyn Shape>` (in a `vec!` too) are the coercion they write; they weren't compiled.
 
 ### 0.0.13 (VS Code extension 0.0.12)
@@ -6266,7 +6269,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant; `std::array::from_fn`, `[CONST; N]` of a type that isn't `Copy`, and arrays' own `map` aren't there yet. Large values that aren't alive at the same time share their room on the 1 MiB stack, as rustc's do, but those that need dropping (holding a `String` or a `Vec`) keep their own, and a struct is built beside the large values it's made of rather than around them, so a function with several big values can still overflow sooner than under rustc: keep big data in a `Vec`.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant; `std::array::from_fn` and arrays' own `map` aren't there yet. Large values that aren't alive at the same time share their room on the 1 MiB stack, as rustc's do, but those that need dropping (holding a `String` or a `Vec`) keep their own, and a struct is built beside the large values it's made of rather than around them, so a function with several big values can still overflow sooner than under rustc: keep big data in a `Vec`.
 - **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 

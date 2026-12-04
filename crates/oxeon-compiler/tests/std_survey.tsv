@@ -211,6 +211,7 @@ array	ok		let mut a = [0u8; 100_000]; a[99_999] = 1; let b = a; let _ = a == b &
 array	ok		let a = [String::from("x"), String::from("y")]; for s in a { let _ = s.len(); }
 array	missing		let a: [usize; 4] = std::array::from_fn(|i| i * 2); let _ = a[3];
 array	missing		let a = [1, 2, 3].map(|x| x * 2); let _ = a[0];
+array	ok	const EMPTY: String = String::new();	let mut a = [EMPTY; 3]; a[0].push('x'); let d: [u8; 4] = Default::default(); let _ = (a, d, [1, 2].cmp(&[1, 3]));
 sync	ok	use std::sync::atomic::{AtomicUsize, Ordering};	let a = AtomicUsize::new(0); a.fetch_add(1, Ordering::SeqCst); let _ = a.load(Ordering::SeqCst);
 sync	ok	use std::sync::atomic::{AtomicBool, Ordering};	let b = AtomicBool::new(false); let _ = b.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire);
 sync	ok	use std::sync::Arc; use std::sync::atomic::{AtomicU64, Ordering};	let a = Arc::new(AtomicU64::new(1)); let b = Arc::clone(&a); b.fetch_add(2, Ordering::Relaxed); let _ = a.load(Ordering::Relaxed);

@@ -1,0 +1,3 @@
+- `[CONST; N]` of a type that isn't `Copy` (`const EMPTY: String = String::new(); [EMPTY; 3]`), each element the constant made again, as in Rust.
+- `Default` for arrays: `let a: [String; 3] = Default::default();`, nested and long arrays, and `<[T; N] as Default>::default()`.
+- `cmp` and `partial_cmp` on arrays.
