@@ -206,3 +206,38 @@ Some(1)
 "#
     );
 }
+
+/// `HashMap::from`, `BTreeMap::from`, `HashSet::from` and `BTreeSet::from`
+/// an array (a later entry with the same key replacing an earlier one).
+#[test]
+fn collections_from_arrays() {
+    assert_eq!(
+        run(
+            r#"use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+
+fn main() {
+    let ages = HashMap::from([("ann", 31), ("bo", 25), ("ann", 32)]);
+    let mut keys: Vec<_> = ages.iter().map(|(k, v)| format!("{}={}", k, v)).collect();
+    keys.sort();
+    println!("{:?} {}", keys, ages.len());
+    let ordered = BTreeMap::from([(3, 'c'), (1, 'a'), (2, 'b')]);
+    println!("{:?}", ordered);
+    let seen = HashSet::from([1, 2, 2, 3]);
+    let mut s: Vec<i32> = seen.iter().copied().collect();
+    s.sort();
+    println!("{:?}", s);
+    let names = BTreeSet::from([String::from("cy"), String::from("al")]);
+    println!("{:?}", names);
+    let m: HashMap<u64, Vec<String>> = HashMap::from([(1 << 40, vec![String::from("x")])]);
+    println!("{:?}", m.get(&(1 << 40)));
+}
+"#
+        ),
+        r#"["ann=32", "bo=25"] 2
+{1: 'a', 2: 'b', 3: 'c'}
+[1, 2, 3]
+{"al", "cy"}
+Some(["x"])
+"#
+    );
+}

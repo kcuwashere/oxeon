@@ -1,0 +1,1 @@
+- `HashMap::from`, `BTreeMap::from`, `HashSet::from` and `BTreeSet::from` an array, as in Rust (`HashMap::from([("ann", 31), ("bo", 25)])`).
