@@ -18,7 +18,7 @@ Every mod compiles to a WebAssembly module. The compiler is written in Rust, has
 ## What a module contains
 
 - One exported function for each `pub` function and each system, and a `plugin` function.
-- An exported `memory`, at most 64 MiB, and a heap that's reset after each call.
+- An exported `memory`, at most 64 MiB (a program's: its `max_memory`), and a heap that's reset after each call.
 - An exported `oxeon_fuel` counter (see below).
 - Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, random numbers, a panic's message, a failed allocation's size, and `catch` for `catch_unwind` (with `panic_message`, which puts the caught panic's message on the heap for its payload). Nothing else: no files, no network, no clock.
 - For a module that uses `catch_unwind`, an exported `oxeon_call`: the host's `catch` calls the closure back through it (with its table slot and environment), and catches a trap in it that's a panic.

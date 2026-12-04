@@ -2048,7 +2048,7 @@ Every mod compiles to a WebAssembly module. The compiler is written in Rust, has
 ### What a module contains
 
 - One exported function for each `pub` function and each system, and a `plugin` function.
-- An exported `memory`, at most 64 MiB, and a heap that's reset after each call.
+- An exported `memory`, at most 64 MiB (a program's: its `max_memory`), and a heap that's reset after each call.
 - An exported `oxeon_fuel` counter (see below).
 - Imports from the host, under `oxeon`: spawning, inserting and despawning, writing messages, adding resources, logging, random numbers, a panic's message, a failed allocation's size, and `catch` for `catch_unwind` (with `panic_message`, which puts the caught panic's message on the heap for its payload). Nothing else: no files, no network, no clock.
 - For a module that uses `catch_unwind`, an exported `oxeon_call`: the host's `catch` calls the closure back through it (with its table slot and environment), and catches a trap in it that's a panic.
@@ -2711,6 +2711,7 @@ Merged, not yet released:
 - An integer in a tuple passed where a trait bound is expected takes its type from the only impl the tuple could be, as in Rust: `TcpStream::connect(("localhost", 8080))` and `UdpSocket::bind(("127.0.0.1", 0))` give the port a `u16`. It was an `i32`, and the call didn't compile.
 - `Vec::resize`, `Vec::fill` and `vec![x; n]` of `Copy` elements fill memory with WebAssembly's `memory.fill` and `memory.copy`, as fast as Rust's: resizing a `Vec<u32>` to 4 million elements takes 0.7 ms (3.6 ms before).
 - Bulk copies cost fuel by their size, one unit per 16 bytes, so a program can't copy without limit for the fuel of one instruction.
+- A program's `max_memory` above 64 MiB is now honored: its module declares the sandbox's limit as its maximum, where every module used to declare 64 MiB, so a program granted `max_memory = "1GiB"` still couldn't take more than 64 MiB. In `oxeon run`, `oxeon test` and built executables, with or without threads.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -5626,7 +5627,7 @@ Two limits stop a program from taking over the machine it runs on.
 
 **Fuel.** Each instruction the program runs uses fuel. When the fuel is gone, the program is stopped. An infinite loop ends instead of hanging, and a mod can't freeze its game. A mod gets fresh fuel for every system call, and a program gets it for one run of `main`. The default is 10,000,000, which is plenty for most programs.
 
-**Memory.** A program may use up to 64 MiB, by default. Asking for more fails.
+**Memory.** A program may use up to 64 MiB by default, or what its `max_memory` says (up to 4 GiB). Asking for more fails.
 
 ```text
 $ oxeon run --fuel 100000 --stats

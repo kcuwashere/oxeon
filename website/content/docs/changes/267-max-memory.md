@@ -1,0 +1,1 @@
+- A program's `max_memory` above 64 MiB is now honored: its module declares the sandbox's limit as its maximum, where every module used to declare 64 MiB, so a program granted `max_memory = "1GiB"` still couldn't take more than 64 MiB. In `oxeon run`, `oxeon test` and built executables, with or without threads.

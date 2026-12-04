@@ -51,6 +51,20 @@ fn options(extra: &[String]) -> oxeon_compiler::Options {
     }
 }
 
+/// Compile options for a program that runs in the sandbox `config`: one
+/// with unlimited fuel gets memory that's reused when freed (the free-list
+/// allocator), and its memory may grow to the sandbox's limit.
+fn program_options(
+    config: &oxeon_runtime::RuntimeConfig,
+    extra: &[String],
+) -> oxeon_compiler::Options {
+    oxeon_compiler::Options {
+        free_list: config.fuel_per_instance == oxeon_runtime::UNLIMITED_FUEL,
+        max_memory_bytes: Some(config.max_memory_bytes),
+        ..options(extra)
+    }
+}
+
 // (Parsed once, so the size of the largest command doesn't matter.)
 #[allow(clippy::large_enum_variant)]
 #[derive(Subcommand)]
@@ -435,7 +449,8 @@ fn oxeon() -> ExitCode {
             ..
         } => {
             // The sandbox first: a program with unlimited fuel is compiled
-            // with memory that's reused (the free-list allocator).
+            // with memory that's reused (the free-list allocator), and its
+            // memory may grow to its `max_memory`.
             let (config, config_file) = match sandbox_config(file, &sandbox) {
                 Ok(c) => c,
                 Err(message) => {
@@ -443,8 +458,7 @@ fn oxeon() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
-            let free_list = config.fuel_per_instance == oxeon_runtime::UNLIMITED_FUEL;
-            match compile_file(file, free_list) {
+            match compile_file(file, &config) {
                 Ok((program, compiled)) => {
                     print_program_diagnostics(&program, &compiled.warnings);
                     if sandbox.stats {
@@ -593,7 +607,8 @@ fn run_target() -> Option<(oxeon_compiler::Compiled, Vec<String>)> {
         .filter(|w| !w.starts_with('-'))
         .cloned()
         .collect();
-    let (_, compiled) = compile_file(std::path::Path::new(after.first()?), false).ok()?;
+    let (_, compiled) =
+        compile_file(std::path::Path::new(after.first()?), &Default::default()).ok()?;
     Some((compiled, after))
 }
 
@@ -836,18 +851,21 @@ type CompileResult = Result<
     (oxeon_compiler::sources::Program, Vec<Diagnostic>),
 >;
 
-/// Loads and compiles `file`.
-fn compile_file(file: &std::path::Path, free_list: bool) -> CompileResult {
-    compile_file_with(file, free_list, false)
+/// Loads and compiles `file`, a program to run in the sandbox `config`.
+fn compile_file(file: &std::path::Path, config: &oxeon_runtime::RuntimeConfig) -> CompileResult {
+    compile_file_with(file, config, false)
 }
 
 /// [`compile_file`], for tests with `test`.
-fn compile_file_with(file: &std::path::Path, free_list: bool, test: bool) -> CompileResult {
+fn compile_file_with(
+    file: &std::path::Path,
+    config: &oxeon_runtime::RuntimeConfig,
+    test: bool,
+) -> CompileResult {
     let program = load(file);
     let options = oxeon_compiler::Options {
-        free_list,
         test,
-        ..options(&[])
+        ..program_options(config, &[])
     };
     match oxeon_compiler::compile_program_with(&program, "", &options) {
         Ok(compiled) => Ok((program, compiled)),
@@ -890,8 +908,7 @@ fn test_command(
             return ExitCode::FAILURE;
         }
     };
-    let free_list = config.fuel_per_instance == oxeon_runtime::UNLIMITED_FUEL;
-    let compiled = match compile_file_with(&file, free_list, true) {
+    let compiled = match compile_file_with(&file, &config, true) {
         Ok((program, compiled)) => {
             print_program_diagnostics(&program, &compiled.warnings);
             compiled
