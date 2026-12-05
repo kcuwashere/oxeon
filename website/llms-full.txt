@@ -1370,7 +1370,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 234 everyday uses of Rust's standard library, **234 work** today. The test suite checks each one, so this table is always current:
+Of 235 everyday uses of Rust's standard library, **235 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1386,7 +1386,7 @@ Of 234 everyday uses of Rust's standard library, **234 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 9 of 9 |
-| `Default` and other traits | 23 of 23 |
+| `Default` and other traits | 24 of 24 |
 | `std::time` | 2 of 2 |
 | Formatting | 5 of 5 |
 | Ranges | 3 of 3 |
@@ -1666,6 +1666,16 @@ if let Err(payload) = std::panic::catch_unwind(|| v[1]) {
         warn!("caught: {message}");
     }
 }
+```
+
+`std::panic::set_hook(Box::new(|info| ..))` sets a hook that is given each panic, caught or not, instead of the host showing it: `info.payload_as_str()` is the message, `info.location()` where it happened (`file()`, `line()`, `column()`), and `{info}` shows both as Rust does (`panicked at src/main.ox:3:5:` and the message on the next line). The panic still unwinds, and one nothing catches still ends the program. `std::panic::take_hook()` gives back the hook set (the host shows panics again), or, without one, a hook that shows them as the host does, to call from a hook of your own:
+
+```rust
+let shown = std::panic::take_hook();
+std::panic::set_hook(Box::new(move |info| {
+    eprintln!("the game stopped");
+    shown(info);
+}));
 ```
 
 ### Logging
@@ -2812,6 +2822,8 @@ Merged, not yet released:
 - Labels on the same line as an error's underline are drawn as rustc draws them: all the underlines on one row, the last one's label beside it, the others' hanging below on `|`.
 - Similar names are found as rustc finds them (a name differing only in case first, then the nearest within a third of its length, a swap of two letters counting as one edit; for methods, a name the typo contains): `s.lenght()` suggests `len`.
 - `[package] include = ["assets"]`: files an executable carries and reads through `std::fs`, read-only, by the same paths, wherever it runs and without an `fs` grant. `oxeon run` and `oxeon test` give the program the same files, and `oxeon inspect` lists them. Executables' payload format is 9.
+- `std::panic::set_hook` and `take_hook`, with `PanicHookInfo` (`payload`, `payload_as_str`, `location`, and `Display` as Rust's: `panicked at src/main.ox:3:5:` then the message) and `Location` (`file`, `line`, `column`). The hook is given each panic, caught or not, and the host doesn't show it then; the panic still unwinds, and an uncaught one still ends the program (status 101). `take_hook` gives back the hook set, or one that shows panics as the host does.
+- `Box::new(|x| ..)` where a `Box<dyn Fn(A) -> R>` is expected: the closure's parameter is an `A`, as in Rust, so its methods work (`Box::new(|x| x.pow(2))`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6350,7 +6362,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ### Panics
 
-`std::panic::catch_unwind` works (see the [Standard library](https://oxeon.dev/docs/latest/standard-library/#panics)). Its payload is the message, a `&'static str` or a `String` as in Rust, and the message is logged too, as Rust's default hook prints it. `resume_unwind` logs it again (Rust's doesn't). `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
+`std::panic::catch_unwind` works (see the [Standard library](https://oxeon.dev/docs/latest/standard-library/#panics)). Its payload is the message, a `&'static str` or a `String` as in Rust, and the message is logged too, as Rust's default hook prints it. `resume_unwind` logs it again (Rust's doesn't). `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. `std::panic::set_hook` and `take_hook` work as Rust's: the hook is given each panic (`info.payload_as_str()`, `info.location()`, `{info}`), and the host doesn't show it then. Whatever the hook does, the panic still unwinds, and the host still decides what an uncaught one does (see [The sandbox](https://oxeon.dev/book/the-sandbox/)).
 
 ### Lifetimes
 

@@ -87,6 +87,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
         } else {
             ret
         };
+        // `Box::new(|x| ..)` where a `Box<dyn Fn(A) -> R>` is expected: the
+        // closure takes `A`, as Rust infers it from what's expected.
+        let boxed_fn = match &self.call_expected {
+            Some((at, expected))
+                if *at == span
+                    && args.len() == 1
+                    && self.t.res.def(def).name == "new"
+                    && self.t.res.def(def).parent == self.t.res.lang(LangItem::Box) =>
+            {
+                self.dyn_fn_signature(&expected.clone())
+            }
+            _ => None,
+        };
         // `Err(Box::new(e))` where a `Result<_, Box<dyn Error>>` is
         // expected: the `dyn` pointer is what the argument becomes.
         if let Some((at, expected)) = self.call_expected.take() {
@@ -178,7 +191,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Some((params, ret))
         };
         for (i, arg) in args.iter().enumerate() {
-            let bound = bound_of(self, i);
+            let bound = bound_of(self, i).or_else(|| boxed_fn.clone());
             // Only a closure written right there takes the expected
             // signature, not one nested inside the argument.
             let closure = match &arg.kind {

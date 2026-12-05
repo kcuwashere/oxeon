@@ -195,6 +195,7 @@ impl Runtime {
         Ok(LoadedModule {
             module,
             format_sites: std::sync::Arc::new(crate::format_sites(wasm)),
+            panic_prefixes: std::sync::Arc::new(crate::panic_prefixes(wasm)),
         })
     }
 
@@ -318,6 +319,7 @@ impl Runtime {
                 .build(),
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
+            panic_prefixes: module.panic_prefixes.clone(),
             recorded: crate::Recorded::new(&self.config),
             ..HostState::default()
         };
@@ -382,6 +384,7 @@ impl Runtime {
                 wasi: template,
                 net,
                 format_sites: module.format_sites.clone(),
+                panic_prefixes: module.panic_prefixes.clone(),
                 config: self.config.clone(),
                 backstop,
                 limit: thread_limit,
@@ -565,6 +568,8 @@ pub struct LoadedModule {
     module: Module,
     /// The messages its `format!` calls fill in.
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
+    /// Each panic's text before its message, for a panic hook.
+    panic_prefixes: std::sync::Arc<Vec<String>>,
 }
 
 pub struct ModInstance {
@@ -893,8 +898,13 @@ pub struct HostState {
     rng: Option<crate::Rng>,
     limits: wasmtime::StoreLimits,
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
+    /// Each panic's text before its message, for a panic hook.
+    panic_prefixes: std::sync::Arc<Vec<String>>,
     /// The panic `catch` caught last: its site and arguments.
     caught: Option<crate::Caught>,
+    /// The program's panic hook is running (a panic in it isn't given to
+    /// it again).
+    in_panic_hook: bool,
     /// Where each caught panic's message without arguments was written,
     /// in a module that keeps its memory.
     static_messages: std::collections::HashMap<String, u32>,
@@ -914,11 +924,13 @@ pub struct HostState {
 #[cfg(feature = "wasi")]
 impl HostState {
     /// The state of an instance for a new thread of a program.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn for_thread(
         thread: crate::threads::ThreadState,
         wasi: Option<crate::threads::Wasi>,
         net: crate::net::NetState,
         format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
+        panic_prefixes: std::sync::Arc<Vec<String>>,
         rng: crate::Rng,
         log_sink: Option<crate::LogSink>,
         config: &RuntimeConfig,
@@ -928,6 +940,7 @@ impl HostState {
             thread: Some(thread),
             net,
             format_sites,
+            panic_prefixes,
             rng: Some(rng),
             log_sink,
             recorded: crate::Recorded::new(config),
@@ -1249,10 +1262,44 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
     linker.func_wrap(
         "oxeon",
         "panic",
-        |mut caller: Caller<'_, HostState>, site: u32| {
+        |mut caller: Caller<'_, HostState>, site: u32| -> wasmtime::Result<()> {
             let state = caller.data_mut();
             let args = std::mem::take(&mut state.log_args);
+            let text = (!state.in_panic_hook)
+                .then(|| {
+                    state
+                        .format_sites
+                        .get(site as usize)
+                        .map(|pieces| oxeon_syntax::format::render(pieces, &args))
+                })
+                .flatten()
+                .map(|message| crate::panic_text(&state.panic_prefixes, site, message));
+            let at = state.calls.len();
             state.calls.push(HostCall::Panic { site, args });
+            // The program's panic hook, if it has one, shows it. (A panic in
+            // the hook isn't given to it again.)
+            let Some(text) = text else {
+                return Ok(());
+            };
+            let Some(hook) = caller
+                .get_export(crate::PANIC_HOOK_EXPORT)
+                .and_then(|e| e.into_func())
+                .and_then(|f| f.typed::<i64, i32>(&caller).ok())
+            else {
+                return Ok(());
+            };
+            let ptr = write_heap(&mut caller, text.as_bytes())?;
+            caller.data_mut().in_panic_hook = true;
+            let ran = hook.call(&mut caller, (ptr as u64 | (text.len() as u64) << 32) as i64);
+            caller.data_mut().in_panic_hook = false;
+            // (Right after the panic: what the hook logged comes after it.)
+            if ran? == 1 {
+                caller
+                    .data_mut()
+                    .calls
+                    .insert(at + 1, HostCall::PanicHooked);
+            }
+            Ok(())
         },
     )?;
     linker.func_wrap(

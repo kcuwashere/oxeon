@@ -206,6 +206,7 @@ traits	ok	#[derive(Clone, PartialEq)] struct P(u8);	let p = P(1); let _ = (P::cl
 traits	ok		let n = Into::<u64>::into(7u32); let _ = n + AsRef::<str>::as_ref(&String::from("q")).len() as u64;
 traits	ok	#[derive(PartialEq, Eq, PartialOrd, Ord)] struct P(u8);	let _ = P(1).max(P(2));
 traits	ok	#[derive(PartialEq, Eq, PartialOrd, Ord)] struct P(u8);	let _ = (P::min(P(1), P(2)), P(5).clamp(P(1), P(3)), (1, "a").max((1, "b")));
+traits	ok		std::panic::set_hook(Box::new(|info| { let _ = (info.payload_as_str(), info.location().map(|l| l.line())); })); let _ = std::panic::take_hook();
 net	ok		let a: std::net::SocketAddr = "127.0.0.1:8080".parse().unwrap(); let _ = (a.ip(), a.port(), a.to_string());
 net	ok	use std::net::IpAddr;	let ip: IpAddr = "::1".parse().unwrap(); let _ = (ip.is_loopback(), ip.to_string());
 net	ok		let _ = std::net::Ipv4Addr::new(10, 0, 0, 1).to_string();

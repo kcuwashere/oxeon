@@ -359,6 +359,7 @@ fn compile_own(
         Ok(mut compiled) => {
             compiled.warnings = remap(compiled.warnings);
             locate_panics(&mut compiled.log_sites, end, locate);
+            add_panic_prefixes(&mut compiled);
             Ok(compiled)
         }
         Err(errors) => Err(remap(errors)),
@@ -378,6 +379,52 @@ fn locate_panics(sites: &mut [format::Site], end: u32, locate: &dyn Fn(u32) -> S
             Some(format::Piece::Text(t)) => t.insert_str(0, &prefix),
             _ => site.pieces.insert(0, format::Piece::Text(prefix)),
         }
+    }
+}
+
+/// The custom section `oxeon.panics`: for each log site, the text a
+/// panic's message starts with as it's shown (`panicked at src/main.ox:3:5:
+/// `, empty for a site that isn't a panic), one after another, each its
+/// length (`u32` LE) then its bytes. The host gives a panic hook the
+/// message as it would show it (the module's own sites, `oxeon.format`,
+/// are without it: a caught panic's payload is only the message).
+fn add_panic_prefixes(compiled: &mut Compiled) {
+    let mut data = Vec::new();
+    for site in &compiled.log_sites {
+        let prefix = match (site.level, site.pieces.first()) {
+            (format::Level::Panic, Some(format::Piece::Text(t))) => {
+                let end = t
+                    .strip_prefix("panicked at ")
+                    .and_then(|rest| rest.find(": ").map(|i| "panicked at ".len() + i + 2))
+                    .or_else(|| t.starts_with("panicked: ").then_some("panicked: ".len()))
+                    .unwrap_or(0);
+                &t[..end]
+            }
+            _ => "",
+        };
+        data.extend_from_slice(&(prefix.len() as u32).to_le_bytes());
+        data.extend_from_slice(prefix.as_bytes());
+    }
+    let name = b"oxeon.panics";
+    let mut body = Vec::new();
+    leb128(&mut body, name.len() as u64);
+    body.extend_from_slice(name);
+    body.extend_from_slice(&data);
+    compiled.wasm.push(0);
+    leb128(&mut compiled.wasm, body.len() as u64);
+    compiled.wasm.extend_from_slice(&body);
+}
+
+/// `n` as an unsigned LEB128 number, as WebAssembly writes sizes.
+fn leb128(out: &mut Vec<u8>, mut n: u64) {
+    loop {
+        let byte = (n & 0x7f) as u8;
+        n >>= 7;
+        if n == 0 {
+            out.push(byte);
+            return;
+        }
+        out.push(byte | 0x80);
     }
 }
 
@@ -1007,6 +1054,86 @@ pub fn main() {
     /// `std::panic::catch_unwind` catches a panic in the program itself:
     /// the call goes on, with what the closure did before panicking kept.
     /// Running out of fuel isn't a panic, and isn't caught.
+    /// `std::panic::set_hook`: the hook is given each panic (its message
+    /// and location), caught or not, and the host doesn't show it then;
+    /// `take_hook` takes it back, and the host shows panics again. As
+    /// rustc's build prints (natively, and in the browser's engine).
+    #[test]
+    fn panic_hooks_show_panics() {
+        let source = r#"use std::panic;
+fn risky(n: i32) -> i32 {
+    if n > 2 {
+        panic!("too big: {}", n);
+    }
+    n * 10
+}
+pub fn main() {
+    panic::set_hook(Box::new(|info| {
+        let loc = info.location().unwrap();
+        println!("hook: {:?} at line {}", info.payload_as_str(), loc.line());
+    }));
+    let r = panic::catch_unwind(|| risky(5));
+    println!("caught {:?}", r.is_err());
+    let r = panic::catch_unwind(|| risky(1));
+    println!("ok {:?}", r.ok());
+    let old = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        println!("wrapped {}", info.payload().downcast_ref::<String>().map(|s| s.len()).unwrap_or(0));
+        old(info);
+    }));
+    let _ = panic::catch_unwind(|| risky(7));
+    let _ = panic::take_hook();
+    let _ = panic::take_hook();
+    println!("done");
+    risky(9);
+}
+"#;
+        let compiled = super::compile(source).unwrap_or_else(|e| panic!("{e:#?}"));
+        let runtime = oxeon_runtime::Runtime::new(Default::default()).unwrap();
+        let module = runtime.load(&compiled.wasm).unwrap();
+        let mut instance = runtime.instantiate(&module).unwrap();
+        // `risky(9)` at the end isn't caught, and no hook is set then.
+        assert!(instance.call("main", &[]).is_err());
+        let calls = instance.take_host_calls();
+        let printed: String = calls
+            .iter()
+            .filter_map(|c| match c {
+                oxeon_runtime::HostCall::Log { site, args } => Some(super::format::render(
+                    &compiled.log_sites[*site as usize].pieces,
+                    args,
+                )),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            printed,
+            "hook: Some(\"too big: 5\") at line 4\ncaught true\nok Some(10)\nwrapped 10\n\
+             hook: Some(\"too big: 7\") at line 4\ndone\n"
+        );
+        assert!(!oxeon_runtime::HostCall::panic_hooked(&calls));
+        let (site, args) = oxeon_runtime::HostCall::panic_in(&calls).expect("the last panic");
+        assert_eq!(
+            super::format::render(&compiled.log_sites[site as usize].pieces, args),
+            "panicked at 4:9: too big: 9"
+        );
+        // With a hook, an uncaught panic is the hook's to show.
+        let hooked = "pub fn main() { std::panic::set_hook(Box::new(|info| { println!(\"{}\", info); })); panic!(\"boom\"); }";
+        let compiled = super::compile(hooked).unwrap();
+        let module = runtime.load(&compiled.wasm).unwrap();
+        let mut instance = runtime.instantiate(&module).unwrap();
+        assert!(instance.call("main", &[]).is_err());
+        let calls = instance.take_host_calls();
+        assert!(oxeon_runtime::HostCall::panic_hooked(&calls));
+        let shown = calls.iter().find_map(|c| match c {
+            oxeon_runtime::HostCall::Log { site, args } => Some(super::format::render(
+                &compiled.log_sites[*site as usize].pieces,
+                args,
+            )),
+            _ => None,
+        });
+        assert_eq!(shown.as_deref(), Some("panicked at 1:83:\nboom\n"));
+    }
+
     #[test]
     fn panics_are_caught_in_the_program() {
         use oxeon_runtime::Value::I32;

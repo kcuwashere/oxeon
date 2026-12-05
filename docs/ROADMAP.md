@@ -331,7 +331,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)
-- [ ] `std::panic::set_hook` and `take_hook` (a hook the panic's message goes to instead of standard error)
+- [x] `std::panic::set_hook` and `take_hook` (a hook the panic's message goes to instead of standard error), `PanicHookInfo` and `Location`
 - [x] `[CONST; N]` of a type that isn't `Copy` (the constant made again for each element), `Default` for arrays, and `cmp`/`partial_cmp` on arrays
 - [x] `std::array::from_fn` (its length from the type where the array goes), and arrays' own `map`, `each_ref` and `each_mut`
 - [x] `max`, `min` and `clamp` on types that derive or implement `Ord` (`p.max(q)`, `P::max(p, q)`), and on tuples, text, `Option`s and arrays

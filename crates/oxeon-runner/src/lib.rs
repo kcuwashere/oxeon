@@ -106,6 +106,13 @@ pub fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> Run {
         Err(RuntimeError::Exit(code)) => {
             return fail(&out, format!("the program exited with status {code}"));
         }
+        // Its panic hook showed the panic.
+        Err(_) if HostCall::panic_hooked(&calls) => {
+            return Run {
+                output: out.lock().unwrap().clone(),
+                failed: true,
+            };
+        }
         Err(e) => {
             // A panic's message, as `oxeon run` shows it.
             let message = match panic {

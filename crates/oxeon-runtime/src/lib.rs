@@ -68,6 +68,13 @@ pub(crate) const STACK_OVERFLOW: &str =
 /// resets that module's heap.
 pub const ALLOC_EXPORT: &str = "oxeon_alloc";
 
+/// The exported function that runs the program's panic hook
+/// (`std::panic::set_hook`), if it has one: given the panic's message as
+/// the host shows it (`panicked at src/main.ox:3:5: boom`, its address and
+/// length as `format` gives text), it returns 1 if a hook ran, so the host
+/// doesn't show the message itself.
+pub const PANIC_HOOK_EXPORT: &str = "oxeon_panic_hook";
+
 /// The fuel of a program with `fuel = "unlimited"`: more than it could
 /// spend running for centuries (it's never a mod's).
 pub const UNLIMITED_FUEL: u64 = 1 << 62;
@@ -494,6 +501,10 @@ pub enum HostCall {
         site: u32,
         args: Vec<(u32, u64)>,
     },
+    /// The panic before it went to the program's panic hook
+    /// (`std::panic::set_hook`), which showed it as it chose: hosts don't
+    /// show its message.
+    PanicHooked,
     /// An allocation of `bytes` didn't fit in the memory the mod may have;
     /// the call then traps. It needs no capability.
     OutOfMemory {
@@ -518,6 +529,12 @@ impl HostCall {
             HostCall::Panic { site, args } => Some((*site, args.as_slice())),
             _ => None,
         })
+    }
+
+    /// Whether the panic among `calls` went to the program's panic hook,
+    /// which showed it (or chose not to): hosts don't show it then.
+    pub fn panic_hooked(calls: &[HostCall]) -> bool {
+        calls.iter().any(|c| matches!(c, HostCall::PanicHooked))
     }
 
     /// The exit code among `calls`, if the program called
@@ -573,6 +590,11 @@ pub(crate) fn log_caught_panic(
         unreachable!("found a panic")
     };
     let caught = (site, args.clone());
+    // (Its hook showed it, if it went to one.)
+    if matches!(calls.get(i), Some(HostCall::PanicHooked)) {
+        calls.remove(i);
+        return Some(caught);
+    }
     match sink {
         Some(sink) => sink(site, &args),
         None => calls.insert(i, HostCall::Log { site, args }),
@@ -796,6 +818,40 @@ pub(crate) fn format_sites(wasm: &[u8]) -> Vec<Vec<oxeon_syntax::format::Piece>>
         }
     }
     Vec::new()
+}
+
+/// Each log site's text before a panic's message as it's shown (`panicked
+/// at src/main.ox:3:5: `), from the module's `oxeon.panics` section (the
+/// compiler's), for a panic hook: empty without one.
+pub(crate) fn panic_prefixes(wasm: &[u8]) -> Vec<String> {
+    use wasmparser::{Parser, Payload};
+    for payload in Parser::new(0).parse_all(wasm).flatten() {
+        if let Payload::CustomSection(section) = payload
+            && section.name() == "oxeon.panics"
+        {
+            let mut bytes = section.data();
+            let mut out = Vec::new();
+            while bytes.len() >= 4 {
+                let len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+                let Some(text) = bytes.get(4..4 + len) else {
+                    break;
+                };
+                out.push(String::from_utf8_lossy(text).into_owned());
+                bytes = &bytes[4 + len..];
+            }
+            return out;
+        }
+    }
+    Vec::new()
+}
+
+/// A panic's message as the host shows it, for a panic hook: its site's
+/// prefix (`panicked at src/main.ox:3:5: `), then `message`.
+pub(crate) fn panic_text(prefixes: &[String], site: u32, message: String) -> String {
+    match prefixes.get(site as usize) {
+        Some(prefix) if !prefix.is_empty() => format!("{prefix}{message}"),
+        _ => format!("panicked: {message}"),
+    }
 }
 
 /// Where `format!`'s text of `len` bytes goes: the heap's next 8-aligned

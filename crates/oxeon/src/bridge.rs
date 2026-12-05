@@ -453,7 +453,10 @@ pub(crate) fn apply_commands(
             HostCall::InitResource { .. } | HostCall::InsertResource { .. } => {}
             // Only a failed call panics or runs out of memory, and its
             // commands aren't applied.
-            HostCall::Panic { .. } | HostCall::OutOfMemory { .. } | HostCall::Exit { .. } => {}
+            HostCall::Panic { .. }
+            | HostCall::PanicHooked
+            | HostCall::OutOfMemory { .. }
+            | HostCall::Exit { .. } => {}
             HostCall::Log { site, mut args } => {
                 // Entities spawned by this system, by their real ids.
                 let entity = oxeon_compiler::format::ArgKind::Entity.code();

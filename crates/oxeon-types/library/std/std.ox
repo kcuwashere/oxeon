@@ -2055,6 +2055,141 @@ pub mod std {
             }
             panic!("a caught panic, resumed")
         }
+
+        /// Where a panic happened (Rust's `std::panic::Location`).
+        #[derive(Debug, Clone, PartialEq, Eq)]
+        pub struct Location {
+            file: crate::String,
+            line: u32,
+            col: u32,
+        }
+
+        impl Location {
+            pub fn file(&self) -> &str {
+                self.file.as_str()
+            }
+            pub fn line(&self) -> u32 {
+                self.line
+            }
+            pub fn column(&self) -> u32 {
+                self.col
+            }
+        }
+
+        impl super::fmt::Display for Location {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if self.file.is_empty() {
+                    write!(f, "{}:{}", self.line, self.col)
+                } else {
+                    write!(f, "{}:{}:{}", self.file, self.line, self.col)
+                }
+            }
+        }
+
+        /// What a panic hook is given (Rust's `PanicHookInfo`): the panic's
+        /// message and where it happened.
+        pub struct PanicHookInfo {
+            message: crate::String,
+            location: Location,
+        }
+
+        /// `PanicHookInfo`'s older name.
+        pub type PanicInfo = PanicHookInfo;
+
+        impl PanicHookInfo {
+            /// The panic's message, as its payload (here always a `String`,
+            /// as Rust's is for a message with arguments).
+            pub fn payload(&self) -> &(dyn Any + Send) {
+                &self.message
+            }
+            /// The panic's message.
+            pub fn payload_as_str(&self) -> Option<&str> {
+                Some(self.message.as_str())
+            }
+            pub fn location(&self) -> Option<&Location> {
+                Some(&self.location)
+            }
+        }
+
+        impl super::fmt::Display for PanicHookInfo {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "panicked at {}:\n{}", self.location, self.message)
+            }
+        }
+
+        static mut HOOK: Option<crate::Box<dyn Fn(&PanicHookInfo) + Sync + Send>> = None;
+
+        /// Has `hook` show panics from now on, instead of the host showing
+        /// them on standard error. The panic still unwinds as it would, and
+        /// a caught one's payload is its message.
+        pub fn set_hook(hook: crate::Box<dyn Fn(&PanicHookInfo) + Sync + Send>) {
+            unsafe {
+                HOOK = Some(hook);
+            }
+            // (The host calls the hook through `__run_panic_hook`: this has it
+            // compiled.)
+            let _runner: fn(u64) -> i32 = __run_panic_hook;
+        }
+
+        /// The hook `set_hook` set, which no longer runs, or the one that
+        /// shows a panic as the host does (on standard error).
+        pub fn take_hook() -> crate::Box<dyn Fn(&PanicHookInfo) + Sync + Send> {
+            let taken = unsafe { HOOK.take() };
+            match taken {
+                Some(hook) => hook,
+                None => crate::Box::new(|info: &PanicHookInfo| {
+                    eprintln!("panicked at {}: {}", info.location, info.message);
+                }),
+            }
+        }
+
+        /// For the host, on a panic: runs the hook, if there's one, with the
+        /// panic's message as the host shows it (`panicked at src/main.ox:3:5:
+        /// boom`). 1 if a hook ran.
+        #[lang = "panic_hook"]
+        pub fn __run_panic_hook(text: u64) -> i32 {
+            let text = crate::String::from_host_text(text);
+            unsafe {
+                if let Some(h) = &HOOK {
+                    let (location, message) = split_panic(text.as_str());
+                    let info = PanicHookInfo { message: message, location: location };
+                    h(&info);
+                    return 1;
+                }
+            }
+            0
+        }
+
+        /// The location and the message of `panicked at LOCATION: MESSAGE`.
+        fn split_panic(text: &str) -> (Location, crate::String) {
+            let rest = match text.strip_prefix("panicked at ") {
+                Some(r) => r,
+                None => text,
+            };
+            // The location ends at the first `: ` after a line and column.
+            let mut at = 0;
+            while let Some(i) = rest[at..].find(": ") {
+                let p = at + i;
+                if let Some(location) = parse_location(&rest[..p]) {
+                    return (location, crate::String::from(&rest[p + 2..]));
+                }
+                at = p + 2;
+            }
+            let nowhere = Location { file: crate::String::new(), line: 0, col: 0 };
+            (nowhere, crate::String::from(rest))
+        }
+
+        /// `src/main.ox:3:5` (or `3:5`) as a location.
+        fn parse_location(s: &str) -> Option<Location> {
+            let (head, col) = s.rsplit_once(':')?;
+            let col = col.parse::<u32>().ok()?;
+            let (file, line) = match head.rsplit_once(':') {
+                Some((f, l)) => (f, l),
+                None => ("", head),
+            };
+            let line = line.parse::<u32>().ok()?;
+            Some(Location { file: crate::String::from(file), line: line, col: col })
+        }
     }
 
     /// Reading and writing bytes: `Read`, `Write` and `BufRead`, `Cursor`,
