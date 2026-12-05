@@ -32,7 +32,7 @@ It knows a whole package at once, and a mod's game:
 
 - Errors from the parser, the type checker and the borrow checker, as you type, in every file of the package.
 - Completion, hover with types and docs, signature help, and inferred types as inlay hints.
-- Go to definition, find references, rename and go to implementation, across files.
+- Go to definition, go to type definition, find references, rename and go to implementation, across files.
 - Symbol search across the workspace, the outline, and the call hierarchy.
 - Quick fixes: a misspelled name, an unused variable, an import for a name defined elsewhere, a struct literal's missing fields, a `match`'s missing variants.
 - **Run** and **Check** above a package's `main`, and **Run test** above each `#[test]` (**Run tests** above a module of them), which run the `oxeon` command in a terminal.

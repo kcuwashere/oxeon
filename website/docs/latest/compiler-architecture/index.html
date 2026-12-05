@@ -72,7 +72,7 @@ oxeon-cli           the `oxeon` command: compiler and package manager</code></pr
 <h2 id="the-host-side">The host side</h2>
 <p><code>oxeon-compiler</code> returns, with the module: the exported functions and systems (with each parameter&rsquo;s layout), struct layouts, the types each command refers to, logging call sites, and notes about anything it couldn&rsquo;t compile yet. The <code>oxeon</code> plugin uses these to copy data in and out of the module, apply commands and format logs, so the module itself never calls into Bevy.</p>
 <h2 id="tooling">Tooling</h2>
-<p>The language server reuses the compiler&rsquo;s front end: diagnostics, go to definition, references, completion, rename, hover, signature help, inlay hints, semantic tokens, quick fixes and formatting. The playground runs it in a browser worker.</p>
+<p>The language server reuses the compiler&rsquo;s front end: diagnostics, go to definition and type definition, references, completion, rename, hover, signature help, inlay hints, semantic tokens, quick fixes and formatting. The playground runs it in a browser worker.</p>
 <p>The source code is on <a href="https://github.com/kcuwashere/oxeon">GitHub</a>, and each crate is documented on <a href="https://docs.rs/oxeon">docs.rs</a>.</p>
       </article>
       <nav class="pager-links" aria-label="More documentation"><a href="/docs/latest/benchmarks/">&larr; Performance and benchmarks</a><a href="/docs/latest/errors-and-troubleshooting/">Error messages and troubleshooting &rarr;</a></nav>

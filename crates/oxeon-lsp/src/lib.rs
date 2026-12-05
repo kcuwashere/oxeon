@@ -91,6 +91,7 @@ pub fn capabilities() -> ServerCapabilities {
         selection_range_provider: Some(SelectionRangeProviderCapability::Simple(true)),
         code_action_provider: Some(CodeActionProviderCapability::Simple(true)),
         implementation_provider: Some(ImplementationProviderCapability::Simple(true)),
+        type_definition_provider: Some(lsp_types::TypeDefinitionProviderCapability::Simple(true)),
         semantic_tokens_provider: Some(SemanticTokensServerCapabilities::SemanticTokensOptions(
             SemanticTokensOptions {
                 legend: semantic_tokens::legend(),
@@ -708,6 +709,17 @@ impl LanguageServer {
                     lenses.extend(test_lenses(doc, uri));
                     Some(lenses)
                 }),
+            lsp_types::request::GotoTypeDefinition::METHOD => {
+                self.respond::<lsp_types::request::GotoTypeDefinition>(request, |s, params| {
+                    let p = params.text_document_position_params;
+                    let doc = s.documents.get(&p.text_document.uri)?;
+                    let locations = doc
+                        .analysis(&s.analyses)
+                        .type_definition(&p.text_document.uri, p.position);
+                    (!locations.is_empty())
+                        .then_some(lsp_types::GotoDefinitionResponse::Array(locations))
+                })
+            }
             lsp_types::request::GotoImplementation::METHOD => {
                 self.respond::<lsp_types::request::GotoImplementation>(request, |s, params| {
                     let p = params.text_document_position_params;
