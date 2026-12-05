@@ -132,7 +132,7 @@ Structs and enums can hold associated types, as Rust's `Peekable` does: `struct 
 
 ## Operators
 
-Operators on your own types come from the `std::ops` traits: `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms. The impl is chosen by both operand types, so `Mul<f32>` and `Mul<Vec2>` can live side by side.
+Operators on your own types come from the `std::ops` traits: `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms. The impl is chosen by both operand types, so `Mul<f32>` and `Mul<Vec2>` can live side by side, and impls for references (`impl Add<&V> for &V`) make `&a + &b` work as in Rust.
 
 ```oxeon
 #[derive(Clone, Copy)]

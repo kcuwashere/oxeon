@@ -771,14 +771,35 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         // `let v: Vec<_> = it.collect();`: the annotation came after the
         // call. Then what's still unknown needs saying.
+        // (Every call's impls first: a later one can decide an earlier one,
+        // as `collect`'s `FromIterator` does the `parse` in its closure:
+        // `take(s.split(' ').map(|t| t.parse().unwrap()).collect())`.)
+        let calls = std::mem::take(&mut self.bounded_calls);
+        let unsolved = |cx: &Self| {
+            calls
+                .iter()
+                .flat_map(|c| c.generics.iter().map(move |g| cx.deep(&c.map[g])))
+                .filter(|t| !t.is_known())
+                .count()
+        };
+        let mut left = usize::MAX;
+        for _ in 0..4 {
+            let now = unsolved(&self);
+            if now == 0 || now == left {
+                break;
+            }
+            left = now;
+            for c in &calls {
+                self.infer_from_impls(c.def, &c.generics, &c.map);
+            }
+        }
         for BoundedCall {
             def,
             generics,
             map,
             span,
-        } in std::mem::take(&mut self.bounded_calls)
+        } in calls
         {
-            self.infer_from_impls(def, &generics, &map);
             let unknown = generics.iter().any(|g| {
                 !self.bounds_for(def, *g).is_empty()
                     && matches!(self.deep(&map[g]), Ty::Infer(v) if self.vars[v as usize].0 == VarKind::General)

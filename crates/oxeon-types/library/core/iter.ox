@@ -534,6 +534,38 @@ pub trait Step {
     fn steps_to(&self, end: &Self) -> usize;
 }
 
+/// `'a'..='z'`: characters in order, past the surrogates (U+D800 to
+/// U+DFFF), as Rust's `char` ranges are.
+impl Step for char {
+    fn step(&mut self) -> char { let v = *self; *self = __char_after(v); v }
+    fn step_back(&mut self) -> char { *self = __char_before(*self); *self }
+    fn take_back(&mut self) -> char { let v = *self; *self = __char_before(v); v }
+    fn before(&self, end: &char) -> bool { *self < *end }
+    fn steps_to(&self, end: &char) -> usize {
+        let (a, b) = (*self as u32, *end as u32);
+        if a >= b {
+            return 0;
+        }
+        let gap = if a < 0xD800 && b > 0xDFFF { 0x800 } else { 0 };
+        (b - a - gap) as usize
+    }
+}
+
+/// The character after `c` (`c` itself after the last).
+fn __char_after(c: char) -> char {
+    let n = c as u32 + 1;
+    char::from_u32(if n == 0xD800 { 0xE000 } else { n }).unwrap_or(c)
+}
+
+/// The character before `c` (`c` itself before the first).
+fn __char_before(c: char) -> char {
+    let n = c as u32;
+    if n == 0 {
+        return c;
+    }
+    char::from_u32(if n == 0xE000 { 0xD7FF } else { n - 1 }).unwrap_or(c)
+}
+
 /// `start..end`: from `start`, up to but not including `end`.
 #[lang = "range"]
 pub struct Range<Idx> { pub start: Idx, pub end: Idx }

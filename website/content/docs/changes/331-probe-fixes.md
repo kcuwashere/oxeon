@@ -1,0 +1,4 @@
+- `collect()` (and other calls whose type a later call decides) as a function argument: `rows.push(line.split_whitespace().map(|t| t.parse().unwrap()).collect())` was "type annotations needed".
+- Operators on references to your own types: `impl Add<&V> for &V` makes `&a + &b` work (it wasn't compiled).
+- A generic function returning a closure that holds its generic values (`fn wrap<T>(v: T) -> impl Fn() -> T`, `compose(f, g)`) compiles: the closure's type arguments were left unknown.
+- `char` ranges iterate: `('a'..='z').count()`, `('a'..'d').rev()`, past the surrogates as Rust's.

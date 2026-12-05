@@ -1347,7 +1347,7 @@ Structs and enums can hold associated types, as Rust's `Peekable` does: `struct 
 
 ### Operators
 
-Operators on your own types come from the `std::ops` traits: `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms. The impl is chosen by both operand types, so `Mul<f32>` and `Mul<Vec2>` can live side by side.
+Operators on your own types come from the `std::ops` traits: `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms. The impl is chosen by both operand types, so `Mul<f32>` and `Mul<Vec2>` can live side by side, and impls for references (`impl Add<&V> for &V`) make `&a + &b` work as in Rust.
 
 ```rust
 #[derive(Clone, Copy)]
@@ -1499,7 +1499,7 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 ### Iterators and ranges
 
-`Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
+`Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`, of numbers or of `char`s: `'a'..='z'`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
 Iterator types have Rust's paths, for fields and signatures: `std::iter::Peekable<std::str::Chars<'a>>`, `std::str::{Chars, CharIndices, Bytes, Lines, Split, SplitWhitespace}`, `std::slice::{Iter, IterMut, Windows, Chunks}`, `std::vec::{IntoIter, Drain}`, `std::option::Iter`, and each collection's module: `std::collections::hash_map::{Entry, Iter, Keys, Values, IntoIter}`, `hash_set::Iter`, `btree_map::{Entry, Iter, Keys, Values}`, `btree_set::Iter`, `vec_deque::Iter` and `binary_heap::Iter`. `Copied<I>` and `Cloned<I>` are Rust's too (`Copied<std::slice::Iter<'a, u32>>`). `Map`, `Flatten` and the adapters that take closures still have a parameter more than Rust's (`Map<I, F, B>`): name those through `impl Iterator<Item = T>`.
 
@@ -4309,6 +4309,10 @@ Merged, not yet released:
 - A slice's iterator returned from the function that made it (`s.into_iter()` in generic code, `fn evens(v: &[i32]) -> StepBy<slice::Iter<'_, i32>>`) pointed into that function's frame once it returned: `sum`, `last` and `max` on it gave wrong values. `Iter` and `IterMut` hold the elements' address.
 - Iterators borrow what they iterate, as in Rust: `let mut it = v.iter(); v.push(3); it.next();` is an error (E0502; E0499 for `iter_mut`), where it compiled. A type with a lifetime parameter (`Iter<'a, T>`, `Windows<'a, T>`) holds a borrow.
 - `for x in items` over a generic `items: I` with `I: IntoIterator` (`fn total<'a, I: IntoIterator<Item = &'a i32>>(items: I)`), which wasn't compiled: the loop calls its `into_iter()`, as Rust's does.
+- `collect()` (and other calls whose type a later call decides) as a function argument: `rows.push(line.split_whitespace().map(|t| t.parse().unwrap()).collect())` was "type annotations needed".
+- Operators on references to your own types: `impl Add<&V> for &V` makes `&a + &b` work (it wasn't compiled).
+- A generic function returning a closure that holds its generic values (`fn wrap<T>(v: T) -> impl Fn() -> T`, `compose(f, g)`) compiles: the closure's type arguments were left unknown.
+- `char` ranges iterate: `('a'..='z').count()`, `('a'..'d').rev()`, past the surrogates as Rust's.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

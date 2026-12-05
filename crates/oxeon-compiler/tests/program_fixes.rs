@@ -662,3 +662,70 @@ fn main() {
 "#);
     assert_eq!(out, "7\n4\n[7, 2]\n");
 }
+
+/// Found by a probe program: `collect()` as an argument (its
+/// `FromIterator` deciding the `parse` in the closure before it), operators
+/// on references (`impl Add<&V> for &V`), generic functions returning a
+/// closure (`compose`, `wrap<T>`), and `char` ranges.
+#[test]
+fn inference_operators_closures_and_char_ranges() {
+    let out = run(r#"
+use std::ops::{Add, Neg};
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct V {
+    x: f64,
+    y: f64,
+}
+
+impl<'a> Add<&'a V> for &'a V {
+    type Output = V;
+    fn add(self, o: &V) -> V {
+        V { x: self.x + o.x, y: self.y + o.y }
+    }
+}
+
+impl Neg for V {
+    type Output = V;
+    fn neg(self) -> V {
+        V { x: -self.x, y: -self.y }
+    }
+}
+
+fn take(v: Vec<i64>) -> i64 {
+    v.iter().sum()
+}
+
+fn adder(n: i32) -> impl Fn(i32) -> i32 {
+    move |x| x + n
+}
+
+fn compose<A, B, C>(f: impl Fn(A) -> B, g: impl Fn(B) -> C) -> impl Fn(A) -> C {
+    move |x| g(f(x))
+}
+
+fn wrap<T: Copy>(v: T) -> impl Fn() -> T {
+    move || v
+}
+
+fn main() {
+    let mut rows: Vec<Vec<i64>> = Vec::new();
+    for line in ["1 2 3", "-4 5"] {
+        rows.push(line.split_whitespace().map(|t| t.parse().unwrap()).collect());
+    }
+    println!("{rows:?} {}", take("7 8".split(' ').map(|t| t.parse().unwrap()).collect()));
+    let a = V { x: 1.0, y: 2.0 };
+    let b = V { x: 0.5, y: -1.0 };
+    println!("{:?} {:?}", &a + &b, -a);
+    let f = compose(adder(3), |x: i32| x * 10);
+    println!("{} {}", f(2), wrap('w')());
+    let letters: String = ('a'..='e').map(|c| c.to_ascii_uppercase()).collect();
+    let back: Vec<char> = ('a'..'d').rev().collect();
+    println!("{letters} {back:?} {}", ('a'..='z').count());
+}
+"#);
+    assert_eq!(
+        out,
+        "[[1, 2, 3], [-4, 5]] 15\nV { x: 1.5, y: 1.0 } V { x: -1.0, y: -2.0 }\n50 w\nABCDE ['c', 'b', 'a'] 26\n"
+    );
+}

@@ -222,7 +222,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// Whether an operator on these operands is a method call: one of them
     /// is a struct or enum (`Vec3 + Vec3`, or `f32 * Vec3`).
     pub(super) fn has_operator_impls(&self, l: &Ty, r: &Ty) -> bool {
-        matches!(self.shallow(l), Ty::Adt(..)) || matches!(self.shallow(r), Ty::Adt(..))
+        // (Through references too: `&a + &b` with `impl Add<&V> for &V`.)
+        let adt = |t: &Ty| matches!(self.deep(t).strip_refs(), Ty::Adt(..));
+        adt(l) || adt(r)
     }
 
     /// The type an operator method may be on, for a left-hand operand of
