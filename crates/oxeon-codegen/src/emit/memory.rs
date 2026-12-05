@@ -248,6 +248,10 @@ impl Emitter<'_, '_> {
         else {
             return Err("copies a value it can't address".to_owned());
         };
+        // A value built where it's copied to (`frame`): nothing to copy.
+        if base == dst && src == offset {
+            return Ok(());
+        }
         self.push_address(dst, offset);
         self.push_address(base, src);
         self.copy_bytes(layout.size);

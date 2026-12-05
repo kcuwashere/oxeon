@@ -19,10 +19,20 @@
 //!
 //! Locals the function's cleanup reads (what a panic drops) keep slots of
 //! their own: a panic can happen anywhere.
+//!
+//! A value is also built where it goes: a temporary whose one use is to be
+//! copied into a struct's field (`S { a: [0; N], .. }`), a place's field
+//! (`s.a = t`) or the function's result (`_0`, the caller's memory) gets
+//! the memory it's copied to, when nothing alive with it overlaps that
+//! memory, and the copy becomes nothing ([`Shared::offsets`] and
+//! [`Shared::in_result`]). A large array then takes its size of the stack
+//! once, not twice.
 
 use oxeon_types::fast::HashSet;
 
-use oxeon_mir::{Body, Local, Operand, Place, Projection, Rvalue, Statement, Terminator};
+use oxeon_mir::{
+    AggregateKind, Body, Local, Operand, Place, Projection, Rvalue, Statement, Terminator,
+};
 use oxeon_types::{IntTy, Ty};
 
 use crate::layout::LayoutCx;
@@ -75,6 +85,9 @@ impl Bits {
 #[derive(Default)]
 pub(crate) struct Shared {
     pub offsets: Vec<(usize, u32)>,
+    /// Locals built in the function's result, the caller's memory: their
+    /// offsets in it.
+    pub in_result: Vec<(usize, u32)>,
     pub size: u32,
     pub align: u32,
 }
@@ -86,17 +99,127 @@ impl Shared {
             .find(|(l, _)| *l == local)
             .map(|(_, at)| *at)
     }
+
+    pub fn offset_in_result(&self, local: usize) -> Option<u32> {
+        self.in_result
+            .iter()
+            .find(|(l, _)| *l == local)
+            .map(|(_, at)| *at)
+    }
+}
+
+/// `dest = Agg { .., f: t, .. }`, `dest = t` or `dest.f = t`: a value `t`
+/// copied into memory of another local, `d`, at `offset` in it.
+struct IntoPlace {
+    t: usize,
+    d: usize,
+    offset: u32,
+    /// Where: the block and the statement.
+    at: (usize, usize),
+    /// Whether it's a field of an aggregate (whose other fields are written
+    /// while `t` is read).
+    aggregate: bool,
+}
+
+/// The copies a value could be built in place of: of a whole local that
+/// `eligible` allows, copied to one place only, into a local `dest_ok`
+/// allows, through fields (not a reference).
+fn into_place(
+    body: &Body,
+    lcx: &LayoutCx,
+    eligible: impl Fn(usize) -> bool,
+    dest_ok: impl Fn(usize) -> bool,
+) -> Vec<IntoPlace> {
+    let mut found = Vec::new();
+    for (b, block) in body.blocks.iter().enumerate() {
+        for (k, Statement::Assign(dest, rvalue)) in block.statements.iter().enumerate() {
+            if !dest_ok(dest.local.index()) {
+                continue;
+            }
+            let Some(base) = field_offset(body, lcx, dest) else {
+                continue;
+            };
+            let d = dest.local.index();
+            let whole = |op: &Operand| match op {
+                Operand::Copy(p) if p.projection.is_empty() && p.local.index() != d => {
+                    Some(p.local.index()).filter(|&t| eligible(t))
+                }
+                _ => None,
+            };
+            match rvalue {
+                Rvalue::Use(op) => {
+                    if let Some(t) = whole(op) {
+                        found.push(IntoPlace {
+                            t,
+                            d,
+                            offset: base,
+                            at: (b, k),
+                            aggregate: false,
+                        });
+                    }
+                }
+                Rvalue::Aggregate(kind, fields) => {
+                    let Ok(layout) = lcx.layout(&body.place_ty(dest)) else {
+                        continue;
+                    };
+                    let variant = match kind {
+                        AggregateKind::Variant(_, index) => Some(*index),
+                        _ => None,
+                    };
+                    for (name, op) in fields {
+                        if let Some(t) = whole(op)
+                            && let Some((at, _)) = layout.field_at(variant, name)
+                        {
+                            found.push(IntoPlace {
+                                t,
+                                d,
+                                offset: base + at,
+                                at: (b, k),
+                                aggregate: true,
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // A value copied to two places is built in neither.
+    let mut count = vec![0u32; body.locals.len()];
+    for f in &found {
+        count[f.t] += 1;
+    }
+    found.retain(|f| count[f.t] == 1);
+    found
+}
+
+/// Where `place` is in its local, through fields: `None` through a
+/// reference or a variant.
+fn field_offset(body: &Body, lcx: &LayoutCx, place: &Place) -> Option<u32> {
+    let mut ty = body.locals[place.local.index()].ty.clone();
+    let mut offset = 0;
+    for p in &place.projection {
+        let Projection::Field { name, ty: field_ty } = p else {
+            return None;
+        };
+        let (at, _) = lcx.layout(&ty).ok()?.field_at(None, name)?;
+        offset += at;
+        ty = field_ty.clone();
+    }
+    Some(offset)
 }
 
 /// The places of `body`'s locals that may share: `sizes` gives, for each
 /// local held in memory in the frame, its size and alignment (`None` for
 /// the others: values in WebAssembly locals, parameters, the result);
-/// `cleanup` the blocks of the function's cleanup.
+/// `cleanup` the blocks of the function's cleanup; `result` the size of
+/// the function's result if it's in the caller's memory.
 pub(crate) fn share(
     body: &Body,
     lcx: &LayoutCx,
     sizes: &[Option<(u32, u32)>],
     cleanup: &[usize],
+    result: Option<u32>,
 ) -> Shared {
     if std::env::var_os("OXEON_NO_FRAME_SHARING").is_some() {
         return Shared::default();
@@ -124,7 +247,7 @@ pub(crate) fn share(
     let candidates: Vec<usize> = (0..n)
         .filter(|&i| sizes[i].is_some_and(|(size, _)| size >= SHARED_MIN) && !pinned.contains(i))
         .collect();
-    if candidates.len() < 2 {
+    if candidates.is_empty() {
         return Shared::default();
     }
     let holds: Vec<bool> = body
@@ -139,6 +262,29 @@ pub(crate) fn share(
     let mut is_candidate = Bits::new(n);
     for &c in &candidates {
         is_candidate.insert(c);
+    }
+    // Values that may be built where they're copied to: of plain data (no
+    // addresses: what they reach needn't be followed into their new
+    // place), into a candidate or the result.
+    let in_result = result.is_some() && !pinned.contains(Local::RETURN.index());
+    let copies = into_place(
+        body,
+        lcx,
+        |t| is_candidate.contains(t) && !holds[t],
+        |d| is_candidate.contains(d) || (d == Local::RETURN.index() && in_result),
+    );
+    // An aggregate built of such a value writes its other fields while it
+    // reads that one: they don't share, but for where it's built in place
+    // (its own field), which is worked out below.
+    let skip: HashSet<(usize, usize, usize)> = copies
+        .iter()
+        .filter(|c| c.aggregate)
+        .map(|c| (c.at.0, c.at.1, c.t))
+        .collect();
+    // (The result, if a value may be built there, takes part as the
+    // candidates do.)
+    if in_result && copies.iter().any(|c| c.d == Local::RETURN.index()) {
+        is_candidate.insert(Local::RETURN.index());
     }
     let keeps = |x: usize, out: &mut Bits| {
         if is_candidate.contains(x) {
@@ -236,7 +382,9 @@ pub(crate) fn share(
             let whole_copy = matches!(rvalue, Rvalue::Use(Operand::Copy(_)) | Rvalue::Duplicate(_));
             if !whole_copy {
                 for l in rvalue_locals(rvalue) {
-                    keeps(l, &mut written);
+                    if !skip.contains(&(b, k, l)) {
+                        keeps(l, &mut written);
+                    }
                 }
             }
             note(&kept(&both(&alive, &before[k + 1])), Some(&written));
@@ -251,9 +399,72 @@ pub(crate) fn share(
         }
         note(&kept(&both(&alive, &before[0])), None);
     }
+    // Each value built in place joins the group of the local it's copied
+    // into, at its offset there, if no two locals of the two groups that
+    // are alive together overlap.
+    let size_of = |x: usize| match sizes[x] {
+        Some((size, _)) => size,
+        None => result.unwrap_or(0),
+    };
+    let mut root: Vec<(usize, u32)> = (0..n).map(|i| (i, 0)).collect();
+    let mut members: Vec<Vec<(usize, u32)>> = (0..n).map(|i| vec![(i, 0)]).collect();
+    let mut built: Vec<(usize, usize)> = Vec::new();
+    for c in &copies {
+        let (d_root, d_at) = root[c.d];
+        let fits = root[c.t].0 == c.t
+            && d_root != c.t
+            && members[c.t].iter().all(|&(m, m_at)| {
+                let start = d_at + c.offset + m_at;
+                members[d_root].iter().all(|&(k, k_at)| {
+                    !together[m].contains(k)
+                        || start + size_of(m) <= k_at
+                        || k_at + size_of(k) <= start
+                })
+            });
+        if fits {
+            let moved = std::mem::take(&mut members[c.t]);
+            for (m, m_at) in moved {
+                root[m] = (d_root, d_at + c.offset + m_at);
+                members[d_root].push((m, root[m].1));
+            }
+            built.push((c.t, c.d));
+        } else if c.aggregate {
+            // Not built in place: it's written alongside the others after
+            // all.
+            let (b, k) = c.at;
+            let Statement::Assign(dest, rvalue) = &body.blocks[b].statements[k];
+            let mut others = Bits::new(n);
+            keeps(dest.local.index(), &mut others);
+            for l in rvalue_locals(rvalue) {
+                keeps(l, &mut others);
+            }
+            for x in others.iter().filter(|&x| x != c.t) {
+                together[c.t].insert(x);
+                together[x].insert(c.t);
+            }
+        }
+    }
+    // The groups take part as their roots: alive with whatever any of
+    // their members is alive with.
+    let roots: Vec<usize> = candidates
+        .iter()
+        .copied()
+        .filter(|&c| root[c].0 == c)
+        .collect();
+    let mut alive_with: Vec<Bits> = vec![Bits::new(n); n];
+    for &r in &roots {
+        for &(m, _) in &members[r] {
+            for x in together[m].iter() {
+                let xr = root[x].0;
+                if xr != r {
+                    alive_with[r].insert(xr);
+                }
+            }
+        }
+    }
     // Largest first, each at the lowest offset clear of those it's alive
     // with that are placed already.
-    let mut order = candidates.clone();
+    let mut order = roots;
     order.sort_by_key(|&c| std::cmp::Reverse(sizes[c].map_or(0, |(s, _)| s)));
     let mut placed: Vec<(usize, u32, u32)> = Vec::new();
     let mut align = 1;
@@ -262,7 +473,7 @@ pub(crate) fn share(
         align = align.max(a);
         let mut clashes: Vec<(u32, u32)> = placed
             .iter()
-            .filter(|(o, ..)| together[c].contains(*o))
+            .filter(|(o, ..)| alive_with[c].contains(*o))
             .map(|&(_, at, s)| (at, at + s))
             .collect();
         clashes.sort();
@@ -285,7 +496,7 @@ pub(crate) fn share(
         for &(c, at, sz) in &placed {
             let with: Vec<usize> = placed
                 .iter()
-                .filter(|(o, ..)| together[c].contains(*o))
+                .filter(|(o, ..)| alive_with[c].contains(*o))
                 .map(|(o, ..)| *o)
                 .collect();
             let carriers: Vec<String> = (0..n)
@@ -298,9 +509,20 @@ pub(crate) fn share(
             .filter(|&i| sizes[i].is_some_and(|(s, _)| s >= SHARED_MIN) && pinned.contains(i))
             .collect();
         eprintln!("  pinned by the cleanup: {pinned_big:?}");
+        for &(t, d) in &built {
+            let (r, at) = root[t];
+            eprintln!("  _{t} built in _{d} (at {at} in _{r})");
+        }
     }
+    let at_of = |r: usize| placed.iter().find(|p| p.0 == r).map(|p| p.1);
     Shared {
-        offsets: placed.iter().map(|&(c, at, _)| (c, at)).collect(),
+        offsets: (0..n)
+            .filter_map(|i| Some((i, at_of(root[i].0)? + root[i].1)))
+            .collect(),
+        in_result: (0..n)
+            .filter(|&i| i != Local::RETURN.index() && root[i].0 == Local::RETURN.index())
+            .map(|i| (i, root[i].1))
+            .collect(),
         size,
         align,
     }

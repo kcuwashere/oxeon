@@ -610,6 +610,9 @@ impl Builder<'_> {
                 if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
                     return op;
                 }
+                if let Some(op) = self.box_in_place(def, args, &ty, e.span) {
+                    return op;
+                }
                 if let Some(intrinsic) = self.res.intrinsic(def) {
                     return self.call_intrinsic(intrinsic, args, ty, e.span);
                 }
@@ -1764,7 +1767,7 @@ fn extend_temporaries(b: &Builder<'_>, e: &ast::Expr, out: &mut Vec<Span>) {
 impl Builder<'_> {
     /// Where lowering is: the next local, block and statement, for
     /// [`Self::temp_as_var`].
-    fn mark(&self) -> (usize, usize, usize, usize) {
+    pub(super) fn mark(&self) -> (usize, usize, usize, usize) {
         let current = self.current.index();
         (
             self.locals.len(),

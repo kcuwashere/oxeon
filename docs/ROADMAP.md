@@ -263,7 +263,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] The methods of the traits the compiler knows by name, called by their path: `ToString::to_string(&5)`, `<&str as ToString>::to_string(&s)`, `Clone::clone(&v)`, `Into::into(x)`, `Ord::max(a, b)`, `PartialEq::eq(&a, &b)` (as `a == b`)
 - [x] A `while let` chain's bindings (`while let Some(x) = it.next() && x > 0`) dropped at the end of each turn, at `break` and `continue`, and when a later part of the chain fails (all but the last leaked)
 - [x] Frame slots shared by values that aren't alive at once, as rustc's stack slots are (values of 64 bytes or more that need no drop; what a reference, an iterator or a closure can still reach stays): two 560 KB arrays used in turn fit the 1 MiB stack
-- [ ] Values built where they go (a struct's array field, a function's result, `Box::new([0; N])`), and frame slots shared by values that need dropping (those the cleanup drops keep slots of their own), so a large value takes its size of the stack once
+- [x] Values built where they go, so a large value takes its size of the stack once: a struct literal's field in the struct, a function's result in the caller's memory, `Box::new(value)` in the box when the value can't panic (`Box::new([0u8; 2_000_000])`); indexing a boxed array or `Vec` (`b[i]`)
+- [ ] Frame slots shared by values that need dropping (those the cleanup drops keep slots of their own)
 - [ ] Parallel queries in mods (`par_iter`), with the same results on any number of threads
 - [ ] Threads in the browser (Web Workers, cross-origin isolation)
 
