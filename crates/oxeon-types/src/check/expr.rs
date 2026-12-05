@@ -1523,6 +1523,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     // `into_iter()` gives.
                     other => self.iterator_item(&other).unwrap_or_else(|| {
                         self.loop_item_by_method(&other, "into_iter", iter.span)
+                            .or_else(|| self.loop_item_by_into_iterator(&other, iter.span))
                             .unwrap_or(Ty::Unknown)
                     }),
                 };

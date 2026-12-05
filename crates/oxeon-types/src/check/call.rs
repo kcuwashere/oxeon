@@ -548,6 +548,26 @@ impl<'t, 'a> FnCx<'t, 'a> {
         Some(item)
     }
 
+    /// The items of a generic `I: IntoIterator` for a `for` loop over it:
+    /// its `IntoIterator::into_iter` (recorded for the loop at `span`), whose
+    /// `IntoIter` gives the bound's `Item`.
+    pub(super) fn loop_item_by_into_iterator(&mut self, ty: &Ty, span: Span) -> Option<Ty> {
+        if !matches!(ty, Ty::Param(_) | Ty::Assoc(..)) {
+            return None;
+        }
+        let tr = self
+            .t
+            .bounds_of(ty)
+            .into_iter()
+            .find(|tr| self.t.res.def(*tr).name == "IntoIterator")?;
+        let m = self.t.method(tr, "into_iter")?;
+        let decl = self.t.trait_assoc(tr, "IntoIter")?;
+        let ret = self.t.normalize(&Ty::Assoc(Box::new(ty.clone()), decl));
+        let item = self.iterator_item(&ret)?;
+        self.for_iter_methods.push((span, m, vec![ty.clone()], ret));
+        Some(item)
+    }
+
     /// For a path like `W::<u8>::make` whose type segment has type
     /// arguments, the type it names (`W<u8>`).
     pub(super) fn path_owner_with_args(&mut self, p: &ast::Path) -> Option<Ty> {

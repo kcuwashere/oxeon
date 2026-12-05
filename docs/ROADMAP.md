@@ -345,7 +345,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Struct update syntax (`Config { verbose: true, ..base }`, fields moved out of `base` as in Rust) and labeled blocks (`'found: { .. break 'found v }`)
 - [x] `?` in a closure converting the error through `From` (it passed the error on unconverted, read as the wrong type), `to_string` on a generic `T: Display`, and `Box`'s `as_ref`/`as_mut`
 - [x] Arrays as `IntoIterator` in generic code (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`), `FromIterator::from_iter` taking an `IntoIterator`; slice iterators that outlive the call that made them; iterators' borrows checked (`v.push(..)` while `v.iter()` is used)
-- [ ] `for x in items` over a generic `I: IntoIterator`, and arrays of arrays flattened (`[[1, 2], [3]].into_iter().flatten()`)
+- [x] `for x in items` over a generic `I: IntoIterator`
+- [ ] Arrays of arrays flattened (`[[1, 2], [3, 4]].into_iter().flatten()`): an iterator type for arrays of any length
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)
