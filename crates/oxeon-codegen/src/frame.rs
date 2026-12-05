@@ -17,8 +17,11 @@
 //! is cautious: two locals share only when nothing can reach one while the
 //! other is in use.
 //!
-//! Locals the function's cleanup reads (what a panic drops) keep slots of
-//! their own: a panic can happen anywhere.
+//! What the function's cleanup drops (a panic can happen almost anywhere:
+//! a trap unwinds too) is alive wherever its drop flag may be set, from
+//! where it's given its value to where it's moved or dropped, whatever
+//! reads it on the way: only then may the cleanup read it. Other locals the
+//! cleanup reads keep slots of their own.
 //!
 //! A value is also built where it goes: a temporary whose one use is to be
 //! copied into a struct's field (`S { a: [0; N], .. }`), a place's field
@@ -31,7 +34,8 @@
 use oxeon_types::fast::HashSet;
 
 use oxeon_mir::{
-    AggregateKind, Body, Local, Operand, Place, Projection, Rvalue, Statement, Terminator,
+    AggregateKind, Body, ConstValue, Local, Operand, Place, Projection, Rvalue, Statement,
+    Terminator,
 };
 use oxeon_types::{IntTy, Ty};
 
@@ -230,20 +234,59 @@ pub(crate) fn share(
     if n > 3000 {
         return Shared::default();
     }
-    // What the cleanup reads stays where it is.
+    // What the cleanup reads stays where it is, but for what it drops
+    // when a flag says it's there: that is alive wherever the flag may be
+    // set (`held`, below). Drop elaboration makes each such drop a block
+    // the flag's switch goes to unless it's clear (0).
     let mut pinned = Bits::new(n);
+    let mut guard_of: Vec<Option<usize>> = vec![None; body.blocks.len()];
+    for &b in cleanup {
+        if let Terminator::SwitchInt {
+            discr: Operand::Copy(flag),
+            targets,
+            otherwise,
+        } = &body.blocks[b].terminator
+            && flag.projection.is_empty()
+            && matches!(targets.as_slice(), [(0, _)])
+        {
+            guard_of[otherwise.index()] = Some(flag.local.index());
+        }
+    }
+    // Each value dropped so, and its flag.
+    let mut guarded: Vec<(usize, usize)> = Vec::new();
     for &b in cleanup {
         let block = &body.blocks[b];
         for Statement::Assign(dest, rvalue) in &block.statements {
             pinned.insert(dest.local.index());
-            for l in rvalue_locals(rvalue) {
-                pinned.insert(l);
+            match (rvalue, guard_of[b]) {
+                (Rvalue::Ref(_, place), Some(flag))
+                    if !place.projection.contains(&Projection::Deref) =>
+                {
+                    guarded.push((place.local.index(), flag));
+                }
+                _ => {
+                    for l in rvalue_locals(rvalue) {
+                        pinned.insert(l);
+                    }
+                }
             }
         }
         for l in terminator_locals(&block.terminator) {
             pinned.insert(l);
         }
     }
+    guarded.retain(|(x, _)| !pinned.contains(*x));
+    let (flags_in, runs) = flags_set(body, &guarded);
+    // The guarded values whose flag may be set, for the flags in `set`.
+    let held = |set: &Bits| {
+        let mut out = Bits::new(n);
+        for &(x, flag) in &guarded {
+            if set.contains(flag) {
+                out.insert(x);
+            }
+        }
+        out
+    };
     let candidates: Vec<usize> = (0..n)
         .filter(|&i| sizes[i].is_some_and(|(size, _)| size >= SHARED_MIN) && !pinned.contains(i))
         .collect();
@@ -256,7 +299,7 @@ pub(crate) fn share(
         .map(|d| holds_addresses(lcx, &d.ty, 0))
         .collect();
     let reach = reach(body, &holds);
-    let live = liveness(body);
+    // (After the cleanup's locals are known: `runs` needs them.)
     // For each local, the candidates that are alive when it is: itself,
     // and those whose memory its value may reach.
     let mut is_candidate = Bits::new(n);
@@ -324,12 +367,24 @@ pub(crate) fn share(
     // function's start passes a use of it (one filled in place, through
     // references, is never written whole, so its liveness alone reaches
     // back to the start).
+    let live = liveness(body, &runs);
     let started = initialized(body);
+    let in_cleanup: HashSet<usize> = cleanup.iter().copied().collect();
     for (b, block) in body.blocks.iter().enumerate() {
-        // Before each statement, and before the terminator: what's started.
+        // (What the cleanup reads is alive where it may run: `held`. Its
+        // own blocks drop one value after another, all of them.)
+        if in_cleanup.contains(&b) || !runs[b] {
+            continue;
+        }
+        // Before each statement, and before the terminator: what's started,
+        // and what the cleanup may drop.
         let mut before = Vec::with_capacity(block.statements.len() + 1);
+        let mut holding = Vec::with_capacity(block.statements.len() + 1);
+        let mut flags = flags_in[b].clone();
         let mut now = started[b].clone();
         for Statement::Assign(dest, rvalue) in &block.statements {
+            holding.push(held(&flags));
+            set_flags(&mut flags, dest, rvalue);
             before.push(now.clone());
             now.insert(dest.local.index());
             for l in rvalue_locals(rvalue) {
@@ -337,6 +392,7 @@ pub(crate) fn share(
             }
         }
         before.push(now.clone());
+        holding.push(held(&flags));
         let mut after_terminator = now;
         if let Some(dest) = block.terminator.dest() {
             after_terminator.insert(dest.local.index());
@@ -344,11 +400,13 @@ pub(crate) fn share(
         for l in terminator_locals(&block.terminator) {
             after_terminator.insert(l);
         }
-        let both = |alive: &Bits, started: &Bits| {
+        // What's alive and started, and what the cleanup may drop there.
+        let both = |alive: &Bits, started: &Bits, held: &Bits| {
             let mut out = alive.clone();
             for (a, s) in out.0.iter_mut().zip(&started.0) {
                 *a &= *s;
             }
+            out.union(held);
             out
         };
         // From the end of the block back: at each step, what's written is
@@ -364,7 +422,11 @@ pub(crate) fn share(
                 keeps(l, &mut written);
             }
         }
-        note(&kept(&both(&alive, &after_terminator)), Some(&written));
+        let last = block.statements.len();
+        note(
+            &kept(&both(&alive, &after_terminator, &holding[last])),
+            Some(&written),
+        );
         if let Some(dest) = block.terminator.dest()
             && dest.projection.is_empty()
         {
@@ -387,7 +449,10 @@ pub(crate) fn share(
                     }
                 }
             }
-            note(&kept(&both(&alive, &before[k + 1])), Some(&written));
+            note(
+                &kept(&both(&alive, &before[k + 1], &holding[k + 1])),
+                Some(&written),
+            );
             if dest.projection.is_empty() {
                 alive.remove(dest.local.index());
             } else {
@@ -397,7 +462,7 @@ pub(crate) fn share(
                 alive.insert(l);
             }
         }
-        note(&kept(&both(&alive, &before[0])), None);
+        note(&kept(&both(&alive, &before[0], &holding[0])), None);
     }
     // Each value built in place joins the group of the local it's copied
     // into, at its offset there, if no two locals of the two groups that
@@ -613,9 +678,15 @@ fn reach(body: &Body, holds: &[bool]) -> Vec<Bits> {
             if let Some(dest) = block.terminator.dest() {
                 changed |= store(&mut reach, dest, &bits);
             }
+            // (But not a value's own address into it: a callee can't make
+            // what it's given point at itself, as Rust's borrows can't, so
+            // `drop_in_place(&mut x)` or `x.f()` doesn't make `x`, and
+            // what it's moved into, reach `x`.)
             let targets: Vec<usize> = bits.iter().filter(|&t| holds[t]).collect();
             for t in targets {
-                changed |= reach[t].union(&bits);
+                let mut into = bits.clone();
+                into.remove(t);
+                changed |= reach[t].union(&into);
             }
         }
         // Reaching a local reaches what it reaches.
@@ -677,9 +748,92 @@ fn initialized(body: &Body) -> Vec<Bits> {
     start
 }
 
+/// For each block, the drop flags (of `guarded`'s) that may be set when
+/// it starts: set by an assignment of anything but a constant 0 (a
+/// clear), on some way from the function's start. And whether the block
+/// can run at all: a drop's block can't where its flag is clear (a drop
+/// of what was moved out).
+fn flags_set(body: &Body, guarded: &[(usize, usize)]) -> (Vec<Bits>, Vec<bool>) {
+    let n = body.locals.len();
+    let blocks = body.blocks.len();
+    let mut start = vec![Bits::new(n); blocks];
+    let mut runs = vec![true; blocks];
+    if guarded.is_empty() {
+        return (start, runs);
+    }
+    let mut is_flag = Bits::new(n);
+    for &(_, flag) in guarded {
+        is_flag.insert(flag);
+    }
+    runs.fill(false);
+    runs[0] = true;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for b in 0..blocks {
+            if !runs[b] {
+                continue;
+            }
+            let block = &body.blocks[b];
+            let mut flags = start[b].clone();
+            for Statement::Assign(dest, rvalue) in &block.statements {
+                set_flags(&mut flags, dest, rvalue);
+            }
+            if let Some(dest) = block.terminator.dest() {
+                flags.insert(dest.local.index());
+            }
+            // A switch on a flag goes to its `0` target only when it's clear
+            // (a drop's test: the block that drops is the other).
+            if let Terminator::SwitchInt {
+                discr: Operand::Copy(p),
+                targets,
+                otherwise,
+            } = &block.terminator
+                && p.projection.is_empty()
+            {
+                for (v, t) in targets {
+                    let mut on = flags.clone();
+                    if *v == 0 {
+                        on.remove(p.local.index());
+                    }
+                    changed |= start[t.index()].union(&on);
+                    changed |= !std::mem::replace(&mut runs[t.index()], true);
+                }
+                if !is_flag.contains(p.local.index()) || flags.contains(p.local.index()) {
+                    changed |= start[otherwise.index()].union(&flags);
+                    changed |= !std::mem::replace(&mut runs[otherwise.index()], true);
+                }
+                continue;
+            }
+            for s in block.terminator.successors() {
+                changed |= start[s.index()].union(&flags);
+                changed |= !std::mem::replace(&mut runs[s.index()], true);
+            }
+        }
+    }
+    (start, runs)
+}
+
+/// `dest = rvalue` on the set of flags that may be set: a constant 0
+/// clears `dest`, anything else may set it.
+fn set_flags(flags: &mut Bits, dest: &Place, rvalue: &Rvalue) {
+    if !dest.projection.is_empty() {
+        return;
+    }
+    match rvalue {
+        Rvalue::Use(Operand::Const(c)) if matches!(c.value, ConstValue::Int(0)) => {
+            flags.remove(dest.local.index());
+        }
+        _ => {
+            flags.insert(dest.local.index());
+        }
+    }
+}
+
 /// For each block, the locals alive after its terminator: those a block
-/// that can follow it reads before writing.
-fn liveness(body: &Body) -> Vec<Bits> {
+/// that can follow it reads before writing. A block that can't run
+/// (`runs`) reads nothing.
+fn liveness(body: &Body, runs: &[bool]) -> Vec<Bits> {
     let n = body.locals.len();
     let blocks = body.blocks.len();
     let mut live_in = vec![Bits::new(n); blocks];
@@ -703,7 +857,11 @@ fn liveness(body: &Body) -> Vec<Bits> {
             for &s in &succs[b] {
                 out.union(&live_in[s]);
             }
-            let mut alive = out.clone();
+            live_out[b] = out.clone();
+            if !runs[b] {
+                continue;
+            }
+            let mut alive = out;
             let block = &body.blocks[b];
             if let Some(dest) = block.terminator.dest()
                 && dest.projection.is_empty()
@@ -727,7 +885,6 @@ fn liveness(body: &Body) -> Vec<Bits> {
                 live_in[b] = alive;
                 changed = true;
             }
-            live_out[b] = out;
         }
     }
     live_out

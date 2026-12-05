@@ -324,6 +324,86 @@ fn main() {
     );
 }
 
+/// Values that need dropping share their room too: each is alive, for
+/// the frame, wherever its drop flag may be set, so a panic's cleanup
+/// still finds what it drops. Eight 300 KB values (2.4 MB) in one
+/// function, one alive at a time, fit; a panic in each of their scopes,
+/// and in a loop, drops what's there, as Rust's does (it overflowed).
+#[test]
+fn values_that_need_dropping_share_the_frame() {
+    let (mut instance, sites) = instance(
+        r#"use std::panic;
+struct Big {
+    name: String,
+    data: [u8; 300_000],
+}
+impl Drop for Big {
+    fn drop(&mut self) {
+        println!("drop {} {}", self.name, self.data[11]);
+    }
+}
+fn make(n: u8) -> Big {
+    Big { name: format!("big{}", n), data: [n; 300_000] }
+}
+fn consume(b: Big) -> usize {
+    b.name.len()
+}
+fn run(fail_at: u8) -> u64 {
+    let mut total = 0u64;
+    {
+        let a = make(1);
+        total += a.data[0] as u64;
+        if fail_at == 1 {
+            panic!("at {}", a.name);
+        }
+    }
+    {
+        let b = make(2);
+        total += consume(b) as u64;
+        let c = make(3);
+        if fail_at == 3 {
+            panic!("at {}", c.name);
+        }
+        total += c.data[5] as u64;
+    }
+    for i in 4..7u8 {
+        let d = make(i);
+        if i == fail_at {
+            let v: Vec<u8> = Vec::new();
+            total += v[d.data[0] as usize] as u64;
+        }
+        total += d.data[299_999] as u64;
+    }
+    total
+}
+fn main() {
+    for fail_at in [0u8, 1, 3, 5] {
+        let r = panic::catch_unwind(|| run(fail_at));
+        println!("fail_at {} -> {:?}", fail_at, r.is_ok());
+        if let Ok(t) = r {
+            println!("total {}", t);
+        }
+    }
+}
+"#,
+    );
+    let _ = instance.call("main", &[]);
+    // (Without the panics' messages, which go to standard error.)
+    let mut out = printed(&mut instance, &sites);
+    while let Some(at) = out.find("panicked at") {
+        let end = ["drop ", "fail_at "]
+            .iter()
+            .filter_map(|w| out[at..].find(w))
+            .min()
+            .expect("output after a panic");
+        out.replace_range(at..at + end, "");
+    }
+    assert_eq!(
+        out,
+        "drop big1 1\ndrop big2 2\ndrop big3 3\ndrop big4 4\ndrop big5 5\ndrop big6 6\nfail_at 0 -> true\ntotal 23\ndrop big1 1\nfail_at 1 -> false\ndrop big1 1\ndrop big2 2\ndrop big3 3\nfail_at 3 -> false\ndrop big1 1\ndrop big2 2\ndrop big3 3\ndrop big4 4\ndrop big5 5\nfail_at 5 -> false\n"
+    );
+}
+
 #[test]
 fn an_overflow_is_named_and_not_caught() {
     let (mut instance, sites) = instance(
