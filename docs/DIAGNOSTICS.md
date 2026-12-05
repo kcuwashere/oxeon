@@ -40,15 +40,15 @@ A survey of common mistakes (December 2026) found:
 
 **Presentation.**
 
-- **No error codes in the CLI.** 36 codes are used, 17 of them Rust's `E` codes, but the output shows `error: ..`, not `error[E0308]: ..`.
-- **The summary isn't Rust's.** It's `error: 4 errors`, not ``error: could not compile `app` due to 4 previous errors``.
+- **Error codes in the CLI** (done): `error[E0308]: ..`, rustc's codes for every mistake Oxeon had its own name for when rustc has one (mismatched types, moves, the borrow conflicts, `mut`, fields, argument counts, ..); Oxeon's own (`os_in_mod`, `system_wont_run`, `overflowing_literals`) aren't shown.
+- **Rust's summary** (done): ``error: could not compile `app` (bin "app") due to 4 previous errors; 1 warning emitted`` for a package, `error: aborting due to 4 previous errors` for a file.
 - **Codes aren't explained anywhere.** There's no `oxeon explain E0308` and no error index on the site.
 - **The editor gets less than the terminal.**
   - The language server folds notes and help into the message.
   - It doesn't send labels as related locations.
   - It doesn't link codes to their explanations.
 
-**No tests of what a user sees.** Diagnostics are tested by message text in scattered tests; nothing checks a whole rendered error, so their quality can regress unnoticed.
+**Tests of what a user sees** (done): `crates/oxeon-cli/tests/ui/` holds files whose whole rendered `oxeon check` output is compared exactly with the `.stderr` beside each (`OXEON_BLESS=1` rewrites them). They show what's left: a label drawn on a line of its own rather than beside the underline, a similar name rustc wouldn't pick (`len_at` for `lenght`), and a use after a move pointing at the whole `println!`.
 
 ## Principles
 
@@ -135,7 +135,7 @@ Notes that can't be followed are removed: an operator note only suggests impleme
 
 ## Order
 
-1. UI tests, so each step after it is tested as seen; error codes and Rust's summary in the CLI.
+1. UI tests, so each step after it is tested as seen; error codes and Rust's summary in the CLI (done).
 2. Per-function stages, and borrow-checking what can't be compiled yet (done: what the file doesn't define is opaque to the borrow checker; MIR that can't be built at all still skips its function).
 3. Labels for mismatched types, argument counts and the three borrow errors (done: the annotation, return type, parameter, field and first branch; the function's definition; where a value is borrowed or moved, and where a borrow is used later).
 4. The error type, and one error per span.

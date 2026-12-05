@@ -448,7 +448,7 @@ fn primitive_impls(items: &[ast::Item], own_len: usize, out: &mut Vec<Diagnostic
                         .with_note(
                             "define a trait with the methods and implement it for the type instead",
                         )
-                        .with_code("primitive_impl"),
+                        .with_code("E0390"),
                     );
                 }
             }

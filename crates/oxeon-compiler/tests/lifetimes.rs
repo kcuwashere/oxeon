@@ -228,3 +228,19 @@ fn references_stored_through_references_borrow() {
                }\n";
     assert_eq!(run(src), "9\n");
 }
+
+/// `&v[i]` borrows `v`, as in Rust: pushing to `v` while it's used is an
+/// error (E0502), since the push may move the elements. An element read
+/// out of it (`parts[i]`, a `&str`) borrows what `v` holds, not `v`.
+#[test]
+fn an_element_of_a_vec_borrows_the_vec() {
+    assert_eq!(
+        errors(
+            "fn main() { let mut v = vec![1, 2]; let first = &v[0]; v.push(3); println!(\"{}\", first); }\n"
+        ),
+        ["cannot borrow `v` as mutable because it is also borrowed"]
+    );
+    let src = "fn first<'a>(text: &'a str) -> &'a str { let parts: Vec<&str> = text.split(' ').collect(); parts[0] }\n\
+               fn main() { let mut v = vec![1, 2]; let a = v[0]; v.push(a); let r = &mut v[1]; *r += 1; println!(\"{:?} {}\", v, first(\"x y\")); }\n";
+    assert_eq!(run(src), "[1, 3, 1] x\n");
+}

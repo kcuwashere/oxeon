@@ -40,7 +40,7 @@ fn main() {
 ```
 
 ```text,error
-error: mismatched types: expected `i32`, found `bool`
+error[E0308]: mismatched types: expected `i32`, found `bool`
 ```
 
 You can try every example in the [playground](/play/) (mods), or with the `oxeon` command (programs), which the next chapter installs.

@@ -1,0 +1,9 @@
+warning: unused variable: `count`
+ --> unused_variable.ox:2:9
+  |
+2 |     let count = 3;
+  |         ^^^^^
+  |
+  = help: if this is intentional, prefix it with an underscore: `_count`
+
+warning: 1 warning emitted

@@ -297,7 +297,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         format!("`?` can only be used in a function that returns `{name}`; this one returns `{what}`"),
                         span,
                     )
-                    .with_code("try_in_wrong_function"),
+                    .with_code("E0277"),
                 );
             }
         }

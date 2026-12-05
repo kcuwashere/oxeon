@@ -109,11 +109,11 @@ version = "0.1.0"
 }</code></pre>
 </figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
-<pre><code>error: cannot find value `cuont` in this scope</code></pre>
+<pre><code>error[E0425]: cannot find value `cuont` in this scope</code></pre>
 </figure>
 <p><code>oxeon check</code> (and <code>oxeon run</code>) shows where it is, and suggests the name you probably meant:</p>
 <figure class="code-window code-small" aria-label="Code example">
-<pre><code>error: cannot find value `cuont` in this scope
+<pre><code>error[E0425]: cannot find value `cuont` in this scope
  --&gt; src/main.ox:3:20
   |
 3 |     println!("{}", cuont);

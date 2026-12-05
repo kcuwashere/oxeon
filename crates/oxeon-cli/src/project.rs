@@ -303,12 +303,24 @@ fn compile_for(
     } else {
         oxeon_compiler::compile_program_with(&program, "", &options)
     };
+    // What Cargo's summary calls it: `` `app` (bin "app") ``, `` `app`
+    // (lib test) ``.
+    let name = project.packages[index]
+        .manifest
+        .package
+        .as_ref()
+        .map_or("", |p| p.name.as_str());
+    let kind = match target {
+        Target::Bin => format!("bin \"{name}\""),
+        Target::Lib => "lib".to_owned(),
+    };
+    let unit = format!("`{name}` ({kind}{})", if test { " test" } else { "" });
     match compiled {
         Ok(compiled) => {
-            crate::print_program_diagnostics(&program, &compiled.warnings);
+            crate::print_program_diagnostics_for(&program, &compiled.warnings, Some(&unit));
             Ok((program, compiled))
         }
-        Err(errors) => Err(crate::report_program(&program, &errors)),
+        Err(errors) => Err(crate::report_program_for(&program, &errors, Some(&unit))),
     }
 }
 

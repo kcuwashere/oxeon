@@ -1,0 +1,9 @@
+error[E0596]: cannot borrow `names` as mutable, as `names` isn't declared `mut`
+ --> not_mut.ox:3:5
+  |
+3 |     names.push("ann");
+  |     ^^^^^^^^^^^^^^^^^
+  |
+  = help: declare it `mut names`
+
+error: aborting due to 1 previous error

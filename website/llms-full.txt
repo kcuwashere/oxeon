@@ -2785,6 +2785,9 @@ Merged, not yet released:
 - Large values that need dropping (holding a `String`, a `Vec`, or with a `Drop` impl) share their room in the frame when they're not alive at the same time, as other values do. Each is alive wherever its drop flag may be set, so a panic's cleanup still finds what it drops. A function with eight 300 KB structs holding a `String`, used one at a time, takes 300 KB of the stack instead of 2.4 MB (it overflowed).
 - `include_str!` and `include_bytes!` in a package's files (and a program loaded from disk): a file's text as a `&'static str`, its bytes as a `&'static [u8; N]`, read when the program is compiled, from a path relative to the file that names it. A missing file, or `include_str!` of one that isn't UTF-8, is an error at the macro.
 - A `static` of a slice (`static B: &[u8] = b"ab";`, `static N: &[u8] = &[1, 2];`) didn't compile.
+- Errors show rustc's codes (`error[E0308]: mismatched types: ..`), and the mistakes Oxeon had its own names for get rustc's: mismatched types, moved values, the borrow conflicts (E0499, E0502, E0503, E0505, E0506), `mut` (E0384, E0594, E0596), fields, argument counts and others. The browser's **Run** shows them too.
+- `oxeon check`, `run`, `build` and `test` end with Rust's summary: ``error: could not compile `app` (bin "app") due to 2 previous errors; 1 warning emitted`` in a package, `error: aborting due to 2 previous errors` for a file, and how many warnings there were when there are only warnings.
+- `&v[i]` borrows `v`: pushing to `v` while the element is used is an error (E0502), as in Rust. It wasn't seen.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -3245,7 +3248,7 @@ fn main() {
 ```
 
 ```text
-error: mismatched types: expected `i32`, found `bool`
+error[E0308]: mismatched types: expected `i32`, found `bool`
 ```
 
 You can try every example in the [playground](https://oxeon.dev/play/) (mods), or with the `oxeon` command (programs), which the next chapter installs.
@@ -3372,13 +3375,13 @@ fn main() {
 ```
 
 ```text
-error: cannot find value `cuont` in this scope
+error[E0425]: cannot find value `cuont` in this scope
 ```
 
 `oxeon check` (and `oxeon run`) shows where it is, and suggests the name you probably meant:
 
 ```text
-error: cannot find value `cuont` in this scope
+error[E0425]: cannot find value `cuont` in this scope
  --> src/main.ox:3:20
   |
 3 |     println!("{}", cuont);
@@ -3524,7 +3527,7 @@ fn main() {
 ```
 
 ```text
-error: cannot assign twice to immutable variable `lives`
+error[E0384]: cannot assign twice to immutable variable `lives`
 ```
 
 A new `let` with the same name *shadows* the old variable: it's a new variable, which can even have another type.
@@ -3753,7 +3756,7 @@ fn main() {
 ```
 
 ```text
-error: mismatched types: expected `i32`, found `()`
+error[E0308]: mismatched types: expected `i32`, found `()`
 ```
 
 ### Recursion
@@ -3948,7 +3951,7 @@ fn main() {
 ```
 
 ```text
-error: borrow of moved value `ship`
+error[E0382]: borrow of moved value `ship`
 ```
 
 ### Copies
@@ -4038,7 +4041,7 @@ fn main() {
 ```
 
 ```text
-error: cannot borrow `score` as mutable because it is also borrowed
+error[E0502]: cannot borrow `score` as mutable because it is also borrowed
 ```
 
 A borrow lasts only as long as the reference is used, so this is fine: `reader` isn't used after `writer` starts.
@@ -4358,7 +4361,7 @@ fn corners(s: Shape) -> u32 {
 ```
 
 ```text
-error: non-exhaustive patterns: `Shape::Circle(_)` not covered
+error[E0004]: non-exhaustive patterns: `Shape::Circle(_)` not covered
 ```
 
 Add the missing arm, or end with `_ => ..` to handle everything else at once. Arms with a guard don't count toward this, because the guard might be false. In VS Code, the quick fix **Add missing match arms** adds an arm for each variant that's missing.

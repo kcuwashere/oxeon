@@ -25,7 +25,7 @@ fn main() {
 ```
 
 ```text,error
-error: borrow of moved value `ship`
+error[E0382]: borrow of moved value `ship`
 ```
 
 ## Copies
@@ -115,7 +115,7 @@ fn main() {
 ```
 
 ```text,error
-error: cannot borrow `score` as mutable because it is also borrowed
+error[E0502]: cannot borrow `score` as mutable because it is also borrowed
 ```
 
 A borrow lasts only as long as the reference is used, so this is fine: `reader` isn't used after `writer` starts.
