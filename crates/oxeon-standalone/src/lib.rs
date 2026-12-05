@@ -9,7 +9,8 @@
 //! .. the runner ..
 //! payload: the oxeon that built it and the platform its code is for, the
 //!          module, its code compiled ahead of time, then the metadata
-//!          (name, sandbox, log sites, grants, frames)
+//!          (name, sandbox, log sites, grants, frames), then the files
+//!          bundled with it
 //! trailer: payload length (u64 LE), format version (u32 LE), MAGIC (8 bytes)
 //! ```
 
@@ -25,8 +26,8 @@ const MAGIC: &[u8; 8] = b"OXEONRUN";
 /// module. 4: first, the version of oxeon that built it and the platform.
 /// 5: last, its `[run]` frames. 6: where it can connect, after its
 /// directories. 7: where it can listen, after that. 8: how many threads it
-/// may start, after that.
-pub const VERSION: u32 = 8;
+/// may start, after that. 9: last, the files bundled with it.
+pub const VERSION: u32 = 9;
 const TRAILER: u64 = 8 + 4 + 8;
 
 /// What a runner says it is, in its file: `oxeon build` reads it without
@@ -34,7 +35,7 @@ const TRAILER: u64 = 8 + 4 + 8;
 pub const MARKER: &str = concat!(
     "OXEON-STANDALONE-RUNNER v",
     env!("CARGO_PKG_VERSION"),
-    " format 8\n"
+    " format 9\n"
 );
 
 /// The version and payload format of the runner whose file is `bytes`, if
@@ -70,6 +71,155 @@ pub struct Payload {
     /// Its `[run]`: a function called frame after frame, instead of `main`
     /// once.
     pub frames: Option<Frames>,
+    /// The files bundled with it (`[package] include`).
+    pub bundle: Bundle,
+}
+
+/// Files bundled into a program (`[package] include`): each one's path from
+/// the package's folder, with `/` between its parts, and its bytes. The
+/// program reads them through `std::fs`, read-only, by those paths.
+pub type Bundle = Vec<(String, Vec<u8>)>;
+
+/// The files `include` names, from the package's folder `root`: a folder
+/// (`assets`, or `assets/**`) with everything in it, or a file in a folder
+/// (`data/words.txt`). Paths stay inside `root`, and each is in a folder:
+/// the program sees each top folder as a directory of its own.
+pub fn collect_bundle(root: &Path, include: &[String]) -> Result<Bundle, String> {
+    let mut out: Bundle = Vec::new();
+    for entry in include {
+        let rel = entry
+            .trim_end_matches("/**")
+            .trim_end_matches('/')
+            .trim_start_matches("./");
+        let parts: Vec<&str> = rel.split('/').collect();
+        if rel.is_empty()
+            || rel.starts_with('/')
+            || parts
+                .iter()
+                .any(|p| p.is_empty() || *p == "." || *p == "..")
+            || rel.contains('\\')
+            || rel.contains(':')
+        {
+            return Err(format!(
+                "`include` names `{entry}`: give a path inside the package, like `assets` or `data/words.txt`"
+            ));
+        }
+        let path = root.join(rel);
+        let meta = std::fs::metadata(&path)
+            .map_err(|e| format!("`include` names `{entry}`, which can't be read: {e}"))?;
+        if meta.is_dir() {
+            walk(&path, rel, &mut out)?;
+        } else if parts.len() == 1 {
+            return Err(format!(
+                "`include` names `{entry}`, a file at the package's root: put it in a folder (`assets/{entry}`), which the program reads it from"
+            ));
+        } else {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
+            out.push((rel.to_owned(), bytes));
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    Ok(out)
+}
+
+/// Every file under `dir` (whose path is `rel`), into `out`.
+fn walk(dir: &Path, rel: &str, out: &mut Bundle) -> Result<(), String> {
+    let read = |e: std::io::Error| format!("could not read `{}`: {e}", dir.display());
+    let mut entries: Vec<std::fs::DirEntry> = std::fs::read_dir(dir)
+        .map_err(read)?
+        .collect::<Result<_, _>>()
+        .map_err(read)?;
+    entries.sort_by_key(std::fs::DirEntry::file_name);
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let child = format!("{rel}/{name}");
+        let kind = entry.file_type().map_err(read)?;
+        if kind.is_dir() {
+            walk(&path, &child, out)?;
+        } else if kind.is_file() {
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("could not read `{}`: {e}", path.display()))?;
+            out.push((child, bytes));
+        }
+    }
+    Ok(())
+}
+
+/// A program's bundled files, written to a folder of their own for the
+/// run, which is removed when this is dropped.
+#[derive(Debug)]
+pub struct Extracted {
+    dir: std::path::PathBuf,
+    /// The top folders, which the program sees.
+    folders: Vec<String>,
+}
+
+impl Extracted {
+    /// Writes `bundle` to a new folder in the system's temporary folder:
+    /// `None` if there's nothing to write.
+    pub fn new(bundle: &Bundle) -> Result<Option<Extracted>, String> {
+        if bundle.is_empty() {
+            return Ok(None);
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("oxeon-bundle-{}-{stamp}", std::process::id()));
+        let failed = |e: std::io::Error| format!("could not unpack the program's files: {e}");
+        std::fs::create_dir_all(&dir).map_err(failed)?;
+        let mut extracted = Extracted {
+            dir,
+            folders: Vec::new(),
+        };
+        for (path, bytes) in bundle {
+            // (Paths were checked when it was built; a damaged one is
+            // skipped rather than written outside the folder.)
+            if path
+                .split('/')
+                .any(|p| p.is_empty() || p == "." || p == "..")
+            {
+                continue;
+            }
+            let to = extracted.dir.join(path);
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(failed)?;
+            }
+            std::fs::write(&to, bytes).map_err(failed)?;
+            let top = path.split('/').next().unwrap_or(path).to_owned();
+            if !extracted.folders.contains(&top) {
+                extracted.folders.push(top);
+            }
+        }
+        Ok(Some(extracted))
+    }
+
+    /// Adds its folders to `os`, read-only, where the program names them
+    /// (`assets`). A folder the grants map already is an error: which one
+    /// the program would read is unclear.
+    pub fn grant(&self, os: &mut OsGrants) -> Result<(), String> {
+        for folder in &self.folders {
+            if os.dirs.iter().any(|d| d.guest == *folder) {
+                return Err(format!(
+                    "`{folder}` is both bundled (`[package] include`) and granted (`fs`): use one"
+                ));
+            }
+            os.dirs.push(oxeon_runtime::DirGrant {
+                host: self.dir.join(folder),
+                guest: folder.clone(),
+                write: false,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Extracted {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
 }
 
 /// A function called frame after frame (`[run]`, or `oxeon run --frames`
@@ -435,6 +585,23 @@ impl std::fmt::Display for Inspection {
             size(self.module_bytes),
             size(self.code_bytes)
         )?;
+        if !p.bundle.is_empty() {
+            let bytes: u64 = p.bundle.iter().map(|(_, b)| b.len() as u64).sum();
+            let mut folders: Vec<&str> = p
+                .bundle
+                .iter()
+                .map(|(path, _)| path.split('/').next().unwrap_or(path))
+                .collect();
+            folders.dedup();
+            let n = p.bundle.len();
+            writeln!(
+                f,
+                "files:    {n} file{} ({}), read-only in {}",
+                if n == 1 { "" } else { "s" },
+                size(bytes),
+                folders.into_iter().map(text).collect::<Vec<_>>().join(", ")
+            )?;
+        }
         let c = &p.config;
         let mut caps = c.capabilities;
         let mut allowed: Vec<&str> = Capabilities::NAMES
@@ -575,8 +742,15 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
     let name = payload.name.clone();
     // Its arguments are this command line's.
     let args: Vec<String> = std::env::args().skip(1).collect();
-    // Its directories are found from where it runs.
-    let os = payload.grants.os_grants(&name, &args, Path::new("."));
+    // Its directories are found from where it runs; its own files are
+    // unpacked for the run.
+    let mut os = payload.grants.os_grants(&name, &args, Path::new("."));
+    let _bundle = match Extracted::new(&payload.bundle)
+        .and_then(|e| e.map(|e| e.grant(&mut os).map(|()| e)).transpose())
+    {
+        Ok(extracted) => extracted,
+        Err(message) => return Stop::Failed(message).report(&format!("{name}: "), 101),
+    };
     let rt = match Runtime::new(payload.config.clone()) {
         Ok(rt) => rt,
         Err(e) => return Stop::Failed(e.to_string()).report(&format!("{name}: "), 101),
@@ -850,6 +1024,11 @@ fn encode(p: &Payload) -> Vec<u8> {
             w.u64(frames.count.unwrap_or(0));
         }
     }
+    w.u32(p.bundle.len() as u32);
+    for (path, bytes) in &p.bundle {
+        w.str(path);
+        w.bytes(bytes);
+    }
     w.0
 }
 
@@ -933,6 +1112,12 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         }
         _ => return None,
     };
+    let mut bundle = Vec::new();
+    for _ in 0..r.u32()? {
+        let path = r.str()?;
+        let bytes = r.bytes()?;
+        bundle.push((path, bytes.to_vec()));
+    }
     r.0.is_empty().then_some((
         Payload {
             built_by,
@@ -952,6 +1137,7 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 threads,
             },
             frames,
+            bundle,
         },
         sizes,
     ))
@@ -1043,6 +1229,46 @@ mod tests {
     use super::*;
     use oxeon_syntax::format::{Align, Kind, Spec};
 
+    /// `include` names folders and files inside the package; each file is
+    /// in a folder; what's bundled is unpacked read-only for a run, and
+    /// removed after it.
+    #[test]
+    fn bundles_are_collected_and_unpacked() {
+        let root = std::env::temp_dir().join(format!("oxeon-bundle-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("assets/sub")).unwrap();
+        std::fs::create_dir_all(root.join("data")).unwrap();
+        std::fs::write(root.join("assets/a.txt"), "a").unwrap();
+        std::fs::write(root.join("assets/sub/b.txt"), "b").unwrap();
+        std::fs::write(root.join("data/c.txt"), "c").unwrap();
+        std::fs::write(root.join("data/skip.txt"), "no").unwrap();
+        std::fs::write(root.join("top.txt"), "t").unwrap();
+        let list = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let bundle =
+            collect_bundle(&root, &list(&["assets/**", "data/c.txt", "./assets"])).unwrap();
+        let paths: Vec<&str> = bundle.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["assets/a.txt", "assets/sub/b.txt", "data/c.txt"]);
+        for bad in ["top.txt", "../x", "/etc", "a//b", "missing"] {
+            assert!(collect_bundle(&root, &list(&[bad])).is_err(), "{bad}");
+        }
+        let extracted = Extracted::new(&bundle).unwrap().unwrap();
+        let mut os = OsGrants::default();
+        extracted.grant(&mut os).unwrap();
+        let guests: Vec<(&str, bool)> = os
+            .dirs
+            .iter()
+            .map(|d| (d.guest.as_str(), d.write))
+            .collect();
+        assert_eq!(guests, [("assets", false), ("data", false)]);
+        let at = os.dirs[0].host.clone();
+        assert_eq!(std::fs::read_to_string(at.join("sub/b.txt")).unwrap(), "b");
+        assert!(extracted.grant(&mut os).is_err(), "a folder granted twice");
+        drop(extracted);
+        assert!(!at.exists());
+        assert!(Extracted::new(&Vec::new()).unwrap().is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn payloads_round_trip() {
         let mut config = RuntimeConfig {
@@ -1053,6 +1279,10 @@ mod tests {
         };
         config.capabilities.random = false;
         let payload = Payload {
+            bundle: vec![
+                ("assets/a.txt".to_owned(), b"alpha".to_vec()),
+                ("assets/sub/b.bin".to_owned(), vec![0, 255, 7]),
+            ],
             built_by: "0.0.14".to_owned(),
             platform: platform(),
             name: "asteroids".to_owned(),
@@ -1128,6 +1358,7 @@ mod tests {
             }),
         ] {
             let p = Payload {
+                bundle: Vec::new(),
                 frames,
                 ..whole.clone()
             };
@@ -1206,6 +1437,7 @@ mod tests {
             )
         );
         let payload = Payload {
+            bundle: Vec::new(),
             built_by: "0.0.14".to_owned(),
             platform: "x86_64-linux".to_owned(),
             name: "evil\u{1b}[2J".to_owned(),

@@ -444,6 +444,81 @@ fn the_runner_and_a_copy_of_oxeon_run_programs_alike() {
     }
 }
 
+/// `[package] include`: the files go into the executable, which reads them
+/// read-only wherever it runs, as `oxeon run` does; `oxeon inspect` lists
+/// them. On the runner and on a copy of `oxeon` alike.
+#[test]
+fn bundled_files_go_with_the_executable() {
+    let d = Fresh::new("bundled");
+    let pkg = d.0.join("app");
+    write(
+        &pkg.join("Oxeon.toml"),
+        "[package]\nname = \"app\"\ninclude = [\"assets\"]\n",
+    );
+    write(&pkg.join("src/main.ox"), BUNDLED);
+    write(&pkg.join("assets/words.txt"), "one\ntwo\n");
+    write(&pkg.join("assets/sub/x.txt"), "deep");
+    let expected = "2 [\"sub\", \"words.txt\"] deep Err(PermissionDenied)\n";
+    let oxeon = PathBuf::from(env!("CARGO_BIN_EXE_oxeon"));
+    let ran = output(Command::new(&oxeon).current_dir(&pkg).arg("run"));
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout),
+        expected,
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    let runner = oxeon.with_file_name(format!("oxeon-standalone{}", std::env::consts::EXE_SUFFIX));
+    let alone = d.0.join("alone").join(oxeon.file_name().unwrap());
+    std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
+    std::fs::copy(&oxeon, &alone).unwrap();
+    let mut builders = vec![alone];
+    if runner.is_file() {
+        builders.push(oxeon.clone());
+    }
+    let elsewhere = d.0.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    for builder in builders {
+        let built = output(Command::new(&builder).current_dir(&pkg).arg("build"));
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let name = format!("app{}", std::env::consts::EXE_SUFFIX);
+        let exe = elsewhere.join(&name);
+        std::fs::copy(pkg.join("target").join(&name), &exe).unwrap();
+        // Run where there's no `assets`: the files are its own.
+        let ran = output(Command::new(&exe).current_dir(&elsewhere));
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            expected,
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+        let shown = output(Command::new(&oxeon).arg("inspect").arg(&exe));
+        let shown = String::from_utf8_lossy(&shown.stdout);
+        assert!(
+            shown.contains("files:    2 files (12 bytes), read-only in assets"),
+            "{shown}"
+        );
+        std::fs::remove_file(&exe).unwrap();
+    }
+}
+
+const BUNDLED: &str = r#"use std::fs;
+fn main() {
+    let words = fs::read_to_string("assets/words.txt").unwrap();
+    let mut names: Vec<String> = fs::read_dir("assets")
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let deep = fs::read_to_string("assets/sub/x.txt").unwrap();
+    let wrote = fs::write("assets/new.txt", "x").map_err(|e| e.kind());
+    println!("{} {:?} {} {:?}", words.lines().count(), names, deep, wrote);
+}
+"#;
+
 /// `--runner` must name an `oxeon-standalone` of this version.
 #[test]
 fn the_runner_given_is_checked() {

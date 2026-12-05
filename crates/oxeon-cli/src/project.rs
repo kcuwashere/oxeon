@@ -402,6 +402,13 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
                         return false;
                     }
                 },
+                bundle: match bundle_of(&project, index) {
+                    Ok(bundle) => bundle,
+                    Err(message) => {
+                        eprintln!("error: {message}");
+                        return false;
+                    }
+                },
             };
             let runner = runner.as_ref().expect("a runner for executables");
             if matches!(runner, crate::standalone::Runner::Oxeon(_)) && !noted {
@@ -429,6 +436,34 @@ pub fn build(package: Option<&str>, wasm: bool, runner: Option<&Path>) -> ExitCo
     } else {
         ExitCode::FAILURE
     }
+}
+
+/// The files package `index` bundles (`[package] include`), from its folder.
+fn bundle_of(project: &Project, index: usize) -> Result<oxeon_standalone::Bundle, String> {
+    let package = &project.packages[index];
+    let include = package
+        .manifest
+        .package
+        .as_ref()
+        .map_or(&[][..], |p| p.include.as_slice());
+    let (_, manifest_path) = sandbox_table(project, index);
+    let root = manifest_path.parent().unwrap_or(Path::new("."));
+    oxeon_standalone::collect_bundle(root, include)
+}
+
+/// Package `index`'s bundled files, unpacked for a run and added to `os`
+/// as its executable will have them (read-only, by their folders): kept
+/// while the run lasts.
+fn bundled(
+    project: &Project,
+    index: usize,
+    os: &mut oxeon_runtime::OsGrants,
+) -> Result<Option<oxeon_standalone::Extracted>, String> {
+    let extracted = oxeon_standalone::Extracted::new(&bundle_of(project, index)?)?;
+    if let Some(e) = &extracted {
+        e.grant(os)?;
+    }
+    Ok(extracted)
 }
 
 /// `oxeon run` in a project: compiles its program and calls `main` in the
@@ -487,7 +522,15 @@ pub fn run(
     let base = manifest_path
         .parent()
         .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
-    let os = grants.os_grants(&project.packages[index].name, program_args, &base);
+    let mut os = grants.os_grants(&project.packages[index].name, program_args, &base);
+    // Its bundled files, as the executable will have them.
+    let _bundle = match bundled(&project, index, &mut os) {
+        Ok(b) => b,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     // Its `[run]`, with the options' rate and count instead of its own.
     let run = project.packages[index].manifest.run.as_ref();
     if let Err(message) = frames_of(&project.packages[index], &compiled) {
@@ -645,7 +688,14 @@ pub fn test(
             let base = manifest_path
                 .parent()
                 .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
-            let os = crate::grants_from(table, sandbox).os_grants(&p.name, &[], &base);
+            let mut os = crate::grants_from(table, sandbox).os_grants(&p.name, &[], &base);
+            let _bundle = match bundled(&project, index, &mut os) {
+                Ok(b) => b,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
             match crate::test::run(&shown(&root), &compiled, config, &os, filter, args) {
                 Ok(counts) => failed |= counts.failed > 0,
                 Err(message) => {

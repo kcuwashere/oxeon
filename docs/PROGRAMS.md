@@ -126,7 +126,7 @@ In the order the reference programs need them:
 - **Compiled ahead of time** (done): the executable carries Wasmtime's compiled code (`Engine::precompile_module`), for its platform without the building machine's own CPU features. The runner has no compiler to fall back on, so code that doesn't fit is an error that says to build again; a copy of `oxeon` compiles the module instead.
 - **`oxeon build --target <triple>`:** each release publishes a runner per target, with checksums. `oxeon build` downloads the right one, checks it and caches it; `--runner <path>` works offline.
 - **`oxeon inspect <executable>`,** and `OXEON_INSPECT=1 ./program`, print the program's name, version and sandbox without running it (done).
-- **Bundled files:** `include_str!`/`include_bytes!`, and `[package] include = ["assets/**"]` read through `std::fs` as a read-only directory.
+- **Bundled files** (done): `include_str!`/`include_bytes!`, and `[package] include = ["assets"]` read through `std::fs` as a read-only directory. The executable carries the files (payload format 9) and unpacks them for each run into a folder of its own in the system's temporary folder, which it removes after; `oxeon run` and `oxeon test` unpack them the same way, so a program sees the same files built or not. `oxeon inspect` lists them.
 
 ### 7. Host extensions (M6)
 
