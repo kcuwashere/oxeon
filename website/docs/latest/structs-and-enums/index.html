@@ -79,7 +79,24 @@
     m.<span class="n">0</span> &gt; <span class="t">Point</span>::<span class="t">ORIGIN</span>.<span class="f">length</span>() + <span class="n">10.0</span>
 }</code></pre>
 </figure>
-<p>Struct update syntax (<code>Point { x: 1.0, ..p }</code>) is planned.</p>
+<p>Struct update syntax fills the fields not written from another value, as in Rust: they&rsquo;re moved out of it (or copied), so what&rsquo;s left of it can still be used, and a temporary&rsquo;s unused fields are dropped.</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="a">#[derive(Debug, Default)]</span>
+<span class="k">struct</span> <span class="t">Config</span> {
+    name: <span class="t">String</span>,
+    retries: <span class="t">u32</span>,
+    verbose: <span class="t">bool</span>,
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> base = <span class="t">Config</span> { name: <span class="t">String</span>::<span class="f">from</span>(<span class="s">"base"</span>), ..<span class="t">Default</span>::<span class="f">default</span>() };
+    <span class="k">let</span> loud = <span class="t">Config</span> { verbose: <span class="k">true</span>, ..base };
+    <span class="f">println!</span>(<span class="s">"{loud:?}"</span>);
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>Config { name: "base", retries: 0, verbose: true }</code></pre>
+</figure>
 <p><code>#[derive(Clone, Copy)]</code> makes a struct copy instead of move; <code>#[derive(Clone)]</code> alone gives it <code>.clone()</code>, which copies what it holds too (a <code>Vec</code> field gets a copy of its own). <code>#[derive(PartialEq)]</code> lets <code>==</code> and <code>!=</code> compare it field by field, and <code>#[derive(PartialOrd)]</code> adds <code>&lt;</code>, <code>&lt;=</code>, <code>&gt;</code> and <code>&gt;=</code> (fields in order; an enum&rsquo;s variants in the order they&rsquo;re declared). <code>#[derive(Debug)]</code> lets logging macros print it with <code>{:?}</code> (and <code>{:#?}</code>, over several lines), structs and enums alike: <code>Move { x: 2, y: -1 }</code>, <code>Some(4)</code>. Comparing or cloning a type without the derive is an error (E0369, E0599). <code>Option</code>, <code>Result</code>, tuples and <code>Vec</code> compare and clone when what they hold does.</p>
 <h2 id="enums">Enums</h2>
 <p>Variants can be plain, tuple-like or struct-like. A <code>match</code> must cover every value, as in Rust: one that leaves a case out is an error (E0004) naming what&rsquo;s missing, and so is a <code>let</code> whose pattern might not match (E0005). Arms with guards don&rsquo;t count, and floats, strings and <code>usize</code> need a <code>_</code> arm.</p>

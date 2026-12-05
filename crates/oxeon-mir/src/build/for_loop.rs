@@ -123,6 +123,7 @@ impl Builder<'_> {
             }
         }
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
@@ -212,6 +213,7 @@ impl Builder<'_> {
             }
         }
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
@@ -433,6 +435,7 @@ impl Builder<'_> {
         // The item is the turn's own: dropped at its end (or by `break` and
         // `continue`, which leave the scope), as each of Rust's is.
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
@@ -515,6 +518,7 @@ impl Builder<'_> {
         });
         self.current = body_bb;
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,

@@ -1034,11 +1034,33 @@ impl Builder<'_> {
                 self.unreachable_continuation();
                 Ok(Operand::unit())
             }
-            ExprKind::Block { label: Some(_), .. } => Err("uses a labeled block".to_owned()),
-            ExprKind::Struct { path, fields, base } => {
-                if base.is_some() {
-                    return Err("uses `..` in a struct expression".to_owned());
+            // `'a: { .. break 'a v; .. }`: a block `break 'a` leaves early,
+            // with its value.
+            ExprKind::Block {
+                label: Some(label),
+                block,
+            } => {
+                let exit = self.new_block();
+                let result = has_value(&ty).then(|| self.temp(ty.clone()));
+                self.loops.push(LoopScope {
+                    block: true,
+                    depth: self.drop_scopes.len(),
+                    label: Some(label.name.clone()),
+                    break_to: exit,
+                    continue_to: exit,
+                    result,
+                });
+                let value = self.block(block);
+                self.loops.pop();
+                let value = value?;
+                if let Some(r) = result {
+                    self.assign(Place::local(r), Rvalue::Use(value));
                 }
+                self.goto(exit);
+                self.current = exit;
+                Ok(result.map_or_else(Operand::unit, |r| Operand::Copy(Place::local(r))))
+            }
+            ExprKind::Struct { path, fields, base } => {
                 let def = self
                     .path_def(path)
                     .ok_or("builds a struct that isn't defined in this file")?;
@@ -1065,6 +1087,32 @@ impl Builder<'_> {
                         }
                     };
                     values.push((f.name.name.clone(), v));
+                }
+                // `..base`: the fields not given, moved (or copied) out of
+                // `base`, evaluated after the others, as in Rust. What's
+                // left of a temporary base is dropped with it.
+                if let Some(base) = base {
+                    let place = self.place_or_temp(base)?;
+                    let Ty::Adt(_, args) = &ty else {
+                        return Err(
+                            "uses `..` in a struct expression of an unknown type".to_owned()
+                        );
+                    };
+                    let all = self
+                        .adts
+                        .fields_in(def, args)
+                        .ok_or("builds a struct it can't lay out")?;
+                    for (name, field_ty) in all {
+                        if values.iter().any(|(n, _)| *n == name) {
+                            continue;
+                        }
+                        let mut p = place.clone();
+                        p.projection.push(Projection::Field {
+                            name: name.clone(),
+                            ty: field_ty,
+                        });
+                        values.push((name, Operand::Copy(p)));
+                    }
                 }
                 Ok(self.rvalue_temp(ty, Rvalue::Aggregate(kind, values)))
             }

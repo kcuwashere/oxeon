@@ -492,3 +492,124 @@ fn main() {
         "{errors:#?}"
     );
 }
+
+/// Struct update syntax (`..base`): the other fields moved out of `base`
+/// (what's left of it usable, and dropped as in Rust; a temporary's unused
+/// fields dropped at once), from `Default::default()` too; and labeled
+/// blocks (`'a: { break 'a v }`), nested in loops, where an unlabeled
+/// `break` is the loop's and leaving drops what the block holds.
+#[test]
+fn struct_update_and_labeled_blocks() {
+    let out = run(r#"
+#[derive(Debug)]
+struct Noisy(&'static str);
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("drop {}", self.0);
+    }
+}
+
+#[derive(Debug)]
+struct Pair {
+    a: Noisy,
+    b: Noisy,
+    n: u32,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct P3 {
+    x: i32,
+    y: i32,
+    z: i32,
+}
+
+fn make(tag: &'static str) -> Pair {
+    println!("make {tag}");
+    Pair { a: Noisy("base a"), b: Noisy("base b"), n: 1 }
+}
+
+fn main() {
+    let p = P3 { x: 5, ..Default::default() };
+    let q = P3 { z: 9, ..p };
+    println!("{:?} {:?}", p, q);
+    {
+        let base = make("one");
+        let mixed = Pair { a: Noisy("new a"), ..base };
+        println!("mixed {:?} {:?} {}", mixed.a, mixed.b, mixed.n);
+        // `base.a` is still there; `base.b` moved.
+        println!("base.a {:?}", base.a);
+    }
+    println!("--");
+    {
+        let fresh = Pair { b: Noisy("new b"), ..make("two") };
+        println!("fresh {:?} {:?}", fresh.a, fresh.b);
+    }
+    println!("--");
+    let v = vec![3, 8, 1, 9];
+    let first_big = 'search: {
+        for (i, &x) in v.iter().enumerate() {
+            if x > 5 {
+                break 'search Some(i);
+            }
+        }
+        None
+    };
+    let mut count = 0;
+    'outer: for i in 0..5 {
+        let skipped = 'blk: {
+            if i == 1 {
+                break 'blk true;
+            }
+            if i == 3 {
+                break 'outer;
+            }
+            for j in 0..10 {
+                if j == 2 {
+                    break;
+                }
+                count += 1;
+            }
+            false
+        };
+        if !skipped {
+            count += 100;
+        }
+    }
+    let label_drop = 'd: {
+        let _guard = Noisy("guard");
+        if count > 0 {
+            break 'd count;
+        }
+        0
+    };
+    println!("{first_big:?} {count} {label_drop}");
+}
+"#);
+    assert_eq!(
+        out,
+        "P3 { x: 5, y: 0, z: 0 } P3 { x: 5, y: 0, z: 9 }\nmake one\nmixed Noisy(\"new a\") Noisy(\"base b\") 1\nbase.a Noisy(\"base a\")\ndrop new a\ndrop base b\ndrop base a\n--\nmake two\ndrop base b\nfresh Noisy(\"base a\") Noisy(\"new b\")\ndrop base a\ndrop new b\n--\ndrop guard\nSome(1) 204 204\n"
+    );
+}
+
+/// A field `..base` moved out can't be used again (E0382).
+#[test]
+fn struct_update_moves_the_fields() {
+    let errors = errors(
+        r#"
+struct S {
+    a: String,
+    b: String,
+}
+
+fn main() {
+    let s = S { a: String::from("a"), b: String::from("b") };
+    let t = S { a: String::from("x"), ..s };
+    println!("{} {} {}", t.a, s.a, s.b);
+}
+"#,
+    );
+    assert!(
+        errors.iter().any(|e| e.contains("moved value `s.b`")),
+        "{errors:#?}"
+    );
+}

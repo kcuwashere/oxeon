@@ -30,7 +30,26 @@ pub fn far(x: f32, y: f32) -> bool {
 }
 ```
 
-Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
+Struct update syntax fills the fields not written from another value, as in Rust: they're moved out of it (or copied), so what's left of it can still be used, and a temporary's unused fields are dropped.
+
+```oxeon,program
+#[derive(Debug, Default)]
+struct Config {
+    name: String,
+    retries: u32,
+    verbose: bool,
+}
+
+fn main() {
+    let base = Config { name: String::from("base"), ..Default::default() };
+    let loud = Config { verbose: true, ..base };
+    println!("{loud:?}");
+}
+```
+
+```text,output
+Config { name: "base", retries: 0, verbose: true }
+```
 
 `#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Clone)]` alone gives it `.clone()`, which copies what it holds too (a `Vec` field gets a copy of its own). `#[derive(PartialEq)]` lets `==` and `!=` compare it field by field, and `#[derive(PartialOrd)]` adds `<`, `<=`, `>` and `>=` (fields in order; an enum's variants in the order they're declared). `#[derive(Debug)]` lets logging macros print it with `{:?}` (and `{:#?}`, over several lines), structs and enums alike: `Move { x: 2, y: -1 }`, `Some(4)`. Comparing or cloning a type without the derive is an error (E0369, E0599). `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does.
 

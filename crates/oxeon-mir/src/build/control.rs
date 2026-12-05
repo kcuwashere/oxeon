@@ -183,6 +183,7 @@ impl Builder<'_> {
         });
         self.current = body_bb;
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
@@ -208,6 +209,7 @@ impl Builder<'_> {
         self.goto(header);
         self.current = header;
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
@@ -319,6 +321,7 @@ impl Builder<'_> {
         // What the pattern binds is the turn's own: dropped at its end (or
         // by `break` and `continue`), as in Rust.
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
@@ -418,6 +421,7 @@ impl Builder<'_> {
         let fail = self.new_block();
         self.cond_chain(cond, fail)?;
         self.loops.push(LoopScope {
+            block: false,
             depth,
             label: label.map(|l| l.name.clone()),
             break_to: exit,

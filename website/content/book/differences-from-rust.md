@@ -30,7 +30,6 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ## Structs and traits
 
-- **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **`Drop` runs as in Rust, with a gap.** A closure in a `Box<dyn Fn>` doesn't drop what it captured. Collections drop their elements, a `Box<dyn Trait>` its value, and a panic drops what the functions it leaves hold, as in Rust.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`), and `Ord` gives `max`, `min` and `clamp`.
 - **`impl Trait` works in arguments and returns** (`f: impl Fn(i32) -> i32`, `-> impl Iterator<Item = u32>`), as do blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types.

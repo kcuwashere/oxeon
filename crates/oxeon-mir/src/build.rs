@@ -428,6 +428,9 @@ struct LoopScope {
     /// How many drop scopes were open where the loop starts: `break` and
     /// `continue` drop what the scopes after them hold.
     depth: usize,
+    /// A labeled block (`'a: { .. }`), which only `break 'a` leaves: an
+    /// unlabeled `break` is the enclosing loop's.
+    block: bool,
 }
 
 struct Builder<'a> {

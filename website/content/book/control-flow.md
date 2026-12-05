@@ -117,4 +117,25 @@ fn main() {
 4 x 9
 ```
 
+A label on a block makes `break 'label value` leave the block early, with that value; reaching its end gives the block's own:
+
+```oxeon,program
+fn main() {
+    let words = ["pear", "fig", "banana"];
+    let first_long = 'find: {
+        for w in words {
+            if w.len() > 4 {
+                break 'find w;
+            }
+        }
+        "none"
+    };
+    println!("{first_long}");
+}
+```
+
+```text,output
+banana
+```
+
 `match`, which picks a branch by the shape of a value, gets its own chapter: [Enums and match](/book/enums-and-match/).

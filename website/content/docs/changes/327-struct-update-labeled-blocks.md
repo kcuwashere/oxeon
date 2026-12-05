@@ -1,0 +1,3 @@
+- Struct update syntax: `Config { verbose: true, ..base }` fills the other fields from `base`, moving them out of it (or copying them), as in Rust. What's left of `base` stays usable, and a temporary base's unused fields are dropped (`..Default::default()`, `..make()`).
+- Labeled blocks: `'find: { .. break 'find value; .. }` leaves the block early with a value. An unlabeled `break` inside one is the enclosing loop's.
+- The Bevy plugin compiles a mod on a thread of its own with a 64 MiB stack, as the `oxeon` command does: on a game's main thread (1 MiB on Windows) a debug build could overflow it.
