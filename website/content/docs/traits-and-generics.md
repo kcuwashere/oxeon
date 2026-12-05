@@ -126,6 +126,8 @@ pub fn sources() -> u32 {
 }
 ```
 
+A trait can declare constants too (`const SIDES: u32;`, or with a default: `const NAME: &str = "shape";`), which each impl sets; `Self::SIDES` in a default method and `T::SIDES` in generic code are the impl's for each type, as `<Sq as Shape>::SIDES` is.
+
 Inside generic code, `S::Item` is a type of its own: without a bound fixing it, using it as a `u32` is an error, as in Rust. Bounds can also go in a `where` clause, and a bound may name a parameter declared after it (`impl<F: Fn(i32) -> B, B>`).
 
 Structs and enums can hold associated types, as Rust's `Peekable` does: `struct Peek<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }`, or `enum Step<I: Iterator> { One(I::Item), Rest(I) }`. A parameter typed by one may come before the parameter that decides it: `fn prepend<I: Iterator>(first: I::Item, rest: I)` called as `prepend(4, v.into_iter())` takes `first`'s type from `rest`'s. An impl's parameter can be decided by a bound alone, as in Rust's `Copied`: in `impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Cp<I>`, `T` is what `I`'s items refer to.

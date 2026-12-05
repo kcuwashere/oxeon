@@ -1557,7 +1557,13 @@ impl Builder<'_> {
                 value: ConstValue::Unit,
             }));
         }
-        let Some(def) = self.path_def(path) else {
+        // `T::SIDES` for a type parameter `T: Shape`: the constant of `T`'s
+        // type in this instance, which the resolver can't know.
+        let def = match self.path_def(path) {
+            Some(def) => Some(def),
+            None => self.param_const(path),
+        };
+        let Some(def) = def else {
             if self.checking {
                 return self.opaque(std::iter::empty(), ty.clone());
             }
@@ -1581,6 +1587,9 @@ impl Builder<'_> {
                 Ok(Operand::Copy(place))
             }
             DefKind::Const | DefKind::AssocConst => {
+                // `Self::LEGS` (`T::LEGS`) with `const LEGS: u32;` in a trait:
+                // the impl's, for the type this instance has.
+                let def = self.impl_const(def, path).unwrap_or(def);
                 let value = *self
                     .consts
                     .get(&def)
@@ -1614,6 +1623,96 @@ impl Builder<'_> {
     /// The type of a method's `self` parameter.
     /// For a call of a trait's method, how many references its `Self` is
     /// (the call's first type argument): `t.q()` with `T = &i32` is 1.
+    /// `T::SIDES` for a type parameter `T`: the constant `SIDES` of `T`'s
+    /// type in this instance, its impl's or else its trait's default.
+    fn param_const(&self, path: &ast::Path) -> Option<DefId> {
+        let [first, second] = path.segments.as_slice() else {
+            return None;
+        };
+        let param = self.res.use_at(first.ident.span.start)?;
+        if self.res.def(param).kind != DefKind::GenericParam {
+            return None;
+        }
+        let owner = self.const_owner(self.subst.get(&param)?)?;
+        let name = &second.ident.name;
+        let own = self.res.defs.iter().position(|d| {
+            d.kind == DefKind::AssocConst && d.parent == Some(owner) && d.name == *name
+        });
+        if let Some(i) = own {
+            return Some(DefId(i as u32));
+        }
+        // The trait's default, for a trait the type implements.
+        self.res
+            .defs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.kind == DefKind::AssocConst && d.name == *name)
+            .map(|(i, d)| (DefId(i as u32), d.parent))
+            .find(|(def, tr)| {
+                tr.is_some_and(|tr| {
+                    self.res.def(tr).kind == DefKind::Trait
+                        && self
+                            .res
+                            .impls
+                            .iter()
+                            .any(|i| i.self_ty == Some(owner) && i.trait_ == Some(tr))
+                }) && self.consts.contains_key(def)
+            })
+            .map(|(def, _)| def)
+    }
+
+    /// The definition a type's associated items hang on: its struct or
+    /// enum, or its primitive type's.
+    fn const_owner(&self, ty: &Ty) -> Option<DefId> {
+        match ty {
+            Ty::Adt(d, _) => Some(*d),
+            t @ (Ty::Int(_) | Ty::Float(_) | Ty::Bool | Ty::Char) => {
+                let name = t.display(self.res);
+                self.res
+                    .defs
+                    .iter()
+                    .position(|d| d.kind == DefKind::Primitive && d.name == name)
+                    .map(|i| DefId(i as u32))
+            }
+            _ => None,
+        }
+    }
+
+    /// A trait's associated constant named by `path` (`Self::LEGS`,
+    /// `T::LEGS`) in generic code: the constant of the same name in the impl
+    /// for the type `Self` (or `T`) is in this instance, if it has one.
+    fn impl_const(&self, decl: DefId, path: &ast::Path) -> Option<DefId> {
+        let tr = self.res.def(decl).parent?;
+        if self.res.def(tr).kind != DefKind::Trait {
+            return None;
+        }
+        // `<Sq as Shape>::SIDES`: the type written; `Self::SIDES`, `T::SIDES`:
+        // the parameter's type in this instance.
+        let ty = match &path.qself {
+            Some(q) => crate::adt::lower_ty(q, self.res).subst(&self.subst),
+            None => {
+                let [first, _] = path.segments.as_slice() else {
+                    return None;
+                };
+                let param = if first.ident.name == "Self" {
+                    tr
+                } else {
+                    self.res.use_at(first.ident.span.start)?
+                };
+                self.subst.get(&param)?.clone()
+            }
+        };
+        let owner = self.const_owner(&ty)?;
+        let name = &self.res.def(decl).name;
+        self.res
+            .defs
+            .iter()
+            .position(|d| {
+                d.kind == DefKind::AssocConst && d.parent == Some(owner) && d.name == *name
+            })
+            .map(|i| DefId(i as u32))
+    }
+
     fn trait_self_refs(&self, method: DefId, call: oxeon_diagnostics::Span) -> usize {
         let in_trait = self
             .res

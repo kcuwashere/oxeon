@@ -403,6 +403,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
         {
             return Ty::Int(int);
         }
+        // `T::SIDES` for `T: Shape` with `const SIDES: u32;`: the constant's
+        // type, from the trait (which constant is each instance's).
+        if let [first, name] = path.segments.as_slice()
+            && self.t.path_def(path).is_none()
+            && let Some(p) = self.t.res.use_at(first.ident.span.start)
+            && self.t.res.def(p).kind == DefKind::GenericParam
+            && let Some(c) = self.t.bounds_of(&Ty::Param(p)).into_iter().find_map(|tr| {
+                self.t.res.defs.iter().position(|d| {
+                    d.kind == DefKind::AssocConst
+                        && d.parent == Some(tr)
+                        && d.name == name.ident.name
+                })
+            })
+            && let Some((ty, _)) = self.t.consts.get(&DefId(c as u32))
+        {
+            return self.t.lower(ty, &Ty::Param(p), &HashSet::default());
+        }
         let Some(def) = self.t.path_def(path) else {
             return Ty::Unknown;
         };

@@ -537,3 +537,55 @@ fn main() {
         ["no method named `max` found for `N`"]
     );
 }
+
+/// A trait's associated constants in generic code: `Self::SIDES` in a
+/// default method and `T::SIDES` in a generic function are the impl's for
+/// each type, a default (`const NAME: &str = "shape";`) when the impl has
+/// none, and `<Sq as Shape>::SIDES`. An impl leaving out a trait argument
+/// that defaults to `Self` (`impl Sum for Pts`) is `Sum<Pts>`.
+#[test]
+fn trait_constants_and_default_trait_arguments() {
+    let out = run(r#"
+use std::iter::Sum;
+
+trait Shape {
+    const SIDES: u32;
+    const NAME: &'static str = "shape";
+    fn describe(&self) -> String {
+        format!("{} with {} sides", Self::NAME, Self::SIDES)
+    }
+}
+struct Tri;
+struct Sq;
+impl Shape for Tri {
+    const SIDES: u32 = 3;
+}
+impl Shape for Sq {
+    const SIDES: u32 = 4;
+    const NAME: &'static str = "square";
+}
+
+fn total_sides<A: Shape, B: Shape>() -> u32 {
+    A::SIDES + B::SIDES
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Pts(u32);
+impl Sum for Pts {
+    fn sum<I: Iterator<Item = Pts>>(it: I) -> Pts {
+        Pts(it.map(|p| p.0).sum())
+    }
+}
+
+fn main() {
+    println!("{} | {}", Tri.describe(), Sq.describe());
+    println!("{} {}", total_sides::<Tri, Sq>(), <Sq as Shape>::SIDES);
+    let p: Pts = vec![Pts(2), Pts(5)].into_iter().sum();
+    println!("{p:?}");
+}
+"#);
+    assert_eq!(
+        out,
+        "shape with 3 sides | square with 4 sides\n7 4\nPts(7)\n"
+    );
+}
