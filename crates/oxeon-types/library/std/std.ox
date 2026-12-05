@@ -1054,7 +1054,8 @@ pub mod std {
         /// `pairs.collect::<HashMap<_, _>>()`: a later pair's value
         /// replaces an earlier one's with the same key.
         impl<K, V> crate::FromIterator<(K, V)> for HashMap<K, V> {
-            fn from_iter<I: crate::Iterator<Item = (K, V)>>(mut iter: I) -> HashMap<K, V> {
+            fn from_iter<I: crate::IntoIterator<Item = (K, V)>>(iter: I) -> HashMap<K, V> {
+                let mut iter = iter.into_iter();
                 let mut map = HashMap::new();
                 while let Some((k, v)) = iter.next() {
                     map.insert(k, v);
@@ -1064,7 +1065,8 @@ pub mod std {
         }
 
         impl<T> crate::FromIterator<T> for HashSet<T> {
-            fn from_iter<I: crate::Iterator<Item = T>>(mut iter: I) -> HashSet<T> {
+            fn from_iter<I: crate::IntoIterator<Item = T>>(iter: I) -> HashSet<T> {
+                let mut iter = iter.into_iter();
                 let mut set = HashSet::new();
                 while let Some(x) = iter.next() {
                     set.insert(x);
@@ -1210,7 +1212,8 @@ pub mod std {
         }
 
         impl<T> crate::FromIterator<T> for VecDeque<T> {
-            fn from_iter<I: crate::Iterator<Item = T>>(iter: I) -> VecDeque<T> {
+            fn from_iter<I: crate::IntoIterator<Item = T>>(iter: I) -> VecDeque<T> {
+                let mut iter = iter.into_iter();
                 VecDeque { items: crate::Vec::from_iter(iter) }
             }
         }
@@ -1315,7 +1318,8 @@ pub mod std {
         }
 
         impl<T: Ord> crate::FromIterator<T> for BinaryHeap<T> {
-            fn from_iter<I: crate::Iterator<Item = T>>(mut iter: I) -> BinaryHeap<T> {
+            fn from_iter<I: crate::IntoIterator<Item = T>>(iter: I) -> BinaryHeap<T> {
+                let mut iter = iter.into_iter();
                 let mut h = BinaryHeap::new();
                 while let Some(x) = iter.next() {
                     h.push(x);
@@ -1659,7 +1663,8 @@ pub mod std {
         }
 
         impl<K: Ord, V> crate::FromIterator<(K, V)> for BTreeMap<K, V> {
-            fn from_iter<I: crate::Iterator<Item = (K, V)>>(mut iter: I) -> BTreeMap<K, V> {
+            fn from_iter<I: crate::IntoIterator<Item = (K, V)>>(iter: I) -> BTreeMap<K, V> {
+                let mut iter = iter.into_iter();
                 let mut m = BTreeMap::new();
                 while let Some((k, v)) = iter.next() {
                     m.insert(k, v);
@@ -1789,7 +1794,8 @@ pub mod std {
         }
 
         impl<T: Ord> crate::FromIterator<T> for BTreeSet<T> {
-            fn from_iter<I: crate::Iterator<Item = T>>(mut iter: I) -> BTreeSet<T> {
+            fn from_iter<I: crate::IntoIterator<Item = T>>(iter: I) -> BTreeSet<T> {
+                let mut iter = iter.into_iter();
                 let mut s = BTreeSet::new();
                 while let Some(x) = iter.next() {
                     s.insert(x);

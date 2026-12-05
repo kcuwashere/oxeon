@@ -269,6 +269,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     .get(i)
                     .filter(|s| ours && s.start < self.t.own_len)
                     .map(|s| (*s, "the parameter's type".to_owned()));
+                t = self.array_as_into_iterator(def, raw_params.get(i + skip), t, arg.span);
                 if !ours {
                     t = self.array_as_bounded_slice(def, raw_params.get(i + skip), t, arg.span);
                 }
@@ -571,6 +572,49 @@ impl<'t, 'a> FnCx<'t, 'a> {
             span: p.span,
         };
         Some(self.lower(&ty))
+    }
+
+    /// An array given for a type parameter bounded by `IntoIterator`
+    /// (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`): Rust's
+    /// library implements it for arrays of every length, which Oxeon's
+    /// can't say. By value, a `Vec` of its elements (moved); by reference,
+    /// the slice. Either gives the same items.
+    #[inline(never)]
+    fn array_as_into_iterator(
+        &mut self,
+        def: DefId,
+        param: Option<&Ty>,
+        arg: Ty,
+        span: Span,
+    ) -> Ty {
+        let Some(Ty::Param(g)) = param else {
+            return arg;
+        };
+        let into_iterator = self
+            .bounds_for(def, *g)
+            .into_iter()
+            .any(|tr| self.t.res.def(tr).name == "IntoIterator");
+        if !into_iterator {
+            return arg;
+        }
+        match self.deep(&arg) {
+            Ty::Array(elem, _) => match self.t.vec_def {
+                Some(v) => {
+                    self.array_into_vec.push(span);
+                    Ty::Adt(v, vec![*elem])
+                }
+                None => arg,
+            },
+            Ty::Ref(m, inner) => match *inner {
+                Ty::Array(elem, _) => {
+                    let slice = Ty::Ref(m, Box::new(Ty::Slice(elem)));
+                    self.coerce(&arg, &slice, span);
+                    slice
+                }
+                _ => arg,
+            },
+            _ => arg,
+        }
     }
 
     /// `fs::write(path, b"ab")`: a `&[T; N]` given for a library

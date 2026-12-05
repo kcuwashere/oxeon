@@ -329,7 +329,8 @@ impl Add<&str> for String {
 
 /// `chars.collect::<String>()`
 impl FromIterator<char> for String {
-    fn from_iter<I: Iterator<Item = char>>(mut iter: I) -> String {
+    fn from_iter<I: IntoIterator<Item = char>>(iter: I) -> String {
+        let mut iter = iter.into_iter();
         let mut s = String::new();
         while let Some(c) = iter.next() {
             s.push(c);
@@ -340,7 +341,8 @@ impl FromIterator<char> for String {
 
 /// `chars.iter().collect::<String>()`: references to characters.
 impl<'a> FromIterator<&'a char> for String {
-    fn from_iter<I: Iterator<Item = &'a char>>(mut iter: I) -> String {
+    fn from_iter<I: IntoIterator<Item = &'a char>>(iter: I) -> String {
+        let mut iter = iter.into_iter();
         let mut s = String::new();
         while let Some(c) = iter.next() {
             s.push(*c);
@@ -351,7 +353,8 @@ impl<'a> FromIterator<&'a char> for String {
 
 /// `words.collect::<String>()`: the pieces of text joined.
 impl<'a> FromIterator<&'a str> for String {
-    fn from_iter<I: Iterator<Item = &'a str>>(mut iter: I) -> String {
+    fn from_iter<I: IntoIterator<Item = &'a str>>(iter: I) -> String {
+        let mut iter = iter.into_iter();
         let mut s = String::new();
         while let Some(t) = iter.next() {
             s.push_str(t);
@@ -361,7 +364,8 @@ impl<'a> FromIterator<&'a str> for String {
 }
 
 impl FromIterator<String> for String {
-    fn from_iter<I: Iterator<Item = String>>(mut iter: I) -> String {
+    fn from_iter<I: IntoIterator<Item = String>>(iter: I) -> String {
+        let mut iter = iter.into_iter();
         let mut s = String::new();
         while let Some(t) = iter.next() {
             s.push_str(t.as_str());

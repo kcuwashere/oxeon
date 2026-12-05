@@ -345,3 +345,68 @@ fn main() {
         "[1, 2, 3, 4, 5, 6, 7, 9, 10, 9, 10, 18, 20]\n[\"x\", \"y\"]\n[1, 2]\n[1, 2] 2 {1, 2} Some(2)\n4\n"
     );
 }
+
+/// Arrays where an `IntoIterator` goes in generic code: `summarize([1, 2])`,
+/// `total(&[4, 5])`, `v.extend(&[..])`, `.chain([..])`, `.zip([..])`, and
+/// `HashSet::from_iter([..])` (whose `from_iter` takes an `IntoIterator`,
+/// as Rust's).
+#[test]
+fn arrays_are_into_iterators_in_generic_code() {
+    let out = run(r#"
+use std::collections::{BTreeSet, HashSet};
+use std::fmt::Display;
+
+fn summarize<T: Display, I: IntoIterator<Item = T>>(items: I) -> String {
+    items.into_iter().map(|t| t.to_string()).collect::<Vec<_>>().join("+")
+}
+
+fn total<'a, I: IntoIterator<Item = &'a i32>>(items: I) -> i32 {
+    items.into_iter().sum()
+}
+
+fn main() {
+    println!("{} {}", summarize([1, 2, 3]), summarize(["a", "b"]));
+    println!("{}", total(&[4, 5]));
+    let mut v = vec![1.5];
+    v.extend(&[2.5, 3.5]);
+    v.extend([4.5]);
+    println!("{v:?}");
+    let chained: Vec<i32> = (1..3).chain([10, 20]).collect();
+    let zipped: Vec<(char, u8)> = "ab".chars().zip([7, 8]).collect();
+    println!("{chained:?} {zipped:?}");
+    let set: HashSet<i32> = HashSet::from_iter([3, 1, 3]);
+    let tree: BTreeSet<&str> = ["b", "a"].into_iter().collect();
+    let mut sorted: Vec<_> = set.into_iter().collect();
+    sorted.sort();
+    println!("{sorted:?} {tree:?}");
+    let words: Vec<String> = ["x", "y"].iter().map(|s| s.to_uppercase()).collect();
+    let flat: Vec<i32> = [vec![1, 2], vec![3, 4]].into_iter().flatten().collect();
+    println!("{words:?} {flat:?}");
+}
+"#);
+    assert_eq!(
+        out,
+        "1+2+3 a+b\n9\n[1.5, 2.5, 3.5, 4.5]\n[1, 2, 10, 20] [('a', 7), ('b', 8)]\n[1, 3] {\"a\", \"b\"}\n[\"X\", \"Y\"] [1, 2, 3, 4]\n"
+    );
+}
+
+/// A slice's iterator returned from where it was made (`s.into_iter()` in
+/// generic code, `fn evens(v: &[i32]) -> StepBy<slice::Iter<i32>>`) and
+/// used up there by `sum`, `last` and `max`: it pointed at a view of the
+/// slice made in the frame it left (`sum` gave 4, `last` 0).
+#[test]
+fn slice_iterators_outlive_the_call_that_made_them() {
+    let out = run(r#"
+fn sum_<'a, I: IntoIterator<Item = &'a i32>>(i: I) -> i32 { i.into_iter().sum() }
+fn last_<'a, I: IntoIterator<Item = &'a i32>>(i: I) -> i32 { *i.into_iter().last().unwrap() }
+fn max_<'a, I: IntoIterator<Item = &'a i32>>(i: I) -> i32 { *i.into_iter().max().unwrap() }
+fn evens(v: &[i32]) -> std::iter::StepBy<std::slice::Iter<'_, i32>> { v.iter().step_by(2) }
+
+fn main() {
+    let s: &[i32] = &[4, 5, 6];
+    println!("{} {} {}", sum_(s), last_(s), max_(s));
+    println!("{:?}", evens(&[1, 2, 3, 4, 5]).map(|x| x * 10).collect::<Vec<_>>());
+}
+"#);
+    assert_eq!(out, "15 6 6\n[10, 30, 50]\n");
+}

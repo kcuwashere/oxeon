@@ -583,6 +583,9 @@ pub struct TypeckResults {
     /// The types of a function's parameters that are patterns (`(x, y):
     /// (usize, usize)`), by the pattern's span.
     pub param_types: HashMap<Span, Ty>,
+    /// The structs and enums with a lifetime parameter (`Iter<'a, T>`):
+    /// they may hold a borrow, whatever their fields are.
+    pub adt_lifetimes: HashSet<DefId>,
     /// `a == b` and `a != b` that call an `eq` of `a`'s type, by the
     /// expression's span: an `impl PartialEq<B> for A` (`os_str == "txt"`),
     /// or the one of several that takes `a`'s own type. It takes `&a` and
@@ -756,6 +759,7 @@ fn check_bodies(
         result_via: tables.result_via.clone(),
         store_via: tables.store_via.clone(),
         stores_into: tables.stores_into.clone(),
+        adt_lifetimes: tables.adt_lifetimes.clone(),
         all_checked: own_len.is_none(),
         ..TypeckResults::default()
     };
