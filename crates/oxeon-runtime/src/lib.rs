@@ -27,10 +27,13 @@ pub use native::{LoadedModule, ModInstance, Runtime};
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 pub use threads::ThreadFailure;
 
+// (Natively only its tests: Wasmtime's WASI is the operating system there.)
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser_os;
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
-pub use web::{LoadedModule, ModInstance, Runtime};
+pub use web::{LoadedModule, ModInstance, OutputSink, Runtime};
 
 /// The exported `i64` global a metered module counts its fuel down in. It
 /// traps when the count goes below zero.
@@ -321,7 +324,6 @@ pub struct DirGrant {
     pub write: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// What a WASI function needs: the grant's name, whether it's granted, and
 /// what in Oxeon uses it. `None` for what every program has (output,
 /// arguments, the variables it was given, and files in the directories it
@@ -378,7 +380,6 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 /// Checks a module's WASI imports: refused for a mod (`grants` is `None`),
 /// checked against a program's grants.
 pub(crate) fn check_wasi<'a>(

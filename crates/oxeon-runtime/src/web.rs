@@ -2,6 +2,11 @@
 //! `js-sys`. Browsers have no fuel, so only metered modules are accepted
 //! (Oxeon's code generation meters every module, see [`FUEL_GLOBAL`]), and
 //! a module's memory must declare a maximum within the limit.
+//!
+//! Programs get the operating system the browser can give
+//! ([`crate::browser_os`]): output, the clocks, their arguments and
+//! variables, and in-memory directories. The network and threads are
+//! refused when they load.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -11,7 +16,15 @@ use js_sys::{Array, Function, Object, Reflect, Uint8Array, WebAssembly};
 use wasm_bindgen::closure::Closure;
 use wasm_bindgen::{JsCast, JsValue};
 
-use crate::{FUEL_GLOBAL, HostCall, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind};
+use crate::browser_os::{BrowserOs, Memory};
+use crate::{
+    FUEL_GLOBAL, HostCall, OsGrants, PROVISIONAL, RuntimeConfig, RuntimeError, Value, ValueKind,
+};
+
+/// Where a program's standard output and error go
+/// ([`ModInstance::set_output_sink`]): the descriptor (1 or 2) and the
+/// bytes written.
+pub type OutputSink = Box<dyn FnMut(u32, &[u8])>;
 
 /// The browser compiles modules itself; this only holds the policy.
 #[derive(Clone)]
@@ -32,6 +45,25 @@ impl Runtime {
     /// Checks a WebAssembly binary against the sandbox's rules and compiles
     /// it.
     pub fn load(&self, wasm: &[u8]) -> Result<LoadedModule, RuntimeError> {
+        self.load_with(wasm, None)
+    }
+
+    /// Loads a program, whose use of the operating system is checked
+    /// against `grants` (as natively), and refused where the browser can't
+    /// give it: the network, threads, and WASI functions the shim lacks.
+    pub fn load_program(
+        &self,
+        wasm: &[u8],
+        grants: &OsGrants,
+    ) -> Result<LoadedModule, RuntimeError> {
+        self.load_with(wasm, Some(grants))
+    }
+
+    fn load_with(
+        &self,
+        wasm: &[u8],
+        grants: Option<&OsGrants>,
+    ) -> Result<LoadedModule, RuntimeError> {
         let info = ModuleInfo::read(wasm).map_err(RuntimeError::Compile)?;
         if info.threads {
             return Err(RuntimeError::Denied(
@@ -43,6 +75,10 @@ impl Runtime {
         self.config
             .capabilities
             .check(info.imports.iter().map(String::as_str))?;
+        crate::check_wasi(info.os.iter().map(String::as_str), grants)?;
+        if grants.is_some() {
+            browser_refusals(&info.os)?;
+        }
         if !info.metered {
             return Err(RuntimeError::Compile(format!(
                 "the module isn't metered (it exports no `{FUEL_GLOBAL}` global), so it could run forever"
@@ -72,13 +108,41 @@ impl Runtime {
 
     /// Creates an isolated instance with its own memory and fuel budget.
     pub fn instantiate(&self, module: &LoadedModule) -> Result<ModInstance, RuntimeError> {
+        self.instantiate_with(module, None)
+    }
+
+    /// An instance of a program (from [`Runtime::load_program`]), with
+    /// the operating system `grants` allow, as the browser has it: output
+    /// to the console (or [`ModInstance::set_output_sink`]), the clocks,
+    /// the arguments and variables, and each directory granted as an
+    /// in-memory one, empty at the start. Its input is empty.
+    pub fn instantiate_program(
+        &self,
+        module: &LoadedModule,
+        grants: &OsGrants,
+    ) -> Result<ModInstance, RuntimeError> {
+        self.instantiate_with(module, Some(BrowserOs::new(grants)))
+    }
+
+    fn instantiate_with(
+        &self,
+        module: &LoadedModule,
+        os: Option<BrowserOs>,
+    ) -> Result<ModInstance, RuntimeError> {
+        let has_os = os.is_some();
         let state = Rc::new(RefCell::new(HostState {
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
             recorded: crate::Recorded::new(&self.config),
+            os,
             ..HostState::default()
         }));
-        let (imports, closures) = host_functions(&state);
+        let (imports, mut closures) = host_functions(&state);
+        if has_os {
+            let wasi = wasi_functions(&state, &mut closures)?;
+            Reflect::set(&imports, &crate::WASI_MODULE.into(), &wasi)
+                .expect("setting a property on a new object");
+        }
         let instance = WebAssembly::Instance::new(&module.module, &imports)
             .map_err(|e| RuntimeError::Instantiate(message(&e)))?;
         let exports = instance.exports();
@@ -127,6 +191,9 @@ struct ModuleInfo {
     memory_max: Option<u64>,
     /// The names of the host functions it imports from `oxeon`.
     imports: Vec<String>,
+    /// What it imports of the operating system: WASI's functions by name,
+    /// the network's and threads' as `module/name`.
+    os: Vec<String>,
     /// Whether it imports a memory its threads share (`std::thread`).
     threads: bool,
 }
@@ -159,8 +226,13 @@ impl ModuleInfo {
                 Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {
                         let import = import.map_err(|e| e.to_string())?;
-                        if import.module == "oxeon" {
-                            info.imports.push(import.name.to_owned());
+                        match import.module {
+                            "oxeon" => info.imports.push(import.name.to_owned()),
+                            crate::WASI_MODULE => info.os.push(import.name.to_owned()),
+                            crate::NET_MODULE | crate::THREAD_MODULE => {
+                                info.os.push(format!("{}/{}", import.module, import.name));
+                            }
+                            _ => {}
                         }
                         if import.module == "env" && import.name == "memory" {
                             info.threads = true;
@@ -275,6 +347,7 @@ impl ModInstance {
         let js_args: Array = args.iter().map(|a| to_js(*a)).collect();
         let stack = self.global_i32(crate::STACK_GLOBAL);
         let result = func.apply(&JsValue::NULL, &js_args);
+        flush_console(&mut self.state.borrow_mut(), true);
         // A trap leaves the stack where it was: back to where the call
         // started, for the next call.
         let overflowed = result.is_err()
@@ -423,6 +496,13 @@ impl ModInstance {
         std::mem::take(&mut state.calls)
     }
 
+    /// Sends a program's standard output and error (what it writes with
+    /// `std::io::stdout()` and `stderr()`) to `sink` as they're written,
+    /// instead of the console; `None` sends them to the console again.
+    pub fn set_output_sink(&mut self, sink: Option<OutputSink>) {
+        self.state.borrow_mut().output_sink = sink;
+    }
+
     /// Sends logged messages to `sink` as they're logged, instead of
     /// recording them as [`HostCall::Log`]s; `None` records them again.
     /// Panics are still recorded.
@@ -514,6 +594,13 @@ struct HostState {
     fuel: Option<WebAssembly::Global>,
     /// What the call has recorded so far, against its limits.
     recorded: crate::Recorded,
+    /// A program's operating system; `None` for a mod.
+    os: Option<BrowserOs>,
+    /// Where a program's output goes, if not to the console.
+    output_sink: Option<OutputSink>,
+    /// Output to the console not yet ended by a line break: standard
+    /// output's, then error's.
+    console: [Vec<u8>; 2],
 }
 
 impl HostState {
@@ -992,4 +1079,351 @@ fn panic_trap(message: &str) -> bool {
     ]
     .iter()
     .any(|m| text.contains(m))
+}
+
+/// What the browser can't give a program that imports it (`os`, as
+/// [`ModuleInfo`] lists it), checked after its grants.
+fn browser_refusals(os: &[String]) -> Result<(), RuntimeError> {
+    for name in os {
+        let (what, import) = match name.split_once('/') {
+            Some((crate::NET_MODULE, f)) => ("`std::net`", format!("{}.{f}", crate::NET_MODULE)),
+            Some((module, f)) => ("`std::thread`", format!("{module}.{f}")),
+            None if crate::browser_os::FUNCTIONS.contains(&name.as_str()) => continue,
+            None => (
+                "part of the operating system",
+                format!("{}.{name}", crate::WASI_MODULE),
+            ),
+        };
+        return Err(RuntimeError::Denied(format!(
+            "the program uses {what} (`{import}`), which the browser can't give it; \
+             run it with `oxeon run` instead"
+        )));
+    }
+    Ok(())
+}
+
+/// A module's memory, for [`BrowserOs`].
+struct JsMemory<'a>(&'a WebAssembly::Memory);
+
+impl Memory for JsMemory<'_> {
+    fn read(&self, ptr: u32, len: u32) -> Option<Vec<u8>> {
+        let end = ptr.checked_add(len)?;
+        if end > byte_len(self.0) {
+            return None;
+        }
+        let mut bytes = vec![0; len as usize];
+        Uint8Array::new(&self.0.buffer())
+            .subarray(ptr, end)
+            .copy_to(&mut bytes);
+        Some(bytes)
+    }
+
+    fn write(&mut self, ptr: u32, bytes: &[u8]) -> bool {
+        let Some(end) = ptr.checked_add(bytes.len() as u32) else {
+            return false;
+        };
+        if end > byte_len(self.0) {
+            return false;
+        }
+        Uint8Array::new(&self.0.buffer())
+            .subarray(ptr, end)
+            .copy_from(bytes);
+        true
+    }
+}
+
+/// Runs `f` with the program's operating system and memory: WASI's
+/// `EBADF` if it has neither (a mod; it's refused before this).
+fn with_os(
+    s: &Rc<RefCell<HostState>>,
+    f: impl FnOnce(&mut BrowserOs, &mut JsMemory<'_>, &mut dyn FnMut(u32, &[u8])) -> i32,
+) -> i32 {
+    let mut state = s.borrow_mut();
+    let state = &mut *state;
+    let (Some(os), Some(memory)) = (state.os.as_mut(), state.memory.clone()) else {
+        return crate::browser_os::errno::BADF;
+    };
+    let sink = &mut state.output_sink;
+    let console = &mut state.console;
+    let mut out = |fd: u32, bytes: &[u8]| match sink {
+        Some(sink) => sink(fd, bytes),
+        None => {
+            let buf = &mut console[if fd == 2 { 1 } else { 0 }];
+            buf.extend_from_slice(bytes);
+        }
+    };
+    let errno = f(os, &mut JsMemory(&memory), &mut out);
+    flush_console(state, false);
+    errno
+}
+
+/// Sends the console's whole lines (all of it, when the call has
+/// `ended`) to `console.log` and `console.error`.
+fn flush_console(state: &mut HostState, ended: bool) {
+    for (i, buf) in state.console.iter_mut().enumerate() {
+        let upto = if ended {
+            buf.len()
+        } else {
+            buf.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1)
+        };
+        if upto == 0 {
+            continue;
+        }
+        let text: Vec<u8> = buf.drain(..upto).collect();
+        let text = String::from_utf8_lossy(&text);
+        for line in text.strip_suffix('\n').unwrap_or(&text).split('\n') {
+            let line = JsValue::from(line);
+            if i == 0 {
+                web_sys_console(&line, false);
+            } else {
+                web_sys_console(&line, true);
+            }
+        }
+    }
+}
+
+/// `console.log(line)` or `console.error(line)`, where there's a console.
+fn web_sys_console(line: &JsValue, error: bool) {
+    let Ok(console) = Reflect::get(&js_sys::global(), &"console".into()) else {
+        return;
+    };
+    let name = if error { "error" } else { "log" };
+    if let Ok(f) = Reflect::get(&console, &name.into())
+        && let Ok(f) = f.dyn_into::<Function>()
+    {
+        let _ = f.call1(&console, line);
+    }
+}
+
+/// The time on WASI's clock `id`, in nanoseconds: the realtime clock (0)
+/// from `Date.now()`, the others from `performance.now()`, which never
+/// goes back.
+fn clock_now(id: u32) -> u64 {
+    let ms = if id == 0 {
+        js_sys::Date::now()
+    } else {
+        Reflect::get(&js_sys::global(), &"performance".into())
+            .ok()
+            .and_then(|p| {
+                let now: Function = Reflect::get(&p, &"now".into()).ok()?.dyn_into().ok()?;
+                now.call0(&p).ok()?.as_f64()
+            })
+            .unwrap_or_else(js_sys::Date::now)
+    };
+    (ms * 1_000_000.0) as u64
+}
+
+/// The `wasi_snapshot_preview1` module a program imports, over its
+/// [`BrowserOs`]. (`std::thread::sleep` waits by looking at the clock:
+/// programs run in a worker, where nothing else waits on it.)
+fn wasi_functions(
+    state: &Rc<RefCell<HostState>>,
+    closures: &mut Vec<JsValue>,
+) -> Result<Object, RuntimeError> {
+    let wasi = Object::new();
+    let mut add = |name: &str, f: JsValue| {
+        Reflect::set(&wasi, &name.into(), &f).expect("setting a property on a new object");
+        closures.push(f);
+    };
+    let s = state.clone();
+    add(
+        "args_sizes_get",
+        Closure::<dyn FnMut(u32, u32) -> i32>::new(move |count, size| {
+            with_os(&s, |os, mem, _| os.args_sizes_get(mem, count, size))
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "args_get",
+        Closure::<dyn FnMut(u32, u32) -> i32>::new(move |ptrs, buf| {
+            with_os(&s, |os, mem, _| os.args_get(mem, ptrs, buf))
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "environ_sizes_get",
+        Closure::<dyn FnMut(u32, u32) -> i32>::new(move |count, size| {
+            with_os(&s, |os, mem, _| os.environ_sizes_get(mem, count, size))
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "environ_get",
+        Closure::<dyn FnMut(u32, u32) -> i32>::new(move |ptrs, buf| {
+            with_os(&s, |os, mem, _| os.environ_get(mem, ptrs, buf))
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "fd_write",
+        Closure::<dyn FnMut(u32, u32, u32, u32) -> i32>::new(move |fd, iovs, len, written| {
+            with_os(&s, |os, mem, out| {
+                os.fd_write(mem, fd, iovs, len, written, out)
+            })
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "fd_read",
+        Closure::<dyn FnMut(u32, u32, u32, u32) -> i32>::new(move |fd, iovs, len, read| {
+            with_os(&s, |os, mem, _| os.fd_read(mem, fd, iovs, len, read))
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "fd_close",
+        Closure::<dyn FnMut(u32) -> i32>::new(move |fd| with_os(&s, |os, _, _| os.fd_close(fd)))
+            .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "clock_time_get",
+        Closure::<dyn FnMut(u32, u64, u32) -> i32>::new(move |id, _precision, time| {
+            with_os(&s, |_, mem, _| {
+                if mem.write(time, &clock_now(id).to_le_bytes()) {
+                    crate::browser_os::errno::SUCCESS
+                } else {
+                    crate::browser_os::errno::FAULT
+                }
+            })
+        })
+        .into_js_value(),
+    );
+    add(
+        "sched_yield",
+        Closure::<dyn FnMut() -> i32>::new(|| 0).into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "poll_oneoff",
+        Closure::<dyn FnMut(u32, u32, u32, u32) -> i32>::new(
+            move |subs, events, count, written| {
+                with_os(&s, |os, mem, _| {
+                    os.poll_oneoff(
+                        mem,
+                        subs,
+                        events,
+                        count,
+                        written,
+                        &mut clock_now,
+                        &mut |id, at| {
+                            while clock_now(id) < at {}
+                        },
+                    )
+                })
+            },
+        )
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "fd_prestat_get",
+        Closure::<dyn FnMut(u32, u32) -> i32>::new(move |fd, buf| {
+            with_os(&s, |os, mem, _| os.fd_prestat_get(mem, fd, buf))
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "fd_prestat_dir_name",
+        Closure::<dyn FnMut(u32, u32, u32) -> i32>::new(move |fd, ptr, len| {
+            with_os(&s, |os, mem, _| os.fd_prestat_dir_name(mem, fd, ptr, len))
+        })
+        .into_js_value(),
+    );
+    // Nine arguments: through a module that drops one (see
+    // `PATH_OPEN_ADAPTER`).
+    let s = state.clone();
+    let open = Closure::<dyn FnMut(u32, u32, u32, u32, u32, u64, u32, u32) -> i32>::new(
+        move |dirfd, _dirflags, ptr, len, oflags, rights, fdflags, out| {
+            with_os(&s, |os, mem, _| {
+                os.path_open(mem, dirfd, ptr, len, oflags, rights, fdflags, out)
+            })
+        },
+    )
+    .into_js_value();
+    let adapter_imports = Object::new();
+    let h = Object::new();
+    Reflect::set(&h, &"f".into(), &open).expect("setting a property on a new object");
+    Reflect::set(&adapter_imports, &"h".into(), &h).expect("setting a property on a new object");
+    let adapter =
+        WebAssembly::Module::new(&Uint8Array::from(crate::browser_os::PATH_OPEN_ADAPTER).into())
+            .and_then(|m| WebAssembly::Instance::new(&m, &adapter_imports))
+            .map_err(|e| RuntimeError::Instantiate(message(&e)))?;
+    let path_open = Reflect::get(&adapter.exports(), &"f".into())
+        .map_err(|e| RuntimeError::Instantiate(message(&e)))?;
+    add("path_open", path_open);
+    let s = state.clone();
+    add(
+        "fd_readdir",
+        Closure::<dyn FnMut(u32, u32, u32, u64, u32) -> i32>::new(
+            move |fd, buf, len, cookie, used| {
+                with_os(&s, |os, mem, _| {
+                    os.fd_readdir(mem, fd, buf, len, cookie, used)
+                })
+            },
+        )
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "path_create_directory",
+        Closure::<dyn FnMut(u32, u32, u32) -> i32>::new(move |dirfd, ptr, len| {
+            with_os(&s, |os, mem, _| {
+                os.path_create_directory(mem, dirfd, ptr, len)
+            })
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "path_remove_directory",
+        Closure::<dyn FnMut(u32, u32, u32) -> i32>::new(move |dirfd, ptr, len| {
+            with_os(&s, |os, mem, _| {
+                os.path_remove_directory(mem, dirfd, ptr, len)
+            })
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "path_unlink_file",
+        Closure::<dyn FnMut(u32, u32, u32) -> i32>::new(move |dirfd, ptr, len| {
+            with_os(&s, |os, mem, _| os.path_unlink_file(mem, dirfd, ptr, len))
+        })
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "path_rename",
+        Closure::<dyn FnMut(u32, u32, u32, u32, u32, u32) -> i32>::new(
+            move |from_fd, from_ptr, from_len, to_fd, to_ptr, to_len| {
+                with_os(&s, |os, mem, _| {
+                    os.path_rename(mem, from_fd, from_ptr, from_len, to_fd, to_ptr, to_len)
+                })
+            },
+        )
+        .into_js_value(),
+    );
+    let s = state.clone();
+    add(
+        "path_filestat_get",
+        Closure::<dyn FnMut(u32, u32, u32, u32, u32) -> i32>::new(
+            move |dirfd, _flags, ptr, len, buf| {
+                with_os(&s, |os, mem, _| {
+                    os.path_filestat_get(mem, dirfd, ptr, len, buf)
+                })
+            },
+        )
+        .into_js_value(),
+    );
+    // (The closure the adapter calls lives as long as the instance too.)
+    closures.push(open);
+    Ok(wasi)
 }
