@@ -61,7 +61,7 @@ use layout::{Class, LayoutCx};
 use oxeon_diagnostics::Diagnostic;
 use oxeon_mir::adt::lower_ty;
 use oxeon_mir::build::def_named;
-use oxeon_syntax::ast::{self, ExprKind, PatKind};
+use oxeon_syntax::ast::{self, ExprKind};
 use oxeon_types::{DefId, DefKind, FloatTy, IntTy, Resolution, Ty, TypeckResults};
 use wasm_encoder::{
     CodeSection, ConstExpr, ElementSection, Elements, EntityType, ExportKind, ExportSection,

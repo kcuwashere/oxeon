@@ -1187,6 +1187,12 @@ pub trait Deref { type Target; fn deref(&self) -> &Self::Target; }
 pub trait DerefMut: Deref { fn deref_mut(&mut self) -> &mut Self::Target; }
 /// `!a`.
 pub trait Not { type Output; fn not(self) -> Self::Output; }
+/// `c[i]` on your own type: `*c.index(i)`. (`Vec`s, slices, arrays, text
+/// and maps are indexed by the compiler.)
+pub trait Index<Idx> { type Output; fn index(&self, index: Idx) -> &Self::Output; }
+/// `c[i] = x`, `c[i] += x` and `&mut c[i]` on your own type:
+/// `*c.index_mut(i)`.
+pub trait IndexMut<Idx>: Index<Idx> { fn index_mut(&mut self, index: Idx) -> &mut Self::Output; }
 
 // Memory intrinsics, for the prelude's own types. Code generation does
 // these directly; their bodies never run.

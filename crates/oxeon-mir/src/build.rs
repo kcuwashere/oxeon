@@ -75,6 +75,14 @@ impl Drop for CheckingGuard {
     }
 }
 
+/// A function's parameter: a variable, or a pattern its argument is bound
+/// to (`(x, y): (usize, usize)`).
+#[derive(Debug, Clone, Copy)]
+pub enum Param<'a> {
+    Var(DefId),
+    Pat(&'a ast::Pat),
+}
+
 /// Lowers a function body. `params` are the parameters in order (including
 /// `self`) with their types, and `ret` is the return type. For an instance
 /// of a generic function, `subst` gives its type arguments: every type in
@@ -82,15 +90,12 @@ impl Drop for CheckingGuard {
 pub fn build(
     cx: &Context,
     body: &ast::Block,
-    params: &[(DefId, Ty)],
+    params: &[(Param, Ty)],
     ret: Ty,
     subst: &HashMap<DefId, Ty>,
 ) -> Result<Body> {
     let mut b = Builder::new(cx, ret.clone(), subst);
-    for (def, ty) in params {
-        let local = b.new_var(ty.clone(), *def);
-        b.vars.insert(*def, local);
-    }
+    b.bind_params(params)?;
     let value = b.block(body)?;
     Ok(b.finish(value, &ret, params.len()))
 }
@@ -102,7 +107,7 @@ pub fn build(
 pub fn build_fallible_system(
     cx: &Context,
     body: &ast::Block,
-    params: &[(DefId, Ty)],
+    params: &[(Param, Ty)],
     ret: Ty,
     subst: &HashMap<DefId, Ty>,
     debug: bool,
@@ -115,10 +120,7 @@ pub fn build_fallible_system(
         .cloned()
         .ok_or("returns a `Result` without an error type")?;
     let mut b = Builder::new(cx, Ty::Unit, subst);
-    for (def, ty) in params {
-        let local = b.new_var(ty.clone(), *def);
-        b.vars.insert(*def, local);
-    }
+    b.bind_params(params)?;
     let result = b.temp(ret.clone());
     b.ret_local = result;
     let value = b.block(body)?;
@@ -270,26 +272,41 @@ pub fn build_fn(cx: &Context, f: &ast::FnItem) -> Result<Body> {
             .binding_types
             .get(&def)
             .ok_or("has an untyped `self`")?;
-        params.push((def, ty.clone()));
+        params.push((Param::Var(def), ty.clone()));
     }
     for p in &f.sig.params {
-        let PatKind::Ident {
-            name, sub: None, ..
-        } = &p.pat.kind
-        else {
-            return Err("takes a parameter pattern".to_owned());
-        };
-        let def = def_named(res, name).ok_or("has an unresolved parameter")?;
-        let ty = types
-            .binding_types
-            .get(&def)
-            .ok_or("has an untyped parameter")?;
-        params.push((def, ty.clone()));
+        let (param, ty) = fn_param(res, types, p)?;
+        params.push((param, ty));
     }
     let ret = return_type(f, res, types);
     let mut body = build(cx, body, &params, ret, &HashMap::default())?;
     body.def = def_named(res, &f.sig.name);
     Ok(body)
+}
+
+/// A parameter of a function item, with its type (as the type checker
+/// lowered it, generic parameters and all).
+pub fn fn_param<'a>(
+    res: &Resolution,
+    types: &TypeckResults,
+    p: &'a ast::Param,
+) -> Result<(Param<'a>, Ty)> {
+    if let PatKind::Ident {
+        name, sub: None, ..
+    } = &p.pat.kind
+    {
+        let def = def_named(res, name).ok_or("has an unresolved parameter")?;
+        let ty = types
+            .binding_types
+            .get(&def)
+            .ok_or("has an untyped parameter")?;
+        return Ok((Param::Var(def), ty.clone()));
+    }
+    let ty = types
+        .param_types
+        .get(&p.pat.span)
+        .ok_or("has an untyped parameter")?;
+    Ok((Param::Pat(&p.pat), ty.clone()))
 }
 
 /// A function's return type: as written, or as the type checker lowered it
@@ -566,6 +583,28 @@ impl Builder<'_> {
     }
 
     /// A variable: mutable only if declared `mut`.
+    /// A function's parameters, in order: a variable each, or the argument
+    /// bound to its pattern once they're all there.
+    fn bind_params(&mut self, params: &[(Param, Ty)]) -> Result<()> {
+        let mut patterns = Vec::new();
+        for (param, ty) in params {
+            match param {
+                Param::Var(def) => {
+                    let local = self.new_var(ty.clone(), *def);
+                    self.vars.insert(*def, local);
+                }
+                Param::Pat(pat) => {
+                    let arg = self.new_local(ty.clone(), None);
+                    patterns.push((arg, ty.clone(), *pat));
+                }
+            }
+        }
+        for (arg, ty, pat) in patterns {
+            self.bind_pat(pat, Place::local(arg), ty)?;
+        }
+        Ok(())
+    }
+
     fn new_var(&mut self, ty: Ty, def: DefId) -> Local {
         let d = self.res.def(def);
         let local = self.new_local(ty, Some(d.name.clone()));

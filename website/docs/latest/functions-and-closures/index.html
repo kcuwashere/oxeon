@@ -75,6 +75,7 @@
 }</code></pre>
 </figure>
 <p><code>pub</code> functions are exported: <code>oxeon run file.ox reduced 12 18</code> calls one in the sandbox.</p>
+<p>A parameter can be a pattern, as in a <code>let</code>: <code>fn swap((a, b): (i32, i32))</code>, <code>fn norm(P { x, y }: P)</code>, <code>fn sum(&amp;(a, b): &amp;(i32, i32))</code>, <code>fn first([a, _]: [u8; 2])</code>, in functions, methods and generic code alike.</p>
 <h2 id="methods">Methods</h2>
 <p>Methods live in <code>impl</code> blocks, with <code>self</code>, <code>&amp;self</code> or <code>&amp;mut self</code>. Associated functions (no <code>self</code>) are called with <code>Type::name</code>.</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

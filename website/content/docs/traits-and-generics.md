@@ -164,6 +164,8 @@ pub fn ops() -> f32 {
 
 Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in every mod.
 
+`Index` and `IndexMut` make `c[i]` work on your own types: `impl Index<(usize, usize)> for Grid` (with `type Output` and `fn index(&self, i) -> &Output`) is what `grid[(x, y)]` reads, and `impl IndexMut` (`fn index_mut(&mut self, i) -> &mut Output`) what `grid[(x, y)] = v`, `+=` and `&mut grid[(x, y)]` change. A type can have several, chosen by the index's type (`Index<usize>` giving a row, a `[T]`, beside `Index<(usize, usize)>`).
+
 ## Formatting and comparing
 
 - `impl fmt::Display for T` (with `use std::fmt;`) makes `{}`, `format!` and `t.to_string()` use your `fmt`, which writes with `write!(f, ..)`, `writeln!` or `f.write_str(..)` and returns `fmt::Result`. The `Formatter` has the placeholder's spec (`f.width()`, `f.precision()`, `f.fill()`, `f.align()`, `f.alternate()`), and `f.pad(text)` writes text padded and cut as `{:>8.3}` says, as Rust's does. `impl fmt::Debug` does the same for `{:?}`. `T: fmt::Display` bounds work in generic code.

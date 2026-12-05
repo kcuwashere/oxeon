@@ -235,6 +235,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
             member_refs: Vec::new(),
             call_type_args: Vec::new(),
             operator_methods: Vec::new(),
+            index_muts: Vec::new(),
+            param_pats: Vec::new(),
             eq_methods: Vec::new(),
             dyn_fn_calls: Vec::new(),
             overloaded_derefs: Vec::new(),
@@ -404,6 +406,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         for p in &f.sig.params {
             let ty = self.lower(&p.ty);
+            if !matches!(p.pat.kind, ast::PatKind::Ident { sub: None, .. }) {
+                self.param_pats.push((p.pat.span, ty.clone()));
+            }
             self.pat(&p.pat, &ty, None);
         }
         self.ret = if f.sig.is_async {
@@ -594,6 +599,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let mut u = Uses::default();
         u.defs.extend(self.member_refs.iter().map(|r| r.def));
         u.defs.extend(self.operator_methods.iter().map(|(_, d)| *d));
+        u.defs.extend(self.index_muts.iter().map(|(_, d, _)| *d));
         u.defs.extend(self.call_overrides.iter().map(|(_, d)| *d));
         u.defs
             .extend(self.for_iter_methods.iter().map(|(_, d, ..)| *d));
@@ -819,6 +825,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         out.operator_methods
             .extend(self.operator_methods.iter().copied());
+        for (span, ty) in &self.param_pats {
+            out.param_types.insert(*span, self.finalize(ty));
+        }
+        for (span, def, args) in &self.index_muts {
+            let args = args.iter().map(|t| self.finalize(t)).collect();
+            out.index_mut_methods.insert(*span, (*def, args));
+        }
         out.eq_methods.extend(self.eq_methods.iter().copied());
         out.dyn_fn_calls.extend(self.dyn_fn_calls.iter().copied());
         for (span, ty) in &self.io_writes {

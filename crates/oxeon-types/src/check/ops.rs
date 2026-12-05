@@ -228,6 +228,53 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// The type an operator method may be on, for a left-hand operand of
     /// type `ty`: its struct or enum, or its primitive type (a float
     /// literal could be either float type).
+    /// `c[i]` on a struct or enum with `Index`: `*Index::index(&c, i)`, the
+    /// impl chosen by the index's type (`Index<usize>` and `Index<(usize,
+    /// usize)>` side by side). Its `IndexMut::index_mut`, if it has one, is
+    /// what a written place calls. `None` without an `index`.
+    pub(super) fn index_op(
+        &mut self,
+        base: &Ty,
+        idx: &Ty,
+        span: Span,
+        idx_span: Span,
+    ) -> Option<Ty> {
+        let find = |cx: &Self, name: &str| {
+            cx.operator_owners(base).into_iter().find_map(|owner| {
+                cx.t.methods_of.get(&owner)?.iter().copied().find(|&def| {
+                    let d = cx.t.res.def(def);
+                    d.kind == DefKind::Method
+                        && d.name == name
+                        && cx.t.signature(def).is_some_and(|(params, ..)| {
+                            params.len() == 2 && cx.could_pass(idx, &params[1])
+                        })
+                })
+            })
+        };
+        let index = find(self, "index")?;
+        let mutable = find(self, "index_mut");
+        let mut out = Ty::Unknown;
+        for (def, m) in std::iter::once((index, false)).chain(mutable.map(|d| (d, true))) {
+            let (params, ret, _, generics) = self.t.signature(def)?;
+            let map = self.instantiate(&generics);
+            let receiver = Ty::Ref(m, Box::new(base.clone()));
+            self.coerce(&receiver, &params[0].subst(&map), span);
+            self.coerce(idx, &params[1].subst(&map), idx_span);
+            let args: Vec<Ty> = generics.iter().map(|g| map[g].clone()).collect();
+            if m {
+                self.index_muts.push((span, def, args));
+            } else {
+                self.call_type_args.push((span, args));
+                self.operator_methods.push((span, def));
+                out = match self.deep(&ret.subst(&map)) {
+                    Ty::Ref(_, inner) => *inner,
+                    _ => Ty::Unknown,
+                };
+            }
+        }
+        Some(out)
+    }
+
     pub(super) fn operator_owners(&self, ty: &Ty) -> Vec<DefId> {
         match self.shallow(ty) {
             Ty::Adt(d, _) => vec![d],

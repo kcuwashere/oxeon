@@ -352,3 +352,143 @@ fn main() {
         "{errors:#?}"
     );
 }
+
+/// `Index` and `IndexMut` on a program's own type: `grid[(x, y)]` read,
+/// assigned, `+=`, borrowed mutably and through a method, an `Index<usize>`
+/// giving a row (`[T]`) beside it, and `grid[y][x]` through that row.
+#[test]
+fn index_and_index_mut_on_your_own_types() {
+    let out = run(r#"
+use std::ops::{Index, IndexMut};
+
+struct Grid<T> {
+    w: usize,
+    cells: Vec<T>,
+}
+
+impl<T: Clone + Default> Grid<T> {
+    fn new(w: usize, h: usize) -> Self {
+        Grid { w, cells: vec![T::default(); w * h] }
+    }
+}
+
+impl<T> Index<(usize, usize)> for Grid<T> {
+    type Output = T;
+    fn index(&self, (x, y): (usize, usize)) -> &T {
+        &self.cells[y * self.w + x]
+    }
+}
+
+impl<T> IndexMut<(usize, usize)> for Grid<T> {
+    fn index_mut(&mut self, (x, y): (usize, usize)) -> &mut T {
+        &mut self.cells[y * self.w + x]
+    }
+}
+
+impl<T> Index<usize> for Grid<T> {
+    type Output = [T];
+    fn index(&self, y: usize) -> &[T] {
+        &self.cells[y * self.w..(y + 1) * self.w]
+    }
+}
+
+fn bump(g: &mut Grid<u32>, at: (usize, usize)) {
+    g[at] += 10;
+}
+
+fn main() {
+    let mut g: Grid<u32> = Grid::new(3, 2);
+    g[(1, 1)] = 7;
+    g[(0, 0)] += 1;
+    bump(&mut g, (2, 0));
+    let r = &mut g[(2, 1)];
+    *r = 4;
+    println!("{:?} {} {:?} {}", g.cells, g[(1, 1)], &g[1], g[0][2]);
+    let mut names: Grid<String> = Grid::new(2, 1);
+    names[(1, 0)].push_str("bo");
+    names[(0, 0)] = String::from("ann");
+    println!("{:?} {}", names.cells, names[(1, 0)].len());
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 0, 10, 0, 7, 4] 7 [0, 7, 4] 10\n[\"ann\", \"bo\"] 2\n"
+    );
+}
+
+/// Patterns as a function's parameters: a tuple, a struct, a reference, an
+/// array, in generic functions and methods.
+#[test]
+fn parameters_can_be_patterns() {
+    let out = run(r#"
+struct P {
+    x: i32,
+    y: i32,
+}
+
+fn swap((a, b): (i32, i32)) -> (i32, i32) {
+    (b, a)
+}
+
+fn norm1(P { x, y }: P) -> i32 {
+    x.abs() + y.abs()
+}
+
+fn sum_pairs(&(a, b): &(i32, i32), [c, d]: [i32; 2]) -> i32 {
+    a + b + c + d
+}
+
+fn first<T: Clone, U>((t, _): &(T, U)) -> T {
+    t.clone()
+}
+
+impl P {
+    fn moved(&self, (dx, dy): (i32, i32)) -> P {
+        P { x: self.x + dx, y: self.y + dy }
+    }
+}
+
+fn main() {
+    println!("{:?}", swap((1, 2)));
+    println!("{}", norm1(P { x: -3, y: 4 }));
+    println!("{}", sum_pairs(&(1, 2), [3, 4]));
+    println!("{}", first(&(String::from("s"), 5)));
+    let p = P { x: 1, y: 1 }.moved((2, -3));
+    println!("{} {}", p.x, p.y);
+}
+"#);
+    assert_eq!(out, "(2, 1)\n7\n10\ns\n3 -2\n");
+}
+
+/// Assigning through `Index` without `IndexMut` is E0594, as in Rust.
+#[test]
+fn assigning_through_index_needs_index_mut() {
+    let errors = errors(
+        r#"
+use std::ops::Index;
+
+struct Row {
+    cells: Vec<u8>,
+}
+
+impl Index<usize> for Row {
+    type Output = u8;
+    fn index(&self, i: usize) -> &u8 {
+        &self.cells[i]
+    }
+}
+
+fn main() {
+    let mut r = Row { cells: vec![1, 2] };
+    println!("{}", r[1]);
+    r[0] = 5;
+}
+"#,
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|e| e == "cannot assign to data in an index of `Row`"),
+        "{errors:#?}"
+    );
+}
