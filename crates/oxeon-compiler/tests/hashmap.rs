@@ -294,3 +294,79 @@ fn main() {
         "[([1, 2], 2), ([2, 3], 1), ([3, 4], 1), ([4, 1], 1)]\n"
     );
 }
+
+/// `entry` as Rust's, for `HashMap` and `BTreeMap`: `or_default`,
+/// `or_insert_with_key`, `and_modify`, and the `Entry` enum matched
+/// (`Occupied` with `get_mut`, `insert`, `remove_entry`; `Vacant` with
+/// `insert`).
+#[test]
+fn entries_as_in_rust() {
+    let out = run(r#"
+use std::collections::btree_map;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, HashMap};
+
+fn main() {
+    let text = "the cat and the hat and the bat";
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for w in text.split(' ') {
+        *counts.entry(w).or_default() += 1;
+    }
+    let mut pairs: Vec<_> = counts.iter().collect();
+    pairs.sort();
+    println!("{pairs:?}");
+
+    let mut groups: HashMap<usize, Vec<String>> = HashMap::new();
+    for w in text.split(' ') {
+        groups.entry(w.len()).or_default().push(w.to_uppercase());
+    }
+    let mut lens: Vec<_> = groups.keys().copied().collect();
+    lens.sort();
+    println!("{lens:?} {:?}", groups[&3].len());
+
+    let mut seen: HashMap<String, u32> = HashMap::new();
+    for name in ["ann", "bob", "ann"] {
+        match seen.entry(name.to_string()) {
+            Entry::Occupied(mut e) => {
+                *e.get_mut() += 1;
+                println!("again {} -> {}", e.key(), e.get());
+            }
+            Entry::Vacant(e) => {
+                println!("new {}", e.key());
+                e.insert(1);
+            }
+        }
+    }
+    let lens2 = seen.entry("carol".into()).or_insert_with_key(|k| k.len() as u32);
+    println!("{lens2}");
+    seen.entry("bob".into()).and_modify(|v| *v += 10).or_insert(0);
+    if let Entry::Occupied(e) = seen.entry("ann".into()) {
+        let (k, v) = e.remove_entry();
+        println!("removed {k} {v}");
+    }
+    let mut keys: Vec<_> = seen.iter().collect();
+    keys.sort();
+    println!("{keys:?}");
+
+    let mut tree: BTreeMap<char, Vec<u8>> = BTreeMap::new();
+    for (i, c) in "banana".chars().enumerate() {
+        tree.entry(c).or_default().push(i as u8);
+    }
+    match tree.entry('z') {
+        btree_map::Entry::Vacant(v) => {
+            v.insert(vec![99]);
+        }
+        btree_map::Entry::Occupied(_) => unreachable!(),
+    }
+    if let btree_map::Entry::Occupied(mut o) = tree.entry('n') {
+        let old = o.insert(vec![]);
+        println!("n was {old:?}");
+    }
+    println!("{tree:?}");
+}
+"#);
+    assert_eq!(
+        out,
+        "[(\"and\", 2), (\"bat\", 1), (\"cat\", 1), (\"hat\", 1), (\"the\", 3)]\n[3] 8\nnew ann\nnew bob\nagain ann -> 2\n5\nremoved ann 2\n[(\"bob\", 11), (\"carol\", 5)]\nn was [2, 4]\n{'a': [1, 3, 5], 'b': [0], 'n': [], 'z': [99]}\n"
+    );
+}

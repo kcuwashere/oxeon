@@ -465,7 +465,10 @@ pub mod std {
             /// The entry for `key`, to fill in or change:
             /// `*map.entry(word).or_insert(0) += 1`.
             pub fn entry(&mut self, key: K) -> Entry<K, V> {
-                Entry { map: self, key: key }
+                match self.find(&key) {
+                    Some(i) => Entry::Occupied(OccupiedEntry { map: self, key: key, index: i }),
+                    None => Entry::Vacant(VacantEntry { map: self, key: key }),
+                }
             }
             /// Keeps only the entries for which `keep` says `true`.
             pub fn retain<F: FnMut(&K, &mut V) -> bool>(&mut self, mut keep: F) {
@@ -618,7 +621,24 @@ pub mod std {
         }
 
         /// An entry of a map, there or not: `map.entry(key)`.
-        pub struct Entry<'a, K, V> {
+        /// A map's entry for a key, there or not: `map.entry(key)`. Fill it in
+        /// (`or_insert`, `or_default`), or `match` it as Rust's: `Entry::Occupied(e)`
+        /// or `Entry::Vacant(e)`.
+        pub enum Entry<'a, K, V> {
+            Occupied(OccupiedEntry<'a, K, V>),
+            Vacant(VacantEntry<'a, K, V>),
+        }
+
+        /// An entry that has a value.
+        pub struct OccupiedEntry<'a, K, V> {
+            map: &'a mut HashMap<K, V>,
+            /// The key given (dropped with the entry, as Rust's).
+            key: K,
+            index: usize,
+        }
+
+        /// An entry without a value yet.
+        pub struct VacantEntry<'a, K, V> {
             map: &'a mut HashMap<K, V>,
             key: K,
         }
@@ -626,37 +646,115 @@ pub mod std {
         impl<'a, K, V> Entry<'a, K, V> {
             /// The value, after adding `default` if there was none.
             pub fn or_insert(self, default: V) -> &'a mut V {
-                let map = self.map;
-                let i = match map.find(&self.key) {
-                    // The key given is dropped, then the unused default
-                    // (as Rust's entry holds the key).
-                    Some(i) => {
-                        let _key = self.key;
-                        i
-                    }
-                    None => map.insert_absent(self.key, default),
-                };
-                crate::__mut(map.values + i * crate::__size_of::<V>())
+                match self {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(default),
+                }
             }
             /// The value, after adding what `make` gives if there was none.
             pub fn or_insert_with<F: FnOnce() -> V>(self, make: F) -> &'a mut V {
-                let map = self.map;
-                let i = match map.find(&self.key) {
-                    Some(i) => i,
-                    None => map.insert_absent(self.key, make()),
-                };
-                crate::__mut(map.values + i * crate::__size_of::<V>())
+                match self {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(make()),
+                }
+            }
+            /// The value, after adding what `make` gives for the key if there
+            /// was none.
+            pub fn or_insert_with_key<F: FnOnce(&K) -> V>(self, make: F) -> &'a mut V {
+                match self {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => {
+                        // The key by its address: `make`'s result can't
+                        // borrow it (`FnOnce(&K) -> V`), which the borrow
+                        // checker doesn't know of a call through a bound.
+                        let at: usize = crate::__reinterpret::<&K, usize>(&e.key);
+                        let value = make(crate::__ref(at));
+                        e.insert(value)
+                    }
+                }
+            }
+            /// The value, after adding `V::default()` if there was none:
+            /// `*counts.entry(word).or_default() += 1`.
+            pub fn or_default(self) -> &'a mut V where V: crate::Default {
+                match self {
+                    Entry::Occupied(e) => e.into_mut(),
+                    Entry::Vacant(e) => e.insert(V::default()),
+                }
             }
             /// Changes the value with `f`, if there is one.
             pub fn and_modify<F: FnOnce(&mut V)>(self, f: F) -> Entry<'a, K, V> {
-                if let Some(i) = self.map.find(&self.key) {
-                    f(crate::__mut(self.map.values + i * crate::__size_of::<V>()));
+                match self {
+                    Entry::Occupied(mut e) => {
+                        f(e.get_mut());
+                        Entry::Occupied(e)
+                    }
+                    Entry::Vacant(e) => Entry::Vacant(e),
                 }
-                self
             }
             /// The entry's key.
             pub fn key(&self) -> &K {
+                match self {
+                    Entry::Occupied(e) => e.key(),
+                    Entry::Vacant(e) => e.key(),
+                }
+            }
+        }
+
+        impl<'a, K, V> OccupiedEntry<'a, K, V> {
+            /// The key in the map.
+            pub fn key(&self) -> &K {
+                crate::__ref(self.map.keys + self.index * crate::__size_of::<K>())
+            }
+            /// The value.
+            pub fn get(&self) -> &V {
+                crate::__ref(self.map.values + self.index * crate::__size_of::<V>())
+            }
+            /// The value, to change.
+            pub fn get_mut(&mut self) -> &mut V {
+                crate::__mut(self.map.values + self.index * crate::__size_of::<V>())
+            }
+            /// The value, to change, for as long as the map was borrowed.
+            pub fn into_mut(self) -> &'a mut V {
+                let at = self.map.values + self.index * crate::__size_of::<V>();
+                crate::__mut(at)
+            }
+            /// Puts `value` there; the old one.
+            pub fn insert(&mut self, value: V) -> V {
+                crate::std::mem::replace(self.get_mut(), value)
+            }
+            /// Takes the entry out of the map; its value.
+            pub fn remove(self) -> V {
+                let map = self.map;
+                match map.remove(&self.key) {
+                    Some(v) => v,
+                    None => panic!("the entry was removed"),
+                }
+            }
+            /// Takes the entry out of the map: its key and value.
+            pub fn remove_entry(self) -> (K, V) {
+                let map = self.map;
+                let key = self.key;
+                match map.remove(&key) {
+                    Some(v) => (key, v),
+                    None => panic!("the entry was removed"),
+                }
+            }
+        }
+
+        impl<'a, K, V> VacantEntry<'a, K, V> {
+            /// The key it would have.
+            pub fn key(&self) -> &K {
                 &self.key
+            }
+            /// The key, without adding the entry.
+            pub fn into_key(self) -> K {
+                self.key
+            }
+            /// Adds the entry with `value`; the value, to change.
+            pub fn insert(self, value: V) -> &'a mut V {
+                let map = self.map;
+                let i = map.insert_absent(self.key, value);
+                crate::__mut(map.values + i * crate::__size_of::<V>())
             }
         }
 
@@ -1317,7 +1415,10 @@ pub mod std {
             }
             /// `key`'s place, to fill: `*map.entry(k).or_insert(0) += 1`.
             pub fn entry(&mut self, key: K) -> BTreeEntry<'_, K, V> {
-                BTreeEntry { map: self, key: key }
+                match self.find(&key) {
+                    Ok(i) => BTreeEntry::Occupied(BTreeOccupiedEntry { map: self, key: key, index: i }),
+                    Err(i) => BTreeEntry::Vacant(BTreeVacantEntry { map: self, key: key, index: i }),
+                }
             }
             pub fn first_key_value(&self) -> Option<(&K, &V)> {
                 match self.entries.first() {
@@ -1372,42 +1473,120 @@ pub mod std {
         }
 
         /// A `BTreeMap` key's place, from `entry`.
-        pub struct BTreeEntry<'a, K, V> {
+        /// A `BTreeMap`'s entry for a key, there or not (`btree_map::Entry`).
+        pub enum BTreeEntry<'a, K, V> {
+            Occupied(BTreeOccupiedEntry<'a, K, V>),
+            Vacant(BTreeVacantEntry<'a, K, V>),
+        }
+
+        /// An entry that has a value (`btree_map::OccupiedEntry`).
+        pub struct BTreeOccupiedEntry<'a, K, V> {
             map: &'a mut BTreeMap<K, V>,
             key: K,
+            index: usize,
+        }
+
+        /// An entry without a value yet (`btree_map::VacantEntry`): where it
+        /// would go.
+        pub struct BTreeVacantEntry<'a, K, V> {
+            map: &'a mut BTreeMap<K, V>,
+            key: K,
+            index: usize,
         }
 
         impl<'a, K: Ord, V> BTreeEntry<'a, K, V> {
             /// The value, after putting `default` there if there was none.
             pub fn or_insert(self, default: V) -> &'a mut V {
-                let map = self.map;
-                let i = match map.find(&self.key) {
-                    Ok(i) => i,
-                    Err(i) => {
-                        map.entries.insert(i, (self.key, default));
-                        i
-                    }
-                };
-                &mut map.entries[i].1
+                match self {
+                    BTreeEntry::Occupied(e) => e.into_mut(),
+                    BTreeEntry::Vacant(e) => e.insert(default),
+                }
             }
             /// The value, after putting `make()` there if there was none.
             pub fn or_insert_with<F: FnOnce() -> V>(self, make: F) -> &'a mut V {
-                let map = self.map;
-                let i = match map.find(&self.key) {
-                    Ok(i) => i,
-                    Err(i) => {
-                        map.entries.insert(i, (self.key, make()));
-                        i
+                match self {
+                    BTreeEntry::Occupied(e) => e.into_mut(),
+                    BTreeEntry::Vacant(e) => e.insert(make()),
+                }
+            }
+            /// The value, after putting what `make` gives for the key there if
+            /// there was none.
+            pub fn or_insert_with_key<F: FnOnce(&K) -> V>(self, make: F) -> &'a mut V {
+                match self {
+                    BTreeEntry::Occupied(e) => e.into_mut(),
+                    BTreeEntry::Vacant(e) => {
+                        // (By its address, as `HashMap`'s.)
+                        let at: usize = crate::__reinterpret::<&K, usize>(&e.key);
+                        let value = make(crate::__ref(at));
+                        e.insert(value)
                     }
-                };
-                &mut map.entries[i].1
+                }
             }
             /// The value, after putting its default there if there was none.
             pub fn or_default(self) -> &'a mut V where V: crate::Default {
-                self.or_insert_with(|| V::default())
+                match self {
+                    BTreeEntry::Occupied(e) => e.into_mut(),
+                    BTreeEntry::Vacant(e) => e.insert(V::default()),
+                }
+            }
+            /// Changes the value with `f`, if there is one.
+            pub fn and_modify<F: FnOnce(&mut V)>(self, f: F) -> BTreeEntry<'a, K, V> {
+                match self {
+                    BTreeEntry::Occupied(mut e) => {
+                        f(e.get_mut());
+                        BTreeEntry::Occupied(e)
+                    }
+                    BTreeEntry::Vacant(e) => BTreeEntry::Vacant(e),
+                }
             }
             pub fn key(&self) -> &K {
+                match self {
+                    BTreeEntry::Occupied(e) => e.key(),
+                    BTreeEntry::Vacant(e) => e.key(),
+                }
+            }
+        }
+
+        impl<'a, K: Ord, V> BTreeOccupiedEntry<'a, K, V> {
+            pub fn key(&self) -> &K {
+                &self.map.entries[self.index].0
+            }
+            pub fn get(&self) -> &V {
+                &self.map.entries[self.index].1
+            }
+            pub fn get_mut(&mut self) -> &mut V {
+                &mut self.map.entries[self.index].1
+            }
+            pub fn into_mut(self) -> &'a mut V {
+                let map = self.map;
+                &mut map.entries[self.index].1
+            }
+            /// Puts `value` there; the old one.
+            pub fn insert(&mut self, value: V) -> V {
+                crate::std::mem::replace(self.get_mut(), value)
+            }
+            /// Takes the entry out of the map; its value.
+            pub fn remove(self) -> V {
+                self.map.entries.remove(self.index).1
+            }
+            /// Takes the entry out of the map: its key and value.
+            pub fn remove_entry(self) -> (K, V) {
+                self.map.entries.remove(self.index)
+            }
+        }
+
+        impl<'a, K: Ord, V> BTreeVacantEntry<'a, K, V> {
+            pub fn key(&self) -> &K {
                 &self.key
+            }
+            pub fn into_key(self) -> K {
+                self.key
+            }
+            /// Puts the entry there with `value`; the value, to change.
+            pub fn insert(self, value: V) -> &'a mut V {
+                let map = self.map;
+                map.entries.insert(self.index, (self.key, value));
+                &mut map.entries[self.index].1
             }
         }
 
@@ -1657,7 +1836,7 @@ pub mod std {
 
         /// `HashMap`, with its entries and iterators, at Rust's path.
         pub mod hash_map {
-            pub use super::{Entry, HashMap, IntoIter, Iter, IterMut, Keys, Values, ValuesMut};
+            pub use super::{Entry, HashMap, IntoIter, Iter, IterMut, Keys, OccupiedEntry, Values, ValuesMut, VacantEntry};
         }
         /// `HashSet` and its iterators.
         pub mod hash_set {
@@ -1670,6 +1849,8 @@ pub mod std {
         pub mod btree_map {
             pub use super::BTreeMap;
             pub use super::BTreeEntry as Entry;
+            pub use super::BTreeOccupiedEntry as OccupiedEntry;
+            pub use super::BTreeVacantEntry as VacantEntry;
             pub use super::BTreeIter as Iter;
             pub use super::BTreeKeys as Keys;
             pub use super::BTreeValues as Values;
