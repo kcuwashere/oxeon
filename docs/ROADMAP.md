@@ -229,7 +229,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A label on the line it's about drawn as rustc draws it (beside the underline, `|` down to its text), and similar names found as rustc finds them (`len` for `lenght`)
 - [x] `&v[a..b]` of a `Vec` or a `String` seen as a borrow of it: changing it while the slice is used is an error (E0502), and so is returning a slice of a local one (E0515)
 - [x] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code (`crates/oxeon-diagnostics/errors/`, each example checked)
-- [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
+- [x] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
 - [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` (`fetch`), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, and a chat server with a thread per client (`chat`), done; TLS for the HTTP client (`https://`), a terminal game and a Bevy game to come
 - [ ] Backtraces on panic (function names and lines), and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners

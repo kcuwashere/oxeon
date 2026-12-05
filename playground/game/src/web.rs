@@ -161,6 +161,7 @@ fn send_reports(mut reports: MessageReader<ModReport>) {
                 name,
                 errors,
                 kept_previous,
+                ..
             } => json!({
                 "type": "compile_failed", "name": name, "errors": errors, "kept_previous": kept_previous,
             }),
