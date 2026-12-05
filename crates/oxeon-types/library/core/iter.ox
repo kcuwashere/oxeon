@@ -33,12 +33,18 @@ pub trait Iterator {
     }
     /// Copies of the values, for an iterator of references to `Copy`
     /// values: `v.iter().copied()`.
-    fn copied<T: Copy>(self) -> iter::Copied<Self, T> {
+    fn copied<'a, T: 'a + Copy>(self) -> iter::Copied<Self>
+    where
+        Self: Iterator<Item = &'a T>,
+    {
         iter::Copied { iter: self }
     }
     /// Clones of the values, for an iterator of references:
     /// `names.iter().cloned()`.
-    fn cloned<T: Clone>(self) -> iter::Cloned<Self, T> {
+    fn cloned<'a, T: 'a + Clone>(self) -> iter::Cloned<Self>
+    where
+        Self: Iterator<Item = &'a T>,
+    {
         iter::Cloned { iter: self }
     }
     /// The values `f` keeps.
@@ -860,8 +866,8 @@ pub mod iter {
 
     /// Copies of the values an iterator of references gives:
     /// `v.iter().copied()`. (`T` is what they refer to.)
-    pub struct Copied<I, T> { pub iter: I }
-    impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Copied<I, T> {
+    pub struct Copied<I> { pub iter: I }
+    impl<'a, I: Iterator<Item = &'a T>, T: 'a + Copy> Iterator for Copied<I> {
         type Item = T;
         fn next(&mut self) -> Option<T> {
             match self.iter.next() {
@@ -872,8 +878,8 @@ pub mod iter {
     }
     /// Clones of the values an iterator of references gives:
     /// `v.iter().cloned()`.
-    pub struct Cloned<I, T> { pub iter: I }
-    impl<'a, I: Iterator<Item = &'a T>, T: Clone> Iterator for Cloned<I, T> {
+    pub struct Cloned<I> { pub iter: I }
+    impl<'a, I: Iterator<Item = &'a T>, T: 'a + Clone> Iterator for Cloned<I> {
         type Item = T;
         fn next(&mut self) -> Option<T> {
             match self.iter.next() {
@@ -1294,7 +1300,7 @@ pub mod iter {
     // Giving values from the back (`rev()`), and how many are left
     // (`len()`), for the adapters that can.
 
-    impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: Copy> DoubleEndedIterator for Copied<I, T> {
+    impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: 'a + Copy> DoubleEndedIterator for Copied<I> {
         type Item = T;
         fn next_back(&mut self) -> Option<T> {
             match self.iter.next_back() {
@@ -1303,7 +1309,7 @@ pub mod iter {
             }
         }
     }
-    impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: Clone> DoubleEndedIterator for Cloned<I, T> {
+    impl<'a, I: DoubleEndedIterator<Item = &'a T>, T: 'a + Clone> DoubleEndedIterator for Cloned<I> {
         type Item = T;
         fn next_back(&mut self) -> Option<T> {
             match self.iter.next_back() {
@@ -1419,10 +1425,10 @@ pub mod iter {
     impl<I: ExactSizeIterator, F, B> ExactSizeIterator for Map<I, F, B> {
         fn len(&self) -> usize { self.iter.len() }
     }
-    impl<I: ExactSizeIterator, T> ExactSizeIterator for Copied<I, T> {
+    impl<I: ExactSizeIterator> ExactSizeIterator for Copied<I> {
         fn len(&self) -> usize { self.iter.len() }
     }
-    impl<I: ExactSizeIterator, T> ExactSizeIterator for Cloned<I, T> {
+    impl<I: ExactSizeIterator> ExactSizeIterator for Cloned<I> {
         fn len(&self) -> usize { self.iter.len() }
     }
     impl<I: ExactSizeIterator, F> ExactSizeIterator for Inspect<I, F> {

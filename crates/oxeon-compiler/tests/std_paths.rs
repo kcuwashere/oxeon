@@ -241,3 +241,33 @@ fn main() {
         "[12, 345, 6]\n[1, 3, 5]\n3\n[7]\nSome((1, 'a'))\n[9, 4, 5, 1, 2] Some(3)\nSome('A') Some('7')\n"
     );
 }
+
+/// `Copied` and `Cloned` with Rust's one parameter, named in a struct's
+/// fields.
+#[test]
+fn copied_and_cloned_have_rusts_parameters() {
+    let out = run(r#"
+use std::iter::{Cloned, Copied};
+use std::slice::Iter;
+
+struct Scores<'a> {
+    values: Copied<Iter<'a, u32>>,
+    names: Cloned<Iter<'a, String>>,
+}
+
+fn main() {
+    let v = vec![3u32, 1, 4];
+    let names = vec![String::from("ann"), String::from("bo")];
+    let mut s = Scores { values: v.iter().copied(), names: names.iter().cloned() };
+    let first = s.values.next();
+    let rest: u32 = s.values.sum();
+    let all: Vec<String> = s.names.collect();
+    println!("{:?} {} {:?}", first, rest, all);
+    let back: Vec<u32> = v.iter().copied().rev().collect();
+    println!("{:?} {}", back, v.iter().cloned().len());
+    let m = v.iter().copied().max().unwrap().pow(2);
+    println!("{m}");
+}
+"#);
+    assert_eq!(out, "Some(3) 5 [\"ann\", \"bo\"]\n[4, 1, 3] 3\n16\n");
+}

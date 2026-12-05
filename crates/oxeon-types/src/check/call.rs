@@ -121,6 +121,52 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let self_param = params[0].strip_refs().clone();
             self.unify(&self_param, &recv);
         }
+        // A parameter decided by another's bound: in `impl<'a, I:
+        // Iterator<Item = &'a T>, T> Iterator for Copied<I>`, `T` is what
+        // `I`'s items refer to.
+        // (Only for a parameter no parameter's type has: what the call
+        // gives decides the others. Not in a trait's methods, whose bounds
+        // name `Self`'s associated types.)
+        let in_trait = self
+            .t
+            .res
+            .def(def)
+            .parent
+            .is_some_and(|p| self.t.res.def(p).kind == DefKind::Trait);
+        if !in_trait && let Some(info) = self.t.fns.get(&def) {
+            let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+            let self_ty = info.self_ty.clone();
+            let mut in_params: HashSet<DefId> = HashSet::default();
+            for p in &raw_params {
+                self.walk_ty(p, &mut |t| {
+                    if let Ty::Param(q) = t {
+                        in_params.insert(*q);
+                    }
+                });
+            }
+            for g in &generics {
+                let (Some(arg), Some(bounds)) = (map.get(g), self.t.assoc_bounds_of.get(g)) else {
+                    continue;
+                };
+                for (decl, bound) in bounds {
+                    let lowered = self.t.lower(bound, &self_ty, &allowed);
+                    let mut decides = false;
+                    self.walk_ty(&lowered, &mut |t| {
+                        decides |= matches!(t, Ty::Param(q) if generics.contains(q) && !in_params.contains(q));
+                    });
+                    if decides {
+                        let assoc = Ty::Assoc(Box::new(arg.clone()), *decl);
+                        let fixed = lowered.subst(&map);
+                        let resolved = self.deep(&assoc);
+                        if resolved.is_known() && !resolved.mentions_assoc() {
+                            self.unify(&resolved, &fixed);
+                        } else {
+                            self.decided_by_bounds.push((assoc, fixed));
+                        }
+                    }
+                }
+            }
+        }
         let params = if is_method && has_self {
             &params[1..]
         } else {

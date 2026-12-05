@@ -417,6 +417,10 @@ pub struct AssocValue {
     pub decl: DefId,
     pub self_ty: Ty,
     pub value: Ty,
+    /// The impl's bounds fixing a parameter's associated type, which
+    /// decide parameters `self_ty` doesn't have: in `impl<'a, I:
+    /// Iterator<Item = &'a T>, T> Iterator for Copied<I>`, `(I, Item, &T)`.
+    pub wheres: Vec<(DefId, DefId, Ty)>,
 }
 
 /// `ty` with the associated types of known types replaced by their impls'
@@ -437,6 +441,12 @@ pub fn normalize_with(values: &[AssocValue], ty: &Ty) -> Ty {
             for v in own.chain(blankets) {
                 let mut map = HashMap::default();
                 if match_ty(&v.self_ty, &t, &mut map) {
+                    for (p, decl, fixed) in &v.wheres {
+                        if let Some(arg) = map.get(p).cloned() {
+                            let actual = n(&Ty::Assoc(Box::new(arg), *decl));
+                            match_ty(fixed, &actual, &mut map);
+                        }
+                    }
                     return n(&v.value.subst(&map));
                 }
             }
@@ -504,6 +514,31 @@ pub struct TraitImpl {
     pub methods: Vec<(String, DefId)>,
     /// `impl !Send for Rc<T>`: the type doesn't implement it.
     pub negative: bool,
+    /// Its bounds deciding parameters `self_ty` doesn't have, as in
+    /// [`AssocValue::wheres`].
+    pub wheres: Vec<(DefId, DefId, Ty)>,
+}
+
+impl TraitImpl {
+    /// Matches the impl to `self_ty` (into `map`), then its other
+    /// parameters through its bounds (`T` from `I: Iterator<Item = &'a T>`).
+    pub fn match_self(
+        &self,
+        self_ty: &Ty,
+        values: &[AssocValue],
+        map: &mut HashMap<DefId, Ty>,
+    ) -> bool {
+        if !match_ty(&self.self_ty, self_ty, map) {
+            return false;
+        }
+        for (p, decl, fixed) in &self.wheres {
+            if let Some(arg) = map.get(p).cloned() {
+                let actual = normalize_with(values, &Ty::Assoc(Box::new(arg), *decl));
+                match_ty(fixed, &actual, map);
+            }
+        }
+        true
+    }
 }
 
 /// What a slice was made from, where the checker found a coercion to one.
@@ -848,6 +883,7 @@ pub struct CheckedLibrary {
     /// associated type's own associated type is, by both declarations.
     assoc_type_fixed: HashMap<(DefId, DefId), ast::Ty>,
     assoc_root: HashMap<DefId, DefId>,
+    assoc_bounds_of: HashMap<DefId, Vec<(DefId, ast::Ty)>>,
     adt_lifetimes: HashSet<DefId>,
     result_borrows: HashMap<DefId, Vec<bool>>,
     result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
@@ -905,6 +941,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         assoc_type_bounds: tables.assoc_type_bounds.clone(),
         assoc_type_fixed: tables.assoc_type_fixed.clone(),
         assoc_root: tables.assoc_root.clone(),
+        assoc_bounds_of: tables.assoc_bounds_of.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
         result_borrows: tables.result_borrows.clone(),
         result_via: tables.result_via.clone(),
@@ -972,6 +1009,8 @@ impl Tables<'_> {
             .extend(lib.assoc_type_fixed.iter().map(|(k, v)| (*k, v.clone())));
         self.assoc_root
             .extend(lib.assoc_root.iter().map(|(k, v)| (*k, *v)));
+        self.assoc_bounds_of
+            .extend(lib.assoc_bounds_of.iter().map(|(k, v)| (*k, v.clone())));
         self.result_borrows
             .extend(lib.result_borrows.iter().map(|(k, v)| (*k, v.clone())));
         self.result_via
@@ -1119,6 +1158,9 @@ struct Tables<'a> {
     /// An associated type a trait declares again, though its supertrait
     /// has it (`DoubleEndedIterator`'s `Item`): the supertrait's, which is
     /// the same type.
+    /// Each generic parameter's bounds fixing its associated types
+    /// (`I: Iterator<Item = &'a T>`: `(Item, &'a T)`), from `assoc_bounds`.
+    assoc_bounds_of: HashMap<DefId, Vec<(DefId, ast::Ty)>>,
     assoc_root: HashMap<DefId, DefId>,
     /// `where I::Item: Named` as written, until the bounds on `I` are all
     /// known: (parameter, associated type's name, the trait if named, the
@@ -1265,6 +1307,10 @@ struct FnCx<'t, 'a> {
     /// (`I::Item` before `I` is known): compared again once it is, and
     /// where (from `coerce`), to report a mismatch.
     deferred: Vec<(Ty, Ty, Option<Span>)>,
+    /// A call's type arguments a bound decides (`T` from `I: Iterator<Item
+    /// = &'a T>`): the associated type, and what the bound says it is;
+    /// compared once the associated type is a type of its own.
+    decided_by_bounds: Vec<(Ty, Ty)>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,

@@ -477,3 +477,40 @@ pub fn wrong() -> usize {
         "{errors:#?}"
     );
 }
+
+/// An impl's parameter that only a bound decides (`T` in `impl<'a, I:
+/// Iterator<Item = &'a T>, T> Iterator for Cp<I>`), as Rust's `Copied` is
+/// written: found from the type's arguments, at calls and in the
+/// iterator's default methods.
+#[test]
+fn a_bound_decides_an_impls_parameter() {
+    let src = r#"
+struct Cp<I> {
+    iter: I,
+}
+
+impl<'a, I: Iterator<Item = &'a T>, T: 'a + Copy> Iterator for Cp<I> {
+    type Item = T;
+    fn next(&mut self) -> Option<T> {
+        self.iter.next().copied()
+    }
+}
+
+fn total(c: Cp<std::slice::Iter<'_, i32>>) -> i32 {
+    c.sum()
+}
+
+pub fn summed() -> i32 {
+    let v = vec![1, 2, 3];
+    total(Cp { iter: v.iter() })
+}
+
+pub fn first() -> i32 {
+    let v: Vec<i32> = vec![7, 8];
+    let mut c = Cp { iter: v.iter() };
+    c.next().unwrap() * 10 + c.next().unwrap().pow(1)
+}
+"#;
+    assert_eq!(run_source(src, "summed"), Value::I32(6));
+    assert_eq!(run_source(src, "first"), Value::I32(78));
+}

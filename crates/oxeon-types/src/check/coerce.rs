@@ -68,6 +68,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// still to be inferred, now that it may be known; at the end of the
     /// function (`last`), whatever it is, reporting a mismatch.
     pub(super) fn retry_deferred(&mut self, last: bool) {
+        // A bound deciding a type argument, once its associated type is a
+        // type (not, in generic code, a parameter's).
+        if !self.decided_by_bounds.is_empty() {
+            for (assoc, fixed) in std::mem::take(&mut self.decided_by_bounds) {
+                let resolved = self.deep(&assoc);
+                if !resolved.is_known() || resolved.mentions_assoc() {
+                    if !last {
+                        self.decided_by_bounds.push((assoc, fixed));
+                    }
+                    continue;
+                }
+                self.unify(&resolved, &fixed);
+            }
+        }
         if self.deferred.is_empty() {
             return;
         }
