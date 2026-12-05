@@ -48,7 +48,7 @@ A survey of common mistakes (December 2026) found:
   - It doesn't send labels as related locations.
   - It doesn't link codes to their explanations.
 
-**Tests of what a user sees** (done): `crates/oxeon-cli/tests/ui/` holds files whose whole rendered `oxeon check` output is compared exactly with the `.stderr` beside each (`OXEON_BLESS=1` rewrites them). They show what's left: a label drawn on a line of its own rather than beside the underline, a similar name rustc wouldn't pick (`len_at` for `lenght`), and a use after a move pointing at the whole `println!`.
+**Tests of what a user sees** (done): `crates/oxeon-cli/tests/ui/` holds files whose whole rendered `oxeon check` output is compared exactly with the `.stderr` beside each (`OXEON_BLESS=1` rewrites them). They show what's left: a use after a move pointing at the whole `println!`. (Labels are drawn as rustc draws them, beside the underline or hanging below it, and similar names are found as rustc finds them: done.)
 
 ## Principles
 

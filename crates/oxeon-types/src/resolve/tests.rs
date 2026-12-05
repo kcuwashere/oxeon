@@ -378,9 +378,29 @@ fn suggestions_for_likely_typos() {
 
 #[test]
 fn edit_distances() {
-    assert_eq!(edit_distance("kitten", "sitting"), 3);
-    assert_eq!(edit_distance("", "abc"), 3);
-    assert_eq!(edit_distance("same", "same"), 0);
+    assert_eq!(edit_distance("kitten", "sitting", 9), Some(3));
+    assert_eq!(edit_distance("kitten", "sitting", 2), None);
+    assert_eq!(edit_distance("", "abc", 9), Some(3));
+    assert_eq!(edit_distance("same", "same", 0), Some(0));
+    // A swap of two letters is one edit, as in rustc's.
+    assert_eq!(edit_distance("cuont", "count", 1), Some(1));
+    // Methods: a name the typo contains scores better than one a letter or
+    // two away (`len` for `lenght`, as rustc suggests).
+    assert_eq!(
+        best_match("lenght", ["len_at", "len", "length2"], true),
+        Some("len")
+    );
+    // Case first, then the same words in another order.
+    assert_eq!(
+        best_match("Count", ["counter", "count"], false),
+        Some("count")
+    );
+    assert_eq!(
+        best_match("len_max", ["max_len", "other"], false),
+        Some("max_len")
+    );
+    // The library's own (`__`) are never suggested.
+    assert_eq!(best_match("__x", ["__y"], false), None);
     assert_eq!(
         similar_name("Sqare", &["Square".into(), "Circle".into()]),
         Some("Square")

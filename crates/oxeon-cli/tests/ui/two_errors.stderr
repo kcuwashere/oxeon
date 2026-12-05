@@ -8,7 +8,8 @@ error[E0308]: mismatched types: expected `bool`, found `i32`
  --> two_errors.ox:8:19
   |
 8 |     let q: bool = p.x;
-  |                   ^^^
-  |            ---- expected due to this
+  |            ----   ^^^
+  |            |
+  |            expected due to this
 
 error: aborting due to 2 previous errors

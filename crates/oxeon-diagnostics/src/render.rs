@@ -128,31 +128,25 @@ impl Diagnostic {
         let _ = writeln!(out, "{pad} {bar}");
 
         let mut previous_line: Option<usize> = None;
-        for m in &marks {
-            if previous_line != Some(m.line) {
-                if previous_line.is_some_and(|p| m.line > p + 1) {
-                    let _ = writeln!(out, "{}", style.paint(GUTTER, "..."));
-                }
-                let number = style.paint(GUTTER, &format!("{:>width$}", m.line, width = pad.len()));
-                let text = expand_tabs(line_text(source, m.line));
-                if text.is_empty() {
-                    let _ = writeln!(out, "{number} {bar}");
-                } else {
-                    let _ = writeln!(out, "{number} {bar} {text}");
-                }
-                previous_line = Some(m.line);
+        let mut i = 0;
+        while i < marks.len() {
+            let line = marks[i].line;
+            let mut on_line: Vec<&Mark> =
+                marks[i..].iter().take_while(|m| m.line == line).collect();
+            i += on_line.len();
+            if previous_line.is_some_and(|p| line > p + 1) {
+                let _ = writeln!(out, "{}", style.paint(GUTTER, "..."));
             }
-            let (symbol, color) = if m.primary { ("^", sev) } else { ("-", GUTTER) };
-            let underline = style.paint(color, &symbol.repeat(m.width));
-            let message = m
-                .message
-                .map(|msg| format!(" {}", style.paint(color, msg)))
-                .unwrap_or_default();
-            let _ = writeln!(
-                out,
-                "{pad} {bar} {}{underline}{message}",
-                " ".repeat(m.start_col)
-            );
+            previous_line = Some(line);
+            let number = style.paint(GUTTER, &format!("{:>width$}", line, width = pad.len()));
+            let text = expand_tabs(line_text(source, line));
+            if text.is_empty() {
+                let _ = writeln!(out, "{number} {bar}");
+            } else {
+                let _ = writeln!(out, "{number} {bar} {text}");
+            }
+            on_line.sort_by_key(|m| (m.start_col, !m.primary));
+            self.marks_of_line(&mut out, &on_line, &pad, &bar, &style, sev);
         }
 
         if !self.notes.is_empty() || !self.help.is_empty() {
@@ -172,6 +166,74 @@ impl Diagnostic {
             }
         }
         out
+    }
+}
+
+impl Diagnostic {
+    /// The underlines of one line's marks, as rustc draws them: all on one
+    /// row; the last one's label beside it; the others' labels below,
+    /// right to left, each hanging from its mark by a `|`.
+    fn marks_of_line(
+        &self,
+        out: &mut String,
+        marks: &[&Mark],
+        pad: &str,
+        bar: &str,
+        style: &Style,
+        sev: &str,
+    ) {
+        let look = |m: &Mark| if m.primary { ("^", sev) } else { ("-", GUTTER) };
+        // The underlines: each at its column (one that overlaps another
+        // starts after it).
+        let mut row = String::new();
+        let mut col = 0;
+        for m in marks {
+            let (symbol, color) = look(m);
+            let start = m.start_col.max(col);
+            let width = (m.start_col + m.width).saturating_sub(start).max(1);
+            row.push_str(&" ".repeat(start - col));
+            row.push_str(&style.paint(color, &symbol.repeat(width)));
+            col = start + width;
+        }
+        let last = marks[marks.len() - 1];
+        if let Some(msg) = last.message {
+            row.push(' ');
+            row.push_str(&style.paint(look(last).1, msg));
+        }
+        let _ = writeln!(out, "{pad} {bar} {row}");
+        // The others with labels, hanging below.
+        let hanging: Vec<&Mark> = marks[..marks.len() - 1]
+            .iter()
+            .copied()
+            .filter(|m| m.message.is_some())
+            .collect();
+        if hanging.is_empty() {
+            return;
+        }
+        // `|` at each of `marks`' columns, then `tail` at `at`.
+        let line = |marks: &[&Mark], tail: Option<(usize, String)>| {
+            let mut row = String::new();
+            let mut col = 0;
+            for m in marks {
+                if m.start_col < col {
+                    continue;
+                }
+                row.push_str(&" ".repeat(m.start_col - col));
+                row.push_str(&style.paint(look(m).1, "|"));
+                col = m.start_col + 1;
+            }
+            if let Some((at, text)) = tail {
+                row.push_str(&" ".repeat(at.saturating_sub(col)));
+                row.push_str(&text);
+            }
+            format!("{pad} {bar} {row}")
+        };
+        let _ = writeln!(out, "{}", line(&hanging, None));
+        for k in (0..hanging.len()).rev() {
+            let m = hanging[k];
+            let text = style.paint(look(m).1, m.message.unwrap_or_default());
+            let _ = writeln!(out, "{}", line(&hanging[..k], Some((m.start_col, text))));
+        }
     }
 }
 
@@ -220,6 +282,32 @@ mod tests {
              = note: names must be unique within a module\n  \
              = help: rename one of them\n"
         );
+    }
+
+    /// Marks on one line share a row; the last one's label is beside it,
+    /// the others' hang below it, right to left, as rustc draws them.
+    #[test]
+    fn labels_on_one_line_hang_below() {
+        let src = "let t = (a, b, c);\n";
+        let at = |s: &str| src.find(s).unwrap() as u32;
+        let d = Diagnostic::error("three", Span::new(at("c"), at("c") + 1))
+            .with_label(Span::new(at("a"), at("a") + 1), "first")
+            .with_label(Span::new(at("b"), at("b") + 1), "second");
+        assert_eq!(
+            plain(&d, src),
+            "error: three\n \
+             --> test.ox:1:16\n  \
+             |\n\
+             1 | let t = (a, b, c);\n  \
+             |          -  -  ^\n  \
+             |          |  |\n  \
+             |          |  second\n  \
+             |          first\n"
+        );
+        // The last one's label, beside its underline.
+        let d = Diagnostic::error("two", Span::new(at("a"), at("a") + 1))
+            .with_label(Span::new(at("c"), at("c") + 1), "this one");
+        assert!(plain(&d, src).contains("  |          ^     - this one\n"));
     }
 
     #[test]

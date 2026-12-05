@@ -1342,28 +1342,8 @@ use ops::operator_name;
 #[cfg(test)]
 mod tests;
 
-/// The name in `names` closest to `name` (by edit distance), if it's close.
+/// The method or associated item in `names` closest to `name`, as rustc
+/// finds one (see [`crate::resolve::best_match`]).
 fn similar<'n>(name: &str, names: impl IntoIterator<Item = &'n str>) -> Option<&'n str> {
-    fn distance(a: &str, b: &str) -> usize {
-        let b: Vec<char> = b.chars().collect();
-        let mut row: Vec<usize> = (0..=b.len()).collect();
-        for (i, ca) in a.chars().enumerate() {
-            let mut prev = row[0];
-            row[0] = i + 1;
-            for (j, cb) in b.iter().enumerate() {
-                let cur = row[j + 1];
-                row[j + 1] = (prev + usize::from(ca != *cb)).min(row[j] + 1).min(cur + 1);
-                prev = cur;
-            }
-        }
-        row[b.len()]
-    }
-    let limit = (name.len() / 3).max(1);
-    names
-        .into_iter()
-        .filter(|n| !n.starts_with("__"))
-        .map(|n| (distance(name, n), n))
-        .filter(|(d, _)| *d <= limit)
-        .min_by_key(|(d, _)| *d)
-        .map(|(_, n)| n)
+    crate::resolve::best_match(name, names, true)
 }

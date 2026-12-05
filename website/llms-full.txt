@@ -2789,6 +2789,8 @@ Merged, not yet released:
 - `oxeon check`, `run`, `build` and `test` end with Rust's summary: ``error: could not compile `app` (bin "app") due to 2 previous errors; 1 warning emitted`` in a package, `error: aborting due to 2 previous errors` for a file, and how many warnings there were when there are only warnings.
 - `&v[i]` borrows `v`: pushing to `v` while the element is used is an error (E0502), as in Rust. It wasn't seen.
 - `&v[a..b]` of a `Vec` or a `String` borrows it, as in Rust: changing it while the slice is used (`v.push(..)`, `s.clear()`) is an error (E0502), and so is returning a slice of a local one (E0515). Both compiled, and the slice could be left pointing at freed memory.
+- Labels on the same line as an error's underline are drawn as rustc draws them: all the underlines on one row, the last one's label beside it, the others' hanging below on `|`.
+- Similar names are found as rustc finds them (a name differing only in case first, then the nearest within a third of its length, a swap of two letters counting as one edit; for methods, a name the typo contains): `s.lenght()` suggests `len`.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
