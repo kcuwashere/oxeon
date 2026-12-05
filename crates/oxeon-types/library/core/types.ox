@@ -1160,6 +1160,15 @@ impl<T> Box<T> {
     }
 }
 
+/// `b.as_ref()`: the value, borrowed (`&dyn Shape` from a `Box<dyn Shape>`).
+impl<T: ?Sized> AsRef<T> for Box<T> {
+    fn as_ref(&self) -> &T { &**self }
+}
+/// `b.as_mut()`: the value, to change.
+impl<T: ?Sized> AsMut<T> for Box<T> {
+    fn as_mut(&mut self) -> &mut T { &mut **self }
+}
+
 impl<T> From<T> for Box<T> {
     /// `value`, moved to the heap.
     fn from(value: T) -> Box<T> { Box::new(value) }

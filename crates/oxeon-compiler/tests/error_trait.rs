@@ -184,3 +184,36 @@ run: bad 7
 "#
     );
 }
+
+/// `?` in a closure converts the error through `From` as in a function,
+/// once the closure's return type is known (it passed the error on as it
+/// was: a `ParseIntError` read as the `AppError`, `Neg(0)`).
+#[test]
+fn question_mark_in_closures_converts_errors() {
+    let out = run(r#"
+use std::num::ParseIntError;
+#[derive(Debug)]
+enum AppError { Parse(ParseIntError), Neg(i64) }
+impl From<ParseIntError> for AppError { fn from(e: ParseIntError) -> Self { AppError::Parse(e) } }
+fn one(p: &str) -> Result<i64, AppError> {
+    let n: i64 = p.trim().parse()?;
+    if n < 0 { Err(AppError::Neg(n)) } else { Ok(n) }
+}
+fn all(s: &str) -> Result<Vec<i64>, AppError> {
+    s.split(',').map(|p| {
+        let n: i64 = p.trim().parse()?;
+        if n < 0 { Err(AppError::Neg(n)) } else { Ok(n) }
+    }).collect()
+}
+fn main() {
+    println!("{:?}", one("x"));
+    println!("{:?}", all("4, x"));
+    let r: Result<i64, AppError> = (|| { let n: i64 = "y".parse()?; Ok(n) })();
+    println!("{:?}", r);
+}
+"#);
+    assert_eq!(
+        out,
+        "Err(Parse(ParseIntError { kind: InvalidDigit }))\nErr(Parse(ParseIntError { kind: InvalidDigit }))\nErr(Parse(ParseIntError { kind: InvalidDigit }))\n"
+    );
+}
