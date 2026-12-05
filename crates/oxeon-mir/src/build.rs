@@ -186,10 +186,12 @@ pub fn build_static(cx: &Context, def: DefId) -> Result<Body> {
         .get(&def)
         .ok_or("uses a `static` without a value")?;
     let subst = HashMap::default();
+    // Its declared type, which the initializer is coerced to.
     let ty = cx
         .types
-        .expr_types
-        .get(&value.span)
+        .static_types
+        .get(&def)
+        .or_else(|| cx.types.expr_types.get(&value.span))
         .cloned()
         .ok_or("uses a `static` whose type isn't known")?;
     let ty = cx.types.normalize(&ty);

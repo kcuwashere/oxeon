@@ -589,8 +589,9 @@ pub(crate) fn static_candidate<'a>(
         .ok_or("uses a `static` without a value")?;
     let ret_ty = types.normalize(
         types
-            .expr_types
-            .get(&value.span)
+            .static_types
+            .get(&def)
+            .or_else(|| types.expr_types.get(&value.span))
             .ok_or("uses a `static` whose type isn't known")?,
     );
     let ret = match lcx.class(&ret_ty)? {

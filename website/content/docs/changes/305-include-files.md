@@ -1,0 +1,2 @@
+- `include_str!` and `include_bytes!` in a package's files (and a program loaded from disk): a file's text as a `&'static str`, its bytes as a `&'static [u8; N]`, read when the program is compiled, from a path relative to the file that names it. A missing file, or `include_str!` of one that isn't UTF-8, is an error at the macro.
+- A `static` of a slice (`static B: &[u8] = b"ab";`, `static N: &[u8] = &[1, 2];`) didn't compile.

@@ -61,7 +61,7 @@ let found = loop {
 
 ## Macros
 
-The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!`) and `panic!` (with `unreachable!`, `todo!` and `unimplemented!`). Writing your own with `macro_rules!` is planned: such files parse, but the macros aren't expanded yet.
+The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `print!`, `println!`, `eprint!`, `eprintln!`), `assert!`, `assert_eq!` and `assert_ne!`, `matches!`, `panic!` (with `unreachable!`, `todo!` and `unimplemented!`), and, in a package, `include_str!` and `include_bytes!` (see [Packages](/docs/latest/packages/#modules-in-files)). Writing your own with `macro_rules!` is planned: such files parse, but the macros aren't expanded yet.
 
 ## Formatting
 

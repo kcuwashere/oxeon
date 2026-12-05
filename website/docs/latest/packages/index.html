@@ -163,6 +163,14 @@ oxeon test lib.ox      # a file's tests</code></pre>
 }</code></pre>
 </figure>
 <p>Errors point into the file they&rsquo;re about. A module whose file is missing is an error at its <code>mod name;</code>, naming the files it looked for.</p>
+<p><code>include_str!("data/words.txt")</code> is a file&rsquo;s text, as a <code>&amp;'static str</code>, and <code>include_bytes!("logo.png")</code> its bytes, as a <code>&amp;'static [u8; N]</code>, both read when the program is compiled, so a built executable carries them. The path is relative to the file that names it, as in Rust. A file that can&rsquo;t be read is an error at the macro, and <code>include_str!</code> of a file that isn&rsquo;t UTF-8 is one too. They work in a package&rsquo;s files and in a program loaded from disk (<code>oxeon run file.ox</code>), not in a mod, which is compiled from its source alone.</p>
+<figure class="code-window code-small" aria-label="Oxeon (planned, not compiled yet)"><div class="code-bar"><span class="code-file">Oxeon (planned, not compiled yet)</span></div>
+<pre><code><span class="k">static</span> <span class="t">WORDS</span>: &amp;<span class="t">str</span> = <span class="f">include_str!</span>(<span class="s">"data/words.txt"</span>);
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="f">println!</span>(<span class="s">"{} words"</span>, <span class="t">WORDS</span>.<span class="f">split_whitespace</span>().<span class="f">count</span>());
+}</code></pre>
+</figure>
 <h2 id="a-program-and-its-library">A program and its library</h2>
 <p>A package can have both <code>src/main.ox</code> and <code>src/lib.ox</code>. The program uses the library by the package&rsquo;s name, with <code>-</code> as <code>_</code>: in a package named <code>space-game</code>, that&rsquo;s <code>space_game::</code>.</p>
 <h2 id="dependencies">Dependencies</h2>
