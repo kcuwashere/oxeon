@@ -410,3 +410,60 @@ fn main() {
 "#);
     assert_eq!(out, "15 6 6\n[10, 30, 50]\n");
 }
+
+/// `for x in items` over a generic `I: IntoIterator`: its `into_iter()`,
+/// for `&Vec`s, arrays, ranges, `Vec`s and maps' references, and patterns
+/// (`(k, v)`).
+#[test]
+fn for_loops_over_a_generic_into_iterator() {
+    let out = run(r#"
+use std::collections::HashMap;
+use std::fmt::Display;
+
+fn total<'a, I: IntoIterator<Item = &'a i32>>(items: I) -> i32 {
+    let mut t = 0;
+    for x in items {
+        t += *x;
+    }
+    t
+}
+
+fn joined<T: Display, I: IntoIterator<Item = T>>(items: I) -> String {
+    let mut s = String::new();
+    for (i, x) in items.into_iter().enumerate() {
+        if i > 0 {
+            s.push('-');
+        }
+        s.push_str(&x.to_string());
+    }
+    s
+}
+
+fn names<T: Display, I: IntoIterator<Item = T>>(items: I) -> String {
+    let mut s = String::new();
+    for x in items {
+        s.push_str(&x.to_string());
+    }
+    s
+}
+
+fn count_pairs<'a, I>(pairs: I) -> usize
+where
+    I: IntoIterator<Item = (&'a String, &'a u32)>,
+{
+    let mut n = 0;
+    for (k, v) in pairs {
+        n += k.len() + *v as usize;
+    }
+    n
+}
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let m: HashMap<String, u32> = HashMap::from([(String::from("ab"), 3)]);
+    println!("{} {} {}", total(&v), total(&[4, 5]), names(vec!['a', 'b']));
+    println!("{} {} {}", joined(1..4), joined(["x", "y"]), count_pairs(&m));
+}
+"#);
+    assert_eq!(out, "6 9 ab\n1-2-3 x-y 5\n");
+}

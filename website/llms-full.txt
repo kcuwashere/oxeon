@@ -4308,6 +4308,7 @@ Merged, not yet released:
 - Arrays work where an `IntoIterator` goes in generic code: `summarize([1, 2])` for `I: IntoIterator`, `total(&[4, 5])`, `v.extend(&[1, 2])`, `.chain([10, 20])`, `.zip([7, 8])`. `FromIterator::from_iter` takes an `IntoIterator`, as Rust's (`HashSet::from_iter([3, 1, 3])`).
 - A slice's iterator returned from the function that made it (`s.into_iter()` in generic code, `fn evens(v: &[i32]) -> StepBy<slice::Iter<'_, i32>>`) pointed into that function's frame once it returned: `sum`, `last` and `max` on it gave wrong values. `Iter` and `IterMut` hold the elements' address.
 - Iterators borrow what they iterate, as in Rust: `let mut it = v.iter(); v.push(3); it.next();` is an error (E0502; E0499 for `iter_mut`), where it compiled. A type with a lifetime parameter (`Iter<'a, T>`, `Windows<'a, T>`) holds a borrow.
+- `for x in items` over a generic `items: I` with `I: IntoIterator` (`fn total<'a, I: IntoIterator<Item = &'a i32>>(items: I)`), which wasn't compiled: the loop calls its `into_iter()`, as Rust's does.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

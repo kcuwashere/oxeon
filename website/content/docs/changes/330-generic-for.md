@@ -1,0 +1,1 @@
+- `for x in items` over a generic `items: I` with `I: IntoIterator` (`fn total<'a, I: IntoIterator<Item = &'a i32>>(items: I)`), which wasn't compiled: the loop calls its `into_iter()`, as Rust's does.
