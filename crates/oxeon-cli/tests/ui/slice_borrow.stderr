@@ -6,7 +6,7 @@ error[E0502]: cannot borrow `words` as mutable because it is also borrowed
 4 |     words.clear();
   |     ^^^^^^^^^^^^^
 5 |     println!("{:?}", first_two);
-  |     --------------------------- the borrow is used later here
+  |                      --------- the borrow is used later here
   |
   = note: the borrow lasts until the reference's last use
 

@@ -48,7 +48,7 @@ A survey of common mistakes (December 2026) found:
   - It sends labels as related information (in another of the program's files, there).
   - It links each code it can explain to its section of the error index (`codeDescription`).
 
-**Tests of what a user sees** (done): `crates/oxeon-cli/tests/ui/` holds files whose whole rendered `oxeon check` output is compared exactly with the `.stderr` beside each (`OXEON_BLESS=1` rewrites them). They show what's left: a use after a move pointing at the whole `println!`. (Labels are drawn as rustc draws them, beside the underline or hanging below it, and similar names are found as rustc finds them: done.)
+**Tests of what a user sees** (done): `crates/oxeon-cli/tests/ui/` holds files whose whole rendered `oxeon check` output is compared exactly with the `.stderr` beside each (`OXEON_BLESS=1` rewrites them). Labels are drawn as rustc draws them, beside the underline or hanging below it; similar names are found as rustc finds them; and a borrow by a format macro (`println!("{:?}", v)`) points at the argument, as rustc's do (done).
 
 ## Principles
 

@@ -1,0 +1,1 @@
+- A use of a moved or borrowed value in a format macro (`println!("{:?}", v)`) points at the argument, `v`, as rustc's errors do, not at the whole macro; so does "the borrow is used later here".

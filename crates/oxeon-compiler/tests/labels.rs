@@ -68,7 +68,8 @@ fn a_wrong_argument_count_points_at_the_function() {
 }
 
 /// An `if`'s branches: the first says which type; a borrow conflict: where
-/// it's borrowed and where the borrow is used later.
+/// it's borrowed and where the borrow is used later (a macro's argument,
+/// not the whole macro, as rustc points at it).
 #[test]
 fn branches_and_borrows() {
     let errs = labelled("fn main() { let x = if true { 1 } else { \"a\" }; }\n");
@@ -83,10 +84,7 @@ fn branches_and_borrows() {
         errs[0].1,
         [
             ("&v".to_owned(), "`v` is borrowed here".to_owned()),
-            (
-                "println!(\"{:?}\", r)".to_owned(),
-                "the borrow is used later here".to_owned()
-            ),
+            ("r".to_owned(), "the borrow is used later here".to_owned()),
         ]
     );
 }
