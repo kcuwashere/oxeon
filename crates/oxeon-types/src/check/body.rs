@@ -246,6 +246,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             never_fallbacks: Vec::new(),
             deferred: Vec::new(),
             decided_by_bounds: Vec::new(),
+            later_bounds: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
             dyn_coercions: Vec::new(),
@@ -444,6 +445,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         self.retry_deferred(true);
+        self.check_later_bounds();
         self.settle_into_literals();
     }
 

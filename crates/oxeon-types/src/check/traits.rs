@@ -799,6 +799,94 @@ impl<'t, 'a> FnCx<'t, 'a> {
         (to.is_known() && !matches!(to, Ty::Param(_))).then_some(to)
     }
 
+    /// `B: FromIterator<u8>` with `B = String`: an impl with those
+    /// arguments, not just any (`FromIterator<char>`), once they're known.
+    fn check_bound_args(
+        &mut self,
+        def: DefId,
+        g: DefId,
+        tr: DefId,
+        map: &HashMap<DefId, Ty>,
+        span: Span,
+    ) {
+        let ty = self.deep(&map[&g]);
+        if !matches!(ty, Ty::Adt(..)) || !ty.is_known() {
+            return;
+        }
+        let Some(args) = self.bound_trait_args(def, g, tr, map) else {
+            return;
+        };
+        if self.has_impl_with_args(&ty, tr, &args) {
+            return;
+        }
+        let shown = ty.display(self.t.res);
+        let trait_name = self.t.res.def(tr).name.clone();
+        let shown_args: Vec<String> = args.iter().map(|a| a.display(self.t.res)).collect();
+        let message = match (trait_name.as_str(), shown_args.as_slice()) {
+            ("FromIterator", [item]) => format!(
+                "a value of type `{shown}` cannot be built from an iterator over elements of type `{item}`"
+            ),
+            _ => format!(
+                "the trait `{trait_name}<{}>` isn't implemented for `{shown}`",
+                shown_args.join(", ")
+            ),
+        };
+        self.diagnostics
+            .push(Diagnostic::error(message, span).with_code("E0277"));
+    }
+
+    /// [`Self::check_bound_args`] for the bounds whose type wasn't known
+    /// at the call.
+    pub(super) fn check_later_bounds(&mut self) {
+        for b in std::mem::take(&mut self.later_bounds) {
+            self.check_bound_args(b.def, b.param, b.trait_, &b.map, b.span);
+        }
+    }
+
+    /// A bound's trait arguments (`A` in `B: FromIterator<A>`) for this
+    /// call, when they're all known types.
+    fn bound_trait_args(
+        &self,
+        def: DefId,
+        g: DefId,
+        tr: DefId,
+        map: &HashMap<DefId, Ty>,
+    ) -> Option<Vec<Ty>> {
+        let info = self.t.fns.get(&def)?;
+        let allowed: HashSet<DefId> = info.generics.iter().copied().collect();
+        let args: Vec<Ty> = self
+            .t
+            .bound_args
+            .get(&(g, tr))?
+            .iter()
+            .map(|t| self.deep(&self.t.lower(t, &info.self_ty, &allowed).subst(map)))
+            .collect();
+        let mut settled = !args.is_empty();
+        for a in &args {
+            settled &= a.is_known() && !a.mentions_assoc();
+            self.walk_ty(a, &mut |t| {
+                settled &= !matches!(t, Ty::Param(_) | Ty::Dyn(..))
+            });
+        }
+        settled.then_some(args)
+    }
+
+    /// Whether an impl of `tr` for `ty` has the arguments `args`.
+    fn has_impl_with_args(&self, ty: &Ty, tr: DefId, args: &[Ty]) -> bool {
+        self.t.trait_impls.iter().any(|imp| {
+            let mut map = HashMap::default();
+            imp.trait_ == tr
+                && !imp.negative
+                && imp.match_self(ty, &self.t.assoc_values, &mut map)
+                && imp.trait_args.len() == args.len()
+                && imp
+                    .trait_args
+                    .iter()
+                    .zip(args)
+                    .all(|(p, a)| super::match_ty(p, a, &mut map))
+        })
+    }
+
     /// Whether `ty: Into<target>` (for the trait `tr`, `Into`): the
     /// target's `from` for `ty`, as `ty.into()` finds it and Rust's blanket
     /// impl gives (`impl<T> From<T> for Option<T>` makes a `T` an
@@ -914,6 +1002,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 continue;
             }
             let Ty::Adt(d, _) = ty else {
+                if matches!(ty, Ty::Infer(_)) {
+                    for tr in traits {
+                        if self.t.bound_args.contains_key(&(*g, tr))
+                            && self.bound_applies(def, *g, tr)
+                        {
+                            self.later_bounds.push(LaterBound {
+                                def,
+                                param: *g,
+                                trait_: tr,
+                                map: map.clone(),
+                                span,
+                            });
+                        }
+                    }
+                }
                 continue;
             };
             for tr in traits {
@@ -979,6 +1082,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         .with_code("E0277")
                         .with_help(format!("add `impl {trait_name} for {ty} {{ ... }}`")),
                     );
+                } else {
+                    self.check_bound_args(def, *g, tr, map, span);
                 }
             }
         }

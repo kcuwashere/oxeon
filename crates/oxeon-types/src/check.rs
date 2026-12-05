@@ -1105,6 +1105,17 @@ struct AdtInfo {
     generics: Vec<DefId>,
 }
 
+/// A bound checked at the end of the function ([`FnCx::later_bounds`]).
+struct LaterBound {
+    /// The function called, and its parameter the bound is on.
+    def: DefId,
+    param: DefId,
+    trait_: DefId,
+    /// The call's type arguments.
+    map: HashMap<DefId, Ty>,
+    span: Span,
+}
+
 /// What `Self` means and which generic parameters are in scope.
 #[derive(Clone)]
 struct Ctx {
@@ -1320,6 +1331,11 @@ struct FnCx<'t, 'a> {
     /// = &'a T>`): the associated type, and what the bound says it is;
     /// compared once the associated type is a type of its own.
     decided_by_bounds: Vec<(Ty, Ty)>,
+    /// Bounds with trait arguments on a type not known at the call
+    /// (`collect`'s `B: FromIterator<Self::Item>` before `let s: String`
+    /// says): the function, its parameter, the trait, the call's type
+    /// arguments and where, checked at the end of the function.
+    later_bounds: Vec<LaterBound>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,

@@ -224,3 +224,71 @@ fn main() {
 "#);
     assert_eq!(out, "1 [2]\n");
 }
+
+/// `IntoIterator` for references to collections, as in Rust: `&Vec<T>`,
+/// `&mut Vec<T>`, `&[T]`, `&HashMap`, `&BTreeMap`, `&HashSet`,
+/// `&VecDeque`, so `.flatten()` over `&Vec`s, `zip(&v)` and generic
+/// `IntoIterator<Item = &T>` parameters take them; and a `String` from
+/// `&char`s.
+#[test]
+fn references_to_collections_are_into_iterators() {
+    let out = run(r#"
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+
+fn total<I: IntoIterator<Item = i32>>(it: I) -> i32 {
+    it.into_iter().sum()
+}
+
+fn count_refs<'a, I: IntoIterator<Item = &'a i32>>(it: I) -> usize {
+    it.into_iter().count()
+}
+
+fn main() {
+    let nested = vec![vec![1, 2], vec![3], vec![]];
+    let flat: Vec<i32> = nested.iter().flatten().copied().collect();
+    println!("{flat:?}");
+    let mut v = vec![10, 20];
+    v.extend(flat.clone());
+    println!("{v:?} {}", count_refs(&v));
+    for x in &mut v {
+        *x += 1;
+    }
+    let s: &[i32] = &v[1..];
+    println!("{:?} {}", s.into_iter().max(), total(v.clone()));
+    let words: Vec<Vec<char>> = vec!["ab".chars().collect(), "c".chars().collect()];
+    let all: String = words.iter().flatten().collect();
+    println!("{all}");
+    let m: HashMap<&str, i32> = HashMap::from([("a", 1)]);
+    let b: BTreeMap<i32, char> = BTreeMap::from([(2, 'x'), (1, 'y')]);
+    let h: HashSet<u8> = HashSet::from([3]);
+    let q: VecDeque<i32> = VecDeque::from(vec![4, 5]);
+    println!("{:?} {:?} {:?} {:?}", (&m).into_iter().count(), (&b).into_iter().next(), (&h).into_iter().next(), (&q).into_iter().last());
+    let cs: Vec<char> = all.chars().collect();
+    let zipped: Vec<(&i32, &char)> = flat.iter().zip(&cs).collect();
+    println!("{zipped:?}");
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 2, 3]\n[10, 20, 1, 2, 3] 5\nSome(21) 41\nabc\n1 Some((1, 'y')) Some(3) Some(5)\n[(1, 'a'), (2, 'b'), (3, 'c')]\n"
+    );
+}
+
+/// `collect` into a type without a `FromIterator` for the items is
+/// E0277, as in Rust (it compiled, and read the items as the wrong type).
+#[test]
+fn collecting_needs_a_from_iterator_for_the_items() {
+    let errs = errors(
+        r#"
+fn main() {
+    let s: String = vec![1u8, 2].into_iter().collect();
+    println!("{s}");
+}
+"#,
+    );
+    assert!(
+        errs.iter().any(|e| e
+            == "a value of type `String` cannot be built from an iterator over elements of type `u8`"),
+        "{errs:#?}"
+    );
+}
