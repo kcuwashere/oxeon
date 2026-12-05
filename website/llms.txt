@@ -53,7 +53,7 @@ These docs describe Oxeon 0.0.13 (the `oxeon` crates) and the VS Code extension 
 - [Async and await](https://oxeon.dev/examples/async/): async functions, .await on host operations and background tasks in Oxeon mods, driven by the game's executor. Status: planned.
 - [Bevy ECS in a mod](https://oxeon.dev/examples/ecs/): Components, resources, messages, systems, queries and the plugin entry point in an Oxeon mod for a Bevy game. Status: works today.
 - [Reflection](https://oxeon.dev/examples/reflection/): Field access by name and runtime trait queries through bevy_reflect in an Oxeon mod. Status: planned.
-- [Macros](https://oxeon.dev/examples/macros/): macro_rules! and procedural macros that run sandboxed at compile time in Oxeon. Status: planned.
+- [Macros](https://oxeon.dev/examples/macros/): macro_rules! and procedural macros that run sandboxed at compile time in Oxeon. Status: partly works today.
 - [WebAssembly instructions](https://oxeon.dev/examples/wasm-instructions/): WebAssembly instructions in Oxeon through Rust's primitive methods (count_ones, sqrt, rotate_left, to_bits) and core::arch::wasm32. Status: partly works today.
 
 ## Project

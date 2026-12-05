@@ -8,6 +8,7 @@
 
 mod expr;
 mod item;
+mod macros;
 mod pat;
 mod path;
 mod ty;
@@ -19,6 +20,8 @@ use crate::lexer::{Token, TokenKind, lex_detailed};
 use oxeon_diagnostics::{Diagnostic, Span};
 
 use TokenKind as T;
+
+pub use macros::{Expansion, expand_macros};
 
 /// The result of parsing one source file.
 #[derive(Debug, Clone)]

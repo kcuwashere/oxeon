@@ -332,6 +332,28 @@ fn compile_own(
     options: &Options,
     locate: &dyn Fn(u32) -> String,
 ) -> Result<Compiled, Vec<Diagnostic>> {
+    // The program's own macros (`macro_rules!`), expanded first: what's
+    // compiled is the expansion, and what's said about it (and where its
+    // panics are) is placed in the source, at the call for what's in one.
+    if let Some(expansion) = oxeon_syntax::expand_macros(source) {
+        if !expansion.diagnostics.is_empty() {
+            return Err(expansion.diagnostics);
+        }
+        let locate = |offset: u32| locate(expansion.to_source(offset));
+        let place = |diagnostics: Vec<Diagnostic>| {
+            diagnostics
+                .into_iter()
+                .map(|d| expansion.place(d))
+                .collect()
+        };
+        return match compile_own(&expansion.text, prelude, options, &locate) {
+            Ok(mut compiled) => {
+                compiled.warnings = place(compiled.warnings);
+                Ok(compiled)
+            }
+            Err(errors) => Err(place(errors)),
+        };
+    }
     let end = source.len() as u32;
     let remap = |diagnostics: Vec<Diagnostic>| -> Vec<Diagnostic> {
         diagnostics

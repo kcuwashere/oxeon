@@ -48,7 +48,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Macros</p>
       <h1>Macros</h1>
       <p class="doc-lede">macro_rules! and procedural macros that run sandboxed at compile time in Oxeon.</p>
-      <div class="status status-planned"><span class="pill pill-plan">Planned</span><p>Planned. Macros parse but don&rsquo;t expand yet, and the procedural macro syntax is provisional.</p></div>
+      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p><code>macro_rules!</code> expands as in Rust: <code>square!</code> and <code>components!</code> work. <code>derive_describe</code> doesn&rsquo;t compile yet: procedural macros are planned, and their syntax is provisional.</p></div>
       <article class="prose">
 <p><code>macro_rules!</code> declarative macros work as in Rust, matching token patterns and expanding repetitions. <code>components!</code> generates several component structs from one short description.</p>
 <p>Procedural macros are an Oxeon extension. They&rsquo;re compiled to WebAssembly and run sandboxed at compile time, so a macro sees only its input tokens and can&rsquo;t do I/O. That makes them safe to use in mods from untrusted sources.</p>

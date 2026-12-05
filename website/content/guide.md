@@ -152,7 +152,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Sandbox: per-mod capabilities
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work
-- Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
+- Procedural macros compiled to WebAssembly that run sandboxed (`macro_rules!` works)
 - `core::arch::wasm32`: SIMD and memory intrinsics, with Rust's names
 - Oxeon-only extensions: compile-time evaluation beyond `const fn`
 

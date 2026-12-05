@@ -55,6 +55,11 @@ pub struct Analyzed {
     /// In a mod, its uses of the operating system (as the compiler
     /// refuses them).
     pub os: Vec<oxeon_diagnostics::Diagnostic>,
+    /// For a program that calls its own macros (`macro_rules!`): every
+    /// diagnostic, from analyzing its expansion as the compiler compiles
+    /// it, placed in the text (at the call, for what's in one). Navigation
+    /// and hover stay on the text as written.
+    pub expanded: Option<Vec<oxeon_diagnostics::Diagnostic>>,
 }
 
 impl Analyzed {
@@ -67,6 +72,17 @@ impl Analyzed {
         target: oxeon_compiler::Target,
     ) -> Analyzed {
         ANALYSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let expanded = oxeon_syntax::expand_macros(&text[..own_len as usize]).map(|x| {
+            let full = format!("{}{}", x.text, &text[own_len as usize..]);
+            let own = x.text.len() as u32;
+            let analyzed = Analyzed::new(&full, own, experimental, target);
+            let mut all = x.diagnostics.clone();
+            if all.is_empty() {
+                all.extend(analyzed.own_diagnostics(own).cloned());
+                all.extend(analyzed.codegen_diagnostics(own));
+            }
+            all.into_iter().map(|d| x.place(d)).collect()
+        });
         let parse = oxeon_syntax::parse(text);
         let mut resolution = oxeon_types::resolve(&parse.file, text);
         let types = oxeon_types::check(&parse.file, &resolution);
@@ -109,7 +125,75 @@ impl Analyzed {
             borrow,
             features,
             os,
+            expanded,
         }
+    }
+}
+
+impl Analyzed {
+    /// What code generation says about a file that checks cleanly: functions
+    /// it can't compile yet (notes) and systems that won't run (warnings).
+    /// Without these, a mod would do less than it says with nothing shown.
+    fn codegen_diagnostics(&self, own_len: u32) -> Vec<oxeon_diagnostics::Diagnostic> {
+        let clean = self.parse.diagnostics.is_empty()
+            && self.borrow.is_empty()
+            && self
+                .resolution
+                .diagnostics
+                .iter()
+                .chain(&self.types.diagnostics)
+                .all(|d| d.severity != oxeon_diagnostics::Severity::Error);
+        if !clean {
+            return Vec::new();
+        }
+        oxeon_codegen::generate(
+            &self.parse.file,
+            &self.resolution,
+            &self.types,
+            own_len as usize,
+        )
+        .notes
+        .into_iter()
+        // A closure's note has no source position (its caller's note
+        // covers it). Types the editor doesn't know are usually the game's,
+        // before its bindings are known: not the mod's problem.
+        .filter(|d| {
+            d.span.start < own_len
+                && !d.message.starts_with("a closure ")
+                && !d.message.contains("a type that isn't known yet")
+                && !d.message.contains("a name from outside this file")
+        })
+        .collect()
+    }
+
+    /// [`Analysis::diagnostics`] for every file of the program, not only the
+    /// document.
+    fn own_diagnostics(
+        &self,
+        own_len: u32,
+    ) -> impl Iterator<Item = &oxeon_diagnostics::Diagnostic> {
+        let clean = self.parse.diagnostics.is_empty();
+        let resolution = if clean {
+            &self.resolution.diagnostics[..]
+        } else {
+            &[]
+        };
+        let types = if clean {
+            &self.types.diagnostics[..]
+        } else {
+            &[]
+        };
+        let features = if clean { &self.features[..] } else { &[] };
+        let os = if clean { &self.os[..] } else { &[] };
+        self.parse
+            .diagnostics
+            .iter()
+            .chain(resolution)
+            .chain(types)
+            .chain(features)
+            .chain(os)
+            .chain(self.borrow.iter())
+            .filter(move |d| d.span.start < own_len)
     }
 }
 
@@ -169,36 +253,12 @@ impl<'a> Analysis<'a> {
     /// What code generation says about a file that checks cleanly: functions
     /// it can't compile yet (notes) and systems that won't run (warnings).
     /// Without these, a mod would do less than it says with nothing shown.
+    /// (A program with macros has them among [`Self::own_diagnostics`].)
     pub fn codegen_diagnostics(&self) -> Vec<oxeon_diagnostics::Diagnostic> {
-        let clean = self.parse.diagnostics.is_empty()
-            && self.borrow.is_empty()
-            && self
-                .resolution
-                .diagnostics
-                .iter()
-                .chain(&self.types.diagnostics)
-                .all(|d| d.severity != oxeon_diagnostics::Severity::Error);
-        if !clean {
-            return Vec::new();
+        match self.expanded {
+            Some(_) => Vec::new(),
+            None => self.analyzed.codegen_diagnostics(self.own_len),
         }
-        oxeon_codegen::generate(
-            &self.parse.file,
-            &self.resolution,
-            &self.types,
-            self.own_len as usize,
-        )
-        .notes
-        .into_iter()
-        // A closure's note has no source position (its caller's note
-        // covers it). Types the editor doesn't know are usually the game's,
-        // before its bindings are known: not the mod's problem.
-        .filter(|d| {
-            d.span.start < self.own_len
-                && !d.message.starts_with("a closure ")
-                && !d.message.contains("a type that isn't known yet")
-                && !d.message.contains("a name from outside this file")
-        })
-        .collect()
     }
 
     /// Diagnostics to show. Name resolution and type errors are only
@@ -211,28 +271,15 @@ impl<'a> Analysis<'a> {
     /// [`Analysis::diagnostics`] for every file of the program, not only the
     /// document.
     pub fn own_diagnostics(&self) -> impl Iterator<Item = &oxeon_diagnostics::Diagnostic> {
-        let clean = self.parse.diagnostics.is_empty();
-        let resolution = if clean {
-            &self.resolution.diagnostics[..]
-        } else {
-            &[]
+        let expanded = self.expanded.as_deref();
+        let own = match expanded {
+            Some(_) => None,
+            None => Some(self.analyzed.own_diagnostics(self.own_len)),
         };
-        let types = if clean {
-            &self.types.diagnostics[..]
-        } else {
-            &[]
-        };
-        let features = if clean { &self.features[..] } else { &[] };
-        let os = if clean { &self.os[..] } else { &[] };
-        self.parse
-            .diagnostics
-            .iter()
-            .chain(resolution)
-            .chain(types)
-            .chain(features)
-            .chain(os)
-            .chain(self.borrow.iter())
-            .filter(|d| d.span.start < self.own_len)
+        expanded
+            .into_iter()
+            .flatten()
+            .chain(own.into_iter().flatten())
     }
 
     /// The type of a variable or parameter, when it's fully known.

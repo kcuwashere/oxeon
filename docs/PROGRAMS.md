@@ -59,7 +59,6 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 - **The outside world:** TLS (the network is TCP both ways and UDP, without it), and processes (STD.md's OS layer).
 - **Language gaps** programs hit (STD.md step 10):
-  - `macro_rules!`;
   - lifetimes in signatures (checked conservatively).
 - **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
 - **Packages:** dependencies by path or from git; none from a registry yet.
@@ -118,7 +117,7 @@ In the order the reference programs need them:
 2. `impl Trait` in arguments and returns (iterator-heavy code, programs 2, 3) (done).
 3. `Rc`/`RefCell` (program 6) (done).
 4. Lifetimes in signatures, checked (structs holding references, parsers).
-5. `macro_rules!` (programs that define their own `vec!`-like helpers), then derive macros for `serde`-like serialization written in Oxeon.
+5. `macro_rules!` (programs that define their own `vec!`-like helpers) (done, without hygiene), then derive macros for `serde`-like serialization written in Oxeon.
 
 ### 6. Small, fast executables for every platform (M6)
 
