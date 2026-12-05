@@ -414,3 +414,80 @@ fn main() {
         "[0, 0, 0, 0] [\"\", \"\", \"\"] [false, false] [[0, 0], [0, 0], [0, 0]] true\n[\"\", \"bee\", \"sea\"] Some([1]) Some([9]) true\nLess Some(Greater) Equal\n"
     );
 }
+
+/// `std::array::from_fn` (its length from where the array goes), and
+/// arrays' own `map`, `each_ref` and `each_mut`, as Rust's.
+#[test]
+fn array_from_fn_map_and_each_ref() {
+    let out = run(r#"
+use std::array;
+#[derive(Debug, Clone, PartialEq)]
+struct P { name: String, n: u32 }
+fn squares() -> [u64; 6] { array::from_fn(|i| (i * i) as u64) }
+fn total(a: [u32; 3]) -> u32 { a.iter().sum() }
+pub fn main() {
+    let a: [u32; 5] = std::array::from_fn(|i| i as u32 * 10);
+    let b = a.map(|x| x + 1);
+    let s = b.map(|x| x.to_string());
+    let lens = s.clone().map(|t| t.len());
+    let base = 100;
+    let c: [i64; 4] = core::array::from_fn(|i| base + i as i64);
+    let names = ["ann", "bo", "cy"].map(String::from);
+    let ps = names.clone().map(|name| P { n: name.len() as u32, name });
+    let r = ps.each_ref();
+    let longest = r.iter().map(|p| p.n).max();
+    let mut m = [1, 2, 3];
+    for x in m.each_mut() { *x *= 7; }
+    let t = total(array::from_fn(|i| i as u32 + 1));
+    let big: [u8; 10_000] = array::from_fn(|i| (i % 251) as u8);
+    let bsum: u64 = big.map(|x| x as u64).iter().sum();
+    let mut count = 0;
+    let counted: [usize; 3] = array::from_fn(|_| { count += 1; count });
+    println!("{:?} {:?} {:?} {:?} {:?}", a, b, s, lens, c);
+    println!("{:?} {:?} {:?} {:?} {} {:?}", names, ps[2], longest, m, t, squares());
+    println!("{} {:?} {}", bsum, counted, count);
+}
+"#);
+    assert_eq!(
+        out,
+        "[0, 10, 20, 30, 40] [1, 11, 21, 31, 41] [\"1\", \"11\", \"21\", \"31\", \"41\"] [1, 2, 2, 2, 2] [100, 101, 102, 103]\n\
+         [\"ann\", \"bo\", \"cy\"] P { name: \"cy\", n: 2 } Some(3) [7, 14, 21] 6 [0, 1, 4, 9, 16, 25]\n\
+         1245780 [1, 2, 3] 3\n"
+    );
+    // Generic element types; `map` moves each element out of the array it
+    // takes, which is dropped as it goes.
+    let out = run(r#"
+use std::ops::Add;
+fn double<T: Copy + Add<Output = T>>(a: [T; 3]) -> [T; 3] { a.map(|x| x + x) }
+fn firsts<T: Clone>(a: &[Vec<T>; 2]) -> [T; 2] { a.each_ref().map(|v| v[0].clone()) }
+struct Noisy(u32);
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.0); } }
+pub fn main() {
+    println!("{:?} {:?}", double([1, 2, 3]), double([0.5, 1.5, 2.0]));
+    println!("{:?}", firsts(&[vec!["a".to_string()], vec!["b".to_string()]]));
+    let ns = [Noisy(1), Noisy(2)];
+    let ms = ns.map(|n| Noisy(n.0 * 10));
+    println!("mapped");
+    let total: u32 = ms.each_ref().map(|n| n.0).iter().sum();
+    println!("{}", total);
+}
+"#);
+    assert_eq!(
+        out,
+        "[2, 4, 6] [1.0, 3.0, 4.0]\n[\"a\", \"b\"]\ndrop 1\ndrop 2\nmapped\n30\ndrop 10\ndrop 20\n"
+    );
+}
+
+/// `from_fn` needs the array's length from where it goes, as in Rust.
+#[test]
+fn array_from_fn_needs_its_length() {
+    let errors: Vec<String> = oxeon_compiler::compile(
+        "pub fn main() { let a = std::array::from_fn(|i| i); println!(\"{:?}\", a); }",
+    )
+    .err()
+    .expect("an error")
+    .into_iter()
+    .map(|d| d.message)
+    .collect();
+    assert_eq!(errors, ["type annotations needed for `[_; _]`"]);
+}

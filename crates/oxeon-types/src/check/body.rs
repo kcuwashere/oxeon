@@ -259,6 +259,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             cmp_checks: Vec::new(),
             clones: Vec::new(),
             array_methods: Vec::new(),
+            array_fns: Vec::new(),
             array_into_vec: Vec::new(),
             string_derefs: Vec::new(),
             deref_target_coercions: Vec::new(),
@@ -595,6 +596,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
             if let Some(Ok((def, _))) = self.try_conversion(src, target) {
                 u.defs.push(def);
             }
+        }
+        // Arrays' own functions: the library's functions that fill them.
+        for (_, f) in &self.array_fns {
+            let name = match f {
+                ArrayFn::Map => "__array_map",
+                ArrayFn::FromFn => "__array_from_fn",
+                ArrayFn::EachRef(_) => continue,
+            };
+            u.defs
+                .extend(self.t.vec_def.and_then(|v| self.t.method(v, name)));
         }
         // `format!`, `print!` and `write!` make their text in a `String`.
         if self.makes_text {
@@ -1072,6 +1083,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
         }
         out.array_methods.extend(self.array_methods.iter().copied());
+        out.array_fns.extend(self.array_fns.iter().copied());
         out.array_into_vec
             .extend(self.array_into_vec.iter().copied());
         out.string_derefs.extend(self.string_derefs.iter().copied());

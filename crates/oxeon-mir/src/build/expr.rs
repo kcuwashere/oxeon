@@ -610,6 +610,9 @@ impl Builder<'_> {
                 if let Some(op) = self.random_range(def, args, ty.clone(), e.span) {
                     return op;
                 }
+                if let Some(op) = self.array_from_fn(def, args, &ty) {
+                    return op;
+                }
                 if let Some(op) = self.box_in_place(def, args, &ty, e.span) {
                     return op;
                 }
@@ -669,6 +672,12 @@ impl Builder<'_> {
                     ops.push(self.expr(a)?);
                 }
                 Ok(self.call(def, ops, ty, e.span))
+            }
+            // An array's own: `a.map(f)`, `a.each_ref()`.
+            ExprKind::MethodCall { receiver, args, .. }
+                if self.types.array_fns.contains_key(&e.span) =>
+            {
+                self.array_fn(receiver, args, ty, e.span)
             }
             // A method of an array: `Vec`'s, on a copy of it.
             ExprKind::MethodCall {
@@ -1835,13 +1844,13 @@ impl Builder<'_> {
     fn spread(&mut self, arr: Local, arr_ty: &Ty, elem: &Ty, x: Local, n: u64) {
         let usize_ty = Ty::Int(IntTy::Usize);
         // Filling it, not changing it: `arr` may be a variable that isn't
-        // `mut` (`let a = [0; N]`).
+        // `mut` (`let a = [0; N]`), and what it held before is gone.
         let arr_ref = Ty::Ref(true, Box::new(arr_ty.clone()));
         let base = self.temp(arr_ref);
         self.assign_as(
             Place::local(base),
             Rvalue::Ref(true, Place::local(arr)),
-            StatementKind::Binding,
+            StatementKind::Fill,
         );
         let base_ref = Operand::Copy(Place::local(base));
         let r_ty = Ty::Ref(true, Box::new(elem.clone()));
@@ -1961,7 +1970,7 @@ impl Builder<'_> {
         n: u64,
     ) -> Result<Operand> {
         let arr = self.new_local_unscoped(ty.clone(), None);
-        self.each_element(Place::local(arr), elem, n, true, |b, target, _| {
+        self.fill_elements(arr, elem, n, |b, target, _| {
             let v = b.expr(value)?;
             b.assign(target, Rvalue::Use(v));
             Ok(())
@@ -1988,7 +1997,7 @@ impl Builder<'_> {
         };
         let n = Self::array_len(*n)?;
         let arr = self.new_local_unscoped(ty.clone(), None);
-        self.each_element(Place::local(arr), elem, n, true, |b, target, _| {
+        self.fill_elements(arr, elem, n, |b, target, _| {
             let v = b.array_default(def, elem)?;
             b.assign(target, Rvalue::Use(v));
             Ok(())

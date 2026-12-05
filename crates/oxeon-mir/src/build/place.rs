@@ -249,13 +249,40 @@ impl Builder<'_> {
         elem: &Ty,
         n: u64,
         mutable: bool,
+        body: impl FnMut(&mut Self, Place, Operand) -> Result<()>,
+    ) -> Result<()> {
+        let kind = StatementKind::Temp;
+        self.elements_as(place, elem, n, mutable, kind, body)
+    }
+
+    /// A loop that fills the new array `arr` (of `n` `elem`s): `body` gets
+    /// each element's place, behind a `&mut`, and its index. What `arr` held
+    /// before (in an earlier turn of a loop) is gone from its start, which
+    /// the borrow checker needs to know when the elements are references.
+    pub(super) fn fill_elements(
+        &mut self,
+        arr: Local,
+        elem: &Ty,
+        n: u64,
+        body: impl FnMut(&mut Self, Place, Operand) -> Result<()>,
+    ) -> Result<()> {
+        let place = Place::local(arr);
+        self.elements_as(place, elem, n, true, StatementKind::Fill, body)
+    }
+
+    fn elements_as(
+        &mut self,
+        place: Place,
+        elem: &Ty,
+        n: u64,
+        mutable: bool,
+        kind: StatementKind,
         mut body: impl FnMut(&mut Self, Place, Operand) -> Result<()>,
     ) -> Result<()> {
         let arr_ty = Ty::Array(Box::new(elem.clone()), n);
-        let base = self.rvalue_temp(
-            Ty::Ref(mutable, Box::new(arr_ty)),
-            Rvalue::Ref(mutable, place),
-        );
+        let base = self.temp(Ty::Ref(mutable, Box::new(arr_ty)));
+        self.assign_as(Place::local(base), Rvalue::Ref(mutable, place), kind);
+        let base = Operand::Copy(Place::local(base));
         let r_ty = Ty::Ref(mutable, Box::new(elem.clone()));
         self.count_loop(n, |b, i| {
             let r = b.intrinsic_call(

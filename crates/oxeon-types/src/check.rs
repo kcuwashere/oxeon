@@ -162,6 +162,17 @@ fn lengths_match(a: u64, b: u64) -> bool {
 /// Send`). They don't make another type: equality and hashing ignore them,
 /// as code generation does, and the checker checks them where a value is
 /// made into a `dyn` and where a bound asks for one.
+/// An array's own function ([`TypeckResults::array_fns`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayFn {
+    /// `a.map(f)`.
+    Map,
+    /// `a.each_ref()`, or `a.each_mut()` if `true`.
+    EachRef(bool),
+    /// `std::array::from_fn(f)`.
+    FromFn,
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AutoTraits(pub u8);
 
@@ -580,6 +591,10 @@ pub struct TypeckResults {
     /// `sort`, `reverse` and `swap`, copied back). `a.to_vec()` is in it too,
     /// with no method.
     pub array_methods: HashSet<Span>,
+    /// Arrays' own functions, by the call's span: `a.map(f)`,
+    /// `a.each_ref()`, `a.each_mut()` and `std::array::from_fn(f)`, which
+    /// the compiler builds (the array's length is the type checker's).
+    pub array_fns: HashMap<Span, ArrayFn>,
     /// `Vec::from(array)` and `array.into()`, by the call's span: a `Vec`
     /// of the array's elements, moved.
     pub array_into_vec: HashSet<Span>,
@@ -1244,6 +1259,7 @@ struct FnCx<'t, 'a> {
     /// `a.cmp(&b)`: the type must be comparable (`Ord` unless `partial`).
     cmp_checks: Vec<(Span, Ty, bool)>,
     array_methods: Vec<Span>,
+    array_fns: Vec<(Span, ArrayFn)>,
     array_into_vec: Vec<Span>,
     string_derefs: Vec<Span>,
     deref_target_coercions: Vec<(Span, Vec<Ty>)>,
@@ -1294,6 +1310,7 @@ struct FnCx<'t, 'a> {
     diverges: bool,
 }
 
+mod array;
 mod body;
 mod call;
 mod closure;

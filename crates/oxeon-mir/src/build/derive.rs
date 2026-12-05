@@ -528,7 +528,7 @@ impl Builder<'_> {
                 );
                 let out = self.new_local_unscoped(ty.clone(), None);
                 let r_ty = Ty::Ref(false, elem.clone());
-                self.each_element(Place::local(out), elem, *n, true, |b, target, i| {
+                self.fill_elements(out, elem, *n, |b, target, i| {
                     let r = b.intrinsic_call(
                         Intrinsic::ElementRef((**elem).clone()),
                         vec![src.clone(), i],

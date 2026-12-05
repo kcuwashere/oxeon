@@ -1,0 +1,2 @@
+- `std::array::from_fn` (its length from the type where the array goes: `let a: [u32; 4] = std::array::from_fn(|i| i as u32)`), and arrays' own `map`, `each_ref` and `each_mut`.
+- A reference stored through another (`*p = &a[1]`, or by `each_ref`) borrows what it points to for as long as where it was stored is used, as in Rust (E0506): changing `a` while it's used was accepted.

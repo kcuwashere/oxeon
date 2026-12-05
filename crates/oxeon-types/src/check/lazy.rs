@@ -232,6 +232,8 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
     out.try_conversions
         .extend(part.try_conversions.iter().map(|(k, v)| (*k, v.clone())));
     out.array_methods.extend(part.array_methods.iter().copied());
+    out.array_fns
+        .extend(part.array_fns.iter().map(|(k, v)| (*k, *v)));
     out.array_into_vec
         .extend(part.array_into_vec.iter().copied());
     out.string_derefs.extend(part.string_derefs.iter().copied());

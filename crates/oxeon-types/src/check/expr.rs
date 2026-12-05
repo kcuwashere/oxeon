@@ -508,6 +508,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 {
                     return Ty::Ref(method.name == "iter_mut", Box::new(base));
                 }
+                // An array's own: `a.map(f)`, `a.each_ref()`.
+                if let Ty::Array(elem, n) = &base
+                    && let Some(t) = self.array_fn(e.span, method, args, elem, *n)
+                {
+                    return t;
+                }
                 // Methods on arrays and slices: `Vec`'s, on a `Vec` that
                 // points at their elements.
                 if let Ty::Array(elem, _) | Ty::Slice(elem) = &base {

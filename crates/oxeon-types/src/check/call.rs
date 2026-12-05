@@ -81,6 +81,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
         }
         let params: Vec<Ty> = params.iter().map(|p| p.subst(&map)).collect();
         let ret = ret.subst(&map);
+        // `std::array::from_fn(f)`: as long as the array expected.
+        let ret = if self.t.res.lang(LangItem::ArrayFromFn) == Some(def) {
+            self.array_from_fn_type(ret, span)
+        } else {
+            ret
+        };
         // `Err(Box::new(e))` where a `Result<_, Box<dyn Error>>` is
         // expected: the `dyn` pointer is what the argument becomes.
         if let Some((at, expected)) = self.call_expected.take() {

@@ -400,6 +400,34 @@ impl<T> Vec<T> {
         }
         v
     }
+    /// `[T; N]::map(f)` as the type checker sees it: `f` takes an element
+    /// and gives one of the new array. (The compiler calls `__array_map`.)
+    pub fn __array_map_type<U, F: FnMut(T) -> U>(&self, f: F) -> Vec<U> { panic!() }
+    /// `[T; N]::map(f)`: each element, moved out of the array (which the
+    /// compiler doesn't drop), given to `f`, and what it gives written at
+    /// `dst`, the new array.
+    pub fn __array_map<U, F: FnMut(T) -> U>(elements: &[T], mut f: F, dst: usize) {
+        let from = elements.__addr();
+        let size = __size_of::<T>();
+        let out = __size_of::<U>();
+        let n = elements.len();
+        let mut i = 0;
+        while i < n {
+            let x: T = __read(from + i * size);
+            __write(dst + i * out, f(x));
+            i += 1;
+        }
+    }
+    /// `std::array::from_fn(f)`: `f(0)`, `f(1)`, .. up to `n`, written at
+    /// `dst`, the array.
+    pub fn __array_from_fn<F: FnMut(usize) -> T>(mut f: F, dst: usize, n: usize) {
+        let size = __size_of::<T>();
+        let mut i = 0;
+        while i < n {
+            __write(dst + i * size, f(i));
+            i += 1;
+        }
+    }
     /// An empty list with room for `capacity` elements.
     pub fn with_capacity(capacity: usize) -> Vec<T> {
         if capacity == 0 { return Vec::new(); }
