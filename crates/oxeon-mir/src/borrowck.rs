@@ -234,7 +234,7 @@ impl Checker<'_> {
                             two_phase: info.kind == StatementKind::TwoPhaseBorrow,
                         },
                         span,
-                        user: info.kind != StatementKind::Binding,
+                        user: !matches!(info.kind, StatementKind::Binding | StatementKind::Fill),
                     }),
                     Rvalue::QueryLen(_) => {}
                     Rvalue::QueryItem { index, .. } => Self::read_operand(index, span, &mut acc),
@@ -1200,7 +1200,11 @@ impl Checker<'_> {
         let mut assigned: HashMap<Local, usize> = HashMap::default();
         for block in &self.body.blocks {
             for Statement::Assign(dest, rvalue) in &block.statements {
-                *assigned.entry(dest.local).or_default() += 1;
+                // (A store through it, `*r = ..`, doesn't change where `r`
+                // points.)
+                if dest.projection.first() != Some(&Projection::Deref) {
+                    *assigned.entry(dest.local).or_default() += 1;
+                }
                 if let Rvalue::Ref(_, place) = rvalue
                     && dest.projection.is_empty()
                 {
@@ -1332,6 +1336,14 @@ impl Checker<'_> {
                     _ => Vec::new(),
                 };
                 if !from.is_empty() {
+                    // A store through a reference known to point at a local
+                    // (`*r = &x`; an array's element as it's filled, as
+                    // `each_ref` does) puts the loans in that local too.
+                    if dest.projection.first() == Some(&Projection::Deref)
+                        && let Some(p) = pointee.get(&dest.local).copied()
+                    {
+                        flows.push((p, from.clone()));
+                    }
                     flows.push((dest.local, from));
                 }
             }
@@ -1592,10 +1604,15 @@ impl Checker<'_> {
                 }
                 for i in (0..=block.statements.len()).rev() {
                     after.insert((b, i), live.clone());
+                    let fill = block.info.get(i).map(|info| info.kind) == Some(StatementKind::Fill);
                     for a in accesses.get(&(b, i)).into_iter().flatten().rev() {
                         match a.kind {
-                            // Assigning a whole local ends its old value.
+                            // Assigning a whole local ends its old value, as
+                            // does borrowing it to fill it anew.
                             AccessKind::Write if a.place.projection.is_empty() => {
+                                live.remove(&a.place.local);
+                            }
+                            AccessKind::Borrow { .. } if fill && a.place.projection.is_empty() => {
                                 live.remove(&a.place.local);
                             }
                             _ => {

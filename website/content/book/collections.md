@@ -144,7 +144,7 @@ fn main() {
 [11, 31, 41]
 ```
 
-`[x; N]` makes `N` copies of `x`, so `x` must be `Copy`, and `N` must be a number or a constant. Arrays have `Vec`'s reading methods (`len`, `iter`, `contains`, `binary_search`, ...) and `sort`, `sort_by_key`, `reverse` and `swap`. `to_vec()` copies an array into a `Vec`, for everything else.
+`[x; N]` makes `N` copies of `x`, so `x` must be `Copy`, and `N` must be a number or a constant. Arrays have `Vec`'s reading methods (`len`, `iter`, `contains`, `binary_search`, ...) and `sort`, `sort_by_key`, `reverse` and `swap`. `a.map(|x| x * 2)` makes a new array from each element, and `std::array::from_fn(|i| i * 10)` one from each index, its length from the type where it goes (`let a: [usize; 4] = ...`). `to_vec()` copies an array into a `Vec`, for everything else.
 
 ## HashMap and HashSet
 

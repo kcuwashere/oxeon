@@ -781,7 +781,7 @@ let m = &mut n;             // a mutable reference
 *m += 1;
 ```
 
-Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), of any size. An array is a local value, on the 1 MiB stack (Rust's on wasm32): `let a = [0u8; 1_000_000];` fits, large values that aren't alive at the same time share their room, as with rustc, and a value is built where it goes: `S { buf: [0; N], .. }` in the struct, a function's result in the caller's variable, and `Box::new([0u8; 2_000_000])` in the box, never on the stack (`b[i]` indexes it). Several alive at once may not fit, so keep big data in a `Vec` (`vec![0; n]`). `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`, and `into_iter()` gives its elements themselves, as in Rust 2021.
+Arrays, `[T; N]`, hold a fixed number of values of one type: `[1, 2, 3]`, or `[0; 16]` for 16 zeros. `N` must be a number or a constant (`const SIZE: usize = 4 * 4;`), of any size. An array is a local value, on the 1 MiB stack (Rust's on wasm32): `let a = [0u8; 1_000_000];` fits, large values that aren't alive at the same time share their room, as with rustc, and a value is built where it goes: `S { buf: [0; N], .. }` in the struct, a function's result in the caller's variable, and `Box::new([0u8; 2_000_000])` in the box, never on the stack (`b[i]` indexes it). Several alive at once may not fit, so keep big data in a `Vec` (`vec![0; n]`). `a[i]` reads or changes an element and panics past the end; `for x in a`, `&a` and `&mut a` loop over them; patterns take them apart (`let [first, .., last] = a;`); `{:?}` prints them, and `==` and `<` compare them element by element. Arrays have `Vec`'s reading methods (`len`, `is_empty`, `iter`, `contains`, `first`, `last`, `get`, `binary_search`) and `sort`, `sort_unstable`, `sort_by_key`, `reverse` and `swap`; `to_vec()` copies one into a `Vec`, and `into_iter()` gives its elements themselves, as in Rust 2021. `a.map(f)` makes a new array of what `f` gives for each element (moved out of `a`), `each_ref()` and `each_mut()` an array of references to them, and `std::array::from_fn(f)` one of `f(0)`, `f(1)`, ..., its length from the type where it goes: `let squares: [u64; 8] = std::array::from_fn(|i| (i * i) as u64);`.
 
 A slice, `&[T]` (or `&mut [T]`), borrows a run of elements in a row: all of a `Vec` or an array, or part of one. A function that takes `&[T]` takes a `&Vec<T>` or a `&[T; N]` too:
 
@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 231 everyday uses of Rust's standard library, **228 work** today. The test suite checks each one, so this table is always current:
+Of 232 everyday uses of Rust's standard library, **231 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1362,7 +1362,7 @@ Of 231 everyday uses of Rust's standard library, **228 work** today. The test su
 | Ranges | 3 of 3 |
 | `std::path` | 5 of 5 |
 | `std::net` | 6 of 6 |
-| Arrays | 3 of 5 |
+| Arrays | 6 of 6 |
 | `std::sync` and atomics | 18 of 18 |
 
 What's missing in each area, and the order it comes in, is in the [standard library plan](https://github.com/kcuwashere/oxeon/blob/main/docs/STD.md).
@@ -2764,6 +2764,8 @@ Merged, not yet released:
 - Trait paths with the trait's argument written: `Into::<u64>::into(x)`, `TryInto::<u8>::try_into(x)`, and `AsRef::<str>::as_ref(&s)`, whose result type was unknown, so `AsRef::<str>::as_ref(&String::from("q")).len()` was refused as a temporary dropped while borrowed.
 - A value is built where it goes, so a large one takes its size of the 1 MiB stack once, not twice: a struct literal's array field in the struct (`S { buf: [0; 600_000], .. }` overflowed), a function's result in the caller's memory (also through a struct it returns), and `Box::new(value)` in the box when building the value can't panic: `Box::new([0u8; 2_000_000])` never touches the stack (it overflowed). A function returning a 16 KB struct is 3.4 times faster (0.095 µs a call against 0.32), and boxing a 400 KB array 3.2 times (4.8 µs against 15.4; rustc's `-O` build: 4.4).
 - `b[i]` on a `Box<[T; N]>` or a `Box<Vec<T>>`, to read or to assign; it didn't compile.
+- `std::array::from_fn` (its length from the type where the array goes: `let a: [u32; 4] = std::array::from_fn(|i| i as u32)`), and arrays' own `map`, `each_ref` and `each_mut`.
+- A reference stored through another (`*p = &a[1]`, or by `each_ref`) borrows what it points to for as long as where it was stored is used, as in Rust (E0506): changing `a` while it's used was accepted.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -4740,7 +4742,7 @@ fn main() {
 [11, 31, 41]
 ```
 
-`[x; N]` makes `N` copies of `x`, so `x` must be `Copy`, and `N` must be a number or a constant. Arrays have `Vec`'s reading methods (`len`, `iter`, `contains`, `binary_search`, ...) and `sort`, `sort_by_key`, `reverse` and `swap`. `to_vec()` copies an array into a `Vec`, for everything else.
+`[x; N]` makes `N` copies of `x`, so `x` must be `Copy`, and `N` must be a number or a constant. Arrays have `Vec`'s reading methods (`len`, `iter`, `contains`, `binary_search`, ...) and `sort`, `sort_by_key`, `reverse` and `swap`. `a.map(|x| x * 2)` makes a new array from each element, and `std::array::from_fn(|i| i * 10)` one from each index, its length from the type where it goes (`let a: [usize; 4] = ...`). `to_vec()` copies an array into a `Vec`, for everything else.
 
 ### HashMap and HashSet
 
@@ -6274,7 +6276,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 ### Types
 
 - There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
-- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant; `std::array::from_fn` and arrays' own `map` aren't there yet. Large values that aren't alive at the same time share their room on the 1 MiB stack, as rustc's do, and a value is built where it goes (a struct's array field in the struct, a function's result in the caller's variable, `Box::new([0; N])` in the box), but values that need dropping (holding a `String` or a `Vec`) keep their own room, so a function with several big values can still overflow sooner than under rustc: keep big data in a `Vec` or a `Box`.
+- **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant, and `std::array::from_fn` takes it from the type written where the array goes (`let a: [u32; 4] = from_fn(..)`, a parameter's, a result's), not from how the array is used later. Large values that aren't alive at the same time share their room on the 1 MiB stack, as rustc's do, and a value is built where it goes (a struct's array field in the struct, a function's result in the caller's variable, `Box::new([0; N])` in the box), but values that need dropping (holding a `String` or a `Vec`) keep their own room, so a function with several big values can still overflow sooner than under rustc: keep big data in a `Vec` or a `Box`.
 - **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
 

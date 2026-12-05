@@ -452,6 +452,10 @@ pub enum StatementKind {
     /// elements (`v.iter()` on a `&[T]`): no loan of its own; it holds what
     /// the view's fields hold.
     View,
+    /// The `&mut` of a whole local lowering made to fill it element by
+    /// element (`each_ref`'s array): as an assignment's, its old value ends
+    /// there, which the borrow checker's liveness needs to know.
+    Fill,
 }
 
 #[derive(Debug, Clone, PartialEq)]

@@ -191,3 +191,40 @@ fn outlives_bounds() {
         ["`s` does not live long enough"]
     );
 }
+
+/// A reference stored through another (`*p = &a[1]`, and `each_ref`, which
+/// fills its array so) borrows what it points to for as long as where it
+/// was stored is used (E0506).
+#[test]
+fn references_stored_through_references_borrow() {
+    assert_eq!(
+        errors(
+            "fn main() { let mut a = [1, 2, 3]; let r = a.each_ref(); a[0] = 5; println!(\"{:?}\", r); }\n"
+        ),
+        ["cannot borrow `a` as mutable because it is also borrowed"]
+    );
+    assert_eq!(
+        errors(
+            "fn main() { let mut a = [1, 2, 3]; let mut r = [&0, &0]; let p = &mut r[0]; *p = &a[1]; a[0] = 5; println!(\"{:?}\", r); }\n"
+        ),
+        ["cannot borrow `a` as mutable because it is also borrowed"]
+    );
+    let src = "fn main() { let mut a = [1, 2, 3]; let r = a.each_ref(); println!(\"{:?}\", r); a[0] = 5; println!(\"{:?}\", a); }\n";
+    assert_eq!(run(src), "[1, 2, 3]\n[5, 2, 3]\n");
+    // An array filled anew in each turn of a loop (by `each_ref`, `[x; N]`
+    // or a long array's `clone`) holds only that turn's borrows.
+    let src = "#[derive(Clone)]\n\
+               struct W<'a>([&'a i32; 40]);\n\
+               fn main() {\n\
+                   let mut t = 0;\n\
+                   for k in 0..3 {\n\
+                       let b = [k, k + 1];\n\
+                       let r = b.each_ref();\n\
+                       let w = W([&b[0]; 40]);\n\
+                       let c = w.clone();\n\
+                       t += *r[1] + *c.0[39];\n\
+                   }\n\
+                   println!(\"{}\", t);\n\
+               }\n";
+    assert_eq!(run(src), "9\n");
+}

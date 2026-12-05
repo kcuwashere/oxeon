@@ -1669,6 +1669,15 @@ pub mod std {
     // its root (and are in scope everywhere, as Rust's prelude is).
 
     /// `Option`.
+    /// `std::array`: arrays built by a function.
+    pub mod array {
+        /// The array `[f(0), f(1), ..]`, as long as the type expected says
+        /// (`let a: [u32; 4] = from_fn(|i| ..)`). Without const generics,
+        /// the type checker gives it its length, and the compiler builds it
+        /// (`Vec::__array_from_fn`).
+        #[lang = "array_from_fn"]
+        pub fn from_fn<T, F: FnMut(usize) -> T>(f: F) -> [T; 0] { panic!() }
+    }
     pub mod option {
         pub use crate::Option;
     }
@@ -7199,7 +7208,7 @@ pub mod std {
 
 /// Rust's `core` paths: the parts of `std` that don't allocate.
 pub mod core {
-    pub use crate::std::{any, cmp, convert, f32, f64, fmt, iter, num, ops, option, panic, result, str};
+    pub use crate::std::{any, array, cmp, convert, f32, f64, fmt, iter, num, ops, option, panic, result, str};
 }
 
 /// Rust's `alloc` paths: the parts of `std` that allocate.

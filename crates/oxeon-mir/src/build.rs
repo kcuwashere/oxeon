@@ -14,6 +14,7 @@ use oxeon_types::{DefId, DefKind, IntTy, LangItem, Resolution, SliceFrom, Ty, Ty
 
 use oxeon_diagnostics::Span;
 
+mod array;
 mod boxed;
 mod call;
 mod control;
