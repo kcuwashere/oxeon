@@ -73,7 +73,7 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 ## Iterators and ranges
 
-`Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
+`Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`, of numbers or of `char`s: `'a'..='z'`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
 Iterator types have Rust's paths, for fields and signatures: `std::iter::Peekable<std::str::Chars<'a>>`, `std::str::{Chars, CharIndices, Bytes, Lines, Split, SplitWhitespace}`, `std::slice::{Iter, IterMut, Windows, Chunks}`, `std::vec::{IntoIter, Drain}`, `std::option::Iter`, and each collection's module: `std::collections::hash_map::{Entry, Iter, Keys, Values, IntoIter}`, `hash_set::Iter`, `btree_map::{Entry, Iter, Keys, Values}`, `btree_set::Iter`, `vec_deque::Iter` and `binary_heap::Iter`. `Copied<I>` and `Cloned<I>` are Rust's too (`Copied<std::slice::Iter<'a, u32>>`). `Map`, `Flatten` and the adapters that take closures still have a parameter more than Rust's (`Map<I, F, B>`): name those through `impl Iterator<Item = T>`.
 

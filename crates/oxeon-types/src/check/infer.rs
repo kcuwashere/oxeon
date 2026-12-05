@@ -65,6 +65,8 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Box::new(self.deep(&r)),
             ),
             Ty::Dyn(d, ts, a) => Ty::Dyn(d, ts.iter().map(|t| self.deep(t)).collect(), a),
+            // A closure's generic arguments (`wrap::<u8>`'s closure).
+            Ty::Closure(id, ts) => Ty::Closure(id, ts.iter().map(|t| self.deep(t)).collect()),
             t => t,
         }
     }
@@ -94,6 +96,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 Box::new(self.finalize(&r)),
             ),
             Ty::Dyn(d, ts, a) => Ty::Dyn(d, ts.iter().map(|t| self.finalize(t)).collect(), a),
+            Ty::Closure(id, ts) => Ty::Closure(id, ts.iter().map(|t| self.finalize(t)).collect()),
             t => t,
         }
     }
