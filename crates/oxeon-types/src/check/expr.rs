@@ -491,22 +491,37 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // rather than being ambiguous. So do the compiler's traits'
                 // methods called by path (`Ord::max(3, 9)`), which the parser
                 // makes method calls.
-                if matches!(
-                    method.name.as_str(),
-                    "to_string"
-                        | "clone"
-                        | "cmp"
-                        | "partial_cmp"
-                        | "max"
-                        | "min"
-                        | "clamp"
-                        | "eq"
-                        | "ne"
-                        | "lt"
-                        | "le"
-                        | "gt"
-                        | "ge"
-                ) && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
+                // So does a blanket impl's (`impl<T: Debug> Describe for T`:
+                // `3.describe()`), as it's a trait's method too.
+                let literal = match self.deep(&recv).strip_refs().clone() {
+                    Ty::Infer(v) => match self.vars[v as usize].0 {
+                        VarKind::Int => Some((v, Ty::Int(IntTy::I32))),
+                        VarKind::Float => Some((v, Ty::Float(FloatTy::F64))),
+                        VarKind::General => None,
+                    },
+                    _ => None,
+                };
+                let blanket = literal
+                    .as_ref()
+                    .is_some_and(|(_, d)| self.blanket_method(d, &method.name).is_some());
+                if (blanket
+                    || matches!(
+                        method.name.as_str(),
+                        "to_string"
+                            | "clone"
+                            | "cmp"
+                            | "partial_cmp"
+                            | "max"
+                            | "min"
+                            | "clamp"
+                            | "eq"
+                            | "ne"
+                            | "lt"
+                            | "le"
+                            | "gt"
+                            | "ge"
+                    ))
+                    && let Ty::Infer(v) = self.deep(&recv).strip_refs().clone()
                 {
                     match self.vars[v as usize].0 {
                         VarKind::Int => {

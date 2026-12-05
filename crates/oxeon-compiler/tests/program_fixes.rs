@@ -729,3 +729,126 @@ fn main() {
         "[[1, 2, 3], [-4, 5]] 15\nV { x: 1.5, y: 1.0 } V { x: -1.0, y: -2.0 }\n50 w\nABCDE ['c', 'b', 'a'] 26\n"
     );
 }
+
+/// A small interpreter (a lexer of `&str` tokens, a parser returning
+/// `Tok<'a>` by `cloned()`, a recursive `Box` expression, an
+/// `Rc<RefCell<HashMap>>` environment) and a blanket impl's method on an
+/// integer literal (`3.describe()`). `cloned()` gives the values behind
+/// the references, so its result doesn't borrow `self`.
+#[test]
+fn an_interpreter_as_in_rust() {
+    let out = run(r#"
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::fmt;
+use std::rc::Rc;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok<'a> { Num(f64), Ident(&'a str), Op(char), LP, RP }
+
+fn lex(src: &str) -> Vec<Tok<'_>> {
+    let mut out = Vec::new();
+    let bytes = src.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i] as char;
+        match c {
+            ' ' => { i += 1; }
+            '0'..='9' | '.' => {
+                let start = i;
+                while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') { i += 1; }
+                out.push(Tok::Num(src[start..i].parse().unwrap()));
+            }
+            'a'..='z' => {
+                let start = i;
+                while i < bytes.len() && bytes[i].is_ascii_alphanumeric() { i += 1; }
+                out.push(Tok::Ident(&src[start..i]));
+            }
+            '(' => { out.push(Tok::LP); i += 1; }
+            ')' => { out.push(Tok::RP); i += 1; }
+            op => { out.push(Tok::Op(op)); i += 1; }
+        }
+    }
+    out
+}
+
+#[derive(Debug)]
+enum Expr { Num(f64), Var(String), Bin(Box<Expr>, char, Box<Expr>), Neg(Box<Expr>) }
+
+struct Parser<'a> { toks: Vec<Tok<'a>>, pos: usize }
+impl<'a> Parser<'a> {
+    fn peek(&self) -> Option<&Tok<'a>> { self.toks.get(self.pos) }
+    fn next(&mut self) -> Option<Tok<'a>> { let t = self.toks.get(self.pos).cloned(); self.pos += 1; t }
+    fn expr(&mut self) -> Expr {
+        let mut lhs = self.term();
+        while let Some(Tok::Op(op @ ('+' | '-'))) = self.peek().cloned() { self.next(); lhs = Expr::Bin(Box::new(lhs), op, Box::new(self.term())); }
+        lhs
+    }
+    fn term(&mut self) -> Expr {
+        let mut lhs = self.atom();
+        while let Some(&Tok::Op(op)) = self.peek() { if op != '*' && op != '/' { break; } self.next(); lhs = Expr::Bin(Box::new(lhs), op, Box::new(self.atom())); }
+        lhs
+    }
+    fn atom(&mut self) -> Expr {
+        match self.next() {
+            Some(Tok::Num(n)) => Expr::Num(n),
+            Some(Tok::Ident(name)) => Expr::Var(name.to_string()),
+            Some(Tok::Op('-')) => Expr::Neg(Box::new(self.atom())),
+            Some(Tok::LP) => { let e = self.expr(); self.next(); e }
+            t => panic!("unexpected {t:?}"),
+        }
+    }
+}
+
+type Env = Rc<RefCell<HashMap<String, f64>>>;
+
+fn eval(e: &Expr, env: &Env) -> Result<f64, String> {
+    Ok(match e {
+        Expr::Num(n) => *n,
+        Expr::Var(v) => *env.borrow().get(v).ok_or_else(|| format!("unbound {v}"))?,
+        Expr::Neg(inner) => -eval(inner, env)?,
+        Expr::Bin(l, op, r) => {
+            let (a, b) = (eval(l, env)?, eval(r, env)?);
+            match op { '+' => a + b, '-' => a - b, '*' => a * b, '/' if b == 0.0 => return Err("div by zero".into()), '/' => a / b, _ => unreachable!() }
+        }
+    })
+}
+
+impl fmt::Display for Expr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Expr::Num(n) => write!(f, "{n}"),
+            Expr::Var(v) => write!(f, "{v}"),
+            Expr::Neg(e) => write!(f, "-{e}"),
+            Expr::Bin(l, op, r) => write!(f, "({l} {op} {r})"),
+        }
+    }
+}
+
+trait Describe { fn describe(&self) -> String; }
+impl<T: fmt::Debug> Describe for T { fn describe(&self) -> String { format!("<{:?}>", self) } }
+
+fn main() {
+    let env: Env = Rc::new(RefCell::new(HashMap::new()));
+    env.borrow_mut().insert("x".into(), 4.0);
+    let shared = Rc::clone(&env);
+    shared.borrow_mut().entry("y".into()).or_insert(0.5);
+    for src in ["1 + 2 * 3", "(1 + 2) * x", "-x / y + 10", "x / (y - 0.5)", "z * 2"] {
+        let toks = lex(src);
+        let mut p = Parser { toks, pos: 0 };
+        let e = p.expr();
+        match eval(&e, &env) {
+            Ok(v) => println!("{e} = {v}"),
+            Err(msg) => println!("{e} -> error: {msg}"),
+        }
+    }
+    println!("{} {} {}", Rc::strong_count(&env), 3.describe(), "hi".describe());
+    let nested = Some(Ok::<(i32, &str), String>((7, "seven")));
+    if let Some(Ok((n @ 1..=9, name))) = nested { println!("{n} {name}"); }
+}
+"#);
+    assert_eq!(
+        out,
+        "(1 + (2 * 3)) = 7\n((1 + 2) * x) = 12\n((-x / y) + 10) = 2\n(x / (y - 0.5)) -> error: div by zero\n(z * 2) -> error: unbound z\n2 <3> <\"hi\">\n7 seven\n"
+    );
+}

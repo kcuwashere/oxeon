@@ -1,0 +1,2 @@
+- `opt.cloned()` and `it.copied()` give values, not the references they were called on: `fn next(&mut self) -> Option<Tok<'a>> { self.toks.get(self.pos).cloned() }` was "the result borrows `self`, but the signature doesn't say it can".
+- A blanket impl's method on an integer or float literal (`3.describe()` with `impl<T: Debug> Describe for T`) takes the literal as an `i32` (`f64`), as Rust does; it was E0689.

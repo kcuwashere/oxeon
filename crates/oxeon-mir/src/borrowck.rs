@@ -1152,9 +1152,14 @@ impl Checker<'_> {
                     func, args, dest, ..
                 } => {
                     let tied = self.types.result_borrows.get(func);
+                    // `opt.cloned()`, `it.copied()`: the values behind the
+                    // references, never the references themselves (what
+                    // they hold is their own, `Tok<'a>`'s `'a`).
+                    let copies = matches!(self.res.def(*func).name.as_str(), "cloned" | "copied");
                     let from = args
                         .iter()
                         .enumerate()
+                        .filter(|_| !copies)
                         .filter(|(i, _)| tied.is_none_or(|t| t.get(*i).copied().unwrap_or(true)))
                         .filter_map(|(_, a)| outer(a))
                         .collect();
