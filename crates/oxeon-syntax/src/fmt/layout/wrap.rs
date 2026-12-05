@@ -460,6 +460,21 @@ impl Layout<'_> {
                 }
             }
         }
+        // A root broken over lines whose last line is only its closing
+        // brackets, at the chain's indent (`})`, `)`): the links go on at
+        // that indent, as rustfmt has them.
+        let closed = root_text.rsplit_once('\n').is_some_and(|(_, last)| {
+            last.len() > shape.indent
+                && last[..shape.indent].bytes().all(|b| b == b' ')
+                && last[shape.indent..]
+                    .chars()
+                    .all(|c| matches!(c, ')' | '}' | ']' | '?'))
+        });
+        let child_shape = if closed {
+            Shape::line(shape.indent, shape.tail)
+        } else {
+            child_shape
+        };
         let mut out = root_text;
         for (k, child) in children.iter().enumerate() {
             let tail = if k + 1 == children.len() {

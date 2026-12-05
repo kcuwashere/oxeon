@@ -212,7 +212,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] LSP from the type checker: completion after `.`, types in hover, type inlay hints, navigation and rename for fields and methods
 - [ ] LSP, needs more of the type checker: go to type definition, refactoring assists
 - [x] The extension is published to the VS Code Marketplace and Open VSX by a release workflow
-- [ ] Formatter: a method chain after a call whose last argument breaks over lines (`app.insert_resource(S {\n ..\n})\n.add_systems(..)`) is indented, where rustfmt doesn't indent it
+- [x] Formatter: a method chain after a call whose last argument breaks over lines (`app.insert_resource(S {\n ..\n})\n.add_systems(..)`) is indented, where rustfmt doesn't indent it
 - [x] `oxeon test`: `#[test]` functions, each in an instance of its own in the sandbox, with `#[cfg(test)]`, `#[ignore]`, `#[should_panic]`, tests returning `Result`, and output kept as `cargo test` keeps it
 - [x] "Run test" in the editor: the language server's code lenses on `#[test]`s (and "Run tests" on a module of them), run by the VS Code extension as `oxeon test -p <package> <path> --exact`
 - [ ] Deterministic execution profile
