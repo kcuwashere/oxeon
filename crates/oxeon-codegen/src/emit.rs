@@ -36,6 +36,7 @@ use oxeon_types::fast::HashSet;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use oxeon_diagnostics::Span;
 use oxeon_mir::{
     AggregateKind, BasicBlock, Body, ConstValue, HostFn, Intrinsic, Operand, Place, Projection,
     Rvalue, Statement, Terminator,
@@ -160,6 +161,9 @@ pub(crate) struct Emitter<'g, 'r> {
     panics: bool,
     /// Code ranges that register and unregister the cleanup.
     registering: Vec<(usize, usize)>,
+    /// Where each statement's and terminator's code starts, and its span:
+    /// the function's line table (see [`Emitted::finish`]).
+    lines: Vec<(usize, Span)>,
     /// Drop flags (in locals) the cleanup reads, and where in the frame
     /// each is copied when it's written.
     mirrors: Vec<(usize, u32)>,
@@ -209,6 +213,7 @@ pub(crate) fn function<'r>(
         unwind_entry: None,
         panics: false,
         registering: Vec::new(),
+        lines: Vec::new(),
         mirrors: Vec::new(),
         slot_at: None,
         copy_locals: CopyLocals::default(),
@@ -419,13 +424,7 @@ pub(crate) fn function<'r>(
         }
     }
     // (Positions after the `nop`s go.)
-    let mut kept = Vec::with_capacity(e.code.len() + 1);
-    let mut n = 0;
-    for i in &e.code {
-        kept.push(n);
-        n += usize::from(!matches!(i, I::Nop));
-    }
-    kept.push(n);
+    let kept = kept_positions(&e.code);
     e.code.retain(|i| !matches!(i, I::Nop));
     let registering = e
         .registering
@@ -433,6 +432,7 @@ pub(crate) fn function<'r>(
         .map(|&(a, b)| (kept[a], kept[b]))
         .collect();
     let slot_at = e.slot_at.map(|at| kept[at]);
+    let lines = remap_lines(&e.lines, &kept);
     let cleanup = match (body.cleanup, e.unwind_entry) {
         (Some(root), Some(at)) => Some(Box::new(cleanup_function(
             body,
@@ -454,6 +454,7 @@ pub(crate) fn function<'r>(
         code: e.code,
         panics: e.panics,
         registering,
+        lines,
         slot_at,
         cleanup,
         refuel,
@@ -515,6 +516,7 @@ fn cleanup_function<'r>(
         unwind_entry: None,
         panics: false,
         registering: Vec::new(),
+        lines: Vec::new(),
         mirrors: Vec::new(),
         slot_at: None,
         copy_locals: CopyLocals::default(),
@@ -591,6 +593,7 @@ fn cleanup_function<'r>(
         code: e.code,
         panics: false,
         registering: Vec::new(),
+        lines: Vec::new(),
         slot_at: None,
         cleanup: None,
         refuel,
@@ -607,6 +610,8 @@ pub(crate) struct Emitted {
     panics: bool,
     /// Where it registers and unregisters its cleanup.
     registering: Vec<(usize, usize)>,
+    /// Its line table: where each statement's code starts, and its span.
+    lines: Vec<(usize, Span)>,
     /// The `i32.const` that is its cleanup's table slot.
     slot_at: Option<usize>,
     /// Its cleanup, a function of its own.
@@ -649,6 +654,8 @@ impl Emitted {
         for &(a, b) in &self.registering {
             self.code[a..b].fill(I::Nop);
         }
+        let kept = kept_positions(&self.code);
+        self.lines = remap_lines(&self.lines, &kept);
         self.code.retain(|i| !matches!(i, I::Nop));
         self.registering.clear();
         self.slot_at = None;
@@ -669,8 +676,10 @@ impl Emitted {
         unwind_fn: Option<u32>,
         cleanup_slot: u32,
         alloc_free: Option<(u32, u32)>,
-    ) -> Function {
+    ) -> (Function, Vec<(u32, Span)>) {
         let mut f = Function::new_with_locals_types(self.locals.clone());
+        let mut lines = Vec::with_capacity(self.lines.len());
+        let mut next_line = self.lines.iter().peekable();
         let charges = fuel_charges(&self.code);
         let mut next_charge = charges.iter().peekable();
         // Out of fuel, a threads module asks the host for more from the
@@ -700,6 +709,12 @@ impl Emitted {
             next_charge.next();
         }
         for (at, i) in self.code.iter().enumerate() {
+            while let Some(&&(line_at, span)) = next_line.peek()
+                && line_at <= at
+            {
+                lines.push((f.byte_len() as u32, span));
+                next_line.next();
+            }
             match i {
                 I::Call(UNWIND_FN) => match unwind_fn {
                     Some(index) => f.instruction(&I::Call(index)),
@@ -734,8 +749,35 @@ impl Emitted {
             }
         }
         f.instruction(&I::End);
-        f
+        (f, lines)
     }
+}
+
+/// Where each instruction of `code` is once its `nop`s are taken out (and
+/// where the end is).
+fn kept_positions(code: &[I<'static>]) -> Vec<usize> {
+    let mut kept = Vec::with_capacity(code.len() + 1);
+    let mut n = 0;
+    for i in code {
+        kept.push(n);
+        n += usize::from(!matches!(i, I::Nop));
+    }
+    kept.push(n);
+    kept
+}
+
+/// A line table's positions once `nop`s are taken out (`kept`, from
+/// [`kept_positions`]); of entries now at one position, the last stays.
+fn remap_lines(lines: &[(usize, Span)], kept: &[usize]) -> Vec<(usize, Span)> {
+    let mut out: Vec<(usize, Span)> = Vec::with_capacity(lines.len());
+    for &(at, span) in lines {
+        let at = kept[at];
+        match out.last_mut() {
+            Some(last) if last.0 == at => last.1 = span,
+            _ => out.push((at, span)),
+        }
+    }
+    out
 }
 
 /// An arm of an `if` with fewer instructions than this is charged with the
@@ -831,6 +873,19 @@ pub(crate) fn fuel_charges(code: &[I<'static>]) -> Vec<(Option<usize>, u64)> {
 impl Emitter<'_, '_> {
     fn emit(&mut self, i: I<'static>) {
         self.code.push(i);
+    }
+
+    /// The code from here on is `span`'s (for the line table), if it's a
+    /// span of its own.
+    fn mark(&mut self, span: Span) {
+        if span.end <= span.start {
+            return;
+        }
+        match self.lines.last_mut() {
+            Some(last) if last.1 == span => {}
+            Some(last) if last.0 == self.code.len() => last.1 = span,
+            _ => self.lines.push((self.code.len(), span)),
+        }
     }
 
     fn new_local(&mut self, s: Scalar) -> u32 {
@@ -1069,7 +1124,10 @@ impl Emitter<'_, '_> {
         }
         let mut next = None;
         let block = &self.body.blocks[x.index()];
-        for Statement::Assign(place, rvalue) in &block.statements {
+        for (k, Statement::Assign(place, rvalue)) in block.statements.iter().enumerate() {
+            if let Some(info) = block.info.get(k) {
+                self.mark(info.span);
+            }
             self.assign(place, rvalue)?;
             if let Some(&(_, slot)) = self.mirrors.iter().find(|m| m.0 == place.local.index())
                 && let Repr::Value(w) = self.reprs[place.local.index()]
@@ -1087,6 +1145,7 @@ impl Emitter<'_, '_> {
                 self.registering.push((start, self.code.len()));
             }
         }
+        self.mark(block.terminator_span);
         match &block.terminator {
             Terminator::Goto(t) => next = self.tail_branch(x, *t)?,
             Terminator::SwitchInt {

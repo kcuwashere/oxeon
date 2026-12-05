@@ -103,7 +103,7 @@ impl Runtime {
             module,
             info,
             format_sites: Rc::new(crate::format_sites(wasm)),
-            panic_prefixes: Rc::new(crate::panic_prefixes(wasm)),
+            panics: Rc::new(crate::Panics::read(wasm)),
         })
     }
 
@@ -134,7 +134,7 @@ impl Runtime {
         let state = Rc::new(RefCell::new(HostState {
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
-            panic_prefixes: module.panic_prefixes.clone(),
+            panics: module.panics.clone(),
             recorded: crate::Recorded::new(&self.config),
             os,
             ..HostState::default()
@@ -182,7 +182,7 @@ pub struct LoadedModule {
     /// The messages its `format!` calls fill in.
     format_sites: Rc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// Each panic's text before its message, for a panic hook.
-    panic_prefixes: Rc<Vec<String>>,
+    panics: Rc<crate::Panics>,
 }
 
 /// What the sandbox needs to know about a module, read from its binary
@@ -585,7 +585,7 @@ struct HostState {
     heap: Option<WebAssembly::Global>,
     format_sites: Rc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// Each panic's text before its message, for a panic hook.
-    panic_prefixes: Rc<Vec<String>>,
+    panics: Rc<crate::Panics>,
     /// A host function's failure (a pointer outside memory, say), reported
     /// as a trap when the call returns.
     error: Option<String>,
@@ -922,7 +922,7 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
                             .map(|pieces| oxeon_syntax::format::render(pieces, &args))
                     })
                     .flatten()
-                    .map(|message| crate::panic_text(&state.panic_prefixes, site, message));
+                    .map(|message| crate::panic_text(&state.panics, site, message));
                 let at = state.calls.len();
                 state.calls.push(HostCall::Panic { site, args });
                 let hook = state

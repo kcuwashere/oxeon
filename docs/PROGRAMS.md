@@ -63,7 +63,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
   - lifetimes in signatures (checked conservatively).
 - **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
 - **Packages:** dependencies by path or from git; none from a registry yet.
-- **Tooling:** no debugger support; a panic says where, but there's no backtrace.
+- **Tooling:** no debugger support; a panic shows its backtrace with `RUST_BACKTRACE=1`, but a caught panic (a joined thread's) doesn't.
 
 ## Goals
 
@@ -154,7 +154,7 @@ Program 8: a whole Bevy game in Oxeon, without writing Rust.
   - output captured as `cargo test` captures it (done);
   - "Run test" in the editor (done).
 - **`oxeon bench`,** later: timing in the sandbox, with fuel as a stable measure next to wall-clock time.
-- **Backtraces:** a panic prints the stack, by function name and line, from the module's name section and a line table Oxeon emits.
+- **Backtraces:** a panic prints the stack, by function name and line, from the module's name section and a line table Oxeon emits (done, with `RUST_BACKTRACE=1`; a caught panic's, as Rust's hook prints it, to come).
 - **Debugging:** DWARF in the module, so Wasmtime's debug support (`gdb`/`lldb` on the JIT code) shows Oxeon source; later, a debug adapter for the editor.
 - **Dependencies from a registry or git,** with `Oxeon.lock`. A package's sandbox is its own: a dependency can't widen it.
 

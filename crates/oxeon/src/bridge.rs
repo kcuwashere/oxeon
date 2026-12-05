@@ -455,6 +455,7 @@ pub(crate) fn apply_commands(
             // commands aren't applied.
             HostCall::Panic { .. }
             | HostCall::PanicHooked
+            | HostCall::Backtrace(_)
             | HostCall::OutOfMemory { .. }
             | HostCall::Exit { .. } => {}
             HostCall::Log { site, mut args } => {
