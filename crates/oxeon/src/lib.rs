@@ -585,9 +585,9 @@ fn compile_mods(
                     )]
                 }),
             },
-            None => {
+            None => on_compiler_stack(|| {
                 oxeon_compiler::compile_with_options(&source.source, &bindings.prelude, &options)
-            }
+            }),
         };
         let compiled = match result {
             Ok(compiled) => compiled,
@@ -896,4 +896,34 @@ fn report(world: &mut World, m: &LoadedMod, system: &str, e: failures::CallFailu
         }
         Err(panic) => std::panic::panic_any(panic),
     }
+}
+
+/// The stack the compiler runs on, as the `oxeon` command's: its passes
+/// recurse over the mod and the library, and a game's main thread may be
+/// small (Windows gives 1 MiB, which a debug build of the compiler needs
+/// nearly all of).
+#[cfg(not(target_arch = "wasm32"))]
+const COMPILER_STACK: usize = 64 << 20;
+
+/// Runs `f` (a compile) on a thread of its own with [`COMPILER_STACK`].
+#[cfg(not(target_arch = "wasm32"))]
+fn on_compiler_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    std::thread::scope(|scope| {
+        match std::thread::Builder::new()
+            .name("oxeon-compile".to_owned())
+            .stack_size(COMPILER_STACK)
+            .spawn_scoped(scope, f)
+            .expect("a thread for the compiler")
+            .join()
+        {
+            Ok(value) => value,
+            Err(panic) => std::panic::resume_unwind(panic),
+        }
+    })
+}
+
+/// In a browser, on the thread there is.
+#[cfg(target_arch = "wasm32")]
+fn on_compiler_stack<T>(f: impl FnOnce() -> T) -> T {
+    f()
 }

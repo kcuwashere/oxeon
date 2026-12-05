@@ -1011,7 +1011,26 @@ pub fn far(x: f32, y: f32) -> bool {
 }
 ```
 
-Struct update syntax (`Point { x: 1.0, ..p }`) is planned.
+Struct update syntax fills the fields not written from another value, as in Rust: they're moved out of it (or copied), so what's left of it can still be used, and a temporary's unused fields are dropped.
+
+```oxeon,program
+#[derive(Debug, Default)]
+struct Config {
+    name: String,
+    retries: u32,
+    verbose: bool,
+}
+
+fn main() {
+    let base = Config { name: String::from("base"), ..Default::default() };
+    let loud = Config { verbose: true, ..base };
+    println!("{loud:?}");
+}
+```
+
+```text,output
+Config { name: "base", retries: 0, verbose: true }
+```
 
 `#[derive(Clone, Copy)]` makes a struct copy instead of move; `#[derive(Clone)]` alone gives it `.clone()`, which copies what it holds too (a `Vec` field gets a copy of its own). `#[derive(PartialEq)]` lets `==` and `!=` compare it field by field, and `#[derive(PartialOrd)]` adds `<`, `<=`, `>` and `>=` (fields in order; an enum's variants in the order they're declared). `#[derive(Debug)]` lets logging macros print it with `{:?}` (and `{:#?}`, over several lines), structs and enums alike: `Move { x: 2, y: -1 }`, `Some(4)`. Comparing or cloning a type without the derive is an error (E0369, E0599). `Option`, `Result`, tuples and `Vec` compare and clone when what they hold does.
 
@@ -4280,6 +4299,9 @@ Merged, not yet released:
 - `char`'s `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase` and `is_lowercase` know Unicode, not only ASCII, and `str`'s `to_uppercase` and `to_lowercase` use Unicode's case mappings (`"straße".to_uppercase()` is `"STRASSE"`, a word-final `Σ` lowers to `ς`). The tables are generated from the `char` of the Rust that builds Oxeon, so they agree with `rustc` (Unicode 18).
 - `char::to_uppercase()` and `to_lowercase()` give Rust's iterators (`std::char::ToUppercase`), which print and `collect` into a `String`. `char::is_control` and `Chars::as_str` (`c.next(); c.as_str()` for the rest of the text) are added.
 - `HashMap`'s and `BTreeMap`'s `entry` are Rust's: `or_default` (`*counts.entry(word).or_default() += 1`, which didn't compile for a `HashMap`), `or_insert_with_key`, and `Entry` as an enum to `match` (`Entry::Occupied(e)` with `get`, `get_mut`, `into_mut`, `insert`, `remove`, `remove_entry`; `Entry::Vacant(e)` with `insert` and `into_key`), at Rust's paths (`std::collections::hash_map::Entry`, `btree_map::Entry`).
+- Struct update syntax: `Config { verbose: true, ..base }` fills the other fields from `base`, moving them out of it (or copying them), as in Rust. What's left of `base` stays usable, and a temporary base's unused fields are dropped (`..Default::default()`, `..make()`).
+- Labeled blocks: `'find: { .. break 'find value; .. }` leaves the block early with a value. An unlabeled `break` inside one is the enclosing loop's.
+- The Bevy plugin compiles a mod on a thread of its own with a 64 MiB stack, as the `oxeon` command does: on a game's main thread (1 MiB on Windows) a debug build could overflow it.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -5410,6 +5432,27 @@ fn main() {
 
 ```text
 4 x 9
+```
+
+A label on a block makes `break 'label value` leave the block early, with that value; reaching its end gives the block's own:
+
+```rust
+fn main() {
+    let words = ["pear", "fig", "banana"];
+    let first_long = 'find: {
+        for w in words {
+            if w.len() > 4 {
+                break 'find w;
+            }
+        }
+        "none"
+    };
+    println!("{first_long}");
+}
+```
+
+```text
+banana
 ```
 
 `match`, which picks a branch by the shape of a value, gets its own chapter: [Enums and match](https://oxeon.dev/book/enums-and-match/).
@@ -7817,7 +7860,6 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ### Structs and traits
 
-- **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **`Drop` runs as in Rust, with a gap.** A closure in a `Box<dyn Fn>` doesn't drop what it captured. Collections drop their elements, a `Box<dyn Trait>` its value, and a panic drops what the functions it leaves hold, as in Rust.
 - **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`), and `Ord` gives `max`, `min` and `clamp`.
 - **`impl Trait` works in arguments and returns** (`f: impl Fn(i32) -> i32`, `-> impl Iterator<Item = u32>`), as do blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types.
@@ -9228,7 +9270,7 @@ fn basics() {
 
 Page: https://oxeon.dev/examples/structs-enums/
 
-Status: Partly works today. Structs, enums, `impl` blocks, methods and `match` on enums compile today. `Vec` and float methods such as `sqrt` work too. Not yet: struct update syntax (`..a`, in `update_syntax`).
+Status: Works today. Structs, enums, `impl` blocks, methods and `match` on enums compile today, and so does struct update syntax (`..a`, in `update_syntax`). `Vec` and float methods such as `sqrt` work too.
 
 Structs come in three forms: with named fields (`Vec2`), tuple structs (`Meters(pub f32)`) and unit structs (`Marker`). `pub` controls visibility as in Rust.
 

@@ -150,6 +150,24 @@ liftoff</code></pre>
 <figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
 <pre><code>4 x 9</code></pre>
 </figure>
+<p>A label on a block makes <code>break 'label value</code> leave the block early, with that value; reaching its end gives the block&rsquo;s own:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> words = [<span class="s">"pear"</span>, <span class="s">"fig"</span>, <span class="s">"banana"</span>];
+    <span class="k">let</span> first_long = <span class="a">'find</span>: {
+        <span class="k">for</span> w <span class="k">in</span> words {
+            <span class="k">if</span> w.<span class="f">len</span>() &gt; <span class="n">4</span> {
+                <span class="k">break</span> <span class="a">'find</span> w;
+            }
+        }
+        <span class="s">"none"</span>
+    };
+    <span class="f">println!</span>(<span class="s">"{first_long}"</span>);
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>banana</code></pre>
+</figure>
 <p><code>match</code>, which picks a branch by the shape of a value, gets its own chapter: <a href="/book/enums-and-match/">Enums and match</a>.</p>
       </article>
       <nav class="pager-links" aria-label="More chapters"><a href="/book/functions/">&larr; 6. Functions</a><a href="/book/ownership/">8. Ownership and borrowing &rarr;</a></nav>

@@ -87,8 +87,8 @@ slug = "structs-enums"
 title = "Structs and enums"
 file = "examples/syntax/02_structs_enums.ox"
 summary = "Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon."
-status = "partial"
-works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today. `Vec` and float methods such as `sqrt` work too. Not yet: struct update syntax (`..a`, in `update_syntax`)."
+status = "works"
+works = "Structs, enums, `impl` blocks, methods and `match` on enums compile today, and so does struct update syntax (`..a`, in `update_syntax`). `Vec` and float methods such as `sqrt` work too."
 body = '''
 Structs come in three forms: with named fields (`Vec2`), tuple structs (`Meters(pub f32)`) and unit structs (`Marker`). `pub` controls visibility as in Rust.
 

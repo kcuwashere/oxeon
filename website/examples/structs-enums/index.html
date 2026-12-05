@@ -48,7 +48,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/examples/">Examples</a> / Structs and enums</p>
       <h1>Structs and enums</h1>
       <p class="doc-lede">Structs, tuple and unit structs, enums whose variants carry data, impl blocks, methods and associated constants in Oxeon.</p>
-      <div class="status status-partial"><span class="pill pill-wip">Partly works today</span><p>Structs, enums, <code>impl</code> blocks, methods and <code>match</code> on enums compile today. <code>Vec</code> and float methods such as <code>sqrt</code> work too. Not yet: struct update syntax (<code>..a</code>, in <code>update_syntax</code>).</p></div>
+      <div class="status status-works"><span class="pill pill-done">Works today</span><p>Structs, enums, <code>impl</code> blocks, methods and <code>match</code> on enums compile today, and so does struct update syntax (<code>..a</code>, in <code>update_syntax</code>). <code>Vec</code> and float methods such as <code>sqrt</code> work too.</p></div>
       <article class="prose">
 <p>Structs come in three forms: with named fields (<code>Vec2</code>), tuple structs (<code>Meters(pub f32)</code>) and unit structs (<code>Marker</code>). <code>pub</code> controls visibility as in Rust.</p>
 <p>An <code>impl</code> block holds associated constants (<code>Vec2::ZERO</code>), associated functions (<code>Vec2::new</code>) and methods. A method takes <code>&amp;self</code> to read and <code>&amp;mut self</code> to modify.</p>

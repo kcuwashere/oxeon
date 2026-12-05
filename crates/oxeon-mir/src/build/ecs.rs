@@ -176,7 +176,7 @@ impl Builder<'_> {
                 .loops
                 .iter()
                 .rposition(|f| f.label.as_deref() == Some(l.name.as_str())),
-            None => self.loops.len().checked_sub(1),
+            None => self.loops.iter().rposition(|f| !f.block),
         }
         .ok_or_else(|| "breaks out of something that isn't a loop".to_owned())
     }
@@ -286,6 +286,7 @@ impl Builder<'_> {
             }
         }
         self.loops.push(LoopScope {
+            block: false,
             depth: self.drop_scopes.len(),
             label: label.map(|l| l.name.clone()),
             break_to: exit,
