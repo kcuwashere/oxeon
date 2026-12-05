@@ -26,6 +26,7 @@ pub fn core_prelude() -> &'static str {
         include_str!("../library/core/iter_num.gen.ox"),
         include_str!("../library/alloc/text.ox"),
         include_str!("../library/alloc/text_impls.gen.ox"),
+        include_str!("../library/alloc/unicode.gen.ox"),
         include_str!("../library/core/convert.ox"),
         include_str!("../library/core/convert_num.gen.ox"),
         include_str!("../library/std/std.ox"),

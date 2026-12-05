@@ -80,6 +80,8 @@ char	ok		let _ = char::from_u32(97);
 char	ok		let _ = char::from_digit(7, 10);
 char	ok		let c = 'é'; let _ = c.len_utf8();
 char	ok		let c = 'a'; let _ = c as u32 + 1;
+char	ok		let s: String = "école".chars().map(|c| c.to_uppercase().to_string()).collect(); let _ = s.len();
+char	ok		let _ = 'é'.is_alphabetic() && "ΣΟΦΙΑ".to_lowercase() == "σοφια";
 num	ok		let _ = 5i32.pow(2).abs().signum();
 num	ok		let _ = 5u8.checked_add(250).unwrap_or(0);
 num	ok		let _ = 5u8.saturating_sub(10).wrapping_mul(3);

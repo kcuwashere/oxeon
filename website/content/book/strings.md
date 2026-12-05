@@ -132,7 +132,7 @@ fn main() {
 not a u8: number too large to fit in target type
 ```
 
-`len()` counts bytes, not characters: `"héllo".len()` is 6, and `"héllo".chars().count()` is 5. `char`'s methods for kinds of characters (`is_alphabetic`, `is_uppercase`, ...) only know ASCII so far.
+`len()` counts bytes, not characters: `"héllo".len()` is 6, and `"héllo".chars().count()` is 5. `char`'s methods for kinds of characters (`is_alphabetic`, `is_uppercase`, ...) and case (`to_uppercase`, `to_lowercase`) are Unicode's, from the same tables as the Rust that built Oxeon: `'ß'.to_uppercase()` gives `SS`, and `"ΌΣΟΣ".to_lowercase()` is `"όσος"`.
 
 ## Matching on text
 

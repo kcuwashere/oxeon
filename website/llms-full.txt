@@ -1390,7 +1390,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 241 everyday uses of Rust's standard library, **241 work** today. The test suite checks each one, so this table is always current:
+Of 243 everyday uses of Rust's standard library, **243 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1400,7 +1400,7 @@ Of 241 everyday uses of Rust's standard library, **241 work** today. The test su
 | Iterators | 30 of 30 |
 | `str` | 18 of 18 |
 | `String` | 15 of 15 |
-| `char` | 6 of 6 |
+| `char` | 8 of 8 |
 | Numbers | 21 of 21 |
 | Collections | 13 of 13 |
 | `std::mem` | 4 of 4 |
@@ -1472,8 +1472,8 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 `&str` (string literals, and borrowed text) and `String` (owned text), as UTF-8:
 
 - `String`: `new`, `with_capacity`, `from`, `as_str`, `push_str`, `push`, `pop`, `len` (in bytes), `is_empty`, `capacity`, `clear`, `truncate`, `insert`, `insert_str`, `remove`, `retain`, `split_off`, `replace_range`, `into_bytes`, `from_utf8` (with Rust's `FromUtf8Error` and `Utf8Error`; `std::str::from_utf8` checks a `&[u8]` without taking it), `clone`; `+` and `+=` add a `&str`, and `write!(s, ..)` writes into it (`use std::fmt::Write`; `write_str` and `write_char` too). A `&String` passes as a `&str`, and a `String` has `str`'s methods.
-- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `split_whitespace`, `lines`, `find`, `rfind`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `trim_matches`, `trim_start_matches`, `trim_end_matches`, `matches`, `match_indices`, `replace` and `replacen` (each with a pattern, as Rust's `Pattern`: a `char`, a `&str`, a `&String`, a `&[char]` of characters to match any of, or a closure or function deciding for each character, `|c: char| c == ','` or `char::is_numeric`; not yet an array `[',', ';']`), `char_indices`, `is_char_boundary`, `as_bytes`, `get(a..b)` (`None` off the text or inside a character), `eq_ignore_ascii_case`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (ASCII letters), `repeat`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`, whose `kind()` is `Empty`, `InvalidDigit`, `PosOverflow` or `NegOverflow`), floats (`ParseFloatError`) and `bool`, with Rust's messages (`invalid digit found in string`).
-- `char`: `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`, `is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_whitespace`, `is_ascii_punctuation`, `is_ascii`, `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` (these know ASCII so far), `to_ascii_uppercase`, `to_ascii_lowercase`, `to_digit`, `len_utf8`, `char::from_digit`, `char::from_u32`.
+- `str`: `len`, `is_empty`, `to_string`, `to_owned`, `chars`, `bytes`, `split`, `split_terminator`, `splitn`, `split_once`, `rsplit_once`, `split_whitespace`, `lines`, `find`, `rfind`, `contains`, `starts_with`, `ends_with`, `strip_prefix`, `strip_suffix`, `trim_matches`, `trim_start_matches`, `trim_end_matches`, `matches`, `match_indices`, `replace` and `replacen` (each with a pattern, as Rust's `Pattern`: a `char`, a `&str`, a `&String`, a `&[char]` of characters to match any of, or a closure or function deciding for each character, `|c: char| c == ','` or `char::is_numeric`; not yet an array `[',', ';']`), `char_indices`, `is_char_boundary`, `as_bytes`, `get(a..b)` (`None` off the text or inside a character), `eq_ignore_ascii_case`, `trim`, `trim_start`, `trim_end`, `to_uppercase`, `to_lowercase` (Unicode's case mappings, with Rust's final `ς`), `repeat`, `&s[a..b]` (part of the text, by byte position; a position inside a character panics), and `parse::<T>()` for integers (`ParseIntError`, whose `kind()` is `Empty`, `InvalidDigit`, `PosOverflow` or `NegOverflow`), floats (`ParseFloatError`) and `bool`, with Rust's messages (`invalid digit found in string`).
+- `char`: `is_ascii_digit`, `is_ascii_alphabetic`, `is_ascii_alphanumeric`, `is_ascii_uppercase`, `is_ascii_lowercase`, `is_ascii_whitespace`, `is_ascii_punctuation`, `is_ascii`, `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` and `is_control` (Unicode's, as Rust's: `'é'.is_alphabetic()`, `'٣'.is_numeric()`), `to_uppercase` and `to_lowercase` (iterators of one character or more, `'ß'.to_uppercase()` is `SS`, which print and `collect` into a `String`), `to_ascii_uppercase`, `to_ascii_lowercase`, `to_digit`, `len_utf8`, `char::from_digit`, `char::from_u32`.
 - `format!("..", ..)` gives a `String`, filled in as `println!` prints, as Rust fills it in, however long its text and lists are. Numbers, `bool` and `char` have `to_string()`. (A log message, `info!` and the rest, and a panic's message show at most 8 KiB of each text in them.)
 
 `Box<T>` and `Box<dyn Trait>`: see [Ownership and borrowing](https://oxeon.dev/docs/latest/ownership-and-borrowing/).
@@ -4277,6 +4277,8 @@ Merged, not yet released:
 - `collect` into a type without a `FromIterator` for the items is an error (E0277: "a value of type `String` cannot be built from an iterator over elements of type `u8`"), as are other bounds whose trait arguments no impl has. It compiled, and read the items as the wrong type: `chars.iter().collect::<String>()` printed garbage. A `String` can now be collected from `&char`s.
 - `extend` takes references to `Copy` values, as Rust's `Extend<&T>` does: `v.extend(&other)` and `v.extend(other.iter())` on a `Vec`, `VecDeque`, `HashSet`, `BTreeSet` or `BinaryHeap`. Integer literals still take the elements' type (`Vec<u8>`'s `extend(vec![1, 2])`).
 - `for x in v.iter().copied()` and `for s in v.iter().cloned()` compile (since `Copied<I>` took Rust's one parameter, the loop left out the function).
+- `char`'s `is_alphabetic`, `is_numeric`, `is_alphanumeric`, `is_whitespace`, `is_uppercase` and `is_lowercase` know Unicode, not only ASCII, and `str`'s `to_uppercase` and `to_lowercase` use Unicode's case mappings (`"straße".to_uppercase()` is `"STRASSE"`, a word-final `Σ` lowers to `ς`). The tables are generated from the `char` of the Rust that builds Oxeon, so they agree with `rustc` (Unicode 18).
+- `char::to_uppercase()` and `to_lowercase()` give Rust's iterators (`std::char::ToUppercase`), which print and `collect` into a `String`. `char::is_control` and `Chars::as_str` (`c.next(); c.as_str()` for the rest of the text) are added.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6465,7 +6467,7 @@ fn main() {
 not a u8: number too large to fit in target type
 ```
 
-`len()` counts bytes, not characters: `"héllo".len()` is 6, and `"héllo".chars().count()` is 5. `char`'s methods for kinds of characters (`is_alphabetic`, `is_uppercase`, ...) only know ASCII so far.
+`len()` counts bytes, not characters: `"héllo".len()` is 6, and `"héllo".chars().count()` is 5. `char`'s methods for kinds of characters (`is_alphabetic`, `is_uppercase`, ...) and case (`to_uppercase`, `to_lowercase`) are Unicode's, from the same tables as the Rust that built Oxeon: `'ß'.to_uppercase()` gives `SS`, and `"ΌΣΟΣ".to_lowercase()` is `"όσος"`.
 
 ### Matching on text
 
@@ -7799,7 +7801,7 @@ When a function uses something the compiler can't turn into WebAssembly yet, `ox
 
 ### Types
 
-- There's no `&mut str`, and `char`'s `is_alphabetic` and the like only know ASCII. `&str`, `String`, `format!` and the common methods work (see [Strings](https://oxeon.dev/book/strings/)).
+- There's no `&mut str`. `&str`, `String`, `format!` and the common methods work, Unicode's letters and case mappings included (see [Strings](https://oxeon.dev/book/strings/)).
 - **Slices have the common methods, not all.** `&[T]` and arrays have `Vec`'s reading methods, `sort`, `reverse`, `swap`, `split_at`, `windows`, `chunks`, `chunks_exact`, `concat` and `join`. An array's length must be a number or a constant, and `std::array::from_fn` takes it from the type written where the array goes (`let a: [u32; 4] = from_fn(..)`, a parameter's, a result's), not from how the array is used later. Large values that aren't alive at the same time share their room on the 1 MiB stack, as rustc's do, and a value is built where it goes (a struct's array field in the struct, a function's result in the caller's variable, `Box::new([0; N])` in the box), values that need dropping (holding a `String` or a `Vec`) included. Still, a function with several big values alive at once can overflow sooner than under rustc: keep big data in a `Vec` or a `Box`.
 - **The collections are Rust's**, with simpler insides: `BTreeMap` and `BTreeSet` are sorted lists (adding moves later entries along) and `VecDeque` moves its values when you add or take at the front. A `HashMap`'s `{:?}` and iteration order are unspecified, as in Rust.
 - **Components and resources hold plain data**: numbers, `bool`, `char`, `Entity`, and structs of those. Enums and `Vec`s in components are planned.
