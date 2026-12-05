@@ -307,6 +307,49 @@ pub mod std {
             }
         }
 
+        impl<'a, K, V> crate::IntoIterator for &'a HashMap<K, V> {
+            type Item = (&'a K, &'a V);
+            type IntoIter = Iter<'a, K, V>;
+            fn into_iter(self) -> Iter<'a, K, V> {
+                self.iter()
+            }
+        }
+        impl<'a, K, V> crate::IntoIterator for &'a mut HashMap<K, V> {
+            type Item = (&'a K, &'a mut V);
+            type IntoIter = IterMut<'a, K, V>;
+            fn into_iter(self) -> IterMut<'a, K, V> {
+                self.iter_mut()
+            }
+        }
+        impl<'a, T> crate::IntoIterator for &'a HashSet<T> {
+            type Item = &'a T;
+            type IntoIter = Keys<'a, T, bool>;
+            fn into_iter(self) -> Keys<'a, T, bool> {
+                self.iter()
+            }
+        }
+        impl<'a, T> crate::IntoIterator for &'a VecDeque<T> {
+            type Item = &'a T;
+            type IntoIter = crate::iter::Iter<'a, T>;
+            fn into_iter(self) -> crate::iter::Iter<'a, T> {
+                self.iter()
+            }
+        }
+        impl<'a, K: Ord, V> crate::IntoIterator for &'a BTreeMap<K, V> {
+            type Item = (&'a K, &'a V);
+            type IntoIter = BTreeIter<'a, K, V>;
+            fn into_iter(self) -> BTreeIter<'a, K, V> {
+                self.iter()
+            }
+        }
+        impl<'a, T: Ord> crate::IntoIterator for &'a BTreeSet<T> {
+            type Item = &'a T;
+            type IntoIter = crate::iter::Iter<'a, T>;
+            fn into_iter(self) -> crate::iter::Iter<'a, T> {
+                self.iter()
+            }
+        }
+
         impl<K, V> HashMap<K, V> {
             /// A map of these entries (`HashMap::from([(1, "a"), (2, "b")])`);
             /// a later entry with the same key replaces an earlier one.

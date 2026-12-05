@@ -572,7 +572,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         });
                         return self.call(m, args, Some(&vec_ty), e.span);
                     }
-                    let name = method.name.as_str();
+                    // `s.into_iter()` on a `&[T]` (`&mut [T]`): its `iter()`
+                    // (`iter_mut()`), what `IntoIterator for &[T]` gives.
+                    let name = match (method.name.as_str(), self.deep(&recv)) {
+                        ("into_iter", Ty::Ref(true, _)) if args.is_empty() => "iter_mut",
+                        ("into_iter", Ty::Ref(false, _)) if args.is_empty() => "iter",
+                        (name, _) => name,
+                    };
                     let allowed = matches!(
                         name,
                         "len"
@@ -735,7 +741,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 // The trait a type parameter's bound gave the method.
                 let mut via_bound: Option<DefId> = None;
                 let found = match base {
-                    Ty::Adt(d, _) => self.t.method(d, &method.name),
+                    Ty::Adt(d, _) => self.method_for_receiver(d, &method.name, &recv),
                     // A trait's method, or `impl dyn Any`'s.
                     Ty::Dyn(tr, _, _) => self.t.method(tr, &method.name).or_else(|| {
                         let owner = self.t.res.dyn_owners.get(&tr)?;

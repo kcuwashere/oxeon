@@ -65,7 +65,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `macro_rules!`: rules tried in order, Rust's fragments and repetitions, macros calling macros (128 deep), items, `$crate`, calls by path, shadowing; expanded before compiling (`oxeon_syntax::expand_macros`), with errors, panics and the editor's diagnostics at the call
 - [x] A format string's arguments borrowed together until the text is made, as `format_args!` holds them: `println!("{:?} {:?}", it.peek(), it.next())` is E0499, as in Rust (each borrow ended at its argument)
 - [x] `Index` and `IndexMut` on programs' own types (`grid[(x, y)]` read, assigned, `+=`, `&mut`; several impls chosen by the index's type), and patterns as functions' parameters (`fn swap((a, b): (i32, i32))`)
-- [ ] `IntoIterator` for references to collections (`&Vec<T>`, `&mut Vec<T>`, `&[T]`, `&HashMap`), so `v.iter().flatten()` over `&Vec`s and `extend(&v)` work as in Rust (`for` loops have them already)
+- [x] `IntoIterator` for references to collections (`&Vec<T>`, `&mut Vec<T>`, `&[T]`, `&HashMap`, `&BTreeMap`, `&HashSet`, `&VecDeque`), so `v.iter().flatten()` over `&Vec`s and `zip(&v)` work; `collect` refused without a `FromIterator` for the items (E0277)
+- [ ] `Extend<&T>` for `Copy` elements (`v.extend(&other)`, `v.extend(other.iter())`), as Rust's `Vec` has it
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 

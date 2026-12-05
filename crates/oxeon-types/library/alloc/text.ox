@@ -338,6 +338,17 @@ impl FromIterator<char> for String {
     }
 }
 
+/// `chars.iter().collect::<String>()`: references to characters.
+impl<'a> FromIterator<&'a char> for String {
+    fn from_iter<I: Iterator<Item = &'a char>>(mut iter: I) -> String {
+        let mut s = String::new();
+        while let Some(c) = iter.next() {
+            s.push(*c);
+        }
+        s
+    }
+}
+
 /// `words.collect::<String>()`: the pieces of text joined.
 impl<'a> FromIterator<&'a str> for String {
     fn from_iter<I: Iterator<Item = &'a str>>(mut iter: I) -> String {

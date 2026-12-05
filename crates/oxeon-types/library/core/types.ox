@@ -335,6 +335,32 @@ impl<T> IntoIterator for Vec<T> {
     fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
 }
 
+/// `&v` as an iterator of references (`for x in &v`, `.flatten()` over
+/// `&Vec`s, `zip(&v)`).
+impl<'a, T> IntoIterator for &'a Vec<T> {
+    type Item = &'a T;
+    type IntoIter = iter::Iter<'a, T>;
+    fn into_iter(self) -> iter::Iter<'a, T> { self.iter() }
+}
+/// `&mut v`: references to change the elements through.
+impl<'a, T> IntoIterator for &'a mut Vec<T> {
+    type Item = &'a mut T;
+    type IntoIter = iter::IterMut<'a, T>;
+    fn into_iter(self) -> iter::IterMut<'a, T> { self.iter_mut() }
+}
+/// `&s` for a slice.
+impl<'a, T> IntoIterator for &'a [T] {
+    type Item = &'a T;
+    type IntoIter = iter::Iter<'a, T>;
+    fn into_iter(self) -> iter::Iter<'a, T> { self.iter() }
+}
+/// `&mut s` for a slice.
+impl<'a, T> IntoIterator for &'a mut [T] {
+    type Item = &'a mut T;
+    type IntoIter = iter::IterMut<'a, T>;
+    fn into_iter(self) -> iter::IterMut<'a, T> { self.iter_mut() }
+}
+
 impl<T> Deref for Vec<T> {
     type Target = [T];
     fn deref(&self) -> &[T] { self.as_slice() }

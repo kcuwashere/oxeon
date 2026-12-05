@@ -275,6 +275,42 @@ impl<'t, 'a> FnCx<'t, 'a> {
         Some(out)
     }
 
+    /// The method `name` of `owner`'s values, for a call on `recv`: with
+    /// impls for both the type and a reference to it (`IntoIterator for
+    /// HashMap` and `for &HashMap`), the one whose `Self` is the receiver's
+    /// type, as Rust's method lookup finds it: `(&map).into_iter()` gives
+    /// references, `map.into_iter()` the entries.
+    pub(super) fn method_for_receiver(&self, owner: DefId, name: &str, recv: &Ty) -> Option<DefId> {
+        let first = self.t.method(owner, name)?;
+        let candidates: Vec<DefId> = self
+            .t
+            .methods_of
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|d| {
+                let def = self.t.res.def(*d);
+                def.kind == DefKind::Method && def.name == name
+            })
+            .collect();
+        if candidates.len() < 2 {
+            return Some(first);
+        }
+        let impl_ref = |d: &DefId| match self.t.fns.get(d).map(|i| &i.self_ty) {
+            Some(Ty::Ref(m, _)) => Some(*m),
+            _ => None,
+        };
+        let want = match self.deep(recv) {
+            Ty::Ref(m, _) => Some(m),
+            _ => None,
+        };
+        candidates
+            .into_iter()
+            .find(|d| impl_ref(d) == want)
+            .or(Some(first))
+    }
+
     pub(super) fn operator_owners(&self, ty: &Ty) -> Vec<DefId> {
         match self.shallow(ty) {
             Ty::Adt(d, _) => vec![d],
