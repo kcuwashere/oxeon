@@ -42,7 +42,7 @@ A survey of common mistakes (December 2026) found:
 
 - **Error codes in the CLI** (done): `error[E0308]: ..`, rustc's codes for every mistake Oxeon had its own name for when rustc has one (mismatched types, moves, the borrow conflicts, `mut`, fields, argument counts, ..); Oxeon's own (`os_in_mod`, `system_wont_run`, `overflowing_literals`) aren't shown.
 - **Rust's summary** (done): ``error: could not compile `app` (bin "app") due to 4 previous errors; 1 warning emitted`` for a package, `error: aborting due to 4 previous errors` for a file.
-- **Codes aren't explained anywhere.** There's no `oxeon explain E0308` and no error index on the site.
+- **Codes are explained** (done): `oxeon explain E0308` prints a code's explanation (what's wrong, an example, the fix), `oxeon check` ends by pointing to it as rustc does, and the site's error index lists them all, from one source per code in `crates/oxeon-diagnostics/errors/`. A test checks that every code the compiler gives has one, that its example gives that code, and that the fixed example checks.
 - **The editor gets less than the terminal.**
   - The language server folds notes and help into the message.
   - It doesn't send labels as related locations.
@@ -117,7 +117,7 @@ Notes that can't be followed are removed: an operator note only suggests impleme
 - **Explanations.**
   - `oxeon explain E0308` prints the code's explanation.
   - An error index on oxeon.dev lists every code with an example and the fix.
-  - Both come from one source per code, under `website/content/errors/`, which the tests check each code against.
+  - Both come from one source per code, under `crates/oxeon-diagnostics/errors/` (in a crate, so an installed `oxeon` has them), which the tests check each code against (done).
 - **Language server:**
   - labels as `relatedInformation`;
   - each code with a `codeDescription` link to its page;
@@ -143,5 +143,5 @@ Notes that can't be followed are removed: an operator note only suggests impleme
 6. Fixes for the common conversions, `mut`, `.clone()`, match arms and struct fields; removing advice that can't be followed (done, each fix tested by compiling what it makes).
 7. Unknown methods on the prelude's types as errors (done, `str`'s included); strict lone files when bindings are found.
 8. E0618, `overflowing_literals`, E0317 (done; `overflowing_literals` only for a literal whose type something decided, not one defaulted to `i32`).
-9. `oxeon explain`, the error index, and the language server's related information and links.
+9. `oxeon explain` and the error index (done); the language server's related information and links.
 10. Diagnostics in `ModReport`.

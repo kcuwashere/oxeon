@@ -2445,7 +2445,7 @@ Page: https://oxeon.dev/docs/latest/errors-and-troubleshooting/
 
 What Oxeon's errors and notes mean, and how to fix the common ones: type errors, borrow errors, functions that aren't compiled yet, mods that stop, and problems in the game's bindings.
 
-Oxeon reports errors as rustc does: a message, the code it points at, and often a help line. The editor shows them as you type; `oxeon check file.ox` prints them; a game logs them and sends them in `ModReport::CompileFailed`.
+Oxeon reports errors as rustc does: a message with its code (`error[E0308]`), the code it points at, and often a help line. `oxeon explain E0308` says what a code means, with an example and the fix, and the [error index](https://oxeon.dev/docs/latest/error-index/) lists them all. The editor shows them as you type; `oxeon check file.ox` prints them; a game logs them and sends them in `ModReport::CompileFailed`.
 
 ### Errors
 
@@ -2500,6 +2500,1376 @@ Set `OxeonPlugin { bindings_file: Some("assets/oxeon-bindings.ox".into()), .. }`
 ### Still stuck?
 
 Search or open an issue on [GitHub](https://github.com/kcuwashere/oxeon/issues). For security problems, see the [security policy](https://github.com/kcuwashere/oxeon/blob/main/SECURITY.md).
+
+## Error index
+
+Page: https://oxeon.dev/docs/latest/error-index/
+
+Every error code Oxeon gives: what's wrong, an example, and how to fix it, as `oxeon explain` prints it.
+
+The codes are rustc's wherever the mistake is the same, so Rust's documentation and search results apply too. An error names its code (`error[E0308]`), and `oxeon check` ends by saying which codes are explained: `oxeon explain E0308` prints that one's text.
+
+### E0004
+
+**non-exhaustive patterns**
+
+A `match` must cover every value its scrutinee can have. Here `Shape::Square` has no arm, so a square would match nothing.
+
+```rust
+enum Shape {
+    Circle(f32),
+    Square(f32),
+}
+
+fn area(s: Shape) -> f32 {
+    match s {
+        Shape::Circle(r) => 3.14 * r * r,
+    }
+}
+
+fn main() {
+    println!("{}", area(Shape::Square(2.0)));
+}
+```
+
+Add an arm for each missing case, or a `_` arm for all the rest.
+
+```rust
+enum Shape {
+    Circle(f32),
+    Square(f32),
+}
+
+fn area(s: Shape) -> f32 {
+    match s {
+        Shape::Circle(r) => 3.14 * r * r,
+        Shape::Square(side) => side * side,
+    }
+}
+
+fn main() {
+    println!("{}", area(Shape::Square(2.0)));
+}
+```
+
+### E0005
+
+**refutable pattern in local binding**
+
+A `let` pattern must match every value, since nothing happens otherwise. `Some(n)` doesn't match `None`.
+
+```rust
+fn main() {
+    let found: Option<u32> = "42".parse().ok();
+    let Some(n) = found;
+    println!("{}", n);
+}
+```
+
+Say what happens when it doesn't match: `let .. else`, `if let` or `match`.
+
+```rust
+fn main() {
+    let found: Option<u32> = "42".parse().ok();
+    let Some(n) = found else {
+        return;
+    };
+    println!("{}", n);
+}
+```
+
+### E0040
+
+**explicit use of destructor method**
+
+`Drop::drop` runs by itself when a value goes away; calling it as a method would drop the value twice.
+
+```rust
+struct Noisy;
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("dropped");
+    }
+}
+
+fn main() {
+    let n = Noisy;
+    n.drop();
+}
+```
+
+Drop it early with `drop(value)`, which moves it out so nothing drops it again.
+
+```rust
+struct Noisy;
+
+impl Drop for Noisy {
+    fn drop(&mut self) {
+        println!("dropped");
+    }
+}
+
+fn main() {
+    let n = Noisy;
+    drop(n);
+}
+```
+
+### E0061
+
+**wrong number of arguments**
+
+A function is called with more or fewer arguments than it has parameters.
+
+```rust
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    println!("{}", add(1));
+}
+```
+
+Pass one argument for each parameter, in order.
+
+```rust
+fn add(a: i32, b: i32) -> i32 {
+    a + b
+}
+
+fn main() {
+    println!("{}", add(1, 2));
+}
+```
+
+### E0063
+
+**missing struct field**
+
+A struct literal must give every field a value.
+
+```rust
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p.x);
+}
+```
+
+Give the missing fields, or take them from another value with `..other` (or `..Default::default()` for a type that derives `Default`).
+
+```rust
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = Point { x: 1, y: 0 };
+    println!("{} {}", p.x, p.y);
+}
+```
+
+### E0106
+
+**missing lifetime specifier**
+
+A function returns a reference, but its signature doesn't say which parameter it borrows from: with two reference parameters, Rust's elision rules can't decide.
+
+```rust
+fn longest(a: &str, b: &str) -> &str {
+    if a.len() > b.len() { a } else { b }
+}
+
+fn main() {
+    println!("{}", longest("ab", "c"));
+}
+```
+
+Name a lifetime and use it for the parameters the result may borrow.
+
+```rust
+fn longest<'a>(a: &'a str, b: &'a str) -> &'a str {
+    if a.len() > b.len() { a } else { b }
+}
+
+fn main() {
+    println!("{}", longest("ab", "c"));
+}
+```
+
+### E0133
+
+**call to unsafe function requires unsafe**
+
+An `unsafe fn` can only be called inside an `unsafe` block (or another `unsafe fn`), where the caller takes responsibility for what it requires.
+
+```rust
+/// The caller must pass a value below 10.
+unsafe fn digit(n: u8) -> char {
+    (b'0' + n) as char
+}
+
+fn main() {
+    println!("{}", digit(7));
+}
+```
+
+Call it in an `unsafe` block, having checked what it requires.
+
+```rust
+/// The caller must pass a value below 10.
+unsafe fn digit(n: u8) -> char {
+    (b'0' + n) as char
+}
+
+fn main() {
+    let n = 7;
+    assert!(n < 10);
+    println!("{}", unsafe { digit(n) });
+}
+```
+
+### E0184
+
+**a type can't be both `Copy` and `Drop`**
+
+A `Copy` value is copied bit for bit, so there would be several copies to drop; a type with a `Drop` impl can't be `Copy`.
+
+```rust
+#[derive(Clone, Copy)]
+struct Handle(u32);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        println!("closing {}", self.0);
+    }
+}
+
+fn main() {
+    let h = Handle(1);
+    println!("{}", h.0);
+}
+```
+
+Keep `Clone` and remove `Copy` (copies are then made with `.clone()`), or remove the `Drop` impl.
+
+```rust
+#[derive(Clone)]
+struct Handle(u32);
+
+impl Drop for Handle {
+    fn drop(&mut self) {
+        println!("closing {}", self.0);
+    }
+}
+
+fn main() {
+    let h = Handle(1);
+    println!("{}", h.0);
+}
+```
+
+### E0271
+
+**type mismatch resolving an associated type**
+
+A bound fixes an associated type (`Iterator<Item = i32>`), and the type given has another one.
+
+```rust
+fn total<I: Iterator<Item = i32>>(items: I) -> i32 {
+    items.sum()
+}
+
+fn main() {
+    let bytes = vec![1u8, 2, 3];
+    println!("{}", total(bytes.into_iter()));
+}
+```
+
+Give a value whose associated type matches, converting the items if needed.
+
+```rust
+fn total<I: Iterator<Item = i32>>(items: I) -> i32 {
+    items.sum()
+}
+
+fn main() {
+    let bytes = vec![1u8, 2, 3];
+    println!("{}", total(bytes.into_iter().map(|b| b as i32)));
+}
+```
+
+### E0277
+
+**the trait bound isn't satisfied**
+
+A function, method or operation needs a type that implements a trait, and the type given doesn't.
+
+```rust
+struct Point {
+    x: i32,
+}
+
+fn show<T: std::fmt::Display>(value: T) {
+    println!("{}", value);
+}
+
+fn main() {
+    show(Point { x: 1 });
+}
+```
+
+Implement the trait for the type (or derive it, for the traits that can be derived), or pass something that implements it.
+
+```rust
+struct Point {
+    x: i32,
+}
+
+impl std::fmt::Display for Point {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "({})", self.x)
+    }
+}
+
+fn show<T: std::fmt::Display>(value: T) {
+    println!("{}", value);
+}
+
+fn main() {
+    show(Point { x: 1 });
+}
+```
+
+### E0282
+
+**type annotations needed**
+
+Nothing says what type a value has: here `parse` can make many types, and nothing else decides which.
+
+```rust
+fn main() {
+    let n = "42".parse().unwrap();
+    println!("{}", n);
+}
+```
+
+Say the type, on the variable or with a turbofish.
+
+```rust
+fn main() {
+    let n: u32 = "42".parse().unwrap();
+    let m = "7".parse::<i64>().unwrap();
+    println!("{} {}", n, m);
+}
+```
+
+### E0284
+
+**type annotations needed for an array's length**
+
+`std::array::from_fn` makes an array as long as the type it's given says, and nothing gives one here.
+
+```rust
+fn main() {
+    let squares = std::array::from_fn(|i| i * i);
+    println!("{:?}", squares);
+}
+```
+
+Say the array's type, with its length, where it goes.
+
+```rust
+fn main() {
+    let squares: [usize; 4] = std::array::from_fn(|i| i * i);
+    println!("{:?}", squares);
+}
+```
+
+### E0308
+
+**mismatched types**
+
+A value has another type than the one expected where it's used: a variable's annotation, a parameter, a function's result, the other branch of an `if`.
+
+```rust
+fn main() {
+    let count: i32 = "3";
+    println!("{}", count);
+}
+```
+
+Give a value of the expected type, converting it if needed (`parse`, `as`, `.to_string()`, `into()`), or change what's expected.
+
+```rust
+fn main() {
+    let count: i32 = "3".parse().unwrap();
+    println!("{}", count);
+}
+```
+
+### E0317
+
+**`if` may be missing an `else` clause**
+
+An `if` whose value is used must have an `else`: without one, it has no value when the condition is false.
+
+```rust
+fn main() {
+    let lives = 3;
+    let label: &str = if lives > 0 { "alive" };
+    println!("{}", label);
+}
+```
+
+Add an `else` with a value of the same type.
+
+```rust
+fn main() {
+    let lives = 3;
+    let label: &str = if lives > 0 { "alive" } else { "game over" };
+    println!("{}", label);
+}
+```
+
+### E0366
+
+**a `Drop` impl for only some instances of a generic type**
+
+`Drop` must be implemented for every instance of a generic type, not for one of them: a value is dropped the same way whatever its type arguments are.
+
+```rust
+struct Wrapper<T>(T);
+
+impl Drop for Wrapper<u32> {
+    fn drop(&mut self) {}
+}
+
+fn main() {
+    let w = Wrapper(1u32);
+    println!("{}", w.0);
+}
+```
+
+Implement it for every `Wrapper<T>`.
+
+```rust
+struct Wrapper<T>(T);
+
+impl<T> Drop for Wrapper<T> {
+    fn drop(&mut self) {}
+}
+
+fn main() {
+    let w = Wrapper(1u32);
+    println!("{}", w.0);
+}
+```
+
+### E0367
+
+**a `Drop` impl with a bound the type doesn't have**
+
+A `Drop` impl can't require more of a type's parameters than the type itself does.
+
+```rust
+use std::fmt::Display;
+
+struct Wrapper<T>(T);
+
+impl<T: Display> Drop for Wrapper<T> {
+    fn drop(&mut self) {
+        println!("dropping {}", self.0);
+    }
+}
+
+fn main() {
+    let w = Wrapper(1u32);
+    println!("{}", w.0);
+}
+```
+
+Put the bound on the type as well, or remove it from the impl.
+
+```rust
+use std::fmt::Display;
+
+struct Wrapper<T: Display>(T);
+
+impl<T: Display> Drop for Wrapper<T> {
+    fn drop(&mut self) {
+        println!("dropping {}", self.0);
+    }
+}
+
+fn main() {
+    let w = Wrapper(1u32);
+    println!("{}", w.0);
+}
+```
+
+### E0369
+
+**binary operation not supported for a type**
+
+An operator (`==`, `<`, `+`, ...) is used on a type that doesn't implement its trait (`PartialEq`, `PartialOrd`, `Add`, ...).
+
+```rust
+struct Version {
+    major: u32,
+}
+
+fn main() {
+    let a = Version { major: 1 };
+    let b = Version { major: 2 };
+    println!("{}", a == b);
+}
+```
+
+Derive or implement the trait.
+
+```rust
+#[derive(PartialEq)]
+struct Version {
+    major: u32,
+}
+
+fn main() {
+    let a = Version { major: 1 };
+    let b = Version { major: 2 };
+    println!("{}", a == b);
+}
+```
+
+### E0381
+
+**used binding isn't initialized**
+
+A variable is read before every way to that point has given it a value.
+
+```rust
+fn main() {
+    let total: i32;
+    println!("{}", total);
+}
+```
+
+Give it a value first, on every path.
+
+```rust
+fn main() {
+    let total: i32 = 0;
+    println!("{}", total);
+}
+```
+
+### E0382
+
+**use of a moved value**
+
+A value was moved (into another variable, a function, a collection), so its old variable no longer holds it. Types that aren't `Copy` move when they're used by value.
+
+```rust
+fn main() {
+    let names = vec![String::from("ann")];
+    let kept = names;
+    println!("{:?} {:?}", names, kept);
+}
+```
+
+Borrow instead of moving (`&names`), clone what you need twice (`names.clone()`), or use only the new place.
+
+```rust
+fn main() {
+    let names = vec![String::from("ann")];
+    let kept = names.clone();
+    println!("{:?} {:?}", names, kept);
+}
+```
+
+### E0384
+
+**cannot assign twice to an immutable variable**
+
+A variable that isn't `mut` can be given a value only once.
+
+```rust
+fn main() {
+    let lives = 3;
+    lives = 2;
+    println!("{}", lives);
+}
+```
+
+Declare it `mut`, or make a new variable with `let`.
+
+```rust
+fn main() {
+    let mut lives = 3;
+    lives = 2;
+    println!("{}", lives);
+}
+```
+
+### E0390
+
+**an inherent impl for a primitive type**
+
+Methods can't be added to a type defined elsewhere, such as `u8` or `str`, with an `impl` of its own.
+
+```rust
+impl u8 {
+    fn doubled(self) -> u8 {
+        self * 2
+    }
+}
+
+fn main() {
+    println!("{}", 4u8.doubled());
+}
+```
+
+Declare a trait with the method and implement it for the type.
+
+```rust
+trait Doubled {
+    fn doubled(self) -> Self;
+}
+
+impl Doubled for u8 {
+    fn doubled(self) -> u8 {
+        self * 2
+    }
+}
+
+fn main() {
+    println!("{}", 4u8.doubled());
+}
+```
+
+### E0408
+
+**a variable isn't bound in all patterns**
+
+In patterns joined with `|`, each must bind the same variables: the arm's code uses them whichever matched.
+
+```rust
+fn main() {
+    let pair = (1, 2);
+    match pair {
+        (0, y) | (_, 0) => println!("{}", y),
+        _ => {}
+    }
+}
+```
+
+Bind the variable in every alternative, or split them into separate arms.
+
+```rust
+fn main() {
+    let pair = (1, 2);
+    match pair {
+        (0, y) | (y, 0) => println!("{}", y),
+        _ => {}
+    }
+}
+```
+
+### E0412
+
+**cannot find a type**
+
+A type is named that isn't declared or brought into scope (often a typo, or a missing `use`).
+
+```rust
+struct Point {
+    x: i32,
+}
+
+fn main() {
+    let p: Pointt = Point { x: 1 };
+    println!("{}", p.x);
+}
+```
+
+Correct the name, or bring the type into scope with `use`.
+
+```rust
+struct Point {
+    x: i32,
+}
+
+fn main() {
+    let p: Point = Point { x: 1 };
+    println!("{}", p.x);
+}
+```
+
+### E0425
+
+**cannot find a value**
+
+A variable, function or constant is named that doesn't exist where it's used (often a typo, or one declared in another scope).
+
+```rust
+fn main() {
+    let count = 3;
+    println!("{}", cuont);
+}
+```
+
+Correct the name, or declare it where it can be seen.
+
+```rust
+fn main() {
+    let count = 3;
+    println!("{}", count);
+}
+```
+
+### E0433
+
+**failed to resolve a path**
+
+A path starts with a crate or module that isn't there: not declared, not imported, not a dependency.
+
+```rust
+fn main() {
+    let words = itertools::join(vec!["a", "b"], ",");
+    println!("{}", words);
+}
+```
+
+Use what the standard library has, declare the module, or add the crate to `[dependencies]` in Oxeon.toml.
+
+```rust
+fn main() {
+    let words = vec!["a", "b"].join(",");
+    println!("{}", words);
+}
+```
+
+### E0435
+
+**a non-constant value in a constant**
+
+An array's length (`[x; N]`), a `const` or a `static` needs a value known when the program is compiled, not a variable.
+
+```rust
+fn main() {
+    let size = 4;
+    let grid = [0u8; size];
+    println!("{}", grid.len());
+}
+```
+
+Use a constant, or a `Vec` for a length known only when the program runs.
+
+```rust
+const SIZE: usize = 4;
+
+fn main() {
+    let grid = [0u8; SIZE];
+    let size = 4;
+    let cells = vec![0u8; size];
+    println!("{} {}", grid.len(), cells.len());
+}
+```
+
+### E0499
+
+**a second mutable borrow**
+
+A value can have one `&mut` borrow at a time: two would let two places change it at once.
+
+```rust
+fn main() {
+    let mut scores = vec![1, 2];
+    let a = &mut scores;
+    let b = &mut scores;
+    a.push(3);
+    b.push(4);
+}
+```
+
+Use one borrow at a time: end the first's use before taking the second.
+
+```rust
+fn main() {
+    let mut scores = vec![1, 2];
+    let a = &mut scores;
+    a.push(3);
+    let b = &mut scores;
+    b.push(4);
+    println!("{:?}", scores);
+}
+```
+
+### E0502
+
+**borrowed as mutable while it's also borrowed**
+
+A value is borrowed with `&mut` (to change it) while a `&` borrow of it is still used: the change could invalidate what that borrow sees, as a `push` can move a `Vec`'s elements.
+
+```rust
+fn main() {
+    let mut scores = vec![10, 20];
+    let first = &scores[0];
+    scores.push(30);
+    println!("{}", first);
+}
+```
+
+Finish with the `&` borrow before changing the value, or copy what you need out of it.
+
+```rust
+fn main() {
+    let mut scores = vec![10, 20];
+    let first = scores[0];
+    scores.push(30);
+    println!("{}", first);
+}
+```
+
+### E0503
+
+**used while mutably borrowed**
+
+A value is read while a `&mut` borrow of it is still used.
+
+```rust
+fn main() {
+    let mut health = 10;
+    let change = &mut health;
+    let before = health;
+    *change -= 3;
+    println!("{}", before);
+}
+```
+
+Read it before taking the `&mut` borrow, or after its last use.
+
+```rust
+fn main() {
+    let mut health = 10;
+    let before = health;
+    let change = &mut health;
+    *change -= 3;
+    println!("{} {}", before, health);
+}
+```
+
+### E0505
+
+**moved out while borrowed**
+
+A value is moved while a borrow of it is still used: the borrow would point to what's no longer there.
+
+```rust
+fn main() {
+    let name = String::from("ann");
+    let r = &name;
+    let moved = name;
+    println!("{} {}", r, moved);
+}
+```
+
+Use the borrow before moving the value, or clone it.
+
+```rust
+fn main() {
+    let name = String::from("ann");
+    let r = &name;
+    println!("{}", r);
+    let moved = name;
+    println!("{}", moved);
+}
+```
+
+### E0506
+
+**assigned to while borrowed**
+
+A value is given a new value while a borrow of it is still used.
+
+```rust
+fn main() {
+    let mut level = 1;
+    let shown = &level;
+    level = 2;
+    println!("{}", shown);
+}
+```
+
+Use the borrow first, or copy the value out of it.
+
+```rust
+fn main() {
+    let mut level = 1;
+    let shown = level;
+    level = 2;
+    println!("{} {}", shown, level);
+}
+```
+
+### E0507
+
+**cannot move out of a reference**
+
+A value is moved out of something only borrowed: the owner would be left without it.
+
+```rust
+fn first_name(names: &Vec<String>) -> String {
+    names[0]
+}
+
+fn main() {
+    println!("{}", first_name(&vec![String::from("ann")]));
+}
+```
+
+Clone it, return a reference to it, or take the collection by value.
+
+```rust
+fn first_name(names: &Vec<String>) -> String {
+    names[0].clone()
+}
+
+fn main() {
+    println!("{}", first_name(&vec![String::from("ann")]));
+}
+```
+
+### E0509
+
+**cannot move out of a type that implements `Drop`**
+
+A field is moved out of a value whose type has a `Drop` impl: its `drop` would then see the field gone.
+
+```rust
+struct Guard {
+    name: String,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println!("leaving {}", self.name);
+    }
+}
+
+fn main() {
+    let g = Guard { name: String::from("hall") };
+    let name = g.name;
+    println!("{}", name);
+}
+```
+
+Clone the field, or borrow it.
+
+```rust
+struct Guard {
+    name: String,
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        println!("leaving {}", self.name);
+    }
+}
+
+fn main() {
+    let g = Guard { name: String::from("hall") };
+    let name = g.name.clone();
+    println!("{}", name);
+}
+```
+
+### E0515
+
+**cannot return a reference to a local value**
+
+A function returns a reference to something it owns, which is gone once it returns.
+
+```rust
+fn greeting() -> &'static str {
+    let text = String::from("hello");
+    &text
+}
+
+fn main() {
+    println!("{}", greeting());
+}
+```
+
+Return the value itself (here a `String`).
+
+```rust
+fn greeting() -> String {
+    let text = String::from("hello");
+    text
+}
+
+fn main() {
+    println!("{}", greeting());
+}
+```
+
+### E0560
+
+**a struct has no field with that name**
+
+A struct literal names a field the struct doesn't have.
+
+```rust
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = Point { x: 1, z: 2 };
+    println!("{}", p.x);
+}
+```
+
+Use the struct's own field names.
+
+```rust
+struct Point {
+    x: i32,
+    y: i32,
+}
+
+fn main() {
+    let p = Point { x: 1, y: 2 };
+    println!("{} {}", p.x, p.y);
+}
+```
+
+### E0593
+
+**a function takes the wrong number of arguments**
+
+A function (or closure) is passed where one with another number of parameters is expected: `map`'s takes one.
+
+```rust
+fn multiply(a: i32, b: i32) -> i32 {
+    a * b
+}
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let products: Vec<i32> = v.into_iter().map(multiply).collect();
+    println!("{:?}", products);
+}
+```
+
+Pass one that takes the parameters expected, or a closure that calls it with what's missing (a pair is one parameter, a tuple).
+
+```rust
+fn multiply(a: i32, b: i32) -> i32 {
+    a * b
+}
+
+fn main() {
+    let v = vec![1, 2, 3];
+    let products: Vec<i32> = v.into_iter().map(|a| multiply(a, 2)).collect();
+    println!("{:?}", products);
+}
+```
+
+### E0594
+
+**cannot assign to something that can't be changed**
+
+A field is assigned to through a variable that isn't `mut`, or through a `&` reference.
+
+```rust
+struct Player {
+    lives: u32,
+}
+
+fn main() {
+    let p = Player { lives: 3 };
+    p.lives = 2;
+    println!("{}", p.lives);
+}
+```
+
+Declare the variable `mut` (or take a `&mut` reference).
+
+```rust
+struct Player {
+    lives: u32,
+}
+
+fn main() {
+    let mut p = Player { lives: 3 };
+    p.lives = 2;
+    println!("{}", p.lives);
+}
+```
+
+### E0596
+
+**cannot borrow as mutable**
+
+Something that isn't `mut` is borrowed with `&mut`: a method that changes it (`push`), or `&mut` written out.
+
+```rust
+fn main() {
+    let names = Vec::new();
+    names.push("ann");
+    println!("{:?}", names);
+}
+```
+
+Declare the variable `mut`.
+
+```rust
+fn main() {
+    let mut names = Vec::new();
+    names.push("ann");
+    println!("{:?}", names);
+}
+```
+
+### E0597
+
+**a borrowed value doesn't live long enough**
+
+A reference is used after the value it borrows has gone away (at the end of the block it was declared in).
+
+```rust
+fn main() {
+    let r;
+    {
+        let s = String::from("inner");
+        r = &s;
+    }
+    println!("{}", r);
+}
+```
+
+Declare the value in the outer block, so it lives as long as the reference is used, or keep the value itself.
+
+```rust
+fn main() {
+    let s = String::from("inner");
+    let r;
+    {
+        r = &s;
+    }
+    println!("{}", r);
+}
+```
+
+### E0599
+
+**no method with that name**
+
+A method is called that the value's type doesn't have (often a typo, or a trait that isn't implemented or imported).
+
+```rust
+fn main() {
+    let s = String::from("hi");
+    println!("{}", s.lenght());
+}
+```
+
+Use the method's right name, or implement (or import) the trait that has it.
+
+```rust
+fn main() {
+    let s = String::from("hi");
+    println!("{}", s.len());
+}
+```
+
+### E0609
+
+**no field with that name**
+
+A field is read that the value's type doesn't have.
+
+```rust
+struct Point {
+    x: i32,
+}
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p.y);
+}
+```
+
+Use one of the type's fields.
+
+```rust
+struct Point {
+    x: i32,
+}
+
+fn main() {
+    let p = Point { x: 1 };
+    println!("{}", p.x);
+}
+```
+
+### E0618
+
+**expected a function**
+
+Something that isn't a function or a closure is called.
+
+```rust
+fn main() {
+    let speed = 5;
+    println!("{}", speed());
+}
+```
+
+Call a function, or use the value without `()`.
+
+```rust
+fn main() {
+    let speed = 5;
+    println!("{}", speed);
+}
+```
+
+### E0631
+
+**type mismatch in function arguments**
+
+A function (or closure) is passed whose parameter types aren't the ones expected.
+
+```rust
+fn apply<F: Fn(i32) -> i32>(f: F) -> i32 {
+    f(1)
+}
+
+fn length(s: &str) -> i32 {
+    s.len() as i32
+}
+
+fn main() {
+    println!("{}", apply(length));
+}
+```
+
+Pass one whose parameters are the types expected.
+
+```rust
+fn apply<F: Fn(i32) -> i32>(f: F) -> i32 {
+    f(1)
+}
+
+fn next(n: i32) -> i32 {
+    n + 1
+}
+
+fn main() {
+    println!("{}", apply(next));
+}
+```
+
+### E0635
+
+**unknown feature**
+
+`#![feature(..)]` (or `experimental` in Oxeon.toml, or `--experimental`) names a feature that doesn't exist. The error lists the ones that do.
+
+```rust
+#![feature(warp_drive)]
+
+fn main() {
+    println!("hi");
+}
+```
+
+Name an existing feature, or remove it.
+
+```rust
+fn main() {
+    println!("hi");
+}
+```
+
+### E0658
+
+**use of an unstable item**
+
+An item that's experimental (part of a game's API, or later of Oxeon's) is used without enabling its feature.
+
+```rust
+fn main() {
+    // `warp` is experimental in this game's API.
+    warp(2.0);
+}
+```
+
+Enable the feature: `#![feature(warp)]` at the top of the crate's root file, `experimental = ["warp"]` in `[package]` in Oxeon.toml, or `--experimental warp`.
+
+```rust
+#![feature(warp)]
+
+fn main() {
+    warp(2.0);
+}
+```
+
+### E0689
+
+**a method on an ambiguous number**
+
+A method is called on a number whose type isn't known yet: `2.0` could be an `f32` or an `f64`, which have the same methods.
+
+```rust
+fn main() {
+    let x = 2.0;
+    println!("{}", x.sqrt());
+}
+```
+
+Give the number a type: a suffix (`2.0_f32`), or an annotation (`let x: f32`).
+
+```rust
+fn main() {
+    let x: f32 = 2.0;
+    println!("{}", x.sqrt());
+}
+```
+
+### E0716
+
+**a temporary value dropped while borrowed**
+
+A reference is taken to a temporary (a value made in the middle of an expression), which is dropped at the end of its statement, and the reference is used after.
+
+```rust
+fn main() {
+    let name: &str = String::from("ann").as_str();
+    println!("{}", name);
+}
+```
+
+Keep the value in a variable, then borrow it.
+
+```rust
+fn main() {
+    let owned = String::from("ann");
+    let name: &str = owned.as_str();
+    println!("{}", name);
+}
+```
 
 ## Practical examples
 
@@ -2824,6 +4194,7 @@ Merged, not yet released:
 - `[package] include = ["assets"]`: files an executable carries and reads through `std::fs`, read-only, by the same paths, wherever it runs and without an `fs` grant. `oxeon run` and `oxeon test` give the program the same files, and `oxeon inspect` lists them. Executables' payload format is 9.
 - `std::panic::set_hook` and `take_hook`, with `PanicHookInfo` (`payload`, `payload_as_str`, `location`, and `Display` as Rust's: `panicked at src/main.ox:3:5:` then the message) and `Location` (`file`, `line`, `column`). The hook is given each panic, caught or not, and the host doesn't show it then; the panic still unwinds, and an uncaught one still ends the program (status 101). `take_hook` gives back the hook set, or one that shows panics as the host does.
 - `Box::new(|x| ..)` where a `Box<dyn Fn(A) -> R>` is expected: the closure's parameter is an `A`, as in Rust, so its methods work (`Box::new(|x| x.pow(2))`).
+- `oxeon explain E0308` says what an error code means, with an example and the fix, for each of the 47 codes Oxeon gives; the docs' new [error index](https://oxeon.dev/docs/latest/error-index/) lists them all. After errors, `oxeon check` (and `run`, `build`, `test`) says which codes are explained, as rustc does: ``For more information about this error, try `oxeon explain E0308`.``
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6397,6 +7768,7 @@ The oxeon command, the language server and the VS Code extension, the formatter,
 | `oxeon run` | Compiles the program and runs `main` in the sandbox |
 | `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
 | `oxeon update` | Moves git dependencies to the newest commits of their branches or tags, in `Oxeon.lock` |
+| `oxeon explain CODE` | Says what an error code means (`E0308`), with an example and the fix |
 | `oxeon inspect FILE` | Says what an executable from `oxeon build` carries: the program, who built it, the runner and the sandbox, without running it |
 | `oxeon test` | Runs the `#[test]` functions, as `cargo test` does (a filter picks some by name) |
 | `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |

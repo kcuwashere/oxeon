@@ -11,3 +11,5 @@ error[E0502]: cannot borrow `words` as mutable because it is also borrowed
   = note: the borrow lasts until the reference's last use
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `oxeon explain E0502`.

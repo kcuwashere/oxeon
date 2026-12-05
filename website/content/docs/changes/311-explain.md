@@ -1,0 +1,1 @@
+- `oxeon explain E0308` says what an error code means, with an example and the fix, for each of the 47 codes Oxeon gives; the docs' new [error index](/docs/latest/error-index/) lists them all. After errors, `oxeon check` (and `run`, `build`, `test`) says which codes are explained, as rustc does: ``For more information about this error, try `oxeon explain E0308`.``

@@ -14,6 +14,7 @@
 | `oxeon run` | Compiles the program and runs `main` in the sandbox |
 | `oxeon build` | Writes `target/NAME`, a standalone executable (`--wasm`: the WebAssembly module) |
 | `oxeon update` | Moves git dependencies to the newest commits of their branches or tags, in `Oxeon.lock` |
+| `oxeon explain CODE` | Says what an error code means (`E0308`), with an example and the fix |
 | `oxeon inspect FILE` | Says what an executable from `oxeon build` carries: the program, who built it, the runner and the sandbox, without running it |
 | `oxeon test` | Runs the `#[test]` functions, as `cargo test` does (a filter picks some by name) |
 | `oxeon fmt` | Formats every `.ox` file in `src/` (`--check` lists the ones that would change) |

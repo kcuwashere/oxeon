@@ -3,8 +3,10 @@
 //! [`Diagnostic::render`] prints a diagnostic with the source lines it points
 //! at, rustc-style; [`Diagnostic::render_plain`] gives a one-line summary.
 
+mod explain;
 mod render;
 
+pub use explain::{EXPLANATIONS, explanation};
 pub use render::RenderOptions;
 
 use std::fmt;

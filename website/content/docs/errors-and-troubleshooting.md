@@ -2,7 +2,7 @@
 
 > What Oxeon's errors and notes mean, and how to fix the common ones: type errors, borrow errors, functions that aren't compiled yet, mods that stop, and problems in the game's bindings.
 
-Oxeon reports errors as rustc does: a message, the code it points at, and often a help line. The editor shows them as you type; `oxeon check file.ox` prints them; a game logs them and sends them in `ModReport::CompileFailed`.
+Oxeon reports errors as rustc does: a message with its code (`error[E0308]`), the code it points at, and often a help line. `oxeon explain E0308` says what a code means, with an example and the fix, and the [error index](/docs/latest/error-index/) lists them all. The editor shows them as you type; `oxeon check file.ox` prints them; a game logs them and sends them in `ModReport::CompileFailed`.
 
 ## Errors
 

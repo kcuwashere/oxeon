@@ -7,3 +7,5 @@ error[E0599]: no method named `lenght` found for `String`
   = help: there is a method with a similar name: `len`
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `oxeon explain E0599`.
