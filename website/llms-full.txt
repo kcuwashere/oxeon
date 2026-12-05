@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 234 everyday uses of Rust's standard library, **233 work** today. The test suite checks each one, so this table is always current:
+Of 234 everyday uses of Rust's standard library, **234 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1360,7 +1360,7 @@ Of 234 everyday uses of Rust's standard library, **233 work** today. The test su
 | `std::time` | 2 of 2 |
 | Formatting | 5 of 5 |
 | Ranges | 3 of 3 |
-| `std::path` | 5 of 6 |
+| `std::path` | 6 of 6 |
 | `std::net` | 6 of 6 |
 | Arrays | 6 of 6 |
 | `std::sync` and atomics | 18 of 18 |
@@ -1537,7 +1537,7 @@ For programs with the `clock` capability: `std::time::Instant` (`now`, `elapsed`
 
 ### Files
 
-For programs, with directories granted in `[sandbox]` (see [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/)): `std::fs::read_to_string`, `read`, `write` (text or bytes), `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, `metadata` (`is_file`, `is_dir`, `len`) and `exists`; `File::open`, `File::create` and `OpenOptions` (`read`, `write`, `append`, `create`, `truncate`), with `Read`, `Write` and `BufRead`; `io::BufReader` and `BufWriter`. Paths are text (`&str` or `String`): there's no `std::path` yet, nor `read_dir`.
+For programs, with directories granted in `[sandbox]` (see [Runtime capabilities](https://oxeon.dev/docs/latest/capabilities/)): `std::fs::read_to_string`, `read`, `write` (text, or bytes: a `Vec<u8>`, a slice, an array or a byte string, `fs::write(path, b"..")`), `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, `read_dir`, `metadata` (`is_file`, `is_dir`, `len`) and `exists`; `File::open`, `File::create` and `OpenOptions` (`read`, `write`, `append`, `create`, `truncate`), with `Read`, `Write` and `BufRead`; `io::BufReader` and `BufWriter`. Paths are `&str`, `String`, `Path` or `PathBuf`. Names (`OsStr`, `OsString`, `Path`) have `to_str` and `to_string_lossy`, which gives a `String` where Rust's gives a `Cow<str>` (its `to_string()` and `into_owned()` work the same).
 
 ### Rc, Cell and RefCell
 
@@ -2770,6 +2770,8 @@ Merged, not yet released:
 - A reference stored through another (`*p = &a[1]`, or by `each_ref`) borrows what it points to for as long as where it was stored is used, as in Rust (E0506): changing `a` while it's used was accepted.
 - `Ord`'s `max`, `min` and `clamp` on types that derive or implement it, and on tuples, text, `Option`s and arrays: `p.max(q)`, `P::min(p, q)`, `Ord::max(p, q)`, `v.clamp(lo, hi)` (which panics unless `lo <= hi`, as Rust's), in generic code too (`fn f<T: Ord>(a: T, b: T) -> T { a.max(b) }`). They were missing for anything but numbers.
 - Programs in the browser get the operating system a page can give, by their grants: standard output and error (to the console, or a sink), arguments and variables, `Instant` and `SystemTime` from `performance.now()` and `Date.now()`, `std::thread::sleep`, and in-memory directories for `std::fs`. The network and threads are refused when the program loads. The book's **Run** buttons use it: their programs have the clocks and an empty current directory.
+- `to_string_lossy` on `OsStr`, `OsString` and `Path` (`entry.file_name().to_string_lossy()`), giving a `String`.
+- `fs::write(path, b"..")` and `fs::write(path, &array)`: an array or byte string given where a library function's bound is met by a slice (Rust's `AsRef<[u8]>` for arrays) is that slice. It didn't compile.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

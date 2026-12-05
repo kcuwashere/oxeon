@@ -4932,6 +4932,12 @@ pub mod std {
             pub fn to_str(&self) -> Option<&str> {
                 Some(&self.inner)
             }
+            /// Its text, as a `String` (Rust gives a `Cow<str>`, whose
+            /// `to_string()` and `into_owned()` this has too). Always all of
+            /// it under WASI, where names are UTF-8.
+            pub fn to_string_lossy(&self) -> crate::String {
+                crate::String::from(&self.inner)
+            }
             pub fn to_os_string(&self) -> OsString {
                 OsString { inner: crate::String::from(&self.inner) }
             }
@@ -5129,6 +5135,12 @@ pub mod std {
             /// Its text: always `Some` under WASI.
             pub fn to_str(&self) -> Option<&str> {
                 Some(&self.inner)
+            }
+            /// Its text, as a `String` (Rust gives a `Cow<str>`, whose
+            /// `to_string()` and `into_owned()` this has too). Always all of
+            /// it under WASI, where names are UTF-8.
+            pub fn to_string_lossy(&self) -> crate::String {
+                crate::String::from(&self.inner)
             }
             pub fn as_os_str(&self) -> &OsStr {
                 OsStr::__from_str(&self.inner)

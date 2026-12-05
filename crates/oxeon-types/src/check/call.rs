@@ -188,10 +188,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
             if matches!(closure, ExprKind::Closure(_)) {
                 self.expected_closure = bound.clone();
             }
-            if let Some(p) = params.get(i) {
+            // (Not a library generic's unknown type, which says nothing
+            // yet, so `array_as_bounded_slice` can still make it a slice.)
+            if let Some(p) = params.get(i)
+                && (ours
+                    || !matches!(raw_params.get(i + skip), Some(Ty::Param(_)))
+                    || !matches!(self.deep(p), Ty::Infer(_)))
+            {
                 self.expected = Some(p.clone());
             }
-            let t = self.expr(arg);
+            let mut t = self.expr(arg);
             self.expected_closure = None;
             // (With the wrong number of arguments, which is which isn't
             // known: that error says enough.)
@@ -202,6 +208,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     .get(i)
                     .filter(|s| ours && s.start < self.t.own_len)
                     .map(|s| (*s, "the parameter's type".to_owned()));
+                if !ours {
+                    t = self.array_as_bounded_slice(def, raw_params.get(i + skip), t, arg.span);
+                }
                 self.coerce(&t, p, arg.span);
                 self.cause = None;
             }
@@ -501,5 +510,46 @@ impl<'t, 'a> FnCx<'t, 'a> {
             span: p.span,
         };
         Some(self.lower(&ty))
+    }
+
+    /// `fs::write(path, b"ab")`: a `&[T; N]` given for a library
+    /// function's type parameter whose bounds `&[T]` meets and the array
+    /// doesn't (`C: FsBytes`), as the slice. Rust's library implements its
+    /// traits for arrays of every length (`AsRef<[u8]> for [u8; N]`),
+    /// which Oxeon's can't say; the slice gives what those impls do.
+    #[inline(never)]
+    fn array_as_bounded_slice(
+        &mut self,
+        def: DefId,
+        param: Option<&Ty>,
+        arg: Ty,
+        span: Span,
+    ) -> Ty {
+        let Some(Ty::Param(g)) = param else {
+            return arg;
+        };
+        let Ty::Ref(m, inner) = self.deep(&arg) else {
+            return arg;
+        };
+        let Ty::Array(elem, _) = *inner else {
+            return arg;
+        };
+        let bounds = self.bounds_for(def, *g);
+        let slice = Ty::Ref(m, Box::new(Ty::Slice(elem)));
+        // (An impl for `&[T]` itself, which `implements` doesn't look for.)
+        let met = |cx: &Self, t: &Ty| {
+            bounds.iter().all(|tr| {
+                cx.implements(t, *tr, 0)
+                    || cx.t.trait_impls.iter().any(|imp| {
+                        imp.trait_ == *tr
+                            && super::match_ty(&imp.self_ty, t, &mut HashMap::default())
+                    })
+            })
+        };
+        if bounds.is_empty() || met(self, &arg) || !met(self, &slice) {
+            return arg;
+        }
+        self.coerce(&arg, &slice, span);
+        slice
     }
 }
