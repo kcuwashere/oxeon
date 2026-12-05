@@ -155,7 +155,7 @@ These parts of the design are planned. Code that uses them parses and gets edito
 - Sandbox: per-mod capabilities
 - Mod state carried across hot reloads, through reflection
 - `async`/`.await`, with the host's executor doing the work
-- Macros: `macro_rules!`, and procedural macros compiled to WebAssembly that run sandboxed
+- Procedural macros compiled to WebAssembly that run sandboxed (`macro_rules!` works)
 - `core::arch::wasm32`: SIMD and memory intrinsics, with Rust's names
 - Oxeon-only extensions: compile-time evaluation beyond `const fn`
 
@@ -745,7 +745,20 @@ let found = loop {
 
 ### Macros
 
-The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `print!`, `println!`, `eprint!`, `eprintln!`), `assert!`, `assert_eq!` and `assert_ne!`, `matches!`, `panic!` (with `unreachable!`, `todo!` and `unimplemented!`), and, in a package, `include_str!` and `include_bytes!` (see [Packages](https://oxeon.dev/docs/latest/packages/#modules-in-files)). Writing your own with `macro_rules!` is planned: such files parse, but the macros aren't expanded yet.
+The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `print!`, `println!`, `eprint!`, `eprintln!`), `assert!`, `assert_eq!` and `assert_ne!`, `matches!`, `panic!` (with `unreachable!`, `todo!` and `unimplemented!`), and, in a package, `include_str!` and `include_bytes!` (see [Packages](https://oxeon.dev/docs/latest/packages/#modules-in-files)). You can write your own with `macro_rules!`, as in Rust:
+
+```rust
+macro_rules! my_vec {
+    () => { Vec::new() };
+    ($($x:expr),+ $(,)?) => {{
+        let mut v = Vec::new();
+        $(v.push($x);)+
+        v
+    }};
+}
+```
+
+A call (`my_vec![1, 2, 3]`, `my_vec!()`, `my_vec! {}`) is matched against the rules in order, and replaced by the first matching rule's expansion before the program is compiled. Patterns take the fragments Rust's do (`expr`, `ty`, `ident`, `pat`, `pat_param`, `path`, `literal`, `lifetime`, `block`, `stmt`, `item`, `tt`, `vis`, `meta`) and repetitions (`$(..),*`, `+`, `?`, nested); a macro can call macros, itself included (up to 128 deep), and write items (structs, `impl` blocks, functions). A macro is used after its definition, or by path (`crate::my_vec!`) anywhere; a later definition of the same name shadows it. An error in an expansion, or a panic, is shown at the call. One difference from Rust: names in a macro aren't hygienic, so a `let` in its expansion is seen by the code it's given (and the other way round): name a macro's own variables so they don't clash.
 
 ### Formatting
 
@@ -753,7 +766,7 @@ The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logg
 
 ### Not yet
 
-These parse but don't compile to WebAssembly yet: `async`/`.await`, and `macro_rules!`. See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
+These parse but don't compile to WebAssembly yet: `async`/`.await`. See [Variables and types](https://oxeon.dev/docs/latest/variables-and-types/) for the types that work.
 
 ## Variables and types
 
@@ -2469,7 +2482,7 @@ Oxeon reports errors as rustc does: a message with its code (`error[E0308]`), th
 note: `waves` isn't compiled to WebAssembly yet: it calls `new_rock`, which isn't compiled yet
 ```
 
-The function uses something that type-checks but that code generation doesn't support yet (`..` in a struct expression, a macro you wrote, ...). The rest of the mod compiles and runs without it. The note says what the function uses; the [Language pages](https://oxeon.dev/docs/latest/syntax/) list what works. If a system is affected, it doesn't run: `ModReport::Loaded` carries these notes so they're visible, and the playground prints them.
+The function uses something that type-checks but that code generation doesn't support yet (`..` in a struct expression, ...). The rest of the mod compiles and runs without it. The note says what the function uses; the [Language pages](https://oxeon.dev/docs/latest/syntax/) list what works. If a system is affected, it doesn't run: `ModReport::Loaded` carries these notes so they're visible, and the playground prints them.
 
 ### Runtime failures
 
@@ -4241,6 +4254,7 @@ Merged, not yet released:
 - The language server has go to type definition: from a variable, parameter or expression to the declaration of its type, and of each type inside it (`Option<(Player, Enemy)>` offers `Player` and `Enemy`).
 - A panic shows its backtrace with `RUST_BACKTRACE=1`, in `oxeon run` and in executables, as Rust's runtime does: each function, innermost first, and the line and column it was at. Without it, a panic says how to ask for one (`note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace`).
 - Modules carry their functions' names (WebAssembly's `name` section), which browsers' developer tools and Wasmtime's traps show too.
+- `macro_rules!` works: a program's own macros are expanded as Rust expands them (rules in order, every fragment kind, repetitions, recursion, macros that write items), with errors and panics in an expansion shown at the call. Names in a macro aren't hygienic yet.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -7786,7 +7800,8 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 ### Functions and closures
 
 - **Closures are returned** as `impl Fn(..)` or `Box<dyn Fn(..)>`, and called straight from the call (`make_adder(2)(3)`).
-- **No `macro_rules!`**, `async` or `.await`.
+- **`macro_rules!` isn't hygienic**: a `let` in a macro's expansion is seen by the code it's given, and the other way round.
+- **No `async` or `.await`.**
 - **`static`s are set on first use**, rather than when the program is built; nothing can tell the difference, as a `static`'s initializer is constant. Under the arena (a mod's call, a frame of a frame loop) they're set again after each, as what they held is freed. A `static mut` is used in `unsafe` code, as in Rust (using one outside it is E0133). There are no raw pointers, so no `&raw mut X` or `addr_of_mut!(X)`, and a reference to a `static mut` (`&mut X`, `X.push(1)`) isn't warned about as rustc warns (`static_mut_refs`).
 
 ### Panics
@@ -10068,7 +10083,7 @@ fn describe_any(value: &dyn Reflect, registry: &TypeRegistry) -> Option<String> 
 
 Page: https://oxeon.dev/examples/macros/
 
-Status: Planned. Planned. Macros parse but don't expand yet, and the procedural macro syntax is provisional.
+Status: Partly works today. `macro_rules!` expands as in Rust: `square!` and `components!` work. `derive_describe` doesn't compile yet: procedural macros are planned, and their syntax is provisional.
 
 `macro_rules!` declarative macros work as in Rust, matching token patterns and expanding repetitions. `components!` generates several component structs from one short description.
 

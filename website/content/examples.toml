@@ -265,8 +265,8 @@ slug = "macros"
 title = "Macros"
 file = "examples/syntax/13_macros.ox"
 summary = "macro_rules! and procedural macros that run sandboxed at compile time in Oxeon."
-status = "planned"
-works = "Planned. Macros parse but don't expand yet, and the procedural macro syntax is provisional."
+status = "partial"
+works = "`macro_rules!` expands as in Rust: `square!` and `components!` work. `derive_describe` doesn't compile yet: procedural macros are planned, and their syntax is provisional."
 body = '''
 `macro_rules!` declarative macros work as in Rust, matching token patterns and expanding repetitions. `components!` generates several component structs from one short description.
 

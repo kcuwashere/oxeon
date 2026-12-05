@@ -125,6 +125,31 @@ fn no_errors(diagnostics: &[Value]) -> bool {
     diagnostics.iter().all(|d| d["severity"] != 1)
 }
 
+/// A program's own macros are expanded for its diagnostics, as the
+/// compiler expands them: what a macro writes is known (no error for the
+/// struct `point!` makes), and an error in an expansion is at the call.
+#[test]
+fn diagnostics_see_macro_expansions() {
+    let client = Client::start();
+    let src = "macro_rules! point {\n    ($name:ident) => {\n        struct $name {\n            x: i32,\n        }\n    };\n}\n\
+point!(Pos);\n\
+macro_rules! add {\n    ($a:expr, $b:expr) => {\n        $a + $b\n    };\n}\n\
+fn main() {\n    let p = Pos { x: add!(1, 2) };\n    let y: i32 = add!(p.x, true);\n    println!(\"{y}\");\n}\n";
+    client.open(URI, src);
+    let diags = client.diagnostics();
+    let errors: Vec<&Value> = diags.iter().filter(|d| d["severity"] == 1).collect();
+    assert_eq!(errors.len(), 1, "{diags:#?}");
+    let line = src
+        .lines()
+        .position(|l| l.contains("add!(p.x, true)"))
+        .unwrap();
+    let col = src.lines().nth(line).unwrap().find("add!").unwrap();
+    assert_eq!(
+        errors[0]["range"]["start"],
+        json!({ "line": line, "character": col })
+    );
+}
+
 #[test]
 fn reports_and_clears_diagnostics() {
     let client = Client::start();

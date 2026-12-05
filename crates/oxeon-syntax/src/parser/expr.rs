@@ -1608,7 +1608,7 @@ impl Parser<'_> {
         }
     }
 
-    fn stmt(&mut self) -> Option<Stmt> {
+    pub(crate) fn stmt(&mut self) -> Option<Stmt> {
         let start = self.start();
         if self.eat(T::Semi) {
             return Some(Stmt {

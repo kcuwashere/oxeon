@@ -61,6 +61,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Diagnostics: fixes for the common mistakes (`.to_string()`, `&`, `2.0`, `mut`, `.clone()`, missing match arms and fields), and no advice that can't be followed
 - [x] Unknown methods on the prelude's types as errors in lone files (`str` too); E0618, `overflowing_literals`, E0317
 - [x] Parser diagnostics: a missing `;` after the expression, unclosed and mismatched delimiters at their opening, recovery at statement and item boundaries
+- [x] `macro_rules!`: rules tried in order, Rust's fragments and repetitions, macros calling macros (128 deep), items, `$crate`, calls by path, shadowing; expanded before compiling (`oxeon_syntax::expand_macros`), with errors, panics and the editor's diagnostics at the call
+- [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 
 ## M3: Codegen

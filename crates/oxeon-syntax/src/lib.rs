@@ -12,4 +12,4 @@ mod parser;
 pub mod visit;
 
 pub use lexer::{Token, TokenKind, lex};
-pub use parser::{Parse, parse, parse_as_written};
+pub use parser::{Expansion, Parse, expand_macros, parse, parse_as_written};

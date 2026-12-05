@@ -26,7 +26,7 @@ Oxeon reports errors as rustc does: a message with its code (`error[E0308]`), th
 note: `waves` isn't compiled to WebAssembly yet: it calls `new_rock`, which isn't compiled yet
 ```
 
-The function uses something that type-checks but that code generation doesn't support yet (`..` in a struct expression, a macro you wrote, ...). The rest of the mod compiles and runs without it. The note says what the function uses; the [Language pages](/docs/latest/syntax/) list what works. If a system is affected, it doesn't run: `ModReport::Loaded` carries these notes so they're visible, and the playground prints them.
+The function uses something that type-checks but that code generation doesn't support yet (`..` in a struct expression, ...). The rest of the mod compiles and runs without it. The note says what the function uses; the [Language pages](/docs/latest/syntax/) list what works. If a system is affected, it doesn't run: `ModReport::Loaded` carries these notes so they're visible, and the playground prints them.
 
 ## Runtime failures
 

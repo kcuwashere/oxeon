@@ -61,7 +61,20 @@ let found = loop {
 
 ## Macros
 
-The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `print!`, `println!`, `eprint!`, `eprintln!`), `assert!`, `assert_eq!` and `assert_ne!`, `matches!`, `panic!` (with `unreachable!`, `todo!` and `unimplemented!`), and, in a package, `include_str!` and `include_bytes!` (see [Packages](/docs/latest/packages/#modules-in-files)). Writing your own with `macro_rules!` is planned: such files parse, but the macros aren't expanded yet.
+The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `print!`, `println!`, `eprint!`, `eprintln!`), `assert!`, `assert_eq!` and `assert_ne!`, `matches!`, `panic!` (with `unreachable!`, `todo!` and `unimplemented!`), and, in a package, `include_str!` and `include_bytes!` (see [Packages](/docs/latest/packages/#modules-in-files)). You can write your own with `macro_rules!`, as in Rust:
+
+```oxeon
+macro_rules! my_vec {
+    () => { Vec::new() };
+    ($($x:expr),+ $(,)?) => {{
+        let mut v = Vec::new();
+        $(v.push($x);)+
+        v
+    }};
+}
+```
+
+A call (`my_vec![1, 2, 3]`, `my_vec!()`, `my_vec! {}`) is matched against the rules in order, and replaced by the first matching rule's expansion before the program is compiled. Patterns take the fragments Rust's do (`expr`, `ty`, `ident`, `pat`, `pat_param`, `path`, `literal`, `lifetime`, `block`, `stmt`, `item`, `tt`, `vis`, `meta`) and repetitions (`$(..),*`, `+`, `?`, nested); a macro can call macros, itself included (up to 128 deep), and write items (structs, `impl` blocks, functions). A macro is used after its definition, or by path (`crate::my_vec!`) anywhere; a later definition of the same name shadows it. An error in an expansion, or a panic, is shown at the call. One difference from Rust: names in a macro aren't hygienic, so a `let` in its expansion is seen by the code it's given (and the other way round): name a macro's own variables so they don't clash.
 
 ## Formatting
 
@@ -69,4 +82,4 @@ The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logg
 
 ## Not yet
 
-These parse but don't compile to WebAssembly yet: `async`/`.await`, and `macro_rules!`. See [Variables and types](/docs/latest/variables-and-types/) for the types that work.
+These parse but don't compile to WebAssembly yet: `async`/`.await`. See [Variables and types](/docs/latest/variables-and-types/) for the types that work.

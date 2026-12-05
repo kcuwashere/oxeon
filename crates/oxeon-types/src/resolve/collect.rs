@@ -392,7 +392,11 @@ impl<'a> Resolver<'a> {
                     .unwrap_or(item.span.start);
                 let decl = self.trimmed(Span::new(after_attrs, name.span.end));
                 let def = self.new_def(DefKind::Macro, name, decl, doc, parent);
-                self.declare_in_module(module, Ns::Macro, def);
+                // A macro defined again shadows the one before, as in Rust.
+                match self.modules[module].names.macros.get_mut(&name.name) {
+                    Some(before) => *before = def,
+                    None => self.declare_in_module(module, Ns::Macro, def),
+                }
             }
             ItemKind::Use(tree) => self.collect_use(tree, module, &[], false),
             ItemKind::MacroCall(_) => {}
