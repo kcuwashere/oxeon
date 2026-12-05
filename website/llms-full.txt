@@ -4198,6 +4198,7 @@ Merged, not yet released:
 - The language server sends a diagnostic's labels as related information ("expected due to this", where a value was moved or borrowed), in whichever of the program's files they are, and links each code it can explain to its section of the [error index](https://oxeon.dev/docs/latest/error-index/).
 - `ModReport::CompileFailed` carries the errors themselves, `diagnostics`, with the `source` their spans are in, so a game's own UI can show them as it likes (`oxeon::diagnostics::Diagnostic::render` shows one as the terminal does).
 - `oxeon fmt`: a method chain after a call broken over lines, whose last line is only its closing brackets (`App.insert_resource(Settings {` .. `})`), goes on at that line's indent (`.add_systems(..)`), as rustfmt has it; it was indented once more.
+- A use of a moved or borrowed value in a format macro (`println!("{:?}", v)`) points at the argument, `v`, as rustc's errors do, not at the whole macro; so does "the borrow is used later here".
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

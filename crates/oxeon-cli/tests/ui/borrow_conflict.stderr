@@ -6,7 +6,7 @@ error[E0502]: cannot borrow `scores` as mutable because it is also borrowed
 4 |     scores.push(30);
   |     ^^^^^^^^^^^^^^^
 5 |     println!("{}", first);
-  |     --------------------- the borrow is used later here
+  |                    ----- the borrow is used later here
   |
   = note: the borrow lasts until the reference's last use
 

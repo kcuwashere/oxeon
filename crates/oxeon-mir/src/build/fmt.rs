@@ -87,10 +87,21 @@ impl Builder<'_> {
     }
 
     /// The arguments of a format string, each evaluated once, as places.
+    /// For the borrow checker, each is borrowed, as Rust's formatting does
+    /// (how it prints doesn't matter), at the argument itself: a moved
+    /// value's error points at it, not at the whole macro.
     fn format_args(&mut self, args: &[ast::Expr]) -> Result<Vec<(Place, Ty)>> {
         let mut places = Vec::new();
         for e in args {
-            places.push((self.place_or_temp(e)?, self.ty(e)?));
+            let saved = std::mem::replace(&mut self.span, e.span);
+            let place = self.place_or_temp(e);
+            let ty = self.ty(e);
+            if let (true, Ok(place), Ok(ty)) = (self.checking, &place, &ty) {
+                let t = self.temp(Ty::Ref(false, Box::new(ty.clone())));
+                self.assign(Place::local(t), Rvalue::Ref(false, place.clone()));
+            }
+            self.span = saved;
+            places.push((place?, ty?));
         }
         Ok(places)
     }
@@ -102,13 +113,8 @@ impl Builder<'_> {
         places: &[(Place, Ty)],
         out: &mut LogArgs,
     ) -> Result<()> {
-        // For the borrow checker, the arguments are only borrowed (as Rust's
-        // formatting does); how they print doesn't matter.
+        // (For the borrow checker, `format_args` borrowed them.)
         if self.checking {
-            for (place, ty) in places {
-                let t = self.temp(Ty::Ref(false, Box::new(ty.clone())));
-                self.assign(Place::local(t), Rvalue::Ref(false, place.clone()));
-            }
             return Ok(());
         }
         for piece in pieces {
