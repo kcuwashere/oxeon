@@ -673,6 +673,18 @@ impl Builder<'_> {
                 }
                 Ok(self.call(def, ops, ty, e.span))
             }
+            // A method the checker made a call of a function, given the
+            // receiver first: `Ord`'s `p.max(q)`.
+            ExprKind::MethodCall { receiver, args, .. }
+                if self.types.call_overrides.contains_key(&e.span) =>
+            {
+                let def = self.types.call_overrides[&e.span];
+                let mut ops = vec![self.expr(receiver)?];
+                for a in args {
+                    ops.push(self.expr(a)?);
+                }
+                Ok(self.call(def, ops, ty, e.span))
+            }
             // An array's own: `a.map(f)`, `a.each_ref()`.
             ExprKind::MethodCall { receiver, args, .. }
                 if self.types.array_fns.contains_key(&e.span) =>

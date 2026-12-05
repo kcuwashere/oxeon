@@ -427,6 +427,25 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         }
                         Ty::Unknown
                     }
+                    // `P::max(p, q)` (`min`, `clamp`): `Ord`'s, for a type
+                    // without its own.
+                    _ if let ExprKind::Path(p) = &func.kind
+                        && let [.., ty_seg, name] = p.segments.as_slice()
+                        && !args.is_empty()
+                        && self.t.res.use_at(name.ident.span.start).is_none()
+                        && let Some(owner) = self.t.res.use_at(ty_seg.ident.span.start)
+                        && matches!(
+                            self.t.res.def(owner).kind,
+                            DefKind::Struct | DefKind::Enum
+                        )
+                        && self.is_ord_method(
+                            &name.ident.name,
+                            args.len() - 1,
+                            &Ty::Adt(owner, Vec::new()),
+                        ) =>
+                    {
+                        self.ord_method(e.span, &name.ident.name, None, args)
+                    }
                     _ => {
                         // `Vec3::neww(..)`: a type without that function.
                         if let ExprKind::Path(p) = &func.kind
@@ -513,6 +532,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     && let Some(t) = self.array_fn(e.span, method, args, elem, *n)
                 {
                     return t;
+                }
+                // `Ord`'s `a.max(b)` on arrays and slices (`Vec` has none).
+                if let Ty::Array(..) | Ty::Slice(_) = &base
+                    && self.is_ord_method(&method.name, args.len(), &recv)
+                {
+                    return self.ord_method(e.span, &method.name, Some(recv.clone()), args);
                 }
                 // Methods on arrays and slices: `Vec`'s, on a `Vec` that
                 // points at their elements.
@@ -973,6 +998,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             (true, Some(option)) => Ty::Adt(option, vec![ordering]),
                             _ => ordering,
                         }
+                    }
+                    // `p.max(q)`, `p.min(q)`, `v.clamp(lo, hi)`: `Ord`'s.
+                    None if self.is_ord_method(&method.name, args.len(), &recv) => {
+                        self.ord_method(e.span, &method.name, Some(recv.clone()), args)
                     }
                     None => {
                         // `let x = 2.0; x.cos()`: the number's type isn't

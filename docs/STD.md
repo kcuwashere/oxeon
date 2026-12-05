@@ -38,7 +38,7 @@ A survey (December 2026, Oxeon 0.0.10) ran 158 everyday uses of Rust's standard 
 The survey also found compiler gaps that stop library code:
 
 - `<T as Trait>::f` works in expressions, on any type (`<&str as Show>::show`, `<(u8, bool) as Default>::default()`), with the trait's arguments (`<u32 as From<u8>>::from`), and calls that trait's `f` even when another of the type's traits has one; without a trait (`<Vec<u8>>::new()`), on a type that's a name.
-- The compiler's traits' methods (`Clone`, `ToString`, `PartialEq`, `Ord`, `Into`, ...) by path: through the trait (`Clone::clone(&v)`, `Into::<u64>::into(x)`) or a type that has it (`P::clone(&p)` with `#[derive(Clone)]`, `u64::cmp(&5, &x)`); a library trait's with its arguments written (`AsRef::<str>::as_ref(&s)`). Derived `Ord` doesn't give `max`, `min` and `clamp` yet.
+- The compiler's traits' methods (`Clone`, `ToString`, `PartialEq`, `Ord`, `Into`, ...) by path: through the trait (`Clone::clone(&v)`, `Into::<u64>::into(x)`) or a type that has it (`P::clone(&p)` with `#[derive(Clone)]`, `u64::cmp(&5, &x)`); a library trait's with its arguments written (`AsRef::<str>::as_ref(&s)`). `Ord`'s `max`, `min` and `clamp` work on any type that derives or implements it (`p.max(q)`, `P::min(p, q)`, `Ord::max(p, q)`).
 - `impl Trait` works in parameters and returns.
 - Blanket impls work, but the library doesn't use them yet: `ToString` isn't given to every `Display` type, nor `Iterator` to `&mut I`.
 - `Drop` runs (MEMORY.md), and collections drop their elements and free their memory. An `Rc`'s value is dropped with the last `Rc`, and its block freed with the last `Rc` or `Weak`; a closure in a `Box<dyn Fn>` doesn't drop what it captured.
