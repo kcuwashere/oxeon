@@ -1,0 +1,13 @@
+error[E0502]: cannot borrow `words` as mutable because it is also borrowed
+ --> slice_borrow.ox:4:5
+  |
+3 |     let first_two = &words[..2];
+  |                     ----------- `words` is borrowed here
+4 |     words.clear();
+  |     ^^^^^^^^^^^^^
+5 |     println!("{:?}", first_two);
+  |     --------------------------- the borrow is used later here
+  |
+  = note: the borrow lasts until the reference's last use
+
+error: aborting due to 1 previous error

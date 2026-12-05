@@ -244,3 +244,49 @@ fn an_element_of_a_vec_borrows_the_vec() {
                fn main() { let mut v = vec![1, 2]; let a = v[0]; v.push(a); let r = &mut v[1]; *r += 1; println!(\"{:?} {}\", v, first(\"x y\")); }\n";
     assert_eq!(run(src), "[1, 3, 1] x\n");
 }
+
+/// `&v[a..b]` of a `Vec` or a `String` borrows it, as in Rust: changing
+/// it while the slice is used is an error (E0502), and so is returning a
+/// slice of a local one (E0515). Slices through references, of slices,
+/// and returned from what they borrow, work as before.
+#[test]
+fn a_slice_of_a_vec_borrows_the_vec() {
+    assert_eq!(
+        errors(
+            "fn main() { let mut v = vec![1, 2, 3]; let s = &v[0..2]; v.push(4); println!(\"{:?}\", s); }\n"
+        ),
+        ["cannot borrow `v` as mutable because it is also borrowed"]
+    );
+    assert_eq!(
+        errors(
+            "fn main() { let mut st = String::from(\"hello\"); let s = &st[0..2]; st.push('x'); println!(\"{}\", s); }\n"
+        ),
+        ["cannot borrow `st` as mutable because it is also borrowed"]
+    );
+    assert_eq!(
+        errors(
+            "fn local() -> &'static [i32] { let v = vec![1, 2, 3]; &v[..2] }\nfn main() { println!(\"{:?}\", local()); }\n"
+        ),
+        ["cannot return a reference to `v`, which is local to this function"]
+    );
+    let src = r#"fn first_two(v: &Vec<i32>) -> &[i32] { &v[..2] }
+fn tail(v: &mut Vec<i32>) -> &mut [i32] { &mut v[1..] }
+fn word(s: &String) -> &str { &s[..3] }
+fn main() {
+    let mut v = vec![1, 2, 3, 4];
+    let s = &v[..];
+    let t = &s[1..3];
+    println!("{:?} {:?} {:?}", first_two(&v), t, &t[1..]);
+    tail(&mut v)[0] = 7;
+    let st = String::from("hello");
+    let w = word(&st);
+    let parts: Vec<&str> = st.split('l').collect();
+    let p = &parts[1..];
+    println!("{:?} {} {:?}", v, w, p);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[1, 2] [2, 3] [3]\n[1, 7, 3, 4] hel [\"\", \"o\"]\n"
+    );
+}

@@ -524,6 +524,19 @@ impl Builder<'_> {
                 _ => break,
             }
         }
+        // A `Vec`'s or `String`'s fields are read through a reference to
+        // it, so what's made of them (`&v[a..b]`) borrows it, as in Rust.
+        let borrowed = |b: &mut Self, place: Place, ty: &Ty| {
+            let r = b.rvalue_temp(
+                Ty::Ref(mutable, Box::new(ty.clone())),
+                Rvalue::Ref(mutable, place),
+            );
+            let Operand::Copy(mut p) = r else {
+                unreachable!("temps are places")
+            };
+            p.projection.push(Projection::Deref);
+            p
+        };
         match ty {
             Ty::Array(elem, n) => {
                 let n = Self::array_len(n)?;
@@ -535,13 +548,16 @@ impl Builder<'_> {
                 Ok((r, Self::int_const(usize_ty, n as u128), *elem))
             }
             Ty::Adt(d, _) if Some(d) == self.res.lang(LangItem::String) => {
+                let place = borrowed(self, place, &ty);
                 let bytes = Ty::Adt(self.vec_def()?, vec![Ty::Int(IntTy::U8)]);
                 let (ptr, len) = fields(&Self::field_place(&place, "vec", bytes));
                 Ok((ptr, len, Ty::Int(IntTy::U8)))
             }
-            Ty::Adt(d, args) if Some(d) == self.res.lang(LangItem::Vec) && args.len() == 1 => {
+            Ty::Adt(d, ref args) if Some(d) == self.res.lang(LangItem::Vec) && args.len() == 1 => {
+                let elem = args[0].clone();
+                let place = borrowed(self, place, &ty);
                 let (ptr, len) = fields(&place);
-                Ok((ptr, len, args[0].clone()))
+                Ok((ptr, len, elem))
             }
             other => Err(format!("takes a slice of `{}`", other.display(self.res))),
         }
@@ -566,9 +582,9 @@ impl Builder<'_> {
         };
         let span = base.span.to(range.span);
         let text = matches!(strip_refs(&ty), Ty::Str);
-        let (ptr, len, elem) = self.seq_parts(base, mutable)?;
+        let (parts_ptr, len, elem) = self.seq_parts(base, mutable)?;
         let usize_ty = Ty::Int(IntTy::Usize);
-        let ptr = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(ptr));
+        let ptr = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(parts_ptr.clone()));
         let len = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(len));
         let a = match start {
             Some(s) => self.expr(s)?,
@@ -610,10 +626,12 @@ impl Builder<'_> {
                 self.char_boundary_check(ptr.clone(), len.clone(), at, span);
             }
         }
+        // (From the address as read through the reference to what's
+        // sliced, which the slice borrows.)
         let first = self.intrinsic_call(
             Intrinsic::ElementRef(elem.clone()),
-            vec![ptr, a.clone()],
-            usize_ty.clone(),
+            vec![parts_ptr, a.clone()],
+            Ty::Ref(mutable, Box::new(elem.clone())),
         );
         let n = self.rvalue_temp(usize_ty, Rvalue::Binary(BinaryOp::Sub, b, a));
         Ok(self.rvalue_temp(
