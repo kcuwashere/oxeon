@@ -4,6 +4,6 @@ error[E0599]: no method named `lenght` found for `String`
 3 |     println!("{}", s.lenght());
   |                      ^^^^^^
   |
-  = help: there is a method with a similar name: `len_at`
+  = help: there is a method with a similar name: `len`
 
 error: aborting due to 1 previous error

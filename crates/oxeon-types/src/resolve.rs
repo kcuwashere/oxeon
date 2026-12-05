@@ -1251,29 +1251,105 @@ fn tuple_params(fields: &VariantData) -> Vec<ParamInfo> {
 /// The candidate closest to `name`, if it's close enough to be a likely typo:
 /// at most one edit for short names, two for longer ones.
 pub(crate) fn similar_name<'c>(name: &str, candidates: &'c [String]) -> Option<&'c str> {
-    let limit = if name.chars().count() <= 4 { 1 } else { 2 };
-    candidates
-        .iter()
-        .map(|c| (edit_distance(&name.to_lowercase(), &c.to_lowercase()), c))
-        .filter(|(d, _)| *d <= limit)
-        .min_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)))
-        .map(|(_, c)| c.as_str())
+    best_match(name, candidates.iter().map(String::as_str), false)
 }
 
-/// Levenshtein distance between two strings, counted in chars.
-fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut previous = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let substitute = previous + usize::from(ca != *cb);
-            previous = row[j + 1];
-            row[j + 1] = substitute.min(row[j] + 1).min(previous + 1);
+/// The candidate closest to `name`, as rustc's `find_best_match_for_name`
+/// picks it: one that differs only in case; else the nearest by edit
+/// distance (a swap of two letters counting one), within a third of the
+/// name's length; else one with the same words in another order
+/// (`max_len` for `len_max`). With `substrings` (methods, as rustc's),
+/// a candidate the name contains or extends scores better (`len` for
+/// `lenght`). Ties go to the first by name. Names starting with `__` (the
+/// library's own) are never suggested.
+pub(crate) fn best_match<'c>(
+    name: &str,
+    candidates: impl IntoIterator<Item = &'c str>,
+    substrings: bool,
+) -> Option<&'c str> {
+    let mut candidates: Vec<&str> = candidates
+        .into_iter()
+        .filter(|c| !c.starts_with("__") && *c != name)
+        .collect();
+    candidates.sort_unstable();
+    candidates.dedup();
+    let upper = name.to_uppercase();
+    if let Some(c) = candidates.iter().find(|c| c.to_uppercase() == upper) {
+        return Some(c);
+    }
+    let limit = name.chars().count().max(3) / 3;
+    let score = |c: &str| {
+        if substrings {
+            distance_with_substrings(name, c, limit)
+        } else {
+            edit_distance(name, c, limit)
+        }
+    };
+    let best = candidates
+        .iter()
+        .filter_map(|c| Some((score(c)?, *c)))
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, c)| c);
+    if best.is_some() {
+        return best;
+    }
+    let words = |s: &str| {
+        let mut w: Vec<String> = s.split('_').map(str::to_lowercase).collect();
+        w.sort();
+        w
+    };
+    let mine = words(name);
+    candidates.into_iter().find(|c| words(c) == mine)
+}
+
+/// The edit distance between `a` and `b` (Damerau's: inserting, deleting
+/// or changing a char, or swapping two next to each other), if it's at
+/// most `limit`. Counted in chars.
+fn edit_distance(a: &str, b: &str, limit: usize) -> Option<usize> {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    if a.len().abs_diff(b.len()) > limit {
+        return None;
+    }
+    let (n, m) = (a.len(), b.len());
+    let mut d = vec![vec![0usize; m + 1]; n + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=n {
+        for j in 1..=m {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut v = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                v = v.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = v;
         }
     }
-    row[b.len()]
+    (d[n][m] <= limit).then_some(d[n][m])
+}
+
+/// rustc's `edit_distance_with_substrings`: the distance less the
+/// difference in length, so that one name inside the other scores well,
+/// unless one is less than half as long as the other.
+fn distance_with_substrings(a: &str, b: &str, limit: usize) -> Option<usize> {
+    let (n, m) = (a.chars().count(), b.chars().count());
+    let big_difference = n * 2 < m || m * 2 < n;
+    let difference = n.abs_diff(m);
+    let distance = edit_distance(a, b, limit + difference)?;
+    let score = distance - difference;
+    let score = if score == 0 && difference > 0 && !big_difference {
+        1
+    } else if !big_difference {
+        score + difference.div_ceil(2)
+    } else {
+        score + difference
+    };
+    (score <= limit).then_some(score)
 }
 
 /// The span of the `self` keyword inside a self parameter like `&mut self`.

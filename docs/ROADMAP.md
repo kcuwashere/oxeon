@@ -226,7 +226,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
 - [x] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode): `crates/oxeon-cli/tests/ui/`, `OXEON_BLESS=1`
 - [x] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`, `aborting due to ..`, the warnings emitted), with rustc's codes for the mistakes Oxeon had its own names for
-- [ ] A label on the line it's about drawn as rustc draws it (beside the underline, `|` down to its text), and similar names found as rustc finds them (`len` for `lenght`)
+- [x] A label on the line it's about drawn as rustc draws it (beside the underline, `|` down to its text), and similar names found as rustc finds them (`len` for `lenght`)
 - [x] `&v[a..b]` of a `Vec` or a `String` seen as a borrow of it: changing it while the slice is used is an error (E0502), and so is returning a slice of a local one (E0515)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
