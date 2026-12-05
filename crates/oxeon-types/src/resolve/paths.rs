@@ -151,13 +151,16 @@ impl<'a> Resolver<'a> {
                 "self" => Res::Module(m),
                 _ => match self.lookup_in_module(m, name, ns, visiting) {
                     // In `bevy`, a module's name (`prelude`, `math`) leads to
-                    // the same items, and what the game doesn't have stays
-                    // Bevy's (`Query`, `Update`), known to the compiler.
+                    // the same items, and a function or macro the game doesn't
+                    // declare may be one the compiler knows (`default`,
+                    // `info!`). A type, struct or constant it doesn't have
+                    // (`bevy::prelude::Nope`) isn't there for the mod.
                     Res::NotFound if Some(m) == self.host => {
-                        if ns == Ns::Type && name.starts_with(|c: char| c.is_ascii_lowercase()) {
-                            Res::Module(m)
-                        } else {
-                            Res::External
+                        let lower = name.starts_with(|c: char| c.is_ascii_lowercase());
+                        match ns {
+                            Ns::Type if lower => Res::Module(m),
+                            _ if lower => Res::External,
+                            _ => Res::NotFound,
                         }
                     }
                     // In `std`, `core` and `alloc`, what the compiler knows by
@@ -239,10 +242,9 @@ impl<'a> Resolver<'a> {
             }
         }
         for (span, path) in problems {
-            self.out.diagnostics.push(Diagnostic::error(
-                format!("unresolved import `{path}`"),
-                span,
-            ));
+            self.out.diagnostics.push(
+                Diagnostic::error(format!("unresolved import `{path}`"), span).with_code("E0432"),
+            );
         }
         // Imports point at a whole `use` tree; a "did you mean" needs the
         // missing segment, which the path walk in bodies reports instead.

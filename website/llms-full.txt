@@ -1755,7 +1755,7 @@ fn heal(mut q: Query<&mut Health>) {
 
 Exposed components need `#[derive(Reflect)]` and `#[reflect(Component)]`. Their fields must be numbers, `bool`, `char`, or structs of those, like `Transform` (with `Vec3` and `Quat`).
 
-The game's types are under `bevy` too, as a Bevy plugin's code names them: `use bevy::prelude::*;`, `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` reach the same definitions as the bare names.
+The game's types are under `bevy` too, as a Bevy plugin's code names them: `use bevy::prelude::*;`, `use bevy::prelude::Health;` and `bevy::math::Vec3::ZERO` reach the same definitions as the bare names. A path to what the game doesn't expose is an error in the mod (`use bevy::prelude::Nope;` is E0432, unresolved import), as `rustc` would give in the game.
 
 ### A mod's own components
 
@@ -3234,6 +3234,42 @@ fn main() {
 }
 ```
 
+### E0432
+
+**unresolved import**
+
+A `use` names something that isn't there: in the crate (`crate::..`), in a dependency, in the standard library, or in a mod's game (`bevy::..`, which has only what the game exposes).
+
+```rust
+mod shapes {
+    pub fn area(side: i32) -> i32 {
+        side * side
+    }
+}
+
+use crate::shapes::volume;
+
+fn main() {
+    println!("{}", volume(2));
+}
+```
+
+Name an item that's there (here, `area`), or declare the one you meant.
+
+```rust
+mod shapes {
+    pub fn area(side: i32) -> i32 {
+        side * side
+    }
+}
+
+use crate::shapes::area;
+
+fn main() {
+    println!("{}", area(2));
+}
+```
+
 ### E0433
 
 **failed to resolve a path**
@@ -4199,6 +4235,7 @@ Merged, not yet released:
 - `ModReport::CompileFailed` carries the errors themselves, `diagnostics`, with the `source` their spans are in, so a game's own UI can show them as it likes (`oxeon::diagnostics::Diagnostic::render` shows one as the terminal does).
 - `oxeon fmt`: a method chain after a call broken over lines, whose last line is only its closing brackets (`App.insert_resource(Settings {` .. `})`), goes on at that line's indent (`.add_systems(..)`), as rustfmt has it; it was indented once more.
 - A use of a moved or borrowed value in a format macro (`println!("{:?}", v)`) points at the argument, `v`, as rustc's errors do, not at the whole macro; so does "the borrow is used later here".
+- In a mod, a path to what the game doesn't expose is an error, as `rustc` gives in the game: `use bevy::prelude::Nope;` (E0432, unresolved import, which `oxeon explain` now explains) and `bevy::prelude::Gone::new()` in a body ("cannot find `Gone` in `bevy`"). They were accepted, and the function using them wasn't compiled.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
