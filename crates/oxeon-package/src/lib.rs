@@ -187,6 +187,11 @@ pub struct Package {
     /// enable them.
     #[serde(default)]
     pub experimental: Vec<String>,
+    /// Files bundled into its executable (`assets`, `data/words.txt`), from
+    /// the package's folder: the program reads them through `std::fs`,
+    /// read-only, under `oxeon run` as built.
+    #[serde(default)]
+    pub include: Vec<String>,
 }
 
 /// `[package] kind`: `"program"` (the default) or `"mod"`.

@@ -94,9 +94,23 @@ sandbox:
   memory: up to 16 MiB
   allow:  log, args, clock
   env:    HOME
-  fs:     assets (read), data (read and write)</code></pre>
+  fs:     data (read and write)</code></pre>
 </figure>
+<p>With bundled files, it lists them too: <code>files:    12 files (340 KiB), read-only in assets</code>.</p>
 <p>The file isn&rsquo;t signed: anyone can put another program on a runner, as anyone can replace any executable. <code>oxeon inspect</code> shows what a given file holds.</p>
+<h3 id="bundled-files">Bundled files</h3>
+<p><code>[package] include</code> lists folders (<code>assets</code>, or <code>assets/**</code>) and files in folders (<code>data/words.txt</code>) that the executable carries, from the package&rsquo;s folder. The program reads them through <code>std::fs</code> by the same paths, read-only, wherever it runs and without an <code>fs</code> grant: they&rsquo;re its own. Writing there is <code>PermissionDenied</code>. <code>oxeon run</code> and <code>oxeon test</code> give it the same files, so it sees the same thing built or not. Each run unpacks them into a folder of its own in the system&rsquo;s temporary folder, removed when it ends. A folder can&rsquo;t be both included and granted in <code>fs</code>, and a file at the package&rsquo;s root has to be in a folder. For a file or two, <code>include_str!</code> and <code>include_bytes!</code> put them in the code instead (<a href="#modules-in-files">Modules in files</a>).</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>[package]
+name = "quiz"
+include = ["assets"]</code></pre>
+</figure>
+<figure class="code-window code-small" aria-label="Oxeon (planned, not compiled yet)"><div class="code-bar"><span class="code-file">Oxeon (planned, not compiled yet)</span></div>
+<pre><code><span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> questions = std::fs::<span class="f">read_to_string</span>(<span class="s">"assets/questions.txt"</span>).<span class="f">unwrap</span>();
+    <span class="f">println!</span>(<span class="s">"{} questions"</span>, questions.<span class="f">lines</span>().<span class="f">count</span>());
+}</code></pre>
+</figure>
 <h3 id="frame-loops">Frame loops</h3>
 <p>A program that runs frame after frame, like a game, an animation or a dashboard, says so in <code>[run]</code>: <code>oxeon run</code> and its executable then call <code>function</code> again and again, <code>fps</code> times a second, as <code>oxeon run --frames</code> and <code>--fps</code> do.</p>
 <figure class="code-window code-small" aria-label="Code example">
@@ -210,6 +224,7 @@ description = "Rocks in space"
 authors = ["Ada"]
 license = "MIT OR Apache-2.0"
 kind = "program"             # or "mod": code a game loads, which can't reach the operating system
+include = ["assets"]         # files the executable carries, read-only (see Standalone programs)
 
 [dependencies]
 physics = { path = "../physics" }

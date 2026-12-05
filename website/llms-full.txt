@@ -476,10 +476,29 @@ sandbox:
   memory: up to 16 MiB
   allow:  log, args, clock
   env:    HOME
-  fs:     assets (read), data (read and write)
+  fs:     data (read and write)
 ```
 
+With bundled files, it lists them too: `files:    12 files (340 KiB), read-only in assets`.
+
 The file isn't signed: anyone can put another program on a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file holds.
+
+### Bundled files
+
+`[package] include` lists folders (`assets`, or `assets/**`) and files in folders (`data/words.txt`) that the executable carries, from the package's folder. The program reads them through `std::fs` by the same paths, read-only, wherever it runs and without an `fs` grant: they're its own. Writing there is `PermissionDenied`. `oxeon run` and `oxeon test` give it the same files, so it sees the same thing built or not. Each run unpacks them into a folder of its own in the system's temporary folder, removed when it ends. A folder can't be both included and granted in `fs`, and a file at the package's root has to be in a folder. For a file or two, `include_str!` and `include_bytes!` put them in the code instead ([Modules in files](#modules-in-files)).
+
+```toml
+[package]
+name = "quiz"
+include = ["assets"]
+```
+
+```rust
+fn main() {
+    let questions = std::fs::read_to_string("assets/questions.txt").unwrap();
+    println!("{} questions", questions.lines().count());
+}
+```
 
 ### Frame loops
 
@@ -636,6 +655,7 @@ description = "Rocks in space"
 authors = ["Ada"]
 license = "MIT OR Apache-2.0"
 kind = "program"             # or "mod": code a game loads, which can't reach the operating system
+include = ["assets"]         # files the executable carries, read-only (see Standalone programs)
 
 [dependencies]
 physics = { path = "../physics" }
@@ -2791,6 +2811,7 @@ Merged, not yet released:
 - `&v[a..b]` of a `Vec` or a `String` borrows it, as in Rust: changing it while the slice is used (`v.push(..)`, `s.clear()`) is an error (E0502), and so is returning a slice of a local one (E0515). Both compiled, and the slice could be left pointing at freed memory.
 - Labels on the same line as an error's underline are drawn as rustc draws them: all the underlines on one row, the last one's label beside it, the others' hanging below on `|`.
 - Similar names are found as rustc finds them (a name differing only in case first, then the nearest within a third of its length, a swap of two letters counting as one edit; for methods, a name the typo contains): `s.lenght()` suggests `len`.
+- `[package] include = ["assets"]`: files an executable carries and reads through `std::fs`, read-only, by the same paths, wherever it runs and without an `fs` grant. `oxeon run` and `oxeon test` give the program the same files, and `oxeon inspect` lists them. Executables' payload format is 9.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

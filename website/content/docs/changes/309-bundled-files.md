@@ -1,0 +1,1 @@
+- `[package] include = ["assets"]`: files an executable carries and reads through `std::fs`, read-only, by the same paths, wherever it runs and without an `fs` grant. `oxeon run` and `oxeon test` give the program the same files, and `oxeon inspect` lists them. Executables' payload format is 9.

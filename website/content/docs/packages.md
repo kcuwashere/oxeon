@@ -55,10 +55,29 @@ sandbox:
   memory: up to 16 MiB
   allow:  log, args, clock
   env:    HOME
-  fs:     assets (read), data (read and write)
+  fs:     data (read and write)
 ```
 
+With bundled files, it lists them too: `files:    12 files (340 KiB), read-only in assets`.
+
 The file isn't signed: anyone can put another program on a runner, as anyone can replace any executable. `oxeon inspect` shows what a given file holds.
+
+### Bundled files
+
+`[package] include` lists folders (`assets`, or `assets/**`) and files in folders (`data/words.txt`) that the executable carries, from the package's folder. The program reads them through `std::fs` by the same paths, read-only, wherever it runs and without an `fs` grant: they're its own. Writing there is `PermissionDenied`. `oxeon run` and `oxeon test` give it the same files, so it sees the same thing built or not. Each run unpacks them into a folder of its own in the system's temporary folder, removed when it ends. A folder can't be both included and granted in `fs`, and a file at the package's root has to be in a folder. For a file or two, `include_str!` and `include_bytes!` put them in the code instead ([Modules in files](#modules-in-files)).
+
+```toml
+[package]
+name = "quiz"
+include = ["assets"]
+```
+
+```oxeon,ignore
+fn main() {
+    let questions = std::fs::read_to_string("assets/questions.txt").unwrap();
+    println!("{} questions", questions.lines().count());
+}
+```
 
 ### Frame loops
 
@@ -215,6 +234,7 @@ description = "Rocks in space"
 authors = ["Ada"]
 license = "MIT OR Apache-2.0"
 kind = "program"             # or "mod": code a game loads, which can't reach the operating system
+include = ["assets"]         # files the executable carries, read-only (see Standalone programs)
 
 [dependencies]
 physics = { path = "../physics" }
