@@ -381,6 +381,21 @@ pub fn collect_consts<'a>(
                     out.extend(collect_consts(items, res));
                 }
             }
+            // `trait Shape { const NAME: &str = "shape"; }`: the default an
+            // impl that doesn't say gets.
+            ast::ItemKind::Trait(t) => {
+                for assoc in &t.items {
+                    if let ast::AssocItemKind::Const {
+                        name,
+                        value: Some(value),
+                        ..
+                    } = &assoc.kind
+                        && let Some(def) = def_named(res, name)
+                    {
+                        out.insert(def, value);
+                    }
+                }
+            }
             // `impl Vec3 { pub const ZERO: Vec3 = ..; }`
             ast::ItemKind::Impl(i) => {
                 for assoc in &i.items {

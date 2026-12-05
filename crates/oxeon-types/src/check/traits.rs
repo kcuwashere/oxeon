@@ -929,15 +929,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
     fn has_impl_with_args(&self, ty: &Ty, tr: DefId, args: &[Ty]) -> bool {
         self.t.trait_impls.iter().any(|imp| {
             let mut map = HashMap::default();
-            imp.trait_ == tr
-                && !imp.negative
-                && imp.match_self(ty, &self.t.assoc_values, &mut map)
-                && imp.trait_args.len() == args.len()
-                && imp
-                    .trait_args
-                    .iter()
-                    .zip(args)
-                    .all(|(p, a)| super::match_ty(p, a, &mut map))
+            if imp.trait_ != tr
+                || imp.negative
+                || !imp.match_self(ty, &self.t.assoc_values, &mut map)
+            {
+                return false;
+            }
+            // An argument the impl leaves out is the trait's default, which
+            // for `std`'s traits is `Self` (`impl Sum for Money` is
+            // `Sum<Money>`, as `Add<Rhs = Self>` and `PartialEq<Rhs = Self>`).
+            let given = imp.trait_args.len();
+            given <= args.len()
+                && args.iter().enumerate().all(|(i, a)| {
+                    let p = imp.trait_args.get(i).unwrap_or(&imp.self_ty);
+                    super::match_ty(p, a, &mut map)
+                })
         })
     }
 

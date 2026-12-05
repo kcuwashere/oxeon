@@ -1341,6 +1341,8 @@ pub fn sources() -> u32 {
 }
 ```
 
+A trait can declare constants too (`const SIDES: u32;`, or with a default: `const NAME: &str = "shape";`), which each impl sets; `Self::SIDES` in a default method and `T::SIDES` in generic code are the impl's for each type, as `<Sq as Shape>::SIDES` is.
+
 Inside generic code, `S::Item` is a type of its own: without a bound fixing it, using it as a `u32` is an error, as in Rust. Bounds can also go in a `where` clause, and a bound may name a parameter declared after it (`impl<F: Fn(i32) -> B, B>`).
 
 Structs and enums can hold associated types, as Rust's `Peekable` does: `struct Peek<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }`, or `enum Step<I: Iterator> { One(I::Item), Rest(I) }`. A parameter typed by one may come before the parameter that decides it: `fn prepend<I: Iterator>(first: I::Item, rest: I)` called as `prepend(4, v.into_iter())` takes `first`'s type from `rest`'s. An impl's parameter can be decided by a bound alone, as in Rust's `Copied`: in `impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Cp<I>`, `T` is what `I`'s items refer to.
@@ -4313,6 +4315,8 @@ Merged, not yet released:
 - Operators on references to your own types: `impl Add<&V> for &V` makes `&a + &b` work (it wasn't compiled).
 - A generic function returning a closure that holds its generic values (`fn wrap<T>(v: T) -> impl Fn() -> T`, `compose(f, g)`) compiles: the closure's type arguments were left unknown.
 - `char` ranges iterate: `('a'..='z').count()`, `('a'..'d').rev()`, past the surrogates as Rust's.
+- A trait's associated constants in generic code: `Self::SIDES` in a default method, `T::SIDES` in a generic function, and `<Sq as Shape>::SIDES` use the impl's constant for each type, or the trait's default (`const NAME: &str = "shape";`) when the impl has none. They were "a constant without a value".
+- `impl Sum for Money` (a trait argument left out, defaulting to `Self`) satisfies `Sum<Money>`, so `wallet.into_iter().sum::<Money>()` compiles: the check of trait arguments added with `collect`'s (unreleased) refused it.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

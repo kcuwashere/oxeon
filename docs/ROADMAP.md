@@ -348,6 +348,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `for x in items` over a generic `I: IntoIterator`
 - [ ] Arrays of arrays flattened (`[[1, 2], [3, 4]].into_iter().flatten()`): an iterator type for arrays of any length
 - [x] Found by probe programs: `collect()` as a function argument (`v.push(it.map(|t| t.parse().unwrap()).collect())`), operators on references (`impl Add<&V> for &V`), generic functions returning closures, and `char` ranges (`'a'..='z'`)
+- [x] Trait constants in generic code (`Self::SIDES`, `T::SIDES`, `<Sq as Shape>::SIDES`, a trait's default value), and an impl's left-out trait argument as `Self` (`impl Sum for Money` is `Sum<Money>`, which #323's check refused)
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)
