@@ -1142,6 +1142,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         _ => {}
                     }
                 }
+                // `grid[(x, y)]` on a type with `Index`.
+                if let Ty::Adt(d, _) = &base
+                    && Some(*d) != self.t.vec_def
+                    && Some(*d) != self.t.string_def
+                    && !self.is_hash_map(*d)
+                    && let Some(out) = self.index_op(&base, &idx, e.span, index.span)
+                {
+                    return out;
+                }
                 match base {
                     Ty::Array(t, _) | Ty::Slice(t) if is_range => Ty::Slice(t),
                     // `&v[1..3]`, `&s[..4]`: a slice of a list, or of text.

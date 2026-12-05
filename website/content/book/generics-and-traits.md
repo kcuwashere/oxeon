@@ -182,7 +182,7 @@ That's exactly how `Iterator` is built, in the [next chapter](/book/closures-and
 
 ## Operators
 
-Operators on your own types come from the `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms):
+Operators on your own types come from the `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators, the `*Assign` forms, and `Index` and `IndexMut` for `c[i]`):
 
 ```oxeon,program
 use std::ops::{Add, Mul};

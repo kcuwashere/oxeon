@@ -1788,6 +1788,7 @@ pub mod std {
         pub use crate::{Shl, ShlAssign, Shr, ShrAssign, Neg, Not, Range, RangeInclusive, RangeFrom, RangeTo, RangeToInclusive, RangeFull, RangeBounds};
         pub use crate::Drop;
         pub use crate::{Deref, DerefMut};
+        pub use crate::{Index, IndexMut};
     }
     /// Values' memory: `drop`, `forget`, `swap`, `replace` and `take`.
     pub mod mem {

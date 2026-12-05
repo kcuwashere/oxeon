@@ -504,11 +504,24 @@ pub(crate) fn compile_fn_body(
     }
     let item = c.item.expect("functions have items");
     let body = item.body.as_ref().expect("candidates have bodies");
-    let params: Vec<(DefId, Ty)> = c
+    // The written parameters after `self`, for those that are patterns.
+    let skip = usize::from(item.sig.self_param.is_some());
+    let params: Vec<(oxeon_mir::Param, Ty)> = c
         .params
         .iter()
         .zip(&c.param_tys)
-        .map(|((def, _), ty)| (*def, ty.clone()))
+        .enumerate()
+        .map(|(i, ((def, _), ty))| {
+            let pattern = i
+                .checked_sub(skip)
+                .and_then(|j| item.sig.params.get(j))
+                .filter(|p| !matches!(p.pat.kind, ast::PatKind::Ident { sub: None, .. }));
+            let param = match pattern {
+                Some(p) => oxeon_mir::Param::Pat(&p.pat),
+                None => oxeon_mir::Param::Var(*def),
+            };
+            (param, ty.clone())
+        })
         .collect();
     let mut mir = if c.reports_err {
         // A program's `main` reports its error as Rust does: `Error: {e:?}`.

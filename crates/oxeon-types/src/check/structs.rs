@@ -230,6 +230,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 .with_code("E0594")
                 .with_help("use `insert`, or change the value through `get_mut`"),
             );
+            return;
+        }
+        // `grid[i] = x` through `Index` alone.
+        let through_index = self.operator_methods.iter().any(|(sp, _)| *sp == lhs.span);
+        if through_index && !self.index_muts.iter().any(|(sp, ..)| *sp == lhs.span) {
+            let shown = base.strip_refs().display(self.t.res);
+            self.diagnostics.push(
+                Diagnostic::error(
+                    format!("cannot assign to data in an index of `{shown}`"),
+                    lhs.span,
+                )
+                .with_code("E0594")
+                .with_help(format!("implement `IndexMut` for `{shown}`, which `Index` gives only a shared reference")),
+            );
         }
     }
 }

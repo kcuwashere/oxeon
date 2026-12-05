@@ -890,6 +890,8 @@ pub fn reduced(num: u32, den: u32) -> (u32, u32) {
 
 `pub` functions are exported: `oxeon run file.ox reduced 12 18` calls one in the sandbox.
 
+A parameter can be a pattern, as in a `let`: `fn swap((a, b): (i32, i32))`, `fn norm(P { x, y }: P)`, `fn sum(&(a, b): &(i32, i32))`, `fn first([a, _]: [u8; 2])`, in functions, methods and generic code alike.
+
 ### Methods
 
 Methods live in `impl` blocks, with `self`, `&self` or `&mut self`. Associated functions (no `self`) are called with `Type::name`.
@@ -1357,6 +1359,8 @@ pub fn ops() -> f32 {
 ```
 
 Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in every mod.
+
+`Index` and `IndexMut` make `c[i]` work on your own types: `impl Index<(usize, usize)> for Grid` (with `type Output` and `fn index(&self, i) -> &Output`) is what `grid[(x, y)]` reads, and `impl IndexMut` (`fn index_mut(&mut self, i) -> &mut Output`) what `grid[(x, y)] = v`, `+=` and `&mut grid[(x, y)]` change. A type can have several, chosen by the index's type (`Index<usize>` giving a row, a `[T]`, beside `Index<(usize, usize)>`).
 
 ### Formatting and comparing
 
@@ -4267,6 +4271,8 @@ Merged, not yet released:
 - `Copied<I>` and `Cloned<I>` have Rust's one parameter, so `std::iter::Copied<std::slice::Iter<'a, u32>>` can be named in a struct or a signature (they were `Copied<I, T>`).
 - An impl's parameter that only a bound decides (`T` in `impl<'a, I: Iterator<Item = &'a T>, T> Iterator for Cp<I>`) is found from the type's arguments: such an impl's methods compile, called directly or through the trait's default methods (`c.sum()`).
 - A format string's arguments are borrowed together until the text is made, as Rust's `format_args!` holds them: `println!("{:?} {:?}", it.peek(), it.next())` and `println!("{} {:?}", first, v.pop())` (with `first = &v[0]`) are errors (E0499, E0502), as in Rust. Oxeon accepted them, and printed what the earlier argument referred to after the later one changed it.
+- `Index` and `IndexMut` on your own types: `impl Index<(usize, usize)> for Grid` makes `grid[(x, y)]` work, and `impl IndexMut` makes `grid[(x, y)] = v`, `grid[(x, y)] += v` and `&mut grid[(x, y)]` work. A type can have several impls, chosen by the index's type (`Index<usize>` giving a row as `[T]`, then `grid[y][x]`). Such a function was left out ("it indexes something that isn't a `Vec`").
+- Patterns as a function's parameters (`fn swap((a, b): (i32, i32))`, `fn norm(P { x, y }: P)`, `&(a, b): &(i32, i32)`), in functions, methods and generic code. These functions were left out ("it takes a parameter pattern").
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -6674,7 +6680,7 @@ That's exactly how `Iterator` is built, in the [next chapter](https://oxeon.dev/
 
 ### Operators
 
-Operators on your own types come from the `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms):
+Operators on your own types come from the `std::ops` traits (`Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators, the `*Assign` forms, and `Index` and `IndexMut` for `c[i]`):
 
 ```rust
 use std::ops::{Add, Mul};

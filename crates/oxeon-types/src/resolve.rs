@@ -1454,8 +1454,6 @@ const COMPILER_KNOWN: &[&str] = &[
     "Display",
     "Deref",
     "DerefMut",
-    "Index",
-    "IndexMut",
     "PhantomData",
     "Borrow",
 ];

@@ -50,6 +50,12 @@ impl Builder<'_> {
                 });
                 Ok(place)
             }
+            // `grid[(x, y)]` on a type with `Index`.
+            ExprKind::Index { expr, index }
+                if self.types.operator_methods.contains_key(&e.span) =>
+            {
+                self.index_trait_place(e, expr, index)
+            }
             // `s[..n]` as a place (`s[..n].trim()` borrows it): the slice
             // behind a reference to it.
             ExprKind::Index { expr, index }
@@ -521,6 +527,17 @@ impl Builder<'_> {
                     place.projection.push(Projection::Deref);
                     ty = *inner;
                 }
+                // `*r` of a `&[T]` (what `Index` gave, `grid[y][x]`): the
+                // reference is the address and length.
+                Ty::Slice(_) | Ty::Str if place.projection.last() == Some(&Projection::Deref) => {
+                    place.projection.pop();
+                    let elem = match ty {
+                        Ty::Slice(t) => *t,
+                        _ => Ty::Int(IntTy::U8),
+                    };
+                    let (ptr, len) = fields(&place);
+                    return Ok((ptr, len, elem));
+                }
                 _ => break,
             }
         }
@@ -773,6 +790,58 @@ impl Builder<'_> {
             ty = *inner;
         }
         self.vec_index_place(place, ty, vec, index)
+    }
+
+    /// `c[i]` through `Index`: `*Index::index(&c, i)`, or
+    /// `*IndexMut::index_mut(&mut c, i)` where it's written.
+    fn index_trait_place(
+        &mut self,
+        e: &ast::Expr,
+        base: &ast::Expr,
+        index: &ast::Expr,
+    ) -> Result<Place> {
+        let mutable = self.writing;
+        let (def, args) = if mutable {
+            self.types
+                .index_mut_methods
+                .get(&e.span)
+                .cloned()
+                .ok_or("changes what it indexes, which has `Index` but not `IndexMut`")?
+        } else {
+            let def = self.types.operator_methods[&e.span];
+            let args = self
+                .types
+                .call_type_args
+                .get(&e.span)
+                .cloned()
+                .unwrap_or_default();
+            (def, args)
+        };
+        let args: Vec<Ty> = args
+            .iter()
+            .map(|t| self.types.normalize(&t.subst(&self.subst)))
+            .collect();
+        let mut place = self.place_or_temp(base)?;
+        let mut ty = self.ty(base)?;
+        while let Ty::Ref(_, inner) | Ty::Box(inner) = ty {
+            place.projection.push(Projection::Deref);
+            ty = *inner;
+        }
+        let i = self.index_value(index)?;
+        let arg = self.temp(Ty::Ref(mutable, Box::new(ty)));
+        self.assign(Place::local(arg), Rvalue::Ref(mutable, place));
+        let ref_ty = Ty::Ref(mutable, Box::new(self.ty(e)?));
+        let r = self.call_with(
+            def,
+            args,
+            vec![Operand::Copy(Place::local(arg)), i],
+            ref_ty.clone(),
+        );
+        let t = self.temp(ref_ty);
+        self.assign(Place::local(t), Rvalue::Use(r));
+        let mut place = Place::local(t);
+        place.projection.push(Projection::Deref);
+        Ok(place)
     }
 
     /// `v[i]` where `v` dereferences through `Deref` to a `Vec` along

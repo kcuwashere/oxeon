@@ -400,20 +400,14 @@ pub(crate) fn candidate<'a>(
     // decides).
     let mut system_params = f.sig.self_param.is_none();
     for p in &f.sig.params {
-        let PatKind::Ident {
-            name, sub: None, ..
-        } = &p.pat.kind
-        else {
-            return Err("takes a parameter pattern".to_owned());
+        // (A pattern's parameter has no definition of its own: the
+        // function's stands in, as only the MIR binds parameters.)
+        let (param, ty) = oxeon_mir::fn_param(res, types, p)?;
+        let pdef = match param {
+            oxeon_mir::Param::Var(d) => d,
+            oxeon_mir::Param::Pat(_) => def,
         };
-        let pdef = def_named(res, name).ok_or("has an unresolved parameter")?;
-        let ty = &types.normalize(
-            &types
-                .binding_types
-                .get(&pdef)
-                .ok_or("has an untyped parameter")?
-                .subst(subst),
-        );
+        let ty = &types.normalize(&ty.subst(subst));
         let kind = bevy_param_kind(&p.ty);
         if let Ty::Query(items) = ty {
             let mut q = QueryLocal {

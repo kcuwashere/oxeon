@@ -28,6 +28,8 @@ pub fn reduced(num: u32, den: u32) -> (u32, u32) {
 
 `pub` functions are exported: `oxeon run file.ox reduced 12 18` calls one in the sandbox.
 
+A parameter can be a pattern, as in a `let`: `fn swap((a, b): (i32, i32))`, `fn norm(P { x, y }: P)`, `fn sum(&(a, b): &(i32, i32))`, `fn first([a, _]: [u8; 2])`, in functions, methods and generic code alike.
+
 ## Methods
 
 Methods live in `impl` blocks, with `self`, `&self` or `&mut self`. Associated functions (no `self`) are called with `Type::name`.

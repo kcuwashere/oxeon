@@ -576,6 +576,13 @@ pub struct TypeckResults {
     /// expression's span: the method they call (`Add::add` of the type's
     /// impl). Its type arguments are in [`TypeckResults::call_type_args`].
     pub operator_methods: HashMap<Span, DefId>,
+    /// `g[i]` on a type with `IndexMut`, by the expression's span: its
+    /// `index_mut` and that call's type arguments, for where the place is
+    /// written (its `index` is in `operator_methods`).
+    pub index_mut_methods: HashMap<Span, (DefId, Vec<Ty>)>,
+    /// The types of a function's parameters that are patterns (`(x, y):
+    /// (usize, usize)`), by the pattern's span.
+    pub param_types: HashMap<Span, Ty>,
     /// `a == b` and `a != b` that call an `eq` of `a`'s type, by the
     /// expression's span: an `impl PartialEq<B> for A` (`os_str == "txt"`),
     /// or the one of several that takes `a`'s own type. It takes `&a` and
@@ -1290,6 +1297,8 @@ struct FnCx<'t, 'a> {
     member_refs: Vec<Reference>,
     call_type_args: Vec<(Span, Vec<Ty>)>,
     operator_methods: Vec<(Span, DefId)>,
+    index_muts: Vec<(Span, DefId, Vec<Ty>)>,
+    param_pats: Vec<(Span, Ty)>,
     eq_methods: Vec<(Span, DefId)>,
     dyn_fn_calls: Vec<Span>,
     overloaded_derefs: Vec<(Span, Vec<Ty>)>,

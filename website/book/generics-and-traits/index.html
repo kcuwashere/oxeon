@@ -213,7 +213,7 @@
 </figure>
 <p>That&rsquo;s exactly how <code>Iterator</code> is built, in the <a href="/book/closures-and-iterators/">next chapter</a>.</p>
 <h2 id="operators">Operators</h2>
-<p>Operators on your own types come from the <code>std::ops</code> traits (<code>Add</code>, <code>Sub</code>, <code>Mul</code>, <code>Div</code>, <code>Rem</code>, <code>Neg</code>, <code>Not</code>, the bit operators and the <code>*Assign</code> forms):</p>
+<p>Operators on your own types come from the <code>std::ops</code> traits (<code>Add</code>, <code>Sub</code>, <code>Mul</code>, <code>Div</code>, <code>Rem</code>, <code>Neg</code>, <code>Not</code>, the bit operators, the <code>*Assign</code> forms, and <code>Index</code> and <code>IndexMut</code> for <code>c[i]</code>):</p>
 <div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
 <pre><code><span class="k">use</span> std::ops::{<span class="t">Add</span>, <span class="t">Mul</span>};
 

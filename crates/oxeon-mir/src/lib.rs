@@ -25,7 +25,8 @@ mod pretty;
 
 pub use adt::AdtTable;
 pub use build::{
-    build, build_closure, build_fallible_system, build_fn, build_static, collect_consts,
+    Param, build, build_closure, build_fallible_system, build_fn, build_static, collect_consts,
+    fn_param,
 };
 
 use oxeon_types::fast::HashMap;
