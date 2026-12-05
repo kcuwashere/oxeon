@@ -5,7 +5,7 @@
 use oxeon_types::fast::HashMap;
 
 use oxeon_syntax::ast;
-use oxeon_types::{DefId, DefKind, FloatTy, IntTy, Resolution, Ty};
+use oxeon_types::{AssocValue, DefId, DefKind, FloatTy, IntTy, Resolution, Ty, TypeckResults};
 
 use crate::build::def_named;
 
@@ -23,6 +23,9 @@ pub struct AdtTable {
     pub enums: HashMap<DefId, Vec<(DefId, FieldList)>>,
     /// Each variant's enum and index.
     pub variants: HashMap<DefId, (DefId, usize)>,
+    /// Impls' associated types, to resolve fields that use them
+    /// (`Option<I::Item>`) once the type arguments are known.
+    pub assoc_values: Vec<AssocValue>,
 }
 
 impl AdtTable {
@@ -37,6 +40,21 @@ impl AdtTable {
             .extend(other.enums.iter().map(|(k, v)| (*k, v.clone())));
         self.variants
             .extend(other.variants.iter().map(|(k, v)| (*k, *v)));
+    }
+
+    /// Takes the types of fields that use associated types (`I::Item`)
+    /// from the type checker, which knows the traits that declare them.
+    pub(crate) fn add_projections(&mut self, types: &TypeckResults) {
+        for (def, tys) in &types.projected_fields {
+            let fields = match self.variants.get(def) {
+                Some((owner, i)) => self.enums.get_mut(owner).map(|v| &mut v[*i].1),
+                None => self.structs.get_mut(def),
+            };
+            for ((_, field), ty) in fields.into_iter().flatten().zip(tys) {
+                *field = ty.clone();
+            }
+        }
+        self.assoc_values = types.assoc_values.clone();
     }
 
     pub fn new(items: &[ast::Item], res: &Resolution) -> AdtTable {
@@ -102,7 +120,16 @@ impl AdtTable {
         Some(
             self.fields_of(def)?
                 .iter()
-                .map(|(n, t)| (n.clone(), t.subst(&map)))
+                .map(|(n, t)| {
+                    let t = t.subst(&map);
+                    match t.mentions_assoc() {
+                        true => (
+                            n.clone(),
+                            oxeon_types::normalize_with(&self.assoc_values, &t),
+                        ),
+                        false => (n.clone(), t),
+                    }
+                })
                 .collect(),
         )
     }

@@ -126,6 +126,9 @@ iter	ok		let _ = (1..4).peekable().peek().is_some();
 iter	ok		let _ = (1..4).chain(5..6).skip_while(|x| *x < 2).count();
 iter	ok		let _ = (1..4).eq(1..4);
 iter	ok		let _ = (1..4).is_sorted();
+iter	ok	struct Lexer<'a> { chars: std::iter::Peekable<std::str::Chars<'a>> }	let mut l = Lexer { chars: "12".chars().peekable() }; let _ = l.chars.next_if(|c| c.is_ascii_digit());
+iter	ok	fn evens(v: &[i32]) -> std::iter::StepBy<std::slice::Iter<'_, i32>> { v.iter().step_by(2) }	let _ = evens(&[1, 2, 3]).count();
+iter	ok	struct P<I: Iterator> { iter: I, last: Option<I::Item> }	let p = P { iter: 0..3, last: None }; let _ = p.last.is_none();
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<&str, i32> = HashMap::new(); *m.entry("a").or_insert(0) += 1;
 coll	ok	use std::collections::HashMap;	let m: HashMap<i32, i32> = HashMap::new(); let _ = m.values().sum::<i32>();
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<i32, i32> = HashMap::new(); m.extend(vec![(1, 2)]);
@@ -137,6 +140,8 @@ coll	ok	use std::collections::VecDeque;	let mut q = VecDeque::new(); q.push_back
 coll	ok	use std::collections::BinaryHeap;	let mut h = BinaryHeap::new(); h.push(1); h.pop();
 coll	ok	use std::collections::HashMap;	let m = HashMap::from([(1, "a"), (2, "b")]); let _ = m.len();
 coll	ok	use std::collections::HashMap;	let data = [1u8, 2, 3, 1, 2]; let mut m: HashMap<&[u8], u32> = HashMap::new(); for w in data.windows(2) { *m.entry(w).or_insert(0) += 1; } let _ = m.len();
+coll	ok	use std::collections::{hash_map, HashMap};	let m: HashMap<u8, u8> = HashMap::new(); let k: hash_map::Keys<'_, u8, u8> = m.keys(); let _ = k.count();
+coll	ok	use std::collections::VecDeque;	let mut q: VecDeque<i32> = (1..5).collect(); q.rotate_left(1); let _ = q.remove(0);
 mem	ok		let mut a = 1; let mut b = 2; std::mem::swap(&mut a, &mut b);
 mem	ok		let mut a = vec![1]; let _ = std::mem::take(&mut a);
 mem	ok		let mut a = 1; let _ = std::mem::replace(&mut a, 2);

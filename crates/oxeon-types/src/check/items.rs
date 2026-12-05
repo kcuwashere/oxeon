@@ -65,6 +65,7 @@ impl<'a> Tables<'a> {
             proj_bounds: HashMap::default(),
             assoc_type_bounds: HashMap::default(),
             assoc_type_fixed: HashMap::default(),
+            assoc_root: HashMap::default(),
             pending_proj: Vec::new(),
             method_where: HashMap::default(),
             own_bounds: HashSet::default(),
@@ -707,6 +708,28 @@ impl<'a> Tables<'a> {
     /// Adds to each generic parameter's bounds their supertraits: `T:
     /// Greeter` is `T: Named` too. Called once every trait is collected.
     pub(super) fn close_bounds(&mut self) {
+        // `DoubleEndedIterator`'s `Item` is `Iterator`'s.
+        for (i, d) in self.res.defs.iter().enumerate() {
+            if d.kind == DefKind::AssocType
+                && let Some(tr) = d.parent
+                && self.supertraits.contains_key(&tr)
+                && let Some(root) = self
+                    .all_supertraits(tr)
+                    .into_iter()
+                    .find_map(|s| self.trait_assoc(s, &d.name))
+            {
+                self.assoc_root.insert(DefId(i as u32), root);
+            }
+        }
+        // `I: DoubleEndedIterator<Item = u32>` fixes `Iterator`'s `Item`.
+        let rooted: Vec<((DefId, DefId), ast::Ty)> = self
+            .assoc_bounds
+            .iter()
+            .filter_map(|((p, d), t)| Some(((*p, *self.assoc_root.get(d)?), t.clone())))
+            .collect();
+        for (key, t) in rooted {
+            self.assoc_bounds.entry(key).or_insert(t);
+        }
         let params: Vec<DefId> = self.trait_bounds.keys().copied().collect();
         for g in params {
             let mut list = self.trait_bounds[&g].clone();
@@ -831,7 +854,12 @@ impl Collect<'_, '_> {
             generics.extend(self.tables.generics(&f.sig.generics));
             self.tables.record_fn_bounds(&f.sig.generics, Some(def));
             self.tables.record_self_bounds(def, &f.sig.generics);
-            let borrows = self.tables.result_borrows(&f.sig);
+            // A trait's methods have no `Self` of their own (an impl's
+            // around a trait is no longer in scope).
+            let in_impl = self.ctx.len() == self.impl_self.len();
+            let borrows = self
+                .tables
+                .result_borrows(&f.sig, self.impl_self.last().filter(|_| in_impl));
             if borrows.iter().any(|b| !b) {
                 self.tables.result_borrows.insert(def, borrows);
             }
@@ -911,6 +939,8 @@ impl Visitor for Collect<'_, '_> {
         match &item.kind {
             ast::ItemKind::Fn(f) => self.record_fn(f),
             ast::ItemKind::Struct(s) => {
+                // `struct Peekable<I: Iterator>`: its fields may use `I::Item`.
+                self.tables.record_fn_bounds(&s.generics, None);
                 if let Some(def) = self.tables.named(&s.name) {
                     let fields = self.fields(&s.fields, def);
                     let generics = self.tables.generics(&s.generics);
@@ -925,6 +955,7 @@ impl Visitor for Collect<'_, '_> {
                 }
             }
             ast::ItemKind::Enum(e) => {
+                self.tables.record_fn_bounds(&e.generics, None);
                 if let Some(def) = self.tables.named(&e.name) {
                     let generics = self.tables.generics(&e.generics);
                     for v in &e.variants {
@@ -1047,7 +1078,9 @@ impl Visitor for Collect<'_, '_> {
                     }
                 }
                 self.ctx.push(ctx);
+                self.impl_self.push(i.self_ty.clone());
                 visit::walk_item(self, item);
+                self.impl_self.pop();
                 self.ctx.pop();
                 return;
             }

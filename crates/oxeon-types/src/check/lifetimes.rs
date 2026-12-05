@@ -14,10 +14,20 @@ impl Tables<'_> {
     /// the parameter is a reference (`&T`, `&self`) whose lifetime isn't in
     /// the result's type, written or by elision. (A parameter that isn't a
     /// reference may pass on what it holds, which the borrow checker keeps.)
-    pub(super) fn result_borrows(&self, sig: &ast::FnSig) -> Vec<bool> {
+    /// `impl_self` is the type of the impl the function is in, which a
+    /// `Self` in the result's type is (`-> Self` for `Lexer<'a>` borrows
+    /// what `'a` does).
+    pub(super) fn result_borrows(
+        &self,
+        sig: &ast::FnSig,
+        impl_self: Option<&ast::Ty>,
+    ) -> Vec<bool> {
         let mut output = Vec::new();
         if let Some(ret) = &sig.ret {
-            self.lifetimes(ret, &mut output);
+            match impl_self {
+                Some(s) => self.lifetimes(&replace_self(ret, s), &mut output),
+                None => self.lifetimes(ret, &mut output),
+            }
         }
         // Each parameter's own lifetime, if it's a reference.
         let mut inputs: Vec<Option<Lifetime>> = Vec::new();
@@ -414,4 +424,45 @@ impl Tables<'_> {
         }
         via
     }
+}
+
+/// `ty` with `Self` as `with` (`Option<Self>` in `impl<'a> Lexer<'a>` is
+/// `Option<Lexer<'a>>`).
+fn replace_self(ty: &ast::Ty, with: &ast::Ty) -> ast::Ty {
+    let r = |t: &ast::Ty| replace_self(t, with);
+    let kind = match &ty.kind {
+        TyKind::Path(p) if p.segments.len() == 1 && p.segments[0].ident.name == "Self" => {
+            return with.clone();
+        }
+        TyKind::Path(p) => {
+            let mut p = p.clone();
+            for seg in &mut p.segments {
+                if let Some(ast::GenericArgs::AngleBracketed { args, .. }) = &mut seg.args {
+                    for a in args {
+                        if let ast::GenericArg::Type(t) = a {
+                            *t = r(t);
+                        }
+                    }
+                }
+            }
+            TyKind::Path(p)
+        }
+        TyKind::Ref {
+            lifetime,
+            mutability,
+            ty,
+        } => TyKind::Ref {
+            lifetime: lifetime.clone(),
+            mutability: *mutability,
+            ty: Box::new(r(ty)),
+        },
+        TyKind::Tuple(ts) => TyKind::Tuple(ts.iter().map(r).collect()),
+        TyKind::Slice(t) => TyKind::Slice(Box::new(r(t))),
+        TyKind::Array { elem, len } => TyKind::Array {
+            elem: Box::new(r(elem)),
+            len: len.clone(),
+        },
+        k => k.clone(),
+    };
+    ast::Ty { kind, ..ty.clone() }
 }

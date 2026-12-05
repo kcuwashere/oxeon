@@ -289,3 +289,66 @@ fn main() {
 "#;
     assert_eq!(run(src), "a 1\nb 2\n1 2 11 22 (1,2)(3,4)\n");
 }
+
+/// `-> Self` in a generic impl is the type with its parameters
+/// (`Wrap<T>`), not `Wrap` alone, which left the function uncompiled.
+#[test]
+fn self_in_a_generic_impl_has_its_parameters() {
+    let out = run(r#"
+#[derive(Debug)]
+struct Wrap<T> {
+    value: T,
+}
+
+impl<T: Clone> Wrap<T> {
+    fn new(value: T) -> Self {
+        Wrap { value }
+    }
+
+    fn twice(&self) -> (Self, Option<Self>) {
+        (Self { value: self.value.clone() }, Some(Wrap::new(self.value.clone())))
+    }
+}
+
+fn main() {
+    let w = Wrap::new(String::from("hi"));
+    println!("{:?}", w.twice());
+    println!("{}", Wrap::new(3u8).value);
+}
+"#);
+    assert_eq!(
+        out,
+        "(Wrap { value: \"hi\" }, Some(Wrap { value: \"hi\" }))\n3\n"
+    );
+}
+
+/// `-> Self` in `impl<'a> View<'a>` has the lifetime `'a`: a result may
+/// borrow an `&'a str`, not an `&'b str`.
+#[test]
+fn self_has_its_impls_lifetimes() {
+    let ok = r#"
+struct View<'a> {
+    text: &'a str,
+}
+
+impl<'a> View<'a> {
+    fn new(text: &'a str) -> Self {
+        View { text }
+    }
+}
+
+fn main() {
+    let s = String::from("hi");
+    println!("{}", View::new(&s).text);
+}
+"#;
+    assert_eq!(run(ok), "hi\n");
+    let bad = ok.replace("fn new(text: &'a str)", "fn new<'b>(text: &'b str)");
+    let errors = errors(&bad);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.contains("the result borrows `text`")),
+        "{errors:#?}"
+    );
+}

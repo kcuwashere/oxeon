@@ -56,6 +56,41 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// Checks that a value of type `actual` can be used where `expected` is
     /// needed, allowing Rust's simple coercions.
     pub(super) fn coerce(&mut self, actual: &Ty, expected: &Ty, span: Span) {
+        let deferred = self.deferred.len();
+        self.coerce_now(actual, expected, span);
+        for d in &mut self.deferred[deferred..] {
+            d.2.get_or_insert(span);
+        }
+        self.retry_deferred(false);
+    }
+
+    /// Compares again what was compared with an associated type of a type
+    /// still to be inferred, now that it may be known; at the end of the
+    /// function (`last`), whatever it is, reporting a mismatch.
+    pub(super) fn retry_deferred(&mut self, last: bool) {
+        if self.deferred.is_empty() {
+            return;
+        }
+        for (a, b, span) in std::mem::take(&mut self.deferred) {
+            let (a, b) = (self.deep(&a), self.deep(&b));
+            let waiting = |t: &Ty| matches!(t, Ty::Assoc(base, _) if !base.is_known());
+            if !last && (waiting(&a) || waiting(&b)) {
+                self.deferred.push((a, b, span));
+                continue;
+            }
+            let before = self.deferred.len();
+            if !self.unify(&a, &b)
+                && let Some(span) = span
+            {
+                self.mismatch(&a, &b, span);
+            }
+            if last {
+                self.deferred.truncate(before);
+            }
+        }
+    }
+
+    fn coerce_now(&mut self, actual: &Ty, expected: &Ty, span: Span) {
         let (mut a, e) = (self.shallow(actual), self.shallow(expected));
         // Deref coercion: `&&T` (or `&mut &mut T`) where `&T` (`&mut T`)
         // is expected, as with `&res` for a `Res<T>`.

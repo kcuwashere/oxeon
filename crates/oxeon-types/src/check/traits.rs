@@ -170,9 +170,18 @@ impl<'a> Tables<'a> {
     pub(super) fn normalize_bounds(&self, ty: &Ty) -> Ty {
         let n = |t: &Ty| self.normalize_bounds(t);
         match ty {
-            Ty::Assoc(t, decl) => {
+            Ty::Assoc(t, written) => {
+                let mut decl = written;
+                while let Some(root) = self.assoc_root.get(decl)
+                    && root != decl
+                {
+                    decl = root;
+                }
                 if let Ty::Param(p) = **t
-                    && let Some(bound) = self.assoc_bounds.get(&(p, *decl))
+                    && let Some(bound) = self
+                        .assoc_bounds
+                        .get(&(p, *written))
+                        .or_else(|| self.assoc_bounds.get(&(p, *decl)))
                 {
                     let lowered = self.lower(bound, &Ty::Unknown, &self.all_generics);
                     return self.normalize(&lowered);
@@ -683,9 +692,11 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// yet be decided: tried, then undone.
     fn could_be(&mut self, ty: &Ty, imp: &TraitImpl) -> bool {
         let saved = self.vars.clone();
+        let deferred = self.deferred.len();
         let fresh = self.instantiate(&imp.generics);
         let fits = self.unify(&imp.self_ty.subst(&fresh), ty);
         self.vars = saved;
+        self.deferred.truncate(deferred);
         fits
     }
 
