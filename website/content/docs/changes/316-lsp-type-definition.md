@@ -1,0 +1,1 @@
+- The language server has go to type definition: from a variable, parameter or expression to the declaration of its type, and of each type inside it (`Option<(Player, Enemy)>` offers `Player` and `Enemy`).

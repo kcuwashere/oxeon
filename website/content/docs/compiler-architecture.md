@@ -28,6 +28,6 @@ The prelude is Oxeon source text, compiled with every mod: `Option`, `Result`, `
 
 ## Tooling
 
-The language server reuses the compiler's front end: diagnostics, go to definition, references, completion, rename, hover, signature help, inlay hints, semantic tokens, quick fixes and formatting. The playground runs it in a browser worker.
+The language server reuses the compiler's front end: diagnostics, go to definition and type definition, references, completion, rename, hover, signature help, inlay hints, semantic tokens, quick fixes and formatting. The playground runs it in a browser worker.
 
 The source code is on [GitHub](https://github.com/kcuwashere/oxeon), and each crate is documented on [docs.rs](https://docs.rs/oxeon).

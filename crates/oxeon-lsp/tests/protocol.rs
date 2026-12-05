@@ -647,6 +647,45 @@ fn go_to_implementation() {
     assert_eq!(locations.as_array().unwrap().len(), 1);
 }
 
+const TYPE_DEF_SRC: &str = "struct Enemy {\n    hp: u8,\n}\n\
+struct Player {\n    hp: u8,\n    foe: Enemy,\n}\n\
+fn pair(p: &Player) -> Option<(Player, Enemy)> {\n    None\n}\n\
+fn main() {\n    let player = Player { hp: 3, foe: Enemy { hp: 1 } };\n    let found = pair(&player);\n    println!(\"{} {}\", player.hp, player.foe.hp);\n}\n";
+
+#[test]
+fn go_to_type_definition() {
+    let mut client = Client::start();
+    client.open(URI, TYPE_DEF_SRC);
+    assert!(no_errors(&client.diagnostics()));
+    let starts = |v: Value| -> Vec<Value> {
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(|l| l["range"]["start"].clone())
+            .collect()
+    };
+    let player = pos(TYPE_DEF_SRC, "Player", 0);
+    let enemy = pos(TYPE_DEF_SRC, "Enemy", 0);
+    // A variable: its type's declaration.
+    let v = client.request("textDocument/typeDefinition", at(TYPE_DEF_SRC, "player", 0));
+    assert_eq!(starts(v), std::slice::from_ref(&player));
+    // A parameter, behind a reference.
+    let v = client.request("textDocument/typeDefinition", at(TYPE_DEF_SRC, "p", 0));
+    assert_eq!(starts(v), std::slice::from_ref(&player));
+    // Each named type in `Option<(Player, Enemy)>`; `Option` is the library's.
+    let v = client.request("textDocument/typeDefinition", at(TYPE_DEF_SRC, "found", 0));
+    assert_eq!(starts(v), [player, enemy.clone()]);
+    // An expression: `player.foe` is an `Enemy`.
+    let v = client.request("textDocument/typeDefinition", at(TYPE_DEF_SRC, "foe", 2));
+    assert_eq!(starts(v), [enemy]);
+    // `player.hp` is a `u8`, declared nowhere in the file.
+    assert!(
+        client
+            .request("textDocument/typeDefinition", at(TYPE_DEF_SRC, "hp", 4))
+            .is_null()
+    );
+}
+
 #[test]
 fn semantic_tokens_classify_names() {
     let mut client = Client::start();

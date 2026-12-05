@@ -245,6 +245,41 @@ impl<'a> Analysis<'a> {
         self.resolution.def_at(self.index.offset(position))
     }
 
+    /// Where the type of what's under the cursor is declared: a variable's
+    /// or parameter's, or else the innermost expression's there. For a type
+    /// holding others (`Option<Player>`, `&[Enemy]`), each named type in it,
+    /// the outer first, as rust-analyzer offers them; those without a file
+    /// (the library's) are left out.
+    pub fn type_definition(&self, uri: &Uri, position: Position) -> Vec<Location> {
+        let offset = self.index.offset(position);
+        let from_binding = self.def_at(position).and_then(|id| {
+            matches!(
+                self.resolution.def(id).kind,
+                DefKind::Local | DefKind::Param
+            )
+            .then(|| self.types.binding_types.get(&id))
+            .flatten()
+        });
+        let ty = from_binding.or_else(|| {
+            self.types
+                .expr_types
+                .iter()
+                .filter(|(span, _)| {
+                    span.start <= offset && offset <= span.end && span.end <= self.own_len
+                })
+                .min_by_key(|(span, _)| span.end - span.start)
+                .map(|(_, ty)| ty)
+        });
+        let Some(ty) = ty else {
+            return Vec::new();
+        };
+        let mut defs = Vec::new();
+        named_types(ty, &mut defs);
+        defs.into_iter()
+            .filter_map(|d| self.location(uri, self.resolution.def(d).name_span))
+            .collect()
+    }
+
     pub fn definition(&self, uri: &Uri, position: Position) -> Option<Location> {
         let def = self.resolution.def(self.def_at(position)?);
         // Prelude definitions have no file to go to; hover shows them.
@@ -386,5 +421,27 @@ impl Analysis<'_> {
             }
         }
         actions
+    }
+}
+
+/// The named types (structs, enums) in `ty`, the outer first, each once.
+fn named_types(ty: &oxeon_types::Ty, out: &mut Vec<DefId>) {
+    use oxeon_types::Ty;
+    match ty {
+        Ty::Adt(d, args) => {
+            if !out.contains(d) {
+                out.push(*d);
+            }
+            for a in args {
+                named_types(a, out);
+            }
+        }
+        Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) => named_types(t, out),
+        Ty::Tuple(ts) => {
+            for t in ts {
+                named_types(t, out);
+            }
+        }
+        _ => {}
     }
 }

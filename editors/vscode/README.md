@@ -14,7 +14,7 @@ Language support for [Oxeon](https://oxeon.dev), the Rust-like scripting languag
 - **Signature help** and **parameter-name inlay hints** at call sites
 - **Semantic highlighting**: parameters, variables, fields, constants and mutable bindings are told apart
 - **Unused-variable warnings**, and **quick fixes** for them and for "did you mean" suggestions
-- **Go to implementation** (from a type or trait to its `impl` blocks) and **expand selection**
+- **Go to implementation** (from a type or trait to its `impl` blocks), **go to type definition** (from a variable or expression to its type's declaration, and those inside it, as in `Option<Player>`) and **expand selection**
 - **Errors as you type** for duplicate definitions and misspelled variants or module paths, with "did you mean" suggestions
 - **Outline and breadcrumbs** for structs, enums, traits, impls and functions, and **workspace symbol search** (Ctrl+T)
 - **Call hierarchy**: who calls a function, and what it calls
