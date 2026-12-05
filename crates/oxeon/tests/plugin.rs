@@ -2048,3 +2048,39 @@ fn mods_are_refused_the_operating_system() {
         other => panic!("{other:?}"),
     }
 }
+
+/// A path to what the game doesn't have (`use bevy::prelude::Nope;`, or
+/// `bevy::prelude::Gone::new()` in a body) is an error in the mod, as
+/// `rustc` gives one in the game; what it has, and Bevy's modules and
+/// functions the compiler knows, resolve as before.
+#[test]
+fn paths_to_what_the_game_doesnt_have_are_errors() {
+    let mut app = game("tests");
+    load_source(
+        &mut app,
+        "use bevy::prelude::*;\nuse bevy::prelude::Nope;\nuse bevy::nothing::Here;\n\n\
+         fn heal(mut q: Query<&mut Health>) {\n    let b = bevy::prelude::Gone::new();\n    \
+         let c = bevy::math::Vec3::ZERO;\n    for mut h in &mut q {\n        h.0 += c.x;\n    }\n}\n",
+    );
+    match &next_reports(&mut app)[..] {
+        [ModReport::CompileFailed { errors, .. }] => assert_eq!(
+            errors,
+            &[
+                "playground/heal.ox:2:5: error[E0432]: unresolved import `bevy::prelude::Nope`",
+                "playground/heal.ox:3:5: error[E0432]: unresolved import `bevy::nothing::Here`",
+                "playground/heal.ox:6:28: error: cannot find `Gone` in `bevy`: the game doesn't expose it\n  note: a mod sees the game's API: Bevy's types it uses, and its own (its `oxeon-bindings.ox`)",
+            ]
+        ),
+        other => panic!("{other:#?}"),
+    }
+    // Without them, it loads.
+    load_source(
+        &mut app,
+        "use bevy::prelude::*;\nuse bevy::math::Vec3;\n\n\
+         fn heal(mut q: Query<&mut Health>) {\n    let c = Vec3::ZERO;\n    for mut h in &mut q {\n        h.0 += c.x;\n    }\n}\n",
+    );
+    assert!(
+        matches!(&next_reports(&mut app)[..], [ModReport::Loaded { .. }]),
+        "it loads"
+    );
+}

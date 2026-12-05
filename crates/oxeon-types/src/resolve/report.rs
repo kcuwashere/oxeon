@@ -95,6 +95,23 @@ impl<'a> Resolver<'a> {
             _ => Vec::new(),
         };
         let suggestion = similar_name(&name.name, &candidates);
+        // The game's API (`bevy::prelude::Nope`): what its bindings expose.
+        if let Res::Module(m) = owner
+            && Some(m) == self.host
+        {
+            let mut d = Diagnostic::error(
+                format!("cannot find `{}` in `bevy`: the game doesn't expose it", name.name),
+                name.span,
+            )
+            .with_note("a mod sees the game's API: Bevy's types it uses, and its own (its `oxeon-bindings.ox`)");
+            if let Some(similar) = suggestion {
+                d = d
+                    .with_help(format!("a similar name exists: `{similar}`"))
+                    .with_fix(format!("Replace with `{similar}`"), name.span, similar);
+            }
+            self.out.diagnostics.push(d);
+            return;
+        }
         let message = match owner {
             Res::Module(m) => {
                 if self.modules[m].external_file {

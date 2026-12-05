@@ -1,0 +1,1 @@
+- In a mod, a path to what the game doesn't expose is an error, as `rustc` gives in the game: `use bevy::prelude::Nope;` (E0432, unresolved import, which `oxeon explain` now explains) and `bevy::prelude::Gone::new()` in a body ("cannot find `Gone` in `bevy`"). They were accepted, and the function using them wasn't compiled.
