@@ -240,6 +240,30 @@ impl Builder<'_> {
     }
 
     /// [`Builder::iterator_of`], for a value of type `iter_ty`.
+    /// The type arguments of the impl whose `next` this is, for the
+    /// iterator type `owner<args>`: its own arguments, and those a bound
+    /// decides (`T` in `impl<'a, I: Iterator<Item = &'a T>, T> .. for
+    /// Copied<I>`).
+    fn next_type_args(&self, next: DefId, owner: DefId, args: Vec<Ty>) -> Vec<Ty> {
+        let ty = Ty::Adt(owner, args.clone());
+        let imp = self
+            .types
+            .trait_impls
+            .iter()
+            .find(|i| i.methods.iter().any(|(_, m)| *m == next));
+        let Some(imp) = imp.filter(|i| !i.wheres.is_empty()) else {
+            return args;
+        };
+        let mut map = HashMap::default();
+        if !imp.match_self(&ty, &self.types.assoc_values, &mut map) {
+            return args;
+        }
+        imp.generics
+            .iter()
+            .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
+            .collect()
+    }
+
     pub(super) fn iterator_of_ty(&self, iter_ty: Ty) -> Option<(DefId, Ty, Ty)> {
         let (owner, args) = match &iter_ty {
             Ty::Adt(owner, args) => (*owner, args.clone()),
@@ -381,9 +405,10 @@ impl Builder<'_> {
         };
         let result = self.temp(next_ty.clone());
         let call_target = self.new_block();
+        let type_args = self.next_type_args(next, owner, args);
         self.terminate(Terminator::Call {
             func: next,
-            type_args: args,
+            type_args,
             args: vec![Operand::Copy(Place::local(receiver))],
             dest: Place::local(result),
             target: Some(call_target),

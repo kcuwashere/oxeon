@@ -66,7 +66,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] A format string's arguments borrowed together until the text is made, as `format_args!` holds them: `println!("{:?} {:?}", it.peek(), it.next())` is E0499, as in Rust (each borrow ended at its argument)
 - [x] `Index` and `IndexMut` on programs' own types (`grid[(x, y)]` read, assigned, `+=`, `&mut`; several impls chosen by the index's type), and patterns as functions' parameters (`fn swap((a, b): (i32, i32))`)
 - [x] `IntoIterator` for references to collections (`&Vec<T>`, `&mut Vec<T>`, `&[T]`, `&HashMap`, `&BTreeMap`, `&HashSet`, `&VecDeque`), so `v.iter().flatten()` over `&Vec`s and `zip(&v)` work; `collect` refused without a `FromIterator` for the items (E0277)
-- [ ] `Extend<&T>` for `Copy` elements (`v.extend(&other)`, `v.extend(other.iter())`), as Rust's `Vec` has it
+- [x] `Extend<&T>` for `Copy` elements (`v.extend(&other)`, `v.extend(other.iter())`) in `Vec`, `VecDeque`, `HashSet`, `BTreeSet` and `BinaryHeap`; an integer literal typed by the only impl that fits; `for` over `copied()` and `cloned()`
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 

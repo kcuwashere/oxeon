@@ -73,9 +73,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if !self.decided_by_bounds.is_empty() {
             for (assoc, fixed) in std::mem::take(&mut self.decided_by_bounds) {
                 let resolved = self.deep(&assoc);
-                if !resolved.is_known() || resolved.mentions_assoc() {
+                if resolved.mentions_assoc() || matches!(resolved, Ty::Infer(_) | Ty::Unknown) {
                     if !last {
                         self.decided_by_bounds.push((assoc, fixed));
+                    } else if let Ty::Infer(v) = self.shallow(&fixed)
+                        && self.vars[v as usize].0 == VarKind::General
+                        && resolved.is_known()
+                    {
+                        // Generic code (`I::Item`): what nothing else
+                        // decided is the associated type itself.
+                        self.unify(&fixed, &resolved);
                     }
                     continue;
                 }

@@ -158,7 +158,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         let assoc = Ty::Assoc(Box::new(arg.clone()), *decl);
                         let fixed = lowered.subst(&map);
                         let resolved = self.deep(&assoc);
-                        if resolved.is_known() && !resolved.mentions_assoc() {
+                        if !resolved.mentions_assoc()
+                            && !matches!(resolved, Ty::Infer(_) | Ty::Unknown)
+                        {
                             self.unify(&resolved, &fixed);
                         } else {
                             self.decided_by_bounds.push((assoc, fixed));

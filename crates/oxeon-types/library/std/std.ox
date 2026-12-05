@@ -876,9 +876,9 @@ pub mod std {
                 self.map.keys()
             }
             /// Adds every value of `iter`.
-            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+            pub fn extend<A: crate::ExtendItem<T>, I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
                 for x in iter.into_iter() {
-                    self.insert(x);
+                    self.insert(x.__item());
                 }
             }
             /// The values in this set or `other` (each once).
@@ -1061,7 +1061,7 @@ pub mod std {
             pub fn iter_mut(&mut self) -> crate::iter::IterMut<T> {
                 self.items.iter_mut()
             }
-            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+            pub fn extend<A: crate::ExtendItem<T>, I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
                 self.items.extend(iter);
             }
             /// The values, in order, as one slice.
@@ -1203,9 +1203,9 @@ pub mod std {
                 v.sort();
                 v
             }
-            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+            pub fn extend<A: crate::ExtendItem<T>, I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
                 for x in iter.into_iter() {
-                    self.push(x);
+                    self.push(x.__item());
                 }
             }
         }
@@ -1588,9 +1588,9 @@ pub mod std {
             pub fn iter(&self) -> crate::iter::Iter<T> {
                 self.items.iter()
             }
-            pub fn extend<I: crate::IntoIterator<Item = T>>(&mut self, iter: I) {
+            pub fn extend<A: crate::ExtendItem<T>, I: crate::IntoIterator<Item = A>>(&mut self, iter: I) {
                 for x in iter.into_iter() {
-                    self.insert(x);
+                    self.insert(x.__item());
                 }
             }
         }
