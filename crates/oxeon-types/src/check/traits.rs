@@ -195,6 +195,17 @@ impl<'a> Tables<'a> {
                     let lowered = self.lower(fixed, base, &self.all_generics);
                     return self.normalize(&lowered);
                 }
+                // `<[T; N] as IntoIterator>::Item`: `T` (the library can't
+                // write an impl for arrays of every length; through the
+                // blanket impl, it's asked as `Iterator`'s `Item`).
+                if let Ty::Array(elem, _) = &inner
+                    && self.res.def(*decl).name == "Item"
+                    && self.res.def(*decl).parent.is_some_and(|tr| {
+                        matches!(self.res.def(tr).name.as_str(), "IntoIterator" | "Iterator")
+                    })
+                {
+                    return (**elem).clone();
+                }
                 Ty::Assoc(Box::new(inner), *decl)
             }
             Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(n).collect()),
@@ -634,6 +645,49 @@ impl<'t, 'a> FnCx<'t, 'a> {
         {
             let target = target.clone();
             self.unify(&ty, &target);
+            return;
+        }
+        // An integer (float) literal not yet settled, for a bound with
+        // arguments: the one impl whose type, with those arguments, is a
+        // number of its kind decides it. `v.extend(vec![1, 2])` on a
+        // `Vec<u8>` (`A: ExtendItem<u8>`, with impls for `u8` and `&u8`)
+        // takes `u8`s.
+        if let Ty::Infer(v) = ty
+            && self.vars[v as usize].0 != VarKind::General
+            && !bound_args.is_empty()
+        {
+            let kind = self.vars[v as usize].0;
+            let args: Vec<Ty> = bound_args.iter().map(|a| self.deep(a)).collect();
+            let mut found: Vec<Ty> = Vec::new();
+            for imp in self
+                .t
+                .trait_impls
+                .iter()
+                .filter(|i| i.trait_ == tr && !i.negative)
+            {
+                let mut map = HashMap::default();
+                if imp.trait_args.len() != args.len()
+                    || !imp
+                        .trait_args
+                        .iter()
+                        .zip(&args)
+                        .all(|(p, a)| super::match_ty(p, a, &mut map))
+                {
+                    continue;
+                }
+                let self_ty = imp.self_ty.subst(&map);
+                let fits = matches!(
+                    (kind, &self_ty),
+                    (VarKind::Int, Ty::Int(_)) | (VarKind::Float, Ty::Float(_))
+                );
+                if fits && !found.contains(&self_ty) {
+                    found.push(self_ty);
+                }
+            }
+            if let [only] = found.as_slice() {
+                let only = only.clone();
+                self.unify(&ty, &only);
+            }
             return;
         }
         let fits: Vec<TraitImpl> = match &ty {

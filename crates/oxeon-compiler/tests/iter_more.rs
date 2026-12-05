@@ -292,3 +292,56 @@ fn main() {
         "{errs:#?}"
     );
 }
+
+/// `extend` from references to `Copy` values (Rust's `Extend<&T>`), for
+/// `Vec`, `VecDeque`, `HashSet`, `BTreeSet` and `BinaryHeap`; integer
+/// literals taking the elements' type (`Vec<u8>`); arrays; and `for` over
+/// `cloned()` and `copied()` iterators.
+#[test]
+fn extending_from_references() {
+    let out = run(r#"
+use std::collections::{BTreeSet, BinaryHeap, HashSet, VecDeque};
+
+fn main() {
+    let mut a: Vec<u8> = vec![1];
+    a.extend(vec![2, 3]);
+    a.extend([4, 5]);
+    a.extend(6..8);
+    let other = vec![9u8, 10];
+    a.extend(&other);
+    a.extend(other.iter());
+    a.extend(other.iter().map(|x| x * 2));
+    println!("{a:?}");
+    let mut s: Vec<String> = vec![];
+    s.extend(vec![String::from("x")]);
+    let names = vec![String::from("y")];
+    s.extend(names.iter().cloned());
+    println!("{s:?}");
+    let mut r: Vec<&i32> = vec![];
+    let n = vec![1, 2];
+    r.extend(&n);
+    println!("{r:?}");
+    let mut q: VecDeque<i32> = VecDeque::new();
+    q.extend(&n);
+    let mut h: HashSet<i32> = HashSet::new();
+    h.extend(n.iter());
+    let mut b: BTreeSet<i32> = BTreeSet::new();
+    b.extend(&n);
+    let mut heap: BinaryHeap<i32> = BinaryHeap::new();
+    heap.extend(&n);
+    println!("{:?} {} {:?} {:?}", q, h.len(), b, heap.peek());
+    let mut total = 0;
+    for x in n.iter().copied() {
+        total += x;
+    }
+    for w in names.iter().cloned() {
+        total += w.len() as i32;
+    }
+    println!("{total}");
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 2, 3, 4, 5, 6, 7, 9, 10, 9, 10, 18, 20]\n[\"x\", \"y\"]\n[1, 2]\n[1, 2] 2 {1, 2} Some(2)\n4\n"
+    );
+}

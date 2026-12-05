@@ -335,6 +335,12 @@ impl<T> IntoIterator for Vec<T> {
     fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
 }
 
+/// What a collection of `T` can be extended with: a `T`, or a reference to
+/// a `Copy` one (Rust's `Extend<T>` and `Extend<&'a T>`).
+pub trait ExtendItem<T> { fn __item(self) -> T; }
+impl<T> ExtendItem<T> for T { fn __item(self) -> T { self } }
+impl<'a, T: Copy> ExtendItem<T> for &'a T { fn __item(self) -> T { *self } }
+
 /// `&v` as an iterator of references (`for x in &v`, `.flatten()` over
 /// `&Vec`s, `zip(&v)`).
 impl<'a, T> IntoIterator for &'a Vec<T> {
@@ -666,7 +672,12 @@ impl<T> Vec<T> {
         self.len = kept;
     }
     /// Adds every value of an iterator at the end.
-    pub fn extend<I: IntoIterator<Item = T>>(&mut self, iter: I) { for x in iter.into_iter() { self.push(x); } }
+    /// Adds the values `iter` gives: values, or references to `Copy`
+    /// values, copied (`v.extend(&other)`), as Rust's `Extend<T>` and
+    /// `Extend<&T>` for `Vec` do.
+    pub fn extend<A: ExtendItem<T>, I: IntoIterator<Item = A>>(&mut self, iter: I) {
+        for x in iter.into_iter() { self.push(x.__item()); }
+    }
     /// Moves every element of `other` to the end of this list, leaving
     /// `other` empty.
     pub fn append(&mut self, other: &mut Vec<T>) {
