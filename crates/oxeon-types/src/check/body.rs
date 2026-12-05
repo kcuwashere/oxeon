@@ -242,6 +242,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             makes_text: false,
             unsafe_depth: 0,
             never_fallbacks: Vec::new(),
+            deferred: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
             dyn_coercions: Vec::new(),
@@ -436,6 +437,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 self.unify(&ret, &Ty::Unit);
             }
         }
+        self.retry_deferred(true);
         self.settle_into_literals();
     }
 

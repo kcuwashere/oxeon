@@ -167,3 +167,77 @@ fn main() {
         "true true true true\ntrue false\ntrue true true\ntrue true\n"
     );
 }
+
+/// Iterator types at Rust's paths, in fields and signatures: a lexer over
+/// a `Peekable<Chars>`, `slice::Iter`, `str::SplitWhitespace`,
+/// `hash_map::Keys`, `btree_map::Iter`; and `VecDeque`'s rotations.
+#[test]
+fn iterator_types_have_rusts_paths() {
+    let out = run(r#"
+use std::collections::{btree_map, hash_map, BTreeMap, HashMap, VecDeque};
+use std::iter::Peekable;
+use std::str::Chars;
+
+struct Lexer<'a> {
+    chars: Peekable<Chars<'a>>,
+}
+
+impl<'a> Lexer<'a> {
+    fn new(text: &'a str) -> Self {
+        Lexer { chars: text.chars().peekable() }
+    }
+
+    fn number(&mut self) -> Option<u32> {
+        while self.chars.next_if(|c| c.is_whitespace()).is_some() {}
+        let mut n = None;
+        while let Some(d) = self.chars.peek().and_then(|c| c.to_digit(10)) {
+            n = Some(n.unwrap_or(0) * 10 + d);
+            self.chars.next();
+        }
+        n
+    }
+}
+
+fn evens(v: &[i32]) -> std::iter::StepBy<std::slice::Iter<'_, i32>> {
+    v.iter().step_by(2)
+}
+
+fn words(s: &str) -> std::str::SplitWhitespace<'_> {
+    s.split_whitespace()
+}
+
+fn keys(m: &HashMap<u8, u8>) -> hash_map::Keys<'_, u8, u8> {
+    m.keys()
+}
+
+fn first(m: &BTreeMap<u8, char>) -> Option<(&u8, &char)> {
+    let mut it: btree_map::Iter<'_, u8, char> = m.iter();
+    it.next()
+}
+
+fn main() {
+    let mut lexer = Lexer::new("12  345 6");
+    let mut found = Vec::new();
+    while let Some(n) = lexer.number() {
+        found.push(n);
+    }
+    println!("{found:?}");
+    println!("{:?}", evens(&[1, 2, 3, 4, 5]).collect::<Vec<_>>());
+    println!("{}", words("a b  c").count());
+    let m: HashMap<u8, u8> = HashMap::from([(7, 1)]);
+    println!("{:?}", keys(&m).collect::<Vec<_>>());
+    let b: BTreeMap<u8, char> = BTreeMap::from([(2, 'b'), (1, 'a')]);
+    println!("{:?}", first(&b));
+    let mut q: VecDeque<i32> = (1..=5).collect();
+    q.rotate_left(2);
+    q.insert(1, 9);
+    let front = q.remove(0);
+    println!("{:?} {:?}", q, front);
+    println!("{:?} {:?}", std::char::from_u32(0x41), std::char::from_digit(7, 10));
+}
+"#);
+    assert_eq!(
+        out,
+        "[12, 345, 6]\n[1, 3, 5]\n3\n[7]\nSome((1, 'a'))\n[9, 4, 5, 1, 2] Some(3)\nSome('A') Some('7')\n"
+    );
+}

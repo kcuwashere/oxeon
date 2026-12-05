@@ -372,3 +372,108 @@ pub fn collected() -> usize {
     assert_eq!(run_source(src, "into_iterated"), Value::I32(5));
     assert_eq!(run_source(src, "collected"), Value::I32(2));
 }
+
+/// A struct's field, an enum's variant and a function's parameter typed
+/// by an associated type (`I::Item`), as Rust's `Peekable` is written.
+#[test]
+fn fields_variants_and_parameters_hold_associated_types() {
+    let src = r#"
+struct Peek<I: Iterator> {
+    iter: I,
+    peeked: Option<Option<I::Item>>,
+}
+
+impl<I: Iterator> Peek<I> {
+    fn new(iter: I) -> Self {
+        Peek { iter, peeked: None }
+    }
+
+    fn peek(&mut self) -> Option<&I::Item> {
+        if self.peeked.is_none() {
+            self.peeked = Some(self.iter.next());
+        }
+        match &self.peeked {
+            Some(Some(v)) => Some(v),
+            _ => None,
+        }
+    }
+}
+
+impl<I: Iterator> Iterator for Peek<I> {
+    type Item = I::Item;
+    fn next(&mut self) -> Option<I::Item> {
+        match self.peeked.take() {
+            Some(v) => v,
+            None => self.iter.next(),
+        }
+    }
+}
+
+enum Step<I: Iterator> {
+    One(I::Item),
+    Rest(I),
+}
+
+fn prepend<I: Iterator>(first: I::Item, rest: I) -> Vec<I::Item> {
+    let mut v = vec![first];
+    v.extend(rest);
+    v
+}
+
+pub fn peeked() -> i32 {
+    let mut p = Peek::new(vec![String::from("ab"), String::from("cde")].into_iter());
+    let first = p.peek().map_or(0, |s| s.len());
+    let lens: Vec<usize> = p.map(|s| s.len()).collect();
+    (first * 100 + lens[0] * 10 + lens[1]) as i32
+}
+
+pub fn variants() -> i32 {
+    let steps: Vec<Step<std::vec::IntoIter<i32>>> =
+        vec![Step::One(4), Step::Rest(vec![1, 2].into_iter())];
+    let mut total = 0;
+    for s in steps {
+        total += match s {
+            Step::One(n) => n * 10,
+            Step::Rest(r) => r.sum(),
+        };
+    }
+    total
+}
+
+pub fn prepended() -> i32 {
+    let v = prepend(4, vec![1, 2].into_iter());
+    v[0] * 100 + v[1] * 10 + v[2]
+}
+"#;
+    assert_eq!(run_source(src, "peeked"), Value::I32(223));
+    assert_eq!(run_source(src, "variants"), Value::I32(43));
+    assert_eq!(run_source(src, "prepended"), Value::I32(412));
+}
+
+/// What's compared with an associated type still to be inferred is
+/// compared once it is: a mismatch is still an error.
+#[test]
+fn an_argument_for_an_associated_type_is_checked() {
+    let errors: Vec<String> = oxeon_compiler::compile(
+        r#"
+fn prepend<I: Iterator>(first: I::Item, rest: I) -> Vec<I::Item> {
+    let mut v = vec![first];
+    v.extend(rest);
+    v
+}
+
+pub fn wrong() -> usize {
+    prepend("a", vec![1, 2].into_iter()).len()
+}
+"#,
+    )
+    .err()
+    .expect("an error")
+    .into_iter()
+    .map(|d| d.message)
+    .collect();
+    assert!(
+        errors.iter().any(|e| e.starts_with("mismatched types")),
+        "{errors:#?}"
+    );
+}

@@ -296,12 +296,31 @@ pub fn build_fn(cx: &Context, f: &ast::FnItem) -> Result<Body> {
 /// when only it knows (`-> Self::Output` in an impl).
 pub fn return_type(f: &ast::FnItem, res: &Resolution, types: &TypeckResults) -> Ty {
     let written = f.sig.ret.as_ref().map_or(Ty::Unit, |t| lower_ty(t, res));
-    if written.is_known() {
+    // `-> Self` in `impl<T> Wrap<T>` is `Wrap<T>`, which only the checker
+    // knows: written, it's `Wrap` with no arguments.
+    if written.is_known() && !f.sig.ret.as_ref().is_some_and(names_self) {
         return written;
     }
     def_named(res, &f.sig.name)
         .and_then(|d| types.fn_returns.get(&d).cloned())
         .unwrap_or(written)
+}
+
+/// Whether a written type says `Self` (`Self`, `Option<Self>`, `&Self`).
+fn names_self(ty: &ast::Ty) -> bool {
+    struct Finds(bool);
+    impl oxeon_syntax::visit::Visitor for Finds {
+        fn visit_path(&mut self, path: &ast::Path) {
+            self.0 |= path
+                .segments
+                .first()
+                .is_some_and(|s| s.ident.name == "Self");
+            oxeon_syntax::visit::walk_path(self, path);
+        }
+    }
+    let mut finds = Finds(false);
+    oxeon_syntax::visit::Visitor::visit_ty(&mut finds, ty);
+    finds.0
 }
 
 /// The definition of a function's `self` parameter.

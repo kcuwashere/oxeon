@@ -168,6 +168,7 @@
 }</code></pre>
 </figure>
 <p>Inside generic code, <code>S::Item</code> is a type of its own: without a bound fixing it, using it as a <code>u32</code> is an error, as in Rust. Bounds can also go in a <code>where</code> clause, and a bound may name a parameter declared after it (<code>impl&lt;F: Fn(i32) -&gt; B, B&gt;</code>).</p>
+<p>Structs and enums can hold associated types, as Rust&rsquo;s <code>Peekable</code> does: <code>struct Peek&lt;I: Iterator&gt; { iter: I, peeked: Option&lt;Option&lt;I::Item&gt;&gt; }</code>, or <code>enum Step&lt;I: Iterator&gt; { One(I::Item), Rest(I) }</code>. A parameter typed by one may come before the parameter that decides it: <code>fn prepend&lt;I: Iterator&gt;(first: I::Item, rest: I)</code> called as <code>prepend(4, v.into_iter())</code> takes <code>first</code>&rsquo;s type from <code>rest</code>&rsquo;s.</p>
 <h2 id="operators">Operators</h2>
 <p>Operators on your own types come from the <code>std::ops</code> traits: <code>Add</code>, <code>Sub</code>, <code>Mul</code>, <code>Div</code>, <code>Rem</code>, <code>Neg</code>, <code>Not</code>, the bit operators and the <code>*Assign</code> forms. The impl is chosen by both operand types, so <code>Mul&lt;f32&gt;</code> and <code>Mul&lt;Vec2&gt;</code> can live side by side.</p>
 <figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

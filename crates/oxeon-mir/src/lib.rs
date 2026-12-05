@@ -68,11 +68,13 @@ pub struct Context<'a> {
 
 impl<'a> Context<'a> {
     pub fn new(file: &'a ast::SourceFile, res: &'a Resolution, types: &'a TypeckResults) -> Self {
+        let mut adts = AdtTable::new(&file.items, res);
+        adts.add_projections(types);
         Context {
             res,
             types,
             consts: collect_consts(&file.items, res),
-            adts: AdtTable::new(&file.items, res),
+            adts,
             closures: collect_closures(&file.items),
             library: None,
             traits: collect_traits(&file.items, res),
@@ -99,6 +101,7 @@ impl<'a> Context<'a> {
         adts.collect(before, res);
         adts.collect(after, res);
         adts.extend(&library.adts);
+        adts.add_projections(types);
         let mut closures = collect_closures(before);
         closures.extend(collect_closures(after));
         Context {

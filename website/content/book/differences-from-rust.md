@@ -52,10 +52,9 @@ Lifetimes in signatures (written, or elided by Rust's rules) decide what a call'
 
 ## Iterators
 
-Iterators work as in Rust, with most adapters and consumers (see [Closures and iterators](/book/closures-and-iterators/)). Missing so far:
+Iterators work as in Rust, with the adapters and consumers (see [Closures and iterators](/book/closures-and-iterators/)), and their types have Rust's paths (`std::iter::Peekable<std::str::Chars<'a>>`, `std::slice::Iter<'_, T>`, `std::collections::hash_map::Keys`). One difference so far:
 
-- `IntoIterator`: `for` works on your own iterators and the standard collections, but `flat_map`, `flatten` and `from_iter` take iterators, so a `Vec` needs `.into_iter()` there.
-- `unzip`, `cycle`, `eq`/`ne` and `rposition`.
+- `Copied`, `Cloned`, `Map` and the adapters that take closures have one type parameter more than Rust's (`Copied<I, T>`). Name such an iterator as `impl Iterator<Item = T>` (or `Box<dyn Iterator<Item = T>>`), which works the same in both.
 
 ## Vec
 

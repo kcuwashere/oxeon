@@ -107,6 +107,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
         if let Ty::Assoc(..) = b {
             b = self.deep(&b);
         }
+        // `I::Item` while `I` is still to be inferred (`f(4, v.into_iter())`
+        // for `fn f<I: Iterator>(first: I::Item, rest: I)`): compared once
+        // `I` is known ([`Self::retry_deferred`]). A variable that may be
+        // anything is the associated type, as before.
+        let waiting = |t: &Ty| matches!(t, Ty::Assoc(base, _) if !base.is_known());
+        let open = |t: &Ty, vars: &[(VarKind, Option<Ty>)]| match t {
+            Ty::Infer(v) => vars[*v as usize].0 == VarKind::General,
+            Ty::Unknown | Ty::Never | Ty::Assoc(..) => true,
+            _ => false,
+        };
+        if (waiting(&a) && !open(&b, &self.vars)) || (waiting(&b) && !open(&a, &self.vars)) {
+            self.deferred.push((a, b, None));
+            return true;
+        }
         match (&a, &b) {
             (Ty::Unknown, _) | (_, Ty::Unknown) | (Ty::Never, _) | (_, Ty::Never) => true,
             (Ty::Infer(x), Ty::Infer(y)) => {

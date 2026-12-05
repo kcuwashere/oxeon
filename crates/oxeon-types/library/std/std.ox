@@ -1025,6 +1025,30 @@ pub mod std {
             pub fn make_contiguous(&mut self) -> &mut [T] {
                 self.items.as_mut_slice()
             }
+            /// Moves the first `n` values to the back.
+            pub fn rotate_left(&mut self, n: usize) {
+                self.items.rotate_left(n);
+            }
+            /// Moves the last `n` values to the front.
+            pub fn rotate_right(&mut self, n: usize) {
+                self.items.rotate_right(n);
+            }
+            /// Puts `value` at `index`, moving what follows back by one.
+            pub fn insert(&mut self, index: usize, value: T) {
+                self.items.insert(index, value);
+            }
+            /// Takes the value at `index`, if there is one.
+            pub fn remove(&mut self, index: usize) -> Option<T> {
+                if index < self.items.len() { Some(self.items.remove(index)) } else { None }
+            }
+            /// Moves all of `other`'s values to the back, leaving it empty.
+            pub fn append(&mut self, other: &mut VecDeque<T>) {
+                self.items.append(&mut other.items);
+            }
+            /// Takes out the values in `range`.
+            pub fn drain<R: crate::RangeBounds<usize>>(&mut self, range: R) -> crate::iter::IntoIter<T> {
+                self.items.drain(range)
+            }
             pub fn swap(&mut self, a: usize, b: usize) {
                 self.items.swap(a, b);
             }
@@ -1587,6 +1611,45 @@ pub mod std {
             }
             hash_mix(h, s.len() as u64)
         }
+
+        /// `HashMap`, with its entries and iterators, at Rust's path.
+        pub mod hash_map {
+            pub use super::{Entry, HashMap, IntoIter, Iter, IterMut, Keys, Values, ValuesMut};
+        }
+        /// `HashSet` and its iterators.
+        pub mod hash_set {
+            pub use super::HashSet;
+            pub use super::SetIntoIter as IntoIter;
+            /// `set.iter()`.
+            pub type Iter<'a, T> = super::Keys<'a, T, bool>;
+        }
+        /// `BTreeMap`, with its entries and iterators.
+        pub mod btree_map {
+            pub use super::BTreeMap;
+            pub use super::BTreeEntry as Entry;
+            pub use super::BTreeIter as Iter;
+            pub use super::BTreeKeys as Keys;
+            pub use super::BTreeValues as Values;
+            /// `map.into_iter()`.
+            pub type IntoIter<K, V> = crate::iter::IntoIter<(K, V)>;
+        }
+        /// `BTreeSet` and its iterators.
+        pub mod btree_set {
+            pub use super::BTreeSet;
+            pub use crate::iter::{IntoIter, Iter};
+        }
+        /// `VecDeque` and its iterators.
+        pub mod vec_deque {
+            pub use super::VecDeque;
+            pub use crate::iter::{IntoIter, Iter, IterMut};
+            /// `deque.drain(..)`.
+            pub type Drain<'a, T> = crate::iter::IntoIter<T>;
+        }
+        /// `BinaryHeap` and its iterator.
+        pub mod binary_heap {
+            pub use super::BinaryHeap;
+            pub use crate::iter::Iter;
+        }
     }
 
     /// `f32`'s constants: `std::f32::consts::PI`.
@@ -1680,15 +1743,30 @@ pub mod std {
     }
     pub mod option {
         pub use crate::Option;
+        /// `opt.iter()`: the value's reference, if there is one.
+        pub type Iter<'a, T> = crate::iter::OptionIter<&'a T>;
+        /// `opt.iter_mut()`.
+        pub type IterMut<'a, T> = crate::iter::OptionIter<&'a mut T>;
+        /// `opt.into_iter()`.
+        pub type IntoIter<T> = crate::iter::OptionIter<T>;
     }
     /// `Result`.
     pub mod result {
         pub use crate::Result;
     }
-    /// `Vec`, and the iterator `into_iter` gives.
+    /// `Vec`, and the iterators `into_iter` and `drain` give.
     pub mod vec {
         pub use crate::Vec;
         pub use crate::iter::IntoIter;
+        /// `v.drain(..)`: the elements taken out, by value.
+        pub type Drain<'a, T> = crate::iter::IntoIter<T>;
+    }
+    /// Slices' iterators: `v.iter()`, `v.iter_mut()`, `v.windows(n)`,
+    /// `v.chunks(n)`.
+    pub mod slice {
+        pub use crate::iter::{Chunks, Iter, IterMut, Windows};
+        /// `v.chunks_exact(n)`.
+        pub type ChunksExact<'a, T> = crate::iter::Chunks<'a, T>;
     }
     /// `String`.
     pub mod string {
@@ -1750,6 +1828,9 @@ pub mod std {
     /// Text: `FromStr` (what `parse` uses), and bytes checked as UTF-8.
     pub mod str {
         pub use crate::{FromStr, ParseBoolError, Utf8Error};
+        pub use crate::text::{Bytes, CharIndices, Chars, Lines, MatchIndices, Matches, Split, SplitN, SplitWhitespace};
+        /// `s.split_terminator(p)`.
+        pub type SplitTerminator<'a, P> = crate::text::Split<'a, P>;
         /// The bytes as text, if they're UTF-8.
         pub fn from_utf8(v: &[u8]) -> Result<&str, Utf8Error> {
             crate::__str_from_utf8(v)
@@ -1758,6 +1839,15 @@ pub mod std {
         pub mod pattern {
             pub use crate::Pattern;
         }
+    }
+    /// Characters: `char::from_u32` and `char::from_digit` as functions.
+    pub mod char {
+        /// The character with this code point, if it is one.
+        pub fn from_u32(i: u32) -> Option<char> { char::from_u32(i) }
+        /// The digit `num` in base `radix`, if it is one.
+        pub fn from_digit(num: u32, radix: u32) -> Option<char> { char::from_digit(num, radix) }
+        /// The largest code point.
+        pub const MAX: char = '\u{10FFFF}';
     }
     /// Numbers' parsing errors.
     pub mod num {

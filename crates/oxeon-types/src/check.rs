@@ -221,6 +221,25 @@ impl Ty {
         }
     }
 
+    /// Whether the type contains an associated type not yet resolved
+    /// (`I::Item`).
+    pub fn mentions_assoc(&self) -> bool {
+        match self {
+            Ty::Assoc(..) => true,
+            Ty::Tuple(ts)
+            | Ty::Adt(_, ts)
+            | Ty::Dyn(_, ts, _)
+            | Ty::Closure(_, ts)
+            | Ty::FnDef(_, ts) => ts.iter().any(Ty::mentions_assoc),
+            Ty::Query(items) => items.iter().any(|(_, t)| t.mentions_assoc()),
+            Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                t.mentions_assoc()
+            }
+            Ty::FnPtr(ps, r) => ps.iter().any(Ty::mentions_assoc) || r.mentions_assoc(),
+            _ => false,
+        }
+    }
+
     pub fn display(&self, res: &Resolution) -> String {
         match self {
             Ty::Int(i) => i.name().to_owned(),
@@ -622,6 +641,10 @@ pub struct TypeckResults {
     pub fn_returns: HashMap<DefId, Ty>,
     /// Impls' associated types, for [`TypeckResults::normalize`].
     pub assoc_values: Vec<AssocValue>,
+    /// The field types of structs and enum variants whose fields use
+    /// associated types (`peeked: Option<I::Item>`), by the struct's or
+    /// variant's definition, in terms of its generic parameters.
+    pub projected_fields: HashMap<DefId, Vec<Ty>>,
     /// Generic parameters bounded by `Copy`: their values are copied.
     pub copy_params: HashSet<DefId>,
     /// How many type parameters each trait has (`Sum<A>`: 1). A trait
@@ -666,6 +689,7 @@ pub fn check_with(file: &ast::SourceFile, res: &Resolution, own_len: Option<u32>
     let mut collect = Collect {
         tables: &mut tables,
         ctx: Vec::new(),
+        impl_self: Vec::new(),
     };
     collect.visit_file(file);
     tables.close_bounds();
@@ -693,6 +717,7 @@ fn check_bodies(
         all_checked: own_len.is_none(),
         ..TypeckResults::default()
     };
+    out.projected_fields = projected_fields(tables);
     find_opaque_returns(file, tables, own_len);
     let mut bodies = Bodies {
         tables,
@@ -709,6 +734,24 @@ fn check_bodies(
     }
     out.diagnostics.sort_by_key(|d| d.span.start);
     out
+}
+
+/// [`TypeckResults::projected_fields`].
+fn projected_fields(tables: &Tables) -> HashMap<DefId, Vec<Ty>> {
+    tables
+        .adts
+        .iter()
+        .filter_map(|(def, adt)| {
+            let generics: HashSet<DefId> = adt.generics.iter().copied().collect();
+            let lower = |t: &ast::Ty| tables.lower(t, &adt.owner, &generics);
+            let tys: Vec<Ty> = match &adt.fields {
+                Fields::Named(fields) => fields.iter().map(|(_, _, t)| lower(t)).collect(),
+                Fields::Tuple(tys) => tys.iter().map(lower).collect(),
+                Fields::Unit => return None,
+            };
+            tys.iter().any(Ty::mentions_assoc).then_some((*def, tys))
+        })
+        .collect()
 }
 
 /// Whether a function returns `impl Trait`.
@@ -804,6 +847,7 @@ pub struct CheckedLibrary {
     /// `type IntoIter: Iterator<Item = Self::Item>` in a trait: what the
     /// associated type's own associated type is, by both declarations.
     assoc_type_fixed: HashMap<(DefId, DefId), ast::Ty>,
+    assoc_root: HashMap<DefId, DefId>,
     adt_lifetimes: HashSet<DefId>,
     result_borrows: HashMap<DefId, Vec<bool>>,
     result_via: HashMap<DefId, Vec<Option<Vec<usize>>>>,
@@ -820,6 +864,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
     let mut collect = Collect {
         tables: &mut tables,
         ctx: Vec::new(),
+        impl_self: Vec::new(),
     };
     for item in items {
         collect.visit_item(item);
@@ -859,6 +904,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         proj_bounds: tables.proj_bounds.clone(),
         assoc_type_bounds: tables.assoc_type_bounds.clone(),
         assoc_type_fixed: tables.assoc_type_fixed.clone(),
+        assoc_root: tables.assoc_root.clone(),
         adt_lifetimes: tables.adt_lifetimes.clone(),
         result_borrows: tables.result_borrows.clone(),
         result_via: tables.result_via.clone(),
@@ -924,6 +970,8 @@ impl Tables<'_> {
             .extend(lib.assoc_type_bounds.iter().map(|(k, v)| (*k, v.clone())));
         self.assoc_type_fixed
             .extend(lib.assoc_type_fixed.iter().map(|(k, v)| (*k, v.clone())));
+        self.assoc_root
+            .extend(lib.assoc_root.iter().map(|(k, v)| (*k, *v)));
         self.result_borrows
             .extend(lib.result_borrows.iter().map(|(k, v)| (*k, v.clone())));
         self.result_via
@@ -965,6 +1013,7 @@ pub fn check_on(
     let mut collect = Collect {
         tables: &mut tables,
         ctx: Vec::new(),
+        impl_self: Vec::new(),
     };
     for item in before {
         collect.visit_item(item);
@@ -1067,6 +1116,10 @@ struct Tables<'a> {
     /// `type IntoIter: Iterator<Item = Self::Item>` in a trait: what the
     /// associated type's own associated type is, by both declarations.
     assoc_type_fixed: HashMap<(DefId, DefId), ast::Ty>,
+    /// An associated type a trait declares again, though its supertrait
+    /// has it (`DoubleEndedIterator`'s `Item`): the supertrait's, which is
+    /// the same type.
+    assoc_root: HashMap<DefId, DefId>,
     /// `where I::Item: Named` as written, until the bounds on `I` are all
     /// known: (parameter, associated type's name, the trait if named, the
     /// bounds).
@@ -1141,6 +1194,9 @@ struct Tables<'a> {
 struct Collect<'t, 'a> {
     tables: &'t mut Tables<'a>,
     ctx: Vec<Ctx>,
+    /// The written type of each impl around (`Lexer<'a>`), for the
+    /// lifetimes `Self` has in its signatures.
+    impl_self: Vec<ast::Ty>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1205,6 +1261,10 @@ struct FnCx<'t, 'a> {
     /// What closures whose bodies never finish return: `()`, unless the
     /// rest of the function decides it.
     never_fallbacks: Vec<Ty>,
+    /// Types compared with an associated type of one still to be inferred
+    /// (`I::Item` before `I` is known): compared again once it is, and
+    /// where (from `coerce`), to report a mismatch.
+    deferred: Vec<(Ty, Ty, Option<Span>)>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,

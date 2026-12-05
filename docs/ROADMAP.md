@@ -49,6 +49,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Type checking: associated types (`type Item;`, `Self::Item`, `T::Item`, `T: Trait<Item = U>` bounds inline or in `where`), resolved for each type when generic code is instantiated
 - [x] Traits and impls, generic functions and types (monomorphized)
 - [x] Associated types
+- [x] Associated types in structs and enums (`struct Peekable<I: Iterator> { peeked: Option<Option<I::Item>> }`), in parameters before the one that decides them (`fn f<I: Iterator>(first: I::Item, rest: I)`), and a subtrait's `Item` the same as its supertrait's; `-> Self` in a generic impl compiled
 - [x] MIR construction: a control-flow graph per function, built from the typed AST; `oxeon mir` prints it
 - [x] Borrow checker on the MIR: moves (with partial moves and `Copy` types), mutability (`mut`, `&` references), borrow conflicts with non-lexical lifetimes and two-phase borrows, returning references to locals; errors as you type
 - [x] Lifetimes in signatures at calls: a result borrows what its signature's lifetimes (written or elided) say; a borrow can't outlive its variable (E0597); `let x;` initialized by its first assignment, E0381 before
@@ -332,6 +333,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `as` casts to a `dyn` type (`&p as &dyn Shape`, `Box::new(p) as Box<dyn Shape>`), as the coercion they write
 - [x] Trait methods by path through a type (`P::clone(&p)` with `#[derive(Clone)]`, `String::clone`, `u8::eq`, `Option::<u8>::eq`, `u64::cmp(&5, &x)`) and with the trait's argument written (`Into::<u64>::into(x)`, `TryInto::<u8>::try_into(x)`, `AsRef::<str>::as_ref(&s)`, whose result was unknown, so a borrowed temporary looked used after its statement)
 - [x] The OS layer left out of completions in mods, from the compiler's list of what mods are refused: `std::` in a mod doesn't offer `fs`, `env`, `net`, `thread` or `process`, nor `path.exists()` after a dot
+- [x] Iterator types at Rust's paths (`std::str::Chars`, `std::slice::Iter`, `std::collections::hash_map::Keys`, `btree_map::Entry`, ...) and `Peekable<I>` with Rust's one parameter (`next_if`, `next_if_eq`, `peek_mut`); `VecDeque`'s `rotate_*`, `insert`, `remove`, `append` and `drain`
+- [ ] `Copied`, `Cloned`, `Map` and the closure adapters with Rust's parameters (`Copied<I>`, not `Copied<I, T>`): an impl's parameter decided by a bound (`I: Iterator<Item = &'a T>`)
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)

@@ -128,6 +128,8 @@ pub fn sources() -> u32 {
 
 Inside generic code, `S::Item` is a type of its own: without a bound fixing it, using it as a `u32` is an error, as in Rust. Bounds can also go in a `where` clause, and a bound may name a parameter declared after it (`impl<F: Fn(i32) -> B, B>`).
 
+Structs and enums can hold associated types, as Rust's `Peekable` does: `struct Peek<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }`, or `enum Step<I: Iterator> { One(I::Item), Rest(I) }`. A parameter typed by one may come before the parameter that decides it: `fn prepend<I: Iterator>(first: I::Item, rest: I)` called as `prepend(4, v.into_iter())` takes `first`'s type from `rest`'s.
+
 ## Operators
 
 Operators on your own types come from the `std::ops` traits: `Add`, `Sub`, `Mul`, `Div`, `Rem`, `Neg`, `Not`, the bit operators and the `*Assign` forms. The impl is chosen by both operand types, so `Mul<f32>` and `Mul<Vec2>` can live side by side.

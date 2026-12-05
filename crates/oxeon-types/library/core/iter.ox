@@ -116,7 +116,7 @@ pub trait Iterator {
     fn fuse(self) -> iter::Fuse<Self> {
         iter::Fuse { iter: self, done: false }
     }
-    fn peekable(self) -> iter::Peekable<Self, Self::Item> {
+    fn peekable(self) -> iter::Peekable<Self> {
         iter::Peekable { iter: self, peeked: None }
     }
 
@@ -1095,11 +1095,13 @@ pub mod iter {
         }
     }
 
-    pub struct Peekable<I, T> { pub iter: I, pub peeked: Option<Option<T>> }
+    /// An iterator whose next value can be looked at without taking it:
+    /// `it.peekable()`.
+    pub struct Peekable<I: Iterator> { pub iter: I, pub peeked: Option<Option<I::Item>> }
     /// From the back; a value peeked at the front comes last.
-    impl<I: DoubleEndedIterator<Item = T>, T> DoubleEndedIterator for Peekable<I, T> {
-        type Item = T;
-        fn next_back(&mut self) -> Option<T> {
+    impl<I: DoubleEndedIterator> DoubleEndedIterator for Peekable<I> {
+        type Item = I::Item;
+        fn next_back(&mut self) -> Option<I::Item> {
             match &self.peeked {
                 Some(None) => None,
                 Some(Some(_)) => match self.iter.next_back() {
@@ -1113,18 +1115,18 @@ pub mod iter {
             }
         }
     }
-    impl<I: Iterator<Item = T>, T> Iterator for Peekable<I, T> {
-        type Item = T;
-        fn next(&mut self) -> Option<T> {
+    impl<I: Iterator> Iterator for Peekable<I> {
+        type Item = I::Item;
+        fn next(&mut self) -> Option<I::Item> {
             match self.peeked.take() {
                 Some(v) => v,
                 None => self.iter.next(),
             }
         }
     }
-    impl<I: Iterator<Item = T>, T> Peekable<I, T> {
+    impl<I: Iterator> Peekable<I> {
         /// The next value, without taking it.
-        pub fn peek(&mut self) -> Option<&T> {
+        pub fn peek(&mut self) -> Option<&I::Item> {
             if self.peeked.is_none() {
                 self.peeked = Some(self.iter.next());
             }
@@ -1132,6 +1134,44 @@ pub mod iter {
                 Some(Some(v)) => Some(v),
                 _ => None,
             }
+        }
+        /// The next value, without taking it, to change.
+        pub fn peek_mut(&mut self) -> Option<&mut I::Item> {
+            if self.peeked.is_none() {
+                self.peeked = Some(self.iter.next());
+            }
+            match &mut self.peeked {
+                Some(Some(v)) => Some(v),
+                _ => None,
+            }
+        }
+        /// The next value, taken only if `f` says so.
+        pub fn next_if<F: FnOnce(&I::Item) -> bool>(&mut self, f: F) -> Option<I::Item> {
+            let next = match self.peeked.take() {
+                Some(v) => v,
+                None => self.iter.next(),
+            };
+            match next {
+                Some(v) => {
+                    if f(&v) {
+                        Some(v)
+                    } else {
+                        self.peeked = Some(Some(v));
+                        None
+                    }
+                }
+                None => {
+                    self.peeked = Some(None);
+                    None
+                }
+            }
+        }
+        /// The next value, taken only if it's `expected`.
+        pub fn next_if_eq(&mut self, expected: &I::Item) -> Option<I::Item>
+        where
+            I::Item: PartialEq,
+        {
+            self.next_if(|next| next == expected)
         }
     }
 
