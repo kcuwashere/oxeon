@@ -220,6 +220,44 @@ fn files_in_the_granted_directories() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// `fs::write` of a byte string or an array (Rust's `AsRef<[u8]>` for
+/// arrays), and names as text with `to_string_lossy`. As rustc's build
+/// prints.
+#[test]
+fn byte_strings_and_names_as_text() {
+    let d = std::env::temp_dir().join(format!("oxeon-os-bytes-{}", std::process::id()));
+    std::fs::create_dir_all(d.join("out")).unwrap();
+    std::fs::write(d.join("bytes.ox"), BYTES).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .args(["run", "--fs-write", "out"])
+        .arg(d.join("bytes.ox"))
+        .current_dir(&d)
+        .output()
+        .expect("oxeon runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "[97, 98, 0, 99] [1, 2, 3] [\"b.bin\", \"c.bin\"] out/c.bin\n"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
+const BYTES: &str = r#"use std::fs;
+fn main() {
+    fs::write("out/b.bin", b"ab\x00c").unwrap();
+    let arr = [1u8, 2, 3];
+    fs::write("out/c.bin", &arr).unwrap();
+    let mut names: Vec<String> = fs::read_dir("out")
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    let path = std::path::Path::new("out/c.bin");
+    println!("{:?} {:?} {:?} {}", fs::read("out/b.bin").unwrap(), fs::read(path).unwrap(), names, path.to_string_lossy());
+}
+"#;
+
 /// Calls into the operating system again and again, each kind more times
 /// than 4 MiB could hold if it kept its buffers.
 const BUSY: &str = r#"use std::io::Write;

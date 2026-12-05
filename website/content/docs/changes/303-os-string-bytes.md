@@ -1,0 +1,2 @@
+- `to_string_lossy` on `OsStr`, `OsString` and `Path` (`entry.file_name().to_string_lossy()`), giving a `String`.
+- `fs::write(path, b"..")` and `fs::write(path, &array)`: an array or byte string given where a library function's bound is met by a slice (Rust's `AsRef<[u8]>` for arrays) is that slice. It didn't compile.

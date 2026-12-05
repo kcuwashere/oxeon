@@ -180,7 +180,7 @@ For programs with the `clock` capability: `std::time::Instant` (`now`, `elapsed`
 
 ## Files
 
-For programs, with directories granted in `[sandbox]` (see [Runtime capabilities](/docs/latest/capabilities/)): `std::fs::read_to_string`, `read`, `write` (text or bytes), `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, `metadata` (`is_file`, `is_dir`, `len`) and `exists`; `File::open`, `File::create` and `OpenOptions` (`read`, `write`, `append`, `create`, `truncate`), with `Read`, `Write` and `BufRead`; `io::BufReader` and `BufWriter`. Paths are text (`&str` or `String`): there's no `std::path` yet, nor `read_dir`.
+For programs, with directories granted in `[sandbox]` (see [Runtime capabilities](/docs/latest/capabilities/)): `std::fs::read_to_string`, `read`, `write` (text, or bytes: a `Vec<u8>`, a slice, an array or a byte string, `fs::write(path, b"..")`), `create_dir`, `create_dir_all`, `remove_file`, `remove_dir`, `rename`, `read_dir`, `metadata` (`is_file`, `is_dir`, `len`) and `exists`; `File::open`, `File::create` and `OpenOptions` (`read`, `write`, `append`, `create`, `truncate`), with `Read`, `Write` and `BufRead`; `io::BufReader` and `BufWriter`. Paths are `&str`, `String`, `Path` or `PathBuf`. Names (`OsStr`, `OsString`, `Path`) have `to_str` and `to_string_lossy`, which gives a `String` where Rust's gives a `Cow<str>` (its `to_string()` and `into_owned()` work the same).
 
 ## Rc, Cell and RefCell
 
