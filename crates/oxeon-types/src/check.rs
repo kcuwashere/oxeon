@@ -597,6 +597,9 @@ pub struct TypeckResults {
     /// `a.each_ref()`, `a.each_mut()` and `std::array::from_fn(f)`, which
     /// the compiler builds (the array's length is the type checker's).
     pub array_fns: HashMap<Span, ArrayFn>,
+    /// Each `static`'s declared type, which its initializer is coerced to
+    /// (`static B: &[u8] = b"ab";` holds a slice, not the `&[u8; 2]`).
+    pub static_types: HashMap<DefId, Ty>,
     /// `Vec::from(array)` and `array.into()`, by the call's span: a `Vec`
     /// of the array's elements, moved.
     pub array_into_vec: HashSet<Span>,

@@ -108,6 +108,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             return Ty::Bool;
         }
+        // `include_str!` and `include_bytes!` that the loader didn't expand
+        // (in an editor's view of a file): what they'd be.
+        match m.path.segments.last().map(|s| s.ident.name.as_str()) {
+            Some("include_str") => return Ty::Ref(false, Box::new(Ty::Str)),
+            Some("include_bytes") => {
+                return Ty::Ref(false, Box::new(Ty::Slice(Box::new(Ty::Int(IntTy::U8)))));
+            }
+            _ => {}
+        }
         let (Some(args), Some(vec)) = (&m.args, self.t.vec_def) else {
             return Ty::Unknown;
         };

@@ -147,6 +147,16 @@ fn main() {
 
 Errors point into the file they're about. A module whose file is missing is an error at its `mod name;`, naming the files it looked for.
 
+`include_str!("data/words.txt")` is a file's text, as a `&'static str`, and `include_bytes!("logo.png")` its bytes, as a `&'static [u8; N]`, both read when the program is compiled, so a built executable carries them. The path is relative to the file that names it, as in Rust. A file that can't be read is an error at the macro, and `include_str!` of a file that isn't UTF-8 is one too. They work in a package's files and in a program loaded from disk (`oxeon run file.ox`), not in a mod, which is compiled from its source alone.
+
+```oxeon,ignore
+static WORDS: &str = include_str!("data/words.txt");
+
+fn main() {
+    println!("{} words", WORDS.split_whitespace().count());
+}
+```
+
 ## A program and its library
 
 A package can have both `src/main.ox` and `src/lib.ox`. The program uses the library by the package's name, with `-` as `_`: in a package named `space-game`, that's `space_game::`.

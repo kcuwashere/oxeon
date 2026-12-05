@@ -11,6 +11,11 @@
 //! A [`SourceMap`] maps positions in that text back to files, so that
 //! diagnostics point into the file they're about.
 //!
+//! `include_str!("path")` and `include_bytes!("path")` are expanded here,
+//! where the files are: each becomes a literal of the file's contents
+//! (a raw string, or a byte string), the path being relative to the file
+//! that names it, as in Rust.
+//!
 //! ```ignore
 //! let program = load(&[Crate::new("game", "src/main.ox")], &Disk);
 //! match compile_program(&program, "") {
@@ -39,6 +44,10 @@ pub const CRATE_ATTR: &str = "oxeon_crate";
 /// Reads source files: from disk, or with an editor's unsaved changes.
 pub trait Files {
     fn read(&self, path: &Path) -> Option<String>;
+    /// A file's bytes, for `include_bytes!`.
+    fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        self.read(path).map(String::into_bytes)
+    }
 }
 
 /// Files as they are on disk.
@@ -47,6 +56,9 @@ pub struct Disk;
 impl Files for Disk {
     fn read(&self, path: &Path) -> Option<String> {
         std::fs::read_to_string(path).ok()
+    }
+    fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
+        std::fs::read(path).ok()
     }
 }
 
@@ -343,9 +355,18 @@ impl<'f> Builder<'f> {
         let mut outlines = Vec::new();
         out_of_line(&parsed.file.items, dir, &mut outlines);
         outlines.sort_by_key(|o| o.semi);
+        let mut finder = FindIncludes {
+            text,
+            found: Vec::new(),
+        };
+        oxeon_syntax::visit::Visitor::visit_file(&mut finder, &parsed.file);
+        let mut includes = finder.found;
+        includes.sort_by_key(|i| i.start);
+        let here = path.parent().unwrap_or(Path::new("")).to_owned();
+        let includes = (includes, here);
         let mut copied = 0usize;
         for o in outlines {
-            self.copy(file, text, copied, o.semi);
+            self.copy_with(file, text, copied, o.semi, &includes);
             copied = o.semi + 1;
             let candidates = [
                 o.dir.join(format!("{}.ox", o.name)),
@@ -395,8 +416,70 @@ impl<'f> Builder<'f> {
                 }
             }
         }
-        self.copy(file, text, copied, text.len());
+        self.copy_with(file, text, copied, text.len(), &includes);
         stack.pop();
+    }
+
+    /// [`Builder::copy`], with each of `includes` in that part of the text
+    /// (`include_str!("path")`, found in `text` and relative to the
+    /// directory given) replaced by the file's contents.
+    fn copy_with(
+        &mut self,
+        file: usize,
+        text: &str,
+        from: usize,
+        to: usize,
+        includes: &(Vec<Include>, PathBuf),
+    ) {
+        let (list, dir) = includes;
+        let mut at = from;
+        for inc in list.iter().filter(|i| from <= i.start && i.end <= to) {
+            self.copy(file, text, at, inc.start);
+            // The macro's place in the program (the literal takes it, padded
+            // to at least its length, so that it maps back onto the macro).
+            let len = inc.end - inc.start;
+            let start = self.text.len() as u32;
+            let span = Span::new(start, start + len as u32);
+            let path = normalized(&dir.join(&inc.path));
+            let mut literal = if inc.bytes {
+                match self.files.read_bytes(&path) {
+                    Some(bytes) => byte_string(&bytes),
+                    None => {
+                        self.errors.push(couldnt_read(&path, span));
+                        "b\"\"".to_owned()
+                    }
+                }
+            } else {
+                match self.files.read(&path) {
+                    Some(text) => raw_string(&text),
+                    None => {
+                        // (Unreadable, or not UTF-8.)
+                        let d = match self.files.read_bytes(&path) {
+                            Some(_) => Diagnostic::error(
+                                format!("`{}` wasn't a utf-8 file", shown(&path).display()),
+                                span,
+                            )
+                            .with_help("read it with `include_bytes!`"),
+                            None => couldnt_read(&path, span),
+                        };
+                        self.errors.push(d);
+                        "\"\"".to_owned()
+                    }
+                }
+            };
+            while literal.len() < len {
+                literal.push(' ');
+            }
+            self.map.segments.push(Segment {
+                start,
+                len: len as u32,
+                file,
+                file_start: inc.start as u32,
+            });
+            self.text.push_str(&literal);
+            at = inc.end;
+        }
+        self.copy(file, text, at, to);
     }
 
     /// [`Builder::file`] for [`Layout::Contiguous`].
@@ -492,6 +575,118 @@ impl<'f> Builder<'f> {
             file_start: from as u32,
         });
         self.text.push_str(&text[from..to]);
+    }
+}
+
+/// An `include_str!("path")` or `include_bytes!("path")` in a file: where
+/// it is, and its path as written.
+struct Include {
+    start: usize,
+    end: usize,
+    bytes: bool,
+    path: String,
+}
+
+/// Finds the [`Include`]s in a file's text.
+struct FindIncludes<'t> {
+    text: &'t str,
+    found: Vec<Include>,
+}
+
+impl oxeon_syntax::visit::Visitor for FindIncludes<'_> {
+    fn visit_macro_call(&mut self, m: &oxeon_syntax::ast::MacroCall) {
+        let name = m.path.segments.last().map(|s| s.ident.name.as_str());
+        if let Some(name @ ("include_str" | "include_bytes")) = name
+            && let Some(inner) = self
+                .text
+                .get(m.body.span.start as usize + 1..(m.body.span.end as usize).saturating_sub(1))
+            && let Some(path) = string_literal(inner.trim())
+        {
+            self.found.push(Include {
+                start: m.span.start as usize,
+                end: m.span.end as usize,
+                bytes: name == "include_bytes",
+                path,
+            });
+        }
+        oxeon_syntax::visit::walk_macro_call(self, m);
+    }
+}
+
+/// The text of a plain string literal (`"data/words.txt"`), with its
+/// escapes (`\\`, `\"`).
+fn string_literal(s: &str) -> Option<String> {
+    let inner = s.strip_prefix('"')?.strip_suffix('"')?;
+    let mut out = String::new();
+    let mut chars = inner.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next()? {
+                c @ ('\\' | '"' | '\'') => out.push(c),
+                'n' => out.push('\n'),
+                't' => out.push('\t'),
+                _ => return None,
+            },
+            '"' => return None,
+            c => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// `text` as a raw string literal: `r#"..."#`, with enough `#`s.
+fn raw_string(text: &str) -> String {
+    let mut hashes = 1;
+    while text.contains(&format!("\"{}", "#".repeat(hashes))) {
+        hashes += 1;
+    }
+    let h = "#".repeat(hashes);
+    format!("r{h}\"{text}\"{h}")
+}
+
+/// `bytes` as a byte string literal: `b"..."`.
+fn byte_string(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() + 3);
+    out.push_str("b\"");
+    for &b in bytes {
+        match b {
+            b'"' | b'\\' => out.push_str(&format!("\\x{b:02x}")),
+            0x20..=0x7e => out.push(b as char),
+            _ => out.push_str(&format!("\\x{b:02x}")),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn couldnt_read(path: &Path, span: Span) -> Diagnostic {
+    Diagnostic::error(format!("couldn't read `{}`", shown(path).display()), span)
+}
+
+/// `path` with its `.` and `..` worked out (`src/sub/../data/a.txt` is
+/// `src/data/a.txt`), so that files kept in memory are found by it too.
+fn normalized(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) =>
+            {
+                out.pop();
+            }
+            c => out.push(c.as_os_str()),
+        }
+    }
+    out
+}
+
+/// `path` as rustc shows it: from the working directory, when it's in it.
+fn shown(path: &Path) -> &Path {
+    match std::env::current_dir() {
+        Ok(cwd) => path.strip_prefix(&cwd).unwrap_or(path),
+        Err(_) => path,
     }
 }
 

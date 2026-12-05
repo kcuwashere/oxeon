@@ -26,7 +26,14 @@ impl Visitor for Bodies<'_, '_> {
                 self.ctx.pop();
             }
             ast::ItemKind::Const(c) => self.check_const(&c.ty, c.value.as_ref()),
-            ast::ItemKind::Static(s) => self.check_const(&s.ty, s.value.as_ref()),
+            ast::ItemKind::Static(s) => {
+                if let Some(def) = self.tables.named(&s.name) {
+                    let self_ty = self.ctx.last().map_or(Ty::Unknown, |c| c.self_ty.clone());
+                    let ty = self.tables.lower(&s.ty, &self_ty, &HashSet::default());
+                    self.out.static_types.insert(def, ty);
+                }
+                self.check_const(&s.ty, s.value.as_ref());
+            }
             _ => visit::walk_item(self, item),
         }
     }

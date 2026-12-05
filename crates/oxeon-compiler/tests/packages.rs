@@ -163,6 +163,60 @@ fn unknown_crates_in_use_are_errors_but_std_and_rand_are_known() {
     assert_eq!(shown, ["src/main.ox: unresolved import `nowhere::thing`"]);
 }
 
+/// `include_str!` and `include_bytes!`: the file's contents, its path
+/// relative to the file that names it (`..` too), in a `const`, a
+/// `static` of a slice and an expression. A file that can't be read is an
+/// error at the macro.
+#[test]
+fn files_are_included() {
+    let fs = mem(&[
+        (
+            "src/main.ox",
+            "mod sub;
+             const WORDS: &str = include_str!(\"data/words.txt\");
+             static BYTES: &[u8] = include_bytes!(\"data/words.txt\");
+             pub fn answer() -> i32 {
+                 let quoted: &[u8; 4] = include_bytes!(\"data/q.txt\");
+                 WORDS.lines().count() as i32 * 1000 + BYTES.len() as i32 * 10 + sub::inner::first() + quoted[1] as i32 * 100_000
+             }
+",
+        ),
+        ("src/sub/mod.ox", "pub mod inner;\n"),
+        (
+            "src/sub/inner.ox",
+            "pub fn first() -> i32 {
+    include_str!(\"../data/words.txt\").len() as i32 % 7
+}
+",
+        ),
+        ("src/data/words.txt", "one\ntwo \"#\nthree\n"),
+        ("src/data/q.txt", "a\"\\b"),
+    ]);
+    let program = load_file(Path::new("src/main.ox"), &fs);
+    // 3 lines, 17 bytes, 17 % 7 = 3, and `"` is 34.
+    assert_eq!(
+        run(&program, "answer"),
+        3 * 1000 + 17 * 10 + 3 + 34 * 100_000
+    );
+
+    let fs = mem(&[(
+        "src/main.ox",
+        "pub fn answer() -> i32 {
+    include_str!(\"missing.txt\").len() as i32
+}
+",
+    )]);
+    let program = load_file(Path::new("src/main.ox"), &fs);
+    let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
+        panic!("compiled");
+    };
+    let (file, d) = program.map.locate(&errors[0]);
+    // (With the platform's separator, as rustc shows it.)
+    let path = Path::new("src").join("missing.txt");
+    assert_eq!(d.message, format!("couldn't read `{}`", path.display()));
+    assert_eq!(&file.text[d.span.range()], "include_str!(\"missing.txt\")");
+}
+
 #[test]
 fn errors_point_into_their_file() {
     let fs = mem(&[

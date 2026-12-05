@@ -1346,6 +1346,13 @@ impl Builder<'_> {
             ExprKind::MacroCall(ast::MacroCall {
                 args: Some(args), ..
             }) => self.vec_macro(e, args),
+            ExprKind::MacroCall(m)
+                if m.path.segments.last().is_some_and(|s| {
+                    matches!(s.ident.name.as_str(), "include_str" | "include_bytes")
+                }) =>
+            {
+                Err("includes a file, which only a program loaded from its files can".to_owned())
+            }
             ExprKind::MacroCall(m) => Err(format!(
                 "calls the macro `{}!`",
                 m.path.segments.last().map_or("", |s| s.ident.name.as_str())

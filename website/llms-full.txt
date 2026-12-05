@@ -568,6 +568,16 @@ fn main() {
 
 Errors point into the file they're about. A module whose file is missing is an error at its `mod name;`, naming the files it looked for.
 
+`include_str!("data/words.txt")` is a file's text, as a `&'static str`, and `include_bytes!("logo.png")` its bytes, as a `&'static [u8; N]`, both read when the program is compiled, so a built executable carries them. The path is relative to the file that names it, as in Rust. A file that can't be read is an error at the macro, and `include_str!` of a file that isn't UTF-8 is one too. They work in a package's files and in a program loaded from disk (`oxeon run file.ox`), not in a mod, which is compiled from its source alone.
+
+```rust
+static WORDS: &str = include_str!("data/words.txt");
+
+fn main() {
+    println!("{} words", WORDS.split_whitespace().count());
+}
+```
+
 ### A program and its library
 
 A package can have both `src/main.ox` and `src/lib.ox`. The program uses the library by the package's name, with `-` as `_`: in a package named `space-game`, that's `space_game::`.
@@ -715,7 +725,7 @@ let found = loop {
 
 ### Macros
 
-The built-in macros are `vec![..]`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!`, `eprintln!`) and `panic!` (with `unreachable!`, `todo!` and `unimplemented!`). Writing your own with `macro_rules!` is planned: such files parse, but the macros aren't expanded yet.
+The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `print!`, `println!`, `eprint!`, `eprintln!`), `assert!`, `assert_eq!` and `assert_ne!`, `matches!`, `panic!` (with `unreachable!`, `todo!` and `unimplemented!`), and, in a package, `include_str!` and `include_bytes!` (see [Packages](https://oxeon.dev/docs/latest/packages/#modules-in-files)). Writing your own with `macro_rules!` is planned: such files parse, but the macros aren't expanded yet.
 
 ### Formatting
 
@@ -2773,6 +2783,8 @@ Merged, not yet released:
 - `to_string_lossy` on `OsStr`, `OsString` and `Path` (`entry.file_name().to_string_lossy()`), giving a `String`.
 - `fs::write(path, b"..")` and `fs::write(path, &array)`: an array or byte string given where a library function's bound is met by a slice (Rust's `AsRef<[u8]>` for arrays) is that slice. It didn't compile.
 - Large values that need dropping (holding a `String`, a `Vec`, or with a `Drop` impl) share their room in the frame when they're not alive at the same time, as other values do. Each is alive wherever its drop flag may be set, so a panic's cleanup still finds what it drops. A function with eight 300 KB structs holding a `String`, used one at a time, takes 300 KB of the stack instead of 2.4 MB (it overflowed).
+- `include_str!` and `include_bytes!` in a package's files (and a program loaded from disk): a file's text as a `&'static str`, its bytes as a `&'static [u8; N]`, read when the program is compiled, from a path relative to the file that names it. A missing file, or `include_str!` of one that isn't UTF-8, is an error at the macro.
+- A `static` of a slice (`static B: &[u8] = b"ab";`, `static N: &[u8] = &[1, 2];`) didn't compile.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
