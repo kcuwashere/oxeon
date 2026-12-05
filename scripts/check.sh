@@ -56,6 +56,10 @@ if [ "${1:-}" != "fast" ]; then
     fi
     step "website" python3 scripts/build-website.py
     step "website versions" python3 scripts/check-website-versions.py
+    # As CI's website-versions job does: the pages must minify.
+    site=$(mktemp -d)
+    step "website minify" python3 scripts/minify-website.py "$site"
+    rm -rf "$site"
     if [ -n "$(git status --porcelain website)" ]; then
         echo "note  the website changed: commit it"
     fi

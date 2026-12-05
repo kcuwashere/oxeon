@@ -881,6 +881,17 @@ mod tests {
         );
     }
 
+    /// A chain whose root is broken over lines, ending in its closing
+    /// brackets at the chain's indent (`App.insert_resource(S {\n ..\n})`),
+    /// goes on at that indent (`.add_systems(..)`), as rustfmt has it.
+    #[test]
+    fn chains_after_a_broken_root() {
+        check(
+            "fn main() {\n    let app = App.insert_resource(Settings { width: 1280, height: 720, title: String::from(\"a long window title here\"), fullscreen: false }).add_systems(1, 2).run();\n    app.commands().spawn((Transform::from_xyz(1.0, 2.0, 3.0), Sprite::from_color(Color::srgb(1.0, 0.0, 0.0), Vec2::new(10.0, 10.0)))).insert(Marker).id();\n    let total: i32 = values.iter().map(|v| { let doubled = v * 2; doubled + 1 }).filter(|v| *v > 3).sum();\n    foo(bar(1, 2), [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]).len();\n}\n",
+            "fn main() {\n    let app = App\n        .insert_resource(Settings {\n            width: 1280,\n            height: 720,\n            title: String::from(\"a long window title here\"),\n            fullscreen: false,\n        })\n        .add_systems(1, 2)\n        .run();\n    app.commands()\n        .spawn((\n            Transform::from_xyz(1.0, 2.0, 3.0),\n            Sprite::from_color(Color::srgb(1.0, 0.0, 0.0), Vec2::new(10.0, 10.0)),\n        ))\n        .insert(Marker)\n        .id();\n    let total: i32 = values\n        .iter()\n        .map(|v| {\n            let doubled = v * 2;\n            doubled + 1\n        })\n        .filter(|v| *v > 3)\n        .sum();\n    foo(\n        bar(1, 2),\n        [\n            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,\n            25, 26,\n        ],\n    )\n    .len();\n}\n",
+        );
+    }
+
     /// Format-like macros whose arguments don't fit on one line: the
     /// arguments before the format string on one line, the format string,
     /// then the rest on one line, as rustfmt does.
