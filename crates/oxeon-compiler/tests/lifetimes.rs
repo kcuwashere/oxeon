@@ -290,3 +290,38 @@ fn main() {
         "[1, 2] [2, 3] [3]\n[1, 7, 3, 4] hel [\"\", \"o\"]\n"
     );
 }
+
+/// A format string's arguments are borrowed together until the text is
+/// made, as Rust's `format_args!` holds them: a later argument can't
+/// borrow what an earlier one borrows (E0499, E0502), and arguments that
+/// don't conflict still compile.
+#[test]
+fn format_arguments_are_borrowed_together() {
+    let conflicts = [
+        "let mut it = vec![1, 2].into_iter().peekable(); println!(\"{:?} {:?}\", it.peek(), it.next());",
+        "let mut v = vec![1, 2, 3]; let first = &v[0]; println!(\"{} {:?}\", first, v.pop());",
+        "let mut v = vec![1, 2, 3]; let r = &mut v; println!(\"{:?} {}\", r, v.len());",
+        "let mut v = vec![1, 2, 3]; let s = format!(\"{:?} {:?}\", v.first(), v.pop()); println!(\"{s}\");",
+    ];
+    for body in conflicts {
+        let src = format!("fn main() {{ {body} }}");
+        let errs = errors(&src);
+        assert!(
+            errs.iter()
+                .any(|e| e.contains("borrow") || e.contains("borrowed")),
+            "{body}: {errs:#?}"
+        );
+    }
+    let out = run(r#"
+fn main() {
+    let mut it = vec![1, 2, 3].into_iter();
+    println!("{} {}", it.next().unwrap(), it.next().unwrap());
+    let mut v = vec![String::from("a")];
+    println!("{} {:?} {}", v.len(), v.first(), v[0]);
+    let r = &mut v;
+    r.push(String::from("b"));
+    println!("{:?} {}", v.pop(), v.len());
+}
+"#);
+    assert_eq!(out, "1 2\n1 Some(\"a\") a\nSome(\"b\") 1\n");
+}
