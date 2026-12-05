@@ -214,6 +214,14 @@ enum Command {
         #[arg(value_hint = clap::ValueHint::FilePath)]
         executable: PathBuf,
     },
+    /// Explain an error code: what's wrong, an example and how to fix it
+    ///
+    /// The codes are rustc's where the mistake is the same (`E0308`), and
+    /// the error index on oxeon.dev lists them all.
+    Explain {
+        /// The code, like `E0308` (or `0308`).
+        code: String,
+    },
     /// Run the package's tests, or a file's
     ///
     /// Compiles with the `#[cfg(test)]` items and runs each `#[test]`
@@ -330,6 +338,20 @@ fn oxeon() -> ExitCode {
             sandbox,
         } => return test_command(args, package.as_deref(), tests, sandbox),
         Command::Update { names } => return project::update(names),
+        Command::Explain { code } => {
+            return match oxeon_diagnostics::explanation(code) {
+                Some(text) => {
+                    print!("{text}");
+                    ExitCode::SUCCESS
+                }
+                None => {
+                    eprintln!(
+                        "error: `{code}` isn't a code oxeon explains (codes look like `E0308`; the error index on oxeon.dev lists them)"
+                    );
+                    ExitCode::FAILURE
+                }
+            };
+        }
         Command::Inspect { executable } => {
             return match oxeon_standalone::inspect(executable) {
                 Ok(inspection) => {
@@ -850,6 +872,51 @@ fn print_summary(diagnostics: &[Diagnostic], unit: Option<&str>) {
     let Some((severity, text)) = oxeon_diagnostics::summary(diagnostics, unit) else {
         return;
     };
+    // Where the codes are explained, as rustc says it: after its own
+    // summary, before Cargo's.
+    let explained = explained_codes(diagnostics);
+    if unit.is_some() {
+        print_explained(&explained);
+    }
+    print_summary_line(severity, &text);
+    if unit.is_none() && !explained.is_empty() {
+        eprintln!();
+        print_explained(&explained);
+    }
+}
+
+/// The codes of `diagnostics`' errors that `oxeon explain` explains, in
+/// order, each once.
+fn explained_codes(diagnostics: &[Diagnostic]) -> Vec<&'static str> {
+    let mut codes: Vec<&'static str> = diagnostics
+        .iter()
+        .filter(|d| d.severity == Severity::Error)
+        .filter_map(|d| d.code)
+        .filter(|c| {
+            oxeon_diagnostics::is_rust_code(c) && oxeon_diagnostics::explanation(c).is_some()
+        })
+        .collect();
+    codes.sort_unstable();
+    codes.dedup();
+    codes
+}
+
+/// rustc's pointer to the codes' explanations.
+fn print_explained(codes: &[&str]) {
+    match codes {
+        [] => {}
+        [one] => eprintln!("For more information about this error, try `oxeon explain {one}`."),
+        [first, ..] => {
+            eprintln!(
+                "Some errors have detailed explanations: {}.",
+                codes.join(", ")
+            );
+            eprintln!("For more information about an error, try `oxeon explain {first}`.");
+        }
+    }
+}
+
+fn print_summary_line(severity: Severity, text: &str) {
     if use_color() {
         let color = if severity == Severity::Error {
             "1;31"

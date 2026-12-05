@@ -7,3 +7,5 @@ error[E0596]: cannot borrow `names` as mutable, as `names` isn't declared `mut`
   = help: declare it `mut names`
 
 error: aborting due to 1 previous error
+
+For more information about this error, try `oxeon explain E0596`.

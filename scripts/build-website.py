@@ -604,6 +604,21 @@ def unreleased_changes() -> str:
     return "\n".join(e for e in entries if e)
 
 
+def error_index() -> str:
+    """The error codes' explanations (crates/oxeon-diagnostics/errors/,
+    which `oxeon explain` prints), one section each: `## E0308` (linked as
+    `#e0308`), its title, then its text. Its examples are shown, not
+    compiled here: crates/oxeon-cli/tests/explain.rs checks them."""
+    out = []
+    for f in sorted((ROOT / "crates" / "oxeon-diagnostics" / "errors").glob("E*.md")):
+        text = f.read_text()
+        head, rest = text.split("\n", 1)
+        code, title = re.match(r"# (E\d{4}): (.*)", head).groups()
+        rest = re.sub(r"^```oxeon,(fail|program|ignore)$", "```oxeon,ignore", rest, flags=re.M)
+        out.append(f"## {code}\n\n**{title}**\n{rest.rstrip()}")
+    return "\n\n".join(out)
+
+
 def read_docs() -> list[dict]:
     """The pages in docs.toml order: slug, group, title, description, body."""
     index = tomllib.loads((CONTENT / "docs.toml").read_text())
@@ -618,6 +633,7 @@ def read_docs() -> list[dict]:
             body = re.sub(r"^> .*\n", "", text.split("\n", 1)[1], count=1, flags=re.M).strip()
             body = body.replace("{{std-coverage}}", std_coverage())
             body = body.replace("{{unreleased}}", unreleased_changes())
+            body = body.replace("{{error-index}}", error_index())
             pages.append({"slug": slug, "group": group["title"], "title": title,
                           "description": description, "body": body})
     return pages

@@ -39,4 +39,4 @@ pages = ["compiler-architecture"]
 
 [[group]]
 title = "Help"
-pages = ["errors-and-troubleshooting", "practical-examples", "changelog", "contributing"]
+pages = ["errors-and-troubleshooting", "error-index", "practical-examples", "changelog", "contributing"]
