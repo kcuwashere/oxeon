@@ -1383,7 +1383,7 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 
 ### Formatting and comparing
 
-- `impl fmt::Display for T` (with `use std::fmt;`) makes `{}`, `format!` and `t.to_string()` use your `fmt`, which writes with `write!(f, ..)`, `writeln!` or `f.write_str(..)` and returns `fmt::Result`. The `Formatter` has the placeholder's spec (`f.width()`, `f.precision()`, `f.fill()`, `f.align()`, `f.alternate()`), and `f.pad(text)` writes text padded and cut as `{:>8.3}` says, as Rust's does. `impl fmt::Debug` does the same for `{:?}`. `T: fmt::Display` bounds work in generic code.
+- `impl fmt::Display for T` (with `use std::fmt;`) makes `{}`, `format!` and `t.to_string()` use your `fmt`, which writes with `write!(f, ..)`, `writeln!` or `f.write_str(..)` and returns `fmt::Result`. The `Formatter` has the placeholder's spec (`f.width()`, `f.precision()`, `f.fill()`, `f.align()`, `f.alternate()`), and `f.pad(text)` writes text padded and cut as `{:>8.3}` says, as Rust's does. `impl fmt::Debug` does the same for `{:?}`. `T: fmt::Display` bounds work in generic code, where `t.to_string()` gives the text, as Rust's blanket `ToString` does.
 - `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call (and `impl PartialEq<U> for T`, `fn eq(&self, other: &U)`, what `t == u` calls, as `os_str == "txt"` does), and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field. Either way, `Ord` gives `max`, `min` and `clamp` (`p.max(q)`, `P::min(p, q)`, `v.clamp(lo, hi)`, which panics unless `lo <= hi`), as tuples, text, `Option`s and arrays have them.
 - `a.cmp(&b)` and `a.partial_cmp(&b)` work for numbers (floats have only `partial_cmp`), `bool`, `char`, text, tuples, `Vec`s, slices and types that derive or implement the traits. `std::cmp::Ordering` has `reverse`, `then`, `then_with` and `is_lt`-style tests; `std::cmp::max` and `min` pick one of two values.
 - These traits' methods can be called by path, as in Rust, through the trait or a type that has it: `Clone::clone(&v)`, `P::clone(&p)` (with `#[derive(Clone)]`), `String::clone(&s)`, `PartialEq::eq(&a, &b)` and `P::lt(&a, &b)` (the comparisons they are), `u64::cmp(&5, &x)` (the `5` is a `u64`), `Ord::max(a, b)`, and with the trait's argument written: `Into::<u64>::into(x)`, `TryInto::<u8>::try_into(x)`, `AsRef::<str>::as_ref(&s)`.
@@ -1443,7 +1443,7 @@ What's missing in each area, and the order it comes in, is in the [standard libr
 - `Option`: `is_some`, `is_none`, `is_some_and`, `is_none_or`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `map`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `xor`, `filter`, `zip`, `ok_or`, `ok_or_else`, `as_ref`, `as_mut`, `take`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `inspect`, `iter`, `iter_mut`, `into_iter` (and `for x in option`), `flatten`, `copied`, `cloned` and `transpose`.
 - `Result`: `is_ok`, `is_err`, `is_ok_and`, `is_err_and`, `unwrap`, `expect` (`message: {error:?}`, as Rust), `unwrap_err`, `expect_err`, `unwrap_or`, `unwrap_or_else`, `ok`, `err`, `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `as_ref`, `as_mut`, `inspect`, `inspect_err`, `iter`, `into_iter`, `copied`, `cloned` and `transpose`, and `unwrap_or_default` on both.
 
-The `?` operator converts errors with the function's error type's `From` impl.
+The `?` operator converts errors with the function's error type's `From` impl, in closures too (`.map(|p| { let n: i64 = p.parse()?; Ok(n) })` into a `Result<_, AppError>`).
 
 `From` and `Into`: `impl From<A> for B` gives `B::from(a)` and `a.into()` (where the type says it's a `B`), and `?` uses it for errors. Numbers convert as in Rust where nothing can be lost (`i64::from(1_i32)`, `f64::from(1.5_f32)`, `u32::from('a')`, `u8::from(true)`), and `String::from("..")` and `"..".into()` make a `String`. `Option`, `Box`, `Rc`, `Arc`, `Cell`, `RefCell`, `Mutex` and `RwLock` have Rust's `From<T>` (`let o: Option<u32> = 3.into()`, `Rc::from(s)`), and a generic impl of your own (`impl<T> From<T> for Wrap<T>`) works too: each gives only its own type, so `T: Into<i64>` still needs a `From<T> for i64`.
 
@@ -4302,6 +4302,9 @@ Merged, not yet released:
 - Struct update syntax: `Config { verbose: true, ..base }` fills the other fields from `base`, moving them out of it (or copying them), as in Rust. What's left of `base` stays usable, and a temporary base's unused fields are dropped (`..Default::default()`, `..make()`).
 - Labeled blocks: `'find: { .. break 'find value; .. }` leaves the block early with a value. An unlabeled `break` inside one is the enclosing loop's.
 - The Bevy plugin compiles a mod on a thread of its own with a 64 MiB stack, as the `oxeon` command does: on a game's main thread (1 MiB on Windows) a debug build could overflow it.
+- `?` in a closure converts the error through `From`, as in a function: `.map(|p| { let n: i64 = p.parse()?; Ok(n) }).collect::<Result<Vec<_>, AppError>>()` gives `AppError::Parse(..)`. It passed the `ParseIntError` on as it was, so the program read it as the wrong variant (`AppError::Neg(0)`).
+- `t.to_string()` on a generic `T: Display` (Rust's blanket `ToString`), which wasn't compiled.
+- `Box`'s `as_ref` and `as_mut` (`b.as_ref()` gives the `&dyn Trait` in a `Box<dyn Trait>`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

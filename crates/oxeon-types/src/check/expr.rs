@@ -518,6 +518,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         VarKind::General => {}
                     }
                 }
+                // `b.as_ref()` on a `Box<T>`: `Box`'s own methods come first,
+                // then `T`'s, as in Rust.
+                let mut boxed = self.deep(&recv);
+                while let Ty::Ref(_, inner) = boxed {
+                    boxed = *inner;
+                }
+                if let Ty::Box(_) = boxed
+                    && let Some(box_def) = self.t.res.lang(LangItem::Box)
+                    && let Some(m) = self.t.method(box_def, &method.name)
+                    && self
+                        .t
+                        .fns
+                        .get(&m)
+                        .is_some_and(|i| i.sig.self_param.is_some())
+                {
+                    self.member_refs.push(Reference {
+                        span: method.span,
+                        def: m,
+                    });
+                    return self.call(m, args, Some(&recv), e.span);
+                }
                 let base = self.deep(&recv).strip_refs().clone();
                 // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` /
                 // `&mut q`, and so does `reader.read()` on a message reader.
@@ -920,9 +941,18 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         base
                     }
                     // `p.to_string()` with `impl fmt::Display for P`.
+                    // A generic `T: Display` (`I::Item: Display`) likewise, as
+                    // Rust's `impl<T: Display> ToString for T`: the type it
+                    // is in each instance prints.
                     None if method.name == "to_string"
                         && args.is_empty()
-                        && fmt_method(&self.t.trait_impls, self.t.display_def, &base).is_some() =>
+                        && (fmt_method(&self.t.trait_impls, self.t.display_def, &base)
+                            .is_some()
+                            || (matches!(base, Ty::Param(_) | Ty::Assoc(..))
+                                && self
+                                    .t
+                                    .display_def
+                                    .is_some_and(|d| self.t.bounds_of(&base).contains(&d)))) =>
                     {
                         self.display_strings.push(e.span);
                         self.t

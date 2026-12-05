@@ -343,6 +343,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Unicode `char`s: `is_alphabetic`, `is_numeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` and `str`'s `to_uppercase`/`to_lowercase` from tables generated from Rust's own `char` (Unicode 18), `char::to_uppercase`/`to_lowercase` as iterators, `Chars::as_str`
 - [x] `HashMap`'s and `BTreeMap`'s `entry` as Rust's: `or_default`, `or_insert_with_key`, and `Entry::Occupied`/`Entry::Vacant` to match (`OccupiedEntry`, `VacantEntry`)
 - [x] Struct update syntax (`Config { verbose: true, ..base }`, fields moved out of `base` as in Rust) and labeled blocks (`'found: { .. break 'found v }`)
+- [x] `?` in a closure converting the error through `From` (it passed the error on unconverted, read as the wrong type), `to_string` on a generic `T: Display`, and `Box`'s `as_ref`/`as_mut`
+- [ ] Arrays as `IntoIterator` in generic code (`summarize([1, 2])` for `I: IntoIterator`), and `&[T; N]` as one (`v.extend(&[1, 2])`)
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)
