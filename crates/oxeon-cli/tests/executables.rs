@@ -548,6 +548,52 @@ fn a_panic_hook_shows_the_panic() {
     }
 }
 
+/// An executable's panic says how to see its backtrace, and with
+/// `RUST_BACKTRACE=1` shows it, as Rust's do: each function, innermost
+/// first, and where it is.
+#[test]
+fn a_panic_shows_its_backtrace_when_asked() {
+    let d = Fresh::new("backtrace");
+    let pkg = package(&d.0, "app", "", UNWIND, &[]);
+    let oxeon = PathBuf::from(env!("CARGO_BIN_EXE_oxeon"));
+    let built = output(Command::new(&oxeon).current_dir(&pkg).arg("build"));
+    assert!(
+        built.status.success(),
+        "{}",
+        String::from_utf8_lossy(&built.stderr)
+    );
+    let exe = pkg.join(format!("target/app{}", std::env::consts::EXE_SUFFIX));
+    let run = |backtrace: Option<&str>| {
+        let mut cmd = Command::new(&exe);
+        match backtrace {
+            Some(value) => cmd.env("RUST_BACKTRACE", value),
+            None => cmd.env_remove("RUST_BACKTRACE"),
+        };
+        let out = output(&mut cmd);
+        assert_eq!(out.status.code(), Some(101));
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+    // (With the platform's separator, as Rust shows a path.)
+    let file = Path::new("src").join("main.ox").display().to_string();
+    let at = format!(
+        "app: panicked at {file}:11:5: index out of bounds: the len is 0 but the index is 3\n"
+    );
+    for off in [None, Some("0")] {
+        assert_eq!(
+            run(off),
+            format!(
+                "{at}note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace\n"
+            )
+        );
+    }
+    assert_eq!(
+        run(Some("1")),
+        format!(
+            "{at}stack backtrace:\n   0: deeper\n             at {file}:11:5\n   1: main\n             at {file}:18:20\n"
+        )
+    );
+}
+
 const HOOKED: &str = r#"fn main() {
     std::panic::set_hook(Box::new(|info| {
         eprintln!("custom: {}", info.payload_as_str().unwrap_or("?"));

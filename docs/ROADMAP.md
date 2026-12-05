@@ -232,7 +232,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code (`crates/oxeon-diagnostics/errors/`, each example checked)
 - [x] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
 - [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` (`fetch`), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, and a chat server with a thread per client (`chat`), done; TLS for the HTTP client (`https://`), a terminal game and a Bevy game to come
-- [ ] Backtraces on panic (function names and lines), and DWARF for debugging
+- [x] Backtraces on panic with `RUST_BACKTRACE=1`: function names (the `name` section) and lines (`oxeon.lines`), in `oxeon run` and executables
+- [ ] Backtraces for caught panics (a joined thread's), as Rust's panic hook prints them, and DWARF for debugging
 - [ ] Host extensions: native capabilities from Rust crates, declared in WIT, linked into custom runners
 - [ ] The Bevy runner: whole Bevy games in Oxeon (`oxeon-game`, Bevy's types exposed)
 

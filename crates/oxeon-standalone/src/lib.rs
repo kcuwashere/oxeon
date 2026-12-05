@@ -345,6 +345,7 @@ pub fn run_frames(
         let calls = instance.take_host_calls();
         outcome(results, &calls, sites).map_err(|stop| match stop {
             Stop::Failed(m) => Stop::Failed(format!("frame {frame}: {m}")),
+            Stop::Panicked(m) => Stop::Panicked(format!("frame {frame}: {m}")),
             other => other,
         })?;
         ran.frames += 1;
@@ -751,7 +752,11 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
         Ok(extracted) => extracted,
         Err(message) => return Stop::Failed(message).report(&format!("{name}: "), 101),
     };
-    let rt = match Runtime::new(payload.config.clone()) {
+    let config = RuntimeConfig {
+        backtraces: backtraces_wanted(),
+        ..payload.config.clone()
+    };
+    let rt = match Runtime::new(config) {
         Ok(rt) => rt,
         Err(e) => return Stop::Failed(e.to_string()).report(&format!("{name}: "), 101),
     };
@@ -814,8 +819,11 @@ pub fn on_thread_failure(
 
 /// How a program's run ended, other than by returning.
 pub enum Stop {
-    /// It failed (a panic, running out of fuel, ...), or couldn't run.
+    /// It failed (running out of fuel, ...), or couldn't run.
     Failed(String),
+    /// It panicked: the panic's message, and its backtrace if the host
+    /// recorded one ([`backtraces_wanted`]).
+    Panicked(String),
     /// It called `std::process::exit(code)`.
     Exit(i32),
     /// Its `main` returned `Err`: the error's `Debug` text.
@@ -843,6 +851,16 @@ impl Stop {
                 eprintln!("{prefix}{message}");
                 ExitCode::from(failed)
             }
+            Stop::Panicked(message) => {
+                eprintln!("{prefix}{message}");
+                // How to see where it happened, as Rust's runtime says.
+                if !backtraces_wanted() {
+                    eprintln!(
+                        "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace"
+                    );
+                }
+                ExitCode::from(failed)
+            }
             Stop::Error(message) => {
                 eprintln!("Error: {message}");
                 ExitCode::from(1)
@@ -865,7 +883,17 @@ pub fn outcome(
         Err(e) if oxeon_runtime::HostCall::panic_hooked(calls) => {
             Err(Stop::Hooked(failure(&e, calls, sites)))
         }
-        Err(e) => Err(Stop::Failed(failure(&e, calls, sites))),
+        Err(e) => {
+            let message = failure(&e, calls, sites);
+            // (Dividing by zero and the like are panics too.)
+            let panicked = oxeon_runtime::HostCall::panic_in(calls).is_some()
+                || matches!(&e, oxeon_runtime::RuntimeError::Trap(m) if m.starts_with("attempt to"));
+            Err(if panicked {
+                Stop::Panicked(message)
+            } else {
+                Stop::Failed(message)
+            })
+        }
         Ok(values) => {
             // `main` returned `Err`.
             let error = oxeon_runtime::HostCall::panic_in(calls)
@@ -880,18 +908,31 @@ pub fn outcome(
     }
 }
 
-/// Why a call failed: its panic's message, if it panicked, or the trap.
+/// Why a call failed: its panic's message, if it panicked, or the trap;
+/// after a panic's, its backtrace, if the host recorded one.
 fn failure(
     error: &oxeon_runtime::RuntimeError,
     calls: &[oxeon_runtime::HostCall],
     sites: &[oxeon_syntax::format::Site],
 ) -> String {
-    oxeon_runtime::HostCall::panic_in(calls)
+    use oxeon_runtime::HostCall;
+    let mut message = HostCall::panic_in(calls)
         .and_then(|(site, args)| Some(((sites).get(site as usize)?, args)))
         .map_or_else(
             || error.to_string(),
             |(site, args)| oxeon_syntax::format::render(&site.pieces, args),
-        )
+        );
+    if let Some(backtrace) = HostCall::backtrace_in(calls) {
+        message.push('\n');
+        message.push_str(backtrace);
+    }
+    message
+}
+
+/// Whether panics show their backtraces: `RUST_BACKTRACE` is set, and not
+/// to `0`, as Rust's runtime decides.
+pub fn backtraces_wanted() -> bool {
+    std::env::var_os("RUST_BACKTRACE").is_some_and(|v| v != "0")
 }
 
 /// A message the function logged: `print!` and `println!` to stdout as

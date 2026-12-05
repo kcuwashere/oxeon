@@ -195,7 +195,7 @@ impl Runtime {
         Ok(LoadedModule {
             module,
             format_sites: std::sync::Arc::new(crate::format_sites(wasm)),
-            panic_prefixes: std::sync::Arc::new(crate::panic_prefixes(wasm)),
+            panics: std::sync::Arc::new(crate::Panics::read(wasm)),
         })
     }
 
@@ -319,7 +319,8 @@ impl Runtime {
                 .build(),
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
-            panic_prefixes: module.panic_prefixes.clone(),
+            panics: module.panics.clone(),
+            backtraces: self.config.backtraces,
             recorded: crate::Recorded::new(&self.config),
             ..HostState::default()
         };
@@ -384,7 +385,7 @@ impl Runtime {
                 wasi: template,
                 net,
                 format_sites: module.format_sites.clone(),
-                panic_prefixes: module.panic_prefixes.clone(),
+                panics: module.panics.clone(),
                 config: self.config.clone(),
                 backstop,
                 limit: thread_limit,
@@ -569,7 +570,7 @@ pub struct LoadedModule {
     /// The messages its `format!` calls fill in.
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// Each panic's text before its message, for a panic hook.
-    panic_prefixes: std::sync::Arc<Vec<String>>,
+    panics: std::sync::Arc<crate::Panics>,
 }
 
 pub struct ModInstance {
@@ -651,6 +652,17 @@ impl ModInstance {
         }
         let stack = self.global_i32(crate::STACK_GLOBAL);
         if let Err(e) = func.call(&mut self.store, &args, &mut results) {
+            // Where a trap Rust panics on (dividing by zero) happened, if
+            // asked (a panic's was recorded when it was called).
+            let state = self.store.data();
+            if state.backtraces
+                && e.downcast_ref::<Trap>().is_some_and(panic_trap)
+                && HostCall::panic_in(&state.calls).is_none()
+                && let Some(trace) = e.downcast_ref::<wasmtime::WasmBacktrace>()
+            {
+                let text = backtrace(&state.panics, trace);
+                self.store.data_mut().calls.push(HostCall::Backtrace(text));
+            }
             // A trap leaves the stack where it was: back to where the call
             // started, for the next call.
             let overflowed = stack.is_some()
@@ -899,12 +911,14 @@ pub struct HostState {
     limits: wasmtime::StoreLimits,
     format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
     /// Each panic's text before its message, for a panic hook.
-    panic_prefixes: std::sync::Arc<Vec<String>>,
+    panics: std::sync::Arc<crate::Panics>,
     /// The panic `catch` caught last: its site and arguments.
     caught: Option<crate::Caught>,
     /// The program's panic hook is running (a panic in it isn't given to
     /// it again).
     in_panic_hook: bool,
+    /// Panics record their backtraces ([`RuntimeConfig::backtraces`]).
+    backtraces: bool,
     /// Where each caught panic's message without arguments was written,
     /// in a module that keeps its memory.
     static_messages: std::collections::HashMap<String, u32>,
@@ -930,7 +944,7 @@ impl HostState {
         wasi: Option<crate::threads::Wasi>,
         net: crate::net::NetState,
         format_sites: std::sync::Arc<Vec<Vec<oxeon_syntax::format::Piece>>>,
-        panic_prefixes: std::sync::Arc<Vec<String>>,
+        panics: std::sync::Arc<crate::Panics>,
         rng: crate::Rng,
         log_sink: Option<crate::LogSink>,
         config: &RuntimeConfig,
@@ -940,9 +954,10 @@ impl HostState {
             thread: Some(thread),
             net,
             format_sites,
-            panic_prefixes,
+            panics,
             rng: Some(rng),
             log_sink,
+            backtraces: config.backtraces,
             recorded: crate::Recorded::new(config),
             ..HostState::default()
         }
@@ -954,6 +969,22 @@ impl HostState {
             wasi.release();
         }
     }
+}
+
+/// A backtrace's text (see [`crate::Panics::backtrace`]).
+fn backtrace(panics: &crate::Panics, trace: &wasmtime::WasmBacktrace) -> String {
+    let frames: Vec<_> = trace
+        .frames()
+        .iter()
+        .map(|f| {
+            (
+                f.func_index(),
+                f.func_name().map(str::to_owned),
+                f.func_offset().map(|o| o as u32),
+            )
+        })
+        .collect();
+    panics.backtrace(&frames)
 }
 
 /// The error a host function gives when the program is out of fuel.
@@ -1273,19 +1304,24 @@ fn host_functions(engine: &Engine) -> wasmtime::Result<Linker<HostState>> {
                         .map(|pieces| oxeon_syntax::format::render(pieces, &args))
                 })
                 .flatten()
-                .map(|message| crate::panic_text(&state.panic_prefixes, site, message));
+                .map(|message| crate::panic_text(&state.panics, site, message));
             let at = state.calls.len();
             state.calls.push(HostCall::Panic { site, args });
             // The program's panic hook, if it has one, shows it. (A panic in
             // the hook isn't given to it again.)
-            let Some(text) = text else {
-                return Ok(());
-            };
-            let Some(hook) = caller
-                .get_export(crate::PANIC_HOOK_EXPORT)
-                .and_then(|e| e.into_func())
-                .and_then(|f| f.typed::<i64, i32>(&caller).ok())
-            else {
+            let hook = text.is_some().then(|| {
+                caller
+                    .get_export(crate::PANIC_HOOK_EXPORT)
+                    .and_then(|e| e.into_func())
+                    .and_then(|f| f.typed::<i64, i32>(&caller).ok())
+            });
+            let (Some(text), Some(Some(hook))) = (text, hook) else {
+                // Shown by the host: with where it happened, if asked.
+                if caller.data().backtraces {
+                    let trace = wasmtime::WasmBacktrace::force_capture(&caller);
+                    let text = backtrace(&caller.data().panics, &trace);
+                    caller.data_mut().calls.push(HostCall::Backtrace(text));
+                }
                 return Ok(());
             };
             let ptr = write_heap(&mut caller, text.as_bytes())?;

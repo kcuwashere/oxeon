@@ -97,6 +97,10 @@ pub struct Output {
     /// Whether it was made for threads ([`CodegenOptions::threads`]): its
     /// memory is imported, shared.
     pub threads: bool,
+    /// Each compiled function's line table, by its index in the module:
+    /// where its statements' code starts (from the start of its body, as
+    /// Wasmtime counts a frame's offset) and their spans, for backtraces.
+    pub lines: Vec<(u32, Vec<(u32, oxeon_diagnostics::Span)>)>,
 }
 
 /// An exported function, described with Oxeon types (`u32`, `bool`, ...).
@@ -600,6 +604,10 @@ fn generate_once(
     let mut memory_section = MemorySection::new();
     let mut export_section = ExportSection::new();
     let mut code_section = CodeSection::new();
+    // Functions' names (the `name` section), which Wasmtime's and
+    // browsers' backtraces show, and their line tables.
+    let mut names = wasm_encoder::NameMap::new();
+    let mut lines = Vec::new();
     let mut signatures: Vec<(Vec<ValType>, Vec<ValType>)> = Vec::new();
     let mut type_of =
         |params: Vec<ValType>, results: Vec<ValType>, types: &mut TypeSection| match signatures
@@ -766,13 +774,14 @@ fn generate_once(
             export_section.export("oxeon_panic_hook", ExportKind::Func, i as u32 + n_imports);
             panic_hook = true;
         }
-        code_section.function(&body.finish(
-            n_imports,
-            &indirect,
-            unwinder,
-            cleanup_slots[i],
-            alloc_free,
-        ));
+        let (function, table) =
+            body.finish(n_imports, &indirect, unwinder, cleanup_slots[i], alloc_free);
+        code_section.function(&function);
+        let index = i as u32 + n_imports;
+        names.append(index, &frame_name(c, &compiled));
+        if !table.is_empty() {
+            lines.push((index, table));
+        }
     }
     // What `oxeon.catch` and a new thread call: the function in a table
     // slot, with its environment.
@@ -781,6 +790,7 @@ fn generate_once(
         func_section.function(type_index);
         let index = compiled.len() as u32 + n_imports;
         export_section.export("oxeon_call", ExportKind::Func, index);
+        names.append(index, "oxeon_call");
         let body_type = type_of(vec![ValType::I32], vec![], &mut type_section);
         let mut f = wasm_encoder::Function::new([]);
         f.instruction(&wasm_encoder::Instruction::LocalGet(1));
@@ -842,9 +852,10 @@ fn generate_once(
         code_section.function(&f);
         // The host runs it after catching a trap Rust panics on.
         export_section.export("oxeon_unwind_run", ExportKind::Func, unwind_fn);
+        names.append(unwind_fn, "oxeon_unwind_run");
         for c in &cleanups {
             func_section.function(cleanup_type);
-            code_section.function(&c.finish(n_imports, &indirect, unwinder, 0, alloc_free));
+            code_section.function(&c.finish(n_imports, &indirect, unwinder, 0, alloc_free).0);
         }
     }
     // The stack takes the first 1 MiB (as Rust's on wasm32), growing down
@@ -1082,6 +1093,9 @@ fn generate_once(
             data: data.into(),
         });
     }
+    let mut name_section = wasm_encoder::NameSection::new();
+    name_section.functions(&names);
+    module.section(&name_section);
 
     let mut notes: Vec<Diagnostic> = candidates
         .iter()
@@ -1269,6 +1283,7 @@ fn generate_once(
     let mut layouts: Vec<Layout> = layouts.into_values().collect();
     layouts.sort_by(|a, b| a.name.cmp(&b.name));
     Output {
+        lines,
         spawns: imports.contains(&wasi_import_name("oxeon_thread/spawn")),
         threads: options.threads,
         wasm: module.finish(),
@@ -1283,6 +1298,32 @@ fn generate_once(
         command_components,
         log_sites,
         notes,
+    }
+}
+
+/// A function's name in backtraces, much as Rust's: `Stack::top`,
+/// `first::<i32>`, `main::{{closure}}`, `Option::unwrap::<&i32>` (from the
+/// library, without its module).
+fn frame_name(c: &Candidate, compiled: &[Candidate]) -> String {
+    let plain = |name: &str| -> String {
+        // (An instance for one `#[track_caller]` call site: ` @<offset>`.)
+        let name = name.split(" @").next().unwrap_or(name);
+        name.strip_prefix("__oxeon_lib::")
+            .unwrap_or(name)
+            .to_owned()
+    };
+    let Some(id) = c.closure else {
+        return plain(&c.export_name);
+    };
+    // The function it's written in.
+    let around = compiled
+        .iter()
+        .filter_map(|f| Some((f.item?.body.as_ref()?.span, f)))
+        .filter(|(span, _)| span.start <= id && id < span.end)
+        .min_by_key(|(span, _)| span.end - span.start);
+    match around {
+        Some((_, f)) => format!("{}::{{{{closure}}}}", plain(&f.export_name)),
+        None => "{{closure}}".to_owned(),
     }
 }
 

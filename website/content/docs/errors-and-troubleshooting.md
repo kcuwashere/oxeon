@@ -39,6 +39,8 @@ The function uses something that type-checks but that code generation doesn't su
 | `stack overflow: the calls go too deep, or their values are too big` | Recursion that doesn't stop, or local values over the 1 MiB stack (Rust's stack on wasm32). Put big arrays in a `Vec` (`vec![0; n]`): `Box::new([0; N])` makes the array on the stack first |
 | the mod's resource `Ticks` hasn't been added: ... | The system uses a mod resource that `plugin` doesn't add with `init_resource` or `insert_resource` |
 
+In `oxeon run` and in executables from `oxeon build`, a panic shows its backtrace when `RUST_BACKTRACE` is set (and not to `0`), as Rust's runtime does: each function the program was in, the innermost first, with the line and column it was at (`stack backtrace:`, then `0: Stack::top` and `at src/main.ox:6:9`, ...). Functions from the standard library are named, without a place, and a closure is named after the function it's in (`main::{{closure}}`). A panic that's caught (`catch_unwind`, a thread's that `join` gets) doesn't show one. The module carries the functions' names (WebAssembly's `name` section) and a line table for this, about a tenth of its size.
+
 A failed call changes nothing, and what failed never runs again. By default, a mod's panic panics the game (a `ModPanic` the game can catch), and any other failure disables the mod, reported with `ModReport::Failed` (which system, what kind of failure, and why); the game can choose otherwise (see [The sandbox](/docs/latest/sandbox/#when-a-mod-fails)). Edit and reload the mod to run it again.
 
 | Error | Cause |

@@ -246,19 +246,20 @@ fn one(
             output.push_str("note: test did not panic as expected\n");
             Verdict::Failed(output)
         }
-        (Err(Stop::Failed(message) | Stop::Hooked(message)), Some(expected)) if panicked => {
-            match expected {
-                Some(expected) if !payload(&message).contains(expected.as_str()) => {
-                    output.push_str(&format!(
+        (
+            Err(Stop::Failed(message) | Stop::Panicked(message) | Stop::Hooked(message)),
+            Some(expected),
+        ) if panicked => match expected {
+            Some(expected) if !payload(&message).contains(expected.as_str()) => {
+                output.push_str(&format!(
                     "{message}\nnote: panic did not contain expected string\n      panic message: {:?}\n expected substring: {expected:?}\n",
                     payload(&message)
                 ));
-                    Verdict::Failed(output)
-                }
-                _ => Verdict::Ok,
+                Verdict::Failed(output)
             }
-        }
-        (Err(Stop::Failed(message) | Stop::Hooked(message)), _) => {
+            _ => Verdict::Ok,
+        },
+        (Err(Stop::Failed(message) | Stop::Panicked(message) | Stop::Hooked(message)), _) => {
             output.push_str(&message);
             output.push('\n');
             Verdict::Failed(output)

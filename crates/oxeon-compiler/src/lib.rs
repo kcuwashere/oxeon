@@ -356,10 +356,11 @@ fn compile_own(
             .collect()
     };
     match compile_parts(source, prelude, options) {
-        Ok(mut compiled) => {
+        Ok((mut compiled, lines)) => {
             compiled.warnings = remap(compiled.warnings);
             locate_panics(&mut compiled.log_sites, end, locate);
             add_panic_prefixes(&mut compiled);
+            add_line_tables(&mut compiled.wasm, &lines, end, locate);
             Ok(compiled)
         }
         Err(errors) => Err(remap(errors)),
@@ -413,6 +414,64 @@ fn add_panic_prefixes(compiled: &mut Compiled) {
     compiled.wasm.push(0);
     leb128(&mut compiled.wasm, body.len() as u64);
     compiled.wasm.extend_from_slice(&body);
+}
+
+/// The custom section `oxeon.lines`, for backtraces: where in the program
+/// each function's code comes from. In LEB128 numbers: how many places,
+/// then each (`src/main.ox:3:5`) as its length and bytes; then how many
+/// functions, and each as its index in the module, how many entries and
+/// the entries: where its code from there on starts, from the last entry's
+/// start (from the start of its body for the first), and its place's
+/// index plus one (0 for code in the library, which has no place).
+fn add_line_tables(
+    wasm: &mut Vec<u8>,
+    tables: &[(u32, Vec<(u32, Span)>)],
+    end: u32,
+    locate: &dyn Fn(u32) -> String,
+) {
+    let mut places: Vec<String> = Vec::new();
+    let mut place_of: oxeon_types::fast::HashMap<u32, u64> = Default::default();
+    let mut functions = Vec::new();
+    let mut count = 0;
+    for (index, table) in tables {
+        // (A function from the library has nothing to show.)
+        if table.iter().all(|(_, span)| span.start >= end) {
+            continue;
+        }
+        count += 1;
+        leb128(&mut functions, u64::from(*index));
+        leb128(&mut functions, table.len() as u64);
+        let mut last = 0;
+        for &(offset, span) in table {
+            let place = if span.start < end {
+                *place_of.entry(span.start).or_insert_with(|| {
+                    places.push(locate(span.start));
+                    places.len() as u64
+                })
+            } else {
+                0
+            };
+            leb128(&mut functions, u64::from(offset - last));
+            leb128(&mut functions, place);
+            last = offset;
+        }
+    }
+    let mut data = Vec::new();
+    leb128(&mut data, places.len() as u64);
+    for place in &places {
+        leb128(&mut data, place.len() as u64);
+        data.extend_from_slice(place.as_bytes());
+    }
+    leb128(&mut data, count);
+    data.extend_from_slice(&functions);
+    let name = b"oxeon.lines";
+    let mut body = Vec::new();
+    leb128(&mut body, name.len() as u64);
+    body.extend_from_slice(name);
+    body.extend_from_slice(&data);
+    wasm.push(0);
+    leb128(wasm, body.len() as u64);
+    wasm.extend_from_slice(&body);
 }
 
 /// `n` as an unsigned LEB128 number, as WebAssembly writes sizes.
@@ -615,11 +674,15 @@ fn return_preludes(base: usize, host: &str, items: Vec<ast::Item>, diagnostics: 
 }
 
 /// Parses `source` and puts the preludes after it, then compiles that.
+/// Each compiled function's line table, by its index in the module (see
+/// [`oxeon_codegen::Output::lines`]).
+type LineTables = Vec<(u32, Vec<(u32, Span)>)>;
+
 fn compile_parts(
     source: &str,
     prelude: &str,
     options: &Options,
-) -> Result<Compiled, Vec<Diagnostic>> {
+) -> Result<(Compiled, LineTables), Vec<Diagnostic>> {
     let base = prelude_base(source.len());
     let (prelude_items, prelude_diagnostics) = take_preludes(base, prelude);
     let mut parsed = oxeon_syntax::parse(source);
@@ -662,9 +725,9 @@ fn compile_parts(
             &tests,
             library.as_deref(),
         )
-        .map(|mut compiled| {
+        .map(|(mut compiled, lines)| {
             compiled.tests = tests;
-            compiled
+            (compiled, lines)
         })
     } else {
         Err(diagnostics
@@ -751,7 +814,7 @@ fn compile_file(
     options: &Options,
     tests: &[testing::Test],
     library: Option<&Library>,
-) -> Result<Compiled, Vec<Diagnostic>> {
+) -> Result<(Compiled, LineTables), Vec<Diagnostic>> {
     let resolution = match library {
         Some(library) => oxeon_types::resolve_on(&library.names, &file.items, source),
         None => oxeon_types::resolve(file, source),
@@ -824,7 +887,7 @@ fn compile_file(
     );
     warnings.extend(output.notes);
     warnings.sort_by_key(|d| d.span.start);
-    Ok(Compiled {
+    let compiled = Compiled {
         wasm: output.wasm,
         warnings,
         functions: output.functions,
@@ -834,7 +897,8 @@ fn compile_file(
         log_sites: output.log_sites,
         types: declared,
         tests: Vec::new(),
-    })
+    };
+    Ok((compiled, output.lines))
 }
 
 #[cfg(test)]

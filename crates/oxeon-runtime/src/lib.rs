@@ -140,6 +140,9 @@ pub struct RuntimeConfig {
     /// logs may copy out of its memory, together. Asking for more fails the
     /// call.
     pub max_recorded_bytes: usize,
+    /// Records where each panic happened ([`HostCall::Backtrace`]), as
+    /// Rust's runtime does with `RUST_BACKTRACE=1`. Native only.
+    pub backtraces: bool,
 }
 
 impl Default for RuntimeConfig {
@@ -153,6 +156,7 @@ impl Default for RuntimeConfig {
             call_time_limit: None,
             max_recorded_calls: 100_000,
             max_recorded_bytes: 16 << 20,
+            backtraces: false,
         }
     }
 }
@@ -505,6 +509,10 @@ pub enum HostCall {
     /// (`std::panic::set_hook`), which showed it as it chose: hosts don't
     /// show its message.
     PanicHooked,
+    /// Where the panic before it happened, when the host was asked for
+    /// backtraces ([`RuntimeConfig::backtraces`]), as Rust's runtime shows
+    /// it: `stack backtrace:`, then each frame.
+    Backtrace(String),
     /// An allocation of `bytes` didn't fit in the memory the mod may have;
     /// the call then traps. It needs no capability.
     OutOfMemory {
@@ -535,6 +543,15 @@ impl HostCall {
     /// which showed it (or chose not to): hosts don't show it then.
     pub fn panic_hooked(calls: &[HostCall]) -> bool {
         calls.iter().any(|c| matches!(c, HostCall::PanicHooked))
+    }
+
+    /// The backtrace of the last panic among `calls`, if the host was asked
+    /// for backtraces.
+    pub fn backtrace_in(calls: &[HostCall]) -> Option<&str> {
+        calls.iter().rev().find_map(|c| match c {
+            HostCall::Backtrace(text) => Some(text.as_str()),
+            _ => None,
+        })
     }
 
     /// The exit code among `calls`, if the program called
@@ -590,6 +607,10 @@ pub(crate) fn log_caught_panic(
         unreachable!("found a panic")
     };
     let caught = (site, args.clone());
+    // (A caught panic's backtrace isn't shown.)
+    if matches!(calls.get(i), Some(HostCall::Backtrace(_))) {
+        calls.remove(i);
+    }
     // (Its hook showed it, if it went to one.)
     if matches!(calls.get(i), Some(HostCall::PanicHooked)) {
         calls.remove(i);
@@ -820,35 +841,119 @@ pub(crate) fn format_sites(wasm: &[u8]) -> Vec<Vec<oxeon_syntax::format::Piece>>
     Vec::new()
 }
 
-/// Each log site's text before a panic's message as it's shown (`panicked
-/// at src/main.ox:3:5: `), from the module's `oxeon.panics` section (the
-/// compiler's), for a panic hook: empty without one.
-pub(crate) fn panic_prefixes(wasm: &[u8]) -> Vec<String> {
-    use wasmparser::{Parser, Payload};
-    for payload in Parser::new(0).parse_all(wasm).flatten() {
-        if let Payload::CustomSection(section) = payload
-            && section.name() == "oxeon.panics"
-        {
-            let mut bytes = section.data();
-            let mut out = Vec::new();
-            while bytes.len() >= 4 {
-                let len = u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-                let Some(text) = bytes.get(4..4 + len) else {
-                    break;
-                };
-                out.push(String::from_utf8_lossy(text).into_owned());
-                bytes = &bytes[4 + len..];
+/// What the host shows of a module's panics, from its custom sections (the
+/// compiler's): each log site's text before a panic's message, and where
+/// its functions' code comes from, for backtraces.
+#[derive(Debug, Default)]
+pub(crate) struct Panics {
+    /// Each log site's text before a panic's message as it's shown
+    /// (`panicked at src/main.ox:3:5: `), from `oxeon.panics`, for a panic
+    /// hook: empty without one.
+    pub prefixes: Vec<String>,
+    /// The places `lines` points at (`src/main.ox:3:5`).
+    places: Vec<String>,
+    /// From `oxeon.lines`: by function index, where its code from each
+    /// offset on comes from (an index in `places`, `None` for the
+    /// library's code), in order.
+    lines: std::collections::HashMap<u32, Vec<(u32, Option<u32>)>>,
+}
+
+impl Panics {
+    pub(crate) fn read(wasm: &[u8]) -> Panics {
+        use wasmparser::{Parser, Payload};
+        let mut panics = Panics::default();
+        for payload in Parser::new(0).parse_all(wasm).flatten() {
+            let Payload::CustomSection(section) = payload else {
+                continue;
+            };
+            match section.name() {
+                "oxeon.panics" => {
+                    let mut bytes = section.data();
+                    while bytes.len() >= 4 {
+                        let len =
+                            u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
+                        let Some(text) = bytes.get(4..4 + len) else {
+                            break;
+                        };
+                        panics
+                            .prefixes
+                            .push(String::from_utf8_lossy(text).into_owned());
+                        bytes = &bytes[4 + len..];
+                    }
+                }
+                "oxeon.lines" => {
+                    // (A section that doesn't read is left out.)
+                    let _ = panics.read_lines(section.data());
+                }
+                _ => {}
             }
-            return out;
         }
+        panics
     }
-    Vec::new()
+
+    /// Reads `oxeon.lines` (see the compiler's `add_line_tables`).
+    fn read_lines(&mut self, data: &[u8]) -> Option<()> {
+        let mut r = wasmparser::BinaryReader::new(data, 0);
+        let places = r.read_var_u32().ok()?;
+        for _ in 0..places {
+            let len = r.read_var_u32().ok()? as usize;
+            let bytes = r.read_bytes(len).ok()?;
+            self.places
+                .push(String::from_utf8_lossy(bytes).into_owned());
+        }
+        let functions = r.read_var_u32().ok()?;
+        for _ in 0..functions {
+            let index = r.read_var_u32().ok()?;
+            let count = r.read_var_u32().ok()?;
+            let mut table = Vec::new();
+            let mut offset = 0u32;
+            for _ in 0..count {
+                offset = offset.checked_add(r.read_var_u32().ok()?)?;
+                let place = r.read_var_u32().ok()?;
+                table.push((offset, place.checked_sub(1)));
+            }
+            self.lines.insert(index, table);
+        }
+        Some(())
+    }
+
+    /// Where the code at `offset` in function `index` comes from, if it's
+    /// the program's own.
+    // (Browsers don't record backtraces.)
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn place(&self, index: u32, offset: u32) -> Option<&str> {
+        let table = self.lines.get(&index)?;
+        let at = table.partition_point(|&(start, _)| start <= offset);
+        let (_, place) = table.get(at.checked_sub(1)?)?;
+        Some(self.places.get((*place)? as usize)?)
+    }
+
+    /// A backtrace as Rust's runtime shows it (`RUST_BACKTRACE=1`): each
+    /// frame (a function's index and name, and the offset in it), innermost
+    /// first, with where in the program it is.
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    pub(crate) fn backtrace(&self, frames: &[(u32, Option<String>, Option<u32>)]) -> String {
+        let mut out = String::from("stack backtrace:");
+        let shown = frames.iter().filter(|(_, name, _)| {
+            !matches!(name.as_deref(), Some("oxeon_call" | "oxeon_unwind_run"))
+        });
+        for (n, (index, name, offset)) in shown.enumerate() {
+            out.push_str(&format!(
+                "\n{n:>4}: {}",
+                name.as_deref().unwrap_or("<unknown>")
+            ));
+            if let Some(place) = offset.and_then(|offset| self.place(*index, offset)) {
+                out.push_str(&format!("\n             at {place}"));
+            }
+        }
+        out
+    }
 }
 
 /// A panic's message as the host shows it, for a panic hook: its site's
 /// prefix (`panicked at src/main.ox:3:5: `), then `message`.
-pub(crate) fn panic_text(prefixes: &[String], site: u32, message: String) -> String {
-    match prefixes.get(site as usize) {
+pub(crate) fn panic_text(panics: &Panics, site: u32, message: String) -> String {
+    match panics.prefixes.get(site as usize) {
         Some(prefix) if !prefix.is_empty() => format!("{prefix}{message}"),
         _ => format!("panicked: {message}"),
     }

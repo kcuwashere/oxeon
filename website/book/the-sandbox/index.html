@@ -100,7 +100,17 @@ fps = 10</code></pre>
 <h2 id="when-a-program-fails">When a program fails</h2>
 <p>A program fails when it panics (<code>panic!</code>, <code>unwrap()</code> on <code>None</code>, an index past the end of a <code>Vec</code>, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust&rsquo;s words:</p>
 <figure class="code-window code-small" aria-label="Code example">
-<pre><code>error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2</code></pre>
+<pre><code>error: panicked at src/main.ox:3:13: index out of bounds: the len is 0 but the index is 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace</code></pre>
+</figure>
+<p>With <code>RUST_BACKTRACE=1</code> set, as with a Rust program, the panic also shows how the program got there: each function, the innermost first, and where in it the program was. Here <code>main</code> called <code>last_score</code>, whose <code>scores[2]</code> panicked:</p>
+<figure class="code-window code-small" aria-label="Code example">
+<pre><code>error: panicked at src/main.ox:3:13: index out of bounds: the len is 0 but the index is 2
+stack backtrace:
+   0: last_score
+             at src/main.ox:3:13
+   1: main
+             at src/main.ox:8:20</code></pre>
 </figure>
 <ul><li>With <code>oxeon run</code>, the error is printed and the command exits with status 1.</li><li>A standalone executable from <code>oxeon build</code> prints the error and exits with status 101, as a Rust program that panics does.</li><li>In a game, the system call that failed changes nothing, and the game decides what happens next. By default, a panic panics the game too, with the mod&rsquo;s message, as a panic in the game&rsquo;s own Rust code would; any other failure stops the mod, and the game gets a report saying why.</li></ul>
 <h2 id="random-numbers-and-determinism">Random numbers and determinism</h2>

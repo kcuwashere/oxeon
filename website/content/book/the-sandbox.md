@@ -79,7 +79,19 @@ What a program prints shows as it prints it, frames or not.
 A program fails when it panics (`panic!`, `unwrap()` on `None`, an index past the end of a `Vec`, dividing by zero), runs out of fuel or memory, or asks the host for something it may not have. In every case it stops right there, with a message that says why and, for a panic, where, in Rust's words:
 
 ```text
-error: panicked at src/main.ox:3:20: index out of bounds: the len is 0 but the index is 2
+error: panicked at src/main.ox:3:13: index out of bounds: the len is 0 but the index is 2
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+```
+
+With `RUST_BACKTRACE=1` set, as with a Rust program, the panic also shows how the program got there: each function, the innermost first, and where in it the program was. Here `main` called `last_score`, whose `scores[2]` panicked:
+
+```text
+error: panicked at src/main.ox:3:13: index out of bounds: the len is 0 but the index is 2
+stack backtrace:
+   0: last_score
+             at src/main.ox:3:13
+   1: main
+             at src/main.ox:8:20
 ```
 
 - With `oxeon run`, the error is printed and the command exits with status 1.

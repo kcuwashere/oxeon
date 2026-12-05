@@ -724,6 +724,10 @@ fn run(
         .map(|(arg, ty)| parse_value(arg, ty))
         .collect::<Result<Vec<Value>, String>>()?;
     let budget = config.fuel_per_instance;
+    let config = oxeon_runtime::RuntimeConfig {
+        backtraces: oxeon_standalone::backtraces_wanted(),
+        ..config
+    };
     let runtime = Runtime::new(config).map_err(|e| e.to_string())?;
     // A program reaches the operating system as `os` allows.
     let mut instance = match os {
