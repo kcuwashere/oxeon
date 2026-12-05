@@ -325,3 +325,28 @@ fn main() {
 "#);
     assert_eq!(out, "1 2\n1 Some(\"a\") a\nSome(\"b\") 1\n");
 }
+
+/// An iterator borrows what it iterates (a type with a lifetime holds a
+/// borrow, as in Rust): changing the list while one is in use is an error
+/// (`iter`, `iter_mut`, `windows`, and adapters of them), and one used up
+/// first isn't.
+#[test]
+fn iterators_borrow_what_they_iterate() {
+    for body in [
+        "let mut it = v.iter(); v.push(3); println!(\"{:?}\", it.next());",
+        "let m = v.iter_mut(); v.push(3); m.count();",
+        "let w = v.windows(2); v.push(3); println!(\"{}\", w.count());",
+        "let it = v.iter().map(|x| x * 2); v.push(3); println!(\"{}\", it.count());",
+    ] {
+        let src = format!("fn main() {{ let mut v = vec![1, 2]; {body} }}");
+        let errs = errors(&src);
+        assert!(
+            errs.iter().any(|e| e.contains("borrow")),
+            "{body}: {errs:#?}"
+        );
+    }
+    let out = run(
+        "fn main() { let mut v = vec![1, 2]; let n = v.iter().count(); v.push(3); println!(\"{n} {}\", v.len()); }",
+    );
+    assert_eq!(out, "2 3\n");
+}

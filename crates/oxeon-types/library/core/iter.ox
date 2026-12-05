@@ -410,11 +410,12 @@ pub trait Iterator {
 
 /// A collection `Iterator::collect` can build from values of `A`.
 pub trait FromIterator<A> {
-    fn from_iter<I: Iterator<Item = A>>(iter: I) -> Self;
+    fn from_iter<I: IntoIterator<Item = A>>(iter: I) -> Self;
 }
 
 impl<T> FromIterator<T> for Vec<T> {
-    fn from_iter<I: Iterator<Item = T>>(mut iter: I) -> Vec<T> {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Vec<T> {
+        let mut iter = iter.into_iter();
         let mut out = Vec::new();
         while let Some(x) = iter.next() {
             out.push(x);
@@ -426,7 +427,8 @@ impl<T> FromIterator<T> for Vec<T> {
 /// `Some` of all the values, or `None` at the first `None`:
 /// `let v: Option<Vec<i32>> = it.collect();`.
 impl<A, V: FromIterator<A>> FromIterator<Option<A>> for Option<V> {
-    fn from_iter<I: Iterator<Item = Option<A>>>(mut iter: I) -> Option<V> {
+    fn from_iter<I: IntoIterator<Item = Option<A>>>(iter: I) -> Option<V> {
+        let mut iter = iter.into_iter();
         let mut items = Vec::new();
         while let Some(x) = iter.next() {
             match x {
@@ -441,7 +443,8 @@ impl<A, V: FromIterator<A>> FromIterator<Option<A>> for Option<V> {
 /// `Ok` of all the values, or the first `Err`:
 /// `let v: Result<Vec<i32>, String> = it.collect();`.
 impl<A, E, V: FromIterator<A>> FromIterator<Result<A, E>> for Result<V, E> {
-    fn from_iter<I: Iterator<Item = Result<A, E>>>(mut iter: I) -> Result<V, E> {
+    fn from_iter<I: IntoIterator<Item = Result<A, E>>>(iter: I) -> Result<V, E> {
+        let mut iter = iter.into_iter();
         let mut items = Vec::new();
         // (The error goes through a list: returning it straight from
         // `iter.next()` looks to the borrow checker, which doesn't use
@@ -1211,16 +1214,19 @@ pub mod iter {
     }
     /// `v.iter()`: references to a list's elements, from `i` up to (not
     /// including) `end`.
-    pub struct Iter<'a, T> { pub v: &'a Vec<T>, pub i: usize, pub end: usize }
+    /// (The elements' address, not the list: a slice's list is a view made
+    /// where `iter()` is called, which an iterator returned from there
+    /// outlives. The borrow is the signature's: `fn iter(&self) -> Iter<T>`.)
+    pub struct Iter<'a, T> { pub ptr: usize, pub i: usize, pub end: usize }
     impl<'a, T> Iterator for Iter<'a, T> {
         type Item = &'a T;
         fn next(&mut self) -> Option<&'a T> {
             if self.i >= self.end {
                 return None;
             }
-            let item = self.v.get(self.i);
+            let at = self.ptr + self.i * __size_of::<T>();
             self.i += 1;
-            item
+            Some(__ref(at))
         }
     }
     impl<'a, T> DoubleEndedIterator for Iter<'a, T> {
@@ -1230,21 +1236,21 @@ pub mod iter {
                 return None;
             }
             self.end -= 1;
-            self.v.get(self.end)
+            Some(__ref(self.ptr + self.end * __size_of::<T>()))
         }
     }
 
     /// `v.iter_mut()`: mutable references to a list's elements, from `i` up
     /// to (not including) `end`. (It holds the list's borrow, so the list
     /// can't change while it's iterated.)
-    pub struct IterMut<'a, T> { pub v: &'a mut Vec<T>, pub i: usize, pub end: usize }
+    pub struct IterMut<'a, T> { pub ptr: usize, pub i: usize, pub end: usize }
     impl<'a, T> Iterator for IterMut<'a, T> {
         type Item = &'a mut T;
         fn next(&mut self) -> Option<&'a mut T> {
             if self.i >= self.end {
                 return None;
             }
-            let at = self.v.ptr + self.i * __size_of::<T>();
+            let at = self.ptr + self.i * __size_of::<T>();
             self.i += 1;
             Some(__mut(at))
         }
@@ -1256,7 +1262,7 @@ pub mod iter {
                 return None;
             }
             self.end -= 1;
-            Some(__mut(self.v.ptr + self.end * __size_of::<T>()))
+            Some(__mut(self.ptr + self.end * __size_of::<T>()))
         }
     }
     impl<'a, T> ExactSizeIterator for IterMut<'a, T> {

@@ -1556,10 +1556,12 @@ impl Checker<'_> {
             // the reference holds it.
             Ty::Dyn(..) => false,
             Ty::Tuple(ts) => ts.iter().any(|t| self.may_hold_reference(t)),
-            // Its type arguments, and fields of its own that are references
-            // (`IterMut<'a, T>` holds a `&'a mut Vec<T>`).
+            // A lifetime parameter (`Iter<'a, T>`, `Windows<'a, T>`, which
+            // hold only an address), its type arguments, and fields of its
+            // own that are references.
             Ty::Adt(d, ts) => {
-                ts.iter().any(|t| self.may_hold_reference(t))
+                self.types.adt_lifetimes.contains(d)
+                    || ts.iter().any(|t| self.may_hold_reference(t))
                     || self.fields_hold_reference(*d, &mut HashSet::default())
             }
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) | Ty::Box(t) => {

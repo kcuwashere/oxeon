@@ -1543,7 +1543,7 @@ pub fn totals() -> u32 {
 
 `IntoIterator` is Rust's: `extend`, `zip`, `chain`, `flatten` and `flat_map` take collections and `Option`s as well as iterators (`v.extend(vec![3, 4])`, `.flat_map(|n| vec![n; 2])`), and a function can be generic over `I: IntoIterator<Item = T>`.
 
-References to collections are `IntoIterator`s too, of references (`&v`, `&mut v`, `&slice`, `&map`, `&set`, `&deque`): `vs.iter().flatten()` over `&Vec`s, `a.iter().zip(&b)`, `(&map).into_iter()`. `extend` takes references to `Copy` values too, as Rust's `Extend<&T>` does: `v.extend(&other)`, `set.extend(other.iter())`.
+Arrays are too, where generic code takes an `IntoIterator` (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`, `HashSet::from_iter([..])`). References to collections are `IntoIterator`s too, of references (`&v`, `&mut v`, `&slice`, `&map`, `&set`, `&deque`): `vs.iter().flatten()` over `&Vec`s, `a.iter().zip(&b)`, `(&map).into_iter()`. `extend` takes references to `Copy` values too, as Rust's `Extend<&T>` does: `v.extend(&other)`, `set.extend(other.iter())`.
 
 ### Numbers
 
@@ -4305,6 +4305,9 @@ Merged, not yet released:
 - `?` in a closure converts the error through `From`, as in a function: `.map(|p| { let n: i64 = p.parse()?; Ok(n) }).collect::<Result<Vec<_>, AppError>>()` gives `AppError::Parse(..)`. It passed the `ParseIntError` on as it was, so the program read it as the wrong variant (`AppError::Neg(0)`).
 - `t.to_string()` on a generic `T: Display` (Rust's blanket `ToString`), which wasn't compiled.
 - `Box`'s `as_ref` and `as_mut` (`b.as_ref()` gives the `&dyn Trait` in a `Box<dyn Trait>`).
+- Arrays work where an `IntoIterator` goes in generic code: `summarize([1, 2])` for `I: IntoIterator`, `total(&[4, 5])`, `v.extend(&[1, 2])`, `.chain([10, 20])`, `.zip([7, 8])`. `FromIterator::from_iter` takes an `IntoIterator`, as Rust's (`HashSet::from_iter([3, 1, 3])`).
+- A slice's iterator returned from the function that made it (`s.into_iter()` in generic code, `fn evens(v: &[i32]) -> StepBy<slice::Iter<'_, i32>>`) pointed into that function's frame once it returned: `sum`, `last` and `max` on it gave wrong values. `Iter` and `IterMut` hold the elements' address.
+- Iterators borrow what they iterate, as in Rust: `let mut it = v.iter(); v.push(3); it.next();` is an error (E0502; E0499 for `iter_mut`), where it compiled. A type with a lifetime parameter (`Iter<'a, T>`, `Windows<'a, T>`) holds a borrow.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
