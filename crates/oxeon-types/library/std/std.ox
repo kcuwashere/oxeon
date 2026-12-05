@@ -1892,6 +1892,7 @@ pub mod std {
         pub fn from_digit(num: u32, radix: u32) -> Option<char> { char::from_digit(num, radix) }
         /// The largest code point.
         pub const MAX: char = '\u{10FFFF}';
+        pub use crate::text::{ToLowercase, ToUppercase};
     }
     /// Numbers' parsing errors.
     pub mod num {

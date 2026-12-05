@@ -36,6 +36,7 @@ fn files() -> Vec<(&'static str, String)> {
         ),
         ("bevy/math.gen.ox", math),
         ("std/atomic.gen.ox", atomic_module()),
+        ("alloc/unicode.gen.ox", unicode_tables()),
     ]
 }
 
@@ -51,7 +52,20 @@ fn generated_library_is_current() {
     for (path, text) in files() {
         let text = format!("{HEADER}{text}");
         let file = dir.join(path);
-        if std::fs::read_to_string(&file).ok().as_deref() != Some(text.as_str()) {
+        let current = std::fs::read_to_string(&file).ok();
+        // The Unicode tables come from the Rust that runs this: with
+        // another Unicode version than the file's, they'd differ without
+        // anything being out of date (CI's Rust is the latest stable).
+        if path == "alloc/unicode.gen.ox"
+            && !bless
+            && current
+                .as_deref()
+                .and_then(|t| t.lines().nth(1))
+                .is_some_and(|line| line != text.lines().nth(1).unwrap_or_default())
+        {
+            continue;
+        }
+        if current.as_deref() != Some(text.as_str()) {
             if bless {
                 std::fs::write(&file, &text).unwrap();
             } else {
@@ -1201,4 +1215,109 @@ pub mod sync_atomic {
     }
     t.push_str("}\n");
     t
+}
+
+/// Unicode's properties and case mappings, as Rust's `char` has them: each
+/// table a byte string of code points, four characters each (six bits
+/// apiece, low first), searched by `alloc/text.ox` (`__uni_at`).
+fn unicode_tables() -> String {
+    let (major, minor, update) = char::UNICODE_VERSION;
+    let mut out = format!("// Unicode {major}.{minor}.{update}, from Rust's `char`.\n");
+    let chars = || (0..=0x10FFFFu32).filter_map(char::from_u32);
+    // A code point as four characters of six bits each, low first:
+    // `#`..`[` for 0..=56, `]`..`c` for 57..=63 (no `"` or `\\`).
+    let bytes = |out: &mut String, c: u32| {
+        for k in 0..4 {
+            let v = (c >> (6 * k)) & 63;
+            let b = if v <= 56 { 0x23 + v } else { 0x5d + v - 57 };
+            out.push(char::from_u32(b).expect("ASCII"));
+        }
+    };
+    // Ranges (first, last) of the characters with a property.
+    let ranges = |name: &str, doc: &str, has: fn(char) -> bool| {
+        let mut text = format!(
+            "/// {doc}: ranges of code points, first and last.\nstatic {name}: &[u8] = b\""
+        );
+        let mut start: Option<u32> = None;
+        let mut last = 0;
+        for c in chars() {
+            let c32 = c as u32;
+            if has(c) {
+                match start {
+                    Some(_) if c32 == last + 1 => {}
+                    Some(s) => {
+                        bytes(&mut text, s);
+                        bytes(&mut text, last);
+                        start = Some(c32);
+                    }
+                    None => start = Some(c32),
+                }
+                last = c32;
+            }
+        }
+        if let Some(s) = start {
+            bytes(&mut text, s);
+            bytes(&mut text, last);
+        }
+        text.push_str("\";\n");
+        text
+    };
+    out.push_str(&ranges(
+        "__UNI_ALPHABETIC",
+        "`char::is_alphabetic`",
+        char::is_alphabetic,
+    ));
+    out.push_str(&ranges(
+        "__UNI_NUMERIC",
+        "`char::is_numeric`",
+        char::is_numeric,
+    ));
+    out.push_str(&ranges(
+        "__UNI_LOWERCASE",
+        "`char::is_lowercase`",
+        char::is_lowercase,
+    ));
+    out.push_str(&ranges(
+        "__UNI_UPPERCASE",
+        "`char::is_uppercase`",
+        char::is_uppercase,
+    ));
+    out.push_str(&ranges(
+        "__UNI_WHITESPACE",
+        "`char::is_whitespace`",
+        char::is_whitespace,
+    ));
+    // Case mappings: to one character (from, to), and to more (from and
+    // three, the unused ones 0).
+    let maps = |name: &str, doc: &str, map: fn(char) -> Vec<char>| {
+        let mut one = format!("/// {doc}, to one character: from, to.\nstatic {name}: &[u8] = b\"");
+        let mut more = format!(
+            "/// {doc}, to more: from, then three (0 when unused).\nstatic {name}_MORE: &[u8] = b\""
+        );
+        for c in chars().filter(|c| !c.is_ascii()) {
+            match map(c).as_slice() {
+                [m] if *m == c => {}
+                [m] => {
+                    bytes(&mut one, c as u32);
+                    bytes(&mut one, *m as u32);
+                }
+                ms => {
+                    bytes(&mut more, c as u32);
+                    for k in 0..3 {
+                        bytes(&mut more, ms.get(k).map_or(0, |m| *m as u32));
+                    }
+                }
+            }
+        }
+        one.push_str("\";\n");
+        more.push_str("\";\n");
+        one + &more
+    };
+    out.push_str(&maps("__UNI_TO_UPPER", "`char::to_uppercase`", |c| {
+        c.to_uppercase().collect()
+    }));
+    out.push_str(&maps("__UNI_TO_LOWER", "`char::to_lowercase`", |c| {
+        c.to_lowercase().collect()
+    }));
+    out
 }

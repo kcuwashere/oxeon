@@ -160,7 +160,7 @@ a + b + c</code></pre>
 -34 5
 not a u8: number too large to fit in target type</code></pre>
 </figure>
-<p><code>len()</code> counts bytes, not characters: <code>"héllo".len()</code> is 6, and <code>"héllo".chars().count()</code> is 5. <code>char</code>&rsquo;s methods for kinds of characters (<code>is_alphabetic</code>, <code>is_uppercase</code>, ...) only know ASCII so far.</p>
+<p><code>len()</code> counts bytes, not characters: <code>"héllo".len()</code> is 6, and <code>"héllo".chars().count()</code> is 5. <code>char</code>&rsquo;s methods for kinds of characters (<code>is_alphabetic</code>, <code>is_uppercase</code>, ...) and case (<code>to_uppercase</code>, <code>to_lowercase</code>) are Unicode&rsquo;s, from the same tables as the Rust that built Oxeon: <code>'ß'.to_uppercase()</code> gives <code>SS</code>, and <code>"ΌΣΟΣ".to_lowercase()</code> is <code>"όσος"</code>.</p>
 <h2 id="matching-on-text">Matching on text</h2>
 <p>A <code>match</code> can compare a <code>&amp;str</code> with string literals:</p>
 <div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

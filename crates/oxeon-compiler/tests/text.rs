@@ -271,3 +271,41 @@ fn main() {
     assert_eq!(out, "10800000\n");
     assert!(used < 20_000_000, "{used}");
 }
+
+/// Unicode's letters, numbers, whitespace and case, as Rust's `char` has
+/// them (the tables come from it): `str`'s case mappings (`ß` as `SS`, a
+/// word-final `Σ` as `ς`), `char::to_uppercase` as an iterator that
+/// prints and collects, and `Chars::as_str`.
+#[test]
+fn unicode_characters_as_in_rust() {
+    let out = run(r#"
+fn main() {
+    let text = "Grüße, Ζεύς! ÉCOLE straße İstanbul 中文 ½ ٣ ΣΊΣΥΦΟΣ ΌΣΟΣ";
+    println!("{}", text.to_uppercase());
+    println!("{}", text.to_lowercase());
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count();
+    let numbers: String = text.chars().filter(|c| c.is_numeric()).collect();
+    let upper = text.chars().filter(|c| c.is_uppercase()).count();
+    let lower = text.chars().filter(|c| c.is_lowercase()).count();
+    println!("{letters} {numbers} {upper} {lower}");
+    println!("{} {} {}", 'ß'.to_uppercase(), 'İ'.to_lowercase().count(), 'é'.to_uppercase().next().unwrap());
+    let caps: String = "über élan".split(' ').map(|w| {
+        let mut c = w.chars();
+        match c.next() {
+            Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+            None => String::new(),
+        }
+    }).collect::<Vec<_>>().join(" ");
+    println!("{caps}");
+    println!("{} {} {}", '\u{3000}'.is_whitespace(), '\u{a0}'.is_whitespace(), 'a'.is_control());
+    let mut it = "héllo".chars();
+    it.next();
+    it.next();
+    println!("{:?} {}", it.as_str(), 'ǅ'.is_uppercase());
+}
+"#);
+    assert_eq!(
+        out,
+        "GRÜSSE, ΖΕΎΣ! ÉCOLE STRASSE İSTANBUL 中文 ½ ٣ ΣΊΣΥΦΟΣ ΌΣΟΣ\ngrüße, ζεύς! école straße i̇stanbul 中文 ½ ٣ σίσυφος όσος\n41 ½٣ 19 20\nSS 2 É\nÜber Élan\ntrue true false\n\"llo\" false\n"
+    );
+}

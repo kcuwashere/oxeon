@@ -778,10 +778,46 @@ impl str {
         }
         __str_from(p, n)
     }
-    /// A copy with `a`-`z` as `A`-`Z` (other characters as they are).
-    pub fn to_uppercase(&self) -> String { text::map_ascii(self, true) }
-    /// A copy with `A`-`Z` as `a`-`z` (other characters as they are).
-    pub fn to_lowercase(&self) -> String { text::map_ascii(self, false) }
+    /// A copy in upper case, as Unicode maps each character (`"ß"` is
+    /// `"SS"`).
+    pub fn to_uppercase(&self) -> String {
+        if self.bytes().all(|b| b < 128) {
+            return text::map_ascii(self, true);
+        }
+        let mut s = String::with_capacity(__str_len(self));
+        for c in self.chars() {
+            for u in c.to_uppercase() {
+                s.push(u);
+            }
+        }
+        s
+    }
+    /// A copy in lower case, as Unicode maps each character, with a `Σ`
+    /// ending a word as `ς`, as Rust's does.
+    pub fn to_lowercase(&self) -> String {
+        if self.bytes().all(|b| b < 128) {
+            return text::map_ascii(self, false);
+        }
+        let chars: Vec<char> = self.chars().collect();
+        let mut s = String::with_capacity(__str_len(self));
+        let mut i = 0;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == 'Σ'
+                && i > 0
+                && chars[i - 1].is_alphabetic()
+                && !(i + 1 < chars.len() && chars[i + 1].is_alphabetic())
+            {
+                s.push('ς');
+            } else {
+                for l in c.to_lowercase() {
+                    s.push(l);
+                }
+            }
+            i += 1;
+        }
+        s
+    }
     /// A copy with `a`-`z` as `A`-`Z`.
     pub fn to_ascii_uppercase(&self) -> String { text::map_ascii(self, true) }
     /// A copy with `A`-`Z` as `a`-`z`.
@@ -878,6 +914,89 @@ impl u8 {
     }
 }
 
+/// A code point of a Unicode table (`alloc/unicode.gen.ox`) at `i`: four
+/// characters of six bits each, low first.
+fn __uni_at(t: &[u8], i: usize) -> u32 {
+    let mut c: u32 = 0;
+    let mut k: usize = 0;
+    while k < 4 {
+        let b = t[i + k] as u32;
+        let v = if b <= 0x5b { b - 0x23 } else { b - 0x5d + 57 };
+        c = c | (v << ((6 * k) as u32));
+        k += 1;
+    }
+    c
+}
+
+/// Whether `c` is in a Unicode table of ranges (first, last).
+fn __uni_in(t: &[u8], c: u32) -> bool {
+    let mut lo: usize = 0;
+    let mut hi: usize = t.len() / 8;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        if c < __uni_at(t, mid * 8) {
+            hi = mid;
+        } else if c > __uni_at(t, mid * 8 + 4) {
+            lo = mid + 1;
+        } else {
+            return true;
+        }
+    }
+    false
+}
+
+/// Where `c`'s entry is in a Unicode case mapping whose entries are
+/// `width` code points (the first, what's mapped).
+fn __uni_find(t: &[u8], width: usize, c: u32) -> Option<usize> {
+    let size = width * 4;
+    let mut lo: usize = 0;
+    let mut hi: usize = t.len() / size;
+    while lo < hi {
+        let mid = (lo + hi) / 2;
+        let at = __uni_at(t, mid * size);
+        if c < at {
+            hi = mid;
+        } else if c > at {
+            lo = mid + 1;
+        } else {
+            return Some(mid * size);
+        }
+    }
+    None
+}
+
+/// `c` in upper (or lower) case: up to three characters, and how many.
+fn __uni_case(c: char, upper: bool) -> ([char; 3], usize) {
+    let u = c as u32;
+    if u < 128 {
+        let m = if upper { c.to_ascii_uppercase() } else { c.to_ascii_lowercase() };
+        return ([m, '\0', '\0'], 1);
+    }
+    let (one, more) = if upper {
+        (__UNI_TO_UPPER, __UNI_TO_UPPER_MORE)
+    } else {
+        (__UNI_TO_LOWER, __UNI_TO_LOWER_MORE)
+    };
+    if let Some(at) = __uni_find(one, 2, u) {
+        let m = char::from_u32(__uni_at(one, at + 4)).unwrap_or(c);
+        return ([m, '\0', '\0'], 1);
+    }
+    if let Some(at) = __uni_find(more, 4, u) {
+        let mut out = ['\0', '\0', '\0'];
+        let mut n: usize = 0;
+        while n < 3 {
+            let m = __uni_at(more, at + 4 + n * 4);
+            if m == 0 {
+                break;
+            }
+            out[n] = char::from_u32(m).unwrap_or(c);
+            n += 1;
+        }
+        return (out, n);
+    }
+    ([c, '\0', '\0'], 1)
+}
+
 impl char {
     /// Whether it's `'0'`-`'9'`.
     pub fn is_ascii_digit(&self) -> bool { *self >= '0' && *self <= '9' }
@@ -900,18 +1019,48 @@ impl char {
     }
     /// Whether it's ASCII (below 128).
     pub fn is_ascii(&self) -> bool { (*self as u32) < 128 }
-    /// Whether it's a letter. (Only ASCII letters, for now.)
-    pub fn is_alphabetic(self) -> bool { self.is_ascii_alphabetic() }
-    /// Whether it's a digit. (Only ASCII digits, for now.)
-    pub fn is_numeric(self) -> bool { self.is_ascii_digit() }
-    /// Whether it's a letter or digit. (Only ASCII ones, for now.)
-    pub fn is_alphanumeric(self) -> bool { self.is_ascii_alphanumeric() }
-    /// Whether it's whitespace (ASCII whitespace, and the no-break space).
-    pub fn is_whitespace(self) -> bool { self.is_ascii_whitespace() || self as u32 == 11 || self as u32 == 160 }
-    /// Whether it's an uppercase letter. (Only ASCII ones, for now.)
-    pub fn is_uppercase(self) -> bool { self.is_ascii_uppercase() }
-    /// Whether it's a lowercase letter. (Only ASCII ones, for now.)
-    pub fn is_lowercase(self) -> bool { self.is_ascii_lowercase() }
+    /// Whether it's a letter (Unicode's `Alphabetic`: `'é'`, `'ж'`, `'中'`).
+    pub fn is_alphabetic(self) -> bool {
+        let c = self as u32;
+        if c < 128 { self.is_ascii_alphabetic() } else { __uni_in(__UNI_ALPHABETIC, c) }
+    }
+    /// Whether it's a number (Unicode's `N` categories: `'7'`, `'٣'`, `'½'`).
+    pub fn is_numeric(self) -> bool {
+        let c = self as u32;
+        if c < 128 { self.is_ascii_digit() } else { __uni_in(__UNI_NUMERIC, c) }
+    }
+    /// Whether it's a letter or a number.
+    pub fn is_alphanumeric(self) -> bool { self.is_alphabetic() || self.is_numeric() }
+    /// Whether it's whitespace (Unicode's `White_Space`).
+    pub fn is_whitespace(self) -> bool {
+        let c = self as u32;
+        if c < 128 { self.is_ascii_whitespace() || c == 11 } else { __uni_in(__UNI_WHITESPACE, c) }
+    }
+    /// Whether it's uppercase (Unicode's `Uppercase`).
+    pub fn is_uppercase(self) -> bool {
+        let c = self as u32;
+        if c < 128 { self.is_ascii_uppercase() } else { __uni_in(__UNI_UPPERCASE, c) }
+    }
+    /// Whether it's lowercase (Unicode's `Lowercase`).
+    pub fn is_lowercase(self) -> bool {
+        let c = self as u32;
+        if c < 128 { self.is_ascii_lowercase() } else { __uni_in(__UNI_LOWERCASE, c) }
+    }
+    /// Whether it's a control character (`'\n'`, `'\u{7f}'`, ...).
+    pub fn is_control(self) -> bool {
+        let c = self as u32;
+        c < 32 || (c >= 127 && c < 160)
+    }
+    /// It in upper case: one character, or more (`'ß'` is `"SS"`).
+    pub fn to_uppercase(self) -> text::ToUppercase {
+        let (chars, n) = __uni_case(self, true);
+        text::ToUppercase { chars: chars, i: 0, n: n }
+    }
+    /// It in lower case: one character, or more (`'İ'` is `"i̇"`).
+    pub fn to_lowercase(self) -> text::ToLowercase {
+        let (chars, n) = __uni_case(self, false);
+        text::ToLowercase { chars: chars, i: 0, n: n }
+    }
     /// `'a'`-`'z'` as `'A'`-`'Z'`; anything else as it is.
     pub fn to_ascii_uppercase(&self) -> char {
         if self.is_ascii_lowercase() { (*self as u32 - 32) as char } else { *self }
@@ -1251,6 +1400,65 @@ pub mod text {
 
     /// The characters of a `&str`: `s.chars()`.
     pub struct Chars<'a> { pub s: &'a str, pub i: usize, pub end: usize }
+    impl<'a> Chars<'a> {
+        /// The text not yet given.
+        pub fn as_str(&self) -> &'a str { __str_from(__str_ptr(self.s) + self.i, self.end - self.i) }
+    }
+
+    /// `c.to_uppercase()`: the characters `c` is in upper case.
+    pub struct ToUppercase { pub chars: [char; 3], pub i: usize, pub n: usize }
+    /// `c.to_lowercase()`: the characters `c` is in lower case.
+    pub struct ToLowercase { pub chars: [char; 3], pub i: usize, pub n: usize }
+    impl Iterator for ToUppercase {
+        type Item = char;
+        fn next(&mut self) -> Option<char> {
+            if self.i < self.n { let c = self.chars[self.i]; self.i += 1; Some(c) } else { None }
+        }
+    }
+    impl DoubleEndedIterator for ToUppercase {
+        type Item = char;
+        fn next_back(&mut self) -> Option<char> {
+            if self.i < self.n { self.n -= 1; Some(self.chars[self.n]) } else { None }
+        }
+    }
+    impl ExactSizeIterator for ToUppercase {
+        fn len(&self) -> usize { self.n - self.i }
+    }
+    impl Iterator for ToLowercase {
+        type Item = char;
+        fn next(&mut self) -> Option<char> {
+            if self.i < self.n { let c = self.chars[self.i]; self.i += 1; Some(c) } else { None }
+        }
+    }
+    impl DoubleEndedIterator for ToLowercase {
+        type Item = char;
+        fn next_back(&mut self) -> Option<char> {
+            if self.i < self.n { self.n -= 1; Some(self.chars[self.n]) } else { None }
+        }
+    }
+    impl ExactSizeIterator for ToLowercase {
+        fn len(&self) -> usize { self.n - self.i }
+    }
+    impl crate::std::fmt::Display for ToUppercase {
+        fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+            let mut k = self.i;
+            while k < self.n {
+                write!(f, "{}", self.chars[k])?;
+                k += 1;
+            }
+            Ok(())
+        }
+    }
+    impl crate::std::fmt::Display for ToLowercase {
+        fn fmt(&self, f: &mut crate::std::fmt::Formatter) -> crate::std::fmt::Result {
+            let mut k = self.i;
+            while k < self.n {
+                write!(f, "{}", self.chars[k])?;
+                k += 1;
+            }
+            Ok(())
+        }
+    }
     impl<'a> Iterator for Chars<'a> {
         type Item = char;
         fn next(&mut self) -> Option<char> {

@@ -340,6 +340,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Iterator types at Rust's paths (`std::str::Chars`, `std::slice::Iter`, `std::collections::hash_map::Keys`, `btree_map::Entry`, ...) and `Peekable<I>` with Rust's one parameter (`next_if`, `next_if_eq`, `peek_mut`); `VecDeque`'s `rotate_*`, `insert`, `remove`, `append` and `drain`
 - [x] `Copied<I>` and `Cloned<I>` with Rust's one parameter: an impl's parameter decided by a bound (`impl<'a, I: Iterator<Item = &'a T>, T> .. for Copied<I>`), at calls, in default methods and in resolving `Item`
 - [ ] `Map`, `FilterMap`, `FlatMap`, `Flatten` and the other closure adapters with Rust's parameters (`Map<I, F>`, not `Map<I, F, B>`): a parameter decided by an `Fn` bound's result
+- [x] Unicode `char`s: `is_alphabetic`, `is_numeric`, `is_whitespace`, `is_uppercase`, `is_lowercase` and `str`'s `to_uppercase`/`to_lowercase` from tables generated from Rust's own `char` (Unicode 18), `char::to_uppercase`/`to_lowercase` as iterators, `Chars::as_str`
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)
