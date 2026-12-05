@@ -519,6 +519,45 @@ fn main() {
 }
 "#;
 
+/// A panic hook (`std::panic::set_hook`) shows an executable's panic: only
+/// what it prints, then status 101, as Rust's. On the runner and on a copy
+/// of `oxeon` alike.
+#[test]
+fn a_panic_hook_shows_the_panic() {
+    let d = Fresh::new("hook");
+    let pkg = package(&d.0, "app", "", HOOKED, &[]);
+    let oxeon = PathBuf::from(env!("CARGO_BIN_EXE_oxeon"));
+    let runner = oxeon.with_file_name(format!("oxeon-standalone{}", std::env::consts::EXE_SUFFIX));
+    let alone = d.0.join("alone").join(oxeon.file_name().unwrap());
+    std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
+    std::fs::copy(&oxeon, &alone).unwrap();
+    let mut builders = vec![alone];
+    if runner.is_file() {
+        builders.push(oxeon);
+    }
+    for builder in builders {
+        let (_, (code, out, err)) = build_and_run(&builder, &pkg, &[], "");
+        assert_eq!(
+            (code, out.as_str(), err.as_str()),
+            (
+                Some(101),
+                "before\n",
+                "custom: index out of bounds: the len is 0 but the index is 2\n"
+            )
+        );
+    }
+}
+
+const HOOKED: &str = r#"fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        eprintln!("custom: {}", info.payload_as_str().unwrap_or("?"));
+    }));
+    println!("before");
+    let v: Vec<u8> = Vec::new();
+    println!("{}", v[2]);
+}
+"#;
+
 /// `--runner` must name an `oxeon-standalone` of this version.
 #[test]
 fn the_runner_given_is_checked() {

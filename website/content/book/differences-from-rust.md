@@ -43,7 +43,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 ## Panics
 
-`std::panic::catch_unwind` works (see the [Standard library](/docs/latest/standard-library/#panics)). Its payload is the message, a `&'static str` or a `String` as in Rust, and the message is logged too, as Rust's default hook prints it. `resume_unwind` logs it again (Rust's doesn't). `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. There's no `std::panic::set_hook`: the host decides what a panic does (see [The sandbox](/book/the-sandbox/)).
+`std::panic::catch_unwind` works (see the [Standard library](/docs/latest/standard-library/#panics)). Its payload is the message, a `&'static str` or a `String` as in Rust, and the message is logged too, as Rust's default hook prints it. `resume_unwind` logs it again (Rust's doesn't). `UnwindSafe` isn't checked, so `AssertUnwindSafe` is optional. `std::panic::set_hook` and `take_hook` work as Rust's: the hook is given each panic (`info.payload_as_str()`, `info.location()`, `{info}`), and the host doesn't show it then. Whatever the hook does, the panic still unwinds, and the host still decides what an uncaught one does (see [The sandbox](/book/the-sandbox/)).
 
 ## Lifetimes
 

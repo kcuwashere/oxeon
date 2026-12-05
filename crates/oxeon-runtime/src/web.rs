@@ -103,6 +103,7 @@ impl Runtime {
             module,
             info,
             format_sites: Rc::new(crate::format_sites(wasm)),
+            panic_prefixes: Rc::new(crate::panic_prefixes(wasm)),
         })
     }
 
@@ -133,6 +134,7 @@ impl Runtime {
         let state = Rc::new(RefCell::new(HostState {
             rng: Some(crate::Rng::new(self.config.random_seed)),
             format_sites: module.format_sites.clone(),
+            panic_prefixes: module.panic_prefixes.clone(),
             recorded: crate::Recorded::new(&self.config),
             os,
             ..HostState::default()
@@ -179,6 +181,8 @@ pub struct LoadedModule {
     info: ModuleInfo,
     /// The messages its `format!` calls fill in.
     format_sites: Rc<Vec<Vec<oxeon_syntax::format::Piece>>>,
+    /// Each panic's text before its message, for a panic hook.
+    panic_prefixes: Rc<Vec<String>>,
 }
 
 /// What the sandbox needs to know about a module, read from its binary
@@ -580,6 +584,8 @@ struct HostState {
     /// The mod's heap pointer, for `format!`'s text.
     heap: Option<WebAssembly::Global>,
     format_sites: Rc<Vec<Vec<oxeon_syntax::format::Piece>>>,
+    /// Each panic's text before its message, for a panic hook.
+    panic_prefixes: Rc<Vec<String>>,
     /// A host function's failure (a pointer outside memory, say), reported
     /// as a trap when the call returns.
     error: Option<String>,
@@ -594,6 +600,9 @@ struct HostState {
     fuel: Option<WebAssembly::Global>,
     /// What the call has recorded so far, against its limits.
     recorded: crate::Recorded,
+    /// The program's panic hook is running (a panic in it isn't given to
+    /// it again).
+    in_panic_hook: bool,
     /// A program's operating system; `None` for a mod.
     os: Option<BrowserOs>,
     /// Where a program's output goes, if not to the console.
@@ -902,9 +911,49 @@ fn host_functions(state: &Rc<RefCell<HostState>>) -> (Object, Vec<JsValue>) {
     add(
         "panic",
         Closure::<dyn FnMut(u32)>::new(move |site| {
-            let mut state = s.borrow_mut();
-            let args = std::mem::take(&mut state.log_args);
-            state.calls.push(HostCall::Panic { site, args });
+            let (text, hook, at) = {
+                let mut state = s.borrow_mut();
+                let args = std::mem::take(&mut state.log_args);
+                let text = (!state.in_panic_hook)
+                    .then(|| {
+                        state
+                            .format_sites
+                            .get(site as usize)
+                            .map(|pieces| oxeon_syntax::format::render(pieces, &args))
+                    })
+                    .flatten()
+                    .map(|message| crate::panic_text(&state.panic_prefixes, site, message));
+                let at = state.calls.len();
+                state.calls.push(HostCall::Panic { site, args });
+                let hook = state
+                    .exports
+                    .as_ref()
+                    .and_then(|e| Reflect::get(e, &crate::PANIC_HOOK_EXPORT.into()).ok())
+                    .and_then(|f| f.dyn_into::<Function>().ok());
+                (text, hook, at)
+            };
+            // The program's panic hook, if it has one, shows it. (A panic in
+            // the hook isn't given to it again.) No borrow is held while it
+            // runs: it calls the host too.
+            let (Some(text), Some(hook)) = (text, hook) else {
+                return;
+            };
+            let Some(ptr) = write_heap(&s, text.as_bytes()) else {
+                return;
+            };
+            s.borrow_mut().in_panic_hook = true;
+            let bits = (ptr as u64 | (text.len() as u64) << 32) as i64;
+            let ran = hook.call1(&JsValue::NULL, &js_sys::BigInt::from(bits).into());
+            s.borrow_mut().in_panic_hook = false;
+            match ran {
+                // (Right after the panic: what the hook logged comes after it.)
+                Ok(v) if v.as_f64() == Some(1.0) => {
+                    s.borrow_mut().calls.insert(at + 1, HostCall::PanicHooked);
+                }
+                Ok(_) => {}
+                // A panic in the hook: it traps on, as the panic would.
+                Err(e) => wasm_bindgen::throw_val(e),
+            }
         })
         .into_js_value(),
     );

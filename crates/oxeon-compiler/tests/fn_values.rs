@@ -358,3 +358,18 @@ fn main() {
         "2 0\n"
     );
 }
+
+/// `Box::new(|x| ..)` where a `Box<dyn Fn(A) -> R>` is expected: the
+/// closure's parameter is an `A`, as Rust infers it (its methods work).
+#[test]
+fn boxed_closures_take_their_parameters_from_the_box() {
+    assert_eq!(
+        run(r#"fn main() {
+    let sq: Box<dyn Fn(&u32) -> u32> = Box::new(|x| x.pow(2));
+    let fs: Vec<Box<dyn Fn(i64) -> i64>> = vec![Box::new(|n| n.abs()), Box::new(|n| n.signum())];
+    println!("{} {:?}", sq(&7), fs.iter().map(|f| f(-3)).collect::<Vec<_>>());
+}
+"#),
+        "49 [3, -1]\n"
+    );
+}

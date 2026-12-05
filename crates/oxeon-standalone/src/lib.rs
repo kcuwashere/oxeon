@@ -820,6 +820,9 @@ pub enum Stop {
     Exit(i32),
     /// Its `main` returned `Err`: the error's `Debug` text.
     Error(String),
+    /// It panicked, and its panic hook (`std::panic::set_hook`) showed the
+    /// panic: its message, which isn't shown again.
+    Hooked(String),
 }
 
 impl From<String> for Stop {
@@ -844,6 +847,7 @@ impl Stop {
                 eprintln!("Error: {message}");
                 ExitCode::from(1)
             }
+            Stop::Hooked(_) => ExitCode::from(failed),
             Stop::Exit(code) => std::process::exit(code),
         }
     }
@@ -858,6 +862,9 @@ pub fn outcome(
     use oxeon_syntax::format::{Level, render};
     match result {
         Err(oxeon_runtime::RuntimeError::Exit(code)) => Err(Stop::Exit(code)),
+        Err(e) if oxeon_runtime::HostCall::panic_hooked(calls) => {
+            Err(Stop::Hooked(failure(&e, calls, sites)))
+        }
         Err(e) => Err(Stop::Failed(failure(&e, calls, sites))),
         Ok(values) => {
             // `main` returned `Err`.

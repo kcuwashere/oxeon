@@ -281,6 +281,16 @@ if let Err(payload) = std::panic::catch_unwind(|| v[1]) {
 }
 ```
 
+`std::panic::set_hook(Box::new(|info| ..))` sets a hook that is given each panic, caught or not, instead of the host showing it: `info.payload_as_str()` is the message, `info.location()` where it happened (`file()`, `line()`, `column()`), and `{info}` shows both as Rust does (`panicked at src/main.ox:3:5:` and the message on the next line). The panic still unwinds, and one nothing catches still ends the program. `std::panic::take_hook()` gives back the hook set (the host shows panics again), or, without one, a hook that shows them as the host does, to call from a hook of your own:
+
+```oxeon,fragment
+let shown = std::panic::take_hook();
+std::panic::set_hook(Box::new(move |info| {
+    eprintln!("the game stopped");
+    shown(info);
+}));
+```
+
 ## Logging
 
 `info!`, `warn!`, `error!`, `debug!`, `trace!`, `println!` and `eprintln!`, with Rust's format strings: `{}`, `{:?}`, `{:#?}`, captured variables (`{score}`), positions, names, width, precision (also from arguments: `{:1$}`, `{:w$}`, `{:.*}`, for numbers, text, `char` and `bool`), fill and alignment, `+`, `#`, `0`, and `x`, `X`, `b`, `o`, `e`, `E`. Arguments can be numbers, `bool`, `char`, `Entity`, tuples, and structs with `#[derive(Debug)]`. The game formats the message, and logs it with the mod's name.

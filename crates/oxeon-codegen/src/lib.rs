@@ -681,6 +681,8 @@ fn generate_once(
     // (Two impls' methods of a name, `eq` of `PartialEq` and of
     // `PartialEq<str>`: the second is `Type::eq#2`.)
     let mut exported: HashMap<&str, usize> = HashMap::default();
+    // Whether the panic hook's runner is in the module (`set_hook`).
+    let mut panic_hook = false;
     // Which functions may panic: one that panics, or calls one that may.
     // The others don't need their cleanups.
     let mut bodies = bodies;
@@ -757,6 +759,12 @@ fn generate_once(
         }
         if free_list && Some(c.def) == res.lang(oxeon_types::LangItem::HostAlloc) {
             export_section.export("oxeon_alloc", ExportKind::Func, i as u32 + n_imports);
+        }
+        // `std::panic::set_hook`'s runner (compiled when it's used), which
+        // the host calls on a panic.
+        if c.type_args.is_empty() && Some(c.def) == res.lang(oxeon_types::LangItem::PanicHook) {
+            export_section.export("oxeon_panic_hook", ExportKind::Func, i as u32 + n_imports);
+            panic_hook = true;
         }
         code_section.function(&body.finish(
             n_imports,
@@ -1058,10 +1066,12 @@ fn generate_once(
     // `format!`'s messages, for the runtime that fills them in: every
     // message's pieces, in order (their indexes are the sites'). A caught
     // panic's message is filled in too, for its payload.
+    // (And for the panic hook, which is given each panic's message.)
     if log_sites
         .iter()
         .any(|s| s.level == oxeon_syntax::format::Level::Format)
         || imports.contains(&"panic_message")
+        || panic_hook
     {
         let mut data = Vec::new();
         for site in &log_sites {

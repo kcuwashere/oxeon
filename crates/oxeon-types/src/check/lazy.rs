@@ -234,6 +234,7 @@ fn merge(out: &mut TypeckResults, part: &TypeckResults) {
     out.array_methods.extend(part.array_methods.iter().copied());
     out.array_fns
         .extend(part.array_fns.iter().map(|(k, v)| (*k, *v)));
+    out.dyn_fn_calls.extend(part.dyn_fn_calls.iter().copied());
     out.static_types
         .extend(part.static_types.iter().map(|(k, v)| (*k, v.clone())));
     out.array_into_vec
