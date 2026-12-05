@@ -377,7 +377,7 @@ fn add_mod(mut loads: MessageWriter<LoadModSource>) {
 }
 ```
 
-`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or a system that failed (why, and what the game's `ModFailurePolicy` did about it).
+`ModReport` messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors, as lines of text and as `diagnostics` a game's own UI can show, with the `source` their spans are in), or a system that failed (why, and what the game's `ModFailurePolicy` did about it).
 
 ### Hot reload
 
@@ -4195,6 +4195,8 @@ Merged, not yet released:
 - `std::panic::set_hook` and `take_hook`, with `PanicHookInfo` (`payload`, `payload_as_str`, `location`, and `Display` as Rust's: `panicked at src/main.ox:3:5:` then the message) and `Location` (`file`, `line`, `column`). The hook is given each panic, caught or not, and the host doesn't show it then; the panic still unwinds, and an uncaught one still ends the program (status 101). `take_hook` gives back the hook set, or one that shows panics as the host does.
 - `Box::new(|x| ..)` where a `Box<dyn Fn(A) -> R>` is expected: the closure's parameter is an `A`, as in Rust, so its methods work (`Box::new(|x| x.pow(2))`).
 - `oxeon explain E0308` says what an error code means, with an example and the fix, for each of the 47 codes Oxeon gives; the docs' new [error index](https://oxeon.dev/docs/latest/error-index/) lists them all. After errors, `oxeon check` (and `run`, `build`, `test`) says which codes are explained, as rustc does: ``For more information about this error, try `oxeon explain E0308`.``
+- The language server sends a diagnostic's labels as related information ("expected due to this", where a value was moved or borrowed), in whichever of the program's files they are, and links each code it can explain to its section of the [error index](https://oxeon.dev/docs/latest/error-index/).
+- `ModReport::CompileFailed` carries the errors themselves, `diagnostics`, with the `source` their spans are in, so a game's own UI can show them as it likes (`oxeon::diagnostics::Diagnostic::render` shows one as the terminal does).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

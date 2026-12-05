@@ -71,6 +71,8 @@ pub use failures::{
     FailureAction, FailureHandler, ModFailure, ModFailureKind, ModFailurePolicy, ModHealth,
     ModPanic, ModStatus,
 };
+/// Diagnostics, as [`ModReport::CompileFailed`] carries them.
+pub use oxeon_diagnostics as diagnostics;
 pub use systems::ModSystems;
 
 use std::collections::HashMap;
@@ -413,10 +415,17 @@ pub enum ModReport {
         notes: Vec<String>,
     },
     /// It doesn't compile. `kept_previous` says whether an earlier version
-    /// keeps running.
+    /// keeps running. `errors` are the errors as one line each
+    /// (`path:line:col: error[E0308]: ..`); `diagnostics` the errors
+    /// themselves, for a game's own UI: their spans are in `source`, and
+    /// [`Diagnostic::render`](diagnostics::Diagnostic::render) shows one as
+    /// the terminal does, its code as rustc's (`oxeon explain` and the error
+    /// index on oxeon.dev say what it means).
     CompileFailed {
         name: String,
         errors: Vec<String>,
+        diagnostics: Vec<diagnostics::Diagnostic>,
+        source: String,
         kept_previous: bool,
     },
     /// A call of one of its systems (or its `plugin`) failed: why, and
@@ -601,6 +610,8 @@ fn compile_mods(
                         .iter()
                         .map(|e| e.render_plain(&path, &source.source))
                         .collect(),
+                    diagnostics: errors,
+                    source: source.source.clone(),
                     kept_previous,
                 });
                 continue;
@@ -632,6 +643,11 @@ fn compile_mods(
                 reports.write(ModReport::CompileFailed {
                     name: path.clone(),
                     errors: vec![e.to_string()],
+                    diagnostics: vec![diagnostics::Diagnostic::error(
+                        e.to_string(),
+                        diagnostics::Span::default(),
+                    )],
+                    source: source.source.clone(),
                     kept_previous: mods.0.contains_key(&id),
                 });
                 continue;
@@ -652,7 +668,12 @@ fn compile_mods(
                 bevy_log::error!("{path}: {e}");
                 reports.write(ModReport::CompileFailed {
                     name: path.clone(),
-                    errors: vec![e],
+                    errors: vec![e.clone()],
+                    diagnostics: vec![diagnostics::Diagnostic::error(
+                        e,
+                        diagnostics::Span::default(),
+                    )],
+                    source: source.source.clone(),
                     kept_previous: mods.0.contains_key(&id),
                 });
                 continue;

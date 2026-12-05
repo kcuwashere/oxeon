@@ -374,7 +374,7 @@ impl Analysis<'_> {
                     lsp_types::CodeAction {
                         title: fix.title.clone(),
                         kind: Some(lsp_types::CodeActionKind::QUICKFIX),
-                        diagnostics: Some(vec![crate::to_lsp_diagnostic(d, &self.index)]),
+                        diagnostics: Some(vec![crate::to_lsp_diagnostic(d, &self.index, uri)]),
                         edit: Some(lsp_types::WorkspaceEdit {
                             changes: Some(std::collections::HashMap::from([(uri.clone(), edits)])),
                             ..Default::default()

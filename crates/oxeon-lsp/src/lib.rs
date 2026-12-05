@@ -976,12 +976,22 @@ impl LanguageServer {
             let mut windows = vec![(uri.clone(), view.start, doc.text.len() as u32)];
             windows.extend(view.files.iter().map(|f| (f.uri.clone(), f.start, f.len)));
             let mut out = Vec::new();
-            for (file, start, len) in windows {
+            // A label may be in another of the program's files.
+            let locate = |span: oxeon_diagnostics::Span| {
+                let (file, start, len) = windows
+                    .iter()
+                    .find(|(_, start, len)| *start <= span.start && span.start < start + len)?;
+                Some(lsp_types::Location {
+                    uri: file.clone(),
+                    range: LineIndex::window(&view.full, *start, *len).range(span),
+                })
+            };
+            for (file, start, len) in windows.iter().cloned() {
                 let index = LineIndex::window(&view.full, start, len);
                 let in_file = all
                     .iter()
                     .filter(|d| start <= d.span.start && d.span.start < start + len)
-                    .map(|d| to_lsp_diagnostic(d, &index))
+                    .map(|d| to_lsp_diagnostic_with(d, &index, &locate))
                     .collect();
                 out.push((file, in_file));
             }
@@ -995,7 +1005,7 @@ impl LanguageServer {
         let diagnostics = analysis
             .diagnostics()
             .chain(&codegen)
-            .map(|d| to_lsp_diagnostic(d, &analysis.index))
+            .map(|d| to_lsp_diagnostic(d, &analysis.index, uri))
             .collect();
         self.send_diagnostics(uri.clone(), diagnostics);
     }
@@ -1007,7 +1017,7 @@ impl LanguageServer {
         let index = LineIndex::new(text);
         let diagnostics = manifest::diagnostics(text, file_path(uri).as_deref())
             .iter()
-            .map(|d| to_lsp_diagnostic(d, &index))
+            .map(|d| to_lsp_diagnostic(d, &index, uri))
             .collect();
         self.send_diagnostics(uri.clone(), diagnostics);
     }
@@ -1068,7 +1078,7 @@ fn import_actions(
                 lsp_types::CodeAction {
                     title: format!("Import `{path}`"),
                     kind: Some(lsp_types::CodeActionKind::QUICKFIX),
-                    diagnostics: Some(vec![to_lsp_diagnostic(d, &analysis.index)]),
+                    diagnostics: Some(vec![to_lsp_diagnostic(d, &analysis.index, uri)]),
                     edit: Some(lsp_types::WorkspaceEdit {
                         changes: Some(HashMap::from([(uri.clone(), vec![edit])])),
                         ..Default::default()
@@ -1223,9 +1233,40 @@ fn test_lenses_in(
     any
 }
 
+/// `d` for the editor, its labels (in the same document, `uri`) as related
+/// information.
 pub(crate) fn to_lsp_diagnostic(
     d: &oxeon_diagnostics::Diagnostic,
     index: &LineIndex,
+    uri: &Uri,
+) -> Diagnostic {
+    to_lsp_diagnostic_with(d, index, &|span| {
+        Some(lsp_types::Location {
+            uri: uri.clone(),
+            range: index.range(span),
+        })
+    })
+}
+
+/// Where the error index explains `code`, if `oxeon explain` does.
+pub(crate) fn explanation_link(code: &str) -> Option<lsp_types::CodeDescription> {
+    oxeon_diagnostics::explanation(code)?;
+    let href = format!(
+        "https://oxeon.dev/docs/latest/error-index/#{}",
+        code.to_lowercase()
+    );
+    Some(lsp_types::CodeDescription {
+        href: href.parse().ok()?,
+    })
+}
+
+/// `d` for the editor: its labels as related information, where `locate`
+/// puts them (another file of the program, perhaps), and its code linked
+/// to its explanation in the error index.
+pub(crate) fn to_lsp_diagnostic_with(
+    d: &oxeon_diagnostics::Diagnostic,
+    index: &LineIndex,
+    locate: &dyn Fn(oxeon_diagnostics::Span) -> Option<lsp_types::Location>,
 ) -> Diagnostic {
     let severity = match d.severity {
         Severity::Error => DiagnosticSeverity::ERROR,
@@ -1244,14 +1285,26 @@ pub(crate) fn to_lsp_diagnostic(
     // Unused code is shown faded, as rust-analyzer does.
     let tags =
         (d.code == Some("unused_variables")).then(|| vec![lsp_types::DiagnosticTag::UNNECESSARY]);
+    let related: Vec<lsp_types::DiagnosticRelatedInformation> = d
+        .labels
+        .iter()
+        .filter_map(|l| {
+            Some(lsp_types::DiagnosticRelatedInformation {
+                location: locate(l.span)?,
+                message: l.message.clone(),
+            })
+        })
+        .collect();
     Diagnostic {
         range: index.range(d.span),
         severity: Some(severity),
         code: d
             .code
             .map(|c| lsp_types::NumberOrString::String(c.to_owned())),
+        code_description: d.code.and_then(explanation_link),
         source: Some("oxeon".to_owned()),
         message,
+        related_information: (!related.is_empty()).then_some(related),
         tags,
         ..Default::default()
     }
@@ -1321,6 +1374,42 @@ mod tests {
                 (name, messages)
             })
             .collect()
+    }
+
+    /// A diagnostic's labels are its related information, and its code
+    /// links to its explanation in the error index, as rust-analyzer's do.
+    #[test]
+    fn diagnostics_carry_their_labels_and_code_links() {
+        let mut server = LanguageServer::new();
+        send(
+            &mut server,
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"capabilities": {}}}),
+        );
+        let uri = "file:///tmp/oxeon-lsp-related/mismatch.ox";
+        let out = open(
+            &mut server,
+            uri,
+            "fn main() {\n    let x: i32 = \"text\";\n}\n",
+        );
+        let d = out
+            .iter()
+            .filter(|m| m["method"] == "textDocument/publishDiagnostics")
+            .flat_map(|m| m["params"]["diagnostics"].as_array().unwrap().clone())
+            .find(|d| d["code"] == "E0308")
+            .expect("a mismatched type");
+        assert_eq!(
+            d["codeDescription"]["href"],
+            "https://oxeon.dev/docs/latest/error-index/#e0308"
+        );
+        let related = &d["relatedInformation"][0];
+        assert_eq!(related["message"], "expected due to this");
+        assert_eq!(related["location"]["uri"], uri);
+        assert_eq!(
+            related["location"]["range"]["start"],
+            serde_json::json!({"line": 1, "character": 11})
+        );
+        // A code without an explanation (Oxeon's own) gets no link.
+        assert!(explanation_link("unused_variables").is_none());
     }
 
     /// "Run test" above each `#[test]` and "Run tests" above a module of

@@ -43,10 +43,10 @@ A survey of common mistakes (December 2026) found:
 - **Error codes in the CLI** (done): `error[E0308]: ..`, rustc's codes for every mistake Oxeon had its own name for when rustc has one (mismatched types, moves, the borrow conflicts, `mut`, fields, argument counts, ..); Oxeon's own (`os_in_mod`, `system_wont_run`, `overflowing_literals`) aren't shown.
 - **Rust's summary** (done): ``error: could not compile `app` (bin "app") due to 4 previous errors; 1 warning emitted`` for a package, `error: aborting due to 4 previous errors` for a file.
 - **Codes are explained** (done): `oxeon explain E0308` prints a code's explanation (what's wrong, an example, the fix), `oxeon check` ends by pointing to it as rustc does, and the site's error index lists them all, from one source per code in `crates/oxeon-diagnostics/errors/`. A test checks that every code the compiler gives has one, that its example gives that code, and that the fixed example checks.
-- **The editor gets less than the terminal.**
+- **The editor gets what the terminal shows** (done but for the first):
   - The language server folds notes and help into the message.
-  - It doesn't send labels as related locations.
-  - It doesn't link codes to their explanations.
+  - It sends labels as related information (in another of the program's files, there).
+  - It links each code it can explain to its section of the error index (`codeDescription`).
 
 **Tests of what a user sees** (done): `crates/oxeon-cli/tests/ui/` holds files whose whole rendered `oxeon check` output is compared exactly with the `.stderr` beside each (`OXEON_BLESS=1` rewrites them). They show what's left: a use after a move pointing at the whole `println!`. (Labels are drawn as rustc draws them, beside the underline or hanging below it, and similar names are found as rustc finds them: done.)
 
@@ -123,7 +123,7 @@ Notes that can't be followed are removed: an operator note only suggests impleme
   - each code with a `codeDescription` link to its page;
   - notes and help as rust-analyzer shows them;
   - every fix as a quick fix (fixes already are).
-- **Mods:** `ModReport::CompileFailed` carries the diagnostics, not just rendered text, so a game's own UI can show them.
+- **Mods:** `ModReport::CompileFailed` carries the diagnostics, not just rendered text, so a game's own UI can show them (done: `diagnostics`, with the `source` their spans are in).
 
 ## 6. Tests
 
@@ -143,5 +143,5 @@ Notes that can't be followed are removed: an operator note only suggests impleme
 6. Fixes for the common conversions, `mut`, `.clone()`, match arms and struct fields; removing advice that can't be followed (done, each fix tested by compiling what it makes).
 7. Unknown methods on the prelude's types as errors (done, `str`'s included); strict lone files when bindings are found.
 8. E0618, `overflowing_literals`, E0317 (done; `overflowing_literals` only for a literal whose type something decided, not one defaulted to `i32`).
-9. `oxeon explain` and the error index (done); the language server's related information and links.
-10. Diagnostics in `ModReport`.
+9. `oxeon explain` and the error index; the language server's related information and links (done).
+10. Diagnostics in `ModReport` (done).

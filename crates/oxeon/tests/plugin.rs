@@ -466,12 +466,18 @@ fn mods_load_from_source_text_and_report() {
             ModReport::CompileFailed {
                 name,
                 errors,
+                diagnostics,
+                source,
                 kept_previous,
             },
         ] => {
             assert_eq!(name, "playground/heal.ox");
             assert!(errors[0].contains("mismatched types"), "{errors:?}");
             assert!(kept_previous);
+            // The errors themselves, with their spans in the source, and
+            // their codes as rustc's.
+            assert_eq!(diagnostics[0].code, Some("E0308"));
+            assert_eq!(&source[diagnostics[0].span.range()], "1.5");
         }
         other => panic!("{other:?}"),
     }

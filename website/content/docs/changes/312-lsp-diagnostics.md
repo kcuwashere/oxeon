@@ -1,0 +1,2 @@
+- The language server sends a diagnostic's labels as related information ("expected due to this", where a value was moved or borrowed), in whichever of the program's files they are, and links each code it can explain to its section of the [error index](/docs/latest/error-index/).
+- `ModReport::CompileFailed` carries the errors themselves, `diagnostics`, with the `source` their spans are in, so a game's own UI can show them as it likes (`oxeon::diagnostics::Diagnostic::render` shows one as the terminal does).

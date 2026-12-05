@@ -153,7 +153,7 @@ cargo add oxeon@0.0.13</code></pre>
     });
 }</code></pre>
 </figure>
-<p><code>ModReport</code> messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors), or a system that failed (why, and what the game&rsquo;s <code>ModFailurePolicy</code> did about it).</p>
+<p><code>ModReport</code> messages say what happened to each mod: loaded (with its systems, and notes about anything the compiler skipped), failed to compile (with the errors, as lines of text and as <code>diagnostics</code> a game&rsquo;s own UI can show, with the <code>source</code> their spans are in), or a system that failed (why, and what the game&rsquo;s <code>ModFailurePolicy</code> did about it).</p>
 <h2 id="hot-reload">Hot reload</h2>
 <p>Enable the <code>hot-reload</code> feature (<code>cargo add oxeon@0.0.13 --features hot-reload</code>): editing a <code>.ox</code> file recompiles the mod while the game runs. A version with errors leaves the previous one running.</p>
 <h2 id="give-editors-the-game-s-types">Give editors the game&rsquo;s types</h2>
