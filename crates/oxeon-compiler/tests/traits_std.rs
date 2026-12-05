@@ -478,3 +478,62 @@ fn main() {
         "3 P(1, \"a\") (true, true, true, false) Greater Some(Less) s (5, false, Less, true) Some(Greater) false [1, 2] 7696581394432 true 2 5\n"
     );
 }
+
+/// `Ord`'s `max`, `min` and `clamp` on types that derive or implement it,
+/// as methods, through the type (`P::max(p, q)`) or the trait
+/// (`Ord::max`), in generic code, and on tuples, text, `Option`s and
+/// arrays. A type's own `max` comes first. As rustc's build prints.
+#[test]
+fn ord_max_min_and_clamp() {
+    assert_eq!(
+        run(r#"use std::cmp::Ordering;
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct P { x: i32, y: i32 }
+#[derive(Debug, PartialEq, Eq)]
+struct V(u32);
+impl PartialOrd for V { fn partial_cmp(&self, o: &Self) -> Option<Ordering> { Some(self.cmp(o)) } }
+impl Ord for V { fn cmp(&self, o: &Self) -> Ordering { o.0.cmp(&self.0) } }
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum E { A, B(String), C }
+fn main() {
+    let p = P { x: 1, y: 2 };
+    let q = P { x: 1, y: 5 };
+    println!("{:?} {:?} {:?}", p.max(q), p.min(q), P::max(p, q));
+    println!("{:?}", P { x: 9, y: 0 }.clamp(p, q));
+    println!("{:?} {:?}", V(3).max(V(7)), V(3).min(V(7)));
+    println!("{:?}", std::cmp::max(V(1), V(2)));
+    println!("{:?} {:?}", E::B("x".into()).max(E::A), E::C.min(E::B("y".into())));
+    println!("{:?}", Ord::max(p, q));
+    println!("{}", "abc".to_string().max("abd".to_string()));
+    let v = vec![q, p];
+    println!("{:?}", v.iter().max());
+}
+"#),
+        "P { x: 1, y: 5 } P { x: 1, y: 2 } P { x: 1, y: 5 }\nP { x: 1, y: 5 }\nV(3) V(7)\nV(1)\nB(\"x\") B(\"y\")\nP { x: 1, y: 5 }\nabd\nSome(P { x: 1, y: 5 })\n"
+    );
+    assert_eq!(
+        run(
+            r#"#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct P { x: i32 }
+struct Q;
+impl Q { fn max(a: i32, b: i32) -> i32 { a * 100 + b } }
+fn big<T: Ord>(a: T, b: T) -> T { a.max(b) }
+fn main() {
+    let p = P { x: 1 };
+    let q = P { x: 4 };
+    println!("{:?} {} {}", big(p, q), big(3, 9), big("x".to_string(), "a".to_string()));
+    println!("{}", Q::max(1, 2));
+    println!("{:?} {:?}", (1, 2).max((1, 3)), "a".max("b"));
+    let r = &p;
+    println!("{:?} {:?}", r.max(&q), 2.5f64.max(1.0));
+    println!("{:?} {:?}", Some(3).min(None), [1, 2].max([1, 1]));
+}
+"#
+        ),
+        "P { x: 4 } 9 x\n102\n(1, 3) \"b\"\nP { x: 4 } 2.5\nNone [1, 2]\n"
+    );
+    assert_eq!(
+        errors("struct N;\nfn main() { let _ = N.max(N); }\n"),
+        ["no method named `max` found for `N`"]
+    );
+}

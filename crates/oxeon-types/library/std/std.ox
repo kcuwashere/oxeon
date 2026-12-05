@@ -7141,14 +7141,26 @@ pub mod std {
             }
         }
 
-        /// The larger of two values (`b` if they're equal).
+        /// The larger of two values (`b` if they're equal). Also `Ord`'s
+        /// `a.max(b)`, which the compiler calls this for.
+        #[lang = "cmp_max"]
         pub fn max<T>(a: T, b: T) -> T {
             if b >= a { b } else { a }
         }
 
-        /// The smaller of two values (`a` if they're equal).
+        /// The smaller of two values (`a` if they're equal). Also `Ord`'s
+        /// `a.min(b)`.
+        #[lang = "cmp_min"]
         pub fn min<T>(a: T, b: T) -> T {
             if b < a { b } else { a }
+        }
+
+        /// `Ord`'s `v.clamp(min, max)`: `min` if `v` is less, `max` if it's
+        /// greater, otherwise `v`. Panics unless `min <= max`, as Rust's.
+        #[lang = "cmp_clamp"]
+        pub fn __clamp<T>(v: T, min: T, max: T) -> T {
+            assert!(min <= max);
+            if v < min { min } else if v > max { max } else { v }
         }
 
         // For the compiler: comparisons, which it computes as -1, 0 or 1,

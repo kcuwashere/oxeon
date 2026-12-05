@@ -553,7 +553,9 @@ pub struct TypeckResults {
     /// of its own, by the call's span: the comparison (`a == b`, `a < b`).
     pub builtin_ops: HashMap<Span, oxeon_syntax::ast::BinaryOp>,
     /// Calls of `T::from(x)` for a type with several `From` impls, by the
-    /// call's span: the impl's `from` that takes `x`'s type. Its type
+    /// call's span: the impl's `from` that takes `x`'s type. Also `Ord`'s
+    /// `p.max(q)`, `p.min(q)` and `v.clamp(lo, hi)` (and `P::max(p, q)`):
+    /// the library's function, given the receiver first. Their type
     /// arguments are in [`TypeckResults::call_type_args`].
     pub call_overrides: HashMap<Span, DefId>,
     /// `for x in &map` over a type that isn't an iterator, by the loop
@@ -1324,6 +1326,7 @@ mod items;
 mod lazy;
 mod lifetimes;
 mod ops;
+mod ord;
 mod pat;
 mod structs;
 mod traits;

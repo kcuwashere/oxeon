@@ -90,6 +90,7 @@ Functions without `self` are called on the type: `Counter::new()`. Inside an `im
 - `Clone` gives it `.clone()`, a copy of the value and everything it holds.
 - `Copy` makes it copied rather than moved (see [Ownership](/book/ownership/)). A `Copy` type is `Clone` too.
 - `PartialEq` lets `==` and `!=` compare two values, field by field. `PartialOrd` adds `<`, `<=`, `>` and `>=`, which compare the fields in order, the first that differs deciding.
+- `Ord` (with `Eq`) says every two values compare: it adds `cmp`, and `max`, `min` and `clamp` (`a.max(b)`), as numbers have.
 - `Default` lets a mod's resources start at their defaults (`app.init_resource::<T>()`, in [Resources, commands and messages](/book/resources-commands-messages/)).
 
 ```oxeon,program

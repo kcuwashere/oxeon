@@ -1315,7 +1315,7 @@ Bevy's math types (`Vec2`, `Vec3`, `Vec4`, `Quat`) come with their operators in 
 ### Formatting and comparing
 
 - `impl fmt::Display for T` (with `use std::fmt;`) makes `{}`, `format!` and `t.to_string()` use your `fmt`, which writes with `write!(f, ..)`, `writeln!` or `f.write_str(..)` and returns `fmt::Result`. The `Formatter` has the placeholder's spec (`f.width()`, `f.precision()`, `f.fill()`, `f.align()`, `f.alternate()`), and `f.pad(text)` writes text padded and cut as `{:>8.3}` says, as Rust's does. `impl fmt::Debug` does the same for `{:?}`. `T: fmt::Display` bounds work in generic code.
-- `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call (and `impl PartialEq<U> for T`, `fn eq(&self, other: &U)`, what `t == u` calls, as `os_str == "txt"` does), and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field.
+- `impl PartialEq for T` (`fn eq(&self, other: &T) -> bool`) is what `==` and `!=` call (and `impl PartialEq<U> for T`, `fn eq(&self, other: &U)`, what `t == u` calls, as `os_str == "txt"` does), and `impl PartialOrd for T` (`fn partial_cmp(&self, other: &T) -> Option<Ordering>`) is what `<`, `<=`, `>` and `>=` call; returning `None` makes them all false. `impl Ord` gives `cmp`. Without impls, `#[derive(..)]` compares field by field. Either way, `Ord` gives `max`, `min` and `clamp` (`p.max(q)`, `P::min(p, q)`, `v.clamp(lo, hi)`, which panics unless `lo <= hi`), as tuples, text, `Option`s and arrays have them.
 - `a.cmp(&b)` and `a.partial_cmp(&b)` work for numbers (floats have only `partial_cmp`), `bool`, `char`, text, tuples, `Vec`s, slices and types that derive or implement the traits. `std::cmp::Ordering` has `reverse`, `then`, `then_with` and `is_lt`-style tests; `std::cmp::max` and `min` pick one of two values.
 - These traits' methods can be called by path, as in Rust, through the trait or a type that has it: `Clone::clone(&v)`, `P::clone(&p)` (with `#[derive(Clone)]`), `String::clone(&s)`, `PartialEq::eq(&a, &b)` and `P::lt(&a, &b)` (the comparisons they are), `u64::cmp(&5, &x)` (the `5` is a `u64`), `Ord::max(a, b)`, and with the trait's argument written: `Into::<u64>::into(x)`, `TryInto::<u8>::try_into(x)`, `AsRef::<str>::as_ref(&s)`.
 
@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 232 everyday uses of Rust's standard library, **231 work** today. The test suite checks each one, so this table is always current:
+Of 233 everyday uses of Rust's standard library, **233 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1356,7 +1356,7 @@ Of 232 everyday uses of Rust's standard library, **231 work** today. The test su
 | `std::mem` | 4 of 4 |
 | `std::cmp` | 5 of 5 |
 | `Rc`, `Cell`, `RefCell`, `Arc` | 9 of 9 |
-| `Default` and other traits | 21 of 22 |
+| `Default` and other traits | 23 of 23 |
 | `std::time` | 2 of 2 |
 | Formatting | 5 of 5 |
 | Ranges | 3 of 3 |
@@ -2766,6 +2766,7 @@ Merged, not yet released:
 - `b[i]` on a `Box<[T; N]>` or a `Box<Vec<T>>`, to read or to assign; it didn't compile.
 - `std::array::from_fn` (its length from the type where the array goes: `let a: [u32; 4] = std::array::from_fn(|i| i as u32)`), and arrays' own `map`, `each_ref` and `each_mut`.
 - A reference stored through another (`*p = &a[1]`, or by `each_ref`) borrows what it points to for as long as where it was stored is used, as in Rust (E0506): changing `a` while it's used was accepted.
+- `Ord`'s `max`, `min` and `clamp` on types that derive or implement it, and on tuples, text, `Option`s and arrays: `p.max(q)`, `P::min(p, q)`, `Ord::max(p, q)`, `v.clamp(lo, hi)` (which panics unless `lo <= hi`, as Rust's), in generic code too (`fn f<T: Ord>(a: T, b: T) -> T { a.max(b) }`). They were missing for anything but numbers.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -4138,6 +4139,7 @@ Functions without `self` are called on the type: `Counter::new()`. Inside an `im
 - `Clone` gives it `.clone()`, a copy of the value and everything it holds.
 - `Copy` makes it copied rather than moved (see [Ownership](https://oxeon.dev/book/ownership/)). A `Copy` type is `Clone` too.
 - `PartialEq` lets `==` and `!=` compare two values, field by field. `PartialOrd` adds `<`, `<=`, `>` and `>=`, which compare the fields in order, the first that differs deciding.
+- `Ord` (with `Eq`) says every two values compare: it adds `cmp`, and `max`, `min` and `clamp` (`a.max(b)`), as numbers have.
 - `Default` lets a mod's resources start at their defaults (`app.init_resource::<T>()`, in [Resources, commands and messages](https://oxeon.dev/book/resources-commands-messages/)).
 
 ```rust
@@ -6292,7 +6294,7 @@ Patterns work as in Rust: tuples, structs, enums, `ref`, `@` bindings, ranges, `
 
 - **No struct update syntax** (`Point { x: 1.0, ..p }`).
 - **`Drop` runs as in Rust, with a gap.** A closure in a `Box<dyn Fn>` doesn't drop what it captured. Collections drop their elements, a `Box<dyn Trait>` its value, and a panic drops what the functions it leaves hold, as in Rust.
-- **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`).
+- **`Clone` comes from `#[derive(Clone)]`.** `PartialEq`, `PartialOrd` and `Ord` can be derived or implemented by hand (`==` calls your `eq`, `<` your `partial_cmp`), and `Ord` gives `max`, `min` and `clamp`.
 - **`impl Trait` works in arguments and returns** (`f: impl Fn(i32) -> i32`, `-> impl Iterator<Item = u32>`), as do blanket impls (`impl<T: A> B for T`), supertraits and bounds on associated types.
 
 ### Functions and closures

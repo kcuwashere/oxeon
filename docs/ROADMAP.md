@@ -330,7 +330,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [ ] A browser shim for the OS layer (console, in-memory files, `performance.now()`)
 - [x] `[CONST; N]` of a type that isn't `Copy` (the constant made again for each element), `Default` for arrays, and `cmp`/`partial_cmp` on arrays
 - [x] `std::array::from_fn` (its length from the type where the array goes), and arrays' own `map`, `each_ref` and `each_mut`
-- [ ] `max`, `min` and `clamp` on types that derive or implement `Ord` (`p.max(q)`, `P::max(p, q)`)
+- [x] `max`, `min` and `clamp` on types that derive or implement `Ord` (`p.max(q)`, `P::max(p, q)`), and on tuples, text, `Option`s and arrays
 
 ## M9: Modular compiler
 
