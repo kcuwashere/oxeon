@@ -52,6 +52,8 @@ The plugin loads `.wasm` assets as it loads `.ox` ones (`OxeonMod(assets.load("m
 
 `oxeon-runtime` has two backends with the same API: Wasmtime natively, and the browser's `WebAssembly` API on wasm32. A Bevy game built for the web runs mods with the second, and refuses modules that don't count fuel or have no memory limit. The [playground](/play/) is this: the compiler, the runtime and a Bevy game, all in the page.
 
+Programs get the operating system a page can give, by the same grants as natively (`Runtime::load_program` and `instantiate_program`): what they write to standard output and error goes to the console, or to a sink the host sets (`set_output_sink`); `std::env` gives the arguments and variables granted; `Instant` comes from `performance.now()` and `SystemTime` from `Date.now()`, and `std::thread::sleep` waits by watching the clock; and each directory granted is a directory in memory, empty at the start and gone with the instance (`std::fs` works in it, `..` can't leave it, and one granted for reading only can't be changed). The input is empty. A program using the network or threads is refused when it loads. The book's **Run** buttons run programs this way, with the clocks and an empty current directory of their own.
+
 ## Not yet
 
 SIMD (`v128`) and `core::arch::wasm32` intrinsics with Rust's names; a custom section carrying type metadata, for modules compiled ahead of time.

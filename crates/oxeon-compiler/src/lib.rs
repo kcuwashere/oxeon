@@ -901,6 +901,109 @@ mod tests {
         instance.call(function, args).map_err(|e| e.to_string())
     }
 
+    /// In the browser, a program gets the operating system a page can
+    /// give (the runtime's shim): its output, arguments and variables, the
+    /// clocks, and in-memory directories, as `oxeon run` gives them. The
+    /// network isn't there, and a mod gets none of it.
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn programs_reach_the_browsers_operating_system() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let source = r#"use std::fs;
+use std::io::Write;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+pub fn main() {
+    let mut out = std::io::stdout();
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    writeln!(out, "args {:?} home {:?}", args, std::env::var("HOME")).unwrap();
+    fs::create_dir_all("data/a/b").unwrap();
+    fs::write("data/a/b/n.txt", "hello").unwrap();
+    fs::write("data/z.txt", "zz").unwrap();
+    let text = fs::read_to_string("data/a/b/n.txt").unwrap();
+    fs::rename("data/a", "data/c").unwrap();
+    let mut names: Vec<String> = fs::read_dir("data")
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    let len = fs::metadata("data/c/b/n.txt").unwrap().len();
+    writeln!(out, "{} {:?} {} {}", text, names, len, fs::metadata("data/a").is_ok()).unwrap();
+    writeln!(out, "{:?}", fs::read_to_string("data/nope.txt").map_err(|e| e.kind())).unwrap();
+    writeln!(out, "{:?}", fs::write("ro/x", "y").is_err()).unwrap();
+    writeln!(out, "{:?}", fs::write("elsewhere/x", "y").map_err(|e| e.kind())).unwrap();
+    let t = Instant::now();
+    std::thread::sleep(Duration::from_millis(20));
+    let waited = t.elapsed() >= Duration::from_millis(20);
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+    writeln!(out, "{} {}", waited, since > 1_700_000_000).unwrap();
+    std::io::stderr().write_all(b"to stderr\n").unwrap();
+}
+"#;
+        let compiled = super::compile(source).unwrap_or_else(|e| panic!("{e:#?}"));
+        let dir = |guest: &str, write| oxeon_runtime::DirGrant {
+            host: Default::default(),
+            guest: guest.into(),
+            write,
+        };
+        let grants = oxeon_runtime::OsGrants {
+            args: vec!["p".into(), "x".into()],
+            env: vec![("HOME".into(), "/home/test".into())],
+            clock: true,
+            dirs: vec![dir("data", true), dir("ro", false)],
+            ..Default::default()
+        };
+        let runtime = oxeon_runtime::Runtime::new(Default::default()).unwrap();
+        let module = runtime.load_program(&compiled.wasm, &grants).unwrap();
+        let mut instance = runtime.instantiate_program(&module, &grants).unwrap();
+        let out = Rc::new(RefCell::new(Vec::new()));
+        let sink = out.clone();
+        instance.set_output_sink(Some(Box::new(move |fd, bytes| {
+            sink.borrow_mut()
+                .push((fd, String::from_utf8_lossy(bytes).into_owned()));
+        })));
+        instance.call("main", &[]).unwrap();
+        let text = |fd| {
+            out.borrow()
+                .iter()
+                .filter(|(f, _)| *f == fd)
+                .map(|(_, t)| t.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(
+            text(1),
+            "args [\"x\"] home Ok(\"/home/test\")\n\
+             hello [\"c\", \"z.txt\"] 5 false\n\
+             Err(NotFound)\n\
+             true\n\
+             Err(PermissionDenied)\n\
+             true true\n"
+        );
+        assert_eq!(text(2), "to stderr\n");
+
+        // A mod can't reach the operating system, and the browser has no
+        // sockets to give a program.
+        let refused = |r: Result<oxeon_runtime::LoadedModule, oxeon_runtime::RuntimeError>| {
+            r.err().expect("refused").to_string()
+        };
+        assert!(
+            refused(runtime.load(&compiled.wasm)).contains("the mod uses the operating system")
+        );
+        let net = super::compile(
+            "pub fn main() { let _ = std::net::TcpStream::connect(\"example.com:80\"); }",
+        )
+        .unwrap();
+        let grants = oxeon_runtime::OsGrants {
+            connect: vec!["example.com:80".into()],
+            ..Default::default()
+        };
+        let message = refused(runtime.load_program(&net.wasm, &grants));
+        assert!(
+            message.contains("`std::net`") && message.contains("`oxeon run`"),
+            "{message}"
+        );
+    }
+
     /// `std::panic::catch_unwind` catches a panic in the program itself:
     /// the call goes on, with what the closure did before panicking kept.
     /// Running out of fuel isn't a panic, and isn't caught.

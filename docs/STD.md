@@ -81,7 +81,7 @@ Rather than inventing host functions for files and sockets, Oxeon programs use *
   - It sees only the environment variables, arguments and sockets the host allows.
 - **Rust's `std` behind it:** `wasmtime-wasi` implements it with Rust's `std` and `tokio`, already reviewed and maintained for exactly this.
 - **Small Oxeon library code:** `std::fs::File`, `std::env::args` and the rest are written in Oxeon over WASI's imports, the way Rust's own `std` is written over them on `wasm32-wasip2`.
-- **In the browser:** a small shim provides what a page can (stdout to the console, an in-memory file system, `Instant` from `performance.now()`). Everything else is refused when the module loads, with the capability named.
+- **In the browser:** a small shim (`oxeon-runtime`'s `browser_os.rs`, done) gives what a page can, by the same grants: standard output and error to the console (or a sink the host sets), the arguments and variables granted, `Instant` from `performance.now()` and `SystemTime` from `Date.now()`, sleeping by watching the clock (programs run in a worker), and each directory granted as an in-memory one, empty at the start. The input is empty. The network and threads are refused when the module loads, naming what the program uses.
 - **The network, outside WASI for now.** Preview 1 can't open a connection (wasmtime-wasi 51's `sock_accept`, `sock_recv`, `sock_send` and `sock_shutdown` work only on descriptors the host opened, and log "not implemented"), and Preview 2's `wasi:sockets` and `wasi:http` exist only for components, which Oxeon doesn't emit. So `std::net` calls host functions of Oxeon's own, imported from `oxeon_net` (`tcp_connect`, `tcp_read`, `tcp_write`, `tcp_shutdown`, `tcp_close`, `tcp_set_timeout`, `tcp_addr`), declared in the library with `#[net]` as WASI's are with `#[wasi]`. They return WASI error numbers, so errors read as on Linux (`Connection refused (os error 111)`). The host connects with Rust's `std::net`, only where the grants list (`net = { connect = ["example.com:80"] }`), checked by name before anything is looked up. Once Oxeon emits components, `std::net` moves to `wasi:sockets` and programs don't change.
 
 ## Capabilities for programs
@@ -176,6 +176,6 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
     - `std::net`: `TcpStream` going out, `TcpListener` and `UdpSocket`, with `net` grants (`connect`, `listen`), and the addresses (done);
     - `std::process::Command`;
     - `std::thread` and `std::sync` (see [THREADS.md](THREADS.md));
-    - the browser shim.
+    - the browser shim (done).
 
 Done since the first version of this plan: the `core` traits (`Display`, `PartialEq`/`PartialOrd`/`Ord` by hand, `Ordering`, `From`/`Into`, `Hash` through derive), `HashMap` and `HashSet`, `std::panic::catch_unwind` and `std::process::exit`.

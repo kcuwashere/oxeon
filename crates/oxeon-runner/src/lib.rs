@@ -68,13 +68,21 @@ pub fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> Run {
         Ok(rt) => rt,
         Err(e) => return fail(&out, e.to_string()),
     };
-    let mut instance = match rt
-        .load(&compiled.wasm)
-        .and_then(|module| rt.instantiate(&module))
-    {
+    let mut instance = match instantiate(&rt, compiled) {
         Ok(instance) => instance,
         Err(e) => return fail(&out, e.to_string()),
     };
+    // In the browser, what it writes to its standard output and error goes
+    // with what it prints.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let sink = out.clone();
+        instance.set_output_sink(Some(Box::new(move |_fd, bytes| {
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(bytes));
+        })));
+    }
     let sites = Arc::new(compiled.log_sites.clone());
     let sink = out.clone();
     instance.set_log_sink(Some(Box::new(move |site, args| {
@@ -125,6 +133,36 @@ pub fn run(compiled: &oxeon_compiler::Compiled, seed: u64) -> Run {
     Run {
         output,
         failed: false,
+    }
+}
+
+/// An instance of the program. In the browser, it gets the operating
+/// system a page has (the runtime's shim): the clocks, its name as its
+/// only argument, and a current directory of its own, in memory and empty.
+/// Natively it gets none, as a mod.
+fn instantiate(
+    rt: &Runtime,
+    compiled: &oxeon_compiler::Compiled,
+) -> Result<oxeon_runtime::ModInstance, RuntimeError> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let grants = oxeon_runtime::OsGrants {
+            args: vec!["main".to_owned()],
+            clock: true,
+            dirs: vec![oxeon_runtime::DirGrant {
+                host: PathBuf::new(),
+                guest: ".".to_owned(),
+                write: true,
+            }],
+            ..Default::default()
+        };
+        let module = rt.load_program(&compiled.wasm, &grants)?;
+        rt.instantiate_program(&module, &grants)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let module = rt.load(&compiled.wasm)?;
+        rt.instantiate(&module)
     }
 }
 

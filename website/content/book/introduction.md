@@ -19,7 +19,7 @@ If you're here to mod a game, the chapters on the language come first, because m
 
 Read the chapters in order, or jump to the one you need. Every program in the book is compiled and run by Oxeon's test suite, and what it prints is checked against what the book shows. So the examples work, and they keep working as Oxeon changes.
 
-Programs look like this, with their output after them. Press **Run** to compile and run one in your browser, in the same sandbox as `oxeon run`. You can change the code first (Ctrl+Enter runs it), and **Reset** brings the book's version back:
+Programs look like this, with their output after them. Press **Run** to compile and run one in your browser, in the same sandbox as `oxeon run`, with the clocks and an empty directory of its own in memory for `std::fs`. You can change the code first (Ctrl+Enter runs it), and **Reset** brings the book's version back:
 
 ```oxeon,program
 fn main() {

@@ -1340,7 +1340,7 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 233 everyday uses of Rust's standard library, **233 work** today. The test suite checks each one, so this table is always current:
+Of 234 everyday uses of Rust's standard library, **233 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
@@ -1360,7 +1360,7 @@ Of 233 everyday uses of Rust's standard library, **233 work** today. The test su
 | `std::time` | 2 of 2 |
 | Formatting | 5 of 5 |
 | Ranges | 3 of 3 |
-| `std::path` | 5 of 5 |
+| `std::path` | 5 of 6 |
 | `std::net` | 6 of 6 |
 | Arrays | 6 of 6 |
 | `std::sync` and atomics | 18 of 18 |
@@ -2083,6 +2083,8 @@ The plugin loads `.wasm` assets as it loads `.ox` ones (`OxeonMod(assets.load("m
 
 `oxeon-runtime` has two backends with the same API: Wasmtime natively, and the browser's `WebAssembly` API on wasm32. A Bevy game built for the web runs mods with the second, and refuses modules that don't count fuel or have no memory limit. The [playground](https://oxeon.dev/play/) is this: the compiler, the runtime and a Bevy game, all in the page.
 
+Programs get the operating system a page can give, by the same grants as natively (`Runtime::load_program` and `instantiate_program`): what they write to standard output and error goes to the console, or to a sink the host sets (`set_output_sink`); `std::env` gives the arguments and variables granted; `Instant` comes from `performance.now()` and `SystemTime` from `Date.now()`, and `std::thread::sleep` waits by watching the clock; and each directory granted is a directory in memory, empty at the start and gone with the instance (`std::fs` works in it, `..` can't leave it, and one granted for reading only can't be changed). The input is empty. A program using the network or threads is refused when it loads. The book's **Run** buttons run programs this way, with the clocks and an empty current directory of their own.
+
 ### Not yet
 
 SIMD (`v128`) and `core::arch::wasm32` intrinsics with Rust's names; a custom section carrying type metadata, for modules compiled ahead of time.
@@ -2767,6 +2769,7 @@ Merged, not yet released:
 - `std::array::from_fn` (its length from the type where the array goes: `let a: [u32; 4] = std::array::from_fn(|i| i as u32)`), and arrays' own `map`, `each_ref` and `each_mut`.
 - A reference stored through another (`*p = &a[1]`, or by `each_ref`) borrows what it points to for as long as where it was stored is used, as in Rust (E0506): changing `a` while it's used was accepted.
 - `Ord`'s `max`, `min` and `clamp` on types that derive or implement it, and on tuples, text, `Option`s and arrays: `p.max(q)`, `P::min(p, q)`, `Ord::max(p, q)`, `v.clamp(lo, hi)` (which panics unless `lo <= hi`, as Rust's), in generic code too (`fn f<T: Ord>(a: T, b: T) -> T { a.max(b) }`). They were missing for anything but numbers.
+- Programs in the browser get the operating system a page can give, by their grants: standard output and error (to the console, or a sink), arguments and variables, `Instant` and `SystemTime` from `performance.now()` and `Date.now()`, `std::thread::sleep`, and in-memory directories for `std::fs`. The network and threads are refused when the program loads. The book's **Run** buttons use it: their programs have the clocks and an empty current directory.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -3206,7 +3209,7 @@ If you're here to mod a game, the chapters on the language come first, because m
 
 Read the chapters in order, or jump to the one you need. Every program in the book is compiled and run by Oxeon's test suite, and what it prints is checked against what the book shows. So the examples work, and they keep working as Oxeon changes.
 
-Programs look like this, with their output after them. Press **Run** to compile and run one in your browser, in the same sandbox as `oxeon run`. You can change the code first (Ctrl+Enter runs it), and **Reset** brings the book's version back:
+Programs look like this, with their output after them. Press **Run** to compile and run one in your browser, in the same sandbox as `oxeon run`, with the clocks and an empty directory of its own in memory for `std::fs`. You can change the code first (Ctrl+Enter runs it), and **Reset** brings the book's version back:
 
 ```rust
 fn main() {
