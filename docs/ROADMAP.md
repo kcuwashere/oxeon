@@ -63,6 +63,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Unknown methods on the prelude's types as errors in lone files (`str` too); E0618, `overflowing_literals`, E0317
 - [x] Parser diagnostics: a missing `;` after the expression, unclosed and mismatched delimiters at their opening, recovery at statement and item boundaries
 - [x] `macro_rules!`: rules tried in order, Rust's fragments and repetitions, macros calling macros (128 deep), items, `$crate`, calls by path, shadowing; expanded before compiling (`oxeon_syntax::expand_macros`), with errors, panics and the editor's diagnostics at the call
+- [x] A format string's arguments borrowed together until the text is made, as `format_args!` holds them: `println!("{:?} {:?}", it.peek(), it.next())` is E0499, as in Rust (each borrow ended at its argument)
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 

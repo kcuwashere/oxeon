@@ -92,16 +92,36 @@ impl Builder<'_> {
     /// value's error points at it, not at the whole macro.
     fn format_args(&mut self, args: &[ast::Expr]) -> Result<Vec<(Place, Ty)>> {
         let mut places = Vec::new();
+        let mut borrows = Vec::new();
         for e in args {
             let saved = std::mem::replace(&mut self.span, e.span);
             let place = self.place_or_temp(e);
             let ty = self.ty(e);
             if let (true, Ok(place), Ok(ty)) = (self.checking, &place, &ty) {
-                let t = self.temp(Ty::Ref(false, Box::new(ty.clone())));
+                let r = Ty::Ref(false, Box::new(ty.clone()));
+                let t = self.temp(r.clone());
                 self.assign(Place::local(t), Rvalue::Ref(false, place.clone()));
+                // A reference (or anything `Copy`) holds its loans itself:
+                // its value is used, not the borrow of it.
+                borrows.push(match crate::borrowck::is_copy(self.res, self.types, ty) {
+                    true => (place.clone(), ty.clone()),
+                    false => (Place::local(t), r),
+                });
             }
             self.span = saved;
             places.push((place?, ty?));
+        }
+        // The borrows last until the text is made, after the last argument,
+        // as Rust's `format_args!` holds them: `println!("{:?} {:?}",
+        // v.first(), v.pop())` borrows `v` while it's borrowed (E0502).
+        if borrows.len() > 1 {
+            let fields = borrows
+                .iter()
+                .enumerate()
+                .map(|(i, (p, _))| (i.to_string(), Operand::Copy(p.clone())))
+                .collect();
+            let tuple = Ty::Tuple(borrows.into_iter().map(|(_, r)| r).collect());
+            self.rvalue_temp(tuple, Rvalue::Aggregate(AggregateKind::Tuple, fields));
         }
         Ok(places)
     }
