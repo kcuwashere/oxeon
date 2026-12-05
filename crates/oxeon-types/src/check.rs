@@ -1336,6 +1336,10 @@ struct FnCx<'t, 'a> {
     /// says): the function, its parameter, the trait, the call's type
     /// arguments and where, checked at the end of the function.
     later_bounds: Vec<LaterBound>,
+    /// `?` in a closure whose return type isn't known yet: where, the
+    /// value's type and the closure's return type, checked (and the error
+    /// converted) at the end of the function.
+    later_tries: Vec<(Span, Ty, Ty)>,
     fn_returns: Vec<(DefId, Ty)>,
     closures: HashMap<u32, ClosureInfo>,
     dyn_coercions: Vec<(Span, Ty, DefId)>,

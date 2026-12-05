@@ -1,0 +1,3 @@
+- `?` in a closure converts the error through `From`, as in a function: `.map(|p| { let n: i64 = p.parse()?; Ok(n) }).collect::<Result<Vec<_>, AppError>>()` gives `AppError::Parse(..)`. It passed the `ParseIntError` on as it was, so the program read it as the wrong variant (`AppError::Neg(0)`).
+- `t.to_string()` on a generic `T: Display` (Rust's blanket `ToString`), which wasn't compiled.
+- `Box`'s `as_ref` and `as_mut` (`b.as_ref()` gives the `&dyn Trait` in a `Box<dyn Trait>`).

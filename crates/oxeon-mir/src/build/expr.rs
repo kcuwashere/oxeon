@@ -742,6 +742,21 @@ impl Builder<'_> {
             ExprKind::MethodCall { receiver, .. }
                 if self.types.display_strings.contains(&e.span) =>
             {
+                let mut rty = self.ty(receiver)?;
+                while let Ty::Ref(_, inner) = rty {
+                    rty = *inner;
+                }
+                // A type without its own `fmt` (a generic `T: Display`, here
+                // a number or text): `format!("{}", p)`.
+                let trait_ = self.res.lang(LangItem::Display);
+                if oxeon_types::fmt_method(&self.types.trait_impls, trait_, &rty).is_none() {
+                    let piece = ast::FormatPiece::Arg {
+                        index: 0,
+                        spec: format::Spec::default(),
+                        span: receiver.span,
+                    };
+                    return self.format_string(&[piece], std::slice::from_ref(&**receiver));
+                }
                 let mut place = self.place_or_temp(receiver)?;
                 let mut rty = self.ty(receiver)?;
                 while let Ty::Ref(_, inner) = rty {
@@ -838,6 +853,14 @@ impl Builder<'_> {
                 while let Ty::Ref(_, inner) | Ty::Box(inner) = &target {
                     layers.push(target.clone());
                     target = (**inner).clone();
+                }
+                // `b.as_ref()`: a method of `Box` itself is on the box, not
+                // on what's in it.
+                if self.res.def(def).parent == self.res.lang(LangItem::Box)
+                    && let Some(i) = layers.iter().rposition(|l| matches!(l, Ty::Box(_)))
+                {
+                    target = layers[i].clone();
+                    layers.truncate(i);
                 }
                 // `impl Q for &i32`, or a trait's method where `Self` is
                 // `&i32` (`t.q()` with `T = &i32`): the method's `Self` is a

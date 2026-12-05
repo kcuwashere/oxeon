@@ -613,3 +613,52 @@ fn main() {
         "{errors:#?}"
     );
 }
+
+/// `to_string` on a generic `T: Display` (Rust's blanket `ToString`).
+#[test]
+fn to_string_on_a_generic_display() {
+    let out = run(r#"
+use std::fmt::Display;
+
+fn summarize<T, I>(items: I) -> String
+where
+    I: IntoIterator<Item = T>,
+    T: Display,
+{
+    items.into_iter().map(|t| t.to_string()).collect::<Vec<_>>().join("+")
+}
+
+fn label<T: Display>(t: T) -> String {
+    t.to_string() + "!"
+}
+
+fn main() {
+    println!("{} {} {}", summarize(vec![1.5, 2.0]), summarize(vec!["a", "b"]), label('c'));
+}
+"#);
+    assert_eq!(out, "1.5+2 a+b c!\n");
+}
+
+/// `Box`'s `as_ref` and `as_mut`, on the box (not what's in it), for a
+/// `Box<dyn Trait>` and a `Box<u32>`.
+#[test]
+fn box_as_ref_and_as_mut() {
+    let out = run(r#"
+trait S { fn a(&self) -> u8; }
+struct R(u8);
+impl S for R { fn a(&self) -> u8 { self.0 } }
+fn main() {
+    let b: Box<dyn S> = Box::new(R(7));
+    let r: &dyn S = b.as_ref();
+    println!("{}", r.a());
+    let mut x: Box<u32> = Box::new(3);
+    *x.as_mut() += 1;
+    let y: &u32 = x.as_ref();
+    println!("{y}");
+    let v: Vec<Box<dyn S>> = vec![b, Box::new(R(2))];
+    let firsts: Vec<u8> = v.iter().map(|b| b.as_ref()).map(|s| s.a()).collect();
+    println!("{firsts:?}");
+}
+"#);
+    assert_eq!(out, "7\n4\n[7, 2]\n");
+}

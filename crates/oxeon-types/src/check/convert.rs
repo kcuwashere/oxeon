@@ -259,21 +259,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
     }
 
     /// `value?`: the success value of an `Option` or `Result`. The function
-    /// must return the same kind, with the same error type (there's no
-    /// `From` conversion yet).
+    /// must return the same kind, its error type the same or one with a
+    /// `From` for this one.
     pub(super) fn try_expr(&mut self, value: &Ty, span: Span) -> Ty {
         let value = self.deep(value);
         let Ty::Adt(d, args) = &value else {
             return Ty::Unknown;
         };
-        // (Its name, for messages.)
-        let name = self.t.res.def(*d).name.as_str();
         let is_option = Some(*d) == self.t.option_def();
         if !(is_option || Some(*d) == self.t.result_def()) || args.is_empty() {
             return Ty::Unknown;
         }
         let ret = self.deep(&self.ret.clone());
-        match &ret {
+        self.try_against(&value, &ret, span);
+        args[0].clone()
+    }
+
+    /// `?` on `value` (an `Option` or `Result`) where the function (or
+    /// closure) returns `ret`: the same type, its error converted.
+    fn try_against(&mut self, value: &Ty, ret: &Ty, span: Span) {
+        let Ty::Adt(d, args) = value else {
+            return;
+        };
+        let name = self.t.res.def(*d).name.clone();
+        match ret {
             Ty::Adt(r, rargs) if r == d => {
                 // `Result<_, E>`: the same error type, or one the function's
                 // error type has a `From` for (`?` converts it).
@@ -289,9 +298,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     }
                 }
             }
-            Ty::Unknown | Ty::Infer(_) => {}
+            // A closure's return type, not known yet (`.map(|p| { let n:
+            // i64 = p.parse()?; Ok(n) })`): once the function says what it
+            // is.
+            Ty::Infer(_) => self.later_tries.push((span, value.clone(), ret.clone())),
+            Ty::Unknown => {}
             _ => {
-                let what = self.describe(&ret);
+                let what = self.describe(ret);
                 self.diagnostics.push(
                     Diagnostic::error(
                         format!("`?` can only be used in a function that returns `{name}`; this one returns `{what}`"),
@@ -301,6 +314,16 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 );
             }
         }
-        args[0].clone()
+    }
+
+    /// [`Self::try_against`] for the `?`s in closures, at the end of the
+    /// function.
+    pub(super) fn check_later_tries(&mut self) {
+        for (span, value, ret) in std::mem::take(&mut self.later_tries) {
+            let (value, ret) = (self.deep(&value), self.deep(&ret));
+            if !matches!(ret, Ty::Infer(_)) {
+                self.try_against(&value, &ret, span);
+            }
+        }
     }
 }
