@@ -43,7 +43,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 format!("`{ty}` doesn't implement `{trait_name}`, so it can't be used as `dyn {trait_name}`"),
                                 span,
                             )
-                            .with_code("trait_not_implemented"),
+                            .with_code("E0277"),
                         );
             }
         }

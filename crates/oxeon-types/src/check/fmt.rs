@@ -311,7 +311,7 @@ impl NotPrintable {
                     format!("`{ty}` doesn't implement `{}`", kind.trait_name()),
                     span,
                 )
-                .with_code("not_printable");
+                .with_code("E0277");
                 match kind {
                     format::Kind::Display => d.with_help(format!(
                         "use `{{:?}}` to print it with `Debug`{}",
@@ -329,9 +329,7 @@ impl NotPrintable {
                     _ => d,
                 }
             }
-            NotPrintable::Unsupported(what) => {
-                Diagnostic::error(what, span).with_code("not_printable")
-            }
+            NotPrintable::Unsupported(what) => Diagnostic::error(what, span).with_code("E0277"),
         }
     }
 }

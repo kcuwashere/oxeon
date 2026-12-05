@@ -52,7 +52,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     operator_trait(name),
                     self.describe(&self_ty)
                 ))
-                .with_code("no_operator_impl"),
+                .with_code("E0369"),
             );
             return Ty::Unknown;
         };

@@ -89,7 +89,7 @@ fn main() {
 ```
 
 ```text,error
-error: mismatched types: expected `i32`, found `()`
+error[E0308]: mismatched types: expected `i32`, found `()`
 ```
 
 ## Recursion

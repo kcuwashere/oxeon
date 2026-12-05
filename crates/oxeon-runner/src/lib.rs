@@ -20,7 +20,7 @@ impl Files for Mem {
 }
 
 /// Compiles `code` as a package's `src/main.ox`. Its errors are
-/// `error: message (line N)` lines if it fails.
+/// `error[E0308]: message (line N)` lines if it fails, as the CLI heads them.
 pub fn compile(code: &str) -> Result<oxeon_compiler::Compiled, String> {
     let files = Mem(HashMap::from([(
         PathBuf::from("src/main.ox"),
@@ -34,7 +34,7 @@ pub fn compile(code: &str) -> Result<oxeon_compiler::Compiled, String> {
                 let (file, d) = program.map.locate(e);
                 let before = &file.text[..(d.span.start as usize).min(file.text.len())];
                 let line = before.matches('\n').count() + 1;
-                format!("error: {} (line {line})", d.message)
+                format!("{}: {} (line {line})", d.heading(), d.message)
             })
             .collect::<Vec<_>>()
             .join("\n")

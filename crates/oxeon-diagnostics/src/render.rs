@@ -116,7 +116,7 @@ impl Diagnostic {
         let _ = writeln!(
             out,
             "{}{}",
-            style.paint(sev, &self.severity.to_string()),
+            style.paint(sev, &self.heading()),
             style.paint(BOLD, &format!(": {}", self.message))
         );
         let (line, col) = line_col(source, self.span.start);

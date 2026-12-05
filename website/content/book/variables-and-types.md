@@ -30,7 +30,7 @@ fn main() {
 ```
 
 ```text,error
-error: cannot assign twice to immutable variable `lives`
+error[E0384]: cannot assign twice to immutable variable `lives`
 ```
 
 A new `let` with the same name *shadows* the old variable: it's a new variable, which can even have another type.

@@ -1,0 +1,14 @@
+error[E0063]: missing field `y` in initializer of `Point`
+ --> two_errors.ox:7:13
+  |
+7 |     let p = Point { x: 1 };
+  |             ^^^^^^^^^^^^^^
+
+error[E0308]: mismatched types: expected `bool`, found `i32`
+ --> two_errors.ox:8:19
+  |
+8 |     let q: bool = p.x;
+  |                   ^^^
+  |            ---- expected due to this
+
+error: aborting due to 2 previous errors

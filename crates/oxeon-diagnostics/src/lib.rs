@@ -167,12 +167,25 @@ impl Diagnostic {
         self
     }
 
-    /// Plain one-line rendering: `file:line:col: error: message`.
+    /// The severity as rustc shows it, with its code if it's one of
+    /// rustc's (`error[E0308]`). Oxeon's own codes (`wrong_argument_count`)
+    /// aren't shown.
+    pub fn heading(&self) -> String {
+        match self.code {
+            Some(code) if self.severity == Severity::Error && is_rust_code(code) => {
+                format!("{}[{code}]", self.severity)
+            }
+            _ => self.severity.to_string(),
+        }
+    }
+
+    /// Plain one-line rendering: `file:line:col: error[E0308]: message`.
     pub fn render_plain(&self, file_name: &str, source: &str) -> String {
         let (line, col) = line_col(source, self.span.start);
         let mut out = format!(
             "{file_name}:{line}:{col}: {}: {}",
-            self.severity, self.message
+            self.heading(),
+            self.message
         );
         for label in &self.labels {
             let (line, col) = line_col(source, label.span.start);
@@ -186,6 +199,48 @@ impl Diagnostic {
         }
         out
     }
+}
+
+/// Whether `code` is one of rustc's error codes: `E` and four digits.
+pub fn is_rust_code(code: &str) -> bool {
+    code.len() == 5 && code.starts_with('E') && code[1..].bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The line rustc and Cargo end a build with, if there's one: `error:
+/// aborting due to 2 previous errors; 1 warning emitted` (rustc), or, for
+/// `unit` (`` `app` (bin "app") ``), ``error: could not compile `app` (bin
+/// "app") due to 2 previous errors`` (Cargo). With warnings only, how many
+/// there were. Its severity, and its text.
+pub fn summary(diagnostics: &[Diagnostic], unit: Option<&str>) -> Option<(Severity, String)> {
+    let count = |s: Severity| diagnostics.iter().filter(|d| d.severity == s).count();
+    let (errors, warnings) = (count(Severity::Error), count(Severity::Warning));
+    let plural = |n: usize| if n == 1 { "" } else { "s" };
+    let emitted = if warnings > 0 {
+        format!("; {warnings} warning{} emitted", plural(warnings))
+    } else {
+        String::new()
+    };
+    if errors > 0 {
+        let previous = format!("{errors} previous error{}{emitted}", plural(errors));
+        return Some((
+            Severity::Error,
+            match unit {
+                Some(unit) => format!("could not compile {unit} due to {previous}"),
+                None => format!("aborting due to {previous}"),
+            },
+        ));
+    }
+    if warnings > 0 {
+        let n = format!("{warnings} warning{}", plural(warnings));
+        return Some((
+            Severity::Warning,
+            match unit {
+                Some(unit) => format!("{unit} generated {n}"),
+                None => format!("{n} emitted"),
+            },
+        ));
+    }
+    None
 }
 
 /// 1-based line and column (in chars) of a byte offset.

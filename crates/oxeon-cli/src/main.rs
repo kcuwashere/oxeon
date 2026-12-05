@@ -839,6 +839,27 @@ fn print_diagnostics(name: &str, source: &str, diagnostics: &[Diagnostic]) {
     for diagnostic in diagnostics {
         eprintln!("{}", diagnostic.render(name, source, options));
     }
+    print_summary(diagnostics, None);
+}
+
+/// rustc's last line (`error: aborting due to 2 previous errors`), or, for
+/// a package's `unit` (`` `app` (bin "app") ``), Cargo's (``error: could
+/// not compile `app` (bin "app") due to 2 previous errors``), if there were
+/// errors or warnings.
+fn print_summary(diagnostics: &[Diagnostic], unit: Option<&str>) {
+    let Some((severity, text)) = oxeon_diagnostics::summary(diagnostics, unit) else {
+        return;
+    };
+    if use_color() {
+        let color = if severity == Severity::Error {
+            "1;31"
+        } else {
+            "1;33"
+        };
+        eprintln!("\x1b[{color}m{severity}\x1b[0m\x1b[1m: {text}\x1b[0m");
+    } else {
+        eprintln!("{severity}: {text}");
+    }
 }
 
 /// `file` and the modules it declares with `mod name;`.
@@ -943,10 +964,21 @@ fn test_command(
     }
 }
 
-/// Prints diagnostics about a program, each with the file it's about.
+/// Prints diagnostics about a program, each with the file it's about, and
+/// the summary.
 fn print_program_diagnostics(
     program: &oxeon_compiler::sources::Program,
     diagnostics: &[Diagnostic],
+) {
+    print_program_diagnostics_for(program, diagnostics, None);
+}
+
+/// [`print_program_diagnostics`], with Cargo's summary for a package's
+/// `unit` (`` `app` (bin "app") ``).
+fn print_program_diagnostics_for(
+    program: &oxeon_compiler::sources::Program,
+    diagnostics: &[Diagnostic],
+    unit: Option<&str>,
 ) {
     let options = RenderOptions { color: use_color() };
     for diagnostic in diagnostics {
@@ -956,6 +988,7 @@ fn print_program_diagnostics(
             local.render(&project::shown(&file.path), &file.text, options)
         );
     }
+    print_summary(diagnostics, unit);
 }
 
 /// Prints diagnostics about a program and turns them into the exit code.
@@ -963,7 +996,16 @@ fn report_program(
     program: &oxeon_compiler::sources::Program,
     diagnostics: &[Diagnostic],
 ) -> ExitCode {
-    print_program_diagnostics(program, diagnostics);
+    report_program_for(program, diagnostics, None)
+}
+
+/// [`report_program`] for a package's `unit`.
+fn report_program_for(
+    program: &oxeon_compiler::sources::Program,
+    diagnostics: &[Diagnostic],
+    unit: Option<&str>,
+) -> ExitCode {
+    print_program_diagnostics_for(program, diagnostics, unit);
     exit_code(diagnostics)
 }
 
@@ -973,19 +1015,9 @@ fn report(name: &str, source: &str, diagnostics: &[Diagnostic]) -> ExitCode {
     exit_code(diagnostics)
 }
 
-/// Failure if there are errors, after a summary line.
+/// Failure if there are errors.
 fn exit_code(diagnostics: &[Diagnostic]) -> ExitCode {
-    let errors = diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .count();
-    if errors > 0 {
-        let summary = format!("{errors} error{}", if errors == 1 { "" } else { "s" });
-        if use_color() {
-            eprintln!("\x1b[1;31merror\x1b[0m\x1b[1m: {summary}\x1b[0m");
-        } else {
-            eprintln!("error: {summary}");
-        }
+    if diagnostics.iter().any(|d| d.severity == Severity::Error) {
         ExitCode::FAILURE
     } else {
         ExitCode::SUCCESS

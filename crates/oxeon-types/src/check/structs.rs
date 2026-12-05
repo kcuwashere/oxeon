@@ -38,7 +38,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             format!("no field `{}` on type `{ty_name}`", name.name),
                             name.span,
                         )
-                        .with_code("unknown_field");
+                        .with_code("E0609");
                         if let Some(similar) = crate::resolve::similar_name(&name.name, &names) {
                             diag = diag
                                 .with_help(format!(
@@ -139,7 +139,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         format!("`{type_name}` has no field named `{}`", f.name.name),
                         f.name.span,
                     )
-                    .with_code("unknown_field");
+                    .with_code("E0560");
                     if let Some(similar) = crate::resolve::similar_name(&f.name.name, &names) {
                         diag = diag
                             .with_help(format!("a field with a similar name exists: `{similar}`"))
@@ -185,7 +185,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             format!("missing {list} in initializer of `{type_name}`"),
                             span,
                         )
-                        .with_code("missing_fields")
+                        .with_code("E0063")
                         .with_fix(
                             "Add the missing fields",
                             Span::new(at, at),

@@ -1,0 +1,13 @@
+error[E0382]: borrow of moved value `v`
+ --> use_after_move.ox:4:5
+  |
+3 |     let w = v;
+  |             - value moved here
+4 |     println!("{:?} {:?}", v, w);
+  |     ^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  |
+  = note: it isn't `Copy`, so using it moves it
+  = help: borrow it instead: `&v`
+  = help: or clone it where it moves: `v.clone()`
+
+error: aborting due to 1 previous error

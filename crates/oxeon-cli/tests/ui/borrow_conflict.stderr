@@ -1,0 +1,13 @@
+error[E0502]: cannot borrow `scores` as mutable because it is also borrowed
+ --> borrow_conflict.ox:4:5
+  |
+3 |     let first = &scores[0];
+  |                 ---------- `scores` is borrowed here
+4 |     scores.push(30);
+  |     ^^^^^^^^^^^^^^^
+5 |     println!("{}", first);
+  |     --------------------- the borrow is used later here
+  |
+  = note: the borrow lasts until the reference's last use
+
+error: aborting due to 1 previous error

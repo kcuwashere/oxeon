@@ -170,7 +170,7 @@ Some(4) None</code></pre>
 }</code></pre>
 </figure></div>
 <figure class="code-window code-small" aria-label="Error"><div class="code-bar"><span class="code-file">Error</span></div>
-<pre><code>error: non-exhaustive patterns: `Shape::Circle(_)` not covered</code></pre>
+<pre><code>error[E0004]: non-exhaustive patterns: `Shape::Circle(_)` not covered</code></pre>
 </figure>
 <p>Add the missing arm, or end with <code>_ =&gt; ..</code> to handle everything else at once. Arms with a guard don&rsquo;t count toward this, because the guard might be false. In VS Code, the quick fix <strong>Add missing match arms</strong> adds an arm for each variant that&rsquo;s missing.</p>
 <h2 id="if-let-while-let-and-let-else">if let, while let and let else</h2>

@@ -85,13 +85,13 @@ fn main() {
 ```
 
 ```text,error
-error: cannot find value `cuont` in this scope
+error[E0425]: cannot find value `cuont` in this scope
 ```
 
 `oxeon check` (and `oxeon run`) shows where it is, and suggests the name you probably meant:
 
 ```text
-error: cannot find value `cuont` in this scope
+error[E0425]: cannot find value `cuont` in this scope
  --> src/main.ox:3:20
   |
 3 |     println!("{}", cuont);

@@ -128,7 +128,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 ),
                 span,
             )
-            .with_code("wrong_argument_count");
+            .with_code("E0061");
             if ours {
                 d = d.with_label(
                     defined,
@@ -274,7 +274,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     ),
                     span,
                 )
-                .with_code("wrong_argument_count"),
+                .with_code("E0061"),
             );
         }
         for (i, arg) in args.iter().enumerate() {

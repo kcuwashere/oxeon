@@ -1,0 +1,3 @@
+- Errors show rustc's codes (`error[E0308]: mismatched types: ..`), and the mistakes Oxeon had its own names for get rustc's: mismatched types, moved values, the borrow conflicts (E0499, E0502, E0503, E0505, E0506), `mut` (E0384, E0594, E0596), fields, argument counts and others. The browser's **Run** shows them too.
+- `oxeon check`, `run`, `build` and `test` end with Rust's summary: ``error: could not compile `app` (bin "app") due to 2 previous errors; 1 warning emitted`` in a package, `error: aborting due to 2 previous errors` for a file, and how many warnings there were when there are only warnings.
+- `&v[i]` borrows `v`: pushing to `v` while the element is used is an error (E0502), as in Rust. It wasn't seen.

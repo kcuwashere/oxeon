@@ -1,0 +1,9 @@
+error[E0599]: no method named `lenght` found for `String`
+ --> unknown_method.ox:3:22
+  |
+3 |     println!("{}", s.lenght());
+  |                      ^^^^^^
+  |
+  = help: there is a method with a similar name: `len_at`
+
+error: aborting due to 1 previous error

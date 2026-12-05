@@ -1,0 +1,11 @@
+    Checking app
+error[E0061]: this function takes 1 argument but 2 were supplied
+ --> src/main.ox:7:20
+  |
+1 | fn double(x: i32) -> i32 {
+  |    ------ `double` is defined here
+...
+7 |     println!("{}", double(1, 2));
+  |                    ^^^^^^^^^^^^
+
+error: could not compile `app` (bin "app") due to 1 previous error

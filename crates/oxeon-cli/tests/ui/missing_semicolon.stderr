@@ -1,0 +1,11 @@
+error: expected `;`, found `let`
+ --> missing_semicolon.ox:2:14
+  |
+2 |     let a = 1
+  |              ^
+3 |     let b = 2;
+  |     --- unexpected token
+  |
+  = help: add `;` here
+
+error: aborting due to 1 previous error

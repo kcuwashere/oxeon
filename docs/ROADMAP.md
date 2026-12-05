@@ -224,8 +224,10 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Panics unwind: the frames a panic leaves drop what they hold, up to `catch_unwind` or out of `main` (cleanups each function that may panic registers in its frame, without WebAssembly's exceptions), and a caught panic leaks nothing
 - [ ] `oxeon build --target <triple>`, with each release's runners downloaded and checked against its checksums
 - [ ] Files bundled into an executable (`[package] include`), read through `std::fs` as a read-only directory
-- [ ] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode)
-- [ ] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`)
+- [x] UI tests for diagnostics (whole rendered output, compared exactly, with a bless mode): `crates/oxeon-cli/tests/ui/`, `OXEON_BLESS=1`
+- [x] Error codes in the CLI (`error[E0308]`) and Rust's summary (`could not compile .. due to N previous errors`, `aborting due to ..`, the warnings emitted), with rustc's codes for the mistakes Oxeon had its own names for
+- [ ] A label on the line it's about drawn as rustc draws it (beside the underline, `|` down to its text), and similar names found as rustc finds them (`len` for `lenght`)
+- [ ] `&v[a..b]` of a `Vec` seen as a borrow of it: changing the `Vec` while the slice is used isn't an error yet (`&v[i]` is)
 - [ ] `oxeon explain <code>` and an error index on oxeon.dev, from one source per code
 - [ ] The language server's diagnostics with labels as related information and links to each code's explanation; diagnostics in `ModReport::CompileFailed`
 - [ ] Reference programs (`examples/programs/`), built and compared with `rustc`'s in CI ([PROGRAMS.md](PROGRAMS.md)): `wc`, `grep`, a to-do list, a service that ticks in 4 MiB, an HTTP client over `http://` (`fetch`), libraries with tests (`semver`, and `pick`, which depends on it from git), whose `oxeon test` output is compared with `cargo test`'s, and a chat server with a thread per client (`chat`), done; TLS for the HTTP client (`https://`), a terminal game and a Bevy game to come

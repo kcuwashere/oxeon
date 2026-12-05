@@ -134,7 +134,7 @@ fn corners(s: Shape) -> u32 {
 ```
 
 ```text,error
-error: non-exhaustive patterns: `Shape::Circle(_)` not covered
+error[E0004]: non-exhaustive patterns: `Shape::Circle(_)` not covered
 ```
 
 Add the missing arm, or end with `_ => ..` to handle everything else at once. Arms with a guard don't count toward this, because the guard might be false. In VS Code, the quick fix **Add missing match arms** adds an arm for each variant that's missing.

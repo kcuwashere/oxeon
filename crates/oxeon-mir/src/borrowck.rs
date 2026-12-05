@@ -642,7 +642,7 @@ impl Checker<'_> {
                             format!("cannot {verb} `{what}`, which is behind a `&` reference"),
                             a.span,
                         )
-                        .with_code("assign_through_shared_ref")
+                        .with_code("E0594")
                         .with_help(format!("`{behind}` would need to be a `&mut` reference")),
                     );
                 }
@@ -660,16 +660,21 @@ impl Checker<'_> {
                 continue;
             }
             let name = decl.name.clone().unwrap_or_default();
-            let message = match a.kind {
-                AccessKind::Write if a.place.projection.is_empty() => {
-                    format!("cannot assign twice to immutable variable `{name}`")
-                }
-                AccessKind::Write => {
-                    format!("cannot assign to `{what}`, as `{name}` isn't declared `mut`")
-                }
-                _ => format!("cannot borrow `{what}` as mutable, as `{name}` isn't declared `mut`"),
+            let (code, message) = match a.kind {
+                AccessKind::Write if a.place.projection.is_empty() => (
+                    "E0384",
+                    format!("cannot assign twice to immutable variable `{name}`"),
+                ),
+                AccessKind::Write => (
+                    "E0594",
+                    format!("cannot assign to `{what}`, as `{name}` isn't declared `mut`"),
+                ),
+                _ => (
+                    "E0596",
+                    format!("cannot borrow `{what}` as mutable, as `{name}` isn't declared `mut`"),
+                ),
             };
-            let mut d = Diagnostic::error(message, a.span).with_code("not_mut");
+            let mut d = Diagnostic::error(message, a.span).with_code(code);
             if let Some(decl_span) = decl.span {
                 d = d.with_help(format!("declare it `mut {name}`")).with_fix(
                     format!("Make `{name}` mutable"),
@@ -772,7 +777,7 @@ impl Checker<'_> {
                             let ty = self.body.place_ty(m);
                             let d =
                                 Diagnostic::error(format!("{verb} moved value `{what}`"), a.span)
-                                    .with_code("use_of_moved_value")
+                                    .with_code("E0382")
                                     .with_label(*at, "value moved here");
                             let mut d = if matches!(ty, Ty::Closure(..)) {
                                 d.with_note(
@@ -824,7 +829,7 @@ impl Checker<'_> {
                                         format!("cannot move out of `{what}`, which is behind a reference"),
                                         a.span,
                                     )
-                                    .with_code("move_out_of_reference")
+                                    .with_code("E0507")
                                     .with_note("borrow it instead, or derive `Clone, Copy` on its type (in a closure: capture it with `move`)"),
                                 );
                             }
@@ -942,7 +947,7 @@ impl Checker<'_> {
                     ),
                     loan.span,
                 )
-                .with_code("returns_reference_to_local")
+                .with_code("E0515")
                 .with_note(
                     "the value is gone once the function returns; return it by value instead",
                 );
@@ -987,25 +992,38 @@ impl Checker<'_> {
                         continue;
                     }
                     let what = self.describe(&loan.place);
-                    let message = match a.kind {
-                        AccessKind::Write => {
-                            format!("cannot assign to `{what}` because it is borrowed")
-                        }
-                        AccessKind::Move => {
-                            format!("cannot move out of `{what}` because it is borrowed")
-                        }
-                        AccessKind::Borrow { mutable: true, .. } => {
-                            format!("cannot borrow `{what}` as mutable because it is also borrowed")
-                        }
+                    let (code, message) = match a.kind {
+                        AccessKind::Write => (
+                            "E0506",
+                            format!("cannot assign to `{what}` because it is borrowed"),
+                        ),
+                        AccessKind::Move => (
+                            "E0505",
+                            format!("cannot move out of `{what}` because it is borrowed"),
+                        ),
+                        AccessKind::Borrow { mutable: true, .. } => (
+                            if loan.mutable { "E0499" } else { "E0502" },
+                            format!(
+                                "cannot borrow `{what}` as mutable because it is also borrowed"
+                            ),
+                        ),
                         AccessKind::Read | AccessKind::Borrow { mutable: false, .. } => {
                             if !loan.mutable || loan.two_phase {
                                 continue;
                             }
-                            format!("cannot use `{what}` because it was mutably borrowed")
+                            let code = if a.kind == AccessKind::Read {
+                                "E0503"
+                            } else {
+                                "E0502"
+                            };
+                            (
+                                code,
+                                format!("cannot use `{what}` because it was mutably borrowed"),
+                            )
                         }
                     };
                     let mut d = Diagnostic::error(message, a.span)
-                        .with_code("borrow_conflict")
+                        .with_code(code)
                         .with_label(loan.span, format!("`{what}` is borrowed here"))
                         .with_note("the borrow lasts until the reference's last use");
                     if let Some(later) = used_later(a.span, &carriers[l]) {
@@ -1264,9 +1282,12 @@ impl Checker<'_> {
             } = &block.terminator
                 && dest.projection.is_empty()
                 && let Some(Operand::Copy(base)) = args.first()
-                && base.projection.is_empty()
+                && (base.projection.is_empty()
+                    || base.projection.first() == Some(&Projection::Deref))
                 && matches!(self.body.local_ty(base.local), Ty::Ref(..))
             {
+                // (`(*r).ptr`, a `Vec`'s buffer through a reference to it:
+                // into what `r` points to as well.)
                 reborrows.push((dest.local, base.local));
             }
         }
@@ -1388,6 +1409,24 @@ impl Checker<'_> {
                         .filter(|(i, _)| reaches_result(func, type_args, *i))
                         .flat_map(|(_, a)| roots(&mut std::iter::once(a)))
                         .collect();
+                    flows.push((dest.local, from));
+                }
+                // A reference to an element of what a reference points to
+                // (`&v[0]`: an element of the buffer `(*r).ptr` is the
+                // address of) borrows through that reference, as Rust's
+                // `&v[0]` borrows `v`.
+                Terminator::Intrinsic {
+                    kind: crate::Intrinsic::ElementRef(_),
+                    args,
+                    dest,
+                    ..
+                } => {
+                    let mut from = roots(&mut args.iter());
+                    if let Some(Operand::Copy(p)) = args.first()
+                        && p.projection.first() == Some(&Projection::Deref)
+                    {
+                        from.push(p.local);
+                    }
                     flows.push((dest.local, from));
                 }
                 Terminator::CallClosure { args, dest, .. }

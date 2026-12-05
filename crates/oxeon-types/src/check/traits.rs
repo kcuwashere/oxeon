@@ -921,7 +921,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 format!("the trait `Into<{to}>` isn't implemented for `{shown}`"),
                                 span,
                             )
-                            .with_code("trait_not_implemented")
+                            .with_code("E0277")
                             .with_help(format!("add `impl From<{shown}> for {to} {{ ... }}`")),
                         );
                     }
@@ -965,7 +965,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             format!("the trait `{trait_name}` isn't implemented for `{ty}`"),
                             span,
                         )
-                        .with_code("trait_not_implemented")
+                        .with_code("E0277")
                         .with_help(format!("add `impl {trait_name} for {ty} {{ ... }}`")),
                     );
                 }
@@ -1278,7 +1278,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 span,
             )
             .with_note("use `vec![value; n]` to clone it, or build it in a loop")
-            .with_code("vec_repeat_not_copy"),
+            .with_code("E0277"),
         );
     }
 }

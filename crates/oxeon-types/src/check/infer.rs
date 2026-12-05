@@ -273,7 +273,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 format!("mismatched types: expected `{es}`, found `{as_}`"),
                 span,
             )
-            .with_code("mismatched_types");
+            .with_code("E0308");
             if let Some((at, text)) = self.cause.clone() {
                 d = d.with_label(at, text);
             }
