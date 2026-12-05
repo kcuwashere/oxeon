@@ -334,7 +334,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Trait methods by path through a type (`P::clone(&p)` with `#[derive(Clone)]`, `String::clone`, `u8::eq`, `Option::<u8>::eq`, `u64::cmp(&5, &x)`) and with the trait's argument written (`Into::<u64>::into(x)`, `TryInto::<u8>::try_into(x)`, `AsRef::<str>::as_ref(&s)`, whose result was unknown, so a borrowed temporary looked used after its statement)
 - [x] The OS layer left out of completions in mods, from the compiler's list of what mods are refused: `std::` in a mod doesn't offer `fs`, `env`, `net`, `thread` or `process`, nor `path.exists()` after a dot
 - [x] Iterator types at Rust's paths (`std::str::Chars`, `std::slice::Iter`, `std::collections::hash_map::Keys`, `btree_map::Entry`, ...) and `Peekable<I>` with Rust's one parameter (`next_if`, `next_if_eq`, `peek_mut`); `VecDeque`'s `rotate_*`, `insert`, `remove`, `append` and `drain`
-- [ ] `Copied`, `Cloned`, `Map` and the closure adapters with Rust's parameters (`Copied<I>`, not `Copied<I, T>`): an impl's parameter decided by a bound (`I: Iterator<Item = &'a T>`)
+- [x] `Copied<I>` and `Cloned<I>` with Rust's one parameter: an impl's parameter decided by a bound (`impl<'a, I: Iterator<Item = &'a T>, T> .. for Copied<I>`), at calls, in default methods and in resolving `Item`
+- [ ] `Map`, `FilterMap`, `FlatMap`, `Flatten` and the other closure adapters with Rust's parameters (`Map<I, F>`, not `Map<I, F, B>`): a parameter decided by an `Fn` bound's result
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)

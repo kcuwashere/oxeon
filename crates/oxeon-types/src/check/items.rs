@@ -66,6 +66,7 @@ impl<'a> Tables<'a> {
             assoc_type_bounds: HashMap::default(),
             assoc_type_fixed: HashMap::default(),
             assoc_root: HashMap::default(),
+            assoc_bounds_of: HashMap::default(),
             pending_proj: Vec::new(),
             method_where: HashMap::default(),
             own_bounds: HashSet::default(),
@@ -730,6 +731,18 @@ impl<'a> Tables<'a> {
         for (key, t) in rooted {
             self.assoc_bounds.entry(key).or_insert(t);
         }
+        self.assoc_bounds_of.clear();
+        let mut bounds: Vec<(&(DefId, DefId), &ast::Ty)> = self.assoc_bounds.iter().collect();
+        bounds.sort_by_key(|(k, _)| **k);
+        for ((p, decl), t) in bounds {
+            if self.assoc_root.contains_key(decl) {
+                continue;
+            }
+            self.assoc_bounds_of
+                .entry(*p)
+                .or_default()
+                .push((*decl, t.clone()));
+        }
         let params: Vec<DefId> = self.trait_bounds.keys().copied().collect();
         for g in params {
             let mut list = self.trait_bounds[&g].clone();
@@ -1017,6 +1030,20 @@ impl Visitor for Collect<'_, '_> {
                     self_ty: impl_self(self.tables, i),
                     generics: self.tables.generics(&i.generics),
                 };
+                // Bounds deciding parameters the type doesn't have (`T` in
+                // `impl<'a, I: Iterator<Item = &'a T>, T> .. for Copied<I>`).
+                let wheres: Vec<(DefId, DefId, Ty)> = {
+                    let allowed: HashSet<DefId> = ctx.generics.iter().copied().collect();
+                    let mut w: Vec<(DefId, DefId, Ty)> = self
+                        .tables
+                        .assoc_bounds
+                        .iter()
+                        .filter(|((p, _), _)| ctx.generics.contains(p))
+                        .map(|((p, d), t)| (*p, *d, self.tables.lower(t, &ctx.self_ty, &allowed)))
+                        .collect();
+                    w.sort_by_key(|(p, d, _)| (*p, *d));
+                    w
+                };
                 let trait_def = i
                     .trait_ref
                     .as_ref()
@@ -1053,6 +1080,7 @@ impl Visitor for Collect<'_, '_> {
                         generics: ctx.generics.clone(),
                         methods,
                         negative: i.negative,
+                        wheres: wheres.clone(),
                     });
                 }
                 for assoc in &i.items {
@@ -1070,6 +1098,7 @@ impl Visitor for Collect<'_, '_> {
                                 decl,
                                 self_ty: ctx.self_ty.clone(),
                                 value,
+                                wheres: wheres.clone(),
                             });
                         }
                         self.tables

@@ -129,6 +129,7 @@ iter	ok		let _ = (1..4).is_sorted();
 iter	ok	struct Lexer<'a> { chars: std::iter::Peekable<std::str::Chars<'a>> }	let mut l = Lexer { chars: "12".chars().peekable() }; let _ = l.chars.next_if(|c| c.is_ascii_digit());
 iter	ok	fn evens(v: &[i32]) -> std::iter::StepBy<std::slice::Iter<'_, i32>> { v.iter().step_by(2) }	let _ = evens(&[1, 2, 3]).count();
 iter	ok	struct P<I: Iterator> { iter: I, last: Option<I::Item> }	let p = P { iter: 0..3, last: None }; let _ = p.last.is_none();
+iter	ok	struct S<'a> { v: std::iter::Copied<std::slice::Iter<'a, u32>> }	let v = vec![1u32]; let s = S { v: v.iter().copied() }; let _: u32 = s.v.sum();
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<&str, i32> = HashMap::new(); *m.entry("a").or_insert(0) += 1;
 coll	ok	use std::collections::HashMap;	let m: HashMap<i32, i32> = HashMap::new(); let _ = m.values().sum::<i32>();
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<i32, i32> = HashMap::new(); m.extend(vec![(1, 2)]);

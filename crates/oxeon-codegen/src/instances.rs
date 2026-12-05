@@ -366,7 +366,7 @@ impl Instances<'_> {
                 .chain(impls.filter(blanket))
             {
                 let mut map = HashMap::default();
-                let matches = oxeon_types::check::match_ty(&imp.self_ty, self_ty, &mut map)
+                let matches = imp.match_self(self_ty, &self.types.assoc_values, &mut map)
                     && imp.trait_args.len() == trait_args.len()
                     && imp
                         .trait_args

@@ -1321,7 +1321,7 @@ pub fn sources() -> u32 {
 
 Inside generic code, `S::Item` is a type of its own: without a bound fixing it, using it as a `u32` is an error, as in Rust. Bounds can also go in a `where` clause, and a bound may name a parameter declared after it (`impl<F: Fn(i32) -> B, B>`).
 
-Structs and enums can hold associated types, as Rust's `Peekable` does: `struct Peek<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }`, or `enum Step<I: Iterator> { One(I::Item), Rest(I) }`. A parameter typed by one may come before the parameter that decides it: `fn prepend<I: Iterator>(first: I::Item, rest: I)` called as `prepend(4, v.into_iter())` takes `first`'s type from `rest`'s.
+Structs and enums can hold associated types, as Rust's `Peekable` does: `struct Peek<I: Iterator> { iter: I, peeked: Option<Option<I::Item>> }`, or `enum Step<I: Iterator> { One(I::Item), Rest(I) }`. A parameter typed by one may come before the parameter that decides it: `fn prepend<I: Iterator>(first: I::Item, rest: I)` called as `prepend(4, v.into_iter())` takes `first`'s type from `rest`'s. An impl's parameter can be decided by a bound alone, as in Rust's `Copied`: in `impl<'a, I: Iterator<Item = &'a T>, T: Copy> Iterator for Cp<I>`, `T` is what `I`'s items refer to.
 
 ### Operators
 
@@ -1385,14 +1385,14 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 240 everyday uses of Rust's standard library, **240 work** today. The test suite checks each one, so this table is always current:
+Of 241 everyday uses of Rust's standard library, **241 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 7 of 7 |
 | `Vec` and slices | 32 of 32 |
-| Iterators | 29 of 29 |
+| Iterators | 30 of 30 |
 | `str` | 18 of 18 |
 | `String` | 15 of 15 |
 | `char` | 6 of 6 |
@@ -1477,7 +1477,7 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 `Iterator`, as Rust's: a type with `type Item` and `fn next(&mut self) -> Option<Self::Item>` gets every other method, and `for x in it` loops over it. Ranges (`a..b`, `a..=b`) and `v.iter()` (references to a `Vec`'s elements) and `v.into_iter()` (the elements themselves) are iterators.
 
-Iterator types have Rust's paths, for fields and signatures: `std::iter::Peekable<std::str::Chars<'a>>`, `std::str::{Chars, CharIndices, Bytes, Lines, Split, SplitWhitespace}`, `std::slice::{Iter, IterMut, Windows, Chunks}`, `std::vec::{IntoIter, Drain}`, `std::option::Iter`, and each collection's module: `std::collections::hash_map::{Entry, Iter, Keys, Values, IntoIter}`, `hash_set::Iter`, `btree_map::{Entry, Iter, Keys, Values}`, `btree_set::Iter`, `vec_deque::Iter` and `binary_heap::Iter`. `Copied`, `Cloned`, `Map` and the adapters that take closures still have a parameter more than Rust's (`Copied<I, T>`): name those through `impl Iterator<Item = T>`.
+Iterator types have Rust's paths, for fields and signatures: `std::iter::Peekable<std::str::Chars<'a>>`, `std::str::{Chars, CharIndices, Bytes, Lines, Split, SplitWhitespace}`, `std::slice::{Iter, IterMut, Windows, Chunks}`, `std::vec::{IntoIter, Drain}`, `std::option::Iter`, and each collection's module: `std::collections::hash_map::{Entry, Iter, Keys, Values, IntoIter}`, `hash_set::Iter`, `btree_map::{Entry, Iter, Keys, Values}`, `btree_set::Iter`, `vec_deque::Iter` and `binary_heap::Iter`. `Copied<I>` and `Cloned<I>` are Rust's too (`Copied<std::slice::Iter<'a, u32>>`). `Map`, `Flatten` and the adapters that take closures still have a parameter more than Rust's (`Map<I, F, B>`): name those through `impl Iterator<Item = T>`.
 
 - Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`, `peek_mut`, `next_if` and `next_if_eq`), `flat_map` and `flatten` (of iterators), `scan`, `map_while`, `fuse`, and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain`, `rev` and `peekable` of those, and `step_by` of those that also know their length; `enumerate`, `zip`, `take` and `skip` of those that also know their length (`ExactSizeIterator`, with `len()`: ranges, a `Vec`'s iterators, and the adapters of them that keep a known length).
 - Consumers, which use it up: `count`, `last`, `nth`, `fold`, `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `reduce`, `find_map`, `partition` (into two of any `FromIterator`), `is_sorted`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`, and `Option`/`Result` of those from `Option`s/`Result`s, stopping at the first `None` or `Err`; `let v: Vec<i32> = it.collect();`, `let v: Vec<_> = it.collect();` or `it.collect::<Result<Vec<_>, _>>()?`).
@@ -4263,6 +4263,8 @@ Merged, not yet released:
 - `Peekable<I>` has Rust's one parameter, and `next_if`, `next_if_eq` and `peek_mut`. `VecDeque` has `rotate_left`, `rotate_right`, `insert`, `remove`, `append` and `drain`.
 - Structs and enums can hold associated types (`peeked: Option<Option<I::Item>>`, `One(I::Item)`). A parameter typed `I::Item` can come before `I` (`fn prepend<I: Iterator>(first: I::Item, rest: I)` called as `prepend(4, v.into_iter())`), which was an error.
 - `-> Self` in a generic impl (`impl<T> Wrap<T> { fn new(value: T) -> Self }`) compiles; such a function was left out ("it uses `T`"). A `Self` result has the impl's lifetimes: `fn new(text: &'a str) -> Self` in `impl<'a> Lexer<'a>` may borrow `text`.
+- `Copied<I>` and `Cloned<I>` have Rust's one parameter, so `std::iter::Copied<std::slice::Iter<'a, u32>>` can be named in a struct or a signature (they were `Copied<I, T>`).
+- An impl's parameter that only a bound decides (`T` in `impl<'a, I: Iterator<Item = &'a T>, T> Iterator for Cp<I>`) is found from the type's arguments: such an impl's methods compile, called directly or through the trait's default methods (`c.sum()`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -7824,7 +7826,7 @@ Lifetimes in signatures (written, or elided by Rust's rules) decide what a call'
 
 Iterators work as in Rust, with the adapters and consumers (see [Closures and iterators](https://oxeon.dev/book/closures-and-iterators/)), and their types have Rust's paths (`std::iter::Peekable<std::str::Chars<'a>>`, `std::slice::Iter<'_, T>`, `std::collections::hash_map::Keys`). One difference so far:
 
-- `Copied`, `Cloned`, `Map` and the adapters that take closures have one type parameter more than Rust's (`Copied<I, T>`). Name such an iterator as `impl Iterator<Item = T>` (or `Box<dyn Iterator<Item = T>>`), which works the same in both.
+- `Map`, `Flatten` and the adapters that take closures have one type parameter more than Rust's (`Map<I, F, B>`). Name such an iterator as `impl Iterator<Item = T>` (or `Box<dyn Iterator<Item = T>>`), which works the same in both.
 
 ### Vec
 

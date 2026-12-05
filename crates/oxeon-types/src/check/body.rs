@@ -243,6 +243,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             unsafe_depth: 0,
             never_fallbacks: Vec::new(),
             deferred: Vec::new(),
+            decided_by_bounds: Vec::new(),
             fn_returns: Vec::new(),
             closures: HashMap::default(),
             dyn_coercions: Vec::new(),
