@@ -495,6 +495,11 @@ struct Builder<'a> {
     /// Binding a later alternative of an `|` pattern: its variables are
     /// the first alternative's, already declared.
     or_rebind: bool,
+    /// The structs and enums being printed with `{:?}`, outermost first:
+    /// one met again inside itself (`Tree { kids: Vec<Tree> }`) is printed
+    /// by a call, its `Debug::__debug`, so a type that holds itself is
+    /// printed call by call.
+    debug_stack: Vec<Ty>,
     writing: bool,
     /// Where `return` and `?` put the function's value: its return place,
     /// or for a system returning a `Result`, a local the host never sees.
@@ -539,6 +544,7 @@ impl<'a> Builder<'a> {
             writing: false,
             guard_bindings: false,
             or_rebind: false,
+            debug_stack: Vec::new(),
             ret_local: Local::RETURN,
             drop_scopes: vec![Vec::new()],
         }

@@ -67,25 +67,28 @@ impl Builder<'_> {
     /// The type's own method `name` (from an `impl PartialEq` or `impl
     /// PartialOrd` written by hand), if it has one.
     pub(super) fn own_method(&self, ty: &Ty, name: &str) -> Option<DefId> {
-        let Ty::Adt(d, _) = ty else { return None };
-        self.method_of(*d, name).ok()
+        match ty {
+            Ty::Adt(d, _) => self.method_of(*d, name).ok(),
+            // A box of a struct or enum: the library's impl for `Box` (its
+            // `clone`, `eq`), which a type that holds itself is cloned and
+            // compared through, call by call.
+            Ty::Box(inner) if matches!(**inner, Ty::Adt(..)) => {
+                self.method_of(self.res.lang(LangItem::Box)?, name).ok()
+            }
+            _ => None,
+        }
     }
 
     /// The type arguments a method of the impl `imp` takes for values of
     /// `ty` (the impl's parameters, matched against `ty`'s arguments).
     pub(super) fn impl_type_args(imp: &oxeon_types::TraitImpl, ty: &Ty) -> Vec<Ty> {
-        let (Ty::Adt(_, pattern), Ty::Adt(_, actual)) = (&imp.self_ty, ty) else {
+        let mut map = oxeon_types::fast::HashMap::default();
+        if !oxeon_types::check::match_ty(&imp.self_ty, ty, &mut map) {
             return Vec::new();
-        };
+        }
         imp.generics
             .iter()
-            .map(|g| {
-                pattern
-                    .iter()
-                    .position(|p| *p == Ty::Param(*g))
-                    .and_then(|i| actual.get(i).cloned())
-                    .unwrap_or(Ty::Unknown)
-            })
+            .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
             .collect()
     }
 
