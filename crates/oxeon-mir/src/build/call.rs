@@ -227,6 +227,8 @@ impl Builder<'_> {
                 | "copy_from_slice"
                 | "rotate_left"
                 | "rotate_right"
+                | "sort_by_cached_key"
+                | "select_nth_unstable"
         );
         // `arr.into_iter()` on elements to drop: the array moved into a
         // `Vec` of its own, which hands them out, so the array doesn't drop
