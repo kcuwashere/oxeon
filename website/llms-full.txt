@@ -4423,6 +4423,8 @@ Merged, not yet released:
 - `use` in a function's body (`fn main() { use Shape::*; .. }`) works as in Rust: a glob there made every name after it unknown (so `"x".into()` was E0282), and a function or variant imported there wasn't compiled.
 - Types that hold themselves (`enum Expr { Num(i64), Add(Box<Expr>, Box<Expr>) }`, a list's `next: Option<Box<Node>>`, `struct Tree { kids: Vec<Tree> }`) work with `#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]`: printing (with `{:#?}` indented as Rust's), cloning, comparing and hashing. The compiler overflowed its stack on them.
 - `Box<T>` has Rust's `Clone`, `PartialEq`, `PartialOrd`, `Ord` and `Debug`: `Box::new(5).clone()` read the wrong memory.
+- A list or array passed where a slice of another element type is expected is an error (E0308), as in Rust: `&[&dyn Area]` given a `[&Sq; 2]`, or `&[u64]` given a `Vec<u32>`, was accepted and read the elements wrong.
+- Array literals, `&[..]` and struct fields take the type expected of them, so `[Box::new(|x| x + 1), ..]` makes `Box<dyn Fn(u32) -> u32>`s and `total(&[&a, &b])` makes `&dyn Area`s, as in Rust.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

@@ -68,3 +68,20 @@ fn enum_casts_need_fieldless_enums_and_integers() {
         ]
     );
 }
+
+/// A slice of other elements isn't one: a `[&Sq; 2]` where a
+/// `&[&dyn Area]` is expected (whose elements are twice the size), or a
+/// `Vec<u32>` where `&[u64]` is, is E0308, as in Rust. They were accepted
+/// and read the elements wrong.
+#[test]
+fn slices_of_other_elements_are_refused() {
+    assert_eq!(
+        errors(
+            "trait Area { fn area(&self) -> f64; }\nstruct Sq(f64);\nimpl Area for Sq { fn area(&self) -> f64 { self.0 } }\nfn total(xs: &[&dyn Area]) -> f64 { xs.iter().map(|x| x.area()).sum() }\nfn sum(xs: &[u64]) -> u64 { xs.iter().sum() }\nfn main() { let a = Sq(2.0); let arr = [&a, &a]; let v: Vec<u32> = vec![1]; println!(\"{} {}\", total(&arr), sum(&v)); }\n"
+        ),
+        [
+            "mismatched types: expected `&[&dyn Area]`, found `&[&Sq; 2]`",
+            "mismatched types: expected `&[u64]`, found `&Vec<u32>`"
+        ]
+    );
+}
