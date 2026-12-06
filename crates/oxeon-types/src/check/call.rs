@@ -484,6 +484,19 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let [param, name] = path.segments.as_slice() else {
             return None;
         };
+        // `Self::name()` in a trait's default method: the trait's function,
+        // for the type it's called for.
+        if param.ident.name == "Self"
+            && let Ty::Param(tr) = self.self_ty.clone()
+            && self.t.res.def(tr).kind == DefKind::Trait
+            && let Some(m) = self.t.method(tr, &name.ident.name)
+        {
+            self.member_refs.push(Reference {
+                span: name.ident.span,
+                def: m,
+            });
+            return Some((m, Ty::Param(tr)));
+        }
         let g = self.t.res.use_at(param.ident.span.start)?;
         if self.t.res.def(g).kind != DefKind::GenericParam {
             return None;

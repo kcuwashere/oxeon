@@ -117,3 +117,27 @@ fn no_default() {
         ]
     );
 }
+
+/// `Pair::<u8>::default()` and `<Pair<String>>::default()` with a derived
+/// `Default` (the type's arguments were lost), and `Self::name()` in a
+/// trait's default method (it wasn't compiled).
+#[test]
+fn type_arguments_in_paths_and_self_functions() {
+    let src = r#"#[derive(Debug, Default, Clone, PartialEq)]
+struct Pair<T> { a: T, b: T }
+trait Shape { const SIDES: u32; fn name() -> &'static str; fn describe(&self) -> String { format!("{} with {} sides", Self::name(), Self::SIDES) } fn twice() -> String { format!("{0}{0}", Self::name()) } }
+struct Tri;
+impl Shape for Tri { const SIDES: u32 = 3; fn name() -> &'static str { "tri" } }
+pub fn main() {
+    let p = Pair::<u8>::default();
+    let q = <Pair<String>>::default();
+    let r: Pair<i64> = Pair { a: 1, ..Default::default() };
+    println!("{:?} {:?} {:?} {}", p, q, r, p == Pair::<u8>::default());
+    println!("{} {}", Tri.describe(), Tri::twice());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "Pair { a: 0, b: 0 } Pair { a: \"\", b: \"\" } Pair { a: 1, b: 0 } true\ntri with 3 sides tritri\n"
+    );
+}
