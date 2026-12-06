@@ -25,6 +25,8 @@ toml.workspace = true
 [dev-dependencies]
 # The HTTPS server `fetch` is tested against.
 rustls.workspace = true
+# A socket bound but never listening: a port that refuses connections.
+socket2 = "0.6"
 
 [[bin]]
 name = "oxeon"

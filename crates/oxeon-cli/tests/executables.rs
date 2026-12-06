@@ -505,6 +505,46 @@ fn bundled_files_go_with_the_executable() {
     }
 }
 
+/// `oxeon run` on a file in a package gives it the package's bundled
+/// files too, as `oxeon run` in the package does; and in a workspace, a
+/// member's `include` is from its own folder, though its `[sandbox]` is
+/// the workspace's.
+#[test]
+fn bundled_files_for_a_file_and_a_member() {
+    let d = Fresh::new("bundled-file");
+    let ws = d.0.join("ws");
+    write(
+        &ws.join("Oxeon.toml"),
+        "[workspace]\nmembers = [\"app\"]\n\n[sandbox]\nfuel = \"unlimited\"\n",
+    );
+    let pkg = ws.join("app");
+    write(
+        &pkg.join("Oxeon.toml"),
+        "[package]\nname = \"app\"\ninclude = [\"assets\"]\n",
+    );
+    write(&pkg.join("src/main.ox"), BUNDLED);
+    write(&pkg.join("assets/words.txt"), "one\ntwo\n");
+    write(&pkg.join("assets/sub/x.txt"), "deep");
+    let expected = "2 [\"sub\", \"words.txt\"] deep Err(PermissionDenied)\n";
+    let oxeon = PathBuf::from(env!("CARGO_BIN_EXE_oxeon"));
+    let runs = [
+        output(
+            Command::new(&oxeon)
+                .current_dir(&pkg)
+                .args(["run", "src/main.ox"]),
+        ),
+        output(Command::new(&oxeon).current_dir(&ws).arg("run")),
+    ];
+    for ran in runs {
+        assert_eq!(
+            String::from_utf8_lossy(&ran.stdout),
+            expected,
+            "{}",
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}
+
 const BUNDLED: &str = r#"use std::fs;
 fn main() {
     let words = fs::read_to_string("assets/words.txt").unwrap();
