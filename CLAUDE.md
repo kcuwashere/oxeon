@@ -47,3 +47,20 @@ Pages under `website/` are generated from `website/content/`, `docs/ROADMAP.md` 
 - Debugging: `OXEON_DEBUG_SKIPS=1` (why a function wasn't compiled, the library's included), `oxeon mir <file>`, `oxeon build <file> --wat`.
 - Commit `Cargo.lock` (and `playground/Cargo.lock`) when dependencies change.
 - Update the docs and the book for user-visible changes, and add a changelog entry as a file of its own in `website/content/docs/changes/` (`<pr>-<topic>.md`, one or more `- ` lines): the build puts them under "Unreleased", so pull requests don't conflict over the changelog.
+
+## Working as an agent
+
+Scripts for the steps that repeat (the hook in `.claude/hooks/guard-bash.sh` and `.claude/settings.json` back them up):
+
+- `scripts/wt.sh <branch>`: a worktree from `origin/main`, with its own `target/wt/<branch>`. Never copy a build directory between worktrees: test binaries keep the worktree they were built in.
+- `scripts/probe.sh <program.rs> <oxeon>`: runs a program with `rustc --edition 2024 -O` and with `oxeon`, prints `SAME` or the diff. A probe that finds a bug becomes a test that fails without the fix.
+- `scripts/update-branch.sh`, not `git rebase`, to bring a branch up to date: it settles the generated website and the roadmap. After any conflict it leaves in code, build and run the tests it touches before going on.
+- `scripts/pr.sh <commit-message> <pr-body>`: stages everything, squashes onto `origin/main`, pushes, opens the pull request. Run `scripts/check.sh` before it; name the changelog file with the pull request's number then.
+- `scripts/merge.sh <pr> [--wait]`: merges only when every check passed (and the roadmap has no item twice), then removes the branch, its worktree and build directory. A bare `gh pr merge` is refused while a check is pending; `git worktree prune` always is.
+
+Habits:
+
+- At most three branches open at once; fixes a probe finds go in one pull request.
+- Find code with `grep -n` and read about 40 lines around it, not whole sections; small changes with the editor's edit, not whole-file rewrites.
+- Wait for CI and long test runs in the background (`--watch`), not by polling.
+- Nothing goes in a changelog, a doc or a pull request description without a test or a run that shows it.
