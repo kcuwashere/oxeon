@@ -69,6 +69,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `Extend<&T>` for `Copy` elements (`v.extend(&other)`, `v.extend(other.iter())`) in `Vec`, `VecDeque`, `HashSet`, `BTreeSet` and `BinaryHeap`; an integer literal typed by the only impl that fits; `for` over `copied()` and `cloned()`
 - [x] Enums cast to numbers (`suit as usize`), with the values they set (`Push = 0x10`, negative ones, constants) and `Ordering`'s `-1`/`0`/`1`; casting an enum with fields (E0605) or to a float (E0606) refused
 - [x] Found by probe programs: `a.max(b)`, `min` and `clamp` on references to numbers give a reference, as `Ord`'s do (`*a.max(b)`); `%` on floats (exact, as C's `fmod`), with `rem_euclid` and `div_euclid`; patterns against an associated type (`while let Some(&(i, c)) = chars.peek()`)
+- [x] A reference in a struct's or enum's field needs a lifetime (E0106), and a type without a lifetime parameter holds no borrow but through its type arguments: an error type with `&'static str` fields returned by `?` no longer keeps the call's borrows (a false E0515); `use` in a function's body (`use Expr::*;`) starts from the scopes around it
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 

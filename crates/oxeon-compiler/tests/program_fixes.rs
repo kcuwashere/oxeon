@@ -1249,3 +1249,30 @@ pub fn main() {
         "1 + 2 * 3                = 7.0000\nx = 2 ^ 3 ^ 2            ok\nx / 8                    = 64.0000\n-(3 - 10) % 4            = 3.0000\nhypot(3, 4) + sqrt(16)   = 9.0000\nmax(1, 2, 3)             error: max takes 2 arguments, got 3\ny + 1                    error: unknown name `y`\n2 * (3 + 4               error: unexpected end\n7 / (2 - 2)              error: division by zero\n3 $ 4                    error: unexpected '$' at 2\nr = 2.5                  ok\npi * r ^ 2               = 19.6350\n1 2                      error: trailing input after 1\npi,r,x\n"
     );
 }
+
+/// `use` in a function's body (`use Expr::*;`, `use shapes::area;`, in a
+/// block too): its path starts from the scopes around it, as in Rust. A
+/// glob made every name after it unknown (`String`, so `"x".into()` was
+/// E0282), and an imported function or variant wasn't compiled.
+#[test]
+fn use_in_a_body() {
+    let src = r#"mod shapes { pub fn area(w: u32, h: u32) -> u32 { w * h } }
+#[derive(Debug)]
+enum Expr { Num(i64), Neg(i64) }
+fn eval(e: &Expr) -> i64 { use Expr::*; match e { Num(n) => *n, Neg(x) => -*x } }
+pub fn main() {
+    use Expr::*;
+    use shapes::area;
+    use std::collections::HashMap;
+    let mut m: HashMap<String, i64> = HashMap::new();
+    m.insert("a".into(), eval(&Neg(4)));
+    let s: String = "x".into();
+    println!("{:?} {} {} {:?}", m, s, area(3, 4), Num(1));
+    {
+        use shapes::*;
+        println!("{}", area(2, 2));
+    }
+}
+"#;
+    assert_eq!(run(src), "{\"a\": -4} x 12 Num(1)\n4\n");
+}

@@ -213,6 +213,7 @@
     <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">longest</span>(<span class="s">"ab"</span>, <span class="s">"c"</span>));
 }</code></pre>
 </figure>
+<p>A struct or enum that holds a reference needs a lifetime too: a parameter, if it borrows what it&rsquo;s given (<code>struct Token&lt;'a&gt; { text: &amp;'a str }</code>), or <code>'static</code> for text in the program (<code>enum Error { Missing(&amp;'static str) }</code>). <code>struct Token { text: &amp;str }</code> is this error.</p>
 <h2 id="e0133">E0133</h2>
 <p><strong>call to unsafe function requires unsafe</strong></p>
 <p>An <code>unsafe fn</code> can only be called inside an <code>unsafe</code> block (or another <code>unsafe fn</code>), where the caller takes responsibility for what it requires.</p>

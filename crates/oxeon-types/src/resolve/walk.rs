@@ -207,9 +207,50 @@ impl<'a> Resolver<'a> {
             VariantData::Named(fields) | VariantData::Tuple(fields) => {
                 for f in fields {
                     self.walk_ty(&f.ty);
+                    self.elided_lifetimes(&f.ty);
                 }
             }
             VariantData::Unit => {}
+        }
+    }
+
+    /// A reference in a field's type needs a lifetime (`&'a str`, or
+    /// `&'static str`), as in Rust (E0106). A `fn(&str)` or `Fn(&str)`
+    /// type's own parameters don't.
+    fn elided_lifetimes(&mut self, ty: &Ty) {
+        match &ty.kind {
+            TyKind::Ref {
+                lifetime,
+                ty: inner,
+                ..
+            } => {
+                if lifetime.is_none() {
+                    self.out.diagnostics.push(
+                        Diagnostic::error("missing lifetime specifier", ty.span)
+                            .with_code("E0106")
+                            .with_note("a struct or enum that holds a reference says how long it lasts")
+                            .with_help("name a lifetime: `struct Name<'a> { text: &'a str }`, or `&'static str` for text in the program"),
+                    );
+                }
+                self.elided_lifetimes(inner);
+            }
+            TyKind::Tuple(ts) => ts.iter().for_each(|t| self.elided_lifetimes(t)),
+            TyKind::Slice(t) | TyKind::Array { elem: t, .. } => self.elided_lifetimes(t),
+            TyKind::Path(p) => {
+                for seg in &p.segments {
+                    if let Some(GenericArgs::AngleBracketed { args, .. }) = &seg.args {
+                        for a in args {
+                            match a {
+                                GenericArg::Type(t) | GenericArg::Binding { ty: t, .. } => {
+                                    self.elided_lifetimes(t)
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
         }
     }
 

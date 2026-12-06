@@ -108,6 +108,7 @@ Different from Rust, for now:
 - **A borrow can't outlive its variable** (E0597): `let w; { let s = String::from("a"); w = &s; } println!("{}", w);` is an error, at the end of `s`'s block.
 - **A borrow stored through `&mut`** (`v.push(&s)`) lasts as long as what it's stored in. A reference parameter whose lifetime is elided (`fn feed(&mut self, s: &str)`) only lasts the call.
 - **A function's body keeps to its signature:** in `fn pick<'a, 'b>(a: &'a str, b: &'b str) -> &'a str`, returning `b` is an error. A result with an elided lifetime and nothing to borrow it from (`fn f(a: &str, b: &str) -> &str`) is E0106.
+- **A struct or enum that holds a reference names its lifetime** (`struct Token<'a> { text: &'a str }`), or holds `&'static` ones (`enum Error { Missing(&'static str) }`); `text: &str` alone is E0106. A type without a lifetime parameter borrows nothing but through its type arguments, so a `Result<T, Error>` like that doesn't keep a local borrowed.
 - **A format string's arguments are borrowed together** until the text is made, as in Rust: `println!("{:?} {:?}", it.peek(), it.next())` borrows `it` mutably while `peek`'s result still borrows it (E0499). Arguments that only give values (`it.next().unwrap()` twice) are fine.
 - **`let x;`** declares a variable to assign later: its first assignment on each path initializes it (no `mut` needed), a second is an error, and using it before it's assigned on every path is E0381.
 

@@ -1643,13 +1643,18 @@ impl Checker<'_> {
             .any(|t| self.field_holds_reference(t, seen))
     }
 
+    /// Whether a field of a type with no lifetime parameter holds a
+    /// borrow. Its references and `dyn` values are `'static` (a reference
+    /// in a field needs a lifetime, E0106), so they don't; a type of its
+    /// own with a lifetime parameter may.
     fn field_holds_reference(&self, ty: &Ty, seen: &mut HashSet<oxeon_types::DefId>) -> bool {
         match ty {
-            Ty::Ref(..) | Ty::Dyn(..) => true,
+            Ty::Ref(..) | Ty::Dyn(..) => false,
             Ty::Tuple(ts) => ts.iter().any(|t| self.field_holds_reference(t, seen)),
             Ty::Array(t, _) | Ty::Slice(t) | Ty::Box(t) => self.field_holds_reference(t, seen),
             Ty::Adt(d, ts) => {
-                ts.iter().any(|t| self.field_holds_reference(t, seen))
+                self.types.adt_lifetimes.contains(d)
+                    || ts.iter().any(|t| self.field_holds_reference(t, seen))
                     || self.fields_hold_reference(*d, seen)
             }
             _ => false,

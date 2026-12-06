@@ -1206,6 +1206,7 @@ Different from Rust, for now:
 - **A borrow can't outlive its variable** (E0597): `let w; { let s = String::from("a"); w = &s; } println!("{}", w);` is an error, at the end of `s`'s block.
 - **A borrow stored through `&mut`** (`v.push(&s)`) lasts as long as what it's stored in. A reference parameter whose lifetime is elided (`fn feed(&mut self, s: &str)`) only lasts the call.
 - **A function's body keeps to its signature:** in `fn pick<'a, 'b>(a: &'a str, b: &'b str) -> &'a str`, returning `b` is an error. A result with an elided lifetime and nothing to borrow it from (`fn f(a: &str, b: &str) -> &str`) is E0106.
+- **A struct or enum that holds a reference names its lifetime** (`struct Token<'a> { text: &'a str }`), or holds `&'static` ones (`enum Error { Missing(&'static str) }`); `text: &str` alone is E0106. A type without a lifetime parameter borrows nothing but through its type arguments, so a `Result<T, Error>` like that doesn't keep a local borrowed.
 - **A format string's arguments are borrowed together** until the text is made, as in Rust: `println!("{:?} {:?}", it.peek(), it.next())` borrows `it` mutably while `peek`'s result still borrows it (E0499). Arguments that only give values (`it.next().unwrap()` twice) are fine.
 - **`let x;`** declares a variable to assign later: its first assignment on each path initializes it (no `mut` needed), a second is an error, and using it before it's assigned on every path is E0381.
 
@@ -2754,6 +2755,8 @@ fn main() {
     println!("{}", longest("ab", "c"));
 }
 ```
+
+A struct or enum that holds a reference needs a lifetime too: a parameter, if it borrows what it's given (`struct Token<'a> { text: &'a str }`), or `'static` for text in the program (`enum Error { Missing(&'static str) }`). `struct Token { text: &str }` is this error.
 
 ### E0133
 
@@ -4413,6 +4416,9 @@ Merged, not yet released:
 - A pattern against an iterator's item through a reference compiles: `while let Some(&(i, c)) = chars.peek()` over `char_indices().peekable()`.
 - `std::borrow::Cow`, `ToOwned` and `Borrow`, as in Rust: a `Cow<'a, str>` or `Cow<'a, [T]>` borrows until `to_mut()` makes it owned; `into_owned()`, `Deref` to the text's or slice's methods, printing, and `From` a `&str`, `String`, slice or `Vec`. `[1, 2][..].to_owned()` gives a `Vec`.
 - A slice's methods work through `Deref` (`c.len()` on a `Cow<[T]>`).
+- A reference in a struct's or enum's field needs a lifetime, as in Rust (E0106): `struct Token<'a> { text: &'a str }`, or `&'static str`. Oxeon accepted `text: &str`.
+- A struct or enum without a lifetime parameter is known to hold no borrow but through its type arguments, so a function returning `Result<T, MyError>` whose error holds `&'static str`s can use `?` on a result that borrows a local (it was E0515).
+- `use` in a function's body (`fn main() { use Shape::*; .. }`) works as in Rust: a glob there made every name after it unknown (so `"x".into()` was E0282), and a function or variant imported there wasn't compiled.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

@@ -1,0 +1,3 @@
+- A reference in a struct's or enum's field needs a lifetime, as in Rust (E0106): `struct Token<'a> { text: &'a str }`, or `&'static str`. Oxeon accepted `text: &str`.
+- A struct or enum without a lifetime parameter is known to hold no borrow but through its type arguments, so a function returning `Result<T, MyError>` whose error holds `&'static str`s can use `?` on a result that borrows a local (it was E0515).
+- `use` in a function's body (`fn main() { use Shape::*; .. }`) works as in Rust: a glob there made every name after it unknown (so `"x".into()` was E0282), and a function or variant imported there wasn't compiled.
