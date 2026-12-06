@@ -351,6 +351,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `?` in a closure converting the error through `From` (it passed the error on unconverted, read as the wrong type), `to_string` on a generic `T: Display`, and `Box`'s `as_ref`/`as_mut`
 - [x] Arrays as `IntoIterator` in generic code (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`), `FromIterator::from_iter` taking an `IntoIterator`; slice iterators that outlive the call that made them; iterators' borrows checked (`v.push(..)` while `v.iter()` is used)
 - [x] `for x in items` over a generic `I: IntoIterator`
+- [x] `str`'s `rsplit`, `rsplitn`, `rsplit_terminator`, `split_inclusive`, `rmatches`, `rmatch_indices`, `split_ascii_whitespace`, `split_at` and `escape_default`; `char_indices().rev()` and `split(..).rev()`
 - [x] Integers' `reverse_bits`, `swap_bytes`, `to_be`/`to_le`/`from_be`/`from_le`, `isqrt`, `checked_ilog2`/`checked_ilog10`, and unsigned `div_ceil` and `midpoint`
 - [x] Arrays of any length as `IntoIterator`, by value and by reference (`impl<T> IntoIterator for [T; _]`): arrays of arrays flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`) and `flat_map` to arrays; `[T; _]` in a `let`'s type
 - [x] `.rev()` on `flatten` and `flat_map` (`DoubleEndedIterator` for `Flatten` and `FlatMap`, from both ends at once)
