@@ -1276,3 +1276,32 @@ pub fn main() {
 "#;
     assert_eq!(run(src), "{\"a\": -4} x 12 Num(1)\n4\n");
 }
+
+/// Arrays (`[Box::new(|x| ..), ..]`, `&[&a, &b]`) and struct fields take
+/// the type expected of them, so their elements are made `dyn` pointers
+/// as in Rust.
+#[test]
+fn elements_take_the_expected_type() {
+    let src = r#"trait Area { fn area(&self) -> f64; }
+struct Sq(f64);
+struct Circle(f64);
+impl Area for Sq { fn area(&self) -> f64 { self.0 * self.0 } }
+impl Area for Circle { fn area(&self) -> f64 { 3.0 * self.0 * self.0 } }
+fn total(xs: &[&dyn Area]) -> f64 { xs.iter().map(|x| x.area()).sum() }
+fn run(fs: &[Box<dyn Fn(u32) -> u32>]) -> u32 { fs.iter().fold(1, |a, f| f(a)) }
+struct Pipeline { stages: Vec<Box<dyn Fn(u32) -> u32>>, name: String }
+pub fn main() {
+    let (a, b) = (Sq(2.0), Circle(1.0));
+    println!("{}", total(&[&a, &b]));
+    let shapes: [&dyn Area; 2] = [&b, &a];
+    println!("{}", total(&shapes));
+    let fs: [Box<dyn Fn(u32) -> u32>; 2] = [Box::new(|x| x + 1), Box::new(|x| x * 10)];
+    println!("{} {}", fs[1](fs[0](4)), run(&[Box::new(|x| x + 2), Box::new(|x| x * 3)]));
+    let p = Pipeline { stages: vec![Box::new(|x| x + 1), Box::new(move |x| x * 2)], name: "p".into() };
+    println!("{} {}", p.name, p.stages.iter().fold(5, |acc, f| f(acc)));
+    let nums: &[u8] = &[1, 2, 3];
+    println!("{:?}", nums);
+}
+"#;
+    assert_eq!(run(src), "7\n7\n50 9\np 12\n[1, 2, 3]\n");
+}

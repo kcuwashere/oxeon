@@ -97,7 +97,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let mut given = HashSet::default();
         for f in fields {
             let value_ty = match &f.value {
-                Some(v) => self.expr(v),
+                // With the field's type expected (`stages: vec![Box::new(|x|
+                // ..)]` for a `Vec<Box<dyn Fn(u32) -> u32>>`).
+                Some(v) => match declared.iter().find(|(n, _)| *n == f.name.name) {
+                    Some((_, ty)) => {
+                        let ty = ty.clone();
+                        self.expr_expecting(v, &ty)
+                    }
+                    None => self.expr(v),
+                },
                 // Shorthand `Point { x }`: the variable `x`.
                 None => match self.t.res.def_at(f.name.span.start) {
                     Some(d)

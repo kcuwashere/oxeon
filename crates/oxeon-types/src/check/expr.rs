@@ -173,7 +173,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 }
             }
             ExprKind::Ref { mutability, expr } => {
-                Ty::Ref(*mutability == Mutability::Mut, Box::new(self.expr(expr)))
+                // `&[Box::new(|x| ..), ..]` for a `&[Box<dyn Fn(u32) -> u32>]`:
+                // what it refers to is expected to be the slice.
+                let inner = match branches.as_ref().map(|t| self.shallow(t)) {
+                    Some(Ty::Ref(_, t))
+                        if matches!(self.shallow(&t), Ty::Slice(_) | Ty::Array(..)) =>
+                    {
+                        self.expr_expecting(expr, &t)
+                    }
+                    _ => self.expr(expr),
+                };
+                Ty::Ref(*mutability == Mutability::Mut, Box::new(inner))
             }
             ExprKind::Binary { op, lhs, rhs } => self.binary(*op, lhs, rhs, e.span),
             ExprKind::Assign { lhs, rhs } => {
@@ -1322,9 +1332,20 @@ impl<'t, 'a> FnCx<'t, 'a> {
             }
             ExprKind::Tuple(es) => Ty::Tuple(es.iter().map(|e| self.expr(e)).collect()),
             ExprKind::Array(es) => {
-                let elem = self.fresh(VarKind::General);
+                // `let fs: [Box<dyn Fn(u32) -> u32>; 2] = [Box::new(..), ..]`:
+                // each element made the type expected (a `dyn` pointer).
+                let wanted = match branches.as_ref().map(|t| self.shallow(t)) {
+                    Some(Ty::Array(e, _) | Ty::Slice(e)) => Some(*e),
+                    _ => None,
+                };
+                let elem = wanted
+                    .clone()
+                    .unwrap_or_else(|| self.fresh(VarKind::General));
                 for e in es {
-                    let t = self.expr(e);
+                    let t = match &wanted {
+                        Some(w) => self.expr_expecting(e, w),
+                        None => self.expr(e),
+                    };
                     self.coerce(&t, &elem, e.span);
                 }
                 Ty::Array(Box::new(elem), es.len() as u64)

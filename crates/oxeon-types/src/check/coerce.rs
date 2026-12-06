@@ -186,19 +186,23 @@ impl<'t, 'a> FnCx<'t, 'a> {
             && (*m1 || !*m2)
             && let Ty::Slice(elem) = self.shallow(ei)
         {
+            // (The elements must be of the slice's type: a `[&Sq; 2]` isn't
+            // a `[&dyn Area]`, whose elements are twice the size.)
             let from = match self.shallow(ai) {
                 Ty::Adt(d, args) if Some(d) == self.t.vec_def && args.len() == 1 => {
-                    self.unify(&args[0], &elem);
-                    Some(SliceFrom::Vec)
+                    Some((self.unify(&args[0], &elem), SliceFrom::Vec))
                 }
                 Ty::Array(t, n) if n != ARRAY_LEN_UNKNOWN => {
-                    self.unify(&t, &elem);
-                    Some(SliceFrom::Array(n))
+                    Some((self.unify(&t, &elem), SliceFrom::Array(n)))
                 }
                 _ => None,
             };
-            if let Some(from) = from {
-                self.slice_coercions.push((span, from));
+            if let Some((same, from)) = from {
+                if same {
+                    self.slice_coercions.push((span, from));
+                } else {
+                    self.mismatch(&e, &a, span);
+                }
                 return;
             }
         }
@@ -335,6 +339,10 @@ impl<'t, 'a> FnCx<'t, 'a> {
             Ty::Adt(_, args) | Ty::Tuple(args) => args
                 .iter()
                 .any(|t| self.is_dyn_pointer(t) || self.holds_coercion_target(t)),
+            // `[Box<dyn Fn()>; 2]`, `&[Box<dyn Fn()>]`.
+            Ty::Array(t, _) | Ty::Slice(t) | Ty::Ref(_, t) => {
+                self.is_dyn_pointer(&t) || self.holds_coercion_target(&t)
+            }
             _ => false,
         }
     }
