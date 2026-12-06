@@ -452,6 +452,11 @@ impl Builder<'_> {
             {
                 self.expr(expr)
             }
+            // `suit as usize`: the variant's discriminant.
+            ExprKind::Cast { expr, .. } if self.variants_of(&self.ty(expr)?).is_some() => {
+                let from = self.ty(expr)?;
+                self.enum_as_int(expr, &from, ty)
+            }
             ExprKind::Cast { expr, .. } => {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(v, ty)))
@@ -2262,5 +2267,55 @@ impl Builder<'_> {
         let c = self.cmp_places(a, b, &rty)?;
         let zero = Self::int_const(Ty::Int(IntTy::I32), 0);
         Ok(self.rvalue_temp(Ty::Bool, Rvalue::Binary(op, c, zero)))
+    }
+}
+
+impl Builder<'_> {
+    /// `e as T` for an enum `e` whose variants have no fields: its
+    /// variant's index, or the value the enum gives that variant (`A = 5`)
+    /// when it gives any.
+    fn enum_as_int(&mut self, expr: &ast::Expr, from: &Ty, ty: Ty) -> Result<Operand> {
+        let variants = self
+            .variants_of(from)
+            .ok_or("casts something that isn't an enum")?;
+        let values: Vec<Option<i128>> = variants
+            .iter()
+            .map(|(v, _)| self.types.discriminants.get(v).copied())
+            .collect();
+        let place = self.place_or_temp(expr)?;
+        let index = self.rvalue_temp(Ty::Int(IntTy::U32), Rvalue::Discriminant(place));
+        if values.iter().all(Option::is_none) {
+            return Ok(self.rvalue_temp(ty.clone(), Rvalue::Cast(index, ty)));
+        }
+        // The variant's value, as an `i64` cast to `T` (which wraps `-1`
+        // to `255` for a `u8`, as Rust does).
+        let i64_ty = Ty::Int(IntTy::I64);
+        let value = self.temp(i64_ty.clone());
+        let entry = self.current;
+        let join = self.new_block();
+        let mut targets = Vec::new();
+        for (i, v) in values.iter().enumerate() {
+            let v = v.ok_or("casts an enum whose discriminants aren't all numbers or constants")?;
+            let bb = self.new_block();
+            targets.push((i as u128, bb));
+            self.current = bb;
+            self.assign(
+                Place::local(value),
+                Rvalue::Use(Self::int_const(i64_ty.clone(), v as u128)),
+            );
+            self.goto(join);
+        }
+        let (_, otherwise) = targets.pop().ok_or("casts an enum with no variants")?;
+        self.current = entry;
+        self.terminate(Terminator::SwitchInt {
+            discr: index,
+            targets,
+            otherwise,
+        });
+        self.current = join;
+        Ok(self.rvalue_temp(
+            ty.clone(),
+            Rvalue::Cast(Operand::Copy(Place::local(value)), ty),
+        ))
     }
 }

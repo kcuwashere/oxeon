@@ -722,6 +722,9 @@ pub struct TypeckResults {
     /// How many type parameters each trait has (`Sum<A>`: 1). A trait
     /// method's type arguments are `Self`, these, then its own.
     pub trait_generics: HashMap<DefId, usize>,
+    /// The value of each variant of an enum that sets one (`A = 1`) or
+    /// follows one that does, as `as` gives it. Others are their index.
+    pub discriminants: HashMap<DefId, i128>,
     /// Every impl of a trait.
     pub trait_impls: Vec<TraitImpl>,
     /// The prelude's functions that were checked, because the program uses
@@ -780,6 +783,7 @@ fn check_bodies(
     let mut out = TypeckResults {
         assoc_values: tables.assoc_values.clone(),
         trait_generics: tables.trait_generics.clone(),
+        discriminants: tables.discriminants.clone(),
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
         result_borrows: tables.result_borrows.clone(),
@@ -907,6 +911,7 @@ pub struct CheckedLibrary {
     assoc_values: Vec<AssocValue>,
     assoc_bounds: HashMap<(DefId, DefId), ast::Ty>,
     trait_generics: HashMap<DefId, usize>,
+    discriminants: HashMap<DefId, i128>,
     trait_impls: Vec<TraitImpl>,
     copy_params: HashSet<DefId>,
     /// Generic parameters bounded by `FnOnce` (not `Fn` or `FnMut`): a
@@ -970,6 +975,7 @@ pub fn check_library(items: &[ast::Item], res: &Resolution) -> CheckedLibrary {
         assoc_values: tables.assoc_values.clone(),
         assoc_bounds: tables.assoc_bounds.clone(),
         trait_generics: tables.trait_generics.clone(),
+        discriminants: tables.discriminants.clone(),
         trait_impls: tables.trait_impls.clone(),
         copy_params: tables.copy_params.clone(),
         fn_once_params: tables.fn_once_params.clone(),
@@ -1031,6 +1037,8 @@ impl Tables<'_> {
             .extend(lib.assoc_bounds.iter().map(|(k, v)| (*k, v.clone())));
         self.trait_generics
             .extend(lib.trait_generics.iter().map(|(k, v)| (*k, *v)));
+        self.discriminants
+            .extend(lib.discriminants.iter().map(|(k, v)| (*k, *v)));
         self.trait_impls.extend(lib.trait_impls.iter().cloned());
         self.copy_params.extend(lib.copy_params.iter().cloned());
         self.fn_once_params
@@ -1259,6 +1267,8 @@ struct Tables<'a> {
     all_generics: HashSet<DefId>,
     /// See [`TypeckResults::trait_generics`].
     trait_generics: HashMap<DefId, usize>,
+    /// See [`TypeckResults::discriminants`].
+    discriminants: HashMap<DefId, i128>,
     /// See [`TypeckResults::trait_impls`].
     trait_impls: Vec<TraitImpl>,
     /// See [`TypeckResults::copy_params`].

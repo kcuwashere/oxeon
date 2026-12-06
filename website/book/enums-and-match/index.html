@@ -107,6 +107,28 @@ Wait
 Say('!')
 Some(4) None</code></pre>
 </figure>
+<p>An enum whose variants hold no data converts to a number with <code>as</code>: its variant&rsquo;s position, counting from 0, or the number the enum gives it (<code>Push = 0x10</code>, with each variant after one more). It&rsquo;s handy as an index, or for a byte format:</p>
+<div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>
+<pre><code><span class="a">#[derive(Clone, Copy)]</span>
+<span class="k">enum</span> <span class="t">Suit</span> { <span class="t">Clubs</span>, <span class="t">Diamonds</span>, <span class="t">Hearts</span>, <span class="t">Spades</span> }
+
+<span class="a">#[derive(Debug, Clone, Copy)]</span>
+<span class="k">enum</span> <span class="t">Op</span> { <span class="t">Push</span> = <span class="n">0x10</span>, <span class="t">Pop</span>, <span class="t">Add</span> = <span class="n">0x20</span> }
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> hand = [<span class="t">Suit</span>::<span class="t">Hearts</span>, <span class="t">Suit</span>::<span class="t">Spades</span>, <span class="t">Suit</span>::<span class="t">Hearts</span>];
+    <span class="k">let</span> <span class="k">mut</span> counts = [<span class="n">0</span>; <span class="n">4</span>];
+    <span class="k">for</span> s <span class="k">in</span> hand {
+        counts[s <span class="k">as</span> <span class="t">usize</span>] += <span class="n">1</span>;
+    }
+    <span class="f">println!</span>(<span class="s">"{counts:?}"</span>);
+    <span class="f">println!</span>(<span class="s">"{} {} {}"</span>, <span class="t">Op</span>::<span class="t">Push</span> <span class="k">as</span> <span class="t">u8</span>, <span class="t">Op</span>::<span class="t">Pop</span> <span class="k">as</span> <span class="t">u8</span>, <span class="t">Op</span>::<span class="t">Add</span> <span class="k">as</span> <span class="t">u8</span>);
+}</code></pre>
+</figure></div>
+<figure class="code-window code-small" aria-label="Output"><div class="code-bar"><span class="code-file">Output</span></div>
+<pre><code>[0, 0, 2, 1]
+16 17 32</code></pre>
+</figure>
 <h2 id="match">match</h2>
 <p><code>match</code> compares a value against patterns, top to bottom, and runs the first arm that fits. Patterns can be literals, ranges, <code>|</code> alternatives, <code>_</code> (anything), bindings with <code>@</code>, and guards with <code>if</code>:</p>
 <div class="runnable" data-seed="42"><figure class="code-window code-small" aria-label="Oxeon"><div class="code-bar"><span class="code-file">Oxeon</span></div>

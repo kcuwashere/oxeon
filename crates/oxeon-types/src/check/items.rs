@@ -79,6 +79,7 @@ impl<'a> Tables<'a> {
             assoc_values: Vec::new(),
             assoc_bounds: HashMap::default(),
             trait_generics: HashMap::default(),
+            discriminants: HashMap::default(),
             trait_impls: Vec::new(),
             copy_params: HashSet::default(),
             fn_once_params: HashSet::default(),
@@ -119,6 +120,19 @@ impl<'a> Tables<'a> {
 
     /// The value of a whole-number constant expression: literals,
     /// constants, `+ - * / %` and casts. For array lengths.
+    /// A whole number the compiler can work out, negative ones included
+    /// (`-1`, `-(1 << 4)`), as an enum's discriminant.
+    pub(super) fn const_i128(&self, e: &ast::Expr) -> Option<i128> {
+        match &e.kind {
+            ExprKind::Unary {
+                op: ast::UnaryOp::Neg,
+                expr,
+            } => self.const_i128(expr).map(|n| -n),
+            ExprKind::Paren(inner) => self.const_i128(inner),
+            _ => self.const_int(e).map(i128::from),
+        }
+    }
+
     pub(super) fn const_int(&self, e: &ast::Expr) -> Option<u64> {
         match &e.kind {
             ExprKind::Lit(l) if l.kind == ast::LitKind::Int => {
@@ -136,6 +150,11 @@ impl<'a> Tables<'a> {
                     BinaryOp::Mul => a.checked_mul(b),
                     BinaryOp::Div => a.checked_div(b),
                     BinaryOp::Rem => a.checked_rem(b),
+                    BinaryOp::Shl => u32::try_from(b).ok().and_then(|b| a.checked_shl(b)),
+                    BinaryOp::Shr => u32::try_from(b).ok().and_then(|b| a.checked_shr(b)),
+                    BinaryOp::BitAnd => Some(a & b),
+                    BinaryOp::BitOr => Some(a | b),
+                    BinaryOp::BitXor => Some(a ^ b),
                     _ => None,
                 }
             }
@@ -972,6 +991,21 @@ impl Visitor for Collect<'_, '_> {
                 self.tables.record_fn_bounds(&e.generics, None);
                 if let Some(def) = self.tables.named(&e.name) {
                     let generics = self.tables.generics(&e.generics);
+                    // `A = 1`: it, and each variant after it, one more. A
+                    // value the compiler can't work out leaves that variant
+                    // and those after it out (casting them isn't compiled).
+                    if e.variants.iter().any(|v| v.discriminant.is_some()) {
+                        let mut next: Option<i128> = Some(0);
+                        for v in &e.variants {
+                            if let Some(d) = &v.discriminant {
+                                next = self.tables.const_i128(d);
+                            }
+                            if let (Some(n), Some(vdef)) = (next, self.tables.named(&v.name)) {
+                                self.tables.discriminants.insert(vdef, n);
+                            }
+                            next = next.and_then(|n| n.checked_add(1));
+                        }
+                    }
                     for v in &e.variants {
                         if let Some(vdef) = self.tables.named(&v.name) {
                             let fields = self.fields(&v.fields, vdef);

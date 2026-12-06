@@ -275,3 +275,47 @@ fn an_into_bound_needs_a_from_for_its_target() {
         ["the trait `Into<i64>` isn't implemented for `C`"]
     );
 }
+
+/// An enum whose variants have no fields, cast to a number (`suit as
+/// usize`): its variant's index, or the value it sets (`Push = 0x10`, and
+/// one more for each variant after), negative ones (`Low = -2`) and
+/// constants (`BASE as isize`, `1 << 20`) included; `Ordering`'s are
+/// `-1`, `0` and `1`.
+#[test]
+fn enums_as_numbers() {
+    let src = r#"use std::cmp::Ordering;
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Suit { Clubs, Diamonds, Hearts, Spades }
+#[derive(Debug, Clone, Copy)]
+#[repr(u8)]
+enum Op { Nop = 0, Push = 0x10, Pop, Add = 0x20, Sub, Jump = 0x30 }
+#[derive(Debug, Clone, Copy)]
+enum Level { Low = -2, Mid, High = 10 }
+const BASE: i32 = 100;
+#[derive(Clone, Copy)]
+enum Code { First = BASE as isize, Second, Big = 1 << 20 }
+fn decode(b: u8) -> Option<Op> {
+    [Op::Nop, Op::Push, Op::Pop, Op::Add, Op::Sub, Op::Jump].into_iter().find(|o| *o as u8 == b)
+}
+pub fn main() {
+    let suits = [Suit::Clubs, Suit::Diamonds, Suit::Hearts, Suit::Spades];
+    let mut hist = [0usize; 4];
+    for s in suits.iter().chain(&[Suit::Hearts, Suit::Hearts]) { hist[*s as usize] += 1; }
+    println!("{:?} {}", hist, Suit::Spades as u8);
+    let ops = [Op::Nop, Op::Push, Op::Pop, Op::Add, Op::Sub, Op::Jump];
+    let bytes: Vec<u8> = ops.iter().map(|&o| o as u8).collect();
+    println!("{:?} {:?}", bytes, decode(0x21));
+    println!("{} {} {} {}", Level::Low as i32, Level::Mid as i8, Level::High as i64, Level::Low as u8);
+    println!("{} {} {}", Code::First as i32, Code::Second as u16, Code::Big as u32);
+    println!("{} {} {}", Ordering::Less as i32, Ordering::Equal as i8, 3.cmp(&1) as i32);
+    let s = Suit::Hearts;
+    let r = &s;
+    println!("{} {}", *r as i64, (s as u32 + 1) * 10);
+    println!("{}", Level::Mid as i128);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[1, 1, 3, 1] 3\n[0, 16, 17, 32, 33, 48] Some(Sub)\n-2 -1 10 254\n100 101 1048576\n-1 0 1\n2 30\n-1\n"
+    );
+}
