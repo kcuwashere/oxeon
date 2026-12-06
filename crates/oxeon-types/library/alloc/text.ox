@@ -638,11 +638,11 @@ impl str {
     /// The pieces between each match of `pat` (a `char`, `&str` or
     /// `&String`).
     pub fn split<P: Pattern>(&self, pat: P) -> text::Split<P> {
-        text::Split { s: self, at: 0, search: 0, pat: pat, done: false, terminator: false }
+        text::Split { s: self, at: 0, search: 0, pat: pat, done: false, terminator: false, end: __str_len(self), rsearch: __str_len(self), back: false }
     }
     /// The pieces between each match, without an empty last one.
     pub fn split_terminator<P: Pattern>(&self, pat: P) -> text::Split<P> {
-        text::Split { s: self, at: 0, search: 0, pat: pat, done: false, terminator: true }
+        text::Split { s: self, at: 0, search: 0, pat: pat, done: false, terminator: true, end: __str_len(self), rsearch: __str_len(self), back: false }
     }
     /// The pieces between the first `n - 1` matches, and the rest.
     pub fn splitn<P: Pattern>(&self, n: usize, pat: P) -> text::SplitN<P> {
@@ -775,6 +775,55 @@ impl str {
     }
     /// The pieces between runs of whitespace, without empty ones.
     pub fn split_whitespace(&self) -> text::SplitWhitespace { text::SplitWhitespace { s: self, at: 0 } }
+    /// The pieces between runs of ASCII whitespace.
+    pub fn split_ascii_whitespace(&self) -> text::SplitAsciiWhitespace { text::SplitAsciiWhitespace { s: self, at: 0 } }
+    /// The pieces between each match, from the end.
+    pub fn rsplit<P: Pattern>(&self, pat: P) -> text::RSplit<P> {
+        text::RSplit { s: self, end: __str_len(self), search: __str_len(self), pat: pat, done: false, terminator: false, first: true }
+    }
+    /// The pieces between each match, from the end, without an empty
+    /// first one (the text after a last match).
+    pub fn rsplit_terminator<P: Pattern>(&self, pat: P) -> text::RSplit<P> {
+        text::RSplit { s: self, end: __str_len(self), search: __str_len(self), pat: pat, done: false, terminator: true, first: true }
+    }
+    /// The pieces after the last `n - 1` matches, from the end, and the rest.
+    pub fn rsplitn<P: Pattern>(&self, n: usize, pat: P) -> text::RSplitN<P> {
+        text::RSplitN { inner: self.rsplit(pat), left: n }
+    }
+    /// The pieces up to and including each match, without an empty last one.
+    pub fn split_inclusive<P: Pattern>(&self, pat: P) -> text::SplitInclusive<P> {
+        text::SplitInclusive { s: self, at: 0, search: 0, pat: pat }
+    }
+    /// The matches, from the end.
+    pub fn rmatches<P: Pattern>(&self, pat: P) -> text::RMatches<P> {
+        text::RMatches { s: self, end: __str_len(self), pat: pat, done: false }
+    }
+    /// The matches and where each starts, from the end.
+    pub fn rmatch_indices<P: Pattern>(&self, pat: P) -> text::RMatchIndices<P> {
+        text::RMatchIndices { inner: self.rmatches(pat) }
+    }
+    /// The text before byte `mid` and from it. Panics if `mid` isn't where
+    /// a character starts.
+    pub fn split_at(&self, mid: usize) -> (&str, &str) {
+        match self.split_at_checked(mid) {
+            Some(parts) => parts,
+            None => panic!("byte index {} is not a char boundary", mid),
+        }
+    }
+    /// The text before byte `mid` and from it, or `None` if `mid` isn't
+    /// where a character starts (or is past the end).
+    pub fn split_at_checked(&self, mid: usize) -> Option<(&str, &str)> {
+        if !self.is_char_boundary(mid) { return None; }
+        let p = __str_ptr(self);
+        Some((__str_from(p, mid), __str_from(p + mid, __str_len(self) - mid)))
+    }
+    /// The text with `\t`, `\r`, `\n`, quotes and backslashes escaped, and
+    /// every character outside printable ASCII as `\u{..}`.
+    pub fn escape_default(&self) -> String {
+        let mut out = String::new();
+        for c in self.chars() { text::push_escaped(&mut out, c); }
+        out
+    }
     /// Where `pat` first appears (in bytes), if it does.
     pub fn find<P: Pattern>(&self, pat: P) -> Option<usize> {
         match pat.find_in(self, 0) { Some((a, _)) => Some(a), None => None }
@@ -1579,6 +1628,12 @@ pub mod text {
         pub done: bool,
         /// `split_terminator`: no empty last piece.
         pub terminator: bool,
+        /// Where the pieces not taken from the back yet end, and where to
+        /// look back from (`next_back`).
+        pub end: usize,
+        pub rsearch: usize,
+        /// Whether a piece was taken from the back.
+        pub back: bool,
     }
     impl<'a, P: Pattern> Iterator for Split<'a, P> {
         type Item = &'a str;
@@ -1587,23 +1642,69 @@ pub mod text {
                 return None;
             }
             let p = __str_ptr(self.s);
-            let n = __str_len(self.s);
+            let n = self.end;
             if self.search <= n {
                 match self.pat.find_in(self.s, self.search) {
-                    Some((a, b)) => {
+                    Some((a, b)) if b <= n => {
                         let piece = __str_from(p + self.at, a - self.at);
                         self.at = b;
                         self.search = if a == b { b + char_len_at(self.s, b) } else { b };
                         return Some(piece);
                     }
-                    None => {}
+                    _ => {}
                 }
             }
             self.done = true;
-            if self.terminator && self.at == n {
+            if self.terminator && self.at == n && !self.back {
                 return None;
             }
             Some(__str_from(p + self.at, n - self.at))
+        }
+    }
+    impl<'a, P: Pattern> DoubleEndedIterator for Split<'a, P> {
+        type Item = &'a str;
+        fn next_back(&mut self) -> Option<&'a str> {
+            if self.done {
+                return None;
+            }
+            let p = __str_ptr(self.s);
+            // `split_terminator`: an empty piece after a last match isn't one.
+            if !self.back {
+                self.back = true;
+                if self.terminator && self.end > self.at
+                    && let Some(len) = self.pat.len_before(self.s, self.end)
+                    && len > 0
+                {
+                    self.end -= len;
+                    self.rsearch = self.end;
+                    if self.end < self.at {
+                        self.done = true;
+                        return None;
+                    }
+                    return self.next_back_from(p);
+                }
+            }
+            self.next_back_from(p)
+        }
+    }
+    impl<'a, P: Pattern> Split<'a, P> {
+        fn next_back_from(&mut self, p: usize) -> Option<&'a str> {
+            if self.rsearch != usize::MAX
+                && let Some((a, b)) = self.pat.rfind_in(self.s, self.rsearch)
+                && a >= self.at
+                && !(a == b && a == self.at)
+            {
+                let piece = __str_from(p + b, self.end - b);
+                self.end = a;
+                self.rsearch = if a == b {
+                    if a == 0 { usize::MAX } else { char_start(self.s, a - 1) }
+                } else {
+                    a
+                };
+                return Some(piece);
+            }
+            self.done = true;
+            Some(__str_from(p + self.at, self.end - self.at))
         }
     }
 
@@ -1622,7 +1723,7 @@ pub mod text {
                 }
                 self.inner.done = true;
                 let p = __str_ptr(self.inner.s);
-                let n = __str_len(self.inner.s);
+                let n = self.inner.end;
                 return Some(__str_from(p + self.inner.at, n - self.inner.at));
             }
             self.inner.next()
@@ -1703,6 +1804,187 @@ pub mod text {
             let (c, n) = decode(__str_ptr(self.s) + at);
             self.i += n;
             Some((at, c))
+        }
+    }
+    impl<'a> DoubleEndedIterator for CharIndices<'a> {
+        type Item = (usize, char);
+        fn next_back(&mut self) -> Option<(usize, char)> {
+            if self.i >= self.end {
+                return None;
+            }
+            let at = char_start(self.s, self.end - 1);
+            let (c, _) = decode(__str_ptr(self.s) + at);
+            self.end = at;
+            Some((at, c))
+        }
+    }
+
+    /// `c` as `escape_default` writes it.
+    pub fn push_escaped(out: &mut String, c: char) {
+        match c {
+            '\t' => out.push_str("\\t"),
+            '\r' => out.push_str("\\r"),
+            '\n' => out.push_str("\\n"),
+            '\\' | '\'' | '"' => { out.push('\\'); out.push(c); }
+            ' '..='~' => out.push(c),
+            _ => {
+                out.push_str("\\u{");
+                out.push_str(&format!("{:x}", c as u32));
+                out.push('}');
+            }
+        }
+    }
+
+    /// The pieces of a `&str` between matches, from the end: `s.rsplit(',')`.
+    pub struct RSplit<'a, P> {
+        pub s: &'a str,
+        /// Where the next piece ends, and where to look back from.
+        pub end: usize,
+        pub search: usize,
+        pub pat: P,
+        pub done: bool,
+        /// `rsplit_terminator`: no empty first piece.
+        pub terminator: bool,
+        pub first: bool,
+    }
+    impl<'a, P: Pattern> Iterator for RSplit<'a, P> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            loop {
+                if self.done {
+                    return None;
+                }
+                let p = __str_ptr(self.s);
+                let first = self.first;
+                self.first = false;
+                let found = if self.search == usize::MAX { None } else { self.pat.rfind_in(self.s, self.search) };
+                let piece = match found {
+                    Some((a, b)) => {
+                        let piece = __str_from(p + b, self.end - b);
+                        self.end = a;
+                        self.search = if a == b {
+                            if a == 0 { usize::MAX } else { char_start(self.s, a - 1) }
+                        } else {
+                            a
+                        };
+                        piece
+                    }
+                    None => {
+                        self.done = true;
+                        __str_from(p, self.end)
+                    }
+                };
+                if self.terminator && first && __str_len(piece) == 0 {
+                    continue;
+                }
+                return Some(piece);
+            }
+        }
+    }
+
+    /// At most `n` pieces, from the end: `s.rsplitn(2, '.')`.
+    pub struct RSplitN<'a, P> { pub inner: RSplit<'a, P>, pub left: usize }
+    impl<'a, P: Pattern> Iterator for RSplitN<'a, P> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            if self.left == 0 {
+                return None;
+            }
+            self.left -= 1;
+            if self.left == 0 {
+                if self.inner.done {
+                    return None;
+                }
+                self.inner.done = true;
+                return Some(__str_from(__str_ptr(self.inner.s), self.inner.end));
+            }
+            self.inner.next()
+        }
+    }
+
+    /// The pieces of a `&str` up to and including each match:
+    /// `s.split_inclusive('\n')`.
+    pub struct SplitInclusive<'a, P> { pub s: &'a str, pub at: usize, pub search: usize, pub pat: P }
+    impl<'a, P: Pattern> Iterator for SplitInclusive<'a, P> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            let p = __str_ptr(self.s);
+            let n = __str_len(self.s);
+            if self.at >= n {
+                return None;
+            }
+            if self.search <= n
+                && let Some((a, b)) = self.pat.find_in(self.s, self.search)
+            {
+                let start = self.at;
+                self.search = if a == b { b + char_len_at(self.s, b) } else { b };
+                if b > start || a != b {
+                    self.at = b;
+                    return Some(__str_from(p + start, b - start));
+                }
+            }
+            let start = self.at;
+            self.at = n;
+            Some(__str_from(p + start, n - start))
+        }
+    }
+
+    /// The matches in a `&str`, from the end: `s.rmatches('a')`.
+    pub struct RMatches<'a, P> { pub s: &'a str, pub end: usize, pub pat: P, pub done: bool }
+    impl<'a, P: Pattern> RMatches<'a, P> {
+        fn next_match(&mut self) -> Option<(usize, &'a str)> {
+            if self.done {
+                return None;
+            }
+            match self.pat.rfind_in(self.s, self.end) {
+                Some((a, b)) => {
+                    if a == b {
+                        if a == 0 { self.done = true; } else { self.end = char_start(self.s, a - 1); }
+                    } else {
+                        self.end = a;
+                    }
+                    Some((a, __str_from(__str_ptr(self.s) + a, b - a)))
+                }
+                None => {
+                    self.done = true;
+                    None
+                }
+            }
+        }
+    }
+    impl<'a, P: Pattern> Iterator for RMatches<'a, P> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            match self.next_match() { Some((_, m)) => Some(m), None => None }
+        }
+    }
+
+    /// The matches in a `&str` and where each starts, from the end.
+    pub struct RMatchIndices<'a, P> { pub inner: RMatches<'a, P> }
+    impl<'a, P: Pattern> Iterator for RMatchIndices<'a, P> {
+        type Item = (usize, &'a str);
+        fn next(&mut self) -> Option<(usize, &'a str)> { self.inner.next_match() }
+    }
+
+    /// The pieces of a `&str` between runs of ASCII whitespace.
+    pub struct SplitAsciiWhitespace<'a> { pub s: &'a str, pub at: usize }
+    impl<'a> Iterator for SplitAsciiWhitespace<'a> {
+        type Item = &'a str;
+        fn next(&mut self) -> Option<&'a str> {
+            let p = __str_ptr(self.s);
+            let n = __str_len(self.s);
+            let ws = |b: u8| b == 32 || b == 9 || b == 10 || b == 12 || b == 13;
+            while self.at < n && ws(byte(p + self.at)) {
+                self.at += 1;
+            }
+            if self.at >= n {
+                return None;
+            }
+            let start = self.at;
+            while self.at < n && !ws(byte(p + self.at)) {
+                self.at += 1;
+            }
+            Some(__str_from(p + start, self.at - start))
         }
     }
 

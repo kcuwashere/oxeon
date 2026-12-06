@@ -312,3 +312,67 @@ text! [text!]
 "#
     );
 }
+
+/// Splitting and matching from the end (`rsplit`, `rsplitn`,
+/// `rsplit_terminator`, `rmatches`, `rmatch_indices`), `split_inclusive`,
+/// `split_ascii_whitespace`, `split_at` (and `_checked`), `char_indices`
+/// from both ends, and `escape_default`, as Rust's.
+#[test]
+fn from_the_end_and_more() {
+    let src = r#"fn v<'a>(it: impl Iterator<Item = &'a str>) -> String { it.map(|s| format!("{s:?}")).collect::<Vec<_>>().join(" ") }
+pub fn main() {
+    println!("{}", v("a,b,,c,".rsplit(',')));
+    println!("{}", v("a,b,,c,".rsplit_terminator(',')));
+    println!("{}", v(",a,b".rsplit_terminator(',')));
+    println!("{}", v("a::b::c".rsplit("::")));
+    println!("{}", v("lion tiger leopard".rsplitn(2, ' ')));
+    println!("{}", v("x".rsplitn(3, ',')));
+    println!("{}", v("".rsplit(',')));
+    println!("{}", v("Mary had\na little\nlamb\n".split_inclusive('\n')));
+    println!("{}", v("a\nb".split_inclusive('\n')));
+    println!("{}", v("abcXXabcYYabc".rmatches("abc")));
+    println!("{:?}", "abcXXabcYYabc".rmatch_indices("abc").collect::<Vec<_>>());
+    println!("{:?}", "1abc2".rmatch_indices(char::is_numeric).collect::<Vec<_>>());
+    println!("{}", v(" a\tb \u{a0}c  ".split_ascii_whitespace()));
+    println!("{:?} {:?} {:?}", "héllo".split_at(3), "héllo".split_at_checked(2), "ab".split_at_checked(5));
+    println!("{:?}", "héllo wörld".char_indices().rev().take(3).collect::<Vec<_>>());
+    let mut ci = "aé😀b".char_indices();
+    println!("{:?} {:?} {:?} {:?} {:?}", ci.next(), ci.next_back(), ci.next_back(), ci.next(), ci.next());
+    println!("{}", "tab\there \"q\" 'a' \\ é😀\n".escape_default());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "\"\" \"c\" \"\" \"b\" \"a\"\n\"c\" \"\" \"b\" \"a\"\n\"b\" \"a\" \"\"\n\"c\" \"b\" \"a\"\n\"leopard\" \"lion tiger\"\n\"x\"\n\"\"\n\"Mary had\\n\" \"a little\\n\" \"lamb\\n\"\n\"a\\n\" \"b\"\n\"abc\" \"abc\" \"abc\"\n[(10, \"abc\"), (5, \"abc\"), (0, \"abc\")]\n[(4, \"2\"), (0, \"1\")]\n\"a\" \"b\" \"\\u{a0}c\"\n(\"hé\", \"llo\") None None\n[(12, 'd'), (11, 'l'), (10, 'r')]\nSome((0, 'a')) Some((7, 'b')) Some((3, '😀')) Some((1, 'é')) None\ntab\\there \\\"q\\\" \\'a\\' \\\\ \\u{e9}\\u{1f600}\\n\n"
+    );
+    assert!(
+        run("pub fn main() { let s = \"h\u{e9}llo\"; println!(\"{:?}\", s.split_at(2)); }")
+            .contains("byte index 2 is not a char boundary")
+    );
+}
+
+/// `split` (and `split_terminator`) from the back, and from both ends at
+/// once: `s.split(' ').rev()`.
+#[test]
+fn split_from_the_back() {
+    let src = r#"fn v<'a>(it: impl Iterator<Item = &'a str>) -> String { it.map(|s| format!("{s:?}")).collect::<Vec<_>>().join(" ") }
+pub fn main() {
+    println!("{}", v("a b c".split(' ').rev()));
+    println!("{}", v("a,b,,c,".split(',').rev()));
+    println!("{}", v("a,b,c,".split_terminator(',').rev()));
+    println!("{}", v("a,b,c".split_terminator(',').rev()));
+    println!("{}", v(",".split(',').rev()));
+    println!("{}", v("".split(',').rev()));
+    let mut s = "1 2 3 4 5".split(' ');
+    println!("{:?} {:?} {:?} {:?} {:?} {:?}", s.next(), s.next_back(), s.next(), s.next_back(), s.next(), s.next());
+    let mut t = "a,b".split(',');
+    println!("{:?} {:?} {:?}", t.next_back(), t.next_back(), t.next_back());
+    let last_two: Vec<&str> = "p/q/r/s".split('/').rev().take(2).collect();
+    println!("{:?} {:?}", last_two, "héé,ü".split(',').rev().collect::<Vec<_>>());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "\"c\" \"b\" \"a\"\n\"\" \"c\" \"\" \"b\" \"a\"\n\"c\" \"b\" \"a\"\n\"c\" \"b\" \"a\"\n\"\" \"\"\n\"\"\nSome(\"1\") Some(\"5\") Some(\"2\") Some(\"4\") Some(\"3\") None\nSome(\"b\") Some(\"a\") None\n[\"s\", \"r\"] [\"ü\", \"héé\"]\n"
+    );
+}

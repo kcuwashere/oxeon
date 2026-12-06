@@ -197,6 +197,7 @@ path	ok	use std::path::{Path, PathBuf}; fn name(p: &Path) -> usize { p.as_os_str
 traits	ok	fn len<S: AsRef<str>>(s: S) -> usize { s.as_ref().len() }	let _ = len("a") + len(String::from("bc"));
 traits	ok	struct A(i32); impl PartialEq<i32> for A { fn eq(&self, o: &i32) -> bool { self.0 == *o } }	let _ = A(1) == 1;
 str	ok		let b = b' '; let _ = b.is_ascii_whitespace() && !b'x'.is_ascii_digit() && b'q'.to_ascii_uppercase() == b'Q';
+str	ok		let _: Vec<&str> = "a.b.c".rsplit('.').collect(); let _ = "a.b.c".rsplitn(2, '.').last(); let _: Vec<&str> = "a\nb".split_inclusive('\n').collect(); let _ = "ab".split_at(1);
 string	ok		let _ = String::from_utf8_lossy(b"ok\xff").len();
 string	ok	use std::str;	let s = str::from_utf8(b"caf\xc3\xa9").unwrap(); let _ = s.len();
 string	ok		let e = std::str::from_utf8(&[0x61, 0xff]).unwrap_err(); let _ = e.valid_up_to();
