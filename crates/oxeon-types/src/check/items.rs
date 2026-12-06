@@ -914,7 +914,7 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
         | Ty::Char
         | Ty::Str) => t,
         // `impl Concat for &str`: a reference to one of those, or to a
-        // slice (`impl Pattern for &[char]`).
+        // slice (`impl Pattern for &[char]`) or array.
         Ty::Ref(m, inner)
             if matches!(
                 *inner,
@@ -925,6 +925,7 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
                     | Ty::Char
                     | Ty::Str
                     | Ty::Slice(_)
+                    | Ty::Array(..)
             ) =>
         {
             Ty::Ref(m, inner)

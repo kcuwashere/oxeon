@@ -41,9 +41,31 @@ impl Parser<'_> {
                 self.bump();
                 let elem = Box::new(self.ty()?);
                 let kind = if self.eat(T::Semi) {
+                    // `[T; _]`: a length to infer, as the path `_`.
+                    let len = if self.at(T::Underscore) {
+                        let span = self.bump().span;
+                        Expr {
+                            attrs: Vec::new(),
+                            kind: ExprKind::Path(Path {
+                                global: false,
+                                segments: vec![PathSegment {
+                                    ident: Ident {
+                                        name: "_".to_owned(),
+                                        span,
+                                    },
+                                    args: None,
+                                }],
+                                span,
+                                qself: None,
+                            }),
+                            span,
+                        }
+                    } else {
+                        self.expr()?
+                    };
                     TyKind::Array {
                         elem,
-                        len: Box::new(self.expr()?),
+                        len: Box::new(len),
                     }
                 } else {
                     TyKind::Slice(elem)

@@ -302,7 +302,9 @@ impl<'a> Resolver<'a> {
             TyKind::Ref { ty, .. } | TyKind::Ptr { ty, .. } | TyKind::Slice(ty) => self.walk_ty(ty),
             TyKind::Array { elem, len } => {
                 self.walk_ty(elem);
-                self.walk_expr(len);
+                if !len.is_inferred_len() {
+                    self.walk_expr(len);
+                }
             }
             TyKind::Tuple(tys) => tys.iter().for_each(|t| self.walk_ty(t)),
             TyKind::FnPtr { inputs, output, .. } => {

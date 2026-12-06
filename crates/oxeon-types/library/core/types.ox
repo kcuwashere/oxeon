@@ -344,6 +344,48 @@ impl<T> IntoIterator for Vec<T> {
     fn into_iter(self) -> iter::IntoIter<T> { let end = self.len; iter::IntoIter { v: self, i: 0, end: end } }
 }
 
+/// An array as an iterator of its elements, moved out of it (Rust 2021's
+/// `IntoIterator for [T; N]`, which `.flatten()` over arrays uses). It's
+/// for arrays of any length; code generation calls `__array_into_iter` for
+/// it, given the array's type, which has the length.
+impl<T> IntoIterator for [T; _] {
+    type Item = T;
+    type IntoIter = iter::IntoIter<T>;
+    fn into_iter(self) -> iter::IntoIter<T> { __array_into_iter(self) }
+}
+/// `IntoIterator::into_iter` for the array type `A` of `T`s: its elements,
+/// moved into a list, byte for byte (the array isn't dropped).
+pub fn __array_into_iter<A, T>(array: A) -> iter::IntoIter<T> {
+    let n = __array_len::<A>();
+    let mut v: Vec<T> = Vec::with_capacity(n);
+    if n > 0 {
+        __copy(v.ptr, __reinterpret::<&A, usize>(&array), n * __size_of::<T>());
+        v.len = n;
+    }
+    __forget(array);
+    v.into_iter()
+}
+/// `&a` for an array of any length, as an iterator of references.
+impl<'a, T> IntoIterator for &'a [T; _] {
+    type Item = &'a T;
+    type IntoIter = iter::Iter<'a, T>;
+    fn into_iter(self) -> iter::Iter<'a, T> { __array_ref_into_iter(self) }
+}
+/// `&mut a`: references to change the elements through.
+impl<'a, T> IntoIterator for &'a mut [T; _] {
+    type Item = &'a mut T;
+    type IntoIter = iter::IterMut<'a, T>;
+    fn into_iter(self) -> iter::IterMut<'a, T> { __array_mut_into_iter(self) }
+}
+/// `IntoIterator::into_iter` for `&A`, `A` an array of `T`s.
+pub fn __array_ref_into_iter<'a, A, T>(array: &'a A) -> iter::Iter<'a, T> {
+    iter::Iter { ptr: __reinterpret::<&A, usize>(array), i: 0, end: __array_len::<A>() }
+}
+/// `IntoIterator::into_iter` for `&mut A`, `A` an array of `T`s.
+pub fn __array_mut_into_iter<'a, A, T>(array: &'a mut A) -> iter::IterMut<'a, T> {
+    iter::IterMut { ptr: __reinterpret::<&mut A, usize>(array), i: 0, end: __array_len::<A>() }
+}
+
 /// What a collection of `T` can be extended with: a `T`, or a reference to
 /// a `Copy` one (Rust's `Extend<T>` and `Extend<&'a T>`).
 pub trait ExtendItem<T> { fn __item(self) -> T; }
@@ -1434,6 +1476,9 @@ pub fn __align_of<T>() -> usize;
 /// The size of `count` values of `T`; too many to address traps.
 #[intrinsic]
 pub fn __array_bytes<T>(count: usize) -> usize;
+/// The length of the array type `A` (`N` of `[T; N]`), known when compiling.
+#[intrinsic]
+pub fn __array_len<A>() -> usize;
 #[intrinsic]
 pub fn __write<T>(addr: usize, value: T);
 #[intrinsic]

@@ -126,6 +126,7 @@ impl Builder<'_> {
             }
             I::AlignOf => Intrinsic::AlignOf(self.first_type_arg(span)),
             I::ArrayBytes => Intrinsic::ArrayBytes(self.first_type_arg(span)),
+            I::ArrayLen => Intrinsic::ArrayLen(self.first_type_arg(span)),
             I::Write => Intrinsic::Write(self.first_type_arg(span)),
             I::Read => Intrinsic::Read(self.first_type_arg(span)),
             I::Ref | I::Mut | I::Box => Intrinsic::Ref(self.first_type_arg(span)),

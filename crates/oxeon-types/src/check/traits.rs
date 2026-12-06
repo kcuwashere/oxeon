@@ -195,17 +195,6 @@ impl<'a> Tables<'a> {
                     let lowered = self.lower(fixed, base, &self.all_generics);
                     return self.normalize(&lowered);
                 }
-                // `<[T; N] as IntoIterator>::Item`: `T` (the library can't
-                // write an impl for arrays of every length; through the
-                // blanket impl, it's asked as `Iterator`'s `Item`).
-                if let Ty::Array(elem, _) = &inner
-                    && self.res.def(*decl).name == "Item"
-                    && self.res.def(*decl).parent.is_some_and(|tr| {
-                        matches!(self.res.def(tr).name.as_str(), "IntoIterator" | "Iterator")
-                    })
-                {
-                    return (**elem).clone();
-                }
                 Ty::Assoc(Box::new(inner), *decl)
             }
             Ty::Adt(d, args) => Ty::Adt(*d, args.iter().map(n).collect()),

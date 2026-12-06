@@ -202,6 +202,33 @@ impl std::hash::Hash for AutoTraits {
 /// The length of an array whose length isn't known (see [`Ty::Array`]).
 pub const ARRAY_LEN_UNKNOWN: u64 = u64::MAX;
 
+/// `declared` with the array lengths it leaves to infer (`[T; _]`) taken
+/// from `actual`, where the two have the same shape.
+pub(crate) fn fill_array_lengths(declared: &Ty, actual: &Ty) -> Ty {
+    let all = |xs: &[Ty], ys: &[Ty]| -> Option<Vec<Ty>> {
+        (xs.len() == ys.len()).then(|| {
+            xs.iter()
+                .zip(ys)
+                .map(|(x, y)| fill_array_lengths(x, y))
+                .collect()
+        })
+    };
+    match (declared, actual) {
+        (Ty::Array(x, n), Ty::Array(y, m)) => {
+            let n = if *n == ARRAY_LEN_UNKNOWN { *m } else { *n };
+            Ty::Array(Box::new(fill_array_lengths(x, y)), n)
+        }
+        (Ty::Ref(a, x), Ty::Ref(_, y)) => Ty::Ref(*a, Box::new(fill_array_lengths(x, y))),
+        (Ty::Box(x), Ty::Box(y)) => Ty::Box(Box::new(fill_array_lengths(x, y))),
+        (Ty::Slice(x), Ty::Slice(y)) => Ty::Slice(Box::new(fill_array_lengths(x, y))),
+        (Ty::Tuple(xs), Ty::Tuple(ys)) => all(xs, ys).map_or_else(|| declared.clone(), Ty::Tuple),
+        (Ty::Adt(d, xs), Ty::Adt(e, ys)) if d == e => {
+            all(xs, ys).map_or_else(|| declared.clone(), |ts| Ty::Adt(*d, ts))
+        }
+        _ => declared.clone(),
+    }
+}
+
 impl Ty {
     /// Whether the type contains no [`Ty::Unknown`] or unsolved variables.
     pub fn is_known(&self) -> bool {

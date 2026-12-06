@@ -346,7 +346,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `?` in a closure converting the error through `From` (it passed the error on unconverted, read as the wrong type), `to_string` on a generic `T: Display`, and `Box`'s `as_ref`/`as_mut`
 - [x] Arrays as `IntoIterator` in generic code (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`), `FromIterator::from_iter` taking an `IntoIterator`; slice iterators that outlive the call that made them; iterators' borrows checked (`v.push(..)` while `v.iter()` is used)
 - [x] `for x in items` over a generic `I: IntoIterator`
-- [ ] Arrays of arrays flattened (`[[1, 2], [3, 4]].into_iter().flatten()`): an iterator type for arrays of any length
+- [x] Arrays of any length as `IntoIterator`, by value and by reference (`impl<T> IntoIterator for [T; _]`): arrays of arrays flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`) and `flat_map` to arrays; `[T; _]` in a `let`'s type
+- [ ] `.rev()` on `flatten` and `flat_map` (`DoubleEndedIterator` for `Flatten` and `FlatMap`)
 - [x] Found by probe programs: `collect()` as a function argument (`v.push(it.map(|t| t.parse().unwrap()).collect())`), operators on references (`impl Add<&V> for &V`), generic functions returning closures, and `char` ranges (`'a'..='z'`)
 - [x] Trait constants in generic code (`Self::SIDES`, `T::SIDES`, `<Sq as Shape>::SIDES`, a trait's default value), and an impl's left-out trait argument as `Self` (`impl Sum for Money` is `Sum<Money>`, which #323's check refused)
 - [x] `cloned()`/`copied()` results not taken for borrows of what they were called on (a parser's `fn next(&mut self) -> Option<Tok<'a>>`), and a blanket impl's method on an integer literal (`3.describe()`)

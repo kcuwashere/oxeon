@@ -140,6 +140,7 @@ impl Builder<'_> {
                     Intrinsic::SizeOf(_)
                         | Intrinsic::AlignOf(_)
                         | Intrinsic::ArrayBytes(_)
+                        | Intrinsic::ArrayLen(_)
                         | Intrinsic::ElementRef(_)
                         | Intrinsic::Copy
                         | Intrinsic::Fill

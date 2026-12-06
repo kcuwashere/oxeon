@@ -230,6 +230,8 @@ array	ok		let a: [usize; 4] = std::array::from_fn(|i| i * 2); let _ = a[3];
 array	ok		let a = [1, 2, 3].map(|x| x * 2); let _ = a[0];
 array	ok		let a = [String::from("x"), String::from("yz")]; let r = a.each_ref(); let _ = r[1].len();
 array	ok	const EMPTY: String = String::new();	let mut a = [EMPTY; 3]; a[0].push('x'); let d: [u8; 4] = Default::default(); let _ = (a, d, [1, 2].cmp(&[1, 3]));
+array	ok		let _ = [[1, 2], [3, 4]].into_iter().flatten().count(); let g = [[1u8, 2], [3, 4]]; let _: u32 = g.iter().flatten().map(|&x| x as u32).sum();
+array	ok		let _ = vec![1, 2].into_iter().flat_map(|x| [x, x * 10]).count();
 sync	ok	use std::sync::atomic::{AtomicUsize, Ordering};	let a = AtomicUsize::new(0); a.fetch_add(1, Ordering::SeqCst); let _ = a.load(Ordering::SeqCst);
 sync	ok	use std::sync::atomic::{AtomicBool, Ordering};	let b = AtomicBool::new(false); let _ = b.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire);
 sync	ok	use std::sync::Arc; use std::sync::atomic::{AtomicU64, Ordering};	let a = Arc::new(AtomicU64::new(1)); let b = Arc::clone(&a); b.fetch_add(2, Ordering::Relaxed); let _ = a.load(Ordering::Relaxed);

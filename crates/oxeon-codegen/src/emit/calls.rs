@@ -358,6 +358,14 @@ impl Emitter<'_, '_> {
                 }
                 self.store_result(dest, b)
             }
+            Intrinsic::ArrayLen(t) => {
+                let n = match t {
+                    Ty::Array(_, n) if *n != oxeon_types::check::ARRAY_LEN_UNKNOWN => *n,
+                    _ => return Err("uses `__array_len` on a type that isn't an array".to_owned()),
+                };
+                self.emit(I::I32Const(n as i32));
+                self.store_result(dest, u32_s)
+            }
             Intrinsic::ArrayBytes(t) => {
                 let size = self.lcx.layout(t)?.size;
                 // Values of size 0 take no memory, however many there are.
