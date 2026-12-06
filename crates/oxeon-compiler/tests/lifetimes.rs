@@ -350,3 +350,47 @@ fn iterators_borrow_what_they_iterate() {
     );
     assert_eq!(out, "2 3\n");
 }
+
+/// A reference in a struct's or enum's field needs a lifetime (E0106),
+/// as in Rust; one in a `fn(&str)` field's parameters doesn't.
+#[test]
+fn reference_fields_need_lifetimes() {
+    assert_eq!(
+        errors(
+            "struct S { r: &str, v: Vec<&u8> }\nenum E { A(&'static str), B(fn(&str) -> usize) }\nfn main() { let _ = E::A(\"x\"); }\n"
+        ),
+        ["missing lifetime specifier", "missing lifetime specifier"]
+    );
+}
+
+/// A struct or enum without a lifetime parameter holds no borrow but
+/// through its type arguments: its references are `'static`. An error of
+/// such a type returned by `?` doesn't keep what the call borrowed (it
+/// was E0515); one with a lifetime, or a type argument that borrows,
+/// still does.
+#[test]
+fn static_fields_hold_no_borrow() {
+    let src = r#"
+use std::collections::HashMap;
+#[derive(Debug)]
+enum ConfigError { Missing(&'static str) }
+fn get_len(text: &str) -> Result<usize, ConfigError> {
+    let map: HashMap<&str, &str> = text.lines().filter_map(|l| l.split_once('=')).collect();
+    let get = |k: &'static str| map.get(k).copied().ok_or(ConfigError::Missing(k));
+    let v = get("a")?;
+    Ok(v.len())
+}
+pub fn main() { println!("{:?} {:?}", get_len("a=xyz"), get_len("b=1")); }
+"#;
+    assert_eq!(run(src), "Ok(3) Err(Missing(\"a\"))\n");
+    let errs = errors(
+        "struct H<'a> { r: &'a str }\nstruct W<T> { t: T }\nfn bad1() -> H<'static> { let s = String::from(\"x\"); H { r: &s } }\nfn bad2() -> W<&'static str> { let s = String::from(\"y\"); W { t: s.as_str() } }\nfn main() { let _ = (bad1().r, bad2().t); }\n",
+    );
+    assert_eq!(
+        errs,
+        [
+            "cannot return a reference to `s`, which is local to this function",
+            "cannot return a reference to `s`, which is local to this function"
+        ]
+    );
+}

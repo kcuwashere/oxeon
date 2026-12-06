@@ -98,7 +98,19 @@ impl<'a> Resolver<'a> {
                     .map_or(Res::NotFound, Res::Module),
                 name => {
                     let ns_here = if rest.is_empty() { ns } else { Ns::Type };
-                    match self.lookup_in_module(module, name, ns_here, visiting) {
+                    // In a block's `use` (`fn main() { use Shape::*; }`), the
+                    // names of the scopes around it too, as in Rust: a block's
+                    // module has no definition of its own.
+                    let mut found = self.lookup_in_module(module, name, ns_here, visiting);
+                    let mut at = module;
+                    while found == Res::NotFound
+                        && self.modules[at].def.is_none()
+                        && let Some(parent) = self.modules[at].parent
+                    {
+                        at = parent;
+                        found = self.lookup_in_module(at, name, ns_here, visiting);
+                    }
+                    match found {
                         Res::NotFound if let Some(c) = self.extern_crate(module, name, ns_here) => {
                             Res::Module(c)
                         }
