@@ -103,11 +103,11 @@ pub trait Iterator {
     /// The values of the iterators `f` gives for each value, one after
     /// another: `(1..4).flat_map(|n| 0..n)`.
     fn flat_map<U: IntoIterator, F: FnMut(Self::Item) -> U>(self, f: F) -> iter::FlatMap<Self, F, U, U::IntoIter> {
-        iter::FlatMap { iter: self, f, current: None, made: None }
+        iter::FlatMap { iter: self, f, current: None, back: None }
     }
     /// The values of the iterators this one gives, one after another.
     fn flatten(self) -> iter::Flatten<Self, <Self::Item as IntoIterator>::IntoIter> where Self::Item: IntoIterator {
-        iter::Flatten { iter: self, current: None }
+        iter::Flatten { iter: self, current: None, back: None }
     }
     /// A running state: `f(&mut state, value)` gives each value, until it
     /// gives `None`.
@@ -796,7 +796,7 @@ pub mod iter {
     /// `u.into_iter()`, as the iterator type `J` it is.
     pub fn into_iter_as<U: IntoIterator<IntoIter = J>, J>(u: U) -> J { u.into_iter() }
 
-    pub struct FlatMap<I, F, U, J> { pub iter: I, pub f: F, pub current: Option<J>, pub made: Option<U> }
+    pub struct FlatMap<I, F, U, J> { pub iter: I, pub f: F, pub current: Option<J>, pub back: Option<J> }
     impl<I: Iterator, U: IntoIterator<IntoIter = J>, J: Iterator, F: FnMut(I::Item) -> U> Iterator for FlatMap<I, F, U, J> {
         type Item = J::Item;
         fn next(&mut self) -> Option<J::Item> {
@@ -808,13 +808,39 @@ pub mod iter {
                 }
                 match self.iter.next() {
                     Some(v) => self.current = Some(into_iter_as((self.f)(v))),
-                    None => return None,
+                    None => {
+                        return match &mut self.back {
+                            Some(inner) => inner.next(),
+                            None => None,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    impl<I: DoubleEndedIterator, U: IntoIterator<IntoIter = J>, J: DoubleEndedIterator, F: FnMut(I::Item) -> U> DoubleEndedIterator for FlatMap<I, F, U, J> {
+        type Item = J::Item;
+        fn next_back(&mut self) -> Option<J::Item> {
+            loop {
+                if let Some(inner) = &mut self.back {
+                    if let Some(x) = inner.next_back() {
+                        return Some(x);
+                    }
+                }
+                match self.iter.next_back() {
+                    Some(v) => self.back = Some(into_iter_as((self.f)(v))),
+                    None => {
+                        return match &mut self.current {
+                            Some(inner) => inner.next_back(),
+                            None => None,
+                        }
+                    }
                 }
             }
         }
     }
     /// `it.flatten()`.
-    pub struct Flatten<I, J> { pub iter: I, pub current: Option<J> }
+    pub struct Flatten<I, J> { pub iter: I, pub current: Option<J>, pub back: Option<J> }
     impl<I: Iterator, J: Iterator> Iterator for Flatten<I, J> where I::Item: IntoIterator<IntoIter = J> {
         type Item = J::Item;
         fn next(&mut self) -> Option<J::Item> {
@@ -826,7 +852,33 @@ pub mod iter {
                 }
                 match self.iter.next() {
                     Some(v) => self.current = Some(into_iter_as(v)),
-                    None => return None,
+                    None => {
+                        return match &mut self.back {
+                            Some(inner) => inner.next(),
+                            None => None,
+                        }
+                    }
+                }
+            }
+        }
+    }
+    impl<I: DoubleEndedIterator, J: DoubleEndedIterator> DoubleEndedIterator for Flatten<I, J> where I::Item: IntoIterator<IntoIter = J> {
+        type Item = J::Item;
+        fn next_back(&mut self) -> Option<J::Item> {
+            loop {
+                if let Some(inner) = &mut self.back {
+                    if let Some(x) = inner.next_back() {
+                        return Some(x);
+                    }
+                }
+                match self.iter.next_back() {
+                    Some(v) => self.back = Some(into_iter_as(v)),
+                    None => {
+                        return match &mut self.current {
+                            Some(inner) => inner.next_back(),
+                            None => None,
+                        }
+                    }
                 }
             }
         }

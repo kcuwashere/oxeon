@@ -106,6 +106,7 @@ num	ok		let _ = "-12345678901234567890123".parse::<i128>().unwrap();
 iter	ok		let _: i32 = (1..4).map(|x| x * 2).filter(|x| x % 3 != 0).sum();
 iter	ok		let _ = (1..4).flat_map(|x| 0..x).count();
 iter	ok		let _ = vec![vec![1], vec![2]].into_iter().flatten().count();
+iter	ok		let v = vec![vec![1], vec![2, 3]]; let _: Vec<&i32> = v.iter().flatten().rev().collect(); let _ = (1..4).flat_map(|x| 0..x).next_back();
 iter	ok		let _ = (1..10).step_by(3).last();
 iter	ok		let _ = (1..4).scan(0, |acc, x| { *acc += x; Some(*acc) }).count();
 iter	ok		let _ = (1..4).fold(0, |a, b| a + b) + (1..4).reduce(|a, b| a + b).unwrap();

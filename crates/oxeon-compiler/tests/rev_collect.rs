@@ -260,3 +260,43 @@ fn main() {
 "#;
     assert_eq!(run(src), "30\n[2, 1] AB\n12\n");
 }
+
+/// `flatten` and `flat_map` from the back (`rev`, `next_back`), and from
+/// both ends at once: each side finishes what the other started.
+#[test]
+fn flatten_from_the_back() {
+    let src = r#"pub fn main() {
+    let rev: Vec<i32> = [[1, 2], [3, 4]].iter().flatten().rev().copied().collect();
+    println!("{:?}", rev);
+    let v = vec![vec![1, 2, 3], vec![], vec![4, 5]];
+    let mut it = v.iter().flatten();
+    println!("{:?} {:?} {:?}", it.next(), it.next_back(), it.next());
+    let rest: Vec<&i32> = it.collect();
+    println!("{:?}", rest);
+    let mut both = v.iter().flatten();
+    let mut out = Vec::new();
+    loop {
+        match (both.next(), both.next_back()) {
+            (Some(a), Some(b)) => { out.push(*a); out.push(*b); }
+            (Some(a), None) | (None, Some(a)) => { out.push(*a); break; }
+            (None, None) => break,
+        }
+    }
+    println!("{:?}", out);
+    let fm: Vec<i32> = (1..4).flat_map(|x| vec![x, x * 10]).rev().collect();
+    println!("{:?}", fm);
+    let words = vec!["ab", "cd"];
+    let s: String = words.iter().flat_map(|w| w.chars()).rev().collect();
+    println!("{}", s);
+    let last = vec![vec!["x".to_string()], vec!["y".to_string(), "z".to_string()]].into_iter().flatten().next_back();
+    println!("{:?}", last);
+    let opts = vec![Some(1), None, Some(3)];
+    let back: Vec<i32> = opts.into_iter().flatten().rev().collect();
+    println!("{:?}", back);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[4, 3, 2, 1]\nSome(1) Some(5) Some(2)\n[3, 4]\n[1, 5, 2, 4, 3]\n[30, 3, 20, 2, 10, 1]\ndcba\nSome(\"z\")\n[3, 1]\n"
+    );
+}
