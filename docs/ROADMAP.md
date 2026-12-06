@@ -352,6 +352,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `cloned()`/`copied()` results not taken for borrows of what they were called on (a parser's `fn next(&mut self) -> Option<Tok<'a>>`), and a blanket impl's method on an integer literal (`3.describe()`)
 - [x] An array of characters as a pattern (`s.split(['.', '!'])`, `trim_matches(['x', 'y'])`), which the closure impl took for a function
 - [x] `try_fold` and `try_for_each` (on `Option` and `Result`), and `VecDeque::from`/`BinaryHeap::from` an array
+- [x] Borrows through a reference held in a field keep that reference's lifetime (an iterator's `next` returning `&'a str` from `self.bag`), and a method named as a field is what a path names (`map(Vec::len)`)
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)

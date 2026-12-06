@@ -580,8 +580,17 @@ impl<'a> Resolver<'a> {
                     &mut names.values
                 };
                 // Inherent and trait impls may legitimately repeat names
-                // (e.g. `new` in both); keep the first.
-                map.entry(name.clone()).or_insert(*def);
+                // (e.g. `new` in both); keep the first. A field of the same
+                // name gives way: a path (`Vec::len`) names the method, as
+                // fields aren't in paths' namespace.
+                match map.get(name) {
+                    Some(old) if self.out.defs[old.0 as usize].kind == DefKind::Field => {
+                        map.insert(name.clone(), *def);
+                    }
+                    _ => {
+                        map.entry(name.clone()).or_insert(*def);
+                    }
+                }
             }
         }
         self.attached_impls = impls.len();

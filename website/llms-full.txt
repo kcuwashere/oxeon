@@ -4322,6 +4322,8 @@ Merged, not yet released:
 - An array of characters as a pattern: `s.split(['.', '!'])`, `s.split_terminator(['.', '!'])`, `s.trim_matches(['x', 'y'])`. It was taken for a closure, and the function using it wasn't compiled.
 - `Iterator::try_fold` and `try_for_each`, stopping at the first `None` or `Err` the closure gives and returning it: `(1..=25u64).try_fold(1u64, |a, n| a.checked_mul(n))`, `items.iter().try_fold(0, |acc, s| Ok(acc + s.parse::<i64>()?))`.
 - `VecDeque::from` and `BinaryHeap::from` an array (`VecDeque::from([start])`), which made a deque of arrays.
+- A borrow through a reference a struct holds keeps that reference's lifetime: an iterator's `fn next(&mut self) -> Option<&'a str>` returning what its `bag: &'a Bag` field holds was "the result borrows `self`".
+- A method with the name of a field is what a path names: `v.iter().map(Vec::len)`, `S::n` beside a field `n` (the path took the field, "type annotations needed").
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

@@ -852,3 +852,116 @@ fn main() {
         "(1 + (2 * 3)) = 7\n((1 + 2) * x) = 12\n((-x / y) + 10) = 2\n(x / (y - 0.5)) -> error: div by zero\n(z * 2) -> error: unbound z\n2 <3> <\"hi\">\n7 seven\n"
     );
 }
+
+/// A collection with its own iterator of references (`impl<'a>
+/// IntoIterator for &'a Bag`, whose `next` returns what `self.bag` holds,
+/// not a borrow of `self`), `Deref`/`DerefMut`, `FromStr`, `AsRef<str>`,
+/// `map(Vec::len)` (a method named as a field), and drop order.
+#[test]
+fn a_collection_with_its_own_iterator() {
+    let out = run(r##"
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::{Deref, DerefMut};
+use std::str::FromStr;
+
+#[derive(Debug, Default)]
+struct Bag { items: Vec<String>, label: String }
+
+struct BagIter<'a> { bag: &'a Bag, i: usize }
+impl<'a> Iterator for BagIter<'a> {
+    type Item = &'a str;
+    fn next(&mut self) -> Option<&'a str> {
+        let s = self.bag.items.get(self.i)?;
+        self.i += 1;
+        Some(s.as_str())
+    }
+}
+impl<'a> IntoIterator for &'a Bag {
+    type Item = &'a str;
+    type IntoIter = BagIter<'a>;
+    fn into_iter(self) -> BagIter<'a> { BagIter { bag: self, i: 0 } }
+}
+impl Bag {
+    fn iter(&self) -> BagIter<'_> { self.into_iter() }
+    fn add<S: AsRef<str>>(&mut self, s: S) -> &mut Self { self.items.push(s.as_ref().to_uppercase()); self }
+}
+
+struct Sorted(Vec<i32>);
+impl Deref for Sorted { type Target = Vec<i32>; fn deref(&self) -> &Vec<i32> { &self.0 } }
+impl DerefMut for Sorted { fn deref_mut(&mut self) -> &mut Vec<i32> { &mut self.0 } }
+
+#[derive(Debug, PartialEq)]
+struct Rgb(u8, u8, u8);
+impl FromStr for Rgb {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let hex = s.strip_prefix('#').ok_or("no #")?;
+        if hex.len() != 6 { return Err(format!("bad length {}", hex.len())); }
+        let p = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16).map_err(|e| e.to_string());
+        Ok(Rgb(p(0)?, p(2)?, p(4)?))
+    }
+}
+impl fmt::Display for Rgb { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "#{:02x}{:02x}{:02x}", self.0, self.1, self.2) } }
+
+struct Guard(&'static str);
+impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.0); } }
+
+fn main() {
+    let mut bag = Bag { label: "fruit".into(), ..Default::default() };
+    bag.add("apple").add(String::from("pear")).add(&String::from("fig"));
+    let joined: Vec<&str> = bag.iter().collect();
+    let mut total = 0;
+    for item in &bag { total += item.len(); }
+    println!("{} {:?} {total} {:?}", bag.label, joined, bag.iter().max_by_key(|s| s.len()));
+    let mut s = Sorted(vec![3, 1, 2]);
+    s.sort();
+    s.push(0);
+    println!("{:?} {} {:?}", *s, s.len(), s.iter().rev().take(2).collect::<Vec<_>>());
+    for input in ["#ff8000", "ff8000", "#12345", "#zz0000"] {
+        match input.parse::<Rgb>() { Ok(c) => println!("{c} {:?}", c), Err(e) => println!("err: {e}") }
+    }
+    let mut index: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, w) in "a b a c b a".split(' ').enumerate() { index.entry(w.to_string()).or_default().push(i); }
+    let key = String::from("a");
+    println!("{:?} {:?} {}", index.get("a"), index.get(&key).map(Vec::len), index.contains_key("z"));
+    {
+        let _a = Guard("a");
+        let b = Guard("b");
+        let v = vec![Guard("v1"), Guard("v2")];
+        drop(b);
+        let _moved = v;
+        println!("end of block");
+    }
+    println!("after");
+}
+"##);
+    assert_eq!(
+        out,
+        "fruit [\"APPLE\", \"PEAR\", \"FIG\"] 12 Some(\"APPLE\")\n[1, 2, 3, 0] 4 [0, 3]\n#ff8000 Rgb(255, 128, 0)\nerr: no #\nerr: bad length 5\nerr: invalid digit found in string\nSome([0, 2, 5]) Some(3) false\ndrop b\nend of block\ndrop v1\ndrop v2\ndrop a\nafter\n"
+    );
+}
+
+/// A method named as a field (`S::n`, `Vec::len`) is what a path names.
+#[test]
+fn a_path_names_the_method_not_the_field() {
+    let out = run(r#"
+struct S {
+    n: u8,
+}
+
+impl S {
+    fn n(&self) -> u8 {
+        self.n * 2
+    }
+}
+
+fn main() {
+    let v = vec![S { n: 1 }, S { n: 4 }];
+    let d: Vec<u8> = v.iter().map(S::n).collect();
+    let lens: Vec<usize> = vec![vec![1], vec![2, 3]].iter().map(Vec::len).collect();
+    println!("{d:?} {lens:?} {}", v[0].n);
+}
+"#);
+    assert_eq!(out, "[2, 8] [1, 2] 1\n");
+}
