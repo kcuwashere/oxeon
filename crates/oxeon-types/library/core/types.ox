@@ -152,6 +152,15 @@ impl<T> Option<T> {
     pub fn as_ref(&self) -> Option<&T> { match self { Some(v) => Some(v), None => None } }
     /// A mutable reference to the value, if any.
     pub fn as_mut(&mut self) -> Option<&mut T> { match self { Some(v) => Some(v), None => None } }
+    /// The value through `Deref`, borrowed: an `Option<Box<Node>>` as an
+    /// `Option<&Node>`, an `Option<String>` as an `Option<&str>`.
+    pub fn as_deref(&self) -> Option<&T::Target> where T: Deref {
+        match self { Some(v) => Some(v.deref()), None => None }
+    }
+    /// The value through `DerefMut`, to change.
+    pub fn as_deref_mut(&mut self) -> Option<&mut T::Target> where T: DerefMut {
+        match self { Some(v) => Some(v.deref_mut()), None => None }
+    }
     /// Puts `value` in, giving back the old value.
     pub fn replace(&mut self, value: T) -> Option<T> {
         let old = self.take();
@@ -1158,6 +1167,16 @@ impl<T> Box<T> {
         __write(p, value);
         __box(p)
     }
+}
+
+/// `*b` as a trait: what generic code over `T: Deref` (`opt.as_deref()`)
+/// reaches a box's value by. (`*b` itself the compiler does.)
+impl<T: ?Sized> Deref for Box<T> {
+    type Target = T;
+    fn deref(&self) -> &T { &**self }
+}
+impl<T: ?Sized> DerefMut for Box<T> {
+    fn deref_mut(&mut self) -> &mut T { &mut **self }
 }
 
 /// `b.as_ref()`: the value, borrowed (`&dyn Shape` from a `Box<dyn Shape>`).

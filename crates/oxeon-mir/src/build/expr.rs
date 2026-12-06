@@ -855,8 +855,10 @@ impl Builder<'_> {
                     target = (**inner).clone();
                 }
                 // `b.as_ref()`: a method of `Box` itself is on the box, not
-                // on what's in it.
-                if self.res.def(def).parent == self.res.lang(LangItem::Box)
+                // on what's in it; so is a trait's method whose `Self` is a
+                // box here (`v.deref()` on a `&T`, `T = Box<N>`).
+                if (self.res.def(def).parent == self.res.lang(LangItem::Box)
+                    || self.trait_self_is_box(def, e.span))
                     && let Some(i) = layers.iter().rposition(|l| matches!(l, Ty::Box(_)))
                 {
                     target = layers[i].clone();
@@ -1711,6 +1713,27 @@ impl Builder<'_> {
                 d.kind == DefKind::AssocConst && d.parent == Some(owner) && d.name == *name
             })
             .map(|i| DefId(i as u32))
+    }
+
+    /// Whether a trait's method called at `call` has a `Box` as its `Self`
+    /// in this instance.
+    fn trait_self_is_box(&self, method: DefId, call: oxeon_diagnostics::Span) -> bool {
+        let in_trait = self
+            .res
+            .def(method)
+            .parent
+            .is_some_and(|p| self.res.def(p).kind == DefKind::Trait);
+        let Some(self_ty) = in_trait
+            .then(|| self.types.call_type_args.get(&call)?.first())
+            .flatten()
+        else {
+            return false;
+        };
+        let mut ty = self.types.normalize(&self_ty.subst(&self.subst));
+        while let Ty::Ref(_, inner) = ty {
+            ty = *inner;
+        }
+        matches!(ty, Ty::Box(_))
     }
 
     fn trait_self_refs(&self, method: DefId, call: oxeon_diagnostics::Span) -> usize {
