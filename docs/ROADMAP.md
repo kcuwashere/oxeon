@@ -372,7 +372,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Borrows through a reference held in a field keep that reference's lifetime (an iterator's `next` returning `&'a str` from `self.bag`), and a method named as a field is what a path names (`map(Vec::len)`)
 - [x] `Option::as_deref`/`as_deref_mut`, `Deref` for `Box` in generic code (a trait's method on a boxed `Self` takes the box)
 - [ ] Fields through a generic `Deref` bound (`t.v` for `t: &T`, `T: Deref<Target = N>`)
-- [ ] `std::process::Command`
+- [x] `std::process::Command` (`output`, `status`, `spawn`, `Child` with piped `stdin`, `stdout` and `stderr`, `wait`, `try_wait`, `kill`, `wait_with_output`, the environment and `current_dir`) for programs, running only what `process = [..]` lists, by name on the host's `PATH` or by path, without a shell; `LD_*` and `DYLD_*` refused, `output` bounded by the program's memory
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)
 - [x] `std::panic::set_hook` and `take_hook` (a hook the panic's message goes to instead of standard error), `PanicHookInfo` and `Location`

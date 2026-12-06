@@ -1191,6 +1191,9 @@ struct SandboxArgs {
     /// How many threads besides `main` the program may run at once
     #[arg(long, value_name = "N")]
     threads: Option<u32>,
+    /// A program the program can run: a name found on the `PATH`, or a path from here (repeatable)
+    #[arg(long = "process", value_name = "PROGRAM")]
+    process: Vec<String>,
     /// Read sandbox settings from this file instead of looking for `Oxeon.toml`
     #[arg(long, value_name = "FILE", value_hint = clap::ValueHint::FilePath)]
     config: Option<PathBuf>,
@@ -1452,6 +1455,8 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
         net_connect,
         net_listen,
         threads: args.threads.or(table.threads).unwrap_or(0),
+        process: table.process.clone().unwrap_or_default(),
+        process_here: args.process.clone(),
     }
 }
 

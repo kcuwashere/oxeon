@@ -18,9 +18,12 @@ Programs (`oxeon run`, and executables `oxeon build` makes) reach the
 operating system only as far as they're granted: the arguments, standard
 input, clocks, the environment variables named, the directories granted for
 reading or writing, connections to and listeners at the hosts and ports
-listed, and up to the number of threads granted. A program that reaches
-anything else (another file or directory, an environment variable it wasn't
-given, another host or port) is a security issue. So is a package or a
+listed, up to the number of threads granted, and the programs listed in
+`process` (which run outside the sandbox, as their user: what they do is
+theirs). A program that reaches anything else (another file or directory,
+an environment variable it wasn't given, another host or port, a program
+that isn't listed, or a listed name that runs another program, through a
+`PATH` or a variable like `LD_PRELOAD` it sets) is a security issue. So is a package or a
 dependency that gets a file from outside its folder into a program when it's
 compiled or built (`include_str!`, `[package] include`), or a `[sandbox]` that
 grants more than folders in its package. A mod can't reach the operating

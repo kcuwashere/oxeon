@@ -233,7 +233,7 @@ impl ModuleInfo {
                         match import.module {
                             "oxeon" => info.imports.push(import.name.to_owned()),
                             crate::WASI_MODULE => info.os.push(import.name.to_owned()),
-                            crate::NET_MODULE | crate::THREAD_MODULE => {
+                            crate::NET_MODULE | crate::THREAD_MODULE | crate::PROCESS_MODULE => {
                                 info.os.push(format!("{}/{}", import.module, import.name));
                             }
                             _ => {}
@@ -1136,6 +1136,10 @@ fn browser_refusals(os: &[String]) -> Result<(), RuntimeError> {
     for name in os {
         let (what, import) = match name.split_once('/') {
             Some((crate::NET_MODULE, f)) => ("`std::net`", format!("{}.{f}", crate::NET_MODULE)),
+            Some((crate::PROCESS_MODULE, f)) => (
+                "`std::process::Command`",
+                format!("{}.{f}", crate::PROCESS_MODULE),
+            ),
             Some((module, f)) => ("`std::thread`", format!("{module}.{f}")),
             None if crate::browser_os::FUNCTIONS.contains(&name.as_str()) => continue,
             None => (

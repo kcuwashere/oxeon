@@ -692,7 +692,7 @@ fn inspect_shows_the_program_and_its_sandbox() {
     let alone = d.0.join("alone").join(oxeon.file_name().unwrap());
     std::fs::create_dir_all(alone.parent().unwrap()).unwrap();
     std::fs::copy(&oxeon, &alone).unwrap();
-    let sandbox = "fuel = \"unlimited\"\nmax_memory = \"16MiB\"\nseed = 42\nallow = [\"log\", \"args\", \"clock\"]\nenv = [\"HOME\"]\nfs = { read = [\"assets\"], write = [\"data\"] }\nnet = { connect = [\"example.com:443\", \"localhost:*\"], listen = [\"127.0.0.1:8080\"] }\nthreads = 4\n";
+    let sandbox = "fuel = \"unlimited\"\nmax_memory = \"16MiB\"\nseed = 42\nallow = [\"log\", \"args\", \"clock\"]\nenv = [\"HOME\"]\nfs = { read = [\"assets\"], write = [\"data\"] }\nnet = { connect = [\"example.com:443\", \"localhost:*\"], listen = [\"127.0.0.1:8080\"] }\nthreads = 4\nprocess = [\"git\", \"./tools/build.sh\"]\n";
     // It would print, and fail without `assets`: neither happens.
     let pkg = package(
         &d.0,
@@ -743,6 +743,7 @@ fn inspect_shows_the_program_and_its_sandbox() {
                 "  fs:     assets (read), data (read and write)",
                 "  net:    example.com:443 (connect), localhost:* (connect), 127.0.0.1:8080 (listen)",
                 "  threads: 4",
+                "  process: git, ./tools/build.sh",
             ],
             "{text}"
         );

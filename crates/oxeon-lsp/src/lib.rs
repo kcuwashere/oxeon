@@ -1858,7 +1858,8 @@ mod tests {
                 "env",
                 "fs",
                 "net",
-                "threads"
+                "threads",
+                "process"
             ]
         );
         let hover = send(

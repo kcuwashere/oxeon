@@ -57,7 +57,7 @@ A program is fully capable when the Rust programs below can be written in Oxeon,
 
 **Missing:**
 
-- **The outside world:** TLS (the network is TCP both ways and UDP, without it), and processes (STD.md's OS layer).
+- **The outside world:** TLS (the network is TCP both ways and UDP, without it).
 - **Language gaps** programs hit (STD.md step 10):
   - lifetimes in signatures (checked conservatively).
 - **Distribution:** an executable builds only for the platform it's built on (its code runs on any machine of that platform), and `oxeon-standalone` is installed with `cargo install`, not downloaded.
@@ -98,7 +98,7 @@ Programs reach the OS through WASI (Preview 2, `wasmtime-wasi`), each part behin
 | `std::time::SystemTime`, `Instant` | `clock` | |
 | `std::net::{TcpStream, TcpListener, UdpSocket}` | `net = { connect = ["example.com:443"], listen = ["0.0.0.0:8080"] }` | hosts and ports listed |
 | HTTP (a small client in `std`, outside Rust's `std`) | `net` | through `wasi-http`: the host does TLS |
-| `std::process::Command` | `process = ["git"]` | programs listed; not WASI: a host capability of Oxeon's |
+| `std::process::Command` | `process = ["git"]` | programs listed, by name on the host's `PATH` or by path; no shell; not WASI: a host capability of Oxeon's (done) |
 | Terminal: raw mode, keys, cursor, size | `terminal` | a small `oxeon::term` module, as `crossterm` provides in Rust |
 
 - **`std` is library code over the host interface** (ARCHITECTURE.md): `std::fs::read_to_string` is Oxeon calling `wasi:filesystem` through declared imports, not compiler code.
