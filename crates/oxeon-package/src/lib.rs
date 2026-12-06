@@ -456,6 +456,33 @@ pub struct NetGrant {
     pub listen: Vec<String>,
 }
 
+impl FsGrant {
+    /// Each directory is in the package: relative, without `..`. (Another
+    /// is granted on the command line, `oxeon run --fs-read`, by whoever
+    /// runs it, not by the package.)
+    pub fn check(&self) -> Result<(), String> {
+        for dir in self.read.iter().chain(&self.write) {
+            let path = Path::new(dir);
+            if dir.is_empty()
+                || path.has_root()
+                || dir.starts_with(['/', '\\'])
+                || dir.contains(':')
+                || dir.starts_with('~')
+                || path
+                    .components()
+                    .any(|c| c == std::path::Component::ParentDir)
+                || dir.split(['/', '\\']).any(|p| p == "..")
+            {
+                return Err(format!(
+                    "`{dir}` in `fs`: give a folder in the package, relative to its `Oxeon.toml` (`data`); \
+                     grant one elsewhere when running it (`oxeon run --fs-read DIR`)"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 impl NetGrant {
     /// Each address is `host:port` (or `host:*`).
     pub fn check(&self) -> Result<(), String> {
@@ -491,6 +518,9 @@ impl Manifest {
         let manifest: Manifest = toml::from_str(text).map_err(|e| e.to_string())?;
         if let Some(net) = &manifest.sandbox.net {
             net.check()?;
+        }
+        if let Some(fs) = &manifest.sandbox.fs {
+            fs.check()?;
         }
         if let Some(package) = &manifest.package {
             check_name(&package.name)?;
@@ -636,6 +666,9 @@ pub enum Target {
 pub struct CrateSpec {
     pub name: String,
     pub root: PathBuf,
+    /// Its package's folder, which `include_str!` and `include_bytes!`
+    /// read only inside.
+    pub dir: PathBuf,
     pub deps: Vec<(String, usize)>,
 }
 
@@ -920,6 +953,7 @@ impl Project {
         let mut crates = vec![CrateSpec {
             name: package.crate_name(),
             root,
+            dir: package.dir.clone(),
             deps: Vec::new(),
         }];
         // Package index -> crate index, for libraries.
@@ -969,6 +1003,7 @@ impl Project {
         crates.push(CrateSpec {
             name: package.crate_name(),
             root: lib,
+            dir: package.dir.clone(),
             deps: Vec::new(),
         });
         let me = crates.len() - 1;
@@ -1172,6 +1207,31 @@ mod tests {
     use super::*;
 
     /// `net.connect` lists `host:port` or `host:*`, names and addresses.
+    /// `fs` grants folders in the package: an absolute path, `..` or the
+    /// home folder is refused (the command line can grant those).
+    #[test]
+    fn fs_grants_stay_in_the_package() {
+        let fs = |toml: &str| Manifest::parse(toml).map(|m| m.sandbox.fs);
+        assert!(
+            fs("[sandbox]\nfs = { read = [\"data\", \"./assets/\"], write = [\"out/logs\"] }\n")
+                .is_ok()
+        );
+        for bad in [
+            "/",
+            "/home/me",
+            "../..",
+            "data/../../x",
+            "~/.ssh",
+            "C:/Users",
+            "\\\\server\\share",
+            "",
+        ] {
+            let toml = format!("[sandbox]\nfs = {{ write = [{bad:?}] }}\n");
+            let err = fs(&toml).expect_err(bad);
+            assert!(err.contains("give a folder in the package"), "{bad}: {err}");
+        }
+    }
+
     #[test]
     fn net_grants_name_a_host_and_a_port() {
         let net = |toml: &str| Manifest::parse(toml).map(|m| m.sandbox.net);

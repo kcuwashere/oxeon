@@ -42,7 +42,7 @@ App::new().add_plugins(OxeonPlugin {
 error: the module isn't allowed what it uses: `random`, which it needs for `rand::random` and friends
 ```
 
-`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `Oxeon.toml` next to the file (or in a folder above it, or the file `--config` names); options override the file:
+`oxeon run` takes the sandbox's settings as options, or from a `[sandbox]` table in an `Oxeon.toml` next to the file (or in a folder above it, if it belongs to the same user as the file, or the file `--config` names); options override the file:
 
 ```sh
 oxeon run dice.ox roll --fuel 1000000 --max-memory 16MiB --seed 42 --deny random --stats
@@ -72,7 +72,7 @@ A program (never a mod) can reach the operating system through WASI, as far as i
 | `env = ["HOME", ..]` | those environment variables, `std::env::var` (`--env HOME`) |
 | `stdin` | its input, `std::io::stdin()`; without it, the input is empty |
 | `clock` | `std::time::Instant` and `SystemTime`, and `std::thread::sleep` |
-| `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder) |
+| `fs = { read = ["data"], write = ["out"] }` | those directories (relative to the `Oxeon.toml`, and in its folder: an absolute path, `..`, or a link to outside it is an error), read-only or read-write, through `std::fs` (`--fs-read DIR`, `--fs-write DIR`, from the current folder, anywhere: whoever runs it grants those) |
 | `net = { connect = ["example.com:80", "localhost:*"], listen = ["127.0.0.1:8080"] }` | connections to those hosts and ports (`*` for any port), through `std::net::TcpStream` (`--net-connect HOST:PORT`), and listening at those addresses, through `std::net::TcpListener` and `UdpSocket::bind` (`--net-listen HOST:PORT`) |
 | `threads = 4` | up to that many threads besides `main` at once, through `std::thread::spawn` (`--threads N`) |
 

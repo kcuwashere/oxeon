@@ -64,7 +64,7 @@ The file isn't signed: anyone can put another program on a runner, as anyone can
 
 ### Bundled files
 
-`[package] include` lists folders (`assets`, or `assets/**`) and files in folders (`data/words.txt`) that the executable carries, from the package's folder. The program reads them through `std::fs` by the same paths, read-only, wherever it runs and without an `fs` grant: they're its own. Writing there is `PermissionDenied`. `oxeon run` and `oxeon test` give it the same files, so it sees the same thing built or not. Each run unpacks them into a folder of its own in the system's temporary folder, removed when it ends. A folder can't be both included and granted in `fs`, and a file at the package's root has to be in a folder. For a file or two, `include_str!` and `include_bytes!` put them in the code instead ([Modules in files](#modules-in-files)).
+`[package] include` lists folders (`assets`, or `assets/**`) and files in folders (`data/words.txt`) that the executable carries, from the package's folder. The program reads them through `std::fs` by the same paths, read-only, wherever it runs and without an `fs` grant: they're its own. Writing there is `PermissionDenied`. `oxeon run` and `oxeon test` give it the same files, so it sees the same thing built or not. Each run unpacks them into a folder of its own in the system's temporary folder, removed when it ends. A folder can't be both included and granted in `fs`, a file at the package's root has to be in a folder, and what's included has to be in the package: a link to outside it is an error (links inside an included folder are skipped). For a file or two, `include_str!` and `include_bytes!` put them in the code instead ([Modules in files](#modules-in-files)).
 
 ```toml
 [package]
@@ -166,7 +166,7 @@ fn main() {
 
 Errors point into the file they're about. A module whose file is missing is an error at its `mod name;`, naming the files it looked for.
 
-`include_str!("data/words.txt")` is a file's text, as a `&'static str`, and `include_bytes!("logo.png")` its bytes, as a `&'static [u8; N]`, both read when the program is compiled, so a built executable carries them. The path is relative to the file that names it, as in Rust. A file that can't be read is an error at the macro, and `include_str!` of a file that isn't UTF-8 is one too. They work in a package's files and in a program loaded from disk (`oxeon run file.ox`), not in a mod, which is compiled from its source alone.
+`include_str!("data/words.txt")` is a file's text, as a `&'static str`, and `include_bytes!("logo.png")` its bytes, as a `&'static [u8; N]`, both read when the program is compiled, so a built executable carries them. The path is relative to the file that names it, as in Rust, and the file has to be in the package's folder (an absolute path, `..` out of it, or a link to outside it is an error): a dependency can't read the files of the program using it, or yours. A file that can't be read is an error at the macro, and `include_str!` of a file that isn't UTF-8 is one too. They work in a package's files and in a program loaded from disk (`oxeon run file.ox`), not in a mod, which is compiled from its source alone.
 
 ```oxeon,ignore
 static WORDS: &str = include_str!("data/words.txt");

@@ -107,6 +107,18 @@ pub fn collect_bundle(root: &Path, include: &[String]) -> Result<Bundle, String>
         let path = root.join(rel);
         let meta = std::fs::metadata(&path)
             .map_err(|e| format!("`include` names `{entry}`, which can't be read: {e}"))?;
+        // Where it really is: a link (`assets -> ../elsewhere`) mustn't
+        // bundle files from outside the package. (`walk` skips the links
+        // inside a folder.)
+        let real = |p: &Path| {
+            std::fs::canonicalize(p)
+                .map_err(|e| format!("`include` names `{entry}`, which can't be read: {e}"))
+        };
+        if !real(&path)?.starts_with(real(root)?) {
+            return Err(format!(
+                "`include` names `{entry}`, which is a link to outside the package: include files that are in it"
+            ));
+        }
         if meta.is_dir() {
             walk(&path, rel, &mut out)?;
         } else if parts.len() == 1 {
@@ -164,12 +176,8 @@ impl Extracted {
         if bundle.is_empty() {
             return Ok(None);
         }
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("oxeon-bundle-{}-{stamp}", std::process::id()));
         let failed = |e: std::io::Error| format!("could not unpack the program's files: {e}");
-        std::fs::create_dir_all(&dir).map_err(failed)?;
+        let dir = new_private_dir().map_err(failed)?;
         let mut extracted = Extracted {
             dir,
             folders: Vec::new(),
@@ -177,9 +185,10 @@ impl Extracted {
         for (path, bytes) in bundle {
             // (Paths were checked when it was built; a damaged one is
             // skipped rather than written outside the folder.)
-            if path
-                .split('/')
-                .any(|p| p.is_empty() || p == "." || p == "..")
+            if path.contains(['\\', ':'])
+                || path
+                    .split('/')
+                    .any(|p| p.is_empty() || p == "." || p == "..")
             {
                 continue;
             }
@@ -213,6 +222,30 @@ impl Extracted {
             });
         }
         Ok(())
+    }
+}
+
+/// A new folder in the system's temporary folder that only this user can
+/// open, made here (never one that was there already: another user could
+/// have made it, or a link by its name).
+fn new_private_dir() -> std::io::Result<std::path::PathBuf> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let mut tries = 0u32;
+    loop {
+        let dir = std::env::temp_dir().join(format!(
+            "oxeon-bundle-{}-{stamp}-{tries}",
+            std::process::id()
+        ));
+        match builder.create(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => tries += 1,
+            Err(e) => return Err(e),
+        }
     }
 }
 
@@ -745,7 +778,10 @@ pub fn run(payload: Result<Payload, String>, load: Loader) -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     // Its directories are found from where it runs; its own files are
     // unpacked for the run.
-    let mut os = payload.grants.os_grants(&name, &args, Path::new("."));
+    let mut os = match payload.grants.os_grants(&name, &args, Path::new(".")) {
+        Ok(os) => os,
+        Err(message) => return Stop::Failed(message).report(&format!("{name}: "), 101),
+    };
     let _bundle = match Extracted::new(&payload.bundle)
         .and_then(|e| e.map(|e| e.grant(&mut os).map(|()| e)).transpose())
     {
@@ -966,6 +1002,12 @@ pub struct ProgramGrants {
     /// grants were made in, or where a built executable runs).
     pub fs_read: Vec<String>,
     pub fs_write: Vec<String>,
+    /// The directories given on the command line (`oxeon run --fs-read`,
+    /// `--fs-write`), found from the current folder, not the `Oxeon.toml`'s.
+    /// A built executable keeps them with the others, all found from where
+    /// it runs.
+    pub fs_read_here: Vec<String>,
+    pub fs_write_here: Vec<String>,
     /// Where it can connect: `host:port` or `host:*`.
     pub net_connect: Vec<String>,
     /// Where it can listen, the same way.
@@ -976,25 +1018,53 @@ pub struct ProgramGrants {
 
 impl ProgramGrants {
     /// The grants for a run named `name` with `args` (its arguments, given
-    /// only with `args`), with the listed variables' values from here and
-    /// the directories found from `base`.
+    /// only with `args`), with the listed variables' values from here, the
+    /// `[sandbox]`'s directories found from `base` and the command line's
+    /// from the current folder. A `[sandbox]` directory that's a link to
+    /// outside `base` is an error: the package's own files can't widen what
+    /// it grants.
     pub fn os_grants(
         &self,
         name: &str,
         args: &[String],
         base: &std::path::Path,
-    ) -> oxeon_runtime::OsGrants {
-        let dir = |d: &String, write: bool| oxeon_runtime::DirGrant {
-            host: base.join(d),
-            guest: d.trim_start_matches("./").trim_end_matches('/').to_owned(),
-            write,
-        };
+    ) -> Result<oxeon_runtime::OsGrants, String> {
+        let guest = |d: &String| d.trim_start_matches("./").trim_end_matches('/').to_owned();
+        let real_base = std::fs::canonicalize(base).ok();
+        let mut dirs = Vec::new();
+        for (list, write) in [(&self.fs_read, false), (&self.fs_write, true)] {
+            for d in list {
+                let host = base.join(d);
+                if let (Some(real), Some(real_base)) =
+                    (std::fs::canonicalize(&host).ok(), &real_base)
+                    && !real.starts_with(real_base)
+                {
+                    return Err(format!(
+                        "`{d}` in `fs` is a link to `{}`, outside `{}`: a `[sandbox]` grants folders in its package (grant another with `--fs-read` or `--fs-write`)",
+                        real.display(),
+                        real_base.display()
+                    ));
+                }
+                dirs.push(oxeon_runtime::DirGrant {
+                    host,
+                    guest: guest(d),
+                    write,
+                });
+            }
+        }
+        for (list, write) in [(&self.fs_read_here, false), (&self.fs_write_here, true)] {
+            dirs.extend(list.iter().map(|d| oxeon_runtime::DirGrant {
+                host: std::path::PathBuf::from(d),
+                guest: guest(d),
+                write,
+            }));
+        }
         let has = |n: &str| self.os.iter().any(|o| o == n);
         let mut all_args = vec![name.to_owned()];
         if has("args") {
             all_args.extend(args.iter().cloned());
         }
-        oxeon_runtime::OsGrants {
+        Ok(oxeon_runtime::OsGrants {
             args: all_args,
             env: self
                 .env
@@ -1003,16 +1073,11 @@ impl ProgramGrants {
                 .collect(),
             stdin: has("stdin"),
             clock: has("clock"),
-            dirs: self
-                .fs_read
-                .iter()
-                .map(|d| dir(d, false))
-                .chain(self.fs_write.iter().map(|d| dir(d, true)))
-                .collect(),
+            dirs,
             connect: self.net_connect.clone(),
             listen: self.net_listen.clone(),
             threads: self.threads as usize,
-        }
+        })
     }
 }
 
@@ -1048,11 +1113,26 @@ fn encode(p: &Payload) -> Vec<u8> {
         w.u8(level_code(site.level));
         write_pieces(&mut w, &site.pieces);
     }
+    // A built executable finds every directory from where it runs.
+    let fs_read: Vec<String> = p
+        .grants
+        .fs_read
+        .iter()
+        .chain(&p.grants.fs_read_here)
+        .cloned()
+        .collect();
+    let fs_write: Vec<String> = p
+        .grants
+        .fs_write
+        .iter()
+        .chain(&p.grants.fs_write_here)
+        .cloned()
+        .collect();
     for names in [
         &p.grants.os,
         &p.grants.env,
-        &p.grants.fs_read,
-        &p.grants.fs_write,
+        &fs_read,
+        &fs_write,
         &p.grants.net_connect,
         &p.grants.net_listen,
     ] {
@@ -1180,6 +1260,8 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 env,
                 fs_read,
                 fs_write,
+                fs_read_here: Vec::new(),
+                fs_write_here: Vec::new(),
                 net_connect,
                 net_listen,
                 threads,
@@ -1317,6 +1399,86 @@ mod tests {
         std::fs::remove_dir_all(&root).unwrap();
     }
 
+    /// A link can't bring files from outside the package into it: not an
+    /// `include` entry that is one, nor a `[sandbox]` folder that is one.
+    /// The command line's folders are found from the current folder; a
+    /// built executable keeps them with the others. The folder a bundle is
+    /// unpacked into is new and only the user's.
+    #[cfg(unix)]
+    #[test]
+    fn links_stay_in_the_package() {
+        let root = std::env::temp_dir().join(format!("oxeon-links-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let pkg = root.join("pkg");
+        std::fs::create_dir_all(root.join("outside")).unwrap();
+        std::fs::create_dir_all(pkg.join("data/real")).unwrap();
+        std::fs::write(root.join("outside/secret.txt"), "secret").unwrap();
+        std::fs::write(pkg.join("data/real/a.txt"), "a").unwrap();
+        std::os::unix::fs::symlink("../outside", pkg.join("assets")).unwrap();
+        std::os::unix::fs::symlink("../../outside", pkg.join("data/leak")).unwrap();
+        std::os::unix::fs::symlink("real", pkg.join("data/same")).unwrap();
+
+        for entry in ["assets", "assets/secret.txt", "data/leak/secret.txt"] {
+            let err = collect_bundle(&pkg, &[entry.to_owned()]).expect_err(entry);
+            assert!(
+                err.contains("a link to outside the package"),
+                "{entry}: {err}"
+            );
+        }
+        // Links inside a folder are skipped; one that stays inside is fine.
+        let bundle =
+            collect_bundle(&pkg, &["data".to_owned(), "data/same/a.txt".to_owned()]).unwrap();
+        let paths: Vec<&str> = bundle.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(paths, ["data/real/a.txt", "data/same/a.txt"]);
+
+        let grants = |read: &[&str]| ProgramGrants {
+            fs_read: read.iter().map(|s| s.to_string()).collect(),
+            fs_read_here: vec!["here".to_owned()],
+            ..ProgramGrants::default()
+        };
+        let err = grants(&["assets"]).os_grants("p", &[], &pkg).unwrap_err();
+        assert!(err.contains("is a link to"), "{err}");
+        let os = grants(&["data/same"]).os_grants("p", &[], &pkg).unwrap();
+        let dirs: Vec<(&Path, &str)> = os
+            .dirs
+            .iter()
+            .map(|d| (d.host.as_path(), d.guest.as_str()))
+            .collect();
+        assert_eq!(
+            dirs,
+            [
+                (pkg.join("data/same").as_path(), "data/same"),
+                (Path::new("here"), "here")
+            ]
+        );
+        let payload = Payload {
+            built_by: String::new(),
+            platform: platform(),
+            name: "p".to_owned(),
+            wasm: Vec::new(),
+            code: Vec::new(),
+            config: RuntimeConfig::default(),
+            grants: grants(&["data"]),
+            frames: None,
+            log_sites: Vec::new(),
+            bundle: Vec::new(),
+        };
+        let (decoded, _) = decode(&encode(&payload), true).unwrap();
+        assert_eq!(decoded.grants.fs_read, ["data", "here"]);
+
+        let extracted = Extracted::new(&vec![("assets/x.txt".to_owned(), b"x".to_vec())])
+            .unwrap()
+            .unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&extracted.dir)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        drop(extracted);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
     #[test]
     fn payloads_round_trip() {
         let mut config = RuntimeConfig {
@@ -1345,6 +1507,7 @@ mod tests {
                 net_connect: vec!["example.com:443".to_owned()],
                 net_listen: vec!["127.0.0.1:8080".to_owned()],
                 threads: 3,
+                ..ProgramGrants::default()
             },
             frames: Some(Frames {
                 function: "frame".to_owned(),

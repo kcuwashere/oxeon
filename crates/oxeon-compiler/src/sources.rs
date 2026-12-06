@@ -48,6 +48,13 @@ pub trait Files {
     fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         self.read(path).map(String::into_bytes)
     }
+    /// Where `path` really is, links followed, if it exists: what keeps
+    /// `include_str!` inside its package's folder. `None` where there are
+    /// no links (files kept in memory): paths are compared as written.
+    fn real_path(&self, path: &Path) -> Option<PathBuf> {
+        let _ = path;
+        None
+    }
 }
 
 /// Files as they are on disk.
@@ -60,6 +67,9 @@ impl Files for Disk {
     fn read_bytes(&self, path: &Path) -> Option<Vec<u8>> {
         std::fs::read(path).ok()
     }
+    fn real_path(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::canonicalize(path).ok()
+    }
 }
 
 /// A crate to compile: its name, its root file (`src/main.ox`,
@@ -69,18 +79,36 @@ pub struct Crate {
     /// Its name in Rust's form (`my_lib`): what other crates call it.
     pub name: String,
     pub root: PathBuf,
+    /// Its package's folder: `include_str!` and `include_bytes!` read only
+    /// files inside it (a dependency can't read the user's files).
+    pub dir: PathBuf,
     /// Its dependencies: the name it uses for each, and its index in the
     /// list given to [`load`].
     pub deps: Vec<(String, usize)>,
 }
 
 impl Crate {
+    /// A crate whose package's folder is its root file's (`src`'s parent,
+    /// for `src/main.ox` and `src/lib.ox`).
     pub fn new(name: impl Into<String>, root: impl Into<PathBuf>) -> Crate {
+        let root = root.into();
+        let dir = package_dir(&root);
         Crate {
             name: name.into(),
-            root: root.into(),
+            root,
+            dir,
             deps: Vec::new(),
         }
+    }
+}
+
+/// The folder of the package whose root file is `root`: its folder, or
+/// that folder's parent when it's `src`.
+fn package_dir(root: &Path) -> PathBuf {
+    let parent = root.parent().unwrap_or(Path::new(""));
+    match parent.file_name() {
+        Some(n) if n == "src" => parent.parent().unwrap_or(Path::new("")).to_owned(),
+        _ => parent.to_owned(),
     }
 }
 
@@ -302,6 +330,8 @@ struct Builder<'f> {
     map: SourceMap,
     errors: Vec<Diagnostic>,
     files: &'f dyn Files,
+    /// The package folder of the crate being read ([`Crate::dir`]).
+    crate_dir: PathBuf,
 }
 
 impl<'f> Builder<'f> {
@@ -312,6 +342,7 @@ impl<'f> Builder<'f> {
             map: SourceMap::default(),
             errors: Vec::new(),
             files,
+            crate_dir: PathBuf::new(),
         }
     }
 
@@ -324,6 +355,7 @@ impl<'f> Builder<'f> {
     }
 
     fn crate_root(&mut self, c: &Crate) {
+        self.crate_dir = c.dir.clone();
         match self.files.read(&c.root) {
             Some(text) => {
                 let dir = c.root.parent().unwrap_or(Path::new("")).to_owned();
@@ -441,7 +473,24 @@ impl<'f> Builder<'f> {
             let start = self.text.len() as u32;
             let span = Span::new(start, start + len as u32);
             let path = normalized(&dir.join(&inc.path));
-            let mut literal = if inc.bytes {
+            let mut literal = if !self.in_package(&path) {
+                let macro_name = if inc.bytes {
+                    "include_bytes"
+                } else {
+                    "include_str"
+                };
+                self.errors.push(
+                    Diagnostic::error(
+                        format!(
+                            "`{macro_name}!` reads only files in its package's folder, and `{}` isn't in it",
+                            shown(&path).display()
+                        ),
+                        span,
+                    )
+                    .with_help("copy the file into the package (a dependency can't read the files of the program using it)"),
+                );
+                if inc.bytes { "b\"\"" } else { "\"\"" }.to_owned()
+            } else if inc.bytes {
                 match self.files.read_bytes(&path) {
                     Some(bytes) => byte_string(&bytes),
                     None => {
@@ -657,6 +706,29 @@ fn byte_string(bytes: &[u8]) -> String {
     }
     out.push('"');
     out
+}
+
+impl Builder<'_> {
+    /// Whether `path` is inside the crate's package folder: where the files
+    /// really are (links followed) when they exist on disk, otherwise as
+    /// the paths are written, without `..` going out.
+    fn in_package(&self, path: &Path) -> bool {
+        let dir = normalized(&self.crate_dir);
+        let here = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &dir
+        };
+        match (self.files.real_path(path), self.files.real_path(here)) {
+            (Some(real), Some(real_dir)) => real.starts_with(real_dir),
+            _ => {
+                path.starts_with(&dir)
+                    && !path
+                        .components()
+                        .any(|c| c == std::path::Component::ParentDir)
+            }
+        }
+    }
 }
 
 fn couldnt_read(path: &Path, span: Span) -> Diagnostic {

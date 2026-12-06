@@ -162,6 +162,43 @@ fn granted_by_the_manifest() {
     std::fs::remove_dir_all(d).unwrap();
 }
 
+/// The `[sandbox]`'s folders are found from its `Oxeon.toml`, and
+/// `--fs-read`'s from the current folder, together (the options used to
+/// move the manifest's to the current folder too).
+#[test]
+fn manifest_and_option_folders_each_from_their_own_place() {
+    let d = std::env::temp_dir().join(format!("oxeon-os-fs-bases-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(d.join("pkg/data")).unwrap();
+    std::fs::create_dir_all(d.join("cwd/extra")).unwrap();
+    std::fs::write(d.join("pkg/data/a.txt"), "from the package").unwrap();
+    std::fs::write(d.join("cwd/extra/b.txt"), "from here").unwrap();
+    std::fs::write(
+        d.join("pkg/Oxeon.toml"),
+        "[sandbox]\nfs = { read = [\"data\"] }\n",
+    )
+    .unwrap();
+    std::fs::write(
+        d.join("pkg/both.ox"),
+        "fn main() {\n    println!(\"{:?} {:?}\", std::fs::read_to_string(\"data/a.txt\"), std::fs::read_to_string(\"extra/b.txt\"));\n}\n",
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_oxeon"))
+        .current_dir(d.join("cwd"))
+        .arg("run")
+        .arg(d.join("pkg/both.ox"))
+        .args(["--fs-read", "extra"])
+        .output()
+        .expect("oxeon runs");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "Ok(\"from the package\") Ok(\"from here\")\n"
+    );
+    std::fs::remove_dir_all(d).unwrap();
+}
+
 const FILES: &str = r#"use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 fn main() -> std::io::Result<()> {
