@@ -360,7 +360,18 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
-        match self.lookup_in_module(self.current_module, name, ns, &mut HashSet::default()) {
+        // An item declared in a block (`fn main() { impl fmt::Display for
+        // Tag { .. } }`) sees the names around the block too.
+        let mut at = self.current_module;
+        let mut found = self.lookup_in_module(at, name, ns, &mut HashSet::default());
+        while found == Res::NotFound
+            && self.modules[at].def.is_none()
+            && let Some(parent) = self.modules[at].parent
+        {
+            at = parent;
+            found = self.lookup_in_module(at, name, ns, &mut HashSet::default());
+        }
+        match found {
             Res::NotFound => self
                 .extern_crate(self.current_module, name, ns)
                 .map(Res::Module)

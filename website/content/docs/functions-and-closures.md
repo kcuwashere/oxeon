@@ -30,6 +30,8 @@ pub fn reduced(num: u32, den: u32) -> (u32, u32) {
 
 A parameter can be a pattern, as in a `let`: `fn swap((a, b): (i32, i32))`, `fn norm(P { x, y }: P)`, `fn sum(&(a, b): &(i32, i32))`, `fn first([a, _]: [u8; 2])`, in functions, methods and generic code alike.
 
+Functions, structs, enums, traits and impls can be declared inside a function's (or method's) body, as in Rust, for helpers only it uses: `fn main() { fn helper(n: u32) -> u32 { n * 2 } .. }`. They see the names around them, the file's `use`s included.
+
 ## Methods
 
 Methods live in `impl` blocks, with `self`, `&self` or `&mut self`. Associated functions (no `self`) are called with `Type::name`.

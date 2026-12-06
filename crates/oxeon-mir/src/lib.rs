@@ -247,6 +247,46 @@ pub fn borrowck_file_except(
 }
 
 /// How each method takes `self`.
+/// The items declared in a function's body (`fn main() { struct S; impl
+/// S { .. } }`).
+fn body_items(f: &ast::FnItem) -> impl Iterator<Item = &ast::Item> {
+    f.body
+        .iter()
+        .flat_map(|b| b.stmts.iter())
+        .filter_map(|s| match &s.kind {
+            ast::StmtKind::Item(i) => Some(&**i),
+            _ => None,
+        })
+}
+
+/// What `collect` finds in the items declared in `items`' function and
+/// method bodies, at any depth.
+fn in_bodies<T>(
+    items: &[ast::Item],
+    collect: &dyn Fn(&[ast::Item]) -> T,
+    out: &mut impl Extend<T>,
+) {
+    for item in items {
+        let fns: Vec<&ast::FnItem> = match &item.kind {
+            ast::ItemKind::Fn(f) => vec![f],
+            ast::ItemKind::Impl(i) => i
+                .items
+                .iter()
+                .filter_map(|a| match &a.kind {
+                    ast::AssocItemKind::Fn(f) => Some(f),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+        for f in fns {
+            for nested in body_items(f) {
+                out.extend(std::iter::once(collect(std::slice::from_ref(nested))));
+            }
+        }
+    }
+}
+
 fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Option<bool>> {
     fn add(f: &ast::FnItem, res: &Resolution, out: &mut HashMap<DefId, Option<bool>>) {
         if let (Some(sp), Some(def)) = (&f.sig.self_param, build::def_named(res, &f.sig.name)) {
@@ -276,6 +316,9 @@ fn collect_self_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Op
             }
         }
     }
+    let mut nested = Vec::new();
+    in_bodies(items, &|i| collect_self_refs(i, res), &mut nested);
+    out.extend(nested.into_iter().flatten());
     out
 }
 
@@ -311,6 +354,9 @@ fn collect_impl_refs(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, us
             _ => {}
         }
     }
+    let mut nested = Vec::new();
+    in_bodies(items, &|i| collect_impl_refs(i, res), &mut nested);
+    out.extend(nested.into_iter().flatten());
     out
 }
 
@@ -340,6 +386,9 @@ fn collect_traits(items: &[ast::Item], res: &Resolution) -> HashMap<DefId, Vec<D
             _ => {}
         }
     }
+    let mut nested = Vec::new();
+    in_bodies(items, &|i| collect_traits(i, res), &mut nested);
+    out.extend(nested.into_iter().flatten());
     out
 }
 
