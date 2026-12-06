@@ -169,6 +169,7 @@ smart	ok	use std::cell::Cell;	let c = Cell::new(1); c.set(2); let _ = c.get();
 smart	ok	use std::sync::Arc;	let a = Arc::new(1); let _ = a.clone();
 smart	ok		let b = Box::new(5); let _ = *b + 1;
 smart	ok		let mut b = Box::new([0u8; 2_000_000]); b[1] = 2; let _ = b[1] as usize + b.len();
+smart	ok	fn norm(s: &str) -> std::borrow::Cow<'_, str> { if s.contains(' ') { s.replace(' ', "_").into() } else { s.into() } }	let mut c = norm("a b"); c.to_mut().push('!'); let _ = (c.len(), norm("ab").into_owned());
 traits	ok	#[derive(Default)] struct S { a: i32 }	let _ = S::default();
 traits	ok		let _: i32 = Default::default();
 traits	ok		let _ = <i32 as Default>::default();

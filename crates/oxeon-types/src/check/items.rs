@@ -926,6 +926,7 @@ pub(super) fn impl_self(tables: &Tables, item: &ast::ImplItem) -> Ty {
     match tables.lower(&item.self_ty, &Ty::Unknown, &allowed) {
         t @ (Ty::Adt(..)
         | Ty::Array(..)
+        | Ty::Slice(_)
         | Ty::Box(_)
         | Ty::Int(_)
         | Ty::Float(_)

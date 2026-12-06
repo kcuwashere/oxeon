@@ -279,6 +279,29 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// A method `name` on what `base` dereferences to through `Deref`
     /// (once or more): the method, the types dereferenced, and the type it's
     /// on.
+    /// The slice or array a type dereferences to through `Deref` (`[T]`
+    /// for a `Cow<[T]>`), with the types on the way, when no type on the
+    /// way has the method `name` (a `RefMut<Vec<T>>`'s `push` is `Vec`'s).
+    pub(super) fn slice_through_deref(&self, base: &Ty, name: &str) -> Option<(Vec<Ty>, Ty)> {
+        let mut steps = Vec::new();
+        let mut cur = self.deep(base);
+        for _ in 0..4 {
+            let next = self.deep(&self.deref_target(&cur)?);
+            steps.push(cur);
+            match next {
+                Ty::Slice(_) | Ty::Array(..) => return Some((steps, next)),
+                Ty::Adt(d, _)
+                    if self.t.method(d, name).is_none()
+                        && self.blanket_method(&next, name).is_none() =>
+                {
+                    cur = next
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     pub(super) fn method_through_deref(
         &self,
         base: &Ty,

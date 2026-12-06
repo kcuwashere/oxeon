@@ -350,6 +350,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `for x in items` over a generic `I: IntoIterator`
 - [x] Arrays of any length as `IntoIterator`, by value and by reference (`impl<T> IntoIterator for [T; _]`): arrays of arrays flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`) and `flat_map` to arrays; `[T; _]` in a `let`'s type
 - [x] `.rev()` on `flatten` and `flat_map` (`DoubleEndedIterator` for `Flatten` and `FlatMap`, from both ends at once)
+- [x] `std::borrow`: `Cow` (of text and of slices: `to_mut`, `into_owned`, `Deref`, printing, `From`), `ToOwned` and `Borrow`; slice methods through `Deref` (`c.len()` on a `Cow<[T]>`)
 - [x] Found by probe programs: `collect()` as a function argument (`v.push(it.map(|t| t.parse().unwrap()).collect())`), operators on references (`impl Add<&V> for &V`), generic functions returning closures, and `char` ranges (`'a'..='z'`)
 - [x] Trait constants in generic code (`Self::SIDES`, `T::SIDES`, `<Sq as Shape>::SIDES`, a trait's default value), and an impl's left-out trait argument as `Self` (`impl Sum for Money` is `Sum<Money>`, which #323's check refused)
 - [x] `cloned()`/`copied()` results not taken for borrows of what they were called on (a parser's `fn next(&mut self) -> Option<Tok<'a>>`), and a blanket impl's method on an integer literal (`3.describe()`)

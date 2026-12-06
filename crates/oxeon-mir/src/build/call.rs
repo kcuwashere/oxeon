@@ -244,14 +244,18 @@ impl Builder<'_> {
                 .ok_or("calls an array method it can't find")?;
             return Ok(self.call(def, vec![vec], ty, span));
         }
-        let (ptr, len, elem) = self.seq_parts(receiver, mutable)?;
+        // `c.len()` on a `Cow<[T]>`: the slice it dereferences to.
+        let (ptr, len, elem) = match self.deref_steps(method.span) {
+            Some(steps) => self.seq_parts_through(receiver, &steps, mutable)?,
+            None => self.seq_parts(receiver, mutable)?,
+        };
         // `into_iter` takes the `Vec` itself.
         let view = if method.name == "into_iter" {
             self.vec_value(ptr, len, &elem)?
         } else {
             self.vec_view(ptr, len, &elem, mutable)?
         };
-        if method.name == "to_vec" {
+        if method.name == "to_vec" || method.name == "to_owned" {
             let def = self.vec_method(self.vec_def()?, "to_vec")?;
             return Ok(self.call_with(def, vec![elem], vec![view], ty));
         }

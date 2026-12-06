@@ -268,3 +268,51 @@ fn main() {
         "[0002.500] [       arc] [arc   ] [  2.5  ]\n[1, 2] [\n    1,\n    2,\n]\n[   tag] [tag***] Tag { name: \"tag\", n: 3 }\n[    cell] [4]\n[Tag {\n    name: \"cell\",\n    n: 9,\n}]\n[-0007] [[\"x\"]]\n[  -7] [[\"x\"]]\n[  5] [005]\n"
     );
 }
+
+/// `std::borrow::Cow` of text and of slices: borrowed until `to_mut`
+/// makes it owned, `into_owned`, `Deref` to `str`'s and slices' methods,
+/// printing, `From`; and `ToOwned` (`[1, 2][..].to_owned()` is a `Vec`).
+#[test]
+fn cow() {
+    let src = r#"use std::borrow::Cow;
+fn normalize(s: &str) -> Cow<'_, str> { if s.contains(' ') { Cow::Owned(s.replace(' ', "_")) } else { Cow::Borrowed(s) } }
+pub fn main() {
+    let a = normalize("no_spaces");
+    let b = normalize("has some spaces");
+    println!("{} {} {} {}", a, b, matches!(a, Cow::Borrowed(_)), matches!(b, Cow::Owned(_)));
+    let mut c = b.clone();
+    c.to_mut().push('!');
+    println!("{} {} {:?}", c, c.len(), a);
+    let mut d = a.clone();
+    d.to_mut().push_str("_x");
+    println!("{} {}", d, a);
+    let owned: String = d.into_owned();
+    println!("{owned}");
+    let e: Cow<str> = "lit".into();
+    let f: Cow<str> = String::from("own").into();
+    println!("{} {} {}", e.to_uppercase(), f.starts_with('o'), e.len() + f.len());
+    more();
+}
+fn evens(v: &[i32]) -> Cow<'_, [i32]> { if v.iter().all(|x| x % 2 == 0) { Cow::Borrowed(v) } else { Cow::Owned(v.iter().map(|x| x / 2 * 2).collect()) } }
+fn more() {
+    use std::borrow::ToOwned;
+    let a = [2, 4, 6];
+    let b = [1, 2, 3];
+    let (x, y) = (evens(&a), evens(&b));
+    println!("{:?} {:?} {} {}", x, y, x.len(), y.iter().sum::<i32>());
+    let mut z = x.clone();
+    z.to_mut().push(8);
+    println!("{:?} {:?}", z, x);
+    let s: String = "abc".to_owned();
+    let v: Vec<u8> = [1u8, 2][..].to_owned();
+    let n: i32 = 5.to_owned();
+    println!("{} {:?} {}", s, v, n);
+    let c: Cow<[u8]> = Cow::from(vec![9u8]);
+    println!("{:?}", c.into_owned());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "no_spaces has_some_spaces true true\nhas_some_spaces! 16 \"no_spaces\"\nno_spaces_x no_spaces\nno_spaces_x\nLIT true 6\n[2, 4, 6] [0, 2, 2] 3 4\n[2, 4, 6, 8] [2, 4, 6]\nabc [1, 2] 5\n[9]\n"
+    );
+}
