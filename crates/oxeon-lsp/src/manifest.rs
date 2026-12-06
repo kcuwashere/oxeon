@@ -544,7 +544,14 @@ mod tests {
     fn completes_tables_keys_and_values() {
         assert_eq!(
             labels("[", 0, 1),
-            ["package", "dependencies", "workspace", "sandbox", "run"]
+            [
+                "package",
+                "dependencies",
+                "workspace",
+                "sandbox",
+                "run",
+                "profile"
+            ]
         );
         // Keys not yet there.
         let text = "[package]\nname = \"x\"\n\n";

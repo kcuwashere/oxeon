@@ -17,8 +17,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> u8 { let n = n % 8; let x = (self as u8 as u32); ((x << n) | (x >> ((8 - n) % 8))) as u8 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> u8 { let n = n % 8; let x = (self as u8 as u32); ((x >> n) | (x << ((8 - n) % 8))) as u8 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> u8 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: u8 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -151,8 +152,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> u16 { let n = n % 16; let x = (self as u16 as u32); ((x << n) | (x >> ((16 - n) % 16))) as u16 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> u16 { let n = n % 16; let x = (self as u16 as u32); ((x >> n) | (x << ((16 - n) % 16))) as u16 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> u16 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: u16 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -285,8 +287,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> u32 { __rotl((self as u32 as u32), n as u32) as u32 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> u32 { __rotr((self as u32 as u32), n as u32) as u32 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> u32 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: u32 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -419,8 +422,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> u64 { __rotl((self as u64 as u64), n as u64) as u64 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> u64 { __rotr((self as u64 as u64), n as u64) as u64 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> u64 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: u64 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -553,8 +557,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> usize { __rotl((self as usize as u32), n as u32) as usize }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> usize { __rotr((self as usize as u32), n as u32) as usize }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> usize {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: usize = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -687,8 +692,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> i8 { let n = n % 8; let x = (self as u8 as u32); ((x << n) | (x >> ((8 - n) % 8))) as i8 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> i8 { let n = n % 8; let x = (self as u8 as u32); ((x >> n) | (x << ((8 - n) % 8))) as i8 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> i8 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: i8 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -705,7 +711,8 @@ pub fn wrapping_add(self, rhs: i8) -> i8 { self + rhs }
 pub fn wrapping_sub(self, rhs: i8) -> i8 { self - rhs }
 /// Multiplication that wraps around on overflow.
 pub fn wrapping_mul(self, rhs: i8) -> i8 { self * rhs }
-    /// The value without its sign. `i8::MIN.abs()` is `i8::MIN` (it wraps, like Rust's release builds).
+    /// The value without its sign. `i8::MIN.abs()` overflows: it panics where the program's arithmetic does, as in Rust's debug builds, and is `i8::MIN` where it wraps.
+#[inherit_overflow_checks]
 pub fn abs(self) -> i8 { if self < 0 { -self } else { self } }
 /// `-1`, `0` or `1`, by the sign.
 pub fn signum(self) -> i8 { if self < 0 { -1 } else if self == 0 { 0 } else { 1 } }
@@ -826,8 +833,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> i16 { let n = n % 16; let x = (self as u16 as u32); ((x << n) | (x >> ((16 - n) % 16))) as i16 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> i16 { let n = n % 16; let x = (self as u16 as u32); ((x >> n) | (x << ((16 - n) % 16))) as i16 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> i16 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: i16 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -844,7 +852,8 @@ pub fn wrapping_add(self, rhs: i16) -> i16 { self + rhs }
 pub fn wrapping_sub(self, rhs: i16) -> i16 { self - rhs }
 /// Multiplication that wraps around on overflow.
 pub fn wrapping_mul(self, rhs: i16) -> i16 { self * rhs }
-    /// The value without its sign. `i16::MIN.abs()` is `i16::MIN` (it wraps, like Rust's release builds).
+    /// The value without its sign. `i16::MIN.abs()` overflows: it panics where the program's arithmetic does, as in Rust's debug builds, and is `i16::MIN` where it wraps.
+#[inherit_overflow_checks]
 pub fn abs(self) -> i16 { if self < 0 { -self } else { self } }
 /// `-1`, `0` or `1`, by the sign.
 pub fn signum(self) -> i16 { if self < 0 { -1 } else if self == 0 { 0 } else { 1 } }
@@ -965,8 +974,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> i32 { __rotl((self as u32 as u32), n as u32) as i32 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> i32 { __rotr((self as u32 as u32), n as u32) as i32 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> i32 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: i32 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -983,7 +993,8 @@ pub fn wrapping_add(self, rhs: i32) -> i32 { self + rhs }
 pub fn wrapping_sub(self, rhs: i32) -> i32 { self - rhs }
 /// Multiplication that wraps around on overflow.
 pub fn wrapping_mul(self, rhs: i32) -> i32 { self * rhs }
-    /// The value without its sign. `i32::MIN.abs()` is `i32::MIN` (it wraps, like Rust's release builds).
+    /// The value without its sign. `i32::MIN.abs()` overflows: it panics where the program's arithmetic does, as in Rust's debug builds, and is `i32::MIN` where it wraps.
+#[inherit_overflow_checks]
 pub fn abs(self) -> i32 { if self < 0 { -self } else { self } }
 /// `-1`, `0` or `1`, by the sign.
 pub fn signum(self) -> i32 { if self < 0 { -1 } else if self == 0 { 0 } else { 1 } }
@@ -1104,8 +1115,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> i64 { __rotl((self as u64 as u64), n as u64) as i64 }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> i64 { __rotr((self as u64 as u64), n as u64) as i64 }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> i64 {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: i64 = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -1122,7 +1134,8 @@ pub fn wrapping_add(self, rhs: i64) -> i64 { self + rhs }
 pub fn wrapping_sub(self, rhs: i64) -> i64 { self - rhs }
 /// Multiplication that wraps around on overflow.
 pub fn wrapping_mul(self, rhs: i64) -> i64 { self * rhs }
-    /// The value without its sign. `i64::MIN.abs()` is `i64::MIN` (it wraps, like Rust's release builds).
+    /// The value without its sign. `i64::MIN.abs()` overflows: it panics where the program's arithmetic does, as in Rust's debug builds, and is `i64::MIN` where it wraps.
+#[inherit_overflow_checks]
 pub fn abs(self) -> i64 { if self < 0 { -self } else { self } }
 /// `-1`, `0` or `1`, by the sign.
 pub fn signum(self) -> i64 { if self < 0 { -1 } else if self == 0 { 0 } else { 1 } }
@@ -1243,8 +1256,9 @@ pub fn trailing_ones(self) -> u32 { (!self).trailing_zeros() }
 pub fn rotate_left(self, n: u32) -> isize { __rotl((self as usize as u32), n as u32) as isize }
 /// The bits shifted right by `n`, with the ones shifted out coming back in on the left.
 pub fn rotate_right(self, n: u32) -> isize { __rotr((self as usize as u32), n as u32) as isize }
-/// `self` to the power `exp`. Overflow wraps, like Rust's release builds.
+/// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.
 pub fn pow(self, exp: u32) -> isize {
+if __overflow_checks() { if let Some(v) = self.checked_pow(exp) { return v; } panic!("attempt to exponentiate with overflow"); }
 let mut base = self; let mut exp = exp; let mut acc: isize = 1;
 while exp > 0 { if exp & 1 == 1 { acc = acc * base; } exp = exp >> 1; if exp > 0 { base = base * base; } }
 acc
@@ -1261,7 +1275,8 @@ pub fn wrapping_add(self, rhs: isize) -> isize { self + rhs }
 pub fn wrapping_sub(self, rhs: isize) -> isize { self - rhs }
 /// Multiplication that wraps around on overflow.
 pub fn wrapping_mul(self, rhs: isize) -> isize { self * rhs }
-    /// The value without its sign. `isize::MIN.abs()` is `isize::MIN` (it wraps, like Rust's release builds).
+    /// The value without its sign. `isize::MIN.abs()` overflows: it panics where the program's arithmetic does, as in Rust's debug builds, and is `isize::MIN` where it wraps.
+#[inherit_overflow_checks]
 pub fn abs(self) -> isize { if self < 0 { -self } else { self } }
 /// `-1`, `0` or `1`, by the sign.
 pub fn signum(self) -> isize { if self < 0 { -1 } else if self == 0 { 0 } else { 1 } }

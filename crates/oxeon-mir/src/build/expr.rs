@@ -366,6 +366,18 @@ impl Builder<'_> {
                 let v = self.expr(expr)?;
                 Ok(self.call(def, vec![v], ty, e.span))
             }
+            ExprKind::Unary {
+                op: UnaryOp::Neg,
+                expr,
+            } => {
+                let v = self.expr(expr)?;
+                let mut inner = &**expr;
+                while let ExprKind::Paren(e) = &inner.kind {
+                    inner = e;
+                }
+                let literal = matches!(inner.kind, ExprKind::Lit(_));
+                Ok(self.neg_op(v, ty, e.span, literal))
+            }
             ExprKind::Unary { op, expr } => {
                 let v = self.expr(expr)?;
                 Ok(self.rvalue_temp(ty, Rvalue::Unary(*op, v)))
@@ -402,7 +414,7 @@ impl Builder<'_> {
                 _ => {
                     let a = self.scalar_operand(lhs)?;
                     let b = self.scalar_operand(rhs)?;
-                    Ok(self.rvalue_temp(ty, Rvalue::Binary(*op, a, b)))
+                    Ok(self.arith_op(*op, a, b, ty, e.span))
                 }
             },
             ExprKind::Assign { lhs, rhs } => {
@@ -437,10 +449,8 @@ impl Builder<'_> {
                 let v = self.scalar_operand(rhs)?;
                 let place = self.place_for_write(lhs)?;
                 let place_ty = self.ty(lhs)?;
-                let combined = self.rvalue_temp(
-                    place_ty,
-                    Rvalue::Binary(*op, Operand::Copy(place.clone()), v),
-                );
+                let combined =
+                    self.arith_op(*op, Operand::Copy(place.clone()), v, place_ty, e.span);
                 self.assign_as(place, Rvalue::Use(combined), StatementKind::User);
                 Ok(Operand::unit())
             }

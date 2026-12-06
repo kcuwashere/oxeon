@@ -155,6 +155,15 @@ pub const TABLES: &[Table] = &[
             },
         ],
     },
+    Table {
+        name: "profile",
+        doc: "How the package's code is compiled. Oxeon has one profile, Rust's debug one (what `cargo run`, `cargo test` and `cargo build` make); a package's setting, or else its workspace's, applies.",
+        keys: &[Key {
+            name: "overflow-checks",
+            doc: "Whether integer arithmetic that overflows panics (`attempt to add with overflow`), as in Rust's debug builds, or wraps, as in release builds (`false`). Default: `true`.",
+            snippet: "${1:false}",
+        }],
+    },
 ];
 
 /// A dependency's keys (`name = { path = ".." }`).

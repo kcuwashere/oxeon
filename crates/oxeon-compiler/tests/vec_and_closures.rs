@@ -106,7 +106,7 @@ pub fn sorting() {
     let mut big = Vec::new();
     let mut x: u32 = 7;
     for _ in 0..200 {
-        x = (x * 1103515245 + 12345) % 1000;
+        x = (x.wrapping_mul(1103515245).wrapping_add(12345)) % 1000;
         big.push(x);
     }
     big.sort_unstable();

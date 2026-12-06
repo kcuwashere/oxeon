@@ -99,6 +99,21 @@ pub struct Manifest {
     pub sandbox: Sandbox,
     /// How its program runs, if not by calling `main` once.
     pub run: Option<Run>,
+    /// How its code is compiled.
+    #[serde(default)]
+    pub profile: Profile,
+}
+
+/// `[profile]`: how a package's code is compiled. Oxeon has one profile,
+/// Rust's debug one (what `cargo run`, `cargo test` and `cargo build`
+/// make), with Cargo's key for what it lets a package change. A package's
+/// own setting, or else its workspace's, applies.
+#[derive(Deserialize, Debug, Clone, PartialEq, Default)]
+#[serde(deny_unknown_fields, rename_all = "kebab-case")]
+pub struct Profile {
+    /// Whether integer overflow panics (`attempt to add with overflow`)
+    /// rather than wrapping as in release builds. Default: `true`.
+    pub overflow_checks: Option<bool>,
 }
 
 /// `[run]`: a program that runs frame after frame, as a game does: a

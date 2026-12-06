@@ -23,7 +23,7 @@ let score = score as f32;   // shadowing, with a cast
 | `i128`, `u128` | Two `u64`s in memory; their operators are a few instructions (division is a call), about 4 times slower than a `u64`'s. Printed with `{}`, `{:?}`, `{:x}`, `{:X}`, `{:o}` and `{:b}` |
 | `f32`, `f64` | IEEE floats; NaNs are canonicalized, so results match across platforms |
 
-Integer arithmetic **wraps** on overflow, as in Rust's release builds. Division by zero traps (stops the mod). Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `leading_zeros`, `rotate_left`, `wrapping_add` and more on integers; `sqrt`, `floor`, `round`, `sin`, `cos`, `atan2`, `exp`, `ln`, `powf` and the rest on floats.
+Integer arithmetic that overflows **panics**, as in Rust's debug builds (what `cargo run`, `cargo test` and `cargo build` make): `255u8 + 1` is `attempt to add with overflow`, and so are `-`, `*`, `-x`, a shift by the type's width or more, `abs`, `pow`, `sum` and `product`. `wrapping_add`, `checked_add` and the rest are there for arithmetic that's meant to wrap or to fail. `[profile] overflow-checks = false` in `Oxeon.toml` makes a package's arithmetic wrap instead, as release builds do; a game sets `OxeonPlugin::overflow_checks` for its mods. Dividing by zero, and `MIN / -1` or `MIN % -1`, panic either way, as in Rust. Numbers have Rust's methods: `abs`, `pow`, `min`, `max`, `clamp`, `count_ones`, `leading_zeros`, `rotate_left`, `wrapping_add` and more on integers; `sqrt`, `floor`, `round`, `sin`, `cos`, `atan2`, `exp`, `ln`, `powf` and the rest on floats.
 
 ```oxeon,fragment
 let a: u8 = 250;

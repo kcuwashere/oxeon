@@ -315,8 +315,8 @@ fn number_iter_impls(ty: &str, zero: &str, one: &str, integer: bool) -> String {
     for (arg, value) in [(ty.to_owned(), "x"), (format!("&'a {ty}"), "*x")] {
         let lt = if value == "*x" { "<'a>" } else { "" };
         out.push_str(&format!(
-            "impl{lt} Sum<{arg}> for {ty} {{ fn sum<I: Iterator<Item = {arg}>>(mut iter: I) -> {ty} {{ let mut s: {ty} = {zero}; while let Some(x) = iter.next() {{ s += {value}; }} s }} }}\n\
-             impl{lt} Product<{arg}> for {ty} {{ fn product<I: Iterator<Item = {arg}>>(mut iter: I) -> {ty} {{ let mut p: {ty} = {one}; while let Some(x) = iter.next() {{ p *= {value}; }} p }} }}\n"
+            "impl{lt} Sum<{arg}> for {ty} {{ #[inherit_overflow_checks] fn sum<I: Iterator<Item = {arg}>>(mut iter: I) -> {ty} {{ let mut s: {ty} = {zero}; while let Some(x) = iter.next() {{ s += {value}; }} s }} }}\n\
+             impl{lt} Product<{arg}> for {ty} {{ #[inherit_overflow_checks] fn product<I: Iterator<Item = {arg}>>(mut iter: I) -> {ty} {{ let mut p: {ty} = {one}; while let Some(x) = iter.next() {{ p *= {value}; }} p }} }}\n"
         ));
     }
     if integer {
@@ -378,7 +378,8 @@ fn integer_methods(ty: &str, bits: u32, signed: bool) -> String {
     };
     let signed_methods = if signed {
         format!(
-            "    /// The value without its sign. `{ty}::MIN.abs()` is `{ty}::MIN` (it wraps, like Rust's release builds).\n\
+            "    /// The value without its sign. `{ty}::MIN.abs()` overflows: it panics where the program's arithmetic does, as in Rust's debug builds, and is `{ty}::MIN` where it wraps.\n\
+             #[inherit_overflow_checks]\n\
              pub fn abs(self) -> {ty} {{ if self < 0 {{ -self }} else {{ self }} }}\n\
              /// `-1`, `0` or `1`, by the sign.\n\
              pub fn signum(self) -> {ty} {{ if self < 0 {{ -1 }} else if self == 0 {{ 0 }} else {{ 1 }} }}\n\
@@ -408,8 +409,9 @@ fn integer_methods(ty: &str, bits: u32, signed: bool) -> String {
          /// The number of ones after the last zero, from the least significant bit.\n\
          pub fn trailing_ones(self) -> u32 {{ (!self).trailing_zeros() }}\n\
          {rotate}\
-         /// `self` to the power `exp`. Overflow wraps, like Rust's release builds.\n\
+         /// `self` to the power `exp`. Overflow panics where the program's arithmetic does, as in Rust's debug builds, and wraps otherwise.\n\
          pub fn pow(self, exp: u32) -> {ty} {{\n\
+             if __overflow_checks() {{ if let Some(v) = self.checked_pow(exp) {{ return v; }} panic!(\"attempt to exponentiate with overflow\"); }}\n\
              let mut base = self; let mut exp = exp; let mut acc: {ty} = 1;\n\
              while exp > 0 {{ if exp & 1 == 1 {{ acc = acc * base; }} exp = exp >> 1; if exp > 0 {{ base = base * base; }} }}\n\
              acc\n\

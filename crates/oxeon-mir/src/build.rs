@@ -24,6 +24,7 @@ mod expr;
 mod fmt;
 mod for_loop;
 mod intrinsics;
+mod overflow;
 mod pat;
 mod place;
 mod scope;
@@ -450,6 +451,9 @@ struct LoopScope {
 
 struct Builder<'a> {
     res: &'a Resolution,
+    /// Where arithmetic panics on overflow: code before this offset, and in
+    /// these spans (see `Context::overflow_checks`); `None` when it's off.
+    overflow: Option<(u32, &'a [Span])>,
     types: &'a TypeckResults,
     consts: &'a HashMap<DefId, &'a ast::Expr>,
     adts: &'a AdtTable,
@@ -516,6 +520,9 @@ impl<'a> Builder<'a> {
             unset_text: None,
             caller: CALLER.with(|c| c.get()),
             res: cx.res,
+            overflow: cx
+                .overflow_checks
+                .then_some((cx.own_len, &cx.inherit_overflow[..])),
             subst: subst.clone(),
             types: cx.types,
             consts: &cx.consts,

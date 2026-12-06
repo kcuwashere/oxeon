@@ -1926,9 +1926,10 @@ fn a_mods_calls_share_the_frames_fuel() {
         }
         pub fn plugin(app: &mut App) { app.add_systems(Update, (burn, again).chain()); }
     "#;
-    // Each call alone (about 2,200) fits; the two together don't.
+    // Each call alone (about 4,200, with its overflow checks) fits; the two
+    // together don't.
     let mut app = game_with(OxeonPlugin {
-        fuel_per_frame: Some(3_500),
+        fuel_per_frame: Some(6000),
         ..Default::default()
     });
     load_source(&mut app, BURN);
@@ -1947,7 +1948,7 @@ fn a_mods_calls_share_the_frames_fuel() {
     assert!(
         failed[0]
             .error
-            .contains("the mod used up its fuel for this frame (3500"),
+            .contains("the mod used up its fuel for this frame (6000"),
         "{failed:?}"
     );
     // The next frame, `burn` gets the frame's fuel again.

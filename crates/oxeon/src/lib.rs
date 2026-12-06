@@ -132,6 +132,11 @@ pub struct OxeonPlugin {
     /// [`RuntimeConfig::max_memory_bytes`](oxeon_runtime::RuntimeConfig).
     /// 4 by default.
     pub instances_per_mod: usize,
+    /// Integer arithmetic in mods panics when it overflows (`attempt to add
+    /// with overflow`), as in Rust's debug builds; `false` makes it wrap, as
+    /// release builds do. On by default. Applies to mods compiled from now
+    /// on, not to those compiled ahead of time.
+    pub overflow_checks: bool,
 }
 
 impl Default for OxeonPlugin {
@@ -143,6 +148,7 @@ impl Default for OxeonPlugin {
             failure_policy: ModFailurePolicy::default(),
             fuel_per_frame: Some(100_000_000),
             instances_per_mod: 4,
+            overflow_checks: true,
         }
     }
 }
@@ -155,6 +161,10 @@ struct InstancesPerMod(usize);
 #[derive(Resource)]
 struct FuelPerFrame(Option<u64>);
 
+/// [`OxeonPlugin::overflow_checks`].
+#[derive(Resource)]
+struct OverflowChecks(bool);
+
 impl Plugin for OxeonPlugin {
     fn build(&self, app: &mut App) {
         let runtime =
@@ -164,6 +174,7 @@ impl Plugin for OxeonPlugin {
             .insert_resource(RestartOnReload(self.restart_on_reload))
             .insert_resource(FuelPerFrame(self.fuel_per_frame))
             .insert_resource(InstancesPerMod(self.instances_per_mod))
+            .insert_resource(OverflowChecks(self.overflow_checks))
             .insert_resource(self.failure_policy.clone())
             .init_resource::<ModStatus>()
             .init_resource::<ModSpawns>()
@@ -530,6 +541,7 @@ fn compile_mods(
     mods: Res<LoadedMods>,
     mut pending: ResMut<PendingMods>,
     mut reports: MessageWriter<ModReport>,
+    overflow: Res<OverflowChecks>,
 ) {
     // A change can arrive as several events; handle each mod once.
     let mut changed = Vec::new();
@@ -571,6 +583,7 @@ fn compile_mods(
         let options = oxeon_compiler::Options {
             file: Some(path.clone()),
             target: oxeon_compiler::Target::Mod,
+            overflow_wraps: !overflow.0,
             ..Default::default()
         };
         // A module compiled ahead of time: its metadata, for this game's
