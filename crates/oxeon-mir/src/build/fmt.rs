@@ -70,8 +70,11 @@ impl Builder<'_> {
     pub(super) fn panic(&mut self, out: LogArgs, span: oxeon_diagnostics::Span) {
         // In a `#[track_caller]` function: where it was called.
         let at = Some(self.caller.unwrap_or(span));
+        // The frame is there too, in a backtrace (`v[3]` at `[`).
+        let saved = std::mem::replace(&mut self.span, span);
         self.host_log(format::Level::Panic, at, out, Ty::Unit);
         self.terminate(Terminator::Unreachable);
+        self.span = saved;
         self.unreachable_continuation();
     }
 

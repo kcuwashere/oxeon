@@ -224,6 +224,9 @@ impl Builder<'_> {
     /// Lowers an expression; where the type checker recorded a coercion to
     /// `&dyn Trait`, the value becomes a fat pointer.
     pub(super) fn expr(&mut self, e: &ast::Expr) -> Result<Operand> {
+        if let ExprKind::MethodCall { method, .. } = &e.kind {
+            self.method_names.insert(e.span, method.span);
+        }
         // Statements made for this expression point at it.
         let saved = std::mem::replace(&mut self.span, e.span);
         let value = self.expr_value(e);

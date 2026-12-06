@@ -675,40 +675,56 @@ fn checked_range(start: usize, end: usize, len: usize) -> Option<(usize, usize)>
     if start > end || end > len { None } else { Some((start, end)) }
 }
 
+// Rust's `slice::range`: the end first (as written, `..=end` too), then
+// the start against it.
+#[track_caller]
+fn range_end_fail(end: usize, len: usize) -> ! {
+    panic!("range end index {} out of range for slice of length {}", end, len)
+}
+#[track_caller]
 fn check_range_positions(start: usize, end: usize, len: usize) -> (usize, usize) {
-    if start > end { panic!("slice index starts at {} but ends at {}", start, end); }
-    if end > len { panic!("range end index {} out of range for slice of length {}", end, len); }
+    if end > len { range_end_fail(end, len); }
+    check_range_start(start, end, len)
+}
+#[track_caller]
+fn check_range_start(start: usize, end: usize, len: usize) -> (usize, usize) {
+    if start > end {
+        if start > len { panic!("range start index {} out of range for slice of length {}", start, len); }
+        panic!("slice index starts at {} but ends at {}", start, end);
+    }
     (start, end)
 }
 
 impl RangeBounds<usize> for Range<usize> {
+    #[track_caller]
     fn positions_in(&self, len: usize) -> (usize, usize) { check_range_positions(self.start, self.end, len) }
     fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> { checked_range(self.start, self.end, len) }
 }
 impl RangeBounds<usize> for RangeInclusive<usize> {
+    #[track_caller]
     fn positions_in(&self, len: usize) -> (usize, usize) {
-        if self.end == usize::MAX { panic!("attempted to index slice up to maximum usize"); }
-        check_range_positions(self.start, self.end + 1, len)
+        if self.end >= len { range_end_fail(self.end, len); }
+        check_range_start(self.start, self.end + 1, len)
     }
     fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> {
         if self.end == usize::MAX { None } else { checked_range(self.start, self.end + 1, len) }
     }
 }
 impl RangeBounds<usize> for RangeFrom<usize> {
-    fn positions_in(&self, len: usize) -> (usize, usize) {
-        if self.start > len { panic!("range start index {} out of range for slice of length {}", self.start, len); }
-        (self.start, len)
-    }
+    #[track_caller]
+    fn positions_in(&self, len: usize) -> (usize, usize) { check_range_start(self.start, len, len) }
     fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> { checked_range(self.start, len, len) }
 }
 impl RangeBounds<usize> for RangeTo<usize> {
+    #[track_caller]
     fn positions_in(&self, len: usize) -> (usize, usize) { check_range_positions(0, self.end, len) }
     fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> { checked_range(0, self.end, len) }
 }
 impl RangeBounds<usize> for RangeToInclusive<usize> {
+    #[track_caller]
     fn positions_in(&self, len: usize) -> (usize, usize) {
-        if self.end == usize::MAX { panic!("attempted to index slice up to maximum usize"); }
-        check_range_positions(0, self.end + 1, len)
+        if self.end >= len { range_end_fail(self.end, len); }
+        (0, self.end + 1)
     }
     fn checked_positions_in(&self, len: usize) -> Option<(usize, usize)> {
         if self.end == usize::MAX { None } else { checked_range(0, self.end + 1, len) }

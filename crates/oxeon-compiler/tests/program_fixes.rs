@@ -1360,3 +1360,57 @@ pub fn main() {
 "#;
     assert_eq!(run(src), "7\n7\n50 9\np 12\n[1, 2, 3]\n");
 }
+
+/// Found by probes: maps and sets of `String` looked up by `&str`, indexing a
+/// `BTreeMap` and a `VecDeque`, `String::drain`, `copy_within`,
+/// `std::hint` and the `UnwindSafe` bounds. Prints what rustc's build does.
+#[test]
+fn probe_round_collections_and_hints() {
+    let out = run(r#"use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::{RefUnwindSafe, UnwindSafe};
+
+fn guarded<F: FnOnce() -> i32 + UnwindSafe>(f: F) -> i32 {
+    std::panic::catch_unwind(f).unwrap_or(-1)
+}
+
+fn shared<T: RefUnwindSafe + std::fmt::Debug>(t: &T) -> String {
+    format!("{:?}", t)
+}
+
+fn main() {
+    let mut words: BTreeMap<String, usize> = BTreeMap::new();
+    for w in "the cat and the hat".split(' ') {
+        *words.entry(w.to_string()).or_insert(0) += 1;
+    }
+    println!("{:?} {} {}", words.get("the"), words.contains_key("cat"), words["hat"]);
+    if let Some(n) = words.get_mut("and") {
+        *n += 10;
+    }
+    println!("{:?} {:?}", words.remove("cat"), words);
+    let mut ids: BTreeMap<u64, &str> = BTreeMap::new();
+    ids.insert(7, "seven");
+    println!("{}", ids[&7]);
+    let mut seen: BTreeSet<String> = BTreeSet::new();
+    seen.insert("x".to_string());
+    println!("{} {}", seen.contains("x"), seen.remove("y"));
+    let mut d: VecDeque<i32> = (1..=4).collect();
+    d.push_front(0);
+    d[1] *= 10;
+    println!("{} {} {:?}", d[0], d[1], d);
+    let mut s = String::from("héllo wörld");
+    let taken: String = s.drain(1..7).collect();
+    println!("{:?} {:?}", taken, s);
+    let mut v = vec![1, 2, 3, 4, 5];
+    v.copy_within(1..4, 0);
+    v.copy_within(..2, 3);
+    println!("{:?}", v);
+    let n = std::hint::black_box(41) + 1;
+    std::hint::spin_loop();
+    println!("{} {} {}", n, guarded(|| 5), shared(&v));
+}
+"#);
+    assert_eq!(
+        out,
+        "Some(2) true 1\nSome(1) {\"and\": 11, \"hat\": 1, \"the\": 2}\nseven\ntrue false\n0 10 [0, 10, 2, 3, 4]\n\"éllo \" \"hwörld\"\n[2, 3, 4, 2, 3]\n42 5 [2, 3, 4, 2, 3]\n"
+    );
+}

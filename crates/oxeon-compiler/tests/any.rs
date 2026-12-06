@@ -137,8 +137,8 @@ fn main() {
         out,
         "panicked at 18:64: boomstr: boom\n\
          panicked at 20:65: bad 7String: bad 7\n\
-         panicked at 22:52: index out of bounds: the len is 0 but the index is 3String: index out of bounds: the len is 0 but the index is 3\n\
-         panicked at 24:52: called `Option::unwrap()` on a `None` valuestr: called `Option::unwrap()` on a `None` value\n\
+         panicked at 22:53: index out of bounds: the len is 0 but the index is 3String: index out of bounds: the len is 0 but the index is 3\n\
+         panicked at 24:54: called `Option::unwrap()` on a `None` valuestr: called `Option::unwrap()` on a `None` value\n\
          ok 5\n\
          str: attempt to divide by zero\n\
          panicked at 28:78: inner 1panicked: inner 1String: inner 1\n"

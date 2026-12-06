@@ -203,7 +203,10 @@ fn main() {
     println!("{}", scores["cy"]);
 }
 "#);
-    assert_eq!(out, "3 5 6\n2 [1, 2]\npanicked: no entry found for key");
+    assert_eq!(
+        out,
+        "3 5 6\n2 [1, 2]\npanicked at 17:26: no entry found for key"
+    );
 }
 
 #[test]

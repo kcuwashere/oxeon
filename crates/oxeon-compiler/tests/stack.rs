@@ -320,7 +320,7 @@ fn main() {
     assert_eq!(
         printed(&mut instance, &sites),
         "2000000 3 4\n7 9 2\n5 1 5\n3 4 2 30 5 12 6 1 5 3 42\n\
-         panicked at 43:83: index out of bounds: the len is 1 but the index is 7true\n"
+         panicked at 43:84: index out of bounds: the len is 1 but the index is 7true\n"
     );
 }
 

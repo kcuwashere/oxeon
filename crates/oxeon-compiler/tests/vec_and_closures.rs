@@ -153,11 +153,11 @@ fn bad_indices_panic_as_in_rust() {
     let c = compile(VEC);
     assert_eq!(
         run(&c, "bad_remove").1,
-        "error: panicked: removal index (is 5) should be < len (is 3)"
+        "error: panicked at 77:7: removal index (is 5) should be < len (is 3)"
     );
     assert_eq!(
         run(&c, "bad_insert").1,
-        "error: panicked: insertion index (is 3) should be <= len (is 1)"
+        "error: panicked at 82:7: insertion index (is 3) should be <= len (is 1)"
     );
 }
 

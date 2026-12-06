@@ -63,7 +63,7 @@ fn result_unwraps_say_what_they_got() {
                }\n";
     assert_eq!(
         run(src),
-        "panicked at 5:9: called `Result::unwrap()` on an `Err` value: \"empty\""
+        "panicked at 5:19: called `Result::unwrap()` on an `Err` value: \"empty\""
     );
     let src = "fn main() {\n\
                    let r: Result<(u8, bool), u8> = Ok((3, true));\n\
@@ -72,6 +72,6 @@ fn result_unwraps_say_what_they_got() {
                }\n";
     assert_eq!(
         run(src),
-        "panicked at 3:9: called `Result::unwrap_err()` on an `Ok` value: (3, true)"
+        "panicked at 3:11: called `Result::unwrap_err()` on an `Ok` value: (3, true)"
     );
 }

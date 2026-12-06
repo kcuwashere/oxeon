@@ -130,7 +130,7 @@ fn main() {
 "#);
     assert_eq!(
         out,
-        "2 6 [1, 2, 3]\n[9] false\nhi there 2 true\nstill 5\ndrop 5\n6\npanicked at 31:17: already mutably borrowed: BorrowError"
+        "2 6 [1, 2, 3]\n[9] false\nhi there 2 true\nstill 5\ndrop 5\n6\npanicked at 31:19: already mutably borrowed: BorrowError"
     );
 }
 

@@ -6,6 +6,10 @@ pub fn __hash<T>(value: &T) -> u64;
 /// of it (a `&str` for a `String` key).
 #[intrinsic]
 pub fn __key_eq<K, Q>(key: &K, query: &Q) -> bool;
+/// -1, 0 or 1 as a key is before, equal to or after one being looked up,
+/// which may be a borrowed form of it: for `BTreeMap`'s keys.
+#[intrinsic]
+pub fn __key_cmp<K, Q>(key: &K, query: &Q) -> i32;
 
 /// Rust's `std` paths for what the prelude provides, so code says
 /// `use std::fmt;` and `std::cmp::Ordering` as in Rust. Paths it doesn't
@@ -442,6 +446,7 @@ pub mod std {
             }
             /// `map[&key]`: the value for `key`, which must be there (as Rust's
             /// `Index`).
+            #[track_caller]
             pub fn index<Q>(&self, key: &Q) -> &V {
                 match self.find(key) {
                     Some(i) => crate::__ref(self.values + i * crate::__size_of::<V>()),
@@ -1115,6 +1120,28 @@ pub mod std {
             items: crate::Vec<T>,
         }
 
+        /// `deque[i]`, which must be there.
+        impl<T> crate::Index<usize> for VecDeque<T> {
+            type Output = T;
+            #[track_caller]
+            fn index(&self, index: usize) -> &T {
+                match self.items.get(index) {
+                    Some(v) => v,
+                    None => panic!("out of bounds access"),
+                }
+            }
+        }
+
+        impl<T> crate::IndexMut<usize> for VecDeque<T> {
+            #[track_caller]
+            fn index_mut(&mut self, index: usize) -> &mut T {
+                match self.items.get_mut(index) {
+                    Some(v) => v,
+                    None => panic!("out of bounds access"),
+                }
+            }
+        }
+
         impl<T> VecDeque<T> {
             pub fn new() -> VecDeque<T> {
                 VecDeque { items: crate::Vec::new() }
@@ -1368,6 +1395,18 @@ pub mod std {
             entries: crate::Vec<(K, V)>,
         }
 
+        /// `map[&key]`: the value for `key`, which must be there.
+        impl<K: Ord, V, Q: ?Sized> crate::Index<&Q> for BTreeMap<K, V> {
+            type Output = V;
+            #[track_caller]
+            fn index(&self, key: &Q) -> &V {
+                match self.get(key) {
+                    Some(v) => v,
+                    None => panic!("no entry found for key"),
+                }
+            }
+        }
+
         impl<K: Ord, V> BTreeMap<K, V> {
             /// A map of these entries (`BTreeMap::from([(1, "a"), (2, "b")])`);
             /// a later entry with the same key replaces an earlier one.
@@ -1382,13 +1421,16 @@ pub mod std {
                 BTreeMap { entries: crate::Vec::new() }
             }
             /// Where `key` is (`Ok`), or would go (`Err`).
-            fn find(&self, key: &K) -> crate::Result<usize, usize> {
+            /// Where `key` is (or a borrowed form of it: a `&str` for a
+            /// `String` key), or where it would go.
+            fn find<Q: ?Sized>(&self, key: &Q) -> crate::Result<usize, usize> {
                 let (mut lo, mut hi) = (0, self.entries.len());
                 while lo < hi {
                     let mid = (lo + hi) / 2;
-                    if self.entries[mid].0 < *key {
+                    let c = crate::__key_cmp(&self.entries[mid].0, key);
+                    if c < 0 {
                         lo = mid + 1;
-                    } else if self.entries[mid].0 > *key {
+                    } else if c > 0 {
                         hi = mid;
                     } else {
                         return Ok(mid);
@@ -1415,22 +1457,22 @@ pub mod std {
                     }
                 }
             }
-            pub fn get(&self, key: &K) -> Option<&V> {
+            pub fn get<Q: ?Sized>(&self, key: &Q) -> Option<&V> {
                 match self.find(key) {
                     Ok(i) => Some(&self.entries[i].1),
                     Err(_) => None,
                 }
             }
-            pub fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+            pub fn get_mut<Q: ?Sized>(&mut self, key: &Q) -> Option<&mut V> {
                 match self.find(key) {
                     Ok(i) => Some(&mut self.entries[i].1),
                     Err(_) => None,
                 }
             }
-            pub fn contains_key(&self, key: &K) -> bool {
+            pub fn contains_key<Q: ?Sized>(&self, key: &Q) -> bool {
                 self.find(key).is_ok()
             }
-            pub fn remove(&mut self, key: &K) -> Option<V> {
+            pub fn remove<Q: ?Sized>(&mut self, key: &Q) -> Option<V> {
                 match self.find(key) {
                     Ok(i) => Some(self.entries.remove(i).1),
                     Err(_) => None,
@@ -1726,13 +1768,14 @@ pub mod std {
                 BTreeSet { items: crate::Vec::new() }
             }
             /// Where `value` is (`Ok`), or would go (`Err`).
-            fn find(&self, value: &T) -> crate::Result<usize, usize> {
+            fn find<Q: ?Sized>(&self, value: &Q) -> crate::Result<usize, usize> {
                 let (mut lo, mut hi) = (0, self.items.len());
                 while lo < hi {
                     let mid = (lo + hi) / 2;
-                    if self.items[mid] < *value {
+                    let c = crate::__key_cmp(&self.items[mid], value);
+                    if c < 0 {
                         lo = mid + 1;
-                    } else if self.items[mid] > *value {
+                    } else if c > 0 {
                         hi = mid;
                     } else {
                         return Ok(mid);
@@ -1756,10 +1799,10 @@ pub mod std {
                     }
                 }
             }
-            pub fn contains(&self, value: &T) -> bool {
+            pub fn contains<Q: ?Sized>(&self, value: &Q) -> bool {
                 self.find(value).is_ok()
             }
-            pub fn remove(&mut self, value: &T) -> bool {
+            pub fn remove<Q: ?Sized>(&mut self, value: &Q) -> bool {
                 match self.find(value) {
                     Ok(i) => {
                         self.items.remove(i);
@@ -2190,6 +2233,16 @@ pub mod std {
         }
     }
     /// `drop_in_place`, what a value going out of scope calls.
+    /// Hints for the compiler.
+    pub mod hint {
+        /// `x`, which Rust's optimizer must not see through (benchmarks
+        /// use it). Oxeon doesn't optimize across calls, so it's just `x`.
+        pub fn black_box<T>(x: T) -> T {
+            x
+        }
+        /// Says the program is waiting in a loop for another thread.
+        pub fn spin_loop() {}
+    }
     pub mod ptr {
         pub use crate::drop_in_place;
     }
@@ -2497,6 +2550,16 @@ pub mod std {
             };
             Err(payload)
         }
+
+        /// Types that can be used again after a panic was caught. Oxeon
+        /// doesn't check it: every type has it (as `AssertUnwindSafe` says
+        /// of one in Rust).
+        pub trait UnwindSafe {}
+        impl<T: ?Sized> UnwindSafe for T {}
+        /// Types whose shared references are `UnwindSafe`: every type, as
+        /// `UnwindSafe`.
+        pub trait RefUnwindSafe {}
+        impl<T: ?Sized> RefUnwindSafe for T {}
 
         /// Says a value may be used after a panic: `catch_unwind(AssertUnwindSafe(|| ..))`.
         /// Oxeon doesn't check `UnwindSafe`, so `AssertUnwindSafe(f)` is

@@ -471,6 +471,10 @@ struct Builder<'a> {
     unset_text: Option<Local>,
     /// For a `#[track_caller]` function: where it was called ([`for_caller`]).
     caller: Option<Span>,
+    /// Method calls' method names, by the call's span: a `#[track_caller]`
+    /// method reports where its name is, as in Rust (`o.unwrap()` at
+    /// `unwrap`).
+    method_names: HashMap<Span, Span>,
     /// Variables declared without a value, and where ([`Body::uninit`]).
     uninit: Vec<(Local, BasicBlock, usize)>,
     /// The variables declared in each open scope, alongside `drop_scopes`.
@@ -519,6 +523,7 @@ impl<'a> Builder<'a> {
             checking: CHECKING.with(|c| c.get()),
             unset_text: None,
             caller: CALLER.with(|c| c.get()),
+            method_names: HashMap::default(),
             res: cx.res,
             overflow: cx
                 .overflow_checks

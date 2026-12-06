@@ -106,7 +106,7 @@ fn main() {
 "#);
     assert_eq!(
         out,
-        "true true 3 8\nOk(20) Some(\"3 is odd\")\nOk(4) Ok(3)\nOk(4)\n3 is odd 1\nNone\nOk(5)\n2\npanicked at 22:5: half of 3: \"3 is odd\""
+        "true true 3 8\nOk(20) Some(\"3 is odd\")\nOk(4) Ok(3)\nOk(4)\n3 is odd 1\nNone\nOk(5)\n2\npanicked at 22:9: half of 3: \"3 is odd\""
     );
 }
 

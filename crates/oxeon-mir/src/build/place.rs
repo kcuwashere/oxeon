@@ -625,7 +625,8 @@ impl Builder<'_> {
         else {
             return Err("slices with something that isn't a range".to_owned());
         };
-        let span = base.span.to(range.span);
+        // Rust's range indexing is `Index::index`: a panic points at `[`.
+        let span = Self::bracket(base, range);
         let text = matches!(strip_refs(&ty), Ty::Str);
         let (parts_ptr, len, elem) = self.seq_parts(base, mutable)?;
         let usize_ty = Ty::Int(IntTy::Usize);
@@ -636,40 +637,122 @@ impl Builder<'_> {
             None => Self::int_const(usize_ty.clone(), 0),
         };
         let a = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(a));
-        let b = match end {
-            Some(e) if *inclusive => {
-                let b = self.expr(e)?;
-                let one = Self::int_const(usize_ty.clone(), 1);
-                self.rvalue_temp(usize_ty.clone(), Rvalue::Binary(BinaryOp::Add, b, one))
-            }
+        // The end as written, and the end past the last element (`b + 1`
+        // for `..=b`, which can't be past `usize::MAX`: `wraps` says so).
+        let written = match end {
             Some(e) => self.expr(e)?,
             None => len.clone(),
         };
-        let b = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(b));
-        let what = if text { "text" } else { "slice" };
-        let ok = self.rvalue_temp(
-            Ty::Bool,
-            Rvalue::Binary(BinaryOp::Le, b.clone(), len.clone()),
-        );
-        let end_msg = format!(" out of range for {what} of length ");
-        self.check_or_panic(
-            ok,
-            &["range end index ", &end_msg],
-            vec![b.clone(), len.clone()],
-            span,
-        );
-        let ok = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Le, a.clone(), b.clone()));
-        let start_msg = format!("{what} index starts at ");
-        self.check_or_panic(
-            ok,
-            &[&start_msg, " but ends at "],
-            vec![a.clone(), b.clone()],
-            span,
-        );
+        let written = self.rvalue_temp(usize_ty.clone(), Rvalue::Use(written));
+        let inclusive = *inclusive && end.is_some();
+        let (b, wraps) = if inclusive {
+            let one = Self::int_const(usize_ty.clone(), 1);
+            let b = self.rvalue_temp(
+                usize_ty.clone(),
+                Rvalue::Binary(BinaryOp::Add, written.clone(), one),
+            );
+            let max = Self::int_const(usize_ty.clone(), u32::MAX as u128);
+            let wraps =
+                self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Eq, written.clone(), max));
+            (b, Some(wraps))
+        } else {
+            (written.clone(), None)
+        };
+        let le = |this: &mut Self, x: &Operand, y: &Operand| {
+            this.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Le, x.clone(), y.clone()))
+        };
+        let and = |this: &mut Self, x: Operand, y: Operand| {
+            this.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::BitAnd, x, y))
+        };
+        let not = |this: &mut Self, x: Operand| {
+            this.rvalue_temp(
+                Ty::Bool,
+                Rvalue::Binary(BinaryOp::Eq, x, Self::int_const(Ty::Bool, false as u128)),
+            )
+        };
         if text {
-            for at in [a.clone(), b.clone()] {
-                self.char_boundary_check(ptr.clone(), len.clone(), at, span);
+            // In range and on character boundaries, or Rust's message, from
+            // `str::__slice_fail` (which says which check failed).
+            let in_len = le(self, &b, &len);
+            let ordered = le(self, &a, &b);
+            let mut ok = and(self, in_len, ordered);
+            if let Some(w) = wraps.clone() {
+                let fits = not(self, w);
+                ok = and(self, ok, fits);
             }
+            let boundaries = self.new_block();
+            let fail = self.new_block();
+            self.terminate(Terminator::SwitchInt {
+                discr: ok,
+                targets: vec![(0, fail)],
+                otherwise: boundaries,
+            });
+            self.current = boundaries;
+            let at_a = self.is_char_boundary(ptr.clone(), len.clone(), a.clone());
+            let at_b = self.is_char_boundary(ptr.clone(), len.clone(), b.clone());
+            let ok = and(self, at_a, at_b);
+            let good = self.new_block();
+            self.terminate(Terminator::SwitchInt {
+                discr: ok,
+                targets: vec![(0, fail)],
+                otherwise: good,
+            });
+            self.current = fail;
+            let fail_fn = self.str_method("__slice_fail")?;
+            let whole = self.rvalue_temp(
+                Ty::Ref(false, Box::new(Ty::Str)),
+                Rvalue::Aggregate(
+                    AggregateKind::Tuple,
+                    vec![
+                        ("ptr".to_owned(), ptr.clone()),
+                        ("len".to_owned(), len.clone()),
+                    ],
+                ),
+            );
+            let saved = std::mem::replace(&mut self.span, span);
+            self.call_with(
+                fail_fn,
+                Vec::new(),
+                vec![
+                    whole,
+                    a.clone(),
+                    written,
+                    Self::int_const(Ty::Bool, inclusive as u128),
+                ],
+                Ty::Never,
+            );
+            self.span = saved;
+            self.current = good;
+        } else {
+            // Rust's order: the start, then start against end, then the end.
+            let ok = le(self, &a, &len);
+            self.check_or_panic(
+                ok,
+                &["range start index ", " out of range for slice of length "],
+                vec![a.clone(), len.clone()],
+                span,
+            );
+            let mut ok = le(self, &a, &b);
+            if let Some(w) = wraps.clone() {
+                ok = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::BitOr, ok, w));
+            }
+            self.check_or_panic(
+                ok,
+                &["slice index starts at ", " but ends at "],
+                vec![a.clone(), b.clone()],
+                span,
+            );
+            let mut ok = le(self, &b, &len);
+            if let Some(w) = wraps {
+                let fits = not(self, w);
+                ok = and(self, ok, fits);
+            }
+            self.check_or_panic(
+                ok,
+                &["range end index ", " out of range for slice of length "],
+                vec![written, len.clone()],
+                span,
+            );
         }
         // (From the address as read through the reference to what's
         // sliced, which the slice borrows.)
@@ -688,16 +771,15 @@ impl Builder<'_> {
         ))
     }
 
-    /// Panics unless byte `at` of the text at `ptr` starts a character (or
-    /// is its end).
-    pub(super) fn char_boundary_check(
-        &mut self,
-        ptr: Operand,
-        len: Operand,
-        at: Operand,
-        span: oxeon_diagnostics::Span,
-    ) {
+    /// Whether byte `at` of the text at `ptr` starts a character (or is
+    /// its end, or past it: the caller checks that).
+    pub(super) fn is_char_boundary(&mut self, ptr: Operand, len: Operand, at: Operand) -> Operand {
         let u8_ty = Ty::Int(IntTy::U8);
+        let result = self.temp(Ty::Bool);
+        self.assign(
+            Place::local(result),
+            Rvalue::Use(Self::int_const(Ty::Bool, true as u128)),
+        );
         let inside = self.rvalue_temp(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, at.clone(), len));
         let look = self.new_block();
         let done = self.new_block();
@@ -709,7 +791,7 @@ impl Builder<'_> {
         self.current = look;
         let r = self.intrinsic_call(
             Intrinsic::ElementRef(u8_ty.clone()),
-            vec![ptr, at.clone()],
+            vec![ptr, at],
             Ty::Ref(false, Box::new(u8_ty.clone())),
         );
         let Operand::Copy(mut p) = r else {
@@ -724,18 +806,13 @@ impl Builder<'_> {
                 Self::int_const(u8_ty.clone(), 0xC0),
             ),
         );
-        let ok = self.rvalue_temp(
-            Ty::Bool,
+        self.assign(
+            Place::local(result),
             Rvalue::Binary(BinaryOp::Ne, top, Self::int_const(u8_ty, 0x80)),
-        );
-        self.check_or_panic(
-            ok,
-            &["byte index ", " is not a char boundary"],
-            vec![at],
-            span,
         );
         self.goto(done);
         self.current = done;
+        Operand::Copy(Place::local(result))
     }
 
     /// The place of the `&[T]` a `[T]` place is behind.
@@ -859,12 +936,15 @@ impl Builder<'_> {
         let arg = self.temp(Ty::Ref(mutable, Box::new(ty)));
         self.assign(Place::local(arg), Rvalue::Ref(mutable, place));
         let ref_ty = Ty::Ref(mutable, Box::new(self.ty(e)?));
+        // A panic in `index` points at `[`, as in Rust.
+        let saved = std::mem::replace(&mut self.span, Self::bracket(base, index));
         let r = self.call_with(
             def,
             args,
             vec![Operand::Copy(Place::local(arg)), i],
             ref_ty.clone(),
         );
+        self.span = saved;
         let t = self.temp(ref_ty);
         self.assign(Place::local(t), Rvalue::Use(r));
         let mut place = Place::local(t);
@@ -935,7 +1015,8 @@ impl Builder<'_> {
         usize_arg(&mut out, len);
         out.text(" but the index is ");
         usize_arg(&mut out, i.clone());
-        self.panic(out, vec.span.to(index.span));
+        // `Vec`'s indexing is `Index::index`: Rust points at `[`.
+        self.panic(out, Self::bracket(vec, index));
         self.current = in_range;
         let element = self.intrinsic_call(
             Intrinsic::ElementRef(elem.clone()),
@@ -982,17 +1063,24 @@ impl Builder<'_> {
         let value = targs[1].clone();
         let mut type_args = targs;
         type_args.push(*key);
+        let saved = std::mem::replace(&mut self.span, Self::bracket(map, index));
         let found = self.call_with(
             index_fn,
             type_args,
             vec![r, k],
             Ty::Ref(false, Box::new(value)),
         );
+        self.span = saved;
         let Operand::Copy(mut p) = found else {
             unreachable!("call results are places")
         };
         p.projection.push(Projection::Deref);
         Ok(p)
+    }
+
+    /// `[index]` after `base`: where Rust's overloaded indexing panics.
+    fn bracket(base: &ast::Expr, index: &ast::Expr) -> oxeon_diagnostics::Span {
+        oxeon_diagnostics::Span::new(base.span.end, index.span.end.max(base.span.end))
     }
 
     /// The `&str` of the `&String` in `value` (`as_str()`).

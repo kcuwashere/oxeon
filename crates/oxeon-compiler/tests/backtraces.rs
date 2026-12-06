@@ -39,7 +39,7 @@ fn a_panic_shows_each_frame_and_where_it_is() {
     assert_eq!(
         backtrace(NESTED, true).as_deref(),
         Some(
-            "stack backtrace:\n   0: Stack::top\n             at 6:9\n   1: helper\n             at 10:5\n   2: main::{{closure}}\n             at 14:29\n   3: main\n             at 15:20"
+            "stack backtrace:\n   0: Stack::top\n             at 6:19\n   1: helper\n             at 10:7\n   2: main::{{closure}}\n             at 14:29\n   3: main\n             at 15:20"
         )
     );
     // Off unless asked for, as in Rust.
@@ -62,7 +62,7 @@ fn traps_and_the_library_have_frames() {
                   fn main() {\n    println!(\"{}\", first(&[1, 2, 3]));\n}\n";
     let trace = backtrace(unwrap, true).unwrap();
     assert!(
-        trace.starts_with("stack backtrace:\n   0: Option::unwrap::<&i32>\n   1: first::<i32>\n             at 2:6\n"),
+        trace.starts_with("stack backtrace:\n   0: Option::unwrap::<&i32>\n   1: first::<i32>\n             at 2:19\n"),
         "{trace}"
     );
 }
@@ -73,5 +73,5 @@ fn a_caught_panic_leaves_no_backtrace() {
     let src = "fn main() {\n    let caught = std::panic::catch_unwind(|| {\n        let v: Vec<u8> = Vec::new();\n        v[1]\n    });\n    println!(\"{}\", caught.is_err());\n    let n: Option<u8> = None;\n    n.expect(\"second\");\n}\n";
     let trace = backtrace(src, true).unwrap();
     assert!(!trace.contains("{{closure}}"), "{trace}");
-    assert!(trace.contains("   1: main\n             at 8:5"), "{trace}");
+    assert!(trace.contains("   1: main\n             at 8:7"), "{trace}");
 }
