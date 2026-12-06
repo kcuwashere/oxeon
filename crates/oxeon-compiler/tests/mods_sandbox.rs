@@ -88,6 +88,19 @@ fn mods_are_refused_the_operating_system() {
     }
 }
 
+/// TLS (`native_tls`, a crate Oxeon has built in) is the network too.
+#[test]
+fn mods_are_refused_tls() {
+    let src = "pub fn f() -> bool { native_tls::TlsConnector::new().is_ok() }";
+    assert_eq!(
+        errors(src, Target::Mod),
+        [
+            "`native_tls` isn't available to mods: they reach the game only through its systems [native_tls]"
+        ]
+    );
+    assert_eq!(errors(src, Target::Program), Vec::<String>::new());
+}
+
 /// What isn't the operating system stays: `println!` (the game's log),
 /// `Duration`, `Path` as text, `std::io`'s traits, and a mod's own module
 /// named like one of `std`'s.

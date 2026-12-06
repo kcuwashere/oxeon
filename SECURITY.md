@@ -18,7 +18,10 @@ Programs (`oxeon run`, and executables `oxeon build` makes) reach the
 operating system only as far as they're granted: the arguments, standard
 input, clocks, the environment variables named, the directories granted for
 reading or writing, connections to and listeners at the hosts and ports
-listed, and up to the number of threads granted. A program that reaches
+listed, and up to the number of threads granted. TLS (`native_tls`) runs over
+a connection the program opened: a certificate accepted that the program
+didn't ask to accept (from no trusted root, expired, or for another name) is
+a security issue. A program that reaches
 anything else (another file or directory, an environment variable it wasn't
 given, another host or port) is a security issue. So is a package or a
 dependency that gets a file from outside its folder into a program when it's

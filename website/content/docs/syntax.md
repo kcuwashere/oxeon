@@ -59,6 +59,8 @@ let found = loop {
 
 `//` and `/* */` comments (block comments nest), `///` and `//!` doc comments, and attributes such as `#[derive(Component)]`. `#[derive(..)]` matters to Oxeon for `Component`, `Resource`, `Message`, `Copy`, `Debug` and `Default`; other attributes are accepted and ignored.
 
+`#[cfg(..)]` keeps an item (a function, type, module, or an item in an `impl` or trait) only where its predicate holds, with `not`, `all` and `any`. Oxeon answers as rustc does for a program built for `wasm32-wasip1`, which is what it builds (`target_os = "wasi"`, `target_family = "wasm"`, `target_arch = "wasm32"`, `target_pointer_width = "32"`; `unix` and `windows` don't hold), `test` holds in `oxeon test`, `debug_assertions` holds, and so does `oxeon`. A name Oxeon doesn't know, a Cargo `feature` among them, doesn't, as in rustc. So `#[cfg(oxeon)]` and `#[cfg(not(oxeon))]` keep a program that rustc builds too: `fetch` (`examples/programs/fetch`) uses Oxeon's built-in `native_tls` for `https://` only under `oxeon`.
+
 ## Macros
 
 The built-in macros are `vec![..]`, `format!`, `write!` and `writeln!`, the logging macros (`info!`, `warn!`, `error!`, `debug!`, `trace!`, `print!`, `println!`, `eprint!`, `eprintln!`), `assert!`, `assert_eq!` and `assert_ne!`, `matches!`, `panic!` (with `unreachable!`, `todo!` and `unimplemented!`), and, in a package, `include_str!` and `include_bytes!` (see [Packages](/docs/latest/packages/#modules-in-files)). You can write your own with `macro_rules!`, as in Rust:

@@ -39,21 +39,86 @@ fn args_text(a: &ast::Attribute, text: &str) -> Option<String> {
 }
 
 /// Whether `attrs` keep their item when compiling with `test` (or not):
-/// only `cfg(test)` and `cfg(not(test))` are decided here; any other
-/// `cfg` keeps it, as before.
+/// every `cfg(..)` on it holds (see [`cfg_holds`]).
 fn kept(attrs: &[ast::Attribute], text: &str, test: bool) -> bool {
     attrs
         .iter()
         .filter(|a| a.path.segments.len() == 1 && a.path.segments[0].ident.name == "cfg")
-        .all(|a| match args_text(a, text).as_deref() {
-            Some("(test)") => test,
-            Some("(not(test))") => !test,
-            _ => true,
+        .all(|a| match args_text(a, text) {
+            Some(args) => cfg_holds(&args, test),
+            None => true,
         })
 }
 
-/// Removes the items `cfg(test)` leaves out (and, outside tests, the
-/// `#[test]` functions), in inline modules too. The dependencies
+/// Whether a `cfg` predicate holds: `(test)`, `(oxeon)`, `(not(..))`,
+/// `(all(..))`, `(any(..))`, `(target_os = "wasi")`, as its attribute's
+/// arguments without whitespace. Oxeon answers as rustc does for a program
+/// built for `wasm32-wasip1`, which is what it builds, and `oxeon` holds;
+/// a name it doesn't know (a Cargo `feature`, `unix`) doesn't, as in
+/// rustc. A predicate it can't read keeps the item.
+pub fn cfg_holds(args: &str, test: bool) -> bool {
+    let Some(inner) = args.strip_prefix('(').and_then(|a| a.strip_suffix(')')) else {
+        return true;
+    };
+    match predicate(inner, test) {
+        Some((holds, "")) => holds,
+        _ => true,
+    }
+}
+
+/// The predicate at the start of `s`: whether it holds, and the rest.
+fn predicate(s: &str, test: bool) -> Option<(bool, &str)> {
+    let end = s
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .unwrap_or(s.len());
+    let (name, rest) = s.split_at(end);
+    if name.is_empty() {
+        return None;
+    }
+    if let Some(mut rest) = rest.strip_prefix('(') {
+        let mut values = Vec::new();
+        while !rest.starts_with(')') {
+            let (holds, r) = predicate(rest, test)?;
+            values.push(holds);
+            rest = r.strip_prefix(',').unwrap_or(r);
+        }
+        let rest = rest.strip_prefix(')')?;
+        let holds = match name {
+            "not" if values.len() == 1 => !values[0],
+            "all" => values.iter().all(|&v| v),
+            "any" => values.iter().any(|&v| v),
+            _ => return None,
+        };
+        return Some((holds, rest));
+    }
+    if let Some(rest) = rest.strip_prefix('=') {
+        let body = rest.strip_prefix('"')?;
+        let close = body.find('"')?;
+        let (value, rest) = (&body[..close], &body[close + 1..]);
+        let holds = match name {
+            "target_os" => value == "wasi",
+            "target_family" => value == "wasm",
+            "target_arch" => value == "wasm32",
+            "target_pointer_width" => value == "32",
+            "target_endian" => value == "little",
+            "target_has_atomic" => matches!(value, "8" | "16" | "32" | "64" | "ptr"),
+            "panic" => value == "unwind",
+            _ => false,
+        };
+        return Some((holds, rest));
+    }
+    let holds = match name {
+        "test" => test,
+        "oxeon" => true,
+        // `debug_assert!` always checks.
+        "debug_assertions" => true,
+        _ => false,
+    };
+    Some((holds, rest))
+}
+
+/// Removes the items `cfg` leaves out (and, outside tests, the `#[test]`
+/// functions), in inline modules, impls and traits too. The dependencies
 /// (`__oxeon_crates`) are compiled as they are outside tests, as Cargo
 /// compiles a crate's dependencies (its own library too, for its program's
 /// tests).
@@ -65,11 +130,16 @@ pub fn strip(items: &mut Vec<Item>, text: &str, test: bool) {
                 || attr(&item.attrs, "test").is_none())
     });
     for item in items.iter_mut() {
-        if let ItemKind::Mod(m) = &mut item.kind
-            && let Some(inner) = &mut m.items
-        {
-            let test = test && m.name.name != crate::sources::CRATES_MODULE;
-            strip(inner, text, test);
+        match &mut item.kind {
+            ItemKind::Mod(m) => {
+                if let Some(inner) = &mut m.items {
+                    let test = test && m.name.name != crate::sources::CRATES_MODULE;
+                    strip(inner, text, test);
+                }
+            }
+            ItemKind::Impl(i) => i.items.retain(|a| kept(&a.attrs, text, test)),
+            ItemKind::Trait(t) => t.items.retain(|a| kept(&a.attrs, text, test)),
+            _ => {}
         }
     }
 }

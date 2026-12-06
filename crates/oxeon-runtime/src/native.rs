@@ -355,6 +355,7 @@ impl Runtime {
             linker.allow_shadowing(false);
             crate::net::add_to_linker(&mut linker)
                 .map_err(|e| RuntimeError::Instantiate(e.to_string()))?;
+            crate::tls::add_to_linker(&mut linker).map_err(instantiate)?;
             crate::threads::add_to_linker(&mut linker).map_err(instantiate)?;
         }
         // Threads share one memory, which the host makes: as big as the
@@ -543,6 +544,14 @@ impl GuestMemory {
                 }
                 true
             }
+        }
+    }
+
+    /// Its size in bytes.
+    pub(crate) fn size(&self, store: impl AsContext) -> usize {
+        match self {
+            GuestMemory::Own(m) => m.data_size(store),
+            GuestMemory::Shared(m) => m.data_size(),
         }
     }
 

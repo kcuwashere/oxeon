@@ -1,13 +1,21 @@
-// Fetches a page over HTTP/1.1 and reports what came back: the status
-// line, the headers asked for and the body's size, or the body itself.
+// Fetches a page over HTTP/1.1, or HTTPS, and reports what came back: the
+// status line, the headers asked for and the body's size, or the body
+// itself.
 //
 //     oxeon run fetch.ox -- http://localhost:8000/
 //     oxeon run fetch.ox -- -H content-type -b http://localhost:8000/notes.txt
 //     oxeon run fetch.ox -- -o out/page.html http://localhost:8000/
+//     oxeon run fetch.ox --net-connect example.com:443 -- https://example.com/
 //
 // Like `curl --fail`, it exits with 22 when the server answers with an
-// error (400 and up), 7 when it can't connect, 3 for a URL it can't use
-// and 2 for other mistakes in its arguments.
+// error (400 and up), 7 when it can't connect, 35 when TLS fails, 60 when
+// the server's certificate isn't trusted, 77 when the certificate given
+// with `--cacert` can't be read, 3 for a URL it can't use and 2 for other
+// mistakes in its arguments.
+//
+// HTTPS uses the `native_tls` crate, which Oxeon has built in (the host
+// does TLS). Built by rustc without it (`#[cfg(not(oxeon))]`), an
+// `https://` URL is an error.
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -15,12 +23,15 @@ use std::process;
 
 /// What to fetch, and what to show of it.
 struct Request {
+    tls: bool,
     host: String,
     port: u16,
     path: String,
     headers: Vec<String>,
     body: bool,
     save: Option<String>,
+    /// A certificate to trust (PEM), besides the usual roots.
+    cacert: Option<String>,
 }
 
 /// A response: its status line, headers and body.
@@ -42,7 +53,7 @@ impl Response {
 }
 
 fn usage() -> ! {
-    eprintln!("usage: fetch [-H header]... [-b] [-o file] http://host[:port]/path");
+    eprintln!("usage: fetch [-H header]... [-b] [-o file] [--cacert file] http[s]://host[:port]/path");
     process::exit(2)
 }
 
@@ -51,11 +62,15 @@ fn fail(code: i32, message: &str) -> ! {
     process::exit(code)
 }
 
-/// `http://host[:port][/path]`: the host, port and path.
-fn parse_url(url: &str) -> Result<(String, u16, String), String> {
-    let rest = match url.strip_prefix("http://") {
-        Some(rest) => rest,
-        None => return Err(format!("only http:// URLs: {}", url)),
+/// `http[s]://host[:port][/path]`: whether it's HTTPS, the host, port and
+/// path.
+fn parse_url(url: &str) -> Result<(bool, String, u16, String), String> {
+    let (tls, rest) = if let Some(rest) = url.strip_prefix("http://") {
+        (false, rest)
+    } else if let Some(rest) = url.strip_prefix("https://") {
+        (true, rest)
+    } else {
+        return Err(format!("only http:// and https:// URLs: {}", url));
     };
     let (authority, path) = match rest.find('/') {
         Some(at) => (&rest[..at], &rest[at..]),
@@ -66,18 +81,19 @@ fn parse_url(url: &str) -> Result<(String, u16, String), String> {
             Ok(port) => (host, port),
             Err(_) => return Err(format!("bad port in {}", url)),
         },
-        None => (authority, 80),
+        None => (authority, if tls { 443 } else { 80 }),
     };
     if host.is_empty() {
         return Err(format!("no host in {}", url));
     }
-    Ok((host.to_string(), port, path.to_string()))
+    Ok((tls, host.to_string(), port, path.to_string()))
 }
 
 fn parse_args(args: &[String]) -> Request {
     let mut headers = Vec::new();
     let mut body = false;
     let mut save = None;
+    let mut cacert = None;
     let mut url = None;
     let mut i = 0;
     while i < args.len() {
@@ -90,6 +106,13 @@ fn parse_args(args: &[String]) -> Request {
                 }
             }
             "-b" => body = true,
+            "--cacert" => {
+                i += 1;
+                match args.get(i) {
+                    Some(file) => cacert = Some(file.clone()),
+                    None => usage(),
+                }
+            }
             "-o" => {
                 i += 1;
                 match args.get(i) {
@@ -111,17 +134,19 @@ fn parse_args(args: &[String]) -> Request {
         Some(url) => url,
         None => usage(),
     };
-    let (host, port, path) = match parse_url(&url) {
+    let (tls, host, port, path) = match parse_url(&url) {
         Ok(parts) => parts,
         Err(e) => fail(3, &e),
     };
     Request {
+        tls,
         host,
         port,
         path,
         headers,
         body,
         save,
+        cacert,
     }
 }
 
@@ -225,7 +250,8 @@ fn fetch(request: &Request) -> Result<Response, (i32, String)> {
             ));
         }
     };
-    let host = if request.port == 80 {
+    let default_port = if request.tls { 443 } else { 80 };
+    let host = if request.port == default_port {
         request.host.clone()
     } else {
         format!("{}:{}", request.host, request.port)
@@ -234,6 +260,17 @@ fn fetch(request: &Request) -> Result<Response, (i32, String)> {
         "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: fetch/1.0\r\nAccept: */*\r\nConnection: close\r\n\r\n",
         request.path, host
     );
+    let raw = if request.tls {
+        secure(stream, request, &text)?
+    } else {
+        exchange(&mut stream, &text)?
+    };
+    parse_response(&raw).map_err(|e| (8, e))
+}
+
+/// Sends the request `text` over `stream`, and reads what comes back until
+/// the server closes it.
+fn exchange<S: Read + Write>(stream: &mut S, text: &str) -> Result<Vec<u8>, (i32, String)> {
     if let Err(e) = stream.write_all(text.as_bytes()) {
         return Err((7, format!("can't send the request: {}", e)));
     }
@@ -241,7 +278,43 @@ fn fetch(request: &Request) -> Result<Response, (i32, String)> {
     if let Err(e) = stream.read_to_end(&mut raw) {
         return Err((7, format!("can't read the response: {}", e)));
     }
-    parse_response(&raw).map_err(|e| (8, e))
+    Ok(raw)
+}
+
+/// [`exchange`] over TLS, trusting the certificate in `--cacert` too.
+#[cfg(oxeon)]
+fn secure(stream: TcpStream, request: &Request, text: &str) -> Result<Vec<u8>, (i32, String)> {
+    let mut builder = native_tls::TlsConnector::builder();
+    if let Some(file) = &request.cacert {
+        let pem = match std::fs::read(file) {
+            Ok(pem) => pem,
+            Err(e) => return Err((77, format!("can't read {}: {}", file, e))),
+        };
+        match native_tls::Certificate::from_pem(&pem) {
+            Ok(cert) => builder.add_root_certificate(cert),
+            Err(e) => return Err((77, format!("{}: {}", file, e))),
+        };
+    }
+    let connector = match builder.build() {
+        Ok(connector) => connector,
+        Err(e) => return Err((35, format!("TLS: {}", e))),
+    };
+    let mut stream = match connector.connect(&request.host, stream) {
+        Ok(stream) => stream,
+        Err(e) => {
+            let message = e.to_string();
+            let code = if message.contains("certificate") { 60 } else { 35 };
+            return Err((code, format!("TLS with {}: {}", request.host, message)));
+        }
+    };
+    exchange(&mut stream, text)
+}
+
+/// Built without TLS: `https://` can't be fetched.
+#[cfg(not(oxeon))]
+fn secure(_stream: TcpStream, request: &Request, _text: &str) -> Result<Vec<u8>, (i32, String)> {
+    let _ = &request.cacert;
+    Err((1, "https:// needs TLS, which this build doesn't have".to_string()))
 }
 
 fn main() {

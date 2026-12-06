@@ -44,6 +44,10 @@ enum Socket {
     Stream(TcpStream),
     Listener(TcpListener),
     Udp(UdpSocket, Arc<Mutex<Heard>>),
+    /// TLS over a connection the program opened (`native_tls`): one
+    /// thread at a time reads or writes it.
+    #[cfg(feature = "tls")]
+    Tls(Box<Mutex<crate::tls::Stream>>),
 }
 
 /// The addresses a UDP socket has received from, which it may answer
@@ -146,20 +150,25 @@ fn errno(e: &std::io::Error) -> i32 {
     }
 }
 
-/// The exported memory's bytes `[at, at + len)`, if they're all in it.
-fn read_bytes(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Option<Vec<u8>> {
+/// The exported memory's bytes `[at, at + len)`, if they're all in it
+/// (checked before anything is allocated for them).
+pub(crate) fn read_bytes(caller: &mut Caller<'_, HostState>, at: i32, len: i32) -> Option<Vec<u8>> {
     let memory = GuestMemory::of(caller)?;
+    let end = (at as u32 as usize).checked_add(len as u32 as usize)?;
+    if end > memory.size(&*caller) {
+        return None;
+    }
     let mut bytes = vec![0; len as u32 as usize];
     memory
         .read(&*caller, at as u32 as usize, &mut bytes)
         .then_some(bytes)
 }
 
-fn write_bytes(caller: &mut Caller<'_, HostState>, at: i32, bytes: &[u8]) -> bool {
+pub(crate) fn write_bytes(caller: &mut Caller<'_, HostState>, at: i32, bytes: &[u8]) -> bool {
     GuestMemory::of(caller).is_some_and(|m| m.write(&mut *caller, at as u32 as usize, bytes))
 }
 
-fn write_u32(caller: &mut Caller<'_, HostState>, at: i32, value: u32) -> bool {
+pub(crate) fn write_u32(caller: &mut Caller<'_, HostState>, at: i32, value: u32) -> bool {
     write_bytes(caller, at, &value.to_le_bytes())
 }
 
@@ -309,6 +318,26 @@ fn udp_send(
     }
 }
 
+/// The TLS stream `s`, even if a thread panicked holding it.
+#[cfg(feature = "tls")]
+fn lock<T>(s: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    s.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// A new handle for the TLS stream `s`.
+#[cfg(feature = "tls")]
+pub(crate) fn add_tls(caller: &Caller<'_, HostState>, s: crate::tls::Stream) -> u32 {
+    caller.data().net.add(Socket::Tls(Box::new(Mutex::new(s))))
+}
+
+/// A copy of the connection `handle` (not a listener, a UDP socket or
+/// TLS): what TLS runs over.
+#[cfg(feature = "tls")]
+pub(crate) fn tcp_copy(caller: &Caller<'_, HostState>, handle: i32) -> Result<TcpStream, i32> {
+    let s = stream(caller, handle).ok_or(EBADF)?;
+    s.tcp().try_clone().map_err(|e| errno(&e))
+}
+
 /// The functions, added to a program's linker.
 pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<()> {
     let m = crate::NET_MODULE;
@@ -351,10 +380,16 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
         "tcp_read",
         |mut caller: Caller<'_, HostState>, h: i32, buf: i32, len: i32, out: i32| -> i32 {
             let mut bytes = vec![0; (len as u32 as usize).min(1 << 20)];
-            let Some(s) = stream(&caller, h) else {
+            let Some(s) = socket(&caller, h) else {
                 return EBADF;
             };
-            let n = match s.tcp().read(&mut bytes) {
+            let read = match &*s {
+                Socket::Stream(s) => (&*s).read(&mut bytes),
+                #[cfg(feature = "tls")]
+                Socket::Tls(s) => lock(s).read(&mut bytes),
+                _ => return EBADF,
+            };
+            let n = match read {
                 Ok(n) => n,
                 Err(e) => return errno(&e),
             };
@@ -374,10 +409,20 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             let Some(bytes) = read_bytes(&mut caller, buf, len) else {
                 return EFAULT;
             };
-            let Some(s) = stream(&caller, h) else {
+            let Some(s) = socket(&caller, h) else {
                 return EBADF;
             };
-            let n = match s.tcp().write(&bytes) {
+            let written = match &*s {
+                Socket::Stream(s) => (&*s).write(&bytes),
+                // Sent as it's written, as a connection's bytes are.
+                #[cfg(feature = "tls")]
+                Socket::Tls(s) => {
+                    let mut s = lock(s);
+                    s.write(&bytes).and_then(|n| s.flush().map(|()| n))
+                }
+                _ => return EBADF,
+            };
+            let n = match written {
                 Ok(n) => n,
                 Err(e) => return errno(&e),
             };
@@ -471,6 +516,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Socket::Stream(s) => s.try_clone().map(Socket::Stream),
                 Socket::Udp(s, heard) => s.try_clone().map(|c| Socket::Udp(c, heard.clone())),
                 Socket::Listener(_) => return EINVAL,
+                #[cfg(feature = "tls")]
+                Socket::Tls(_) => return EINVAL,
             };
             let copy = match copy {
                 Ok(c) => c,
@@ -483,11 +530,18 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
             0
         },
     )?;
-    // `tcp_shutdown(h, how)`: 0 reading, 1 writing, 2 both.
+    // `tcp_shutdown(h, how)`: 0 reading, 1 writing, 2 both. On TLS, says
+    // it's done (`close_notify`), whatever `how`.
     linker.func_wrap(
         m,
         "tcp_shutdown",
         |caller: Caller<'_, HostState>, h: i32, how: i32| -> i32 {
+            #[cfg(feature = "tls")]
+            if let Some(s) = socket(&caller, h)
+                && let Socket::Tls(s) = &*s
+            {
+                return crate::tls::close_notify(&mut lock(s)).map_or_else(|e| errno(&e), |()| 0);
+            }
             let how = match how {
                 0 => Shutdown::Read,
                 1 => Shutdown::Write,
@@ -551,6 +605,8 @@ pub(crate) fn add_to_linker(linker: &mut Linker<HostState>) -> wasmtime::Result<
                 Socket::Listener(l) => l.local_addr(),
                 Socket::Udp(s, _) if peer == 1 => s.peer_addr(),
                 Socket::Udp(s, _) => s.local_addr(),
+                #[cfg(feature = "tls")]
+                Socket::Tls(_) => return EINVAL,
             };
             let text = match addr {
                 Ok(a) => a.to_string(),
