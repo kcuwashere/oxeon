@@ -334,6 +334,30 @@ impl<'t, 'a> FnCx<'t, 'a> {
     /// function a blanket impl gives it (`impl<T> Default for T`), if the
     /// type has the trait, with the type as `Self`.
     pub(super) fn blanket_assoc_fn(&mut self, p: &ast::Path) -> Option<(DefId, Ty)> {
+        // `<Pair<i32>>::default()`: the type written before the path.
+        if let (Some(q), [name]) = (&p.qself, p.segments.as_slice())
+            && self.t.res.use_at(name.ident.span.start).is_none()
+        {
+            let self_ty = self.lower(q);
+            if let Ty::Adt(..) = self_ty {
+                let blanket = self.t.trait_impls.iter().find_map(|imp| {
+                    let Ty::Param(g) = &imp.self_ty else {
+                        return None;
+                    };
+                    if !imp.generics.contains(g) {
+                        return None;
+                    }
+                    let m = self.t.method(imp.trait_, &name.ident.name)?;
+                    Some((imp.trait_, m))
+                });
+                if let Some((tr, m)) = blanket
+                    && self.implements(&self_ty, tr, 0)
+                {
+                    return Some((m, self_ty));
+                }
+            }
+            return None;
+        }
         let [.., ty_seg, name] = p.segments.as_slice() else {
             return None;
         };
@@ -343,8 +367,27 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let owner = self.t.res.use_at(ty_seg.ident.span.start)?;
         let self_ty = match self.t.res.def(owner).kind {
             DefKind::Struct | DefKind::Enum => {
+                // `Pair::<i32>::default()`: the arguments written, the rest
+                // to infer.
+                let written: Vec<Ty> = match &ty_seg.args {
+                    Some(ast::GenericArgs::AngleBracketed { args, .. }) => args
+                        .iter()
+                        .filter_map(|a| match a {
+                            ast::GenericArg::Type(t) => Some(self.lower(t)),
+                            _ => None,
+                        })
+                        .collect(),
+                    _ => Vec::new(),
+                };
                 let n = self.t.adt_generics.get(&owner).map_or(0, Vec::len);
-                let args = (0..n).map(|_| self.fresh(VarKind::General)).collect();
+                let args = (0..n)
+                    .map(|i| {
+                        written
+                            .get(i)
+                            .cloned()
+                            .unwrap_or_else(|| self.fresh(VarKind::General))
+                    })
+                    .collect();
                 Ty::Adt(owner, args)
             }
             DefKind::Primitive => {

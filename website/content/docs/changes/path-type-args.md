@@ -1,0 +1,1 @@
+- `Pair::<u8>::default()` and `<Pair<String>>::default()` keep the type's arguments with a derived `Default` (they were lost, and printing the value failed), and `Self::name()` in a trait's default method calls the type's function, as in Rust.
