@@ -7561,9 +7561,9 @@ pub mod std {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
         #[lang = "ordering"]
         pub enum Ordering {
-            Less,
-            Equal,
-            Greater,
+            Less = -1,
+            Equal = 0,
+            Greater = 1,
         }
 
         impl Ordering {

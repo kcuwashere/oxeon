@@ -62,6 +62,31 @@ Say('!')
 Some(4) None
 ```
 
+An enum whose variants hold no data converts to a number with `as`: its variant's position, counting from 0, or the number the enum gives it (`Push = 0x10`, with each variant after one more). It's handy as an index, or for a byte format:
+
+```oxeon,program
+#[derive(Clone, Copy)]
+enum Suit { Clubs, Diamonds, Hearts, Spades }
+
+#[derive(Debug, Clone, Copy)]
+enum Op { Push = 0x10, Pop, Add = 0x20 }
+
+fn main() {
+    let hand = [Suit::Hearts, Suit::Spades, Suit::Hearts];
+    let mut counts = [0; 4];
+    for s in hand {
+        counts[s as usize] += 1;
+    }
+    println!("{counts:?}");
+    println!("{} {} {}", Op::Push as u8, Op::Pop as u8, Op::Add as u8);
+}
+```
+
+```text,output
+[0, 0, 2, 1]
+16 17 32
+```
+
 ## match
 
 `match` compares a value against patterns, top to bottom, and runs the first arm that fits. Patterns can be literals, ranges, `|` alternatives, `_` (anything), bindings with `@`, and guards with `if`:

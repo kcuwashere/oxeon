@@ -217,6 +217,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 if matches!(target, Ty::FnPtr(..)) || to_dyn {
                     self.coerce(&t, &target, expr.span);
                 }
+                self.enum_cast(&t, &target, e.span);
                 target
             }
             ExprKind::Call { func, args } => {
@@ -1809,5 +1810,49 @@ impl FnCx<'_, '_> {
         }
         self.builtin_ops.push((span, op));
         Ty::Bool
+    }
+}
+
+impl FnCx<'_, '_> {
+    /// `suit as usize`: only an enum whose variants have no fields, and
+    /// only to an integer, as in Rust.
+    fn enum_cast(&mut self, from: &Ty, to: &Ty, span: Span) {
+        let Ty::Adt(d, _) = self.deep(from) else {
+            return;
+        };
+        if self.t.res.def(d).kind != DefKind::Enum {
+            return;
+        }
+        let shown = |cx: &Self| (cx.t.res.def(d).name.clone(), to.display(cx.t.res));
+        let fields = self.t.res.defs.iter().enumerate().any(|(i, v)| {
+            v.kind == DefKind::Variant
+                && v.parent == Some(d)
+                && self
+                    .t
+                    .adts
+                    .get(&DefId(i as u32))
+                    .is_some_and(|a| match &a.fields {
+                        Fields::Unit => false,
+                        Fields::Named(fs) => !fs.is_empty(),
+                        Fields::Tuple(fs) => !fs.is_empty(),
+                    })
+        });
+        if fields {
+            let (from, to) = shown(self);
+            self.diagnostics.push(
+                Diagnostic::error(format!("non-primitive cast: `{from}` as `{to}`"), span)
+                    .with_code("E0605")
+                    .with_help(
+                        "only an enum whose variants have no fields can be cast to a number",
+                    ),
+            );
+        } else if !matches!(self.deep(to), Ty::Int(_) | Ty::Infer(_) | Ty::Unknown) {
+            let (from, to) = shown(self);
+            self.diagnostics.push(
+                Diagnostic::error(format!("casting `{from}` as `{to}` is invalid"), span)
+                    .with_code("E0606")
+                    .with_help("an enum casts to an integer type"),
+            );
+        }
     }
 }

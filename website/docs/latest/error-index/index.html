@@ -51,7 +51,7 @@
       <p class="crumbs"><a href="/">Oxeon</a> / <a href="/docs/latest/">Docs</a> / Help</p>
       <h1>Error index</h1>
       <p class="doc-lede">Every error code Oxeon gives: what&rsquo;s wrong, an example, and how to fix it, as <code>oxeon explain</code> prints it.</p>
-      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#e0004">E0004</a></li><li><a href="#e0005">E0005</a></li><li><a href="#e0040">E0040</a></li><li><a href="#e0061">E0061</a></li><li><a href="#e0063">E0063</a></li><li><a href="#e0106">E0106</a></li><li><a href="#e0133">E0133</a></li><li><a href="#e0184">E0184</a></li><li><a href="#e0271">E0271</a></li><li><a href="#e0277">E0277</a></li><li><a href="#e0282">E0282</a></li><li><a href="#e0284">E0284</a></li><li><a href="#e0308">E0308</a></li><li><a href="#e0317">E0317</a></li><li><a href="#e0366">E0366</a></li><li><a href="#e0367">E0367</a></li><li><a href="#e0369">E0369</a></li><li><a href="#e0381">E0381</a></li><li><a href="#e0382">E0382</a></li><li><a href="#e0384">E0384</a></li><li><a href="#e0390">E0390</a></li><li><a href="#e0408">E0408</a></li><li><a href="#e0412">E0412</a></li><li><a href="#e0425">E0425</a></li><li><a href="#e0432">E0432</a></li><li><a href="#e0433">E0433</a></li><li><a href="#e0435">E0435</a></li><li><a href="#e0499">E0499</a></li><li><a href="#e0502">E0502</a></li><li><a href="#e0503">E0503</a></li><li><a href="#e0505">E0505</a></li><li><a href="#e0506">E0506</a></li><li><a href="#e0507">E0507</a></li><li><a href="#e0509">E0509</a></li><li><a href="#e0515">E0515</a></li><li><a href="#e0560">E0560</a></li><li><a href="#e0593">E0593</a></li><li><a href="#e0594">E0594</a></li><li><a href="#e0596">E0596</a></li><li><a href="#e0597">E0597</a></li><li><a href="#e0599">E0599</a></li><li><a href="#e0609">E0609</a></li><li><a href="#e0618">E0618</a></li><li><a href="#e0631">E0631</a></li><li><a href="#e0635">E0635</a></li><li><a href="#e0658">E0658</a></li><li><a href="#e0689">E0689</a></li><li><a href="#e0716">E0716</a></li></ul></nav>
+      <nav class="toc" aria-label="On this page"><p>On this page</p><ul><li><a href="#e0004">E0004</a></li><li><a href="#e0005">E0005</a></li><li><a href="#e0040">E0040</a></li><li><a href="#e0061">E0061</a></li><li><a href="#e0063">E0063</a></li><li><a href="#e0106">E0106</a></li><li><a href="#e0133">E0133</a></li><li><a href="#e0184">E0184</a></li><li><a href="#e0271">E0271</a></li><li><a href="#e0277">E0277</a></li><li><a href="#e0282">E0282</a></li><li><a href="#e0284">E0284</a></li><li><a href="#e0308">E0308</a></li><li><a href="#e0317">E0317</a></li><li><a href="#e0366">E0366</a></li><li><a href="#e0367">E0367</a></li><li><a href="#e0369">E0369</a></li><li><a href="#e0381">E0381</a></li><li><a href="#e0382">E0382</a></li><li><a href="#e0384">E0384</a></li><li><a href="#e0390">E0390</a></li><li><a href="#e0408">E0408</a></li><li><a href="#e0412">E0412</a></li><li><a href="#e0425">E0425</a></li><li><a href="#e0432">E0432</a></li><li><a href="#e0433">E0433</a></li><li><a href="#e0435">E0435</a></li><li><a href="#e0499">E0499</a></li><li><a href="#e0502">E0502</a></li><li><a href="#e0503">E0503</a></li><li><a href="#e0505">E0505</a></li><li><a href="#e0506">E0506</a></li><li><a href="#e0507">E0507</a></li><li><a href="#e0509">E0509</a></li><li><a href="#e0515">E0515</a></li><li><a href="#e0560">E0560</a></li><li><a href="#e0593">E0593</a></li><li><a href="#e0594">E0594</a></li><li><a href="#e0596">E0596</a></li><li><a href="#e0597">E0597</a></li><li><a href="#e0599">E0599</a></li><li><a href="#e0605">E0605</a></li><li><a href="#e0606">E0606</a></li><li><a href="#e0609">E0609</a></li><li><a href="#e0618">E0618</a></li><li><a href="#e0631">E0631</a></li><li><a href="#e0635">E0635</a></li><li><a href="#e0658">E0658</a></li><li><a href="#e0689">E0689</a></li><li><a href="#e0716">E0716</a></li></ul></nav>
       <article class="prose">
 <p>The codes are rustc&rsquo;s wherever the mistake is the same, so Rust&rsquo;s documentation and search results apply too. An error names its code (<code>error[E0308]</code>), and <code>oxeon check</code> ends by saying which codes are explained: <code>oxeon explain E0308</code> prints that one&rsquo;s text.</p>
 <h2 id="e0004">E0004</h2>
@@ -1026,6 +1026,67 @@
 <pre><code><span class="k">fn</span> <span class="f">main</span>() {
     <span class="k">let</span> s = <span class="t">String</span>::<span class="f">from</span>(<span class="s">"hi"</span>);
     <span class="f">println!</span>(<span class="s">"{}"</span>, s.<span class="f">len</span>());
+}</code></pre>
+</figure>
+<h2 id="e0605">E0605</h2>
+<p>**a cast that <code>as</code> can&rsquo;t do**</p>
+<p><code>as</code> converts between numbers, and from an enum whose variants hold no data to an integer. An enum with data in a variant has no number to give.</p>
+<figure class="code-window code-small" aria-label="Oxeon (planned, not compiled yet)"><div class="code-bar"><span class="code-file">Oxeon (planned, not compiled yet)</span></div>
+<pre><code><span class="k">enum</span> <span class="t">Shape</span> {
+    <span class="t">Dot</span>,
+    <span class="t">Line</span>(<span class="t">u32</span>),
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> s = <span class="t">Shape</span>::<span class="t">Line</span>(<span class="n">3</span>);
+    <span class="f">println!</span>(<span class="s">"{}"</span>, s <span class="k">as</span> <span class="t">u8</span>);
+}</code></pre>
+</figure>
+<p>Say which number each variant stands for with a <code>match</code>:</p>
+<figure class="code-window code-small" aria-label="Oxeon (planned, not compiled yet)"><div class="code-bar"><span class="code-file">Oxeon (planned, not compiled yet)</span></div>
+<pre><code><span class="k">enum</span> <span class="t">Shape</span> {
+    <span class="t">Dot</span>,
+    <span class="t">Line</span>(<span class="t">u32</span>),
+}
+
+<span class="k">fn</span> <span class="f">code</span>(s: &amp;<span class="t">Shape</span>) -&gt; <span class="t">u8</span> {
+    <span class="k">match</span> s {
+        <span class="t">Shape</span>::<span class="t">Dot</span> =&gt; <span class="n">0</span>,
+        <span class="t">Shape</span>::<span class="t">Line</span>(_) =&gt; <span class="n">1</span>,
+    }
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> s = <span class="t">Shape</span>::<span class="t">Line</span>(<span class="n">3</span>);
+    <span class="f">println!</span>(<span class="s">"{}"</span>, <span class="f">code</span>(&amp;s));
+}</code></pre>
+</figure>
+<h2 id="e0606">E0606</h2>
+<p>**a cast between types <code>as</code> doesn&rsquo;t convert**</p>
+<p>An enum whose variants hold no data casts to an integer type, not to a float, a <code>bool</code> or a <code>char</code>.</p>
+<figure class="code-window code-small" aria-label="Oxeon (planned, not compiled yet)"><div class="code-bar"><span class="code-file">Oxeon (planned, not compiled yet)</span></div>
+<pre><code><span class="a">#[derive(Clone, Copy)]</span>
+<span class="k">enum</span> <span class="t">Level</span> {
+    <span class="t">Low</span>,
+    <span class="t">High</span>,
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> l = <span class="t">Level</span>::<span class="t">High</span>;
+    <span class="f">println!</span>(<span class="s">"{}"</span>, l <span class="k">as</span> <span class="t">f32</span>);
+}</code></pre>
+</figure>
+<p>Cast to an integer first, then to the float:</p>
+<figure class="code-window code-small" aria-label="Oxeon (planned, not compiled yet)"><div class="code-bar"><span class="code-file">Oxeon (planned, not compiled yet)</span></div>
+<pre><code><span class="a">#[derive(Clone, Copy)]</span>
+<span class="k">enum</span> <span class="t">Level</span> {
+    <span class="t">Low</span>,
+    <span class="t">High</span>,
+}
+
+<span class="k">fn</span> <span class="f">main</span>() {
+    <span class="k">let</span> l = <span class="t">Level</span>::<span class="t">High</span>;
+    <span class="f">println!</span>(<span class="s">"{}"</span>, l <span class="k">as</span> <span class="t">u8</span> <span class="k">as</span> <span class="t">f32</span>);
 }</code></pre>
 </figure>
 <h2 id="e0609">E0609</h2>

@@ -1038,6 +1038,8 @@ Config { name: "base", retries: 0, verbose: true }
 
 Variants can be plain, tuple-like or struct-like. A `match` must cover every value, as in Rust: one that leaves a case out is an error (E0004) naming what's missing, and so is a `let` whose pattern might not match (E0005). Arms with guards don't count, and floats, strings and `usize` need a `_` arm.
 
+An enum whose variants hold no data casts to an integer type with `as` (`suit as usize`): its variant's index, or the value it sets (`enum Op { Push = 0x10, Pop, Add = 0x20 }`, `Pop` being `0x11`). Values can be negative or constants (`Low = -1`, `Big = 1 << 20`, `First = BASE as isize`), and `std::cmp::Ordering`'s are `-1`, `0` and `1`, as in Rust. Casting an enum with fields is an error (E0605), as is casting one to a float (E0606).
+
 ```rust
 enum Shape {
     Circle(f32),
@@ -3774,6 +3776,79 @@ fn main() {
 }
 ```
 
+### E0605
+
+**a cast that `as` can't do**
+
+`as` converts between numbers, and from an enum whose variants hold no data to an integer. An enum with data in a variant has no number to give.
+
+```rust
+enum Shape {
+    Dot,
+    Line(u32),
+}
+
+fn main() {
+    let s = Shape::Line(3);
+    println!("{}", s as u8);
+}
+```
+
+Say which number each variant stands for with a `match`:
+
+```rust
+enum Shape {
+    Dot,
+    Line(u32),
+}
+
+fn code(s: &Shape) -> u8 {
+    match s {
+        Shape::Dot => 0,
+        Shape::Line(_) => 1,
+    }
+}
+
+fn main() {
+    let s = Shape::Line(3);
+    println!("{}", code(&s));
+}
+```
+
+### E0606
+
+**a cast between types `as` doesn't convert**
+
+An enum whose variants hold no data casts to an integer type, not to a float, a `bool` or a `char`.
+
+```rust
+#[derive(Clone, Copy)]
+enum Level {
+    Low,
+    High,
+}
+
+fn main() {
+    let l = Level::High;
+    println!("{}", l as f32);
+}
+```
+
+Cast to an integer first, then to the float:
+
+```rust
+#[derive(Clone, Copy)]
+enum Level {
+    Low,
+    High,
+}
+
+fn main() {
+    let l = Level::High;
+    println!("{}", l as u8 as f32);
+}
+```
+
 ### E0609
 
 **no field with that name**
@@ -4328,6 +4403,7 @@ Merged, not yet released:
 - `Box` implements `Deref` and `DerefMut` for generic code (`T: Deref<Target = N>` with `T = Box<N>`), and a trait's method on a boxed `Self` gets the box, not what's in it.
 - Arrays of any length are `IntoIterator`s, by value and by reference, as in Rust: arrays of arrays can be flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`), and `flat_map` can give arrays (`.flat_map(|x| [x, x * 10])`). An array type's length can be left to infer in a `let` (`let a: [i32; _] = [1, 2, 3];`).
 - `flatten` and `flat_map` go backwards, as in Rust: `.rev()`, `next_back()`, and both ends at once (`grid.iter().flatten().rev()`, `(1..4).flat_map(|x| vec![x, x * 10]).rev()`).
+- Enums whose variants hold no data cast to numbers with `as` (`suit as usize`), as in Rust: the variant's index, or the value the enum sets (`enum Op { Push = 0x10, Pop, Add = 0x20 }`), negative values and constants included. `std::cmp::Ordering` casts to `-1`, `0` and `1`. Casting an enum with fields (E0605) or to a float (E0606) is an error. Constants can use `<<`, `>>`, `&`, `|` and `^`.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
@@ -5848,6 +5924,31 @@ Move { x: 2, y: -1 }
 Wait
 Say('!')
 Some(4) None
+```
+
+An enum whose variants hold no data converts to a number with `as`: its variant's position, counting from 0, or the number the enum gives it (`Push = 0x10`, with each variant after one more). It's handy as an index, or for a byte format:
+
+```rust
+#[derive(Clone, Copy)]
+enum Suit { Clubs, Diamonds, Hearts, Spades }
+
+#[derive(Debug, Clone, Copy)]
+enum Op { Push = 0x10, Pop, Add = 0x20 }
+
+fn main() {
+    let hand = [Suit::Hearts, Suit::Spades, Suit::Hearts];
+    let mut counts = [0; 4];
+    for s in hand {
+        counts[s as usize] += 1;
+    }
+    println!("{counts:?}");
+    println!("{} {} {}", Op::Push as u8, Op::Pop as u8, Op::Add as u8);
+}
+```
+
+```text
+[0, 0, 2, 1]
+16 17 32
 ```
 
 ### match

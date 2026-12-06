@@ -1,7 +1,8 @@
 //! Mistakes that are errors, as in Rust: an unknown method on the
 //! library's types, calling what isn't a function (E0618), a literal out
 //! of its type's range (`overflowing_literals`), and an `if` without `else`
-//! used as a value (E0317).
+//! used as a value (E0317), and casting an enum with fields (E0605) or
+//! to a float (E0606).
 
 fn errors(src: &str) -> Vec<String> {
     match oxeon_compiler::compile(src) {
@@ -52,5 +53,18 @@ fn an_if_without_else_used_as_a_value() {
     assert_eq!(
         errors("fn main() { if true { 1 } let y = 2; }\n"),
         ["mismatched types: expected `()`, found `{integer}`"]
+    );
+}
+
+#[test]
+fn enum_casts_need_fieldless_enums_and_integers() {
+    assert_eq!(
+        errors(
+            "enum Shape { Dot, Line(u32) }\nenum Dir { N, S }\nfn main() { let s = Shape::Dot; let d = Dir::N; println!(\"{} {}\", s as u8, d as f32); }\n"
+        ),
+        [
+            "non-primitive cast: `Shape` as `u8`",
+            "casting `Dir` as `f32` is invalid"
+        ]
     );
 }

@@ -57,6 +57,8 @@ Config { name: "base", retries: 0, verbose: true }
 
 Variants can be plain, tuple-like or struct-like. A `match` must cover every value, as in Rust: one that leaves a case out is an error (E0004) naming what's missing, and so is a `let` whose pattern might not match (E0005). Arms with guards don't count, and floats, strings and `usize` need a `_` arm.
 
+An enum whose variants hold no data casts to an integer type with `as` (`suit as usize`): its variant's index, or the value it sets (`enum Op { Push = 0x10, Pop, Add = 0x20 }`, `Pop` being `0x11`). Values can be negative or constants (`Low = -1`, `Big = 1 << 20`, `First = BASE as isize`), and `std::cmp::Ordering`'s are `-1`, `0` and `1`, as in Rust. Casting an enum with fields is an error (E0605), as is casting one to a float (E0606).
+
 ```oxeon
 enum Shape {
     Circle(f32),
