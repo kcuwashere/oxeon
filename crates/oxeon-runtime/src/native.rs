@@ -363,7 +363,14 @@ impl Runtime {
         #[cfg(feature = "wasi")]
         if let Some(ty) = &shared_memory {
             let page = 65536u64;
-            let limit = (self.config.max_memory_bytes as u64 / page).max(ty.minimum());
+            let limit = self.config.max_memory_bytes as u64 / page;
+            if ty.minimum() > limit {
+                return Err(RuntimeError::Instantiate(format!(
+                    "the module's memory starts at {} bytes, more than the limit of {}",
+                    ty.minimum() * page,
+                    self.config.max_memory_bytes
+                )));
+            }
             let maximum = ty.maximum().map_or(limit, |m| m.min(limit));
             let memory = wasmtime::SharedMemory::new(
                 &self.engine,

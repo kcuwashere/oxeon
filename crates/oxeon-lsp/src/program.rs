@@ -51,6 +51,9 @@ impl Files for Overlay<'_> {
             .cloned()
             .or_else(|| std::fs::read_to_string(path).ok())
     }
+    fn real_path(&self, path: &Path) -> Option<PathBuf> {
+        std::fs::canonicalize(path).ok()
+    }
 }
 
 /// The program the document at `path` (with `text`) is part of, if any.
@@ -109,6 +112,7 @@ fn in_package(path: &Path, files: &Overlay) -> Option<View> {
             .map(|s| sources::Crate {
                 name: s.name,
                 root: s.root,
+                dir: s.dir,
                 deps: s.deps,
             })
             .collect();

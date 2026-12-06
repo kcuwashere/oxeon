@@ -217,6 +217,110 @@ fn files_are_included() {
     assert_eq!(&file.text[d.span.range()], "include_str!(\"missing.txt\")");
 }
 
+/// `include_str!` and `include_bytes!` read only files in their crate's
+/// package folder: a dependency can't read the program's files, or the
+/// user's (`../../..` from where it's checked out), and an absolute path
+/// is refused. A file in its own package, out of `src`, is fine.
+#[test]
+fn included_files_stay_in_their_package() {
+    let fs = mem(&[
+        (
+            "app/src/main.ox",
+            "pub fn answer() -> i32 {\n    util::size() + include_str!(\"../notes.txt\").len() as i32\n}\n",
+        ),
+        ("app/notes.txt", "12345"),
+        (
+            "util/src/lib.ox",
+            "pub fn size() -> i32 {\n    include_str!(\"../data/x.txt\").len() as i32 * 10\n}\n",
+        ),
+        ("util/data/x.txt", "abc"),
+        ("secret.txt", "secret"),
+    ]);
+    let mut app = Crate::new("app", "app/src/main.ox");
+    app.deps = vec![("util".into(), 1)];
+    let util = Crate::new("util", "util/src/lib.ox");
+    let program = load(&[app.clone(), util], &fs);
+    assert_eq!(run(&program, "answer"), 30 + 5);
+
+    for (path, bytes) in [
+        ("../../secret.txt", false),
+        ("../../app/notes.txt", true),
+        ("/secret.txt", false),
+    ] {
+        let macro_name = if bytes {
+            "include_bytes"
+        } else {
+            "include_str"
+        };
+        let fs = mem(&[
+            (
+                "app/src/main.ox",
+                "pub fn answer() -> i32 {\n    util::size()\n}\n",
+            ),
+            ("app/notes.txt", "12345"),
+            (
+                "util/src/lib.ox",
+                &format!(
+                    "pub fn size() -> i32 {{\n    {macro_name}!(\"{path}\").len() as i32\n}}\n"
+                ),
+            ),
+            ("secret.txt", "secret"),
+            ("/secret.txt", "secret"),
+        ]);
+        let util = Crate::new("util", "util/src/lib.ox");
+        let program = load(&[app.clone(), util], &fs);
+        let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
+            panic!("`{path}` was included");
+        };
+        let (_, d) = program.map.locate(&errors[0]);
+        assert!(
+            d.message.starts_with(&format!(
+                "`{macro_name}!` reads only files in its package's folder"
+            )),
+            "{path}: {}",
+            d.message
+        );
+    }
+}
+
+/// On disk, a link in the package to a file outside it is refused too.
+#[cfg(unix)]
+#[test]
+fn included_files_are_not_reached_through_links() {
+    let root = std::env::temp_dir().join(format!("oxeon-include-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join("pkg/src")).unwrap();
+    std::fs::write(root.join("secret.txt"), "secret").unwrap();
+    std::fs::write(root.join("pkg/inside.txt"), "ok").unwrap();
+    std::os::unix::fs::symlink("../secret.txt", root.join("pkg/leak.txt")).unwrap();
+    std::os::unix::fs::symlink("inside.txt", root.join("pkg/also.txt")).unwrap();
+    let main = root.join("pkg/src/main.ox");
+    std::fs::write(
+        &main,
+        "pub fn answer() -> i32 {\n    include_str!(\"../also.txt\").len() as i32\n}\n",
+    )
+    .unwrap();
+    let program = load(&[Crate::new("pkg", &main)], &oxeon_compiler::sources::Disk);
+    assert_eq!(run(&program, "answer"), 2);
+    std::fs::write(
+        &main,
+        "pub fn answer() -> i32 {\n    include_str!(\"../leak.txt\").len() as i32\n}\n",
+    )
+    .unwrap();
+    let program = load(&[Crate::new("pkg", &main)], &oxeon_compiler::sources::Disk);
+    let Err(errors) = oxeon_compiler::compile_program(&program, "") else {
+        panic!("a link to outside the package was included");
+    };
+    let (_, d) = program.map.locate(&errors[0]);
+    assert!(
+        d.message
+            .contains("reads only files in its package's folder"),
+        "{}",
+        d.message
+    );
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn errors_point_into_their_file() {
     let fs = mem(&[

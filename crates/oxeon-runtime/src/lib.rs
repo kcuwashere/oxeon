@@ -1400,4 +1400,31 @@ mod tests {
         };
         assert!(check_wasi(["clock_time_get"], Some(&clock)).is_ok());
     }
+
+    /// A program whose threads share its memory gets no more than the
+    /// memory limit, even when the module says its memory starts larger.
+    #[cfg(all(feature = "wasi", not(target_arch = "wasm32")))]
+    #[test]
+    fn shared_memory_starts_within_the_limit() {
+        let rt = Runtime::new(RuntimeConfig {
+            max_memory_bytes: 4 * 65536,
+            ..RuntimeConfig::default()
+        })
+        .unwrap();
+        let grants = OsGrants::default();
+        let shared = |pages: u32| {
+            let wat = format!(
+                "(module (import \"env\" \"memory\" (memory {pages} 1000 shared)) \
+                 (global $fuel (export \"oxeon_fuel\") (mut i64) (i64.const 0)) \
+                 (func (export \"oxeon_init\")))"
+            );
+            let module = rt.load_program(wat.as_bytes(), &grants).unwrap();
+            rt.instantiate_program(&module, &grants)
+        };
+        assert!(shared(2).is_ok());
+        let Err(err) = shared(100) else {
+            panic!("a memory of 100 pages was made");
+        };
+        assert!(err.to_string().contains("more than the limit"), "{err}");
+    }
 }

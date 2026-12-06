@@ -512,7 +512,13 @@ fn oxeon() -> ExitCode {
                     // `[sandbox]`'s directories are from its file's folder; the
                     // options' from here.
                     let base = program_base(file, &sandbox);
-                    let os = grants.os_grants(&name, &program_args, &base);
+                    let os = match grants.os_grants(&name, &program_args, &base) {
+                        Ok(os) => os,
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
                     match run(
                         &compiled,
                         function,
@@ -1017,7 +1023,13 @@ fn test_command(
     let name = file
         .file_stem()
         .map_or_else(String::new, |s| s.to_string_lossy().into_owned());
-    let os = grants.os_grants(&name, &[], &program_base(&file, sandbox));
+    let os = match grants.os_grants(&name, &[], &program_base(&file, sandbox)) {
+        Ok(os) => os,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     match test::run(
         &project::shown(&file),
         &compiled,
@@ -1176,7 +1188,25 @@ fn find_config(file: &std::path::Path) -> Option<PathBuf> {
     start
         .ancestors()
         .skip(1)
-        .find_map(|d| oxeon_package::manifest_in(d).ok().flatten())
+        .filter_map(|d| oxeon_package::manifest_in(d).ok().flatten())
+        .find(|m| same_owner(m, &start))
+}
+
+/// Whether `a` and `b` belong to the same user: an `Oxeon.toml` someone
+/// else put in a folder above (`/tmp/Oxeon.toml`) doesn't grant a file
+/// anything.
+#[cfg(unix)]
+fn same_owner(a: &std::path::Path, b: &std::path::Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(a), Ok(b)) => a.uid() == b.uid(),
+        _ => false,
+    }
+}
+
+#[cfg(not(unix))]
+fn same_owner(_: &std::path::Path, _: &std::path::Path) -> bool {
+    true
 }
 
 /// The sandbox `oxeon run` uses for `file`, and where its settings came from.
@@ -1198,12 +1228,9 @@ fn sandbox_config(
     sandbox_from(&from_file, path.as_deref(), args)
 }
 
-/// Where a file's `fs` grants are found from: its `Oxeon.toml`'s folder,
-/// or here.
+/// Where a file's `[sandbox]` `fs` grants are found from: its
+/// `Oxeon.toml`'s folder, or here. (The options' are always from here.)
 fn program_base(file: &std::path::Path, args: &SandboxArgs) -> PathBuf {
-    if !args.fs_read.is_empty() || !args.fs_write.is_empty() {
-        return PathBuf::from(".");
-    }
     args.config
         .clone()
         .or_else(|| find_config(file))
@@ -1335,9 +1362,6 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
     env.extend(args.env.iter().cloned());
     env.dedup();
     let fs = table.fs.clone().unwrap_or_default();
-    let (mut fs_read, mut fs_write) = (fs.read, fs.write);
-    fs_read.extend(args.fs_read.iter().cloned());
-    fs_write.extend(args.fs_write.iter().cloned());
     let net = table.net.clone().unwrap_or_default();
     let mut net_connect = net.connect;
     net_connect.extend(args.net_connect.iter().cloned());
@@ -1348,8 +1372,10 @@ pub(crate) fn grants_from(table: &oxeon_package::Sandbox, args: &SandboxArgs) ->
     ProgramGrants {
         os,
         env,
-        fs_read,
-        fs_write,
+        fs_read: fs.read,
+        fs_write: fs.write,
+        fs_read_here: args.fs_read.clone(),
+        fs_write_here: args.fs_write.clone(),
         net_connect,
         net_listen,
         threads: args.threads.or(table.threads).unwrap_or(0),
@@ -1393,5 +1419,34 @@ fn fuel_text(fuel: u64) -> String {
         "unlimited".to_owned()
     } else {
         fuel.to_string()
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// An `Oxeon.toml` above a file counts only if its owner is the file's:
+    /// a file of root's (`/etc/passwd`) isn't the same user's as one the
+    /// tests make, when they don't run as root.
+    #[test]
+    fn manifests_above_need_the_same_owner() {
+        let dir = std::env::temp_dir().join(format!("oxeon-owner-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("sub")).unwrap();
+        std::fs::write(dir.join("Oxeon.toml"), "[sandbox]\nenv = [\"HOME\"]\n").unwrap();
+        std::fs::write(dir.join("sub/a.ox"), "fn main() {}\n").unwrap();
+        let file = dir.join("sub/a.ox");
+        assert!(same_owner(&dir.join("Oxeon.toml"), &file));
+        let found = find_config(&file).expect("the manifest above");
+        assert_eq!(
+            oxeon_package::canonical(&found).unwrap(),
+            oxeon_package::canonical(dir.join("Oxeon.toml")).unwrap()
+        );
+        use std::os::unix::fs::MetadataExt;
+        let mine = std::fs::metadata(&file).unwrap().uid();
+        if mine != 0 {
+            assert!(!same_owner(std::path::Path::new("/etc/passwd"), &file));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

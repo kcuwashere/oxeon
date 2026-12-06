@@ -244,6 +244,7 @@ fn load(project: &Project, index: usize, target: Target) -> Result<Program, Exit
         .map(|s| sources::Crate {
             name: s.name,
             root: s.root,
+            dir: s.dir,
             deps: s.deps,
         })
         .collect();
@@ -522,7 +523,13 @@ pub fn run(
     let base = manifest_path
         .parent()
         .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
-    let mut os = grants.os_grants(&project.packages[index].name, program_args, &base);
+    let mut os = match grants.os_grants(&project.packages[index].name, program_args, &base) {
+        Ok(os) => os,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
     // Its bundled files, as the executable will have them.
     let _bundle = match bundled(&project, index, &mut os) {
         Ok(b) => b,
@@ -688,7 +695,13 @@ pub fn test(
             let base = manifest_path
                 .parent()
                 .map_or_else(|| std::path::PathBuf::from("."), |p| p.to_path_buf());
-            let mut os = crate::grants_from(table, sandbox).os_grants(&p.name, &[], &base);
+            let mut os = match crate::grants_from(table, sandbox).os_grants(&p.name, &[], &base) {
+                Ok(os) => os,
+                Err(message) => {
+                    eprintln!("error: {message}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let _bundle = match bundled(&project, index, &mut os) {
                 Ok(b) => b,
                 Err(message) => {
