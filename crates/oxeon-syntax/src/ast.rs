@@ -677,6 +677,13 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// `_` as an array type's length (`[T; _]`), which is inferred.
+    pub fn is_inferred_len(&self) -> bool {
+        matches!(&self.kind, ExprKind::Path(p) if p.qself.is_none() && p.segments.len() == 1 && p.segments[0].ident.name == "_")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     Lit(Lit),

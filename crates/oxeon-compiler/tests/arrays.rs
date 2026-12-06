@@ -491,3 +491,58 @@ fn array_from_fn_needs_its_length() {
     .collect();
     assert_eq!(errors, ["type annotations needed for `[_; _]`"]);
 }
+
+/// Arrays as `IntoIterator` by value and by reference, of any length:
+/// `.flatten()` over arrays of arrays and `.flat_map` to arrays. Elements
+/// moved out are dropped once, by whoever has them.
+#[test]
+fn arrays_flattened() {
+    let out = run(r#"
+struct Noisy(u32);
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn total<I: IntoIterator<Item = u32>>(i: I) -> u32 { i.into_iter().sum() }
+pub fn main() {
+    let v: Vec<i32> = [[1, 2], [3, 4]].into_iter().flatten().collect();
+    println!("{:?}", v);
+    let grid = [[1u8, 2, 3], [4, 5, 6]];
+    let s: u32 = grid.iter().flatten().map(|&x| x as u32).sum();
+    println!("{}", s);
+    let w: Vec<i32> = vec![[1, 2], [3, 4]].into_iter().flatten().collect();
+    let f: Vec<i32> = vec![1, 2].into_iter().flat_map(|x| [x, x * 10]).collect();
+    println!("{:?} {:?}", w, f);
+    let mut g = [[1, 2], [3, 4]];
+    for x in g.iter_mut().flatten() { *x *= 10; }
+    println!("{:?}", g);
+    println!("{}", total([[1u32, 2], [3, 4]].into_iter().flatten()));
+    let empty: Vec<u8> = [[0u8; 0]; 3].into_iter().flatten().collect();
+    let units: Vec<()> = [[(), ()], [(), ()]].into_iter().flatten().collect();
+    println!("{:?} {}", empty, units.len());
+    let noisy = [[Noisy(1), Noisy(2)], [Noisy(3), Noisy(4)]];
+    let kept: Vec<Noisy> = noisy.into_iter().flatten().take(3).collect();
+    println!("kept {}", kept.len());
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 2, 3, 4]\n21\n[1, 2, 3, 4] [1, 10, 2, 20]\n[[10, 20], [30, 40]]\n10\n[] 4\n\
+         drop 4\nkept 3\ndrop 1\ndrop 2\ndrop 3\n"
+    );
+}
+
+/// `[T; _]` in a `let`'s type: the length is the value's.
+#[test]
+fn array_length_inferred() {
+    let out = run(r#"
+pub fn main() {
+    let a: [i32; _] = [1, 2, 3];
+    let g: [[u8; _]; _] = [[1, 2], [3, 4], [5, 6]];
+    let v: Vec<[u8; _]> = vec![[7, 8, 9]];
+    let r: &[char; _] = &['x', 'y'];
+    println!("{:?} {} {:?} {} {:?} {}", a, a.len(), g, g.len(), v, r.len());
+}
+"#);
+    assert_eq!(
+        out,
+        "[1, 2, 3] 3 [[1, 2], [3, 4], [5, 6]] 3 [[7, 8, 9]] 2\n"
+    );
+}

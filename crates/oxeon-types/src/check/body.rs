@@ -516,7 +516,7 @@ impl<'t, 'a> FnCx<'t, 'a> {
             let last = i + 1 == block.stmts.len();
             match &stmt.kind {
                 StmtKind::Let(l) => {
-                    let declared = match &l.ty {
+                    let mut declared = match &l.ty {
                         Some(t) => self.lower(t),
                         None => self.fresh(VarKind::General),
                     };
@@ -529,6 +529,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                                 .map(|t| (t.span, "expected due to this".to_owned()));
                         self.coerce(&t, &declared, init.span);
                         self.cause = None;
+                        // `let a: [i32; _] = [1, 2, 3];`: the length the
+                        // value has.
+                        if l.ty.is_some() {
+                            declared =
+                                super::fill_array_lengths(&self.deep(&declared), &self.deep(&t));
+                        }
                         // `let v: Vec<_> = it.collect();`: the annotation
                         // decides the call's result now, and its bounds
                         // what's in it (`FromIterator<Item>`), before the

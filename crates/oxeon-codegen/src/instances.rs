@@ -383,6 +383,26 @@ impl Instances<'_> {
                         .map(|g| map.get(g).cloned().unwrap_or(Ty::Unknown))
                         .collect();
                     impl_args.extend(args.iter().skip(1 + n).cloned());
+                    // An impl for arrays of any length (`impl<T>
+                    // IntoIterator for [T; _]`), which can't be compiled
+                    // without the length: the library's `__array_<method>`
+                    // (`__array_ref_<method>` for `&[T; _]`, `_mut_` for
+                    // `&mut`), given the array's type first.
+                    let (kind, array) = match (&imp.self_ty, self_ty) {
+                        (Ty::Ref(m, _), Ty::Ref(_, a)) => (if *m { "mut_" } else { "ref_" }, &**a),
+                        (_, a) => ("", a),
+                    };
+                    let impl_array = match &imp.self_ty {
+                        Ty::Ref(_, a) => &**a,
+                        a => a,
+                    };
+                    if let Ty::Array(_, len) = impl_array
+                        && *len == oxeon_types::check::ARRAY_LEN_UNKNOWN
+                        && let Some(f) = self.array_impl_fn(&format!("{kind}{}", d.name))
+                    {
+                        impl_args.insert(0, array.clone());
+                        return (f, impl_args);
+                    }
                     return (*m, impl_args);
                 }
                 // The impl doesn't override it: the trait's default.
@@ -432,6 +452,22 @@ impl Instances<'_> {
             }
             None => (def, args.to_vec()),
         }
+    }
+
+    /// The library's `__array_<method>`, which a method of an impl for
+    /// arrays of any length calls instead.
+    fn array_impl_fn(&self, method: &str) -> Option<DefId> {
+        let name = format!("__array_{method}");
+        self.res
+            .defs
+            .iter()
+            .position(|d| {
+                d.kind == DefKind::Function
+                    && d.parent
+                        .is_none_or(|p| self.res.def(p).kind == DefKind::Module)
+                    && d.name == name
+            })
+            .map(|i| DefId(i as u32))
     }
 
     /// The function index to call for `def` with `args`, called at `at`
