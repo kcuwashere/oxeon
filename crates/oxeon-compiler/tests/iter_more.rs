@@ -467,3 +467,116 @@ fn main() {
 "#);
     assert_eq!(out, "6 9 ab\n1-2-3 x-y 5\n");
 }
+
+/// `try_fold` and `try_for_each`, stopping at the first `None` or `Err`
+/// (with `?` in the closure), the iterator left where it stopped.
+#[test]
+fn try_fold_and_try_for_each() {
+    let out = run(r#"
+fn parse_all(items: &[&str]) -> Result<i64, std::num::ParseIntError> {
+    items.iter().try_fold(0i64, |acc, s| Ok(acc + s.parse::<i64>()?))
+}
+
+fn main() {
+    let small = (1..=10u32).try_fold(0u32, |a, n| a.checked_add(n));
+    let big = (1..=25u64).try_fold(1u64, |a, n| a.checked_mul(n));
+    println!("{small:?} {big:?}");
+    println!("{:?} {:?}", parse_all(&["1", "2", "39"]), parse_all(&["1", "x"]).is_err());
+    let mut seen = Vec::new();
+    let r: Result<(), String> = [3, 5, 8, 2].iter().try_for_each(|&x| {
+        if x > 6 { return Err(format!("too big: {x}")); }
+        seen.push(x);
+        Ok(())
+    });
+    println!("{r:?} {seen:?}");
+    let mut it = 1..=6;
+    let first_even = it.try_for_each(|x| if x % 2 == 0 { None } else { Some(()) });
+    println!("{first_even:?} {:?}", it.next());
+}
+"#);
+    assert_eq!(
+        out,
+        "Some(55) None\nOk(42) true\nErr(\"too big: 8\") [3, 5]\nNone Some(3)\n"
+    );
+}
+
+/// Algorithms as in Rust: BFS over a grid with a `VecDeque` made
+/// `from` an array, dynamic programming over `Vec<Vec<_>>`, recursion
+/// memoized by tuples, bit sets, `f64`'s `hypot`, `atan2` and `total_cmp`,
+/// `try_fold` with `checked_mul`, and iterator chains.
+#[test]
+fn algorithms_as_in_rust() {
+    let out = run(r##"
+use std::collections::{HashMap, HashSet, VecDeque};
+
+fn bfs(grid: &[Vec<char>], start: (usize, usize), goal: (usize, usize)) -> Option<usize> {
+    let (h, w) = (grid.len(), grid[0].len());
+    let mut dist = vec![vec![usize::MAX; w]; h];
+    let mut q = VecDeque::from([start]);
+    dist[start.0][start.1] = 0;
+    while let Some((r, c)) = q.pop_front() {
+        if (r, c) == goal { return Some(dist[r][c]); }
+        for (dr, dc) in [(0i32, 1i32), (1, 0), (0, -1), (-1, 0)] {
+            let (nr, nc) = (r as i32 + dr, c as i32 + dc);
+            if nr < 0 || nc < 0 || nr >= h as i32 || nc >= w as i32 { continue; }
+            let (nr, nc) = (nr as usize, nc as usize);
+            if grid[nr][nc] == '#' || dist[nr][nc] != usize::MAX { continue; }
+            dist[nr][nc] = dist[r][c] + 1;
+            q.push_back((nr, nc));
+        }
+    }
+    None
+}
+
+fn lcs(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            dp[i][j] = if a[i - 1] == b[j - 1] { dp[i - 1][j - 1] + 1 } else { dp[i - 1][j].max(dp[i][j - 1]) };
+        }
+    }
+    dp[a.len()][b.len()]
+}
+
+fn paths(r: i32, c: i32, memo: &mut HashMap<(i32, i32), u64>) -> u64 {
+    if r == 0 || c == 0 { return 1; }
+    if let Some(&v) = memo.get(&(r, c)) { return v; }
+    let v = paths(r - 1, c, memo) + paths(r, c - 1, memo);
+    memo.insert((r, c), v);
+    v
+}
+
+fn main() {
+    let maze = ["..#....", ".##.##.", "...#...", "#.....#"];
+    let grid: Vec<Vec<char>> = maze.iter().map(|r| r.chars().collect()).collect();
+    println!("{:?} {:?}", bfs(&grid, (0, 0), (3, 5)), bfs(&grid, (0, 0), (0, 3)));
+    println!("{} {}", lcs("AGGTAB", "GXTXAYB"), lcs("kitten", "sitting"));
+    let mut memo = HashMap::new();
+    println!("{} {}", paths(16, 16, &mut memo), memo.len());
+    let mut bits: u64 = 0;
+    for i in [1, 5, 9, 63] { bits |= 1 << i; }
+    println!("{} {} {:b}", bits.count_ones(), bits.trailing_zeros(), bits >> 59);
+    let mut pts = vec![(1.0f64, 2.0f64), (-3.0, 0.5), (0.0, -1.0)];
+    pts.sort_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)));
+    let angles: Vec<String> = pts.iter().map(|(x, y)| format!("{:.3}", y.atan2(*x))).collect();
+    println!("{pts:?} {angles:?} {:.4}", 2f64.sqrt().powi(3));
+    let fact = (1..=25u64).try_fold(1u64, |acc, n| acc.checked_mul(n));
+    let fact20 = (1..=20u64).product::<u64>();
+    println!("{fact:?} {fact20} {:?}", 200u8.checked_add(100).map(|v| v * 2));
+    let v: Vec<i32> = (1..=12).collect();
+    let mid: Vec<i32> = v.iter().copied().skip_while(|&x| x < 4).take_while(|&x| x < 9).collect();
+    let pairs: Vec<(i32, i32)> = v.iter().rev().zip(v.iter()).map(|(a, b)| (*a, *b)).take(3).collect();
+    let uniq: HashSet<i32> = v.iter().map(|x| x % 4).collect();
+    let mut uniq: Vec<_> = uniq.into_iter().collect();
+    uniq.sort();
+    println!("{mid:?} {pairs:?} {uniq:?} {:?}", v.chunks(5).map(|c| c.len()).collect::<Vec<_>>());
+    let primes: Vec<u32> = (2..60).filter(|n| (2..*n).take_while(|d| d * d <= *n).all(|d| n % d != 0)).collect();
+    println!("{} {:?}", primes.len(), primes.last());
+}
+"##);
+    assert_eq!(
+        out,
+        "Some(8) Some(15)\n4 4\n601080390 256\n4 1 10000\n[(0.0, -1.0), (1.0, 2.0), (-3.0, 0.5)] [\"-1.571\", \"1.107\", \"2.976\"] 2.8284\nNone 2432902008176640000 None\n[4, 5, 6, 7, 8] [(12, 1), (11, 2), (10, 3)] [0, 1, 2, 3] [5, 5, 2]\n17 Some(59)\n"
+    );
+}
