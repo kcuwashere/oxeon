@@ -965,3 +965,120 @@ fn main() {
 "#);
     assert_eq!(out, "[2, 8] [1, 2] 1\n");
 }
+
+/// Generic data structures as in Rust: a binary search tree of
+/// `Option<Box<Node<T>>>` (inserted through `&mut` links, iterated in order
+/// by a stack of `as_deref()`s), an LRU cache, a generic matrix multiplied
+/// by reference, and a recursive list.
+#[test]
+fn generic_data_structures() {
+    let out = run(r#"
+use std::collections::{HashMap, VecDeque};
+use std::fmt::Debug;
+use std::ops::{Add, Mul};
+
+#[derive(Debug)]
+struct Node<T> { val: T, left: Option<Box<Node<T>>>, right: Option<Box<Node<T>>> }
+
+#[derive(Debug, Default)]
+struct Tree<T> { root: Option<Box<Node<T>>>, len: usize }
+
+impl<T: Ord + Debug> Tree<T> {
+    fn insert(&mut self, val: T) -> bool {
+        let mut cur = &mut self.root;
+        while let Some(node) = cur {
+            if val == node.val { return false; }
+            cur = if val < node.val { &mut node.left } else { &mut node.right };
+        }
+        *cur = Some(Box::new(Node { val, left: None, right: None }));
+        self.len += 1;
+        true
+    }
+    fn depth(node: &Option<Box<Node<T>>>) -> usize {
+        match node { None => 0, Some(n) => 1 + Self::depth(&n.left).max(Self::depth(&n.right)) }
+    }
+    fn iter(&self) -> TreeIter<'_, T> {
+        let mut it = TreeIter { stack: Vec::new() };
+        it.push_left(self.root.as_deref());
+        it
+    }
+}
+
+struct TreeIter<'a, T> { stack: Vec<&'a Node<T>> }
+impl<'a, T> TreeIter<'a, T> {
+    fn push_left(&mut self, mut node: Option<&'a Node<T>>) {
+        while let Some(n) = node { self.stack.push(n); node = n.left.as_deref(); }
+    }
+}
+impl<'a, T> Iterator for TreeIter<'a, T> {
+    type Item = &'a T;
+    fn next(&mut self) -> Option<&'a T> {
+        let n = self.stack.pop()?;
+        self.push_left(n.right.as_deref());
+        Some(&n.val)
+    }
+}
+
+struct Lru<K, V> { cap: usize, map: HashMap<K, V>, order: VecDeque<K> }
+impl<K: std::hash::Hash + Eq + Clone, V> Lru<K, V> {
+    fn new(cap: usize) -> Self { Lru { cap, map: HashMap::new(), order: VecDeque::new() } }
+    fn get(&mut self, k: &K) -> Option<&V> {
+        if self.map.contains_key(k) {
+            self.order.retain(|x| x != k);
+            self.order.push_back(k.clone());
+        }
+        self.map.get(k)
+    }
+    fn put(&mut self, k: K, v: V) {
+        if self.map.len() >= self.cap && !self.map.contains_key(&k) {
+            if let Some(old) = self.order.pop_front() { self.map.remove(&old); }
+        }
+        self.order.retain(|x| x != &k);
+        self.order.push_back(k.clone());
+        self.map.insert(k, v);
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Mat<T> { n: usize, d: Vec<T> }
+impl<T: Copy + Default + Add<Output = T> + Mul<Output = T>> Mul for &Mat<T> {
+    type Output = Mat<T>;
+    fn mul(self, o: &Mat<T>) -> Mat<T> {
+        let n = self.n;
+        let mut d = vec![T::default(); n * n];
+        for i in 0..n { for j in 0..n { for k in 0..n { d[i * n + j] = d[i * n + j] + self.d[i * n + k] * o.d[k * n + j]; } } }
+        Mat { n, d }
+    }
+}
+
+enum List { Cons(i32, Box<List>), Nil }
+fn sum_list(l: &List) -> i32 { match l { List::Cons(v, rest) => v + sum_list(rest), List::Nil => 0 } }
+
+fn main() {
+    let mut t: Tree<i32> = Tree::default();
+    for v in [5, 3, 8, 1, 4, 7, 9, 3] { t.insert(v); }
+    println!("{} {} {:?}", t.len, Tree::depth(&t.root), t.iter().collect::<Vec<_>>());
+    let mut words: Tree<String> = Tree { root: None, len: 0 };
+    for w in "the quick brown fox".split(' ') { words.insert(w.to_string()); }
+    println!("{:?}", words.iter().map(|s| s.as_str()).collect::<Vec<_>>());
+    let mut lru = Lru::new(2);
+    lru.put("a", 1); lru.put("b", 2);
+    println!("{:?}", lru.get(&"a"));
+    lru.put("c", 3);
+    let a = lru.get(&"a").copied();
+    let b = lru.get(&"b").copied();
+    let c = lru.get(&"c").copied();
+    println!("{:?} {:?} {:?}", a, b, c);
+    let m = Mat { n: 2, d: vec![1, 2, 3, 4] };
+    let sq = &m * &m;
+    let f = Mat { n: 2, d: vec![0.5, 1.0, 1.5, 2.0] };
+    println!("{:?} {:?}", sq.d, (&f * &f).d);
+    let list = List::Cons(1, Box::new(List::Cons(2, Box::new(List::Cons(3, Box::new(List::Nil))))));
+    println!("{}", sum_list(&list));
+}
+"#);
+    assert_eq!(
+        out,
+        "7 3 [1, 3, 4, 5, 7, 8, 9]\n[\"brown\", \"fox\", \"quick\", \"the\"]\nSome(1)\nSome(1) None Some(3)\n[7, 10, 15, 22] [1.75, 2.5, 3.75, 5.5]\n6\n"
+    );
+}

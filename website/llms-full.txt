@@ -1442,7 +1442,7 @@ What's missing in each area, and the order it comes in, is in the [standard libr
 
 `Option<T>` (`Some`, `None`) and `Result<T, E>` (`Ok`, `Err`) have Rust's methods:
 
-- `Option`: `is_some`, `is_none`, `is_some_and`, `is_none_or`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `map`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `xor`, `filter`, `zip`, `ok_or`, `ok_or_else`, `as_ref`, `as_mut`, `take`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `inspect`, `iter`, `iter_mut`, `into_iter` (and `for x in option`), `flatten`, `copied`, `cloned` and `transpose`.
+- `Option`: `is_some`, `is_none`, `is_some_and`, `is_none_or`, `unwrap`, `expect`, `unwrap_or`, `unwrap_or_else`, `map`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `xor`, `filter`, `zip`, `ok_or`, `ok_or_else`, `as_ref`, `as_mut`, `as_deref`, `as_deref_mut`, `take`, `replace`, `insert`, `get_or_insert`, `get_or_insert_with`, `inspect`, `iter`, `iter_mut`, `into_iter` (and `for x in option`), `flatten`, `copied`, `cloned` and `transpose`.
 - `Result`: `is_ok`, `is_err`, `is_ok_and`, `is_err_and`, `unwrap`, `expect` (`message: {error:?}`, as Rust), `unwrap_err`, `expect_err`, `unwrap_or`, `unwrap_or_else`, `ok`, `err`, `map`, `map_err`, `map_or`, `map_or_else`, `and_then`, `and`, `or`, `or_else`, `as_ref`, `as_mut`, `inspect`, `inspect_err`, `iter`, `into_iter`, `copied`, `cloned` and `transpose`, and `unwrap_or_default` on both.
 
 The `?` operator converts errors with the function's error type's `From` impl, in closures too (`.map(|p| { let n: i64 = p.parse()?; Ok(n) })` into a `Result<_, AppError>`).
@@ -4324,6 +4324,8 @@ Merged, not yet released:
 - `VecDeque::from` and `BinaryHeap::from` an array (`VecDeque::from([start])`), which made a deque of arrays.
 - A borrow through a reference a struct holds keeps that reference's lifetime: an iterator's `fn next(&mut self) -> Option<&'a str>` returning what its `bag: &'a Bag` field holds was "the result borrows `self`".
 - A method with the name of a field is what a path names: `v.iter().map(Vec::len)`, `S::n` beside a field `n` (the path took the field, "type annotations needed").
+- `Option::as_deref` and `as_deref_mut`: an `Option<Box<Node>>` as an `Option<&Node>`, an `Option<String>` as an `Option<&str>` (a binary tree's in-order iterator, `node.left.as_deref()`).
+- `Box` implements `Deref` and `DerefMut` for generic code (`T: Deref<Target = N>` with `T = Box<N>`), and a trait's method on a boxed `Self` gets the box, not what's in it.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
