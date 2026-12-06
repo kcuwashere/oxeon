@@ -111,8 +111,8 @@ pub(super) fn collect_pending<'f>(
 /// without the program naming them: `next` for `for` loops, `as_str` for a
 /// `&String` passed as `&str`, `push_str`, `__push_host_text`,
 /// `__push_formatted`, `__push_debug` and `__print_part` for `format!` and `print!`, comparisons,
-/// clones, hashes, a `Formatter`'s for `impl Display`, and a `HashMap`'s
-/// `index` for `map[&key]`.
+/// clones, hashes, a `Formatter`'s for `impl Display`, a `HashMap`'s
+/// `index` for `map[&key]`, and `str`'s `__slice_fail` for `&s[a..b]`.
 pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "next",
     "index",
@@ -128,6 +128,7 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "elements_eq",
     "elements_cmp",
     "eq_str",
+    "__slice_fail",
     "cmp_str",
     "hash_elements",
     "new",

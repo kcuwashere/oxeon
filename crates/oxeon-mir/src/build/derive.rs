@@ -741,6 +741,26 @@ impl Builder<'_> {
         self.eq_places(a, b, &Ty::Ref(false, Box::new(Ty::Str)))
     }
 
+    /// How a map's key (of type `at`) orders against the one looked up (of
+    /// type `bt`), as -1, 0 or 1: the same type, integers by value, or text
+    /// (`String` and `&str`).
+    pub(super) fn key_cmp(&mut self, a: Place, at: &Ty, b: Place, bt: &Ty) -> Result<Operand> {
+        if at == bt {
+            return self.cmp_places(a, b, at);
+        }
+        if let (Ty::Int(_), Ty::Int(_)) = (at, bt) {
+            let wide = Ty::Int(IntTy::I128);
+            let x = self.rvalue_temp(wide.clone(), Rvalue::Cast(Operand::Copy(a), wide.clone()));
+            let y = self.rvalue_temp(wide.clone(), Rvalue::Cast(Operand::Copy(b), wide.clone()));
+            let x = self.temp_of(wide.clone(), x);
+            let y = self.temp_of(wide.clone(), y);
+            return self.cmp_places(Place::local(x), Place::local(y), &wide);
+        }
+        let a = self.text_place(a, at)?;
+        let b = self.text_place(b, bt)?;
+        self.cmp_places(a, b, &Ty::Ref(false, Box::new(Ty::Str)))
+    }
+
     /// A place holding the `&str` of the text of type `ty` in `place` (a
     /// `String`, or a reference to text).
     pub(super) fn text_place(&mut self, place: Place, ty: &Ty) -> Result<Place> {
@@ -749,6 +769,16 @@ impl Builder<'_> {
         loop {
             match ty {
                 Ty::Ref(_, inner) if matches!(*inner, Ty::Str) => return Ok(place),
+                // The text itself (a `str` looked up as `&str`): a
+                // reference to it.
+                Ty::Str => {
+                    let r = self
+                        .rvalue_temp(Ty::Ref(false, Box::new(Ty::Str)), Rvalue::Ref(false, place));
+                    let Operand::Copy(p) = r else {
+                        unreachable!("temporaries are places")
+                    };
+                    return Ok(p);
+                }
                 Ty::Ref(_, inner) => {
                     place.projection.push(Projection::Deref);
                     ty = *inner;

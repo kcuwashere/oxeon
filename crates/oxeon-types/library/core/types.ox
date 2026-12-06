@@ -571,6 +571,7 @@ impl<T> Vec<T> {
     /// A new `Vec` with clones of the elements (as on a slice).
     pub fn to_vec(&self) -> Vec<T> where T: Clone { self.clone() }
     /// The elements before `mid`, and the rest.
+    #[track_caller]
     pub fn split_at(&self, mid: usize) -> (&[T], &[T]) {
         if mid > self.len { panic!("mid > len"); }
         let size = __size_of::<T>();
@@ -648,6 +649,7 @@ impl<T> Vec<T> {
     /// The first element, to change, if there is one.
     pub fn first_mut(&mut self) -> Option<&mut T> { self.get_mut(0) }
     /// Inserts `value` at `index`, moving the elements after it along.
+    #[track_caller]
     pub fn insert(&mut self, index: usize, value: T) {
         if index > self.len { panic!("insertion index (is {}) should be <= len (is {})", index, self.len); }
         if self.len == self.cap { self.grow(); }
@@ -659,6 +661,7 @@ impl<T> Vec<T> {
     }
     /// Removes the element at `index` and returns it, moving the elements
     /// after it back.
+    #[track_caller]
     pub fn remove(&mut self, index: usize) -> T {
         if index >= self.len { panic!("removal index (is {}) should be < len (is {})", index, self.len); }
         let size = __size_of::<T>();
@@ -680,6 +683,7 @@ impl<T> Vec<T> {
         value
     }
     /// Swaps the elements at `a` and `b`.
+    #[track_caller]
     pub fn swap(&mut self, a: usize, b: usize) {
         if a >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, a); }
         if b >= self.len { panic!("index out of bounds: the len is {} but the index is {}", self.len, b); }
@@ -848,6 +852,7 @@ impl<T> Vec<T> {
     }
     /// Splits the list at `at`: it keeps the elements before, and the rest
     /// are returned as a new list.
+    #[track_caller]
     pub fn split_off(&mut self, at: usize) -> Vec<T> {
         if at > self.len { panic!("`at` split index (is {}) should be <= len (is {})", at, self.len); }
         let size = __size_of::<T>();
@@ -1157,6 +1162,7 @@ impl<T> Vec<T> {
         Some((__ref(self.ptr + (self.len - 1) * size), __slice_from(self.ptr, self.len - 1)))
     }
     /// Copies `src`'s elements over these; the lengths must be the same.
+    #[track_caller]
     pub fn copy_from_slice(&mut self, src: &[T]) where T: Copy {
         if src.len() != self.len {
             panic!("source slice length ({}) does not match destination slice length ({})", src.len(), self.len);
@@ -1164,6 +1170,15 @@ impl<T> Vec<T> {
         let size = __size_of::<T>();
         let mut i = 0;
         while i < self.len { __write(self.ptr + i * size, src[i]); i += 1; }
+    }
+    /// Copies the elements in `src` (a range of positions) to `dest` and
+    /// on; the two may overlap.
+    #[track_caller]
+    pub fn copy_within<R: RangeBounds<usize>>(&mut self, src: R, dest: usize) where T: Copy {
+        let (a, b) = src.positions_in(self.len);
+        if dest > self.len - (b - a) { panic!("dest is out of bounds"); }
+        let size = __size_of::<T>();
+        __copy(self.ptr + dest * size, self.ptr + a * size, (b - a) * size);
     }
     /// A stable bottom-up merge sort: `less(a, b)` says `a` goes first.
     fn merge_sort<F: FnMut(&T, &T) -> bool>(&mut self, mut less: F) {

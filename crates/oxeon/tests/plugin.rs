@@ -1255,7 +1255,7 @@ fn a_panicking_mod_says_why_and_where() {
             assert_eq!(
                 error,
                 &format!(
-                    "panicked at {name}:3:17: index out of bounds: the len is 0 but the index is 3"
+                    "panicked at {name}:3:20: index out of bounds: the len is 0 but the index is 3"
                 )
             );
         }

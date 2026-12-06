@@ -76,6 +76,8 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] An `if`'s or `while`'s condition drops its temporaries before the branch runs (`if c.borrow().len() < 5 { c.borrow_mut().push(3); }` panicked with `BorrowMutError`)
 - [x] Items declared in a function's or method's body compiled (`fn main() { fn helper() {} }`, an impl's `&mut self` methods there), and seeing the names around the block (`impl fmt::Display for Tag` through the file's `use std::fmt`)
 - [ ] Hygiene for `macro_rules!` (a macro's own `let`s apart from the code it's given), and hover and navigation in what a macro expands to
+- [ ] A `map` closure that copies a reference out of the one it's given (`self.v.iter().map(|w| *w).collect()` for a `Vec<&'a str>` field) taken to borrow `self`: a false "the result borrows `self`" where the result names only `'a`
+- [ ] A tuple's fields coerced to the type expected of them (`v.push((w, n))` with `w: &&str` into a `Vec<(&str, usize)>`)
 - [x] Lifetime bounds: `'a: 'b` (in the parameters or `where`) lets a `'b` result borrow an `'a` parameter, and a caller's borrow then lasts as long as the result; `T: 'a` and `for<'a>` are accepted, their borrows followed conservatively
 
 ## M3: Codegen
@@ -358,6 +360,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `for x in items` over a generic `I: IntoIterator`
 - [x] `&mut I` as an iterator (`impl Iterator for &mut I`) and `by_ref()`: `f(&mut it)`, `it.by_ref().take(n)`, adapters on an `r: &mut I`
 - [ ] Items collected through `by_ref()` borrow what the iterator borrows, not the iterator (`let head: Vec<&str> = it.by_ref().take(2).collect();` keeps `it` borrowed while `head` lives)
+- [ ] `get`, `get_mut` and their `unchecked` forms with a range (`v.get(1..)`, `s.get_mut(..2)`) on slices and `Vec`s (they take a `usize`)
 - [x] `dyn Iterator<Item = T>` (boxed or borrowed: `next` through the method table, the adapters through `impl Iterator for Box<I>` and `&mut I`, `for` loops), and `dyn Trait<Assoc = T>` for any trait; a method table leaves out what a `dyn` can't call (`self` by value, generic methods)
 - [x] Slices' `sort_by_cached_key`, `partition_point`, `select_nth_unstable`, `dedup_by`, `is_sorted` and `is_sorted_by_key`, `rchunks`, `chunk_by` and `split`, `chunks_exact(n).remainder()`; `is_sorted` false with a NaN
 - [x] `str`'s `rsplit`, `rsplitn`, `rsplit_terminator`, `split_inclusive`, `rmatches`, `rmatch_indices`, `split_ascii_whitespace`, `split_at` and `escape_default`; `char_indices().rev()` and `split(..).rev()`
@@ -370,6 +373,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] `cloned()`/`copied()` results not taken for borrows of what they were called on (a parser's `fn next(&mut self) -> Option<Tok<'a>>`), and a blanket impl's method on an integer literal (`3.describe()`)
 - [x] An array of characters as a pattern (`s.split(['.', '!'])`, `trim_matches(['x', 'y'])`), which the closure impl took for a function
 - [x] `try_fold` and `try_for_each` (on `Option` and `Result`), and `VecDeque::from`/`BinaryHeap::from` an array
+- [x] Found by probe programs: `BTreeMap`/`BTreeSet` lookups by a borrowed key (`m.get("a")` on a `BTreeMap<String, _>`), indexing a `BTreeMap` and a `VecDeque`, `String::drain`, `copy_within`, `std::hint::black_box`, the `UnwindSafe` bounds; Rust's messages and order for out-of-range slicing and text off a character boundary (`range start index 5 out of range for slice of length 1`, `start byte index 1 is not a char boundary; it is inside 'é' (bytes 0..2 of string)`), and a panic's place as Rust gives it (`[` for `Index`, a `#[track_caller]` method's name for `o.unwrap()`, the frames of a backtrace)
 - [x] Borrows through a reference held in a field keep that reference's lifetime (an iterator's `next` returning `&'a str` from `self.bag`), and a method named as a field is what a path names (`map(Vec::len)`)
 - [x] `Option::as_deref`/`as_deref_mut`, `Deref` for `Box` in generic code (a trait's method on a boxed `Self` takes the box)
 - [ ] Fields through a generic `Deref` bound (`t.v` for `t: &T`, `T: Deref<Target = N>`)

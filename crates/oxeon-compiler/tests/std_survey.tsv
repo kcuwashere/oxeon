@@ -152,10 +152,13 @@ coll	ok	use std::collections::{hash_map, HashMap};	let m: HashMap<u8, u8> = Hash
 coll	ok	use std::collections::VecDeque;	let mut q: VecDeque<i32> = (1..5).collect(); q.rotate_left(1); let _ = q.remove(0);
 coll	ok	use std::collections::HashMap;	let mut m: HashMap<&str, Vec<u8>> = HashMap::new(); m.entry("a").or_default().push(1); *m.entry("b").or_default() = vec![2];
 coll	ok	use std::collections::hash_map::{Entry, HashMap};	let mut m: HashMap<u8, u8> = HashMap::new(); match m.entry(1) { Entry::Occupied(mut e) => { *e.get_mut() += 1; } Entry::Vacant(e) => { e.insert(0); } }
+coll	ok	use std::collections::BTreeMap;	let mut m: BTreeMap<String, u32> = BTreeMap::new(); m.insert("a".to_string(), 1); let _ = m.get("a"); let _ = m["a"];
+coll	ok	use std::collections::VecDeque;	let mut q: VecDeque<i32> = (1..5).collect(); q[0] += 1; let _ = q[1];
 mem	ok		let mut a = 1; let mut b = 2; std::mem::swap(&mut a, &mut b);
 mem	ok		let mut a = vec![1]; let _ = std::mem::take(&mut a);
 mem	ok		let mut a = 1; let _ = std::mem::replace(&mut a, 2);
 mem	ok		let _ = std::mem::size_of::<u64>();
+mem	ok		let _ = std::hint::black_box(1u32) + 1;
 cmp	ok		let _ = std::cmp::max(1, 2) + std::cmp::min(3, 4);
 cmp	ok	use std::cmp::Reverse;	let mut v = vec![1, 2]; v.sort_by_key(|x| Reverse(*x));
 cmp	ok	use std::cmp::Ordering;	let _ = 1.cmp(&2) == Ordering::Less;
@@ -202,6 +205,7 @@ string	ok		let _ = String::from_utf8_lossy(b"ok\xff").len();
 string	ok	use std::str;	let s = str::from_utf8(b"caf\xc3\xa9").unwrap(); let _ = s.len();
 string	ok		let e = std::str::from_utf8(&[0x61, 0xff]).unwrap_err(); let _ = e.valid_up_to();
 string	ok		let mut s = String::new(); s.reserve(10); let _ = s.capacity();
+string	ok		let mut s = String::from("héllo"); let _: String = s.drain(1..3).collect();
 vec	ok		let v: &[u8] = b"hello"; let _ = v.starts_with(b"he") && v.ends_with(b"lo");
 vec	ok		let mut v: Vec<i32> = Vec::new(); v.reserve(10); v.reserve_exact(2); let _ = v.capacity();
 traits	ok	enum E { A(i32), B }	let e = E::A(3); let _ = matches!(e, E::A(n) if n > 1) || matches!(e, E::B);
@@ -237,6 +241,8 @@ process	ok	use std::process::Command;	let out = Command::new("rustc").arg("--no-
 process	ok	use std::process::Command;	let mut c = Command::new("git"); c.args(["log", "-1"]).env("GIT_PAGER", "cat").current_dir("repo"); assert_eq!(format!("{c:?}"), "cd \"repo\" && GIT_PAGER=\"cat\" \"git\" \"log\" \"-1\"");
 vec	ok		let mut v = vec![String::new(); 3]; v[1].push_str("b"); let _ = vec![vec![0u8; 2]; 3];
 vec	ok		let mut v = vec![3, 1, 2]; v.sort_by_cached_key(|x| *x); let _ = v.partition_point(|&x| x < 2); let _: Vec<&[i32]> = v.chunk_by(|a, b| a < b).collect(); v.dedup_by(|a, b| a == b);
+vec	ok		let mut v = vec![1, 2, 3, 4]; v.copy_within(1..3, 0);
+vec	missing		let v = vec![1, 2, 3]; let _: Option<&[i32]> = v.get(1..);
 array	ok		let mut a = [0u8; 100_000]; a[99_999] = 1; let b = a; let _ = a == b && a.len() == 100_000;
 array	ok		let a = [String::from("x"), String::from("y")]; for s in a { let _ = s.len(); }
 array	ok		let a: [usize; 4] = std::array::from_fn(|i| i * 2); let _ = a[3];

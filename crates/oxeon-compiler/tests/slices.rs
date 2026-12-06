@@ -122,7 +122,7 @@ fn slice_panics() {
         ),
         (
             "let t = \"é\"; let _s = &t[1..];",
-            "byte index 1 is not a char boundary",
+            "start byte index 1 is not a char boundary; it is inside 'é' (bytes 0..2 of string)",
         ),
         (
             "let v = vec![1, 2]; let _w = v.windows(0);",
@@ -143,4 +143,109 @@ fn changing_a_shared_slice_is_an_error() {
         errors[0].message,
         "cannot borrow the elements of a `&[i32]` as mutable"
     );
+}
+
+/// Indexing, slicing and the library's range and boundary checks panic with
+/// Rust's message, at the place Rust names: `[` for what `Index` does (a
+/// `Vec`, a range, a map), a `#[track_caller]` method's name. Each line
+/// is what rustc's build printed.
+#[test]
+fn index_panics_are_rusts() {
+    for (src, panic) in [
+        (
+            "let v = vec![1]; let i = std::hint::black_box(5); let _s = &v[i..];",
+            "panicked at 1:78: range start index 5 out of range for slice of length 1",
+        ),
+        (
+            "let v = vec![1, 2, 3]; let i = std::hint::black_box(3); let _s = &v[i..=1];",
+            "panicked at 1:84: slice index starts at 3 but ends at 2",
+        ),
+        (
+            "let v = vec![1]; let i = std::hint::black_box(1); let _s = &v[..=i];",
+            "panicked at 1:78: range end index 1 out of range for slice of length 1",
+        ),
+        (
+            "let a = [1, 2]; let i = std::hint::black_box(3); let _s = &a[i..];",
+            "panicked at 1:77: range start index 3 out of range for slice of length 2",
+        ),
+        (
+            "let t = \"ab\"; let i = std::hint::black_box(3); let _s = &t[i..];",
+            "panicked at 1:75: start byte index 3 is out of bounds for string of length 2",
+        ),
+        (
+            "let t = String::from(\"éa\"); let i = std::hint::black_box(9); let _s = &t[1..i];",
+            "panicked at 1:89: end byte index 9 is out of bounds for string of length 3",
+        ),
+        (
+            "let t = \"aé\"; let i = std::hint::black_box(2); let _s = &t[i..1];",
+            "panicked at 1:75: byte range starts at 2 but ends at 1",
+        ),
+        (
+            "let t = \"aé\"; let i = std::hint::black_box(2); let _s = &t[..i];",
+            "panicked at 1:75: end byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)",
+        ),
+        (
+            "let t = \"aé\"; let i = std::hint::black_box(1); let _s = &t[..=i];",
+            "panicked at 1:75: end byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)",
+        ),
+        (
+            "let mut v = vec![1]; let i = std::hint::black_box(5); v.drain(i..3);",
+            "panicked: range end index 3 out of range for slice of length 1",
+        ),
+        (
+            "let mut v = vec![1]; let i = std::hint::black_box(1); v.drain(..=i);",
+            "panicked: range end index 1 out of range for slice of length 1",
+        ),
+        (
+            "let mut v = vec![1, 2, 3]; v.copy_within(1.., 2);",
+            "panicked at 1:46: dest is out of bounds",
+        ),
+        (
+            "let mut s = String::from(\"aé\"); s.truncate(2);",
+            "panicked at 1:51: assertion failed: self.is_char_boundary(new_len)",
+        ),
+        (
+            "let mut s = String::from(\"aé\"); s.remove(2);",
+            "panicked at 1:51: start byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)",
+        ),
+        (
+            "let mut s = String::from(\"aé\"); s.drain(2..);",
+            "panicked at 1:51: assertion failed: self.is_char_boundary(start)",
+        ),
+        (
+            "let v: Vec<u8> = Vec::new(); let x: Option<&u8> = v.first(); x.copied().unwrap();",
+            "panicked at 1:89: called `Option::unwrap()` on a `None` value",
+        ),
+        (
+            "let d: std::collections::VecDeque<i32> = std::collections::VecDeque::new(); let _x = d[2];",
+            "panicked at 1:103: out of bounds access",
+        ),
+        (
+            "let m: std::collections::BTreeMap<&str, i32> = std::collections::BTreeMap::new(); let _x = m[\"k\"];",
+            "panicked at 1:109: no entry found for key",
+        ),
+        (
+            "let m: std::collections::HashMap<&str, i32> = std::collections::HashMap::new(); let _x = m[\"k\"];",
+            "panicked at 1:107: no entry found for key",
+        ),
+        (
+            "let v = vec![vec![1]]; let i = std::hint::black_box(3); let _x = v[0][i];",
+            "panicked at 1:86: index out of bounds: the len is 1 but the index is 3",
+        ),
+        (
+            "let s = \"aé\"; let i = std::hint::black_box(2); let _ = s.split_at(i);",
+            "panicked: end byte index 2 is not a char boundary; it is inside 'é' (bytes 1..3 of string)",
+        ),
+        (
+            "let mut v = vec![1]; let i = std::hint::black_box(3); v.insert(i, 0);",
+            "panicked at 1:73: insertion index (is 3) should be <= len (is 1)",
+        ),
+        (
+            "let mut s = String::from(\"ab\"); let i = std::hint::black_box(5); s.insert(i, 0 as char);",
+            "panicked at 1:84: assertion failed: self.is_char_boundary(idx)",
+        ),
+    ] {
+        let out = run(&format!("pub fn main() {{ {src} }}"));
+        assert_eq!(out, panic, "{src}");
+    }
 }

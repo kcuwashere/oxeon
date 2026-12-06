@@ -50,7 +50,7 @@ fn main() {
 
 ```text,output
 12
-error: panicked at src/main.ox:4:20: index out of bounds: the len is 2 but the index is 2
+error: panicked at src/main.ox:4:26: index out of bounds: the len is 2 but the index is 2
 ```
 
 `for x in &v` visits references to the elements, and `for x in &mut v` mutable references. `v.iter()` and `v.into_iter()` are iterators over them (see [Closures and iterators](/book/closures-and-iterators/)).

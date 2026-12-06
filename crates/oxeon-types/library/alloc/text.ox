@@ -101,14 +101,22 @@ impl String {
     /// Empties it.
     pub fn clear(&mut self) { self.vec.len = 0; }
     /// Keeps the first `len` bytes.
-    pub fn truncate(&mut self, len: usize) { if len < self.vec.len { self.vec.len = len; } }
+    #[track_caller]
+    pub fn truncate(&mut self, len: usize) {
+        if len <= self.vec.len {
+            if !self.as_str().is_char_boundary(len) { panic!("assertion failed: self.is_char_boundary(new_len)"); }
+            self.vec.len = len;
+        }
+    }
     /// Inserts a character at byte `idx`.
+    #[track_caller]
     pub fn insert(&mut self, idx: usize, ch: char) {
         let mut c = String::new();
         c.push(ch);
         self.insert_str(idx, c.as_str());
     }
     /// Inserts text at byte `idx`.
+    #[track_caller]
     pub fn insert_str(&mut self, idx: usize, s: &str) {
         if !self.as_str().is_char_boundary(idx) { panic!("assertion failed: self.is_char_boundary(idx)"); }
         let tail = self.vec.split_off(idx);
@@ -116,9 +124,13 @@ impl String {
         self.vec.extend_from_slice(tail.as_slice());
     }
     /// Removes the character at byte `idx` and returns it.
+    #[track_caller]
     pub fn remove(&mut self, idx: usize) -> char {
-        if idx >= self.vec.len { panic!("cannot remove a char from the end of a string"); }
-        if !self.as_str().is_char_boundary(idx) { panic!("byte index {} is not a char boundary", idx); }
+        // As Rust's `self[idx..].chars().next()`.
+        if idx > self.vec.len || !self.as_str().is_char_boundary(idx) {
+            self.as_str().__slice_fail(idx, self.vec.len, false);
+        }
+        if idx == self.vec.len { panic!("cannot remove a char from the end of a string"); }
         let (c, len) = text::decode(self.vec.ptr + idx);
         let tail = self.vec.split_off(idx + len);
         self.vec.truncate(idx);
@@ -145,11 +157,24 @@ impl String {
     pub fn into_bytes(self) -> Vec<u8> { self.vec }
     /// Splits it at byte `at`: it keeps what's before, and the rest is
     /// returned.
+    #[track_caller]
     pub fn split_off(&mut self, at: usize) -> String {
         if !self.as_str().is_char_boundary(at) { panic!("assertion failed: self.is_char_boundary(at)"); }
         String { vec: self.vec.split_off(at) }
     }
+    /// Removes the text in `range` (of bytes, on character boundaries) and
+    /// gives back its characters.
+    #[track_caller]
+    pub fn drain<R: RangeBounds<usize>>(&mut self, range: R) -> iter::IntoIter<char> {
+        let (a, b) = range.positions_in(self.vec.len);
+        if !self.as_str().is_char_boundary(a) { panic!("assertion failed: self.is_char_boundary(start)"); }
+        if !self.as_str().is_char_boundary(b) { panic!("assertion failed: self.is_char_boundary(end)"); }
+        let taken: Vec<char> = __str_from(self.vec.ptr + a, b - a).chars().collect();
+        self.vec.drain(a..b);
+        taken.into_iter()
+    }
     /// Replaces the bytes in `range` with `with`.
+    #[track_caller]
     pub fn replace_range<R: RangeBounds<usize>>(&mut self, range: R, with: &str) {
         let (a, b) = range.positions_in(self.vec.len);
         if !self.as_str().is_char_boundary(a) { panic!("assertion failed: self.is_char_boundary(n)"); }
@@ -807,7 +832,7 @@ impl str {
     pub fn split_at(&self, mid: usize) -> (&str, &str) {
         match self.split_at_checked(mid) {
             Some(parts) => parts,
-            None => panic!("byte index {} is not a char boundary", mid),
+            None => self.__slice_fail(0, mid, false),
         }
     }
     /// The text before byte `mid` and from it, or `None` if `mid` isn't
@@ -838,6 +863,40 @@ impl str {
     pub fn starts_with<P: Pattern>(&self, pat: P) -> bool { pat.len_at(self, 0).is_some() }
     /// Whether it ends with `pat`.
     pub fn ends_with<P: Pattern>(&self, pat: P) -> bool { pat.len_before(self, __str_len(self)).is_some() }
+    /// `&self[begin..end]` (`..=end` when `inclusive`) out of range or off a
+    /// character boundary: Rust's message for the first check that fails.
+    #[track_caller]
+    pub fn __slice_fail(&self, begin: usize, end: usize, inclusive: bool) -> ! {
+        // (The message is made apart: this part is made again for each
+        // place that slices text.)
+        panic!("{}", self.__slice_error(begin, end, inclusive))
+    }
+    fn __slice_error(&self, begin: usize, end: usize, inclusive: bool) -> String {
+        let s = self;
+        let len = s.len();
+        if begin > len {
+            return format!("start byte index {} is out of bounds for string of length {}", begin, len);
+        }
+        if end > len || (inclusive && end == len) {
+            return format!("end byte index {} is out of bounds for string of length {}", end, len);
+        }
+        let end = if inclusive { end + 1 } else { end };
+        if begin > end {
+            return format!("byte range starts at {} but ends at {}", begin, end);
+        }
+        let start = !s.is_char_boundary(begin);
+        let index = if start { begin } else { end };
+        let mut at = index;
+        while !s.is_char_boundary(at) {
+            at -= 1;
+        }
+        let c = s[at..].chars().next().unwrap();
+        let which = if start { "start" } else { "end" };
+        format!(
+            "{} byte index {} is not a char boundary; it is inside {:?} (bytes {}..{} of string)",
+            which, index, c, at, at + c.len_utf8()
+        )
+    }
     /// Whether the texts are the same (what `==` calls).
     pub fn eq_str(&self, other: &str) -> bool {
         let n = __str_len(self);

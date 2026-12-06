@@ -101,6 +101,12 @@ impl Builder<'_> {
                 let (b, bt) = self.arg_place(&args[1])?;
                 return self.key_eq(a, &at, b, &bt);
             }
+            // How a key orders against the one looked up, the same way.
+            I::KeyCmp => {
+                let (a, at) = self.arg_place(&args[0])?;
+                let (b, bt) = self.arg_place(&args[1])?;
+                return self.key_cmp(a, &at, b, &bt);
+            }
             I::Alloc => Intrinsic::Alloc,
             I::Free => Intrinsic::Free,
             I::Realloc => Intrinsic::Realloc,

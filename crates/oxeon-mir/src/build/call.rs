@@ -21,7 +21,16 @@ impl Builder<'_> {
                     .collect()
             })
             .unwrap_or_default();
-        self.call_with(func, type_args, args, ty)
+        // A method call is made at its name (where a panic in a
+        // `#[track_caller]` method points).
+        let Some(name) = self.method_names.get(&span) else {
+            return self.call_with(func, type_args, args, ty);
+        };
+        let at = oxeon_diagnostics::Span::new(name.start, span.end);
+        let saved = std::mem::replace(&mut self.span, at);
+        let r = self.call_with(func, type_args, args, ty);
+        self.span = saved;
+        r
     }
 
     /// A call with these type arguments.
@@ -159,8 +168,8 @@ impl Builder<'_> {
         Ok(self.call_with(def, args.clone(), ops, ret))
     }
 
-    /// `a.name(b)` for the `&str`s in two places (`eq_str`, `cmp_str`).
-    pub(super) fn str_call(&mut self, name: &str, a: Place, b: Place, ret: Ty) -> Result<Operand> {
+    /// `str`'s method `name`.
+    pub(super) fn str_method(&self, name: &str) -> Result<DefId> {
         let str_def = self
             .res
             .defs
@@ -168,7 +177,12 @@ impl Builder<'_> {
             .position(|d| d.kind == DefKind::Primitive && d.name == "str")
             .map(|i| DefId(i as u32))
             .ok_or("uses `str`'s methods, which are missing")?;
-        let def = self.method_of(str_def, name)?;
+        self.method_of(str_def, name)
+    }
+
+    /// `a.name(b)` for the `&str`s in two places (`eq_str`, `cmp_str`).
+    pub(super) fn str_call(&mut self, name: &str, a: Place, b: Place, ret: Ty) -> Result<Operand> {
+        let def = self.str_method(name)?;
         Ok(self.call_with(
             def,
             Vec::new(),
