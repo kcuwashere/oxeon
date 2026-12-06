@@ -5,8 +5,14 @@
   website/content/examples.toml  -> website/examples/index.html, website/examples/<slug>/index.html
   (both, plus the .ox files)     -> website/llms.txt, website/llms-full.txt, website/sitemap.xml
   (the crawler policy below)     -> website/robots.txt
+  website/content/index.html     -> website/index.html (with the roadmap from docs/ROADMAP.md)
   website/content/docs.toml, docs/*.md
                                  -> website/docs/latest/<page>/, website/docs/<version>/<page>/
+
+The generated pages aren't in git (.gitignore lists them): CI and
+deploy/deploy-website.sh build them, so pull requests don't conflict over
+them. Two kinds of output are committed: each released version's copy of
+the docs, and the playground page's navigation.
 
 website/docs/latest/ follows the sources. A version's own copy is written
 once, by the first build after the version bump (in the release's pull
@@ -15,10 +21,10 @@ each copy's list of versions is refreshed, and when a newer version comes
 out, the older copies get a banner pointing at the latest docs.
 
 The example pages embed the .ox files from the repository, so they can't drift
-from the examples. Run it after changing any of those sources:
+from the examples.
 
   python3 scripts/build-website.py          # write the generated files
-  python3 scripts/build-website.py --check  # fail if they're out of date (CI)
+  python3 scripts/build-website.py --check  # fail if a committed one is out of date (CI)
   python3 scripts/build-website.py --release  # also rewrite the current version's
                                               # copy (fixes in a release's pull request)
 
@@ -398,12 +404,12 @@ def roadmap_html() -> str:
 
 
 def build_home() -> str:
-    """website/index.html, written by hand, with the generated navigation and
-    roadmap."""
-    text = with_nav((SITE / "index.html").read_text(), "", home=True)
+    """website/index.html: website/content/index.html, written by hand, with
+    the generated navigation and roadmap."""
+    text = with_nav((CONTENT / "index.html").read_text(), "", home=True)
     text, n = re.subn(r'<ol class="roadmap">.*?</ol>', lambda _: roadmap_html(), text, count=1, flags=re.S)
     if n != 1:
-        raise SystemExit("website/index.html has no roadmap")
+        raise SystemExit("website/content/index.html has no roadmap")
     return text
 
 
@@ -599,9 +605,30 @@ def std_coverage() -> str:
 def unreleased_changes() -> str:
     """The changelog's entries not yet released: one file each in
     website/content/docs/changes/ (so pull requests don't edit the same
-    lines), in the order of their names."""
-    entries = [f.read_text().strip() for f in sorted((CONTENT / "docs" / "changes").glob("*.md"))]
+    lines), in the order they were committed."""
+    entries = [f.read_text().strip() for f in changes_in_order()]
     return "\n".join(e for e in entries if e)
+
+
+def changes_in_order() -> list[pathlib.Path]:
+    """The files in website/content/docs/changes/, oldest commit first; files
+    not committed yet come last. scripts/fold-changes.py folds them in this
+    order too."""
+    files = list((CONTENT / "docs" / "changes").glob("*.md"))
+    added = {}
+    try:
+        log = subprocess.run(
+            ["git", "log", "--diff-filter=A", "--name-only", "--format=%x00%ct", "--", str(CONTENT / "docs" / "changes")],
+            cwd=ROOT, capture_output=True, text=True, check=True,
+        ).stdout
+    except (OSError, subprocess.CalledProcessError):
+        log = ""
+    for chunk in log.split("\0")[1:]:
+        lines = chunk.strip().splitlines()
+        for name in lines[1:]:
+            # The log is newest first: the last time a file was added wins.
+            added[pathlib.Path(name).name] = int(lines[0])
+    return sorted(files, key=lambda f: (added.get(f.name, float("inf")), f.name))
 
 
 def error_index() -> str:
@@ -1051,7 +1078,7 @@ def main() -> int:
         "llms-full.txt": build_llms_full(guide, examples, docs, book),
         "sitemap.xml": build_sitemap(
             [
-                ("/", last_changed("website/index.html")),
+                ("/", last_changed("website/content/index.html", "docs/ROADMAP.md")),
                 ("/learn/", last_changed("website/content/guide.md")),
                 ("/examples/", last_changed("website/content/examples.toml")),
                 ("/play/", last_changed("playground")),
@@ -1088,7 +1115,8 @@ def main() -> int:
     stale = [p for p in (SITE / "examples").glob("*/index.html") if p.parent.name not in {e["slug"] for e in examples}]
 
     # `lastmod` dates come from git, so they move when a change is committed:
-    # the check doesn't compare them.
+    # the check doesn't compare them. It compares only what's committed:
+    # the released versions' docs and the playground page.
     def same(path: str, text: str) -> bool:
         dest = SITE / path
         if not dest.exists():
@@ -1097,14 +1125,14 @@ def main() -> int:
         return undated(dest.read_text()) == undated(text)
 
     if check:
-        problems = [p for p, text in out.items() if not same(p, text)]
+        committed = {p: text for p, text in out.items() if p.startswith("../") or re.match(r"docs/\d+\.\d+\.\d+/", p)}
+        problems = [p for p, text in committed.items() if not same(p, text)]
         problems += security_txt_problems()
-        problems += [str(p.relative_to(SITE)) for p in stale]
         if problems:
-            print("Generated website files are out of date:", *problems, sep="\n  ")
+            print("Committed website files are out of date:", *problems, sep="\n  ")
             print("Run `python3 scripts/build-website.py` and commit the result.")
             return 1
-        print(f"website docs are up to date ({len(out)} files)")
+        print(f"website builds; its committed files are up to date ({len(committed)} files)")
         return 0
 
     for p, text in out.items():

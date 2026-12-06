@@ -1,0 +1,20 @@
+---
+name: merge-queue
+description: Moving several Oxeon branches and pull requests to main. Use when more than one branch or pull request is open, when one is ready to merge, or when resuming queued work from .claude/queue.md.
+---
+
+# The merge queue
+
+`.claude/queue.md` (not in git) has one line per branch: its worktree, the pull request if there is one, and the next step. Update it when a step is done.
+
+For each branch, in the queue's order:
+
+1. `scripts/update-branch.sh` in its worktree. It settles the roadmap and changelog (both sides, less lines either removed) and generated pages by itself; it stops on any other conflict. After resolving one, build and run the tests of the files it touched before committing.
+2. `scripts/check.sh` (in the background) must pass.
+3. `scripts/pr.sh <message-file> <body-file>`: squashes onto `origin/main`, pushes and opens the pull request. The commit message ends with the `Co-Authored-By` line, the body with the Claude Code line.
+4. `scripts/merge.sh <pr>`: merges at once when every check passed, else turns on auto-merge (GitHub merges once the required checks pass); `--wait` stays until then. A failed check stops it: read the failure with `gh run view <id> --log-failed | tail -50`, fix it on the branch, push.
+5. After merges, `scripts/tidy.sh` removes the merged branches' worktrees, branches and build directories.
+
+Pull requests don't conflict over generated pages, so more than one can wait for CI at once. Two that edit the same lines of the roadmap still do: the second gets `update-branch.sh` after the first merges.
+
+Not without the user: releases and version bumps, publishing, anything `docs/` or memory says waits on them.

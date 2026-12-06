@@ -13,7 +13,9 @@ if [ -n "${OXEON_SSH_KEY:-}" ]; then
   ssh_cmd="$ssh_cmd -i $OXEON_SSH_KEY"
 fi
 
-python3 scripts/build-website.py --check  # generated pages must be current
+# The generated pages aren't in git: build them, and check the committed ones.
+python3 scripts/build-website.py
+python3 scripts/build-website.py --check
 
 # The playground isn't in git: it's built by scripts/build-playground.sh.
 # Without it, the upload (with --delete) would remove /play/ from the site.

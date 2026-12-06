@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Removes what's left of branches whose pull requests were merged: the
+# worktree, the local branch and its build directory (target/wt/<branch>),
+# and fast-forwards main. Worktrees on a detached HEAD are left alone.
+#
+#     scripts/tidy.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+git fetch -q --prune origin
+merged=$(gh pr list --state merged --limit 100 --json headRefName,headRefOid -q '.[] | "\(.headRefName) \(.headRefOid)"' 2>/dev/null || true)
+for branch in $(git for-each-ref --format='%(refname:short)' refs/heads/); do
+    [ "$branch" != main ] || continue
+    head=$(echo "$merged" | awk -v b="$branch" '$1 == b {print $2; exit}')
+    [ -n "$head" ] || continue
+    # A branch with commits the merged pull request didn't have is kept.
+    if ! git merge-base --is-ancestor "$branch" "$head" 2>/dev/null; then
+        echo "kept $branch: it has commits that weren't merged"
+        continue
+    fi
+    worktree=$(git worktree list --porcelain | awk -v b="refs/heads/$branch" '/^worktree /{w=substr($0, 10)} $0 == "branch " b {print w}')
+    if [ -n "$worktree" ]; then
+        git worktree remove --force "$worktree"
+    fi
+    git branch -q -D "$branch"
+    rm -rf "target/wt/$branch"
+    echo "removed $branch"
+done
+if [ "$(git branch --show-current)" = main ]; then
+    git pull -q --ff-only
+fi

@@ -4,8 +4,9 @@ on:
   push:
     branches: [main]
     paths-ignore: ["website/**", "editors/**", "docs/**", "deploy/**", "**.md"]
+  # Every pull request, docs-only ones too: these checks are required for
+  # merging, and a check that never runs would hold a pull request forever.
   pull_request:
-    paths-ignore: ["website/**", "editors/**", "docs/**", "deploy/**", "**.md"]
   workflow_dispatch:
 
 env:

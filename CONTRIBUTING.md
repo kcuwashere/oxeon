@@ -57,7 +57,7 @@ cargo run -p oxeon --example commands           # a Bevy game running a mod
 | `crates/oxeon-runner` | Runs a program as `oxeon run` does: the book's tests, and its Run buttons |
 | `examples/` | The syntax examples on oxeon.dev/examples/ |
 | `crates/oxeon/examples` | Bevy games, each with the mod it runs (`assets/mods/`) |
-| `website/content/` | The book, the docs, the guide and the examples' text; `website/` is generated from it |
+| `website/content/` | The home page, the book, the docs, the guide and the examples' text; the rest of `website/` is generated from it |
 | `playground/` | oxeon.dev/play/ and the browser runner, a separate Cargo workspace |
 | `docs/` | The design, the roadmap and the plans |
 
@@ -123,10 +123,10 @@ The documentation is tested, so it can't drift from what the compiler does:
 A change that people will notice comes with its docs, in the same pull request:
 
 - **Docs:** the book (`website/content/book/`) and the reference (`website/content/docs/`). Say what works, and keep the "not yet" lists honest.
-- **Changelog:** a file of its own in `website/content/docs/changes/` (`<pr>-<topic>.md`, one or more `- ` lines). The website puts them under "Unreleased", so pull requests don't conflict over the changelog.
+- **Changelog:** a file of its own in `website/content/docs/changes/` (`<topic>.md`, one or more `- ` lines). The website puts them under "Unreleased" in the order they were committed, so pull requests don't conflict over the changelog.
 - **Roadmap:** check off what you finished in `docs/ROADMAP.md`, and add what you found missing. Each milestone's open items are in the order they're planned: the home page shows the first one as "next".
 - **Examples:** update the examples that use the feature, and their `works` text. A mod shown on the examples page needs the game it runs in (`crates/oxeon/examples/<name>.rs`).
-- **The website:** pages under `website/` are generated. After changing `website/content/`, the roadmap or the examples, run `python3 scripts/build-website.py` and commit the result; CI fails when they're out of date.
+- **The website:** pages under `website/` are generated from `website/content/`, the roadmap and the examples, and aren't committed. `python3 scripts/build-website.py` builds them to preview; CI fails when they don't build.
 
 `CLAUDE.md` has the same rules, for coding agents.
 
