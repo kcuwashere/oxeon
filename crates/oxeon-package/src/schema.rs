@@ -132,6 +132,11 @@ pub const TABLES: &[Table] = &[
                 doc: "How many threads besides `main` a program may run at once (`std::thread::spawn`). None if not given: `spawn` then fails.",
                 snippet: "${1:4}",
             },
+            Key {
+                name: "process",
+                doc: "The programs a program can run (`std::process::Command`), by the name it runs them by: a name is found on the `PATH` when it runs, a path (`./tools/build.sh`) from this file. There's no shell. What it runs isn't sandboxed: grant only what you'd run yourself with any arguments.",
+                snippet: "[\"${1:git}\"]",
+            },
         ],
     },
     Table {

@@ -19,8 +19,13 @@ pub enum Target {
 }
 
 /// The modules programs import the operating system from: WASI, and
-/// Oxeon's own for the network and threads.
-pub const OS_MODULES: [&str; 3] = ["wasi_snapshot_preview1", "oxeon_net", "oxeon_thread"];
+/// Oxeon's own for the network, threads and processes.
+pub const OS_MODULES: [&str; 4] = [
+    "wasi_snapshot_preview1",
+    "oxeon_net",
+    "oxeon_thread",
+    "oxeon_process",
+];
 
 /// A part of `std` that reaches the operating system, and what a mod does
 /// instead.

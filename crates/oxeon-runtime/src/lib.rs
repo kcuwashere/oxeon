@@ -21,6 +21,8 @@ mod native;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod net;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
+mod process;
+#[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod threads;
 #[cfg(all(not(target_arch = "wasm32"), feature = "wasi"))]
 mod tls;
@@ -270,6 +272,11 @@ pub const WASI_MODULE: &str = "wasi_snapshot_preview1";
 /// with WASI's, as `oxeon_net/<function>`.
 pub const NET_MODULE: &str = "oxeon_net";
 
+/// The module the programs a program runs (`std::process::Command`) are
+/// reached from: Oxeon's own, as WASI has no processes. Checked with
+/// WASI's, as `oxeon_process/<function>`.
+pub const PROCESS_MODULE: &str = "oxeon_process";
+
 /// The module a program's threads' functions (`std::thread`) are imported
 /// from: Oxeon's own. Checked with WASI's, as `oxeon_thread/<function>`.
 pub const THREAD_MODULE: &str = "oxeon_thread";
@@ -298,6 +305,17 @@ pub struct OsGrants {
     /// How many threads besides `main` it may run at once
     /// (`std::thread::spawn`); 0, none.
     pub threads: usize,
+    /// The programs it may run (`std::process::Command`).
+    pub process: Vec<ProcessGrant>,
+}
+
+/// A program a program may run: the name it runs it by
+/// (`Command::new("git")`), and where it is. Without a path, the name is
+/// looked up on the host's `PATH` when it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProcessGrant {
+    pub name: String,
+    pub path: Option<std::path::PathBuf>,
 }
 
 /// Whether `addr`, as a program asked to connect to it (`host:port`), is
@@ -373,6 +391,11 @@ fn wasi_need(name: &str, grants: &OsGrants) -> Option<(&'static str, bool, &'sta
             !grants.listen.is_empty(),
             "`std::net::UdpSocket::bind` (a `listen` grant)",
         ),
+        n if n.starts_with("oxeon_process/") => (
+            "process",
+            !grants.process.is_empty(),
+            "`std::process::Command` (a `process` grant)",
+        ),
         "oxeon_thread/spawn" => (
             "threads",
             grants.threads > 0,
@@ -421,9 +444,15 @@ pub(crate) fn check_wasi<'a>(
     if denied.is_empty() {
         Ok(())
     } else {
+        // (`process` lists programs: `--allow` can't grant it.)
+        let option = if denied.iter().all(|d| d.starts_with("`process`")) {
+            "`oxeon run --process NAME`"
+        } else {
+            "`oxeon run --allow`"
+        };
         Err(RuntimeError::Denied(format!(
             "the program isn't allowed what it uses: {} (grant it in `[sandbox]` or with \
-             `oxeon run --allow`)",
+             {option})",
             denied.join("; ")
         )))
     }

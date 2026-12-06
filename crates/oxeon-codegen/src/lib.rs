@@ -1487,6 +1487,15 @@ pub(crate) fn wasi_signature(name: &str) -> Option<(Vec<ValType>, Vec<ValType>)>
         "proc_exit" => (vec![I32], vec![]),
         // A program's connections (`oxeon-runtime`'s `net.rs`).
         "oxeon_net/tcp_connect" => (vec![I32, I32, I32], vec![I32]),
+        "oxeon_process/spawn" => (vec![I32; 10], vec![I32]),
+        "oxeon_process/wait" | "oxeon_process/try_wait" | "oxeon_process/id" => {
+            (vec![I32, I32], vec![I32])
+        }
+        "oxeon_process/kill" | "oxeon_process/close" => (vec![I32], vec![I32]),
+        "oxeon_process/read" | "oxeon_process/write" | "oxeon_process/wait_output" => {
+            (vec![I32, I32, I32, I32], vec![I32])
+        }
+        "oxeon_process/take" => (vec![I32, I32], vec![I32]),
         "oxeon_net/tcp_read" | "oxeon_net/tcp_write" => (vec![I32, I32, I32, I32], vec![I32]),
         "oxeon_net/tcp_shutdown" => (vec![I32, I32], vec![I32]),
         "oxeon_net/tcp_close" => (vec![I32], vec![I32]),

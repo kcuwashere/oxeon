@@ -577,7 +577,7 @@ STD_AREAS = {
     "coll": "Collections", "mem": "`std::mem`", "cmp": "`std::cmp`",
     "smart": "`Rc`, `Cell`, `RefCell`, `Arc`", "traits": "`Default` and other traits",
     "time": "`std::time`", "path": "`std::path`", "net": "`std::net`", "fmt": "Formatting", "ops": "Ranges",
-    "sync": "`std::sync` and atomics",
+    "sync": "`std::sync` and atomics", "process": "`std::process`",
 }
 
 

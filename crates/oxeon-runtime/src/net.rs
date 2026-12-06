@@ -36,6 +36,8 @@ pub(crate) struct NetState {
     pub(crate) listen: Vec<String>,
     /// By handle, less one: `None` once closed.
     streams: Arc<Mutex<Vec<Option<Arc<Socket>>>>>,
+    /// The programs it runs (`std::process::Command`), shared the same way.
+    pub(crate) processes: crate::process::ProcessState,
 }
 
 /// What a handle is: a connection, a socket listening for them, or a UDP
@@ -76,11 +78,16 @@ impl Heard {
 }
 
 impl NetState {
-    pub(crate) fn new(connect: Vec<String>, listen: Vec<String>) -> NetState {
+    pub(crate) fn new(
+        connect: Vec<String>,
+        listen: Vec<String>,
+        processes: crate::process::ProcessState,
+    ) -> NetState {
         NetState {
             connect,
             listen,
             streams: Arc::default(),
+            processes,
         }
     }
 
