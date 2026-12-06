@@ -18,7 +18,7 @@ expected = {
     "crates": tomllib.loads((root / "Cargo.toml").read_text())["workspace"]["package"]["version"],
     "vscode": json.loads((root / "editors/vscode/package.json").read_text())["version"],
 }
-html = (root / "website/index.html").read_text()
+html = (root / "website/content/index.html").read_text()
 shown: dict[str, list[str]] = {}
 for name, value in re.findall(r'data-version="([^"]+)"[^>]*>\s*v?([^<\s]+)\s*<', html):
     shown.setdefault(name, []).append(value)
@@ -27,13 +27,13 @@ problems = []
 for name, version in expected.items():
     values = shown.get(name)
     if not values:
-        problems.append(f'website/index.html has no data-version="{name}" element')
+        problems.append(f'website/content/index.html has no data-version="{name}" element')
     for value in values or []:
         if value != version:
             problems.append(f'website shows {name} v{value}, but the code is at v{version}')
 
 if problems:
     print("The website is out of date with the version numbers:", *problems, sep="\n  ")
-    print("Update website/index.html (see docs/RELEASING.md), then deploy it.")
+    print("Update website/content/index.html (see docs/RELEASING.md), then deploy it.")
     sys.exit(1)
 print("website versions match:", ", ".join(f"{k} v{v}" for k, v in expected.items()))

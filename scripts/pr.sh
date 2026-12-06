@@ -12,7 +12,6 @@ msg=${1:?usage: scripts/pr.sh <commit-message-file> <pr-body-file>}
 body=${2:?usage: scripts/pr.sh <commit-message-file> <pr-body-file>}
 branch=$(git branch --show-current)
 [ "$branch" != main ] || { echo "on main: make a branch first" >&2; exit 1; }
-git checkout -q -- website/sitemap.xml 2>/dev/null || true
 git add -A
 git fetch -q origin
 git reset -q --soft origin/main
