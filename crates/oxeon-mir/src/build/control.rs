@@ -129,6 +129,18 @@ impl Builder<'_> {
         Ok(Operand::Copy(Place::local(result)))
     }
 
+    /// An `if`'s or `while`'s condition: its temporaries are dropped
+    /// before the branch is taken, as in Rust (`if *c.borrow() == 1 {
+    /// *c.borrow_mut() = 2; }` gives the `Ref` back first).
+    fn condition(&mut self, cond: &ast::Expr) -> Result<Operand> {
+        let value = self.temp(Ty::Bool);
+        self.push_scope();
+        let c = self.expr(cond)?;
+        self.assign(Place::local(value), Rvalue::Use(c));
+        self.pop_scope();
+        Ok(Operand::Copy(Place::local(value)))
+    }
+
     pub(super) fn if_expr(
         &mut self,
         cond: &ast::Expr,
@@ -136,7 +148,7 @@ impl Builder<'_> {
         else_: Option<&ast::Expr>,
         ty: Ty,
     ) -> Result<Operand> {
-        let c = self.expr(cond)?;
+        let c = self.condition(cond)?;
         let result = has_value(&ty).then(|| self.temp(ty));
         let then_bb = self.new_block();
         let else_bb = self.new_block();
@@ -175,7 +187,7 @@ impl Builder<'_> {
         let exit = self.new_block();
         self.goto(header);
         self.current = header;
-        let c = self.expr(cond)?;
+        let c = self.condition(cond)?;
         self.terminate(Terminator::SwitchInt {
             discr: c,
             targets: vec![(0, exit)],
