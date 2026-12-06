@@ -1116,3 +1116,30 @@ fn main() {
         "got 1\ndrop 1\ngot 2\ndrop 2\ndrop 3\n--\npair 10 11\ndrop 11\ndrop 10\nbreak at 12 13\ndrop 13\ndrop 12\n--\nkept 20\ndrop 20\ndrop 21\nkept 22\ndrop 22\nend\ndrop 4\n"
     );
 }
+
+/// An `if`'s or `while`'s condition drops its temporaries before the branch
+/// runs, as in Rust: `if c.borrow().len() < 5 { c.borrow_mut().push(3); }`
+/// panicked (`already borrowed: BorrowMutError`), and a value made in the
+/// condition is dropped before the block, each turn of a loop.
+#[test]
+fn condition_temporaries_dropped_before_the_branch() {
+    let src = r#"use std::cell::RefCell;
+struct Guard(&'static str);
+impl Drop for Guard { fn drop(&mut self) { println!("drop {}", self.0); } }
+fn check(g: &Guard) -> bool { g.0.len() > 1 }
+pub fn main() {
+    let c = RefCell::new(vec![1, 2]);
+    if c.borrow().len() < 5 { c.borrow_mut().push(3); }
+    while c.borrow().len() < 6 { c.borrow_mut().push(0); }
+    if !c.borrow().is_empty() && c.borrow()[0] == 1 { c.borrow_mut()[0] = 10; } else { println!("no"); }
+    println!("{:?}", c.borrow());
+    if check(&Guard("cond")) { println!("in then"); }
+    let mut n = 0;
+    while check(&Guard("loop")) && n < 2 { println!("body {n}"); n += 1; }
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[10, 2, 3, 0, 0, 0]\ndrop cond\nin then\ndrop loop\nbody 0\ndrop loop\nbody 1\ndrop loop\n"
+    );
+}
