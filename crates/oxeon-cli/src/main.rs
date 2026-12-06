@@ -512,8 +512,17 @@ fn oxeon() -> ExitCode {
                     // `[sandbox]`'s directories are from its file's folder; the
                     // options' from here.
                     let base = program_base(file, &sandbox);
-                    let os = match grants.os_grants(&name, &program_args, &base) {
+                    let mut os = match grants.os_grants(&name, &program_args, &base) {
                         Ok(os) => os,
+                        Err(message) => {
+                            eprintln!("error: {message}");
+                            return ExitCode::FAILURE;
+                        }
+                    };
+                    // A file in a package: the package's bundled files, as
+                    // `oxeon run` in the package gives them.
+                    let _bundle = match bundled_for(file, &mut os) {
+                        Ok(b) => b,
                         Err(message) => {
                             eprintln!("error: {message}");
                             return ExitCode::FAILURE;
@@ -1226,6 +1235,34 @@ fn sandbox_config(
         None => oxeon_package::Sandbox::default(),
     };
     sandbox_from(&from_file, path.as_deref(), args)
+}
+
+/// The bundled files (`[package] include`) of the package `file` is in,
+/// unpacked and added to `os` as the package's executable has them: kept
+/// while the run lasts. `None` for a file in no package, or one that
+/// includes nothing.
+fn bundled_for(
+    file: &std::path::Path,
+    os: &mut oxeon_runtime::OsGrants,
+) -> Result<Option<oxeon_standalone::Extracted>, String> {
+    let Some(manifest) = find_config(file) else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&manifest)
+        .map_err(|e| format!("could not read {}: {e}", manifest.display()))?;
+    let parsed = oxeon_package::Manifest::parse(&text)
+        .map_err(|e| format!("{}: {e}", manifest.display()))?;
+    let include = parsed
+        .package
+        .as_ref()
+        .map_or(&[][..], |p| p.include.as_slice());
+    let root = manifest.parent().unwrap_or(std::path::Path::new("."));
+    let extracted =
+        oxeon_standalone::Extracted::new(&oxeon_standalone::collect_bundle(root, include)?)?;
+    if let Some(e) = &extracted {
+        e.grant(os)?;
+    }
+    Ok(extracted)
 }
 
 /// Where a file's `[sandbox]` `fs` grants are found from: its

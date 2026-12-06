@@ -469,10 +469,19 @@ fn http_server() -> u16 {
     port
 }
 
-/// A port nothing listens on: one that was bound, then let go.
+/// A port that refuses connections: a socket bound to it but never
+/// listening, kept for as long as the tests run, so that no other test's
+/// server can be given the port (a port bound and let go could be).
 fn closed_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
+    use socket2::{Domain, Socket, Type};
+    static CLOSED: std::sync::OnceLock<Socket> = std::sync::OnceLock::new();
+    let socket = CLOSED.get_or_init(|| {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+        socket.bind(&addr.into()).unwrap();
+        socket
+    });
+    socket.local_addr().unwrap().as_socket().unwrap().port()
 }
 
 /// `fetch`'s cases, against the server on `port`: its arguments, what it

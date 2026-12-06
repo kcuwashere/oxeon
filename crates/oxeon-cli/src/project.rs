@@ -447,7 +447,9 @@ fn bundle_of(project: &Project, index: usize) -> Result<oxeon_standalone::Bundle
         .package
         .as_ref()
         .map_or(&[][..], |p| p.include.as_slice());
-    let (_, manifest_path) = sandbox_table(project, index);
+    // From the package's own folder, even when its `[sandbox]` is the
+    // workspace's.
+    let manifest_path = package.manifest_path();
     let root = manifest_path.parent().unwrap_or(Path::new("."));
     oxeon_standalone::collect_bundle(root, include)
 }

@@ -22,6 +22,10 @@ ctrlc.workspace = true
 serde = { workspace = true, features = ["derive"] }
 toml.workspace = true
 
+[dev-dependencies]
+# A socket bound but never listening: a port that refuses connections.
+socket2 = "0.6"
+
 [[bin]]
 name = "oxeon"
 path = "src/main.rs"
