@@ -386,6 +386,37 @@ impl Checker<'_> {
     /// The part of `place` before its first dereference of a reference, and
     /// the type of that reference (if any). A box's value is owned by the
     /// box, so `*b` is like a field of `b`, not behind a reference.
+    /// Whether borrowing `place` reborrows its local's own reference
+    /// (`&*b`, `&(*self).items`): the last reference dereferenced is the
+    /// local, reached through dereferences alone. Through a reference held
+    /// in a field (`&(*(*self).bag).items` for `bag: &'a Bag`), the borrow
+    /// is of that reference, with its own lifetime.
+    fn reborrows_own(&self, place: &Place) -> bool {
+        let Some((prefix, _)) = self.last_reference(place) else {
+            return false;
+        };
+        prefix.projection.iter().all(|p| *p == Projection::Deref)
+    }
+
+    /// The last reference (not a `Box`) `place` goes through, and its type.
+    fn last_reference(&self, place: &Place) -> Option<(Place, Ty)> {
+        let mut last = None;
+        for (i, p) in place.projection.iter().enumerate() {
+            if *p != Projection::Deref {
+                continue;
+            }
+            let prefix = Place {
+                local: place.local,
+                projection: place.projection[..i].to_vec(),
+            };
+            let ty = self.body.place_ty(&prefix);
+            if !matches!(ty, Ty::Box(_)) {
+                last = Some((prefix, ty));
+            }
+        }
+        last
+    }
+
     fn through_reference(&self, place: &Place) -> Option<(Place, Ty)> {
         for (i, p) in place.projection.iter().enumerate() {
             if *p != Projection::Deref {
@@ -1138,9 +1169,7 @@ impl Checker<'_> {
                     Rvalue::Aggregate(_, fields) => {
                         fields.iter().filter_map(|(_, op)| outer(op)).collect()
                     }
-                    Rvalue::Ref(_, place) if self.through_reference(place).is_some() => {
-                        vec![place.local]
-                    }
+                    Rvalue::Ref(_, place) if self.reborrows_own(place) => vec![place.local],
                     _ => Vec::new(),
                 };
                 if !from.is_empty() {

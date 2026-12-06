@@ -566,14 +566,28 @@ impl<'a> Resolver<'a> {
     }
 
     pub(super) fn link_field(&mut self, owner: Res, name: &Ident) {
-        if let Res::Def(owner) = owner
-            && let Some(field) = self
-                .members
-                .get(&owner)
-                .and_then(|n| n.values.get(&name.name))
-                .copied()
-            && self.out.defs[field.0 as usize].kind == DefKind::Field
-        {
+        let Res::Def(owner) = owner else {
+            return;
+        };
+        let member = self
+            .members
+            .get(&owner)
+            .and_then(|n| n.values.get(&name.name))
+            .copied();
+        let field = match member {
+            Some(field) if self.out.defs[field.0 as usize].kind == DefKind::Field => Some(field),
+            // A method of the same name took the path's name (`Vec::len`).
+            Some(_) => self
+                .out
+                .defs
+                .iter()
+                .position(|d| {
+                    d.kind == DefKind::Field && d.parent == Some(owner) && d.name == name.name
+                })
+                .map(|i| DefId(i as u32)),
+            None => None,
+        };
+        if let Some(field) = field {
             self.refer(name.span, field);
         }
     }
