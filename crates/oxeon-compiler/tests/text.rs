@@ -309,3 +309,64 @@ fn main() {
         "GRÜSSE, ΖΕΎΣ! ÉCOLE STRASSE İSTANBUL 中文 ½ ٣ ΣΊΣΥΦΟΣ ΌΣΟΣ\ngrüße, ζεύς! école straße i̇stanbul 中文 ½ ٣ σίσυφος όσος\n41 ½٣ 19 20\nSS 2 É\nÜber Élan\ntrue true false\n\"llo\" false\n"
     );
 }
+
+/// Text processing as in Rust: words through a function returning `impl
+/// Iterator<Item = &'a str> + 'a`, counts sorted and tabled with a width
+/// from an argument, `fmt::Write` into a `String`, `strip_prefix`,
+/// `split_terminator` with an array of characters, and `{:+.2e}`.
+#[test]
+fn text_processing_as_in_rust() {
+    let out = run(r#"
+use std::collections::HashMap;
+use std::fmt::Write as _;
+
+fn words<'a>(text: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+    text.split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .map(|w| w.trim_matches('\''))
+        .filter(|w| !w.is_empty())
+}
+
+fn longest<'a>(a: &'a str, b: &'a str) -> &'a str { if b.len() > a.len() { b } else { a } }
+
+fn main() {
+    let text = "The cat's hat; the CAT sat. 'Twas the hat that sat on the mat!\nNew line: the end.";
+    let mut freq: HashMap<String, usize> = HashMap::new();
+    for w in words(text) {
+        *freq.entry(w.to_lowercase()).or_insert(0) += 1;
+    }
+    let mut rows: Vec<(&String, &usize)> = freq.iter().collect();
+    rows.sort_unstable_by(|a, b| b.1.cmp(a.1).then_with(|| a.0.cmp(b.0)));
+    let width = rows.iter().map(|(w, _)| w.len()).max().unwrap_or(0);
+    let mut out = String::with_capacity(256);
+    for (w, n) in rows.iter().take(5) {
+        writeln!(out, "{:<width$} | {:>3}", w, n, width = width).unwrap();
+    }
+    write!(&mut out, "{} distinct", rows.len()).unwrap();
+    println!("{out}");
+    let longest_word = words(text).fold("", longest);
+    println!("{longest_word} {}", text.lines().count());
+    for (i, line) in text.lines().enumerate() {
+        let stripped = line.strip_prefix("New ").unwrap_or(line);
+        println!("{i}: {} ... {}", &stripped[..stripped.len().min(10)], line.chars().rev().take(4).collect::<String>());
+    }
+    let caps = text.chars().filter(char::is_ascii_uppercase).count();
+    let vowels = text.to_lowercase().chars().filter(|c| "aeiou".contains(*c)).count();
+    let sentences: Vec<&str> = text.split_terminator(['.', '!']).map(str::trim).filter(|s| !s.is_empty()).collect();
+    println!("{caps} {vowels} {} {:?}", sentences.len(), sentences.last());
+    let mut seen = std::collections::HashSet::new();
+    let unique: Vec<&str> = words(text).filter(|w| seen.insert(w.to_lowercase())).collect();
+    println!("{}", unique.join(" "));
+    let mut letters: Vec<char> = text.chars().filter(|c| c.is_alphabetic()).map(|c| c.to_ascii_lowercase()).collect();
+    letters.sort_unstable();
+    letters.dedup();
+    let s: String = letters.into_iter().collect();
+    println!("{s} {}", s.len());
+    let padded = format!("[{:^9}] [{:*>6}] [{:#06x}] [{:+.2e}]", "mid", 42, 255, 12345.678);
+    println!("{padded}");
+}
+"#);
+    assert_eq!(
+        out,
+        "the   |   5\nhat   |   2\nsat   |   2\ncat   |   1\ncat's |   1\n12 distinct\ncat's 2\n0: The cat's  ... !tam\n1: line: the  ... .dne\n6 19 3 Some(\"New line: the end\")\nThe cat's hat CAT sat Twas that on mat New line end\nacdehilmnostw 13\n[   mid   ] [****42] [0x00ff] [+1.23e4]\n"
+    );
+}

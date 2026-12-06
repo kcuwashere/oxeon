@@ -1,0 +1,1 @@
+- An array of characters as a pattern: `s.split(['.', '!'])`, `s.split_terminator(['.', '!'])`, `s.trim_matches(['x', 'y'])`. It was taken for a closure, and the function using it wasn't compiled.
