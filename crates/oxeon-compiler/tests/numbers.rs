@@ -136,3 +136,31 @@ fn try_into_needs_a_try_from() {
         "{errs:#?}"
     );
 }
+
+/// Bits and bytes in the other order, the integer square root and
+/// logarithms that can fail, and unsigned `div_ceil` and `midpoint`, as
+/// Rust's, at the edges (`u64::MAX.isqrt()`, `0u64.midpoint(u64::MAX)`).
+#[test]
+fn reverse_swap_isqrt_div_ceil() {
+    let src = r#"pub fn main() {
+    println!("{} {} {} {}", 0b1011_0000u8.reverse_bits(), (-2i8).reverse_bits(), 1u32.reverse_bits(), 0x1234u16.reverse_bits());
+    println!("{:#x} {:#x} {} {}", 0x12345678u32.swap_bytes(), 0x0102u16.to_be(), 0x0102u16.to_le(), u16::from_be(0x0201));
+    println!("{} {:#x}", i64::from_le(-5), (-2i32).swap_bytes());
+    println!("{:?} {:?} {:?} {:?}", 0u32.checked_ilog2(), 1024u32.checked_ilog2(), (-5i32).checked_ilog10(), 999u64.checked_ilog10());
+    for v in [0u64, 1, 2, 3, 4, 15, 16, 17, 99, 1_000_000, u64::MAX, u64::MAX - 1, (1u64 << 62) - 1] { print!("{} ", v.isqrt()); }
+    println!();
+    for v in [0i32, 1, 8, 9, 10, i32::MAX] { print!("{} ", v.isqrt()); }
+    println!("{} {}", u8::MAX.isqrt(), 255u8.isqrt());
+    println!("{} {} {} {}", 7u32.div_ceil(2), 8u32.div_ceil(2), 0usize.div_ceil(3), u8::MAX.div_ceil(7));
+    println!("{} {} {}", 3u8.midpoint(8), u32::MAX.midpoint(u32::MAX - 2), 0u64.midpoint(u64::MAX));
+}
+"#;
+    assert_eq!(
+        run(src),
+        "13 127 2147483648 11336\n0x78563412 0x201 258 258\n-5 0xfeffffff\nNone Some(10) None Some(2)\n0 1 1 1 2 3 4 4 9 1000 4294967295 4294967295 2147483647 \n0 1 2 3 3 46340 15 15\n4 4 0 37\n5 4294967294 9223372036854775807\n"
+    );
+    assert!(
+        run("pub fn main() { let n = -4i32; println!(\"{}\", n.isqrt()); }")
+            .contains("argument of integer square root cannot be negative")
+    );
+}
