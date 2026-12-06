@@ -163,6 +163,28 @@ pub trait Iterator {
         }
         acc
     }
+    /// `fold`, stopping at the first `None` (or `Err`) `f` gives, which
+    /// it returns: `(1..=25u64).try_fold(1u64, |a, n| a.checked_mul(n))`.
+    fn try_fold<B, F: FnMut(B, Self::Item) -> R, R: __Try<Output = B>>(&mut self, init: B, mut f: F) -> R {
+        let mut acc = init;
+        while let Some(x) = self.next() {
+            match f(acc, x).__branch() {
+                Ok(v) => acc = v,
+                Err(stop) => return stop,
+            }
+        }
+        R::__from_output(acc)
+    }
+    /// Calls `f` with each value, stopping at the first `None` (or `Err`),
+    /// which it returns.
+    fn try_for_each<F: FnMut(Self::Item) -> R, R: __Try<Output = ()>>(&mut self, mut f: F) -> R {
+        while let Some(x) = self.next() {
+            if let Err(stop) = f(x).__branch() {
+                return stop;
+            }
+        }
+        R::__from_output(())
+    }
     /// Calls `f` with each value.
     fn for_each<F: FnMut(Self::Item)>(mut self, mut f: F) {
         while let Some(x) = self.next() {
@@ -406,6 +428,36 @@ pub trait Iterator {
     fn collect<B: FromIterator<Self::Item>>(self) -> B {
         B::from_iter(self)
     }
+}
+
+/// What `try_fold` and `try_for_each` stop on (Rust's `Try`): a `None`,
+/// or a `Result`'s `Err`.
+pub trait __Try {
+    type Output;
+    /// The value to go on with, or `self` to stop with.
+    fn __branch(self) -> Result<Self::Output, Self>;
+    /// Going on all the way: `Some(o)`, `Ok(o)`.
+    fn __from_output(o: Self::Output) -> Self;
+}
+impl<T> __Try for Option<T> {
+    type Output = T;
+    fn __branch(self) -> Result<T, Option<T>> {
+        match self {
+            Some(v) => Ok(v),
+            None => Err(None),
+        }
+    }
+    fn __from_output(o: T) -> Option<T> { Some(o) }
+}
+impl<T, E> __Try for Result<T, E> {
+    type Output = T;
+    fn __branch(self) -> Result<T, Result<T, E>> {
+        match self {
+            Ok(v) => Ok(v),
+            Err(e) => Err(Err(e)),
+        }
+    }
+    fn __from_output(o: T) -> Result<T, E> { Ok(o) }
 }
 
 /// A collection `Iterator::collect` can build from values of `A`.

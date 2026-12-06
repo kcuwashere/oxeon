@@ -289,7 +289,12 @@ impl<'t, 'a> FnCx<'t, 'a> {
                             && self.t.res.def(def).parent.is_some_and(|o| {
                                 matches!(
                                     self.t.res.def(o).name.as_str(),
-                                    "HashMap" | "HashSet" | "BTreeMap" | "BTreeSet"
+                                    "HashMap"
+                                        | "HashSet"
+                                        | "BTreeMap"
+                                        | "BTreeSet"
+                                        | "VecDeque"
+                                        | "BinaryHeap"
                                 )
                             }) =>
                     {

@@ -351,6 +351,7 @@ Milestones are ordered by dependency. Each starts with a one-line summary (the `
 - [x] Trait constants in generic code (`Self::SIDES`, `T::SIDES`, `<Sq as Shape>::SIDES`, a trait's default value), and an impl's left-out trait argument as `Self` (`impl Sum for Money` is `Sum<Money>`, which #323's check refused)
 - [x] `cloned()`/`copied()` results not taken for borrows of what they were called on (a parser's `fn next(&mut self) -> Option<Tok<'a>>`), and a blanket impl's method on an integer literal (`3.describe()`)
 - [x] An array of characters as a pattern (`s.split(['.', '!'])`, `trim_matches(['x', 'y'])`), which the closure impl took for a function
+- [x] `try_fold` and `try_for_each` (on `Option` and `Result`), and `VecDeque::from`/`BinaryHeap::from` an array
 - [ ] `std::process::Command`
 - [x] A browser shim for the OS layer (console, in-memory files, `performance.now()`): programs on the web runtime get their output, arguments, variables, clocks and in-memory directories; the network and threads are refused when they load
 - [x] `OsString::to_string_lossy` (and `OsStr`'s, `Path`'s), and `fs::write` of a byte string or an array (`fs::write(path, b"..")`)
