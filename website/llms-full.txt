@@ -892,6 +892,8 @@ pub fn reduced(num: u32, den: u32) -> (u32, u32) {
 
 A parameter can be a pattern, as in a `let`: `fn swap((a, b): (i32, i32))`, `fn norm(P { x, y }: P)`, `fn sum(&(a, b): &(i32, i32))`, `fn first([a, _]: [u8; 2])`, in functions, methods and generic code alike.
 
+Functions, structs, enums, traits and impls can be declared inside a function's (or method's) body, as in Rust, for helpers only it uses: `fn main() { fn helper(n: u32) -> u32 { n * 2 } .. }`. They see the names around them, the file's `use`s included.
+
 ### Methods
 
 Methods live in `impl` blocks, with `self`, `&self` or `&mut self`. Associated functions (no `self`) are called with `Type::name`.
@@ -4426,6 +4428,8 @@ Merged, not yet released:
 - A list or array passed where a slice of another element type is expected is an error (E0308), as in Rust: `&[&dyn Area]` given a `[&Sq; 2]`, or `&[u64]` given a `Vec<u32>`, was accepted and read the elements wrong.
 - Array literals, `&[..]` and struct fields take the type expected of them, so `[Box::new(|x| x + 1), ..]` makes `Box<dyn Fn(u32) -> u32>`s and `total(&[&a, &b])` makes `&dyn Area`s, as in Rust.
 - Integers have `reverse_bits`, `swap_bytes`, `to_be`, `to_le`, `from_be`, `from_le`, `isqrt`, `checked_ilog2` and `checked_ilog10`, and unsigned ones `div_ceil` and `midpoint`, as in Rust.
+- Functions declared in a function's or method's body are compiled, as Rust's (`fn main() { fn helper(n: u32) -> u32 { .. } }`), and an impl there gets its `&mut self` methods right (calling one moved the value, E0382).
+- Items in a body see the names around it: `impl fmt::Display for Tag` inside a function, with `use std::fmt` at the top of the file, was taken for another crate's trait.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

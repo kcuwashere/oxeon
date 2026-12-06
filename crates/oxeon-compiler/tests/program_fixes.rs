@@ -1277,6 +1277,61 @@ pub fn main() {
     assert_eq!(run(src), "{\"a\": -4} x 12 Num(1)\n4\n");
 }
 
+/// Functions, structs, impls and traits declared in a function's body,
+/// generic ones and nested ones included: they weren't compiled (`fn main()
+/// { fn helper() {} }`), and an impl's `&mut self` method there moved its
+/// receiver (E0382).
+#[test]
+fn items_in_bodies() {
+    let src = r#"fn solve(xs: &[i64]) -> i64 {
+    fn square(x: i64) -> i64 { x * x }
+    fn sum_by<F: Fn(i64) -> i64>(xs: &[i64], f: F) -> i64 { xs.iter().map(|&x| f(x)).sum() }
+    #[derive(Debug)]
+    struct Acc { total: i64 }
+    impl Acc { fn add(&mut self, v: i64) { self.total += v; } }
+    let mut a = Acc { total: 0 };
+    a.add(sum_by(xs, square));
+    a.add(sum_by(xs, |x| x));
+    println!("{:?}", a);
+    a.total
+}
+pub fn main() {
+    fn helper(n: u32) -> u32 { fn deeper(m: u32) -> u32 { m + 1 } deeper(n) * 2 }
+    fn square(x: u32) -> u32 { x * x + 1 }
+    println!("{} {} {}", helper(3), square(4), solve(&[1, 2, 3]));
+}
+"#;
+    assert_eq!(run(src), "Acc { total: 20 }\n8 17 20\n");
+}
+
+/// Items declared in a method's body, and an impl in a body naming a path
+/// through the file's `use` (`impl fmt::Display for Tag`), which was taken
+/// for another crate's.
+#[test]
+fn items_in_method_bodies() {
+    let src = r#"use std::fmt;
+struct Outer;
+impl Outer {
+    fn run(&self) -> String {
+        struct Tag(u8);
+        impl fmt::Display for Tag { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "<{}>", self.0) } }
+        fn wrap(n: u8) -> Tag { Tag(n) }
+        format!("{} {}", wrap(1), wrap(2))
+    }
+}
+pub fn main() {
+    trait Area { fn area(&self) -> f64; fn twice(&self) -> f64 { self.area() * 2.0 } }
+    struct Sq(f64);
+    impl Area for Sq { fn area(&self) -> f64 { self.0 * self.0 } }
+    fn total(xs: &[&dyn Area]) -> f64 { xs.iter().map(|x| x.twice()).sum() }
+    fn largest<T: PartialOrd + Copy>(xs: &[T]) -> T { let mut m = xs[0]; for &x in xs { if x > m { m = x; } } m }
+    let (a, b) = (Sq(2.0), Sq(3.0));
+    println!("{} {} {} {}", total(&[&a as &dyn Area, &b]), largest(&[3, 9, 4]), largest(&[1.5, 0.5]), Outer.run());
+}
+"#;
+    assert_eq!(run(src), "26 9 1.5 <1> <2>\n");
+}
+
 /// Arrays (`[Box::new(|x| ..), ..]`, `&[&a, &b]`) and struct fields take
 /// the type expected of them, so their elements are made `dyn` pointers
 /// as in Rust.

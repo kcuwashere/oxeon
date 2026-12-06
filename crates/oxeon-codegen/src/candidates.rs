@@ -106,8 +106,35 @@ pub(crate) fn collect_fns<'a>(
     generic: &mut HashMap<DefId, GenericFn<'a>>,
 ) {
     for item in items {
+        // Functions (and impls) declared in a method's body.
+        if let ast::ItemKind::Impl(i) = &item.kind {
+            for assoc in &i.items {
+                if let ast::AssocItemKind::Fn(f) = &assoc.kind
+                    && let Some(body) = &f.body
+                {
+                    let inner = format!("{prefix}{}::", f.sig.name.name);
+                    for stmt in &body.stmts {
+                        if let ast::StmtKind::Item(nested) = &stmt.kind {
+                            collect_fns(std::slice::from_ref(nested), &inner, cx, out, generic);
+                        }
+                    }
+                }
+            }
+        }
         match &item.kind {
-            ast::ItemKind::Fn(f) => add_fn(f, prefix.to_owned(), &[], cx, out, generic),
+            ast::ItemKind::Fn(f) => {
+                add_fn(f, prefix.to_owned(), &[], cx, out, generic);
+                // Functions (and impls) declared in its body: `fn main() {
+                // fn helper() {} }`, named after the function they're in.
+                if let Some(body) = &f.body {
+                    let inner = format!("{prefix}{}::", f.sig.name.name);
+                    for stmt in &body.stmts {
+                        if let ast::StmtKind::Item(nested) = &stmt.kind {
+                            collect_fns(std::slice::from_ref(nested), &inner, cx, out, generic);
+                        }
+                    }
+                }
+            }
             ast::ItemKind::Impl(i) => {
                 // `impl Concat for &str`: named after the type behind the
                 // reference, marked so it's apart from `impl .. for str`.

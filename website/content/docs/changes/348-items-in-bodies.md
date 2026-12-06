@@ -1,0 +1,2 @@
+- Functions declared in a function's or method's body are compiled, as Rust's (`fn main() { fn helper(n: u32) -> u32 { .. } }`), and an impl there gets its `&mut self` methods right (calling one moved the value, E0382).
+- Items in a body see the names around it: `impl fmt::Display for Tag` inside a function, with `use std::fmt` at the top of the file, was taken for another crate's trait.
