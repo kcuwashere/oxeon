@@ -633,6 +633,10 @@ fn float_methods(ty: &str, bits: &str) -> String {
          pub fn trunc(self) -> {ty} {{ __trunc(self) }}\n\
          /// The part after the point: `self - self.trunc()`.\n\
          pub fn fract(self) -> {ty} {{ self - __trunc(self) }}\n\
+         /// The remainder of division rounded down, never negative: `self % rhs`, plus `|rhs|` when that's below zero.\n\
+         pub fn rem_euclid(self, rhs: {ty}) -> {ty} {{ let r = self % rhs; if r < 0.0 {{ r + __fabs(rhs) }} else {{ r }} }}\n\
+         /// The quotient that goes with `rem_euclid`: `self / rhs` rounded toward the lower remainder.\n\
+         pub fn div_euclid(self, rhs: {ty}) -> {ty} {{ let q = __trunc(self / rhs); if self % rhs < 0.0 {{ if rhs > 0.0 {{ q - 1.0 }} else {{ q + 1.0 }} }} else {{ q }} }}\n\
          /// The nearest integer, rounding halves away from zero (`2.5` gives `3.0`).\n\
          pub fn round(self) -> {ty} {{ let t = __trunc(self); if __fabs(self - t) >= 0.5 {{ t + __copysign(1.0, self) }} else {{ t }} }}\n\
          /// The nearest integer, rounding halves to the even one (`2.5` gives `2.0`).\n\

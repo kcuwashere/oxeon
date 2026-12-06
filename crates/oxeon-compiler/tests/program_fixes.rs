@@ -1082,3 +1082,170 @@ fn main() {
         "7 3 [1, 3, 4, 5, 7, 8, 9]\n[\"brown\", \"fox\", \"quick\", \"the\"]\nSome(1)\nSome(1) None Some(3)\n[7, 10, 15, 22] [1.75, 2.5, 3.75, 5.5]\n6\n"
     );
 }
+
+/// A calculator: a lexer over `char_indices().peekable()` (`while let
+/// Some(&(i, c)) = chars.peek()`, a pattern against `peek()`'s
+/// `Option<&I::Item>`), a recursive-descent parser, `%` on `f64`, its own
+/// error type through `Box<dyn Error>`, and `x.max(y)` on numbers.
+#[test]
+fn calculator() {
+    let out = run(r#"use std::collections::HashMap;
+use std::error::Error;
+use std::fmt;
+use std::iter::Peekable;
+use std::str::CharIndices;
+
+#[derive(Debug, Clone, PartialEq)]
+enum Tok { Num(f64), Ident(String), Op(char), LParen, RParen, Comma, Eq }
+
+#[derive(Debug)]
+enum CalcError { Unexpected { at: usize, found: char }, Eof, Unknown(String), Arity { name: String, want: usize, got: usize }, DivZero }
+
+impl fmt::Display for CalcError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            CalcError::Unexpected { at, found } => write!(f, "unexpected {found:?} at {at}"),
+            CalcError::Eof => f.write_str("unexpected end"),
+            CalcError::Unknown(n) => write!(f, "unknown name `{}`", n),
+            CalcError::Arity { name, want, got } => write!(f, "{name} takes {want} argument{}, got {got}", if *want == 1 { "" } else { "s" }),
+            CalcError::DivZero => write!(f, "division by zero"),
+        }
+    }
+}
+impl Error for CalcError {}
+
+struct Lexer<'a> { src: &'a str, chars: Peekable<CharIndices<'a>> }
+
+impl<'a> Lexer<'a> {
+    fn new(src: &'a str) -> Self { Lexer { src, chars: src.char_indices().peekable() } }
+    fn tokens(mut self) -> Result<Vec<Tok>, CalcError> {
+        let mut out = Vec::new();
+        while let Some(&(i, c)) = self.chars.peek() {
+            match c {
+                ' ' | '\t' => { self.chars.next(); }
+                '0'..='9' | '.' => {
+                    let start = i;
+                    let mut end = i;
+                    while let Some(&(j, d)) = self.chars.peek() {
+                        if d.is_ascii_digit() || d == '.' { end = j + d.len_utf8(); self.chars.next(); } else { break; }
+                    }
+                    out.push(Tok::Num(self.src[start..end].parse().map_err(|_| CalcError::Unexpected { at: start, found: c })?));
+                }
+                c if c.is_alphabetic() || c == '_' => {
+                    let mut name = String::new();
+                    while let Some(&(_, d)) = self.chars.peek() {
+                        if d.is_alphanumeric() || d == '_' { name.push(d); self.chars.next(); } else { break; }
+                    }
+                    out.push(Tok::Ident(name));
+                }
+                '+' | '-' | '*' | '/' | '^' | '%' => { out.push(Tok::Op(c)); self.chars.next(); }
+                '(' => { out.push(Tok::LParen); self.chars.next(); }
+                ')' => { out.push(Tok::RParen); self.chars.next(); }
+                ',' => { out.push(Tok::Comma); self.chars.next(); }
+                '=' => { out.push(Tok::Eq); self.chars.next(); }
+                other => return Err(CalcError::Unexpected { at: i, found: other }),
+            }
+        }
+        Ok(out)
+    }
+}
+
+struct Parser<'v> { toks: Vec<Tok>, pos: usize, vars: &'v HashMap<String, f64> }
+
+impl<'v> Parser<'v> {
+    fn peek(&self) -> Option<&Tok> { self.toks.get(self.pos) }
+    fn next(&mut self) -> Option<Tok> { let t = self.toks.get(self.pos).cloned(); self.pos += 1; t }
+    fn expr(&mut self) -> Result<f64, CalcError> {
+        let mut v = self.term()?;
+        while let Some(Tok::Op(op @ ('+' | '-'))) = self.peek().cloned() {
+            self.pos += 1;
+            let r = self.term()?;
+            if op == '+' { v += r } else { v -= r }
+        }
+        Ok(v)
+    }
+    fn term(&mut self) -> Result<f64, CalcError> {
+        let mut v = self.power()?;
+        loop {
+            match self.peek() {
+                Some(Tok::Op('*')) => { self.pos += 1; v *= self.power()?; }
+                Some(Tok::Op(c)) if matches!(c, '/' | '%') => {
+                    let c = *c;
+                    self.pos += 1;
+                    let r = self.power()?;
+                    if r == 0.0 { return Err(CalcError::DivZero); }
+                    v = if c == '/' { v / r } else { v % r };
+                }
+                _ => return Ok(v),
+            }
+        }
+    }
+    fn power(&mut self) -> Result<f64, CalcError> {
+        let base = self.unary()?;
+        if let Some(Tok::Op('^')) = self.peek() { self.pos += 1; let e = self.power()?; return Ok(base.powf(e)); }
+        Ok(base)
+    }
+    fn unary(&mut self) -> Result<f64, CalcError> {
+        if self.peek() == Some(&Tok::Op('-')) { self.pos += 1; return Ok(-self.unary()?); }
+        self.atom()
+    }
+    fn atom(&mut self) -> Result<f64, CalcError> {
+        match self.next().ok_or(CalcError::Eof)? {
+            Tok::Num(n) => Ok(n),
+            Tok::LParen => { let v = self.expr()?; match self.next() { Some(Tok::RParen) => Ok(v), Some(_) => Err(CalcError::Unexpected { at: self.pos, found: ')' }), None => Err(CalcError::Eof) } }
+            Tok::Ident(name) if self.peek() == Some(&Tok::LParen) => {
+                self.pos += 1;
+                let mut args = Vec::new();
+                if self.peek() != Some(&Tok::RParen) {
+                    loop { args.push(self.expr()?); if self.peek() == Some(&Tok::Comma) { self.pos += 1; } else { break; } }
+                }
+                if self.next() != Some(Tok::RParen) { return Err(CalcError::Eof); }
+                call(&name, &args)
+            }
+            Tok::Ident(name) => self.vars.get(&name).copied().ok_or(CalcError::Unknown(name)),
+            t => Err(CalcError::Unexpected { at: self.pos - 1, found: match t { Tok::Op(c) => c, Tok::Comma => ',', Tok::Eq => '=', _ => '?' } }),
+        }
+    }
+}
+
+fn call(name: &str, args: &[f64]) -> Result<f64, CalcError> {
+    let want = match name { "sqrt" | "abs" => 1, "max" | "min" | "hypot" => 2, _ => return Err(CalcError::Unknown(name.to_string())) };
+    if args.len() != want { return Err(CalcError::Arity { name: name.into(), want, got: args.len() }); }
+    Ok(match name { "sqrt" => args[0].sqrt(), "abs" => args[0].abs(), "max" => args[0].max(args[1]), "min" => args[0].min(args[1]), _ => args[0].hypot(args[1]) })
+}
+
+fn run_line(line: &str, vars: &mut HashMap<String, f64>) -> Result<Option<f64>, Box<dyn Error>> {
+    let toks = Lexer::new(line).tokens()?;
+    if let [Tok::Ident(name), Tok::Eq, rest @ ..] = toks.as_slice() {
+        let mut p = Parser { toks: rest.to_vec(), pos: 0, vars };
+        let v = p.expr()?;
+        vars.insert(name.clone(), v);
+        return Ok(None);
+    }
+    let mut p = Parser { toks, pos: 0, vars };
+    let v = p.expr()?;
+    if p.pos < p.toks.len() { return Err(format!("trailing input after {}", p.pos).into()); }
+    Ok(Some(v))
+}
+
+pub fn main() {
+    let mut vars = HashMap::new();
+    vars.insert("pi".to_string(), std::f64::consts::PI);
+    let lines = ["1 + 2 * 3", "x = 2 ^ 3 ^ 2", "x / 8", "-(3 - 10) % 4", "hypot(3, 4) + sqrt(16)", "max(1, 2, 3)", "y + 1", "2 * (3 + 4", "7 / (2 - 2)", "3 $ 4", "r = 2.5", "pi * r ^ 2", "1 2"];
+    for line in lines.iter() {
+        match run_line(line, &mut vars) {
+            Ok(Some(v)) => println!("{line:<24} = {v:.4}"),
+            Ok(None) => println!("{line:<24} ok"),
+            Err(e) => println!("{line:<24} error: {e}"),
+        }
+    }
+    let mut names: Vec<_> = vars.keys().cloned().collect();
+    names.sort();
+    println!("{}", names.join(","));
+}
+"#);
+    assert_eq!(
+        out,
+        "1 + 2 * 3                = 7.0000\nx = 2 ^ 3 ^ 2            ok\nx / 8                    = 64.0000\n-(3 - 10) % 4            = 3.0000\nhypot(3, 4) + sqrt(16)   = 9.0000\nmax(1, 2, 3)             error: max takes 2 arguments, got 3\ny + 1                    error: unknown name `y`\n2 * (3 + 4               error: unexpected end\n7 / (2 - 2)              error: division by zero\n3 $ 4                    error: unexpected '$' at 2\nr = 2.5                  ok\npi * r ^ 2               = 19.6350\n1 2                      error: trailing input after 1\npi,r,x\n"
+    );
+}

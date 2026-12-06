@@ -589,3 +589,26 @@ fn main() {
         "shape with 3 sides | square with 4 sides\n7 4\nPts(7)\n"
     );
 }
+
+/// `a.max(b)` on references to numbers is `Ord`'s for `&u8`, giving a
+/// reference (`*a.max(b)`, a `fold` keeping `&i64`), as in Rust, not the
+/// number's own `max` found through the reference.
+#[test]
+fn ord_methods_on_references_to_numbers() {
+    let src = r#"pub fn main() {
+    let (a, b) = (&3u8, &7u8);
+    let m: &u8 = a.max(b);
+    println!("{} {} {}", *a.max(b), *a.min(b), a.clamp(&4, &6));
+    let v = vec![5i64, -2, 9];
+    let big = v.iter().fold(&v[0], |acc, x| acc.max(x));
+    let small = v.iter().copied().fold(i64::MAX, |acc, x| acc.min(x));
+    println!("{} {} {}", m, big, small);
+    let pairs = [(2u32, 5u32), (8, 1)];
+    for (x, y) in pairs.iter() { print!("{} ", x.max(y)); }
+    println!();
+    let n = 10i32;
+    println!("{} {}", n.max(3), (&n).max(&20));
+}
+"#;
+    assert_eq!(run(src), "7 3 4\n7 9 -2\n5 8 \n10 20\n");
+}

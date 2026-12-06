@@ -10,6 +10,78 @@
 // use yet.
 
 impl f64 {
+    /// `x % y`: the remainder of `x / y` rounded toward zero, exactly
+    /// (C's `fmod`; musl's algorithm, on the bits). WebAssembly has no
+    /// instruction for it: the compiler calls this for `%` on an `f64`.
+    pub fn __f64_rem(self, y: f64) -> f64 {
+        let x = self;
+        let mut uxi = x.to_bits();
+        let mut uyi = y.to_bits();
+        let mut ex = ((uxi >> 52) & 0x7ff) as i64;
+        let mut ey = ((uyi >> 52) & 0x7ff) as i64;
+        let sx = uxi >> 63;
+        if uyi << 1 == 0 || y.is_nan() || ex == 0x7ff {
+            return (x * y) / (x * y);
+        }
+        if uxi << 1 <= uyi << 1 {
+            if uxi << 1 == uyi << 1 {
+                return 0.0 * x;
+            }
+            return x;
+        }
+        if ex == 0 {
+            let mut i = uxi << 12;
+            while i >> 63 == 0 {
+                ex -= 1;
+                i <<= 1;
+            }
+            uxi <<= (1 - ex) as u32;
+        } else {
+            uxi &= u64::MAX >> 12;
+            uxi |= 1u64 << 52;
+        }
+        if ey == 0 {
+            let mut i = uyi << 12;
+            while i >> 63 == 0 {
+                ey -= 1;
+                i <<= 1;
+            }
+            uyi <<= (1 - ey) as u32;
+        } else {
+            uyi &= u64::MAX >> 12;
+            uyi |= 1u64 << 52;
+        }
+        while ex > ey {
+            let i = uxi.wrapping_sub(uyi);
+            if i >> 63 == 0 {
+                if i == 0 {
+                    return 0.0 * x;
+                }
+                uxi = i;
+            }
+            uxi <<= 1;
+            ex -= 1;
+        }
+        let i = uxi.wrapping_sub(uyi);
+        if i >> 63 == 0 {
+            if i == 0 {
+                return 0.0 * x;
+            }
+            uxi = i;
+        }
+        while uxi >> 52 == 0 {
+            uxi <<= 1;
+            ex -= 1;
+        }
+        if ex > 0 {
+            uxi -= 1u64 << 52;
+            uxi |= (ex as u64) << 52;
+        } else {
+            uxi >>= (1 - ex) as u32;
+        }
+        uxi |= sx << 63;
+        f64::from_bits(uxi)
+    }
     /// The sine (in radians).
     pub fn sin(self) -> f64 {
         let ix = f64::high_word(self) & 0x7fffffff;
@@ -1638,6 +1710,9 @@ impl f64 {
 }
 
 impl f32 {
+    /// `x % y` (C's `fmodf`): `f64`'s, which is exact, so the result is
+    /// an `f32`'s too. The compiler calls this for `%` on an `f32`.
+    pub fn __f32_rem(self, y: f32) -> f32 { (self as f64).__f64_rem(y as f64) as f32 }
     /// `x * y + z`, rounded once: exactly in `f64`, then rounded, with the
     /// case where that rounds twice corrected (musl's `fmaf`).
     pub fn __fused_mul_add(x: f32, y: f32, z: f32) -> f32 {

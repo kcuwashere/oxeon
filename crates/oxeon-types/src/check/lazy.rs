@@ -386,6 +386,8 @@ pub(super) fn check_used_prelude(
                             // `a.__u128_add(b)`).
                             || name.starts_with("__u128_")
                             || name.starts_with("__i128_")
+                            // A float's `%` (`a.__f64_rem(b)`).
+                            || matches!(name, "__f64_rem" | "__f32_rem")
                     }),
             );
         }

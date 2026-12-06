@@ -539,6 +539,15 @@ impl<'t, 'a> FnCx<'t, 'a> {
                         VarKind::General => {}
                     }
                 }
+                // `a.max(b)` on a `&u8`: `Ord`'s for `&u8`, which gives a
+                // reference, before the number's own found through it, as in
+                // Rust.
+                if let Ty::Ref(_, inner) = self.deep(&recv)
+                    && matches!(*inner, Ty::Int(_))
+                    && self.is_ord_method(&method.name, args.len(), &recv)
+                {
+                    return self.ord_method(e.span, &method.name, Some(recv.clone()), args);
+                }
                 // `b.as_ref()` on a `Box<T>`: `Box`'s own methods come first,
                 // then `T`'s, as in Rust.
                 let mut boxed = self.deep(&recv);
