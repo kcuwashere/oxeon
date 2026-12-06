@@ -7647,11 +7647,576 @@ pub mod std {
 
     /// The running program: `exit`.
     pub mod process {
+        //! Ending the program (`exit`), and running others (`Command`),
+        //! those its sandbox lists (`process = ["git"]`). A program it
+        //! runs isn't in the sandbox. There's no shell: the arguments go
+        //! to the program as they are.
+
+        use super::ffi::OsStr;
+        use super::io::{self, Read, Write};
+        use super::collections::BTreeMap;
+        use super::path::Path;
+        use crate::String;
+
         /// Ends the program now, with `code` as its exit status, as Rust's
         /// does. In a mod, it's a failure: a mod can't end the game.
         pub fn exit(code: i32) -> ! {
             crate::__exit(code);
             loop {}
+        }
+
+        fn error(errno: i32) -> io::Error {
+            match errno {
+                1001 => io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the sandbox doesn't let the program run this (its `process` grant lists what it may)",
+                ),
+                1002 => io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the sandbox doesn't let a program set `LD_*` or `DYLD_*` variables for what it runs",
+                ),
+                1003 => io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "the sandbox doesn't give the program this directory",
+                ),
+                48 => io::Error::new(
+                    io::ErrorKind::OutOfMemory,
+                    "the program's output is more than its memory can hold",
+                ),
+                _ => io::wasi_error(errno),
+            }
+        }
+
+        fn check(errno: i32) -> io::Result<()> {
+            if errno == 0 { Ok(()) } else { Err(error(errno)) }
+        }
+
+        /// `text`'s length (4 bytes, little-endian), then its bytes.
+        fn push_text(buf: &mut Vec<u8>, text: &str) {
+            buf.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            buf.extend_from_slice(text.as_bytes());
+        }
+
+        /// How a child's input, output or error is set up.
+        #[derive(Debug)]
+        pub struct Stdio {
+            code: i32,
+        }
+
+        impl Stdio {
+            /// A pipe the program reads or writes (`child.stdout`).
+            pub fn piped() -> Stdio {
+                Stdio { code: 2 }
+            }
+
+            /// The program's own (its input only if its sandbox gives it
+            /// `stdin`).
+            pub fn inherit() -> Stdio {
+                Stdio { code: 1 }
+            }
+
+            /// Nothing: no input, and output that goes nowhere.
+            pub fn null() -> Stdio {
+                Stdio { code: 0 }
+            }
+        }
+
+        /// A program to run: what, with which arguments, environment and
+        /// folder. Running it needs the sandbox to list it
+        /// (`process = ["git"]`).
+        pub struct Command {
+            program: String,
+            args: Vec<String>,
+            /// Whether the environment starts empty, and the variables set
+            /// (`Some`) or removed (`None`) since, by name, as Rust keeps
+            /// them.
+            clear: bool,
+            vars: BTreeMap<String, Option<String>>,
+            dir: Option<String>,
+            stdin: Option<i32>,
+            stdout: Option<i32>,
+            stderr: Option<i32>,
+        }
+
+        impl Command {
+            /// `program`, to be run: a name, found on the `PATH`, or a
+            /// path.
+            pub fn new<S: AsRef<OsStr>>(program: S) -> Command {
+                Command {
+                    program: String::from(program.as_ref().__text()),
+                    args: Vec::new(),
+                    clear: false,
+                    vars: BTreeMap::new(),
+                    dir: None,
+                    stdin: None,
+                    stdout: None,
+                    stderr: None,
+                }
+            }
+
+            pub fn arg<S: AsRef<OsStr>>(&mut self, arg: S) -> &mut Command {
+                self.args.push(String::from(arg.as_ref().__text()));
+                self
+            }
+
+            pub fn args<I: IntoIterator<Item = S>, S: AsRef<OsStr>>(&mut self, args: I) -> &mut Command {
+                for arg in args {
+                    self.args.push(String::from(arg.as_ref().__text()));
+                }
+                self
+            }
+
+            /// Sets a variable in the program's environment, which is
+            /// otherwise this one's host's.
+            pub fn env<K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, key: K, val: V) -> &mut Command {
+                self.vars.insert(String::from(key.as_ref().__text()), Some(String::from(val.as_ref().__text())));
+                self
+            }
+
+            pub fn envs<I: IntoIterator<Item = (K, V)>, K: AsRef<OsStr>, V: AsRef<OsStr>>(&mut self, vars: I) -> &mut Command {
+                for (key, val) in vars {
+                    self.vars.insert(String::from(key.as_ref().__text()), Some(String::from(val.as_ref().__text())));
+                }
+                self
+            }
+
+            pub fn env_remove<K: AsRef<OsStr>>(&mut self, key: K) -> &mut Command {
+                let key = String::from(key.as_ref().__text());
+                if self.clear {
+                    self.vars.remove(&key);
+                } else {
+                    self.vars.insert(key, None);
+                }
+                self
+            }
+
+            /// Starts the program with no variables but those set after.
+            pub fn env_clear(&mut self) -> &mut Command {
+                self.clear = true;
+                self.vars.clear();
+                self
+            }
+
+            /// Runs it in `dir`, one of the program's directories (`fs`).
+            pub fn current_dir<P: AsRef<Path>>(&mut self, dir: P) -> &mut Command {
+                self.dir = Some(String::from(dir.as_ref().__text()));
+                self
+            }
+
+            pub fn stdin(&mut self, cfg: Stdio) -> &mut Command {
+                self.stdin = Some(cfg.code);
+                self
+            }
+
+            pub fn stdout(&mut self, cfg: Stdio) -> &mut Command {
+                self.stdout = Some(cfg.code);
+                self
+            }
+
+            pub fn stderr(&mut self, cfg: Stdio) -> &mut Command {
+                self.stderr = Some(cfg.code);
+                self
+            }
+
+            pub fn get_program(&self) -> &OsStr {
+                OsStr::__from_str(self.program.as_str())
+            }
+
+            pub fn get_current_dir(&self) -> Option<&Path> {
+                match &self.dir {
+                    Some(d) => Some(Path::new(d.as_str())),
+                    None => None,
+                }
+            }
+
+            /// Starts it, with what isn't set up (`stdin`, ...) as
+            /// `default` (each two bits, as the host takes them).
+            fn start(&self, default: i32) -> io::Result<Child> {
+                let mut args: Vec<u8> = Vec::new();
+                for a in &self.args {
+                    push_text(&mut args, a.as_str());
+                }
+                // The changes, as the host takes them: 0 clears, 1 sets (a
+                // name and a value), 2 removes (a name).
+                let mut env: Vec<u8> = Vec::new();
+                if self.clear {
+                    env.push(0);
+                }
+                for (key, val) in &self.vars {
+                    match val {
+                        Some(v) => {
+                            env.push(1);
+                            push_text(&mut env, key.as_str());
+                            push_text(&mut env, v.as_str());
+                        }
+                        None => {
+                            env.push(2);
+                            push_text(&mut env, key.as_str());
+                        }
+                    }
+                }
+                let stdio = self.stdin.unwrap_or(default & 3)
+                    | (self.stdout.unwrap_or((default >> 2) & 3) << 2)
+                    | (self.stderr.unwrap_or((default >> 4) & 3) << 4);
+                let (dir, dir_len) = match &self.dir {
+                    Some(d) => (crate::__str_ptr(d.as_str()), d.len() as i32),
+                    None => (0, -1),
+                };
+                let out = crate::__alloc(16, 4);
+                let errno = crate::__process_spawn(
+                    crate::__str_ptr(self.program.as_str()),
+                    self.program.len(),
+                    args.__addr(),
+                    args.len(),
+                    env.__addr(),
+                    env.len(),
+                    dir,
+                    dir_len,
+                    stdio,
+                    out,
+                );
+                let handle: u32 = crate::__read(out);
+                let stdin: u32 = crate::__read(out + 4);
+                let stdout: u32 = crate::__read(out + 8);
+                let stderr: u32 = crate::__read(out + 12);
+                crate::__free(out, 16, 4);
+                check(errno)?;
+                Ok(Child {
+                    handle: handle,
+                    stdin: if stdin == 0 { None } else { Some(ChildStdin { handle: stdin }) },
+                    stdout: if stdout == 0 { None } else { Some(ChildStdout { handle: stdout }) },
+                    stderr: if stderr == 0 { None } else { Some(ChildStderr { handle: stderr }) },
+                })
+            }
+
+            /// Starts it, sharing this program's input, output and error
+            /// unless set up otherwise.
+            pub fn spawn(&mut self) -> io::Result<Child> {
+                self.start(1 | (1 << 2) | (1 << 4))
+            }
+
+            /// Runs it to its end, with no input, and gives what it wrote
+            /// (unless set up otherwise).
+            pub fn output(&mut self) -> io::Result<Output> {
+                let child = self.start(0 | (2 << 2) | (2 << 4))?;
+                child.wait_with_output()
+            }
+
+            /// Runs it to its end, sharing this program's input, output and
+            /// error unless set up otherwise.
+            pub fn status(&mut self) -> io::Result<ExitStatus> {
+                let mut child = self.spawn()?;
+                child.wait()
+            }
+        }
+
+        impl super::fmt::Debug for Command {
+            /// As Rust on Unix shows it: as a shell would run it (`cd`,
+            /// `env`, the variables, the program and its arguments).
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if let Some(dir) = &self.dir {
+                    write!(f, "cd {:?} && ", dir)?;
+                }
+                if self.clear {
+                    write!(f, "env -i ")?;
+                } else {
+                    let mut removed = false;
+                    for (key, val) in &self.vars {
+                        if val.is_none() {
+                            if !removed {
+                                write!(f, "env ")?;
+                                removed = true;
+                            }
+                            write!(f, "-u {} ", key)?;
+                        }
+                    }
+                }
+                for (key, val) in &self.vars {
+                    if let Some(v) = val {
+                        write!(f, "{}={:?} ", key, v)?;
+                    }
+                }
+                write!(f, "{:?}", self.program)?;
+                for a in &self.args {
+                    write!(f, " {:?}", a)?;
+                }
+                Ok(())
+            }
+        }
+
+        /// A running program (`Command::spawn`). Dropping it doesn't stop
+        /// it.
+        #[derive(Debug)]
+        pub struct Child {
+            handle: u32,
+            pub stdin: Option<ChildStdin>,
+            pub stdout: Option<ChildStdout>,
+            pub stderr: Option<ChildStderr>,
+        }
+
+        fn status_at(at: usize) -> ExitStatus {
+            let kind: u32 = crate::__read(at);
+            let value: u32 = crate::__read(at + 4);
+            ExitStatus { kind: kind, value: value }
+        }
+
+        impl Child {
+            /// Its process id.
+            pub fn id(&self) -> u32 {
+                let out = crate::__alloc(4, 4);
+                crate::__process_id(self.handle, out);
+                let id: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                id
+            }
+
+            /// Stops it (nothing if it has ended).
+            pub fn kill(&mut self) -> io::Result<()> {
+                check(crate::__process_kill(self.handle))
+            }
+
+            /// Waits for it to end, closing its input first.
+            pub fn wait(&mut self) -> io::Result<ExitStatus> {
+                let _ = self.stdin.take();
+                let out = crate::__alloc(8, 4);
+                let errno = crate::__process_wait(self.handle, out);
+                let status = status_at(out);
+                crate::__free(out, 8, 4);
+                check(errno)?;
+                Ok(status)
+            }
+
+            /// How it ended, if it has, without waiting.
+            pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+                let out = crate::__alloc(12, 4);
+                let errno = crate::__process_try_wait(self.handle, out);
+                let done: u32 = crate::__read(out);
+                let status = status_at(out + 4);
+                crate::__free(out, 12, 4);
+                check(errno)?;
+                Ok(if done == 1 { Some(status) } else { None })
+            }
+
+            /// Waits for it to end, reading what it writes to its piped
+            /// output and error meanwhile (both at once, so it can't wait
+            /// forever on one), after closing its input.
+            pub fn wait_with_output(mut self) -> io::Result<Output> {
+                let _ = self.stdin.take();
+                let out = match self.stdout.take() {
+                    Some(p) => {
+                        let h = p.handle;
+                        super::mem::forget(p);
+                        h
+                    }
+                    None => 0,
+                };
+                let err = match self.stderr.take() {
+                    Some(p) => {
+                        let h = p.handle;
+                        super::mem::forget(p);
+                        h
+                    }
+                    None => 0,
+                };
+                let result = crate::__alloc(16, 4);
+                let errno = crate::__process_wait_output(self.handle, out, err, result);
+                let status = status_at(result);
+                let out_len: u32 = crate::__read(result + 8);
+                let err_len: u32 = crate::__read(result + 12);
+                crate::__free(result, 16, 4);
+                if errno != 0 {
+                    if out != 0 {
+                        crate::__process_close(out);
+                    }
+                    if err != 0 {
+                        crate::__process_close(err);
+                    }
+                    return Err(error(errno));
+                }
+                let stdout = take(out, out_len as usize);
+                let stderr = take(err, err_len as usize);
+                Ok(Output { status: status, stdout: stdout, stderr: stderr })
+            }
+        }
+
+        /// What `wait_output` read from the pipe `handle` (0: none).
+        fn take(handle: u32, len: usize) -> Vec<u8> {
+            let mut bytes: Vec<u8> = Vec::with_capacity(len);
+            if handle != 0 {
+                crate::__process_take(handle, bytes.__addr());
+                bytes.__set_len(len);
+            }
+            bytes
+        }
+
+        impl crate::Drop for Child {
+            fn drop(&mut self) {
+                crate::__process_close(self.handle);
+            }
+        }
+
+        /// A child's input, which it reads. Its end when it's dropped.
+        #[derive(Debug)]
+        pub struct ChildStdin {
+            handle: u32,
+        }
+
+        impl Write for ChildStdin {
+            fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+                let out = crate::__alloc(4, 4);
+                let errno = crate::__process_write(self.handle, buf.__addr(), buf.len(), out);
+                let n: u32 = crate::__read(out);
+                crate::__free(out, 4, 4);
+                check(errno)?;
+                Ok(n as usize)
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        impl crate::Drop for ChildStdin {
+            fn drop(&mut self) {
+                crate::__process_close(self.handle);
+            }
+        }
+
+        fn read_pipe(handle: u32, buf: &mut [u8]) -> io::Result<usize> {
+            let out = crate::__alloc(4, 4);
+            let errno = crate::__process_read(handle, buf.__addr(), buf.len(), out);
+            let n: u32 = crate::__read(out);
+            crate::__free(out, 4, 4);
+            check(errno)?;
+            Ok(n as usize)
+        }
+
+        /// A child's output, which it writes.
+        #[derive(Debug)]
+        pub struct ChildStdout {
+            handle: u32,
+        }
+
+        impl Read for ChildStdout {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                read_pipe(self.handle, buf)
+            }
+        }
+
+        impl io::BufRead for ChildStdout {}
+
+        impl crate::Drop for ChildStdout {
+            fn drop(&mut self) {
+                crate::__process_close(self.handle);
+            }
+        }
+
+        /// A child's error output.
+        #[derive(Debug)]
+        pub struct ChildStderr {
+            handle: u32,
+        }
+
+        impl Read for ChildStderr {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                read_pipe(self.handle, buf)
+            }
+        }
+
+        impl io::BufRead for ChildStderr {}
+
+        impl crate::Drop for ChildStderr {
+            fn drop(&mut self) {
+                crate::__process_close(self.handle);
+            }
+        }
+
+        /// How a program ended: its exit code, or (on Unix) the signal
+        /// that ended it.
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        pub struct ExitStatus {
+            /// 0: it exited with `value`; 1: signal `value` ended it.
+            kind: u32,
+            value: u32,
+        }
+
+        impl ExitStatus {
+            /// Whether it exited with 0.
+            pub fn success(&self) -> bool {
+                self.kind == 0 && self.value == 0
+            }
+
+            /// Its exit code; `None` if a signal ended it.
+            pub fn code(&self) -> Option<i32> {
+                if self.kind == 0 { Some(self.value as i32) } else { None }
+            }
+        }
+
+        /// The name Linux gives signal `n`.
+        fn signal_name(n: u32) -> &'static str {
+            match n {
+                1 => "SIGHUP",
+                2 => "SIGINT",
+                3 => "SIGQUIT",
+                4 => "SIGILL",
+                5 => "SIGTRAP",
+                6 => "SIGABRT",
+                7 => "SIGBUS",
+                8 => "SIGFPE",
+                9 => "SIGKILL",
+                10 => "SIGUSR1",
+                11 => "SIGSEGV",
+                12 => "SIGUSR2",
+                13 => "SIGPIPE",
+                14 => "SIGALRM",
+                15 => "SIGTERM",
+                _ => "",
+            }
+        }
+
+        impl super::fmt::Display for ExitStatus {
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                if self.kind == 0 {
+                    write!(f, "exit status: {}", self.value as i32)
+                } else if signal_name(self.value).is_empty() {
+                    write!(f, "signal: {}", self.value)
+                } else {
+                    write!(f, "signal: {} ({})", self.value, signal_name(self.value))
+                }
+            }
+        }
+
+        impl super::fmt::Debug for ExitStatus {
+            /// As Rust on Linux shows it: the status `wait` gives.
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                let raw = if self.kind == 0 { (self.value & 255) << 8 } else { self.value };
+                write!(f, "ExitStatus(unix_wait_status({}))", raw)
+            }
+        }
+
+        /// What a program that ran to its end wrote, and how it ended
+        /// (`Command::output`).
+        #[derive(Clone, PartialEq, Eq)]
+        pub struct Output {
+            pub status: ExitStatus,
+            pub stdout: Vec<u8>,
+            pub stderr: Vec<u8>,
+        }
+
+        impl super::fmt::Debug for Output {
+            /// As Rust shows it: the output as text where it's UTF-8.
+            fn fmt(&self, f: &mut super::fmt::Formatter) -> super::fmt::Result {
+                write!(f, "Output {{ status: {:?}, stdout: ", self.status)?;
+                match crate::__str_from_utf8(&self.stdout) {
+                    Ok(s) => write!(f, "{:?}", s)?,
+                    Err(_) => write!(f, "{:?}", self.stdout)?,
+                }
+                write!(f, ", stderr: ")?;
+                match crate::__str_from_utf8(&self.stderr) {
+                    Ok(s) => write!(f, "{:?}", s)?,
+                    Err(_) => write!(f, "{:?}", self.stderr)?,
+                }
+                write!(f, " }}")
+            }
         }
     }
 

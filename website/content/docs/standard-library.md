@@ -158,6 +158,24 @@ let coin = rand::random_bool(0.5);
 
 `fn main() -> Result<(), E>`: an `Err` ends the program with status 1, printing `Error: ` and the error's `Debug` text, as in Rust. `std::process::exit(code)` ends it at once with that status; `catch_unwind` doesn't catch it. A mod can't end the game: `std::process` isn't available to mods ([Runtime capabilities](/docs/latest/capabilities/)).
 
+## Running other programs
+
+`std::process::Command` runs the programs a program's sandbox lists (`process = ["git"]`, or `oxeon run --process git`), as in Rust: `output()` runs one to its end and gives its `status`, `stdout` and `stderr`; `status()` runs it sharing the program's output; `spawn()` starts it, and the `Child` it gives has `wait`, `try_wait`, `kill`, `id`, `wait_with_output` and, with `Stdio::piped()`, `stdin` to write to and `stdout` and `stderr` to read from. `arg`, `args`, `env`, `envs`, `env_remove`, `env_clear` and `current_dir` set it up, and `ExitStatus` (`success`, `code`, `exit status: 0`), `Output` and `Command` print as Rust prints them on Linux. There's no shell between the program and what it runs, and what it runs is outside the sandbox ([Runtime capabilities](/docs/latest/capabilities/#the-operating-system-for-programs) says what the grant allows and why to keep it short).
+
+```rust
+use std::process::Command;
+
+fn main() -> std::io::Result<()> {
+    let out = Command::new("git").args(["log", "-1", "--format=%s"]).output()?;
+    if out.status.success() {
+        print!("last commit: {}", String::from_utf8_lossy(&out.stdout));
+    } else {
+        eprintln!("git failed: {}", out.status);
+    }
+    Ok(())
+}
+```
+
 ## Defaults, `std::mem` and `Duration`
 
 `Default` is Rust's: `T::default()` (with `T: Default`), `Default::default()`, and `Type::default()` for numbers (zero), `bool`, `char`, `()`, tuples, `String`, `Vec`, `Option`, `HashMap`, `HashSet`, types that derive it (each field's default, or an enum's `#[default]` variant) and types with their own `impl Default`.

@@ -1524,6 +1524,29 @@ pub fn __wasi_path_unlink_file(dirfd: i32, path: usize, path_len: usize) -> i32;
 pub fn __wasi_path_rename(dirfd: i32, path: usize, path_len: usize, new_dirfd: i32, new_path: usize, new_path_len: usize) -> i32;
 #[wasi]
 pub fn __wasi_path_filestat_get(dirfd: i32, flags: u32, path: usize, path_len: usize, filestat: usize) -> i32;
+/// The programs a program runs (`std::process::Command`): Oxeon's own
+/// functions, imported from `oxeon_process`, as WASI has no processes.
+/// Each returns a WASI error number, or one of Oxeon's (1001 and up).
+#[process]
+pub fn __process_spawn(program: usize, len: usize, args: usize, args_len: usize, env: usize, env_len: usize, dir: usize, dir_len: i32, stdio: i32, out: usize) -> i32;
+#[process]
+pub fn __process_wait(child: u32, out: usize) -> i32;
+#[process]
+pub fn __process_try_wait(child: u32, out: usize) -> i32;
+#[process]
+pub fn __process_kill(child: u32) -> i32;
+#[process]
+pub fn __process_id(child: u32, out: usize) -> i32;
+#[process]
+pub fn __process_read(pipe: u32, buf: usize, len: usize, out: usize) -> i32;
+#[process]
+pub fn __process_write(pipe: u32, buf: usize, len: usize, out: usize) -> i32;
+#[process]
+pub fn __process_close(handle: u32) -> i32;
+#[process]
+pub fn __process_wait_output(child: u32, out: u32, err: u32, result: usize) -> i32;
+#[process]
+pub fn __process_take(handle: u32, buf: usize) -> i32;
 /// A program's connections (`std::net`): Oxeon's own functions, imported
 /// from `oxeon_net`, as WASI Preview 1 can't open a connection. Each
 /// returns a WASI error number.

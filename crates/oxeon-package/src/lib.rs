@@ -377,6 +377,9 @@ pub struct Sandbox {
     /// How many threads besides `main` a program may run at once
     /// (`std::thread::spawn`); none if not given.
     pub threads: Option<u32>,
+    /// The programs a program may run (`std::process::Command`): names
+    /// found on the `PATH`, or paths relative to the manifest's folder.
+    pub process: Option<Vec<String>>,
 }
 
 /// `fuel` in `[sandbox]` (and `oxeon run --fuel`): how many instructions,
@@ -508,6 +511,28 @@ impl NetGrant {
     }
 }
 
+/// Whether `program` can be in `process`: a name, or a path in the
+/// package (a program elsewhere is named on the `PATH`, or granted with
+/// `oxeon run --process`).
+pub fn check_program(program: &str) -> Result<(), String> {
+    let bad = |why: &str| Err(format!("`{program}` in `process`: {why}"));
+    if program.is_empty() || program.trim() != program || program.chars().any(char::is_control) {
+        return bad("give a program's name (`git`) or a path in the package (`./tools/build.sh`)");
+    }
+    let path = Path::new(program);
+    if path.has_root()
+        || program.starts_with(['/', '\\', '~'])
+        || program.contains(':')
+        || program.split(['/', '\\']).any(|p| p == "..")
+    {
+        return bad(
+            "give a name found on the `PATH` (`git`) or a path in the package (`./tools/build.sh`); \
+             grant another when running it (`oxeon run --process PATH`)",
+        );
+    }
+    Ok(())
+}
+
 /// Whether `addr` can be in `net`'s `connect`: `host:port` or `host:*`.
 pub fn check_connect(addr: &str) -> Result<(), String> {
     let bad = |why: &str| Err(format!("`{addr}` in `net`: {why}"));
@@ -536,6 +561,9 @@ impl Manifest {
         }
         if let Some(fs) = &manifest.sandbox.fs {
             fs.check()?;
+        }
+        for program in manifest.sandbox.process.iter().flatten() {
+            check_program(program)?;
         }
         if let Some(package) = &manifest.package {
             check_name(&package.name)?;
@@ -1244,6 +1272,30 @@ mod tests {
             let toml = format!("[sandbox]\nfs = {{ write = [{bad:?}] }}\n");
             let err = fs(&toml).expect_err(bad);
             assert!(err.contains("give a folder in the package"), "{bad}: {err}");
+        }
+    }
+
+    #[test]
+    fn process_grants_name_a_program_or_a_path_in_the_package() {
+        for ok in ["git", "./tools/build.sh", "tools/run", "cargo-fmt.exe"] {
+            let m = Manifest::parse(&format!("[sandbox]\nprocess = [\"{ok}\"]\n"));
+            assert!(m.is_ok(), "{ok}: {m:?}");
+        }
+        for bad in [
+            "",
+            " git",
+            "/usr/bin/git",
+            "../x",
+            "a/../../x",
+            "~/bin/x",
+            "C:\\\\x.exe",
+            "a\\u0007",
+        ] {
+            let m = Manifest::parse(&format!("[sandbox]\nprocess = [\"{bad}\"]\n"));
+            assert!(
+                m.as_ref().is_err_and(|e| e.contains("in `process`")),
+                "{bad}: {m:?}"
+            );
         }
     }
 

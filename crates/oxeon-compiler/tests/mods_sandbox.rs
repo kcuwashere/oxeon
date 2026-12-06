@@ -59,6 +59,11 @@ fn mods_are_refused_the_operating_system() {
             "process",
         ),
         (
+            "pub fn f() -> bool { std::process::Command::new(\"git\").status().is_ok() }",
+            "process",
+            "process",
+        ),
+        (
             "pub fn f() -> usize { let mut s = String::new(); std::io::stdin().read_line(&mut s).unwrap_or(0) }",
             "io::stdin",
             "stdin",
@@ -116,6 +121,14 @@ fn os_imports_are_found() {
         "{imports:?}"
     );
     assert!(oxeon_compiler::sandbox::refuse_os_imports(&program.wasm).is_some());
+    let runs = oxeon_compiler::compile(
+        "pub fn f() -> bool { std::process::Command::new(\"git\").status().is_ok() }",
+    )
+    .expect("compiles as a program");
+    assert!(
+        oxeon_compiler::sandbox::os_imports(&runs.wasm)
+            .contains(&"oxeon_process::spawn".to_owned())
+    );
     let game = oxeon_compiler::compile("pub fn f() -> u32 { 1 }").unwrap();
     assert!(oxeon_compiler::sandbox::os_imports(&game.wasm).is_empty());
 }

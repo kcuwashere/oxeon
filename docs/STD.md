@@ -94,7 +94,7 @@ allow = ["log", "random", "clock", "stdin", "args"]
 env = ["HOME", "LANG"]                  # variables the program can read
 fs = { read = ["data"], write = ["out"] } # directories, relative to the package
 net = { connect = ["example.com:443"], listen = ["127.0.0.1:8080"] }
-process = false                          # std::process::Command
+process = ["git"]                        # std::process::Command: programs it may run
 threads = 8                              # see THREADS.md
 ```
 
@@ -174,7 +174,7 @@ The library's own APIs come first: they don't need the OS, they help mods and pr
     - `std::env`, `std::io::{stdin, stdout}`, `std::time::{Instant, SystemTime}`, `std::thread::sleep` (done);
     - `std::fs` and `std::path` (done);
     - `std::net`: `TcpStream` going out, `TcpListener` and `UdpSocket`, with `net` grants (`connect`, `listen`), and the addresses (done);
-    - `std::process::Command`;
+    - `std::process::Command`, with `process` grants (done);
     - `std::thread` and `std::sync` (see [THREADS.md](THREADS.md));
     - the browser shim (done).
 

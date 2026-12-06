@@ -711,6 +711,18 @@ impl std::fmt::Display for Inspection {
                 0 => "none".to_owned(),
                 n => n.to_string(),
             }
+        )?;
+        writeln!(
+            f,
+            "  process: {}",
+            list(
+                p.grants
+                    .process
+                    .iter()
+                    .chain(&p.grants.process_here)
+                    .map(|n| text(n))
+                    .collect()
+            )
         )
     }
 }
@@ -1014,6 +1026,13 @@ pub struct ProgramGrants {
     pub net_listen: Vec<String>,
     /// How many threads besides `main` it may run at once.
     pub threads: u32,
+    /// The programs it may run (`std::process::Command`): a name found on
+    /// the `PATH`, or a path (relative to the folder the grants were made
+    /// in, or where a built executable runs).
+    pub process: Vec<String>,
+    /// Those given on the command line (`oxeon run --process`), a path
+    /// found from the current folder, as `fs_read_here`'s are.
+    pub process_here: Vec<String>,
 }
 
 impl ProgramGrants {
@@ -1077,8 +1096,28 @@ impl ProgramGrants {
             connect: self.net_connect.clone(),
             listen: self.net_listen.clone(),
             threads: self.threads as usize,
+            process: self
+                .process
+                .iter()
+                .map(|p| (p, base))
+                .chain(
+                    self.process_here
+                        .iter()
+                        .map(|p| (p, std::path::Path::new(""))),
+                )
+                .map(|(p, base)| oxeon_runtime::ProcessGrant {
+                    name: p.clone(),
+                    path: is_path(p).then(|| base.join(p)),
+                })
+                .collect(),
         })
     }
+}
+
+/// Whether a `process` grant is a path (`./build.sh`, `/usr/bin/git`)
+/// rather than a name to find on the `PATH`.
+pub fn is_path(program: &str) -> bool {
+    program.contains(['/', '\\'])
 }
 
 // ---- Encoding ------------------------------------------------------------
@@ -1128,6 +1167,13 @@ fn encode(p: &Payload) -> Vec<u8> {
         .chain(&p.grants.fs_write_here)
         .cloned()
         .collect();
+    let process: Vec<String> = p
+        .grants
+        .process
+        .iter()
+        .chain(&p.grants.process_here)
+        .cloned()
+        .collect();
     for names in [
         &p.grants.os,
         &p.grants.env,
@@ -1135,6 +1181,7 @@ fn encode(p: &Payload) -> Vec<u8> {
         &fs_write,
         &p.grants.net_connect,
         &p.grants.net_listen,
+        &process,
     ] {
         w.u32(names.len() as u32);
         for name in names {
@@ -1205,13 +1252,14 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
         Vec::new(),
         Vec::new(),
         Vec::new(),
+        Vec::new(),
     ];
     for list in &mut lists {
         for _ in 0..r.u32()? {
             list.push(r.str()?);
         }
     }
-    let [os, env, fs_read, fs_write, net_connect, net_listen] = lists;
+    let [os, env, fs_read, fs_write, net_connect, net_listen, process] = lists;
     let threads = r.u32()?;
     let frames = match r.u8()? {
         0 => None,
@@ -1265,6 +1313,8 @@ fn decode(bytes: &[u8], with_code: bool) -> Option<(Payload, (u64, u64))> {
                 net_connect,
                 net_listen,
                 threads,
+                process,
+                process_here: Vec::new(),
             },
             frames,
             bundle,
@@ -1507,6 +1557,7 @@ mod tests {
                 net_connect: vec!["example.com:443".to_owned()],
                 net_listen: vec!["127.0.0.1:8080".to_owned()],
                 threads: 3,
+                process: vec!["git".to_owned()],
                 ..ProgramGrants::default()
             },
             frames: Some(Frames {

@@ -838,7 +838,7 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
                     // `collect_wasi`.)
                     let wasi = item.attrs.iter().any(|a| {
                         a.path.segments.last().is_some_and(|s| {
-                            matches!(s.ident.name.as_str(), "wasi" | "net" | "thread")
+                            matches!(s.ident.name.as_str(), "wasi" | "net" | "thread" | "process")
                         })
                     });
                     if !wasi && (attr.is_some() || f.body.is_none()) {
@@ -898,8 +898,8 @@ fn collect_intrinsics(items: &[Item], out: &mut Resolution) {
 /// Records the library's imports from the operating system: body-less
 /// functions marked `#[wasi]`, named `__wasi_<function>`, and `#[net]`,
 /// named `__net_<function>` (Oxeon's own, imported from `oxeon_net`, and
-/// recorded as `oxeon_net/<function>`), and `#[thread]`, the same way from
-/// `oxeon_thread`.
+/// recorded as `oxeon_net/<function>`), and `#[thread]` and `#[process]`,
+/// the same way from `oxeon_thread` and `oxeon_process`.
 fn collect_wasi(items: &[Item], out: &mut Resolution) {
     for item in items {
         let marked = |name: &str| {
@@ -909,7 +909,11 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
         };
         match &item.kind {
             ItemKind::Fn(f)
-                if f.body.is_none() && (marked("wasi") || marked("net") || marked("thread")) =>
+                if f.body.is_none()
+                    && (marked("wasi")
+                        || marked("net")
+                        || marked("thread")
+                        || marked("process")) =>
             {
                 let name = &f.sig.name;
                 if let Some(def) = out.def_named(&name.name, name.span) {
@@ -917,6 +921,8 @@ fn collect_wasi(items: &[Item], out: &mut Resolution) {
                         format!("oxeon_net/{net}")
                     } else if let Some(thread) = name.name.strip_prefix("__thread_") {
                         format!("oxeon_thread/{thread}")
+                    } else if let Some(process) = name.name.strip_prefix("__process_") {
+                        format!("oxeon_process/{process}")
                     } else {
                         name.name.trim_start_matches("__wasi_").to_owned()
                     };
