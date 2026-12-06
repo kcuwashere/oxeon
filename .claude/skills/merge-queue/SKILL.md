@@ -11,7 +11,7 @@ For each branch, in the queue's order:
 
 1. `scripts/update-branch.sh` in its worktree. It settles the roadmap and changelog (both sides, less lines either removed) and generated pages by itself; it stops on any other conflict. After resolving one, build and run the tests of the files it touched before committing.
 2. `scripts/check.sh` (in the background) must pass.
-3. `scripts/pr.sh <message-file> <body-file>`: squashes onto `origin/main`, pushes and opens the pull request. The commit message ends with the `Co-Authored-By` line, the body with the Claude Code line.
+3. `scripts/pr.sh <message-file> <body-file>`: squashes onto `origin/main`, pushes and opens the pull request. It refuses a branch without `origin/main`'s latest commits (the squash keeps the branch's files, so it would undo them): run step 1 again first. The commit message ends with the `Co-Authored-By` line, the body with the Claude Code line.
 4. `scripts/merge.sh <pr>`: merges at once when every check passed, else turns on auto-merge (GitHub merges once the required checks pass); `--wait` stays until then. A failed check stops it: read the failure with `gh run view <id> --log-failed | tail -50`, fix it on the branch, push.
 5. After merges, `scripts/tidy.sh` removes the merged branches' worktrees, branches and build directories.
 

@@ -14,6 +14,12 @@ branch=$(git branch --show-current)
 [ "$branch" != main ] || { echo "on main: make a branch first" >&2; exit 1; }
 git add -A
 git fetch -q origin
+# The squash is the branch's tree on main: a branch without main's latest
+# commits would undo them (#351 and #352 once undid #348 that way).
+if ! git merge-base --is-ancestor origin/main HEAD; then
+    echo "$branch doesn't have origin/main's latest commits: run scripts/update-branch.sh first" >&2
+    exit 1
+fi
 git reset -q --soft origin/main
 git add -A
 git commit -q -F "$msg"
