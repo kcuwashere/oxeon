@@ -486,21 +486,31 @@ impl Builder<'_> {
     /// The address and length of the elements `e` evaluates to (a `Vec`,
     /// an array, a slice, a `String` or text) through any references, and
     /// their type (`u8` for text).
+    /// [`Self::seq_parts`] of what `e` dereferences to through `Deref`,
+    /// along `steps` (a `Cow<[T]>`'s slice).
+    pub(super) fn seq_parts_through(
+        &mut self,
+        e: &ast::Expr,
+        steps: &[Ty],
+        mutable: bool,
+    ) -> Result<(Operand, Operand, Ty)> {
+        let place = self.place_or_temp(e)?;
+        let place = self.deref_through(place, steps, mutable)?;
+        let ty = steps
+            .last()
+            .cloned()
+            .ok_or("dereferences through nothing")?;
+        self.seq_parts_of(place, ty, mutable)
+    }
+
     pub(super) fn seq_parts(
         &mut self,
         e: &ast::Expr,
         mutable: bool,
     ) -> Result<(Operand, Operand, Ty)> {
-        let usize_ty = Ty::Int(IntTy::Usize);
-        let fields = |p: &Place| {
-            (
-                Operand::Copy(Self::field_place(p, "ptr", usize_ty.clone())),
-                Operand::Copy(Self::field_place(p, "len", usize_ty.clone())),
-            )
-        };
         let mut ty = self.ty(e)?;
         // `v[a..b].len()`: the slice first.
-        let mut place = match &e.kind {
+        let place = match &e.kind {
             ExprKind::Index { expr: base, index }
                 if matches!(index.kind, ExprKind::Range { .. }) =>
             {
@@ -511,6 +521,24 @@ impl Builder<'_> {
                 Place::local(t)
             }
             _ => self.place_or_temp(e)?,
+        };
+        self.seq_parts_of(place, ty, mutable)
+    }
+
+    /// The address, length and element type of the sequence of type `ty`
+    /// in `place`.
+    fn seq_parts_of(
+        &mut self,
+        mut place: Place,
+        mut ty: Ty,
+        mutable: bool,
+    ) -> Result<(Operand, Operand, Ty)> {
+        let usize_ty = Ty::Int(IntTy::Usize);
+        let fields = |p: &Place| {
+            (
+                Operand::Copy(Self::field_place(p, "ptr", usize_ty.clone())),
+                Operand::Copy(Self::field_place(p, "len", usize_ty.clone())),
+            )
         };
         loop {
             match ty {

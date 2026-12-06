@@ -569,7 +569,21 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     });
                     return self.call(m, args, Some(&recv), e.span);
                 }
-                let base = self.deep(&recv).strip_refs().clone();
+                let mut base = self.deep(&recv).strip_refs().clone();
+                let mut recv = recv;
+                // `c.len()` on a `Cow<[T]>`: the method of
+                // the slice it dereferences to, through `Deref`.
+                if let Ty::Adt(d, _) = &base
+                    && self.t.method(*d, &method.name).is_none()
+                    && self.blanket_method(&base, &method.name).is_none()
+                    && let Some((steps, target)) = self.slice_through_deref(&base, &method.name)
+                {
+                    let mut steps = steps;
+                    steps.push(target.clone());
+                    self.overloaded_derefs.push((method.span, steps));
+                    recv = Ty::Ref(false, Box::new(target.clone()));
+                    base = target;
+                }
                 // `q.iter()` / `q.iter_mut()` on a query iterate like `&q` /
                 // `&mut q`, and so does `reader.read()` on a message reader.
                 if let Ty::Query(_) = base
@@ -595,7 +609,9 @@ impl<'t, 'a> FnCx<'t, 'a> {
                 if let Ty::Array(elem, _) | Ty::Slice(elem) = &base {
                     let elem = (**elem).clone();
                     let vec = self.t.vec_def.map(|v| Ty::Adt(v, vec![elem.clone()]));
-                    if method.name == "to_vec" && args.is_empty() {
+                    // `s.to_owned()` on a slice is `ToOwned`'s: a `Vec` too.
+                    let to_owned = method.name == "to_owned" && matches!(base, Ty::Slice(_));
+                    if (method.name == "to_vec" || to_owned) && args.is_empty() {
                         self.array_methods.push(e.span);
                         return vec.unwrap_or(Ty::Unknown);
                     }

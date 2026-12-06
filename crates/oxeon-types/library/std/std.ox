@@ -2006,6 +2006,126 @@ pub mod std {
     pub mod boxed {
         pub use crate::Box;
     }
+    /// Borrowed or owned values: `Cow`, `ToOwned` and `Borrow`.
+    pub mod borrow {
+        use crate::{Deref, String, Vec};
+        use super::fmt;
+
+        /// A type that a reference to it can be made an owned value of
+        /// (`str` into a `String`, `[T]` into a `Vec<T>`, a `Clone` type
+        /// into a clone).
+        pub trait ToOwned {
+            type Owned;
+            fn to_owned(&self) -> Self::Owned;
+            /// The owned value borrowed as this type again (`Cow`'s
+            /// `Deref`; Rust's `Owned: Borrow<Self>`).
+            fn __borrow_owned(owned: &Self::Owned) -> &Self;
+        }
+        impl ToOwned for str {
+            type Owned = String;
+            fn to_owned(&self) -> String { String::from(self) }
+            fn __borrow_owned(owned: &String) -> &str { owned.as_str() }
+        }
+        impl<T: Clone> ToOwned for [T] {
+            type Owned = Vec<T>;
+            fn to_owned(&self) -> Vec<T> { self.to_vec() }
+            fn __borrow_owned(owned: &Vec<T>) -> &[T] { owned.as_slice() }
+        }
+        impl<T: Clone> ToOwned for T {
+            type Owned = T;
+            fn to_owned(&self) -> T { self.clone() }
+            fn __borrow_owned(owned: &T) -> &T { owned }
+        }
+
+        /// A type a `&B` can be borrowed from (`String` as `&str`).
+        pub trait Borrow<B: ?Sized> {
+            fn borrow(&self) -> &B;
+        }
+        impl Borrow<str> for String {
+            fn borrow(&self) -> &str { self.as_str() }
+        }
+        impl<T> Borrow<[T]> for Vec<T> {
+            fn borrow(&self) -> &[T] { self.as_slice() }
+        }
+
+        /// A value that's borrowed until it needs changing (clone on write):
+        /// `Cow<'a, str>` is a `&'a str` or a `String`.
+        pub enum Cow<'a, B: ?Sized + ToOwned> {
+            Borrowed(&'a B),
+            Owned(<B as ToOwned>::Owned),
+        }
+
+        impl<'a, B: ?Sized + ToOwned> Cow<'a, B> {
+            /// The owned value: the one it has, or a copy of what it borrows.
+            pub fn into_owned(self) -> <B as ToOwned>::Owned {
+                match self {
+                    Cow::Borrowed(b) => b.to_owned(),
+                    Cow::Owned(o) => o,
+                }
+            }
+            /// The owned value to change, made from what it borrows first if
+            /// it borrows.
+            pub fn to_mut(&mut self) -> &mut <B as ToOwned>::Owned {
+                if let Cow::Borrowed(b) = self {
+                    let owned = (*b).to_owned();
+                    *self = Cow::Owned(owned);
+                }
+                match self {
+                    Cow::Owned(o) => o,
+                    Cow::Borrowed(_) => unreachable!(),
+                }
+            }
+        }
+
+        impl<'a, B: ?Sized + ToOwned> Deref for Cow<'a, B> {
+            type Target = B;
+            fn deref(&self) -> &B {
+                match self {
+                    Cow::Borrowed(b) => *b,
+                    Cow::Owned(o) => B::__borrow_owned(o),
+                }
+            }
+        }
+
+        impl<'a, B: ?Sized + ToOwned> Clone for Cow<'a, B> where <B as ToOwned>::Owned: Clone {
+            fn clone(&self) -> Cow<'a, B> {
+                match self {
+                    Cow::Borrowed(b) => Cow::Borrowed(*b),
+                    Cow::Owned(o) => Cow::Owned(o.clone()),
+                }
+            }
+        }
+
+        impl<'a, B: ?Sized + ToOwned + fmt::Display> fmt::Display for Cow<'a, B> {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                let v: &B = &**self;
+                write!(f, "{}", v)
+            }
+        }
+
+        impl<'a, B: ?Sized + ToOwned + fmt::Debug> fmt::Debug for Cow<'a, B> {
+            fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                let v: &B = &**self;
+                write!(f, "{:?}", v)
+            }
+        }
+
+        impl<'a> From<&'a str> for Cow<'a, str> {
+            fn from(s: &'a str) -> Cow<'a, str> { Cow::Borrowed(s) }
+        }
+        impl<'a> From<String> for Cow<'a, str> {
+            fn from(s: String) -> Cow<'a, str> { Cow::Owned(s) }
+        }
+        impl<'a> From<&'a String> for Cow<'a, str> {
+            fn from(s: &'a String) -> Cow<'a, str> { Cow::Borrowed(s.as_str()) }
+        }
+        impl<'a, T: Clone> From<Vec<T>> for Cow<'a, [T]> {
+            fn from(v: Vec<T>) -> Cow<'a, [T]> { Cow::Owned(v) }
+        }
+        impl<'a, T: Clone> From<&'a [T]> for Cow<'a, [T]> {
+            fn from(s: &'a [T]) -> Cow<'a, [T]> { Cow::Borrowed(s) }
+        }
+    }
     /// The iterator traits, and the adapters their methods return.
     pub mod iter {
         pub use crate::{DoubleEndedIterator, ExactSizeIterator, FromIterator, IntoIterator, Iterator, Product, Sum};
@@ -7694,5 +7814,5 @@ pub mod core {
 
 /// Rust's `alloc` paths: the parts of `std` that allocate.
 pub mod alloc {
-    pub use crate::std::{boxed, collections, fmt, string, vec};
+    pub use crate::std::{borrow, boxed, collections, fmt, string, vec};
 }
