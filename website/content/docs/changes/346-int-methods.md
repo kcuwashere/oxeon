@@ -1,0 +1,1 @@
+- Integers have `reverse_bits`, `swap_bytes`, `to_be`, `to_le`, `from_be`, `from_le`, `isqrt`, `checked_ilog2` and `checked_ilog10`, and unsigned ones `div_ceil` and `midpoint`, as in Rust.

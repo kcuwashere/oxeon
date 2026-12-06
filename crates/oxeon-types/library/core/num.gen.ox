@@ -100,7 +100,35 @@ pub fn checked_neg(self) -> Option<u8> { if self == 0 { Some(0) } else { None } 
 pub fn next_power_of_two(self) -> u8 { if self <= 1 { return 1; } let s = 8 - (self - 1).leading_zeros(); if s >= 8 { 0 } else { (1 as u8) << s } }
 /// The smallest power of two at least `self`, or `None` if it doesn't fit.
 pub fn checked_next_power_of_two(self) -> Option<u8> { let p = self.next_power_of_two(); if p == 0 { None } else { Some(p) } }
-    /// `self << n`, with `n` taken modulo the width.
+/// The quotient, rounded up.
+pub fn div_ceil(self, rhs: u8) -> u8 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
+/// The average of the two, rounded down, without overflowing.
+pub fn midpoint(self, rhs: u8) -> u8 { (self & rhs) + ((self ^ rhs) >> 1) }
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> u8 { let mut v = self as u8; let mut r: u8 = 0; let mut i = 0; while i < 8 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u8 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> u8 { u8::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> u8 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> u8 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: u8) -> u8 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: u8) -> u8 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> u8 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as u8;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> u8 { self << (n % 8) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> u8 { self >> (n % 8) }
@@ -206,7 +234,35 @@ pub fn checked_neg(self) -> Option<u16> { if self == 0 { Some(0) } else { None }
 pub fn next_power_of_two(self) -> u16 { if self <= 1 { return 1; } let s = 16 - (self - 1).leading_zeros(); if s >= 16 { 0 } else { (1 as u16) << s } }
 /// The smallest power of two at least `self`, or `None` if it doesn't fit.
 pub fn checked_next_power_of_two(self) -> Option<u16> { let p = self.next_power_of_two(); if p == 0 { None } else { Some(p) } }
-    /// `self << n`, with `n` taken modulo the width.
+/// The quotient, rounded up.
+pub fn div_ceil(self, rhs: u16) -> u16 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
+/// The average of the two, rounded down, without overflowing.
+pub fn midpoint(self, rhs: u16) -> u16 { (self & rhs) + ((self ^ rhs) >> 1) }
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> u16 { let mut v = self as u16; let mut r: u16 = 0; let mut i = 0; while i < 16 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u16 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> u16 { u16::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> u16 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> u16 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: u16) -> u16 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: u16) -> u16 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> u16 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as u16;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> u16 { self << (n % 16) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> u16 { self >> (n % 16) }
@@ -312,7 +368,35 @@ pub fn checked_neg(self) -> Option<u32> { if self == 0 { Some(0) } else { None }
 pub fn next_power_of_two(self) -> u32 { if self <= 1 { return 1; } let s = 32 - (self - 1).leading_zeros(); if s >= 32 { 0 } else { (1 as u32) << s } }
 /// The smallest power of two at least `self`, or `None` if it doesn't fit.
 pub fn checked_next_power_of_two(self) -> Option<u32> { let p = self.next_power_of_two(); if p == 0 { None } else { Some(p) } }
-    /// `self << n`, with `n` taken modulo the width.
+/// The quotient, rounded up.
+pub fn div_ceil(self, rhs: u32) -> u32 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
+/// The average of the two, rounded down, without overflowing.
+pub fn midpoint(self, rhs: u32) -> u32 { (self & rhs) + ((self ^ rhs) >> 1) }
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> u32 { let mut v = self as u32; let mut r: u32 = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u32 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> u32 { u32::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> u32 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> u32 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: u32) -> u32 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: u32) -> u32 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> u32 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as u32;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> u32 { self << (n % 32) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> u32 { self >> (n % 32) }
@@ -418,7 +502,35 @@ pub fn checked_neg(self) -> Option<u64> { if self == 0 { Some(0) } else { None }
 pub fn next_power_of_two(self) -> u64 { if self <= 1 { return 1; } let s = 64 - (self - 1).leading_zeros(); if s >= 64 { 0 } else { (1 as u64) << s } }
 /// The smallest power of two at least `self`, or `None` if it doesn't fit.
 pub fn checked_next_power_of_two(self) -> Option<u64> { let p = self.next_power_of_two(); if p == 0 { None } else { Some(p) } }
-    /// `self << n`, with `n` taken modulo the width.
+/// The quotient, rounded up.
+pub fn div_ceil(self, rhs: u64) -> u64 { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
+/// The average of the two, rounded down, without overflowing.
+pub fn midpoint(self, rhs: u64) -> u64 { (self & rhs) + ((self ^ rhs) >> 1) }
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> u64 { let mut v = self as u64; let mut r: u64 = 0; let mut i = 0; while i < 64 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as u64 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> u64 { u64::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> u64 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> u64 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: u64) -> u64 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: u64) -> u64 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> u64 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as u64;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> u64 { self << (n % 64) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> u64 { self >> (n % 64) }
@@ -524,7 +636,35 @@ pub fn checked_neg(self) -> Option<usize> { if self == 0 { Some(0) } else { None
 pub fn next_power_of_two(self) -> usize { if self <= 1 { return 1; } let s = 32 - (self - 1).leading_zeros(); if s >= 32 { 0 } else { (1 as usize) << s } }
 /// The smallest power of two at least `self`, or `None` if it doesn't fit.
 pub fn checked_next_power_of_two(self) -> Option<usize> { let p = self.next_power_of_two(); if p == 0 { None } else { Some(p) } }
-    /// `self << n`, with `n` taken modulo the width.
+/// The quotient, rounded up.
+pub fn div_ceil(self, rhs: usize) -> usize { let q = self / rhs; if self % rhs != 0 { q + 1 } else { q } }
+/// The average of the two, rounded down, without overflowing.
+pub fn midpoint(self, rhs: usize) -> usize { (self & rhs) + ((self ^ rhs) >> 1) }
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> usize { let mut v = self as usize; let mut r: usize = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as usize }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> usize { usize::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> usize { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> usize { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: usize) -> usize { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: usize) -> usize { x }
+/// The base-2 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> usize {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as usize;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> usize { self << (n % 32) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> usize { self >> (n % 32) }
@@ -639,7 +779,31 @@ pub fn checked_abs(self) -> Option<i8> { if self == i8::MIN { None } else { Some
 pub fn unsigned_abs(self) -> u8 { self.wrapping_abs() as u8 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i8 { if self < 0 { self.wrapping_neg() } else { self } }
-    /// `self << n`, with `n` taken modulo the width.
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> i8 { let mut v = self as u8; let mut r: u8 = 0; let mut i = 0; while i < 8 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i8 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> i8 { i8::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> i8 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> i8 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: i8) -> i8 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: i8) -> i8 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> i8 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as i8;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> i8 { self << (n % 8) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> i8 { self >> (n % 8) }
@@ -754,7 +918,31 @@ pub fn checked_abs(self) -> Option<i16> { if self == i16::MIN { None } else { So
 pub fn unsigned_abs(self) -> u16 { self.wrapping_abs() as u16 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i16 { if self < 0 { self.wrapping_neg() } else { self } }
-    /// `self << n`, with `n` taken modulo the width.
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> i16 { let mut v = self as u16; let mut r: u16 = 0; let mut i = 0; while i < 16 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i16 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> i16 { i16::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> i16 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> i16 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: i16) -> i16 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: i16) -> i16 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> i16 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as i16;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> i16 { self << (n % 16) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> i16 { self >> (n % 16) }
@@ -869,7 +1057,31 @@ pub fn checked_abs(self) -> Option<i32> { if self == i32::MIN { None } else { So
 pub fn unsigned_abs(self) -> u32 { self.wrapping_abs() as u32 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i32 { if self < 0 { self.wrapping_neg() } else { self } }
-    /// `self << n`, with `n` taken modulo the width.
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> i32 { let mut v = self as u32; let mut r: u32 = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i32 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> i32 { i32::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> i32 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> i32 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: i32) -> i32 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: i32) -> i32 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> i32 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as i32;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> i32 { self << (n % 32) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> i32 { self >> (n % 32) }
@@ -984,7 +1196,31 @@ pub fn checked_abs(self) -> Option<i64> { if self == i64::MIN { None } else { So
 pub fn unsigned_abs(self) -> u64 { self.wrapping_abs() as u64 }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> i64 { if self < 0 { self.wrapping_neg() } else { self } }
-    /// `self << n`, with `n` taken modulo the width.
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> i64 { let mut v = self as u64; let mut r: u64 = 0; let mut i = 0; while i < 64 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as i64 }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> i64 { i64::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> i64 { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> i64 { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: i64) -> i64 { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: i64) -> i64 { x }
+/// The base-2 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> i64 {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as i64;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> i64 { self << (n % 64) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> i64 { self >> (n % 64) }
@@ -1099,7 +1335,31 @@ pub fn checked_abs(self) -> Option<isize> { if self == isize::MIN { None } else 
 pub fn unsigned_abs(self) -> usize { self.wrapping_abs() as usize }
 /// The absolute value, wrapping (`MIN` stays `MIN`).
 pub fn wrapping_abs(self) -> isize { if self < 0 { self.wrapping_neg() } else { self } }
-    /// `self << n`, with `n` taken modulo the width.
+    /// The bits in the opposite order.
+pub fn reverse_bits(self) -> isize { let mut v = self as usize; let mut r: usize = 0; let mut i = 0; while i < 32 { r = (r << 1) | (v & 1); v = v >> 1; i += 1; } r as isize }
+/// The bytes in the opposite order.
+pub fn swap_bytes(self) -> isize { isize::from_le_bytes(self.to_be_bytes()) }
+/// The number with its bytes most significant first (swapped, on WebAssembly).
+pub fn to_be(self) -> isize { self.swap_bytes() }
+/// The number with its bytes least significant first (as it is, on WebAssembly).
+pub fn to_le(self) -> isize { self }
+/// The number whose bytes, most significant first, are `x`'s.
+pub fn from_be(x: isize) -> isize { x.swap_bytes() }
+/// The number whose bytes, least significant first, are `x`'s.
+pub fn from_le(x: isize) -> isize { x }
+/// The base-2 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog2(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog2()) } }
+/// The base-10 logarithm, rounded down, or `None` for 0 and negative numbers.
+pub fn checked_ilog10(self) -> Option<u32> { if self <= 0 { None } else { Some(self.ilog10()) } }
+/// The square root, rounded down. Panics for negative numbers.
+pub fn isqrt(self) -> isize {
+if self < 0 { panic!("argument of integer square root cannot be negative"); }
+let mut r = (self as f64).sqrt() as isize;
+while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) { r -= 1; }
+while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) { r += 1; }
+r
+}
+/// `self << n`, with `n` taken modulo the width.
 pub fn wrapping_shl(self, n: u32) -> isize { self << (n % 32) }
 /// `self >> n`, with `n` taken modulo the width.
 pub fn wrapping_shr(self, n: u32) -> isize { self >> (n % 32) }

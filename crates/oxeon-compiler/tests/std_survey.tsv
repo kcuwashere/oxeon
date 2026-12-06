@@ -89,6 +89,7 @@ num	ok		let _ = 5i32.overflowing_add(1).0;
 num	ok		let _ = i32::MAX.leading_zeros();
 num	ok		let _ = 7u32.is_power_of_two() || 7u32.next_power_of_two() > 0;
 num	ok		let _ = (-7i32).rem_euclid(3) + 7i32.div_euclid(2);
+num	ok		let _ = (0b1011u8.reverse_bits(), 0x1234u16.swap_bytes(), 99u64.isqrt(), 7u32.div_ceil(2), 3u8.midpoint(8), 0u32.checked_ilog2(), 5u16.to_be());
 num	ok		let _ = 7.5f64 % 2.0 + (-30.0f64).rem_euclid(360.0) + 7.5f64.div_euclid(2.0); let mut a = 10.5f32; a %= 3.0;
 num	ok		let (a, b) = (&3u8, &7u8); let _: &u8 = a.max(b); let _ = *a.min(b);
 num	ok		let _ = 2.5f64.powf(2.0).sqrt().ln().exp();

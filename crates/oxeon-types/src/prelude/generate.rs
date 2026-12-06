@@ -574,11 +574,40 @@ fn checked_methods(ty: &str, bits: u32, signed: bool, unsigned: &str) -> String 
              /// The smallest power of two at least `self` (wrapping to 0 past the largest).\n\
              pub fn next_power_of_two(self) -> {ty} {{ if self <= 1 {{ return 1; }} let s = {bits} - (self - 1).leading_zeros(); if s >= {bits} {{ 0 }} else {{ (1 as {ty}) << s }} }}\n\
              /// The smallest power of two at least `self`, or `None` if it doesn't fit.\n\
-             pub fn checked_next_power_of_two(self) -> Option<{ty}> {{ let p = self.next_power_of_two(); if p == 0 {{ None }} else {{ Some(p) }} }}\n"
+             pub fn checked_next_power_of_two(self) -> Option<{ty}> {{ let p = self.next_power_of_two(); if p == 0 {{ None }} else {{ Some(p) }} }}\n\
+             /// The quotient, rounded up.\n\
+             pub fn div_ceil(self, rhs: {ty}) -> {ty} {{ let q = self / rhs; if self % rhs != 0 {{ q + 1 }} else {{ q }} }}\n\
+             /// The average of the two, rounded down, without overflowing.\n\
+             pub fn midpoint(self, rhs: {ty}) -> {ty} {{ (self & rhs) + ((self ^ rhs) >> 1) }}\n"
         );
     }
+    let neg_note = if signed { " and negative numbers" } else { "" };
     out += &format!(
-        "    /// `self << n`, with `n` taken modulo the width.\n\
+        "    /// The bits in the opposite order.\n\
+         pub fn reverse_bits(self) -> {ty} {{ let mut v = self as {unsigned}; let mut r: {unsigned} = 0; let mut i = 0; while i < {bits} {{ r = (r << 1) | (v & 1); v = v >> 1; i += 1; }} r as {ty} }}\n\
+         /// The bytes in the opposite order.\n\
+         pub fn swap_bytes(self) -> {ty} {{ {ty}::from_le_bytes(self.to_be_bytes()) }}\n\
+         /// The number with its bytes most significant first (swapped, on WebAssembly).\n\
+         pub fn to_be(self) -> {ty} {{ self.swap_bytes() }}\n\
+         /// The number with its bytes least significant first (as it is, on WebAssembly).\n\
+         pub fn to_le(self) -> {ty} {{ self }}\n\
+         /// The number whose bytes, most significant first, are `x`'s.\n\
+         pub fn from_be(x: {ty}) -> {ty} {{ x.swap_bytes() }}\n\
+         /// The number whose bytes, least significant first, are `x`'s.\n\
+         pub fn from_le(x: {ty}) -> {ty} {{ x }}\n\
+         /// The base-2 logarithm, rounded down, or `None` for 0{neg_note}.\n\
+         pub fn checked_ilog2(self) -> Option<u32> {{ if self <= 0 {{ None }} else {{ Some(self.ilog2()) }} }}\n\
+         /// The base-10 logarithm, rounded down, or `None` for 0{neg_note}.\n\
+         pub fn checked_ilog10(self) -> Option<u32> {{ if self <= 0 {{ None }} else {{ Some(self.ilog10()) }} }}\n\
+         /// The square root, rounded down. Panics for negative numbers.\n\
+         pub fn isqrt(self) -> {ty} {{\n\
+             if self < 0 {{ panic!(\"argument of integer square root cannot be negative\"); }}\n\
+             let mut r = (self as f64).sqrt() as {ty};\n\
+             while r > 0 && r.checked_mul(r).map_or(true, |s| s > self) {{ r -= 1; }}\n\
+             while (r + 1).checked_mul(r + 1).is_some_and(|s| s <= self) {{ r += 1; }}\n\
+             r\n\
+         }}\n\
+         /// `self << n`, with `n` taken modulo the width.\n\
          pub fn wrapping_shl(self, n: u32) -> {ty} {{ self << (n % {bits}) }}\n\
          /// `self >> n`, with `n` taken modulo the width.\n\
          pub fn wrapping_shr(self, n: u32) -> {ty} {{ self >> (n % {bits}) }}\n"
