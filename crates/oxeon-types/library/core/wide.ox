@@ -22,6 +22,8 @@ impl u128 {
     pub fn __u128_sub(self, o: u128) -> u128 { self - o }
     /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
     pub fn __u128_mul(self, o: u128) -> u128 { self * o }
+    /// Whether `self * o` overflows (the compiler's check of `*`).
+    pub fn __u128_mul_overflows(self, o: u128) -> bool { self != 0 && (self * o) / self != o }
     pub fn __u128_div(self, o: u128) -> u128 { __divrem_u128(self, o).0 }
     pub fn __u128_rem(self, o: u128) -> u128 { __divrem_u128(self, o).1 }
     /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
@@ -199,6 +201,10 @@ impl i128 {
     pub fn __i128_sub(self, o: i128) -> i128 { self - o }
     /// (The operator, inline: see `oxeon-codegen`'s `emit/wide.rs`.)
     pub fn __i128_mul(self, o: i128) -> i128 { self * o }
+    /// Whether `self * o` overflows (the compiler's check of `*`).
+    pub fn __i128_mul_overflows(self, o: i128) -> bool {
+        if self == 0 { false } else if self == -1 { o == i128::MIN } else { (self * o) / self != o }
+    }
     /// Rounded toward zero, as Rust's `/` is.
     pub fn __i128_div(self, o: i128) -> i128 {
         let q = __divrem_u128(self.__i128_magnitude(), o.__i128_magnitude()).0;

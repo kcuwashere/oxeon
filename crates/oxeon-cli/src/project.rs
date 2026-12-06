@@ -297,6 +297,13 @@ fn compile_for(
         root: Some(project.root.clone()),
         free_list: target == Target::Bin && options.free_list,
         test,
+        // `[profile] overflow-checks`: the package's, or its workspace's.
+        overflow_wraps: !project.packages[index]
+            .manifest
+            .profile
+            .overflow_checks
+            .or(project.manifest.profile.overflow_checks)
+            .unwrap_or(true),
         ..options
     };
     let compiled = if check {

@@ -436,7 +436,11 @@ fn oxeon() -> ExitCode {
                 None => String::new(),
             };
             let program = load(file);
-            match oxeon_compiler::compile_program_with(&program, &host, &options(&[])) {
+            let options = oxeon_compiler::Options {
+                overflow_wraps: overflow_wraps(file),
+                ..options(&[])
+            };
+            match oxeon_compiler::compile_program_with(&program, &host, &options) {
                 Ok(compiled) => {
                     print_program_diagnostics(&program, &compiled.warnings);
                     if wat {
@@ -958,6 +962,37 @@ type CompileResult = Result<
     (oxeon_compiler::sources::Program, Vec<Diagnostic>),
 >;
 
+/// Whether `file`'s arithmetic wraps on overflow: `[profile]
+/// overflow-checks = false` in its package's manifest, or in its
+/// workspace's when the package doesn't say.
+fn overflow_wraps(file: &std::path::Path) -> bool {
+    let Ok(start) = oxeon_package::canonical(file) else {
+        return false;
+    };
+    // The nearest manifest's setting, or else its workspace's.
+    for dir in start.ancestors().skip(1) {
+        let Some(path) = oxeon_package::manifest_in(dir).ok().flatten() else {
+            continue;
+        };
+        if !same_owner(&path, &start) {
+            break;
+        }
+        let Some(m) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| oxeon_package::Manifest::parse(&text).ok())
+        else {
+            break;
+        };
+        if let Some(checks) = m.profile.overflow_checks {
+            return !checks;
+        }
+        if m.workspace.is_some() {
+            break;
+        }
+    }
+    false
+}
+
 /// Loads and compiles `file`, a program to run in the sandbox `config`.
 fn compile_file(file: &std::path::Path, config: &oxeon_runtime::RuntimeConfig) -> CompileResult {
     compile_file_with(file, config, false)
@@ -972,6 +1007,7 @@ fn compile_file_with(
     let program = load(file);
     let options = oxeon_compiler::Options {
         test,
+        overflow_wraps: overflow_wraps(file),
         ..program_options(config, &[])
     };
     match oxeon_compiler::compile_program_with(&program, "", &options) {

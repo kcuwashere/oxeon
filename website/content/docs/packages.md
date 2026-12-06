@@ -251,10 +251,13 @@ allow = ["log", "random"]    # or: deny = ["random"]
 [run]                        # frame after frame, instead of `main` once
 function = "frame"
 fps = 30
+
+[profile]                    # how the code is compiled
+overflow-checks = false      # arithmetic wraps on overflow (default: it panics)
 ```
 
 In the editor, a package is analyzed as a whole: errors in any of its files show as you type (even in files that aren't open), and go to definition, find references, rename and hover work across files and dependencies, using what you've typed but not saved yet. A mod that declares `mod name;` is analyzed with its modules the same way. Above `main` in `src/main.ox`, **Run** and **Check** run `oxeon run` and `oxeon check` in a terminal, and above each `#[test]` in the package's files **Run test** runs `oxeon test` for that test alone (an `#[ignore]`d one too), as **Run tests** does for a module of them; symbol search (Ctrl+T in VS Code) finds the program's items, the call hierarchy shows who calls a function and what it calls, and a name that's defined elsewhere in the program gets a quick fix adding its `use`.
 
 In VS Code (and other editors with the Oxeon language server), `Oxeon.toml` is checked as you type, its tables, keys, capabilities and features are completed, and hovering over a key shows what it does.
 
-A package with `kind = "mod"` is checked and built as a mod: naming the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks) in it is an error, as it is in the mods a game loads ([Runtime capabilities](/docs/latest/capabilities/)). Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)).
+A package with `kind = "mod"` is checked and built as a mod: naming the operating system (`std::fs`, `std::env`, `std::net`, threads, processes, standard input and output, the clocks) in it is an error, as it is in the mods a game loads ([Runtime capabilities](/docs/latest/capabilities/)). Every table is optional, but a package needs `[package]` and a workspace `[workspace]`. An unknown key is an error, naming the file and line. The `[sandbox]` table is described in [Runtime capabilities](/docs/latest/capabilities/); a workspace's applies to members that don't have their own. `[run]` is a package's own ([Frame loops](#frame-loops)). `[profile]` is Cargo's, for the one profile Oxeon has, its debug one: `overflow-checks = false` makes integer arithmetic wrap on overflow, as Rust's release builds do, rather than panic; a workspace's applies to members that don't set it.

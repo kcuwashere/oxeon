@@ -34,7 +34,14 @@ impl Run {
         let engine = Engine::default();
         let module = wasmtime::Module::new(&engine, &out.wasm).expect("module compiles");
         let mut store = Store::new(&engine, ());
-        let instance = Instance::new(&mut store, &module, &[]).expect("module instantiates");
+        // A panic (an overflow check's) traps.
+        let mut linker = wasmtime::Linker::new(&engine);
+        linker
+            .define_unknown_imports_as_traps(&module)
+            .expect("imports defined");
+        let instance = linker
+            .instantiate(&mut store, &module)
+            .expect("module instantiates");
         Run { store, instance }
     }
 

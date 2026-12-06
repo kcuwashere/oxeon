@@ -176,6 +176,8 @@ fn run_times() {
     .unwrap();
     let module = runtime.load(&compiled.wasm).unwrap();
     let mut instance = runtime.instantiate(&module).unwrap();
+    // Where the heap starts, past the program's data, to start it there again.
+    let heap = instance.global_i32("oxeon_heap").unwrap();
     let cases: [Case; 4] = [
         (
             "fib(27)",
@@ -210,7 +212,7 @@ fn run_times() {
         let name = label.split('(').next().unwrap().split(' ').next().unwrap();
         let oxeon = median(9, || {
             instance.refuel().unwrap();
-            instance.set_global_i32("oxeon_heap", 0);
+            instance.reset_heap(heap);
             black_box(instance.call(name, &[Value::I32(arg as i32)]).unwrap());
         });
         let rust = median(9, || native(arg));
