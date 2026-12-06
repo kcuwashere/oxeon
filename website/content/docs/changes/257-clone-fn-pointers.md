@@ -1,2 +1,0 @@
-- `#[derive(Clone)]` clones an `Rc` or `Arc` field with its `clone` (it copied the address without counting it, so the value could be freed while the copy still pointed to it).
-- A generic function as a `fn` pointer takes its type arguments from the turbofish (`let f: fn(usize) = show::<String>;`).

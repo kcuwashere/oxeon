@@ -1,1 +1,0 @@
-- `Vec::clone`, `to_vec` and `extend_from_slice` copy `Copy` elements all at once, and so does a `String`'s `clone`: cloning 16 MB of bytes takes 2.1 ms instead of 75 ms, and costs fuel by the 16 bytes rather than by the byte.

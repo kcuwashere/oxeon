@@ -1,2 +1,0 @@
-- `Iterator::try_fold` and `try_for_each`, stopping at the first `None` or `Err` the closure gives and returning it: `(1..=25u64).try_fold(1u64, |a, n| a.checked_mul(n))`, `items.iter().try_fold(0, |acc, s| Ok(acc + s.parse::<i64>()?))`.
-- `VecDeque::from` and `BinaryHeap::from` an array (`VecDeque::from([start])`), which made a deque of arrays.

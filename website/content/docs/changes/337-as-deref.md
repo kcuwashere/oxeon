@@ -1,2 +1,0 @@
-- `Option::as_deref` and `as_deref_mut`: an `Option<Box<Node>>` as an `Option<&Node>`, an `Option<String>` as an `Option<&str>` (a binary tree's in-order iterator, `node.left.as_deref()`).
-- `Box` implements `Deref` and `DerefMut` for generic code (`T: Deref<Target = N>` with `T = Box<N>`), and a trait's method on a boxed `Self` gets the box, not what's in it.

@@ -1,1 +1,0 @@
-- In the editor, **Run test** above each `#[test]` in a package's files runs that test alone with `oxeon test` (an `#[ignore]`d one too), and **Run tests** above a module runs its tests. In VS Code, **Oxeon: Test Package** runs them all.

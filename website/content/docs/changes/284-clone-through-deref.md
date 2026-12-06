@@ -1,1 +1,0 @@
-- `x.clone()` on a guard clones what it guards, as in Rust: `cell.borrow().clone()` gives the `String`, `m.lock().unwrap().clone()` the value.

@@ -1,2 +1,0 @@
-- A closure without `move` takes a variable by value when it moves it (`let n = name;`, `drop(s)`, `for w in words`, a method taking `self`, `Job { name }`), as Rust's does, rather than failing with "cannot move out of ... behind a reference".
-- A closure that moves out of what it captured can't be called twice: the second call is a use of a moved value, as in Rust.

@@ -1,1 +1,0 @@
-- `u128` and `i128` print in hexadecimal, octal and binary (`{:x}`, `{:X}`, `{:o}`, `{:b}`, with `#`, widths and zero padding), as in Rust.

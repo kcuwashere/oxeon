@@ -1,1 +1,0 @@
-- `oxeon build` puts programs on `oxeon-standalone`, a runner without the compiler (`cargo install oxeon-standalone`), with their code compiled ahead of time: executables are about 6 MB instead of 36 MB, and start without compiling (the to-do example: 2 ms instead of 19 ms). `--runner <path>` names the runner; without one installed, an executable is a copy of `oxeon`, as before.

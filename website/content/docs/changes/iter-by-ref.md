@@ -1,1 +1,0 @@
-- `&mut it` is an iterator, as in Rust (`impl Iterator for &mut I`), and iterators have `by_ref()`: `f(&mut it)`, `it.by_ref().take(3)` leaving the rest in `it`, and adapters on an `r: &mut I` (`r.map(..)` was E0507).

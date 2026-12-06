@@ -1,1 +1,0 @@
-- A `&Arc<T>`, `&Rc<T>` or `&Box<T>` passed where a generic function takes `&P<T>` (a struct whose arguments are still to be inferred) is dereferenced, as in Rust: the function was given the smart pointer itself, and read it as the value.

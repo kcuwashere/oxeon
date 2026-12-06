@@ -1,3 +1,0 @@
-- `static mut`, used in `unsafe` code: read it, assign to it, and change it through its fields, elements, methods and `&mut` (`unsafe { COUNT += 1; LOG.push(line); }`).
-- Using a `static mut`, or calling an `unsafe fn`, outside `unsafe` code is an error (E0133), with rustc's message.
-- Moving out of a `static` (E0507), and assigning to or borrowing `&mut` one that isn't `mut` (E0594, E0596), are reported with rustc's messages.

@@ -1,1 +1,0 @@
-- An `if` or `match` whose type holds a `Box<dyn Trait>` (`Result<_, Box<dyn Error>>`, `Option<Box<dyn Shape>>`, a tuple) coerces what each branch boxes, as Rust does: `if bad { Err(Box::new(e)) } else { Ok(1) }` compiles.

@@ -54,6 +54,7 @@ The editor features beyond highlighting and snippets come from the `oxeon-lsp` l
 - **Oxeon: Restart Language Server**
 - **Oxeon: Show Syntax Tree**
 - **Oxeon: Show Language Server Output**
+- **Oxeon: Run Package**, **Oxeon: Check Package** and **Oxeon: Test Package**: `oxeon run`, `oxeon check` and `oxeon test` in a terminal, in the workspace's (first) folder
 
 ## Status
 

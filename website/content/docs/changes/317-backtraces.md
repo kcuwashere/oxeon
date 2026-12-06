@@ -1,2 +1,0 @@
-- A panic shows its backtrace with `RUST_BACKTRACE=1`, in `oxeon run` and in executables, as Rust's runtime does: each function, innermost first, and the line and column it was at. Without it, a panic says how to ask for one (`note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace`).
-- Modules carry their functions' names (WebAssembly's `name` section), which browsers' developer tools and Wasmtime's traps show too.

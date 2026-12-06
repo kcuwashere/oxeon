@@ -1,1 +1,0 @@
-- A format string's arguments are borrowed together until the text is made, as Rust's `format_args!` holds them: `println!("{:?} {:?}", it.peek(), it.next())` and `println!("{} {:?}", first, v.pop())` (with `first = &v[0]`) are errors (E0499, E0502), as in Rust. Oxeon accepted them, and printed what the earlier argument referred to after the later one changed it.

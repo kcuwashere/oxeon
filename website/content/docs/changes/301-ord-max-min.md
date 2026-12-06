@@ -1,1 +1,0 @@
-- `Ord`'s `max`, `min` and `clamp` on types that derive or implement it, and on tuples, text, `Option`s and arrays: `p.max(q)`, `P::min(p, q)`, `Ord::max(p, q)`, `v.clamp(lo, hi)` (which panics unless `lo <= hi`, as Rust's), in generic code too (`fn f<T: Ord>(a: T, b: T) -> T { a.max(b) }`). They were missing for anything but numbers.

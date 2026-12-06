@@ -1,2 +1,0 @@
-- A trait's associated constants in generic code: `Self::SIDES` in a default method, `T::SIDES` in a generic function, and `<Sq as Shape>::SIDES` use the impl's constant for each type, or the trait's default (`const NAME: &str = "shape";`) when the impl has none. They were "a constant without a value".
-- `impl Sum for Money` (a trait argument left out, defaulting to `Self`) satisfies `Sum<Money>`, so `wallet.into_iter().sum::<Money>()` compiles: the check of trait arguments added with `collect`'s (unreleased) refused it.

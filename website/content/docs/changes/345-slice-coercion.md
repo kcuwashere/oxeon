@@ -1,2 +1,0 @@
-- A list or array passed where a slice of another element type is expected is an error (E0308), as in Rust: `&[&dyn Area]` given a `[&Sq; 2]`, or `&[u64]` given a `Vec<u32>`, was accepted and read the elements wrong.
-- Array literals, `&[..]` and struct fields take the type expected of them, so `[Box::new(|x| x + 1), ..]` makes `Box<dyn Fn(u32) -> u32>`s and `total(&[&a, &b])` makes `&dyn Area`s, as in Rust.

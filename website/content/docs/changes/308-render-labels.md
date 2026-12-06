@@ -1,2 +1,0 @@
-- Labels on the same line as an error's underline are drawn as rustc draws them: all the underlines on one row, the last one's label beside it, the others' hanging below on `|`.
-- Similar names are found as rustc finds them (a name differing only in case first, then the nearest within a third of its length, a swap of two letters counting as one edit; for methods, a name the typo contains): `s.lenght()` suggests `len`.

@@ -1,1 +1,0 @@
-- In a mod, the editor doesn't offer what mods can't use: `std::` leaves out `fs`, `env`, `net`, `thread` and `process`, and a `Path`'s methods leave out `exists`, `metadata` and the others that look at the file system.

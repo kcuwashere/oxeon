@@ -1,2 +1,0 @@
-- `oxeon test` runs `#[test]` functions as `cargo test` does: each in an instance of its own in the sandbox, with `#[ignore]`, `#[should_panic(expected = "..")]`, tests that return `Result`, a name filter, `--exact`, `--ignored`, `--include-ignored` and `--nocapture`. What a test prints is shown only if it fails.
-- `#[cfg(test)]` items are compiled only for tests, and `#[cfg(not(test))]` ones only outside them, as in Rust (before, both were always compiled).

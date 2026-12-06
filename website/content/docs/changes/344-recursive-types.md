@@ -1,2 +1,0 @@
-- Types that hold themselves (`enum Expr { Num(i64), Add(Box<Expr>, Box<Expr>) }`, a list's `next: Option<Box<Node>>`, `struct Tree { kids: Vec<Tree> }`) work with `#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]`: printing (with `{:#?}` indented as Rust's), cloning, comparing and hashing. The compiler overflowed its stack on them.
-- `Box<T>` has Rust's `Clone`, `PartialEq`, `PartialOrd`, `Ord` and `Debug`: `Box::new(5).clone()` read the wrong memory.

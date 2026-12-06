@@ -1,1 +1,0 @@
-- `Option::take` no longer frees the value it returns (and `replace`, which uses it): with the free-list allocator, the next allocation of its size wrote over it.

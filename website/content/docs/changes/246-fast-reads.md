@@ -1,1 +1,0 @@
-- Reading is about 50 times faster: `read_to_end` (and so `fs::read`, `read_to_string` and `fs::read_to_string`) reads straight into the list's own room, in chunks that grow to 1 MiB, and files and connections read and write straight from the program's buffer instead of copying it byte by byte. A 4 MB file reads at about 900 MB/s, from 17 MB/s.

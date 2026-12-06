@@ -1,5 +1,0 @@
-- Dependencies from git: `semver = { git = "https://..", tag = "v1" }` (or a `branch` or `rev`), fetched with the `git` command into `~/.oxeon` (or `$OXEON_HOME`) and locked to a commit in a new `Oxeon.lock`, as Cargo does. `oxeon update` moves them; the language server reads them without fetching.
-- `for` loops over a `Vec` take any pattern: `for (name, n) in &pairs`.
-- `|` alternatives must bind the same variables (E0408), as in Rust.
-- `Result::unwrap` panics with the error's `Debug` text, as Rust's does; `unwrap_err` and `expect_err` are new.
-- A second library with tests, `examples/programs/pick`, depends on `semver` from git; its `oxeon test` output is compared with `cargo test`'s.

@@ -1,1 +1,0 @@
-- A trait's method can be called on a tuple directly (`("localhost", 8080).describe()` with `impl Describe for (&str, u16)`), and its literals take the impl's types, as in Rust. A method a tuple doesn't have is an error (E0599) instead of a note that the function isn't compiled.
