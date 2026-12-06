@@ -432,3 +432,51 @@ end
 "#
     );
 }
+
+/// `sort_by_cached_key`, `partition_point`, `select_nth_unstable`,
+/// `dedup_by`, `is_sorted` (false with a NaN, as Rust's, the iterator's
+/// too) and `is_sorted_by_key`, `rchunks`, `chunk_by` and `split`, on
+/// lists, arrays and slices.
+#[test]
+fn more_slice_methods() {
+    let src = r#"pub fn main() {
+    let mut words = vec!["banana", "Apple", "cherry", "apple", "Banana"];
+    words.sort_by_cached_key(|w| w.to_lowercase());
+    println!("{:?}", words);
+    let mut owned: Vec<String> = vec!["bb".into(), "a".into(), "ccc".into(), "dd".into()];
+    owned.sort_by_cached_key(|s| s.len());
+    println!("{:?}", owned);
+    let v = [1, 2, 3, 3, 5, 6, 7];
+    println!("{} {} {}", v.partition_point(|&x| x < 5), v.partition_point(|_| true), [0u8; 0].partition_point(|_| false));
+    let mut w = vec![5, 1, 4, 2, 3];
+    let (lo, mid, hi) = w.select_nth_unstable(2);
+    println!("{} {} {}", lo.iter().all(|x| x <= mid), *mid, hi.iter().all(|x| x >= mid));
+    let mut d = vec!["foo".to_string(), "FOO".into(), "bar".into(), "Bar".into(), "baz".into()];
+    d.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+    println!("{:?}", d);
+    println!("{} {} {} {}", [1, 2, 2, 9].is_sorted(), vec![3, 1].is_sorted(), ["aa", "b", "cccc"].is_sorted_by_key(|s| s.len()), [1.0, f64::NAN].is_sorted());
+    println!("{} {}", [1.0, f64::NAN].iter().is_sorted(), [1, 2, 2].iter().is_sorted());
+    let r: Vec<&[i32]> = [1, 2, 3, 4, 5].rchunks(2).collect();
+    let g: Vec<&[i32]> = [1, 1, 2, 3, 3, 3, 1].chunk_by(|a, b| a == b).collect();
+    let up: Vec<&[i32]> = [1, 2, 3, 2, 5, 1].chunk_by(|a, b| a < b).collect();
+    println!("{:?} {:?} {:?}", r, g, up);
+    let parts: Vec<&[i32]> = [10, 0, 20, 30, 0, 0, 40].split(|x| *x == 0).collect();
+    let empty: Vec<&[i32]> = [0].split(|x| *x == 0).collect();
+    let sl: &[i32] = &[7, 8, 9];
+    println!("{:?} {:?} {}", parts, empty, sl.partition_point(|&x| x < 9));
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[\"Apple\", \"apple\", \"banana\", \"Banana\", \"cherry\"]\n[\"a\", \"bb\", \"dd\", \"ccc\"]\n4 7 0\ntrue 3 true\n[\"foo\", \"bar\", \"baz\"]\ntrue false false false\nfalse true\n[[4, 5], [2, 3], [1]] [[1, 1], [2], [3, 3, 3], [1]] [[1, 2, 3], [2, 5], [1]]\n[[10], [20, 30], [], [40]] [[], []] 2\n"
+    );
+}
+
+/// `chunks_exact(n).remainder()`: what's left after the whole pieces,
+/// and `std::slice::ChunksExact` as a type.
+#[test]
+fn chunks_exact_remainder() {
+    let src = r#"pub fn main() { let data = [1, 2, 3, 4, 5, 6, 7]; let chunks = data.chunks_exact(3); let rem = chunks.remainder().to_vec(); let sums: Vec<i32> = chunks.map(|c| c.iter().sum()).collect(); let e: std::slice::ChunksExact<u8> = [1u8, 2].chunks_exact(2); println!("{:?} {:?} {:?} {:?}", sums, rem, e.remainder(), [0u8; 0].chunks_exact(4).remainder()); }
+"#;
+    assert_eq!(run(src), "[6, 15] [7] [] []\n");
+}

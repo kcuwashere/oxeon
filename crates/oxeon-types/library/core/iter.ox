@@ -406,7 +406,8 @@ pub trait Iterator {
             None => return true,
         };
         while let Some(x) = self.next() {
-            if x < last {
+            // (Values that don't compare, a NaN, aren't in order.)
+            if !(last <= x) {
                 return false;
             }
             last = x;
@@ -1346,6 +1347,79 @@ pub mod iter {
             let s = __slice_from(self.ptr + self.i * __size_of::<T>(), n);
             self.i += n;
             Some(s)
+        }
+    }
+    /// `v.chunks_exact(n)`: pieces of exactly `n` elements; what's left
+    /// over is `remainder()`.
+    pub struct ChunksExact<'a, T> { pub ptr: usize, pub len: usize, pub size: usize, pub i: usize, pub rem: usize }
+    impl<'a, T> Iterator for ChunksExact<'a, T> {
+        type Item = &'a [T];
+        fn next(&mut self) -> Option<&'a [T]> {
+            if self.i >= self.len {
+                return None;
+            }
+            let s = __slice_from(self.ptr + self.i * __size_of::<T>(), self.size);
+            self.i += self.size;
+            Some(s)
+        }
+    }
+    impl<'a, T> ChunksExact<'a, T> {
+        /// The elements after the last whole piece (fewer than `n`).
+        pub fn remainder(&self) -> &'a [T] {
+            __slice_from(self.ptr + self.len * __size_of::<T>(), self.rem)
+        }
+    }
+    /// `v.rchunks(n)`: pieces of `n` elements from the end.
+    pub struct RChunks<'a, T> { pub ptr: usize, pub end: usize, pub size: usize }
+    impl<'a, T> Iterator for RChunks<'a, T> {
+        type Item = &'a [T];
+        fn next(&mut self) -> Option<&'a [T]> {
+            if self.end == 0 {
+                return None;
+            }
+            let n = if self.end < self.size { self.end } else { self.size };
+            self.end -= n;
+            Some(__slice_from(self.ptr + self.end * __size_of::<T>(), n))
+        }
+    }
+    /// `v.chunk_by(f)`: runs of neighbours `f` says belong together.
+    pub struct ChunkBy<'a, T, F> { pub ptr: usize, pub len: usize, pub i: usize, pub same: F }
+    impl<'a, T, F: FnMut(&T, &T) -> bool> Iterator for ChunkBy<'a, T, F> {
+        type Item = &'a [T];
+        fn next(&mut self) -> Option<&'a [T]> {
+            if self.i >= self.len {
+                return None;
+            }
+            let size = __size_of::<T>();
+            let start = self.i;
+            let mut end = start + 1;
+            while end < self.len && (self.same)(__ref(self.ptr + (end - 1) * size), __ref(self.ptr + end * size)) {
+                end += 1;
+            }
+            self.i = end;
+            Some(__slice_from(self.ptr + start * size, end - start))
+        }
+    }
+    /// `v.split(f)`: the pieces between the elements `f` matches.
+    pub struct SliceSplit<'a, T, F> { pub ptr: usize, pub len: usize, pub i: usize, pub pred: F, pub done: bool }
+    impl<'a, T, F: FnMut(&T) -> bool> Iterator for SliceSplit<'a, T, F> {
+        type Item = &'a [T];
+        fn next(&mut self) -> Option<&'a [T]> {
+            if self.done {
+                return None;
+            }
+            let size = __size_of::<T>();
+            let start = self.i;
+            let mut j = start;
+            while j < self.len {
+                if (self.pred)(__ref(self.ptr + j * size)) {
+                    self.i = j + 1;
+                    return Some(__slice_from(self.ptr + start * size, j - start));
+                }
+                j += 1;
+            }
+            self.done = true;
+            Some(__slice_from(self.ptr + start * size, self.len - start))
         }
     }
     /// `v.iter()`: references to a list's elements, from `i` up to (not

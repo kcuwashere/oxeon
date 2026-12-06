@@ -977,9 +977,9 @@ impl<T> Vec<T> {
     }
     /// The elements `size` at a time, leaving out a last piece that's
     /// shorter: `[1, 2, 3]` by 2 gives `[1, 2]`.
-    pub fn chunks_exact(&self, size: usize) -> iter::Chunks<T> {
+    pub fn chunks_exact(&self, size: usize) -> iter::ChunksExact<T> {
         if size == 0 { panic!("chunk size must be non-zero"); }
-        iter::Chunks { ptr: self.ptr, len: self.len - self.len % size, size: size, i: 0 }
+        iter::ChunksExact { ptr: self.ptr, len: self.len - self.len % size, size: size, i: 0, rem: self.len % size }
     }
     /// The address of the first element (the library's, for code that
     /// reads the elements' bytes).
@@ -1022,6 +1022,107 @@ impl<T> Vec<T> {
             k += 1;
         }
         out
+    }
+    /// Removes each element `same(element, previous kept one)` says is the
+    /// same as the one before it, keeping the first.
+    pub fn dedup_by<F: FnMut(&mut T, &mut T) -> bool>(&mut self, mut same: F) {
+        if self.len < 2 { return; }
+        let size = __size_of::<T>();
+        let mut kept = 1;
+        let mut i = 1;
+        while i < self.len {
+            if same(__mut(self.ptr + i * size), __mut(self.ptr + (kept - 1) * size)) {
+                self.__drop_range(i, i + 1);
+            } else {
+                if kept != i { __copy(self.ptr + kept * size, self.ptr + i * size, size); }
+                kept += 1;
+            }
+            i += 1;
+        }
+        self.len = kept;
+    }
+    /// Sorts by a key computed once for each element (stable).
+    pub fn sort_by_cached_key<K: Ord, F: FnMut(&T) -> K>(&mut self, mut f: F) {
+        if self.len < 2 { return; }
+        let size = __size_of::<T>();
+        let mut keyed: Vec<(K, usize)> = Vec::with_capacity(self.len);
+        let mut i = 0;
+        while i < self.len {
+            keyed.push((f(__ref(self.ptr + i * size)), i));
+            i += 1;
+        }
+        keyed.merge_sort(|a: &(K, usize), b: &(K, usize)| a.0 < b.0);
+        let mut out: Vec<T> = Vec::with_capacity(self.len);
+        let mut k = 0;
+        while k < keyed.len {
+            let j = keyed[k].1;
+            __copy(out.ptr + k * size, self.ptr + j * size, size);
+            k += 1;
+        }
+        __copy(self.ptr, out.ptr, self.len * size);
+    }
+    /// Where the elements stop meeting `pred`, for a list that meets it
+    /// up to some point and not after (a binary search).
+    pub fn partition_point<P: FnMut(&T) -> bool>(&self, mut pred: P) -> usize {
+        let size = __size_of::<T>();
+        let mut lo = 0;
+        let mut hi = self.len;
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if pred(__ref(self.ptr + mid * size)) { lo = mid + 1; } else { hi = mid; }
+        }
+        lo
+    }
+    /// The elements reordered so the one at `index` is where sorting would
+    /// put it, the ones before it no greater and the ones after no less
+    /// (here by sorting them all): those before, it, and those after.
+    pub fn select_nth_unstable(&mut self, index: usize) -> (&mut [T], &mut T, &mut [T]) where T: Ord {
+        if index >= self.len {
+            panic!("partition_at_index index {} greater than length of slice {}", index, self.len);
+        }
+        self.sort_unstable();
+        let size = __size_of::<T>();
+        (__slice_from_mut(self.ptr, index), __mut(self.ptr + index * size), __slice_from_mut(self.ptr + (index + 1) * size, self.len - index - 1))
+    }
+    /// Whether the elements are in order.
+    pub fn is_sorted(&self) -> bool where T: PartialOrd {
+        let size = __size_of::<T>();
+        let mut i = 1;
+        while i < self.len {
+            let (a, b): (&T, &T) = (__ref(self.ptr + (i - 1) * size), __ref(self.ptr + i * size));
+            if !(a <= b) { return false; }
+            i += 1;
+        }
+        true
+    }
+    /// Whether the elements' keys are in order.
+    pub fn is_sorted_by_key<K: PartialOrd, F: FnMut(&T) -> K>(&self, mut f: F) -> bool {
+        let size = __size_of::<T>();
+        if self.len < 2 { return true; }
+        let mut last = f(__ref(self.ptr));
+        let mut i = 1;
+        while i < self.len {
+            let k = f(__ref(self.ptr + i * size));
+            if !(last <= k) { return false; }
+            last = k;
+            i += 1;
+        }
+        true
+    }
+    /// The elements `size` at a time from the end, the last piece (the
+    /// list's start) maybe shorter.
+    pub fn rchunks(&self, size: usize) -> iter::RChunks<T> {
+        if size == 0 { panic!("chunk size must be non-zero"); }
+        iter::RChunks { ptr: self.ptr, end: self.len, size: size }
+    }
+    /// Runs of elements that `same` says belong together, each pair of
+    /// neighbours.
+    pub fn chunk_by<F: FnMut(&T, &T) -> bool>(&self, same: F) -> iter::ChunkBy<T, F> {
+        iter::ChunkBy { ptr: self.ptr, len: self.len, i: 0, same: same }
+    }
+    /// The pieces between the elements `pred` matches.
+    pub fn split<F: FnMut(&T) -> bool>(&self, pred: F) -> iter::SliceSplit<T, F> {
+        iter::SliceSplit { ptr: self.ptr, len: self.len, i: 0, pred: pred, done: false }
     }
     /// Removes consecutive elements with the same key, keeping the first.
     pub fn dedup_by_key<K: PartialEq, F: FnMut(&mut T) -> K>(&mut self, mut key: F) {

@@ -231,6 +231,7 @@ net	ok	use std::net::UdpSocket;	let a = UdpSocket::bind("127.0.0.1:0").unwrap();
 net	ok	use std::net::UdpSocket;	let s = UdpSocket::bind("127.0.0.1:0").unwrap(); s.connect(s.local_addr().unwrap()).unwrap(); s.send(b"ping").unwrap(); let mut buf = [0u8; 8]; assert_eq!(s.recv(&mut buf).unwrap(), 4);
 net	ok	use std::net::UdpSocket;	let _ = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
 vec	ok		let mut v = vec![String::new(); 3]; v[1].push_str("b"); let _ = vec![vec![0u8; 2]; 3];
+vec	ok		let mut v = vec![3, 1, 2]; v.sort_by_cached_key(|x| *x); let _ = v.partition_point(|&x| x < 2); let _: Vec<&[i32]> = v.chunk_by(|a, b| a < b).collect(); v.dedup_by(|a, b| a == b);
 array	ok		let mut a = [0u8; 100_000]; a[99_999] = 1; let b = a; let _ = a == b && a.len() == 100_000;
 array	ok		let a = [String::from("x"), String::from("y")]; for s in a { let _ = s.len(); }
 array	ok		let a: [usize; 4] = std::array::from_fn(|i| i * 2); let _ = a[3];
