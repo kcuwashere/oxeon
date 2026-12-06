@@ -627,11 +627,22 @@ impl<'t, 'a> FnCx<'t, 'a> {
         let Some(Ty::Param(g)) = param else {
             return arg;
         };
-        let into_iterator = self
+        let bounds: Vec<String> = self
             .bounds_for(def, *g)
             .into_iter()
-            .any(|tr| self.t.res.def(tr).name == "IntoIterator");
-        if !into_iterator {
+            .map(|tr| self.t.res.def(tr).name.clone())
+            .collect();
+        // `s.split(['.', '!'])`: an array of characters as a `Pattern`, as
+        // the `Vec` the library has one for.
+        if bounds.iter().any(|b| b == "Pattern")
+            && let Ty::Array(elem, _) = self.deep(&arg)
+            && matches!(self.deep(&elem), Ty::Char)
+            && let Some(v) = self.t.vec_def
+        {
+            self.array_into_vec.push(span);
+            return Ty::Adt(v, vec![Ty::Char]);
+        }
+        if !bounds.iter().any(|b| b == "IntoIterator") {
             return arg;
         }
         match self.deep(&arg) {

@@ -499,6 +499,42 @@ impl<'b> Pattern for &'b [char] {
     }
 }
 
+/// `s.split(['.', '!'])`: an array of characters, given as a `Vec` (Rust
+/// has `Pattern for [char; N]`, which Oxeon's library can't say).
+impl Pattern for Vec<char> {
+    fn find_in(&self, s: &str, from: usize) -> Option<(usize, usize)> {
+        let n = __str_len(s);
+        let mut i = from;
+        while i < n {
+            let (c, len) = text::decode(__str_ptr(s) + i);
+            if self.contains(&c) { return Some((i, i + len)); }
+            i += len;
+        }
+        None
+    }
+    fn rfind_in(&self, s: &str, end: usize) -> Option<(usize, usize)> {
+        let mut e = end;
+        while e > 0 {
+            let start = text::char_start(s, e - 1);
+            let (c, _) = text::decode(__str_ptr(s) + start);
+            if self.contains(&c) { return Some((start, e)); }
+            e = start;
+        }
+        None
+    }
+    fn len_at(&self, s: &str, at: usize) -> Option<usize> {
+        if at >= __str_len(s) { return None; }
+        let (c, len) = text::decode(__str_ptr(s) + at);
+        if self.contains(&c) { Some(len) } else { None }
+    }
+    fn len_before(&self, s: &str, end: usize) -> Option<usize> {
+        if end == 0 { return None; }
+        let start = text::char_start(s, end - 1);
+        let (c, len) = text::decode(__str_ptr(s) + start);
+        if self.contains(&c) { Some(len) } else { None }
+    }
+}
+
 impl<'a> Pattern for &'a str {
     fn find_in(&self, s: &str, from: usize) -> Option<(usize, usize)> {
         let n = __str_len(s);
