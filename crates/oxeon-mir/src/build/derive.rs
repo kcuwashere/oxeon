@@ -465,6 +465,17 @@ impl Builder<'_> {
     /// has one (`impl Clone for T`, which generic code reaches too), or a
     /// field-by-field one, as `#[derive(Clone)]` makes.
     pub(super) fn clone_place(&mut self, place: Place, ty: &Ty) -> Result<Operand> {
+        // A box of a struct or enum: `Box`'s `clone`, a call (so a type that
+        // holds itself is cloned call by call).
+        if let Ty::Box(inner) = ty
+            && let Some(m) = self.own_method(ty, "clone")
+        {
+            let r = self.rvalue_temp(
+                Ty::Ref(false, Box::new(ty.clone())),
+                Rvalue::Ref(false, place),
+            );
+            return Ok(self.call_with(m, vec![(**inner).clone()], vec![r], ty.clone()));
+        }
         if let Ty::Adt(d, args) = ty
             && Some(*d) != self.res.lang(LangItem::Vec)
             && let Some(m) = self.res.defs.iter().position(|m| {
@@ -634,6 +645,18 @@ impl Builder<'_> {
                 let vec_ty = Ty::Adt(self.vec_def()?, vec![(**elem).clone()]);
                 self.vec_call("hash_elements", view, None, &vec_ty, u64_ty)
             }
+            // A box of a struct or enum: the library's `__hash_boxed`, a call
+            // (so a type that holds itself is hashed call by call).
+            Ty::Box(inner)
+                if matches!(**inner, Ty::Adt(..))
+                    && let Some(f) = self.own_method(ty, "__hash_boxed") =>
+            {
+                let r = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(ty.clone())),
+                    Rvalue::Ref(false, place),
+                );
+                Ok(self.call_with(f, vec![(**inner).clone()], vec![r], u64_ty))
+            }
             Ty::Ref(_, inner) | Ty::Box(inner) => {
                 let mut p = place;
                 p.projection.push(Projection::Deref);
@@ -787,6 +810,7 @@ impl Builder<'_> {
         let rb = self.rvalue_temp(r, Rvalue::Ref(false, b));
         let type_args = match ty {
             Ty::Adt(_, args) => args.clone(),
+            Ty::Box(inner) => vec![(**inner).clone()],
             _ => Vec::new(),
         };
         self.call_with(m, type_args, vec![ra, rb], ret)

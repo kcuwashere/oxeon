@@ -316,3 +316,90 @@ fn more() {
         "no_spaces has_some_spaces true true\nhas_some_spaces! 16 \"no_spaces\"\nno_spaces_x no_spaces\nno_spaces_x\nLIT true 6\n[2, 4, 6] [0, 2, 2] 3 4\n[2, 4, 6, 8] [2, 4, 6]\nabc [1, 2] 5\n[9]\n"
     );
 }
+
+/// Types that hold themselves, through a `Box` (`Add(Box<E>, Box<E>)`,
+/// a list's `Option<Box<L>>`) or a `Vec` (`Tree { kids: Vec<Tree> }`),
+/// with `#[derive(Debug, Clone, PartialEq, Eq, Hash)]`: printed, cloned,
+/// compared and hashed call by call (the compiler overflowed its stack),
+/// and `Box::new(5).clone()` (it read the wrong memory).
+#[test]
+fn types_that_hold_themselves() {
+    let src = r#"use std::collections::HashSet;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum E { N(i64), Add(Box<E>, Box<E>), Neg(Box<E>) }
+
+#[derive(Debug, Clone, PartialEq)]
+struct L { v: i32, next: Option<Box<L>> }
+
+#[derive(Debug, Clone, Default)]
+struct Tree { val: u32, kids: Vec<Tree> }
+
+fn eval(e: &E) -> i64 { match e { E::N(n) => *n, E::Add(a, b) => eval(a) + eval(b), E::Neg(a) => -eval(a) } }
+
+pub fn main() {
+    let e = E::Add(Box::new(E::N(1)), Box::new(E::Neg(Box::new(E::N(2)))));
+    let f = e.clone();
+    println!("{:?}", e);
+    println!("{} {} {}", e == f, e == E::N(1), eval(&f));
+    println!("{:#?}", E::Neg(Box::new(E::Add(Box::new(E::N(3)), Box::new(E::N(4))))));
+    let l = L { v: 1, next: Some(Box::new(L { v: 2, next: Some(Box::new(L { v: 3, next: None })) })) };
+    let m = l.clone();
+    println!("{:?} {}", m, l == m);
+    let mut set = HashSet::new();
+    set.insert(e.clone());
+    set.insert(f);
+    set.insert(E::N(7));
+    println!("{}", set.len());
+    let t = Tree { val: 1, kids: vec![Tree { val: 2, kids: vec![] }, Tree { val: 3, kids: vec![Tree::default()] }] };
+    let t2 = t.clone();
+    println!("{:?}", t2);
+    let b = Box::new(5);
+    let c = b.clone();
+    let s: Box<String> = Box::new("hi".to_string());
+    println!("{} {} {:?} {}", b, c, s.clone(), *b == *c);
+}
+"#;
+    assert_eq!(
+        run(src),
+        "Add(N(1), Neg(N(2)))\ntrue false -1\nNeg(\n    Add(\n        N(\n            3,\n        ),\n        N(\n            4,\n        ),\n    ),\n)\nL { v: 1, next: Some(L { v: 2, next: Some(L { v: 3, next: None }) }) } true\n2\nTree { val: 1, kids: [Tree { val: 2, kids: [] }, Tree { val: 3, kids: [Tree { val: 0, kids: [] }] }] }\n5 5 \"hi\" true\n"
+    );
+}
+
+/// `{:#?}` of types that hold themselves, indented as Rust's, and
+/// `#[derive(PartialOrd, Ord)]` through a box.
+#[test]
+fn types_that_hold_themselves_pretty_and_ordered() {
+    let src = r#"#[derive(Debug, Clone, Default, PartialEq)]
+struct Tree { val: u32, kids: Vec<Tree> }
+#[derive(Debug)]
+enum E { N(i64), Add(Box<E>, Box<E>) }
+pub fn main() {
+    let t = Tree { val: 1, kids: vec![Tree { val: 2, kids: vec![Tree { val: 4, kids: vec![] }] }, Tree::default()] };
+    println!("{:#?}", t);
+    println!("{:#?}", vec![E::Add(Box::new(E::N(1)), Box::new(E::Add(Box::new(E::N(2)), Box::new(E::N(3)))))]);
+    let s = format!("{:?}", t);
+    println!("{} {}", s.len(), t == t.clone());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "Tree {\n    val: 1,\n    kids: [\n        Tree {\n            val: 2,\n            kids: [\n                Tree {\n                    val: 4,\n                    kids: [],\n                },\n            ],\n        },\n        Tree {\n            val: 0,\n            kids: [],\n        },\n    ],\n}\n[\n    Add(\n        N(\n            1,\n        ),\n        Add(\n            N(\n                2,\n            ),\n            N(\n                3,\n            ),\n        ),\n    ),\n]\n102 true\n"
+    );
+}
+
+/// Sorting values of an enum that holds itself through a box.
+#[test]
+fn types_that_hold_themselves_sorted() {
+    let src = r#"#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum E { N(i64), Neg(Box<E>) }
+pub fn main() {
+    let a = E::Neg(Box::new(E::N(2)));
+    let b = E::Neg(Box::new(E::N(3)));
+    let mut v = vec![b, E::N(9), a];
+    v.sort();
+    println!("{:?} {}", v, E::N(1) < E::Neg(Box::new(E::N(0))));
+}
+"#;
+    assert_eq!(run(src), "[N(9), Neg(N(2)), Neg(N(3))] true\n");
+}

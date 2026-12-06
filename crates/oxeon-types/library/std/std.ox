@@ -230,9 +230,28 @@ pub mod std {
         pub trait Debug {
             fn fmt(&self, f: &mut Formatter) -> Result;
 
-            /// Its `{:?}` text, for printing a `dyn Debug`.
+            /// Its `{:?}` text, for printing a `dyn Debug` (and a type inside
+            /// itself, `Tree { kids: Vec<Tree> }`).
             fn __debug(&self) -> crate::String {
                 format!("{:?}", self)
+            }
+            /// Its `{:#?}` text, for a type printed inside itself.
+            fn __debug_pretty(&self) -> crate::String {
+                format!("{:#?}", self)
+            }
+        }
+
+        /// A box prints as its value. The compiler calls this for a box in
+        /// a `#[derive(Debug)]` type that holds itself
+        /// (`Add(Box<Expr>, Box<Expr>)`), so it's printed call by call.
+        impl<T: Debug> Debug for crate::Box<T> {
+            fn fmt(&self, f: &mut Formatter) -> Result {
+                let v: &T = &**self;
+                if f.alternate() {
+                    write!(f, "{:#?}", v)
+                } else {
+                    write!(f, "{:?}", v)
+                }
             }
         }
     }
@@ -7670,6 +7689,37 @@ pub mod std {
                 if other.0 < self.0 {
                     Ordering::Less
                 } else if other.0 > self.0 {
+                    Ordering::Greater
+                } else {
+                    Ordering::Equal
+                }
+            }
+        }
+
+        /// Boxes compare as their values. The compiler calls these for a box
+        /// in a `#[derive(PartialOrd, Ord)]` type that holds itself
+        /// (`Neg(Box<Expr>)`), so it's compared call by call.
+        impl<T: PartialOrd> PartialOrd for crate::Box<T> {
+            fn partial_cmp(&self, other: &crate::Box<T>) -> Option<Ordering> {
+                let (a, b): (&T, &T) = (&**self, &**other);
+                if a < b {
+                    Some(Ordering::Less)
+                } else if a > b {
+                    Some(Ordering::Greater)
+                } else if a == b {
+                    Some(Ordering::Equal)
+                } else {
+                    None
+                }
+            }
+        }
+
+        impl<T: Ord> Ord for crate::Box<T> {
+            fn cmp(&self, other: &crate::Box<T>) -> Ordering {
+                let (a, b): (&T, &T) = (&**self, &**other);
+                if a < b {
+                    Ordering::Less
+                } else if a > b {
                     Ordering::Greater
                 } else {
                     Ordering::Equal

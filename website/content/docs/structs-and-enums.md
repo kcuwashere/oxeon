@@ -59,6 +59,8 @@ Variants can be plain, tuple-like or struct-like. A `match` must cover every val
 
 An enum whose variants hold no data casts to an integer type with `as` (`suit as usize`): its variant's index, or the value it sets (`enum Op { Push = 0x10, Pop, Add = 0x20 }`, `Pop` being `0x11`). Values can be negative or constants (`Low = -1`, `Big = 1 << 20`, `First = BASE as isize`), and `std::cmp::Ordering`'s are `-1`, `0` and `1`, as in Rust. Casting an enum with fields is an error (E0605), as is casting one to a float (E0606).
 
+A type can hold itself through a `Box`, an `Option<Box<..>>` or a `Vec` (`enum Expr { Num(i64), Add(Box<Expr>, Box<Expr>) }`, `struct Tree { kids: Vec<Tree> }`), and its derives work as Rust's: `{:?}` and `{:#?}`, `clone`, `==`, `<`, and hashing.
+
 ```oxeon
 enum Shape {
     Circle(f32),

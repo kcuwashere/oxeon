@@ -46,9 +46,13 @@ pub(super) fn collect_pending<'f>(
             ast::ItemKind::Impl(i) => {
                 let self_ty = impl_self(tables, i);
                 // (`impl Concat for &str` belongs with `str`.)
-                let owner = match self_ty.strip_refs() {
-                    Ty::Adt(d, _) => Some(*d),
-                    t => tables.primitive(t),
+                let owner = match &self_ty {
+                    // (`impl<T: Clone> Clone for Box<T>` belongs with `Box`.)
+                    Ty::Box(_) => tables.res.lang(LangItem::Box),
+                    t => match t.strip_refs() {
+                        Ty::Adt(d, _) => Some(*d),
+                        t => tables.primitive(t),
+                    },
                 };
                 let ctx = Ctx {
                     self_ty,
@@ -143,6 +147,9 @@ pub(super) const CALLED_BY_CODEGEN: &[&str] = &[
     "drop",
     // `vec![value; n]` of a type that isn't `Copy`, and of one that is.
     "__from_elem",
+    // A box in a type that's hashed, or printed with `{:#?}`.
+    "__hash_boxed",
+    "__indented",
     "__from_copy",
     "__from_moved",
 ];

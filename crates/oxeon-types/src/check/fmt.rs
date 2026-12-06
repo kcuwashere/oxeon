@@ -157,6 +157,18 @@ impl<'a> Tables<'a> {
     /// `{:?}` tuples and structs that derive `Debug` (and glam's vectors for
     /// `{}`), all through references.
     pub(super) fn printable(&self, ty: &Ty, kind: format::Kind) -> Result<(), NotPrintable> {
+        self.printable_in(ty, kind, &mut Vec::new())
+    }
+
+    /// [`Self::printable`], with the structs and enums it's in already:
+    /// a type that holds itself (`enum E { N(i64), Add(Box<E>, Box<E>) }`)
+    /// is as printable as its other fields.
+    fn printable_in(
+        &self,
+        ty: &Ty,
+        kind: format::Kind,
+        seen: &mut Vec<Ty>,
+    ) -> Result<(), NotPrintable> {
         let scalar = |k: format::ArgKind| {
             if k.supports(kind) {
                 Ok(())
@@ -165,7 +177,7 @@ impl<'a> Tables<'a> {
             }
         };
         match ty {
-            Ty::Ref(_, t) | Ty::Box(t) => self.printable(t, kind),
+            Ty::Ref(_, t) | Ty::Box(t) => self.printable_in(t, kind, seen),
             // `dyn Error`: through the text methods its method table has.
             Ty::Dyn(tr, _, _) if self.method(*tr, dyn_text_method(kind)).is_some() => Ok(()),
             // Through the library's `impl Display` and `impl Debug`, and its
@@ -197,11 +209,11 @@ impl<'a> Tables<'a> {
                 Err(NotPrintable::Trait(ty.display(self.res), kind))
             }
             Ty::Unit => Ok(()),
-            Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.printable(t, kind)),
+            Ty::Tuple(ts) => ts.iter().try_for_each(|t| self.printable_in(t, kind, seen)),
             Ty::Array(_, _) | Ty::Slice(_) if kind != format::Kind::Debug => {
                 Err(NotPrintable::Trait(ty.display(self.res), kind))
             }
-            Ty::Array(t, _) | Ty::Slice(t) => self.printable(t, format::Kind::Debug),
+            Ty::Array(t, _) | Ty::Slice(t) => self.printable_in(t, format::Kind::Debug, seen),
             Ty::Adt(..) if is_entity(ty, self.res) => scalar(format::ArgKind::Entity),
             Ty::Adt(d, _) if Some(*d) == self.res.lang(LangItem::String) => {
                 scalar(format::ArgKind::Str)
@@ -212,7 +224,7 @@ impl<'a> Tables<'a> {
                     return Err(NotPrintable::Trait(ty.display(self.res), kind));
                 }
                 args.iter()
-                    .try_for_each(|t| self.printable(t, format::Kind::Debug))
+                    .try_for_each(|t| self.printable_in(t, format::Kind::Debug, seen))
             }
             // `T: fmt::Display` (or `fmt::Debug`).
             Ty::Param(_) | Ty::Assoc(..)
@@ -242,7 +254,9 @@ impl<'a> Tables<'a> {
             {
                 Ok(())
             }
+            Ty::Adt(..) if seen.contains(ty) => Ok(()),
             Ty::Adt(d, args) => {
+                seen.push(ty.clone());
                 let glam = is_glam(self.res, *d);
                 let traits_ok = match kind {
                     format::Kind::Debug => self.res.debug_types.contains(d),
@@ -269,7 +283,7 @@ impl<'a> Tables<'a> {
                             .unwrap_or_default();
                         fields
                             .iter()
-                            .try_for_each(|t| self.printable(t, format::Kind::Debug))?;
+                            .try_for_each(|t| self.printable_in(t, format::Kind::Debug, seen))?;
                     }
                     return Ok(());
                 }
@@ -279,7 +293,7 @@ impl<'a> Tables<'a> {
                 let field_kind = if glam { kind } else { format::Kind::Debug };
                 fields
                     .iter()
-                    .try_for_each(|t| self.printable(t, field_kind))
+                    .try_for_each(|t| self.printable_in(t, field_kind, seen))
             }
             _ => Err(NotPrintable::Trait(ty.display(self.res), kind)),
         }
@@ -361,11 +375,16 @@ pub fn arg_kind(ty: &Ty) -> Option<format::ArgKind> {
 /// fmt::Debug`), if it has one.
 pub fn fmt_method(impls: &[TraitImpl], trait_: Option<DefId>, ty: &Ty) -> Option<DefId> {
     let trait_ = trait_?;
-    // A primitive's (a 128-bit integer's, written in the library).
+    // A primitive's (a 128-bit integer's, written in the library), or
+    // `Box`'s (`impl<T: Debug> Debug for Box<T>`).
     let Ty::Adt(d, _) = ty else {
         return impls
             .iter()
-            .filter(|i| i.trait_ == trait_ && i.self_ty == *ty)
+            .filter(|i| {
+                i.trait_ == trait_
+                    && (i.self_ty == *ty
+                        || matches!((&i.self_ty, ty), (Ty::Box(p), Ty::Box(_)) if matches!(**p, Ty::Param(_))))
+            })
             .find_map(|i| i.methods.iter().find(|(n, _)| n == "fmt").map(|(_, m)| *m));
     };
     impls

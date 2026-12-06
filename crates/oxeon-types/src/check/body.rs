@@ -651,6 +651,17 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     .and_then(|w| self.t.method(w, "write_all")),
             );
         }
+        // `{:?}`: a struct or enum printed inside itself (`Tree { kids:
+        // Vec<Tree> }`) is printed by a call of `Debug::__debug`.
+        if self
+            .format_checks
+            .iter()
+            .any(|(_, _, kind)| *kind == format::Kind::Debug)
+            && let Some(debug) = self.t.res.lang(LangItem::Debug)
+        {
+            u.defs.extend(self.t.method(debug, "__debug"));
+            u.defs.extend(self.t.method(debug, "__debug_pretty"));
+        }
         // A value made a `dyn Trait`: its method table holds all the
         // trait's methods (`type_id` for `dyn Any`).
         for (_, _, tr) in &self.dyn_coercions {
@@ -695,7 +706,13 @@ impl<'t, 'a> FnCx<'t, 'a> {
                     u.owners.extend(self.t.primitive(&t))
                 }
                 Ty::Tuple(ts) => walk_types.extend(ts),
-                Ty::Ref(_, t) | Ty::Box(t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
+                // A box's own methods (its `clone`, `eq`, `fmt` for a type that
+                // holds itself), and what it holds.
+                Ty::Box(t) => {
+                    u.owners.extend(self.t.res.lang(LangItem::Box));
+                    walk_types.push(*t)
+                }
+                Ty::Ref(_, t) | Ty::Array(t, _) | Ty::Slice(t) | Ty::Range(t) => {
                     walk_types.push(*t)
                 }
                 Ty::Closure(_, args) => walk_types.extend(args),

@@ -1209,6 +1209,9 @@ impl<T> Box<T> {
         __write(p, value);
         __box(p)
     }
+    /// Its value's hash, which the compiler calls for a box in a type it
+    /// hashes, so a type that holds itself is hashed call by call.
+    pub fn __hash_boxed(&self) -> u64 { __hash(&**self) }
 }
 
 /// `*b` as a trait: what generic code over `T: Deref` (`opt.as_deref()`)
@@ -1228,6 +1231,18 @@ impl<T: ?Sized> AsRef<T> for Box<T> {
 /// `b.as_mut()`: the value, to change.
 impl<T: ?Sized> AsMut<T> for Box<T> {
     fn as_mut(&mut self) -> &mut T { &mut **self }
+}
+
+/// `b.clone()`: a box of its own, with a clone of the value. The compiler
+/// calls it for a box in a `#[derive(Clone)]` type too, so a type that
+/// holds itself (`Add(Box<Expr>, Box<Expr>)`) is cloned call by call.
+impl<T: Clone> Clone for Box<T> {
+    fn clone(&self) -> Box<T> { Box::new((**self).clone()) }
+}
+/// `a == b`: the values compared (and for a box in a
+/// `#[derive(PartialEq)]` type).
+impl<T: ?Sized + PartialEq> PartialEq for Box<T> {
+    fn eq(&self, other: &Box<T>) -> bool { **self == **other }
 }
 
 impl<T> From<T> for Box<T> {

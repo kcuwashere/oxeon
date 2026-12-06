@@ -20,6 +20,22 @@ impl Default for String {
 }
 
 impl String {
+    /// The text with each line after the first indented `levels` deep
+    /// (four spaces each), for a value printed with `{:#?}` inside another.
+    pub fn __indented(&self, levels: usize) -> String {
+        let pad = "    ".repeat(levels);
+        let mut out = String::new();
+        for (i, line) in self.split('\n').enumerate() {
+            if i > 0 {
+                out.push('\n');
+                if !line.is_empty() {
+                    out.push_str(&pad);
+                }
+            }
+            out.push_str(line);
+        }
+        out
+    }
     /// Empty text.
     pub fn new() -> String { String { vec: Vec::new() } }
     /// Empty text with room for `capacity` bytes.

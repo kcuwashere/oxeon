@@ -183,6 +183,75 @@ impl Builder<'_> {
         indent: usize,
         out: &mut LogArgs,
     ) -> Result<()> {
+        let derived = matches!(ty, Ty::Adt(d, _)
+            if (self.adts.enums.contains_key(d) || self.adts.structs.contains_key(d))
+                && Some(*d) != self.res.lang(LangItem::Vec)
+                && Some(*d) != self.res.lang(LangItem::String));
+        if !derived || spec.kind != format::Kind::Debug {
+            return self.log_value_here(place, ty, spec, indent, out);
+        }
+        // Inside itself: its text, from a call.
+        if self.debug_stack.contains(ty) {
+            return self.log_through_call(place, ty, spec, indent, out);
+        }
+        self.debug_stack.push(ty.clone());
+        let result = self.log_value_here(place, ty, spec, indent, out);
+        self.debug_stack.pop();
+        result
+    }
+
+    /// `place` (of type `ty`) printed with `{:?}` by its `Debug::__debug`
+    /// (`__debug_pretty` for `{:#?}`, its lines indented `indent` deep).
+    fn log_through_call(
+        &mut self,
+        place: Place,
+        ty: &Ty,
+        spec: &format::Spec,
+        indent: usize,
+        out: &mut LogArgs,
+    ) -> Result<()> {
+        let debug = self.lang(LangItem::Debug, "fmt::Debug")?;
+        let name = if spec.alternate {
+            "__debug_pretty"
+        } else {
+            "__debug"
+        };
+        let m = self.method_of(debug, name)?;
+        let string = self.lang(LangItem::String, "String")?;
+        let string_ty = Ty::Adt(string, Vec::new());
+        let r = self.rvalue_temp(
+            Ty::Ref(false, Box::new(ty.clone())),
+            Rvalue::Ref(false, place),
+        );
+        let mut text = self.call_with(m, vec![ty.clone()], vec![r], string_ty.clone());
+        if spec.alternate && indent > 0 {
+            let indented = self.method_of(string, "__indented")?;
+            let t = self.temp_of(string_ty.clone(), text);
+            let r = self.rvalue_temp(
+                Ty::Ref(false, Box::new(string_ty.clone())),
+                Rvalue::Ref(false, Place::local(t)),
+            );
+            let n = Self::int_const(Ty::Int(IntTy::Usize), indent as u128);
+            text = self.call_with(indented, Vec::new(), vec![r, n], string_ty.clone());
+        }
+        let t = self.temp_of(string_ty.clone(), text);
+        self.log_value_here(
+            Place::local(t),
+            &string_ty,
+            &format::Spec::default(),
+            indent,
+            out,
+        )
+    }
+
+    fn log_value_here(
+        &mut self,
+        place: Place,
+        ty: &Ty,
+        spec: &format::Spec,
+        indent: usize,
+        out: &mut LogArgs,
+    ) -> Result<()> {
         // `Rc`, `Arc`, `Ref`, a lock's guard: what it points to, with the
         // placeholder as it is (`{:>8}`, `{:.2}`, `{:#?}`), as Rust's impls
         // pass their formatter on.
@@ -191,13 +260,31 @@ impl Builder<'_> {
             return self.log_value(behind, &inner, spec, indent, out);
         }
         // `impl fmt::Display` (or `fmt::Debug`): the text its `fmt` writes.
-        if let Ty::Adt(..) | Ty::Int(IntTy::I128 | IntTy::U128) = ty
+        // A box of a struct or enum prints through `Box`'s, a call, so a
+        // type that holds itself is printed call by call.
+        let boxed = matches!(ty, Ty::Box(inner) if matches!(**inner, Ty::Adt(..)));
+        if (boxed || matches!(ty, Ty::Adt(..) | Ty::Int(IntTy::I128 | IntTy::U128)))
             && let Some(text) = self.fmt_text(&place, ty, spec.kind == format::Kind::Debug, spec)?
         {
-            let Operand::Copy(text) = text else {
+            let Operand::Copy(mut text) = text else {
                 unreachable!("temps are places")
             };
             let string_ty = self.locals[text.local.index()].ty.clone();
+            // Inside a value printed with `{:#?}`: its lines indented.
+            if spec.alternate && indent > 0 {
+                let string = self.lang(LangItem::String, "String")?;
+                let m = self.method_of(string, "__indented")?;
+                let r = self.rvalue_temp(
+                    Ty::Ref(false, Box::new(string_ty.clone())),
+                    Rvalue::Ref(false, text),
+                );
+                let n = Self::int_const(Ty::Int(IntTy::Usize), indent as u128);
+                let indented = self.call_with(m, Vec::new(), vec![r, n], string_ty.clone());
+                let Operand::Copy(p) = indented else {
+                    unreachable!("calls give temps")
+                };
+                text = p;
+            }
             return self.log_value(text, &string_ty, &format::Spec::default(), indent, out);
         }
         if let Some(kind) = oxeon_types::arg_kind(ty) {
