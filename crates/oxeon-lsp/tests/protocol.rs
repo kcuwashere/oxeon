@@ -82,9 +82,10 @@ impl Client {
     }
 
     fn recv(&self) -> Message {
+        // Generous: Windows runners have taken more than 5 s to answer.
         self.conn
             .receiver
-            .recv_timeout(Duration::from_secs(5))
+            .recv_timeout(Duration::from_secs(30))
             .expect("server replied in time")
     }
 

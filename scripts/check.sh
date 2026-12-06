@@ -60,9 +60,7 @@ if [ "${1:-}" != "fast" ]; then
     site=$(mktemp -d)
     step "website minify" python3 scripts/minify-website.py "$site"
     rm -rf "$site"
-    if [ -n "$(git status --porcelain website)" ]; then
-        echo "note  the website changed: commit it"
-    fi
+    step "website (committed files)" python3 scripts/build-website.py --check
 fi
 
 rm -f "$log"

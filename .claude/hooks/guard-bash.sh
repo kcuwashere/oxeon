@@ -6,6 +6,7 @@
 #   checks the same itself; `--auto` leaves the wait to GitHub.
 # - `git worktree prune` is refused: it would also remove worktrees other
 #   sessions keep in temporary directories.
+# - A force push to main is refused.
 #
 # Reads the hook's JSON on stdin; prints a deny decision, or nothing.
 set -uo pipefail
@@ -16,6 +17,9 @@ deny() {
 }
 if [[ "$cmd" =~ git[[:space:]]+worktree[[:space:]]+prune ]]; then
     deny "git worktree prune is not allowed here: remove one worktree with git worktree remove <path>."
+fi
+if [[ "$cmd" =~ git[[:space:]]+push[[:space:]] && "$cmd" =~ [[:space:]](-f|--force|--force-with-lease)([[:space:]]|=|$) && "$cmd" =~ [[:space:]:+](main|master)([[:space:]]|$) ]]; then
+    deny "force-pushing main is not allowed: main only moves by merging pull requests."
 fi
 if [[ "$cmd" =~ gh[[:space:]]+pr[[:space:]]+merge([[:space:]]+([0-9]+))? ]]; then
     [[ "$cmd" == *--auto* ]] && exit 0
