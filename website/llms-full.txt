@@ -1411,14 +1411,14 @@ Oxeon's standard library is a prelude written mostly in Oxeon itself, with Rust'
 
 ### How much of Rust's std
 
-Of 247 everyday uses of Rust's standard library, **247 work** today. The test suite checks each one, so this table is always current:
+Of 248 everyday uses of Rust's standard library, **248 work** today. The test suite checks each one, so this table is always current:
 
 | Area | Works |
 |---|---|
 | `Option` | 11 of 11 |
 | `Result` | 7 of 7 |
 | `Vec` and slices | 32 of 32 |
-| Iterators | 30 of 30 |
+| Iterators | 31 of 31 |
 | `str` | 18 of 18 |
 | `String` | 15 of 15 |
 | `char` | 8 of 8 |
@@ -1505,7 +1505,7 @@ Keys are numbers (not floats), text, `bool`, `char`, tuples, arrays, `Option`, `
 
 Iterator types have Rust's paths, for fields and signatures: `std::iter::Peekable<std::str::Chars<'a>>`, `std::str::{Chars, CharIndices, Bytes, Lines, Split, SplitWhitespace}`, `std::slice::{Iter, IterMut, Windows, Chunks}`, `std::vec::{IntoIter, Drain}`, `std::option::Iter`, and each collection's module: `std::collections::hash_map::{Entry, Iter, Keys, Values, IntoIter}`, `hash_set::Iter`, `btree_map::{Entry, Iter, Keys, Values}`, `btree_set::Iter`, `vec_deque::Iter` and `binary_heap::Iter`. `Copied<I>` and `Cloned<I>` are Rust's too (`Copied<std::slice::Iter<'a, u32>>`). `Map`, `Flatten` and the adapters that take closures still have a parameter more than Rust's (`Map<I, F, B>`): name those through `impl Iterator<Item = T>`.
 
-- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`, `peek_mut`, `next_if` and `next_if_eq`), `flat_map` and `flatten` (of iterators), `scan`, `map_while`, `fuse`, and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain`, `rev` and `peekable` of those, and `step_by` of those that also know their length; `enumerate`, `zip`, `take` and `skip` of those that also know their length (`ExactSizeIterator`, with `len()`: ranges, a `Vec`'s iterators, and the adapters of them that keep a known length).
+- Adapters, which make a new iterator: `map`, `filter`, `copied`, `cloned`, `filter_map`, `enumerate`, `zip`, `chain`, `take`, `skip`, `step_by`, `take_while`, `skip_while`, `inspect`, `peekable` (with `peek`, `peek_mut`, `next_if` and `next_if_eq`), `flat_map` and `flatten` (of iterators), `scan`, `map_while`, `fuse`, and `rev()` on iterators that give values from both ends (`DoubleEndedIterator`, with `next_back`): ranges, a `Vec`'s `iter()` and `into_iter()`, `chars()`, `bytes()`, and `map`, `filter`, `filter_map`, `copied`, `cloned`, `inspect`, `chain`, `rev`, `peekable`, `flatten` and `flat_map` of those, and `step_by` of those that also know their length; `enumerate`, `zip`, `take` and `skip` of those that also know their length (`ExactSizeIterator`, with `len()`: ranges, a `Vec`'s iterators, and the adapters of them that keep a known length).
 - Consumers, which use it up: `count`, `last`, `nth`, `fold`, `try_fold` and `try_for_each` (stopping at the first `None` or `Err`), `for_each`, `any`, `all`, `find`, `position`, `min`, `max`, `min_by`, `max_by`, `min_by_key`, `max_by_key`, `reduce`, `find_map`, `partition` (into two of any `FromIterator`), `is_sorted`, `sum`, `product` and `collect` (into any `FromIterator`: a `Vec`, a `String` from `char`s, `&char`s, `&str`s or `String`s, a `HashMap` from pairs, a `HashSet`, and `Option`/`Result` of those from `Option`s/`Result`s, stopping at the first `None` or `Err`; `let v: Vec<i32> = it.collect();`, `let v: Vec<_> = it.collect();` or `it.collect::<Result<Vec<_>, _>>()?`).
 
 ```rust
@@ -1545,7 +1545,7 @@ pub fn totals() -> u32 {
 
 `IntoIterator` is Rust's: `extend`, `zip`, `chain`, `flatten` and `flat_map` take collections and `Option`s as well as iterators (`v.extend(vec![3, 4])`, `.flat_map(|n| vec![n; 2])`), and a function can be generic over `I: IntoIterator<Item = T>`.
 
-Arrays of any length are too, by value and by reference (`&a`, `&mut a`): `[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `.flat_map(|x| [x, x * 10])`, and where generic code takes an `IntoIterator` (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`, `HashSet::from_iter([..])`). `flatten` and `flat_map` don't go backwards yet (`.rev()`). References to collections are `IntoIterator`s too, of references (`&v`, `&mut v`, `&slice`, `&map`, `&set`, `&deque`): `vs.iter().flatten()` over `&Vec`s, `a.iter().zip(&b)`, `(&map).into_iter()`. `extend` takes references to `Copy` values too, as Rust's `Extend<&T>` does: `v.extend(&other)`, `set.extend(other.iter())`.
+Arrays of any length are too, by value and by reference (`&a`, `&mut a`): `[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `.flat_map(|x| [x, x * 10])`, and where generic code takes an `IntoIterator` (`summarize([1, 2])`, `v.extend(&[1, 2])`, `.chain([x])`, `HashSet::from_iter([..])`). References to collections are `IntoIterator`s too, of references (`&v`, `&mut v`, `&slice`, `&map`, `&set`, `&deque`): `vs.iter().flatten()` over `&Vec`s, `a.iter().zip(&b)`, `(&map).into_iter()`. `extend` takes references to `Copy` values too, as Rust's `Extend<&T>` does: `v.extend(&other)`, `set.extend(other.iter())`.
 
 ### Numbers
 
@@ -4327,6 +4327,7 @@ Merged, not yet released:
 - `Option::as_deref` and `as_deref_mut`: an `Option<Box<Node>>` as an `Option<&Node>`, an `Option<String>` as an `Option<&str>` (a binary tree's in-order iterator, `node.left.as_deref()`).
 - `Box` implements `Deref` and `DerefMut` for generic code (`T: Deref<Target = N>` with `T = Box<N>`), and a trait's method on a boxed `Self` gets the box, not what's in it.
 - Arrays of any length are `IntoIterator`s, by value and by reference, as in Rust: arrays of arrays can be flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`), and `flat_map` can give arrays (`.flat_map(|x| [x, x * 10])`). An array type's length can be left to infer in a `let` (`let a: [i32; _] = [1, 2, 3];`).
+- `flatten` and `flat_map` go backwards, as in Rust: `.rev()`, `next_back()`, and both ends at once (`grid.iter().flatten().rev()`, `(1..4).flat_map(|x| vec![x, x * 10]).rev()`).
 
 ### 0.0.13 (VS Code extension 0.0.12)
 

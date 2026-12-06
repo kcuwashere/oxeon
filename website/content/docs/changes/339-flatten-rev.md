@@ -1,0 +1,1 @@
+- `flatten` and `flat_map` go backwards, as in Rust: `.rev()`, `next_back()`, and both ends at once (`grid.iter().flatten().rev()`, `(1..4).flat_map(|x| vec![x, x * 10]).rev()`).
