@@ -4317,6 +4317,8 @@ Merged, not yet released:
 - `char` ranges iterate: `('a'..='z').count()`, `('a'..'d').rev()`, past the surrogates as Rust's.
 - A trait's associated constants in generic code: `Self::SIDES` in a default method, `T::SIDES` in a generic function, and `<Sq as Shape>::SIDES` use the impl's constant for each type, or the trait's default (`const NAME: &str = "shape";`) when the impl has none. They were "a constant without a value".
 - `impl Sum for Money` (a trait argument left out, defaulting to `Self`) satisfies `Sum<Money>`, so `wallet.into_iter().sum::<Money>()` compiles: the check of trait arguments added with `collect`'s (unreleased) refused it.
+- `opt.cloned()` and `it.copied()` give values, not the references they were called on: `fn next(&mut self) -> Option<Tok<'a>> { self.toks.get(self.pos).cloned() }` was "the result borrows `self`, but the signature doesn't say it can".
+- A blanket impl's method on an integer or float literal (`3.describe()` with `impl<T: Debug> Describe for T`) takes the literal as an `i32` (`f64`), as Rust does; it was E0689.
 
 ### 0.0.13 (VS Code extension 0.0.12)
 
