@@ -10,7 +10,7 @@ Oxeon's standard library will have Rust's shape and Rust's paths (`std::collecti
   - `core::` and `alloc::` reach the same modules.
   - Paths resolve from any module, including inside function bodies.
   - A `std`, `core` or `alloc` path to something Oxeon doesn't have is an error (E0432). The exception is a name the compiler knows without declaring it (`std::cmp::PartialEq`, `std::marker::Copy`, ...).
-- **The OS through the host.** What a program does outside its memory goes through host calls (`log`, `format`, `random`, `spawn`, `exit`, ...), each gated by a capability: log, random, commands, messages, resources.
+- **The OS through the host.** What a program does outside its memory goes through host calls (`log`, `format`, `random`, `spawn`, `exit`, ...), each gated by a capability: log, random, commands, messages, resources. A program reaches the operating system too, through WASI and Oxeon's own `oxeon_net` (sockets) and `oxeon_thread` (threads) imports, only as far as its `[sandbox]` grants (PROGRAMS.md); a mod is refused all of them.
 
 ## Coverage today
 

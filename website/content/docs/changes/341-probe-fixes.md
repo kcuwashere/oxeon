@@ -1,3 +1,0 @@
-- `a.max(b)`, `a.min(b)` and `a.clamp(lo, hi)` on references to numbers give a reference, as `Ord`'s do in Rust (`*a.max(b)`, `v.iter().fold(&v[0], |m, x| m.max(x))`); they gave the number, and code written for Rust didn't compile.
-- `%` on `f32` and `f64` compiles, exactly as Rust's (C's `fmod`, bit for bit), and floats have `rem_euclid` and `div_euclid`.
-- A pattern against an iterator's item through a reference compiles: `while let Some(&(i, c)) = chars.peek()` over `char_indices().peekable()`.

@@ -1,2 +1,0 @@
-- `oxeon inspect <executable>` says what a program built by `oxeon build` carries, without running it or loading its code: its name, the version of oxeon that built it and the platform its code is for, the runner (`oxeon-standalone` or a copy of `oxeon`), and its sandbox (fuel, memory, capabilities, environment variables and directories). `OXEON_INSPECT=1 ./program` prints the same.
-- Executables now record the version of oxeon that built them (payload format 4): rebuild those built before.

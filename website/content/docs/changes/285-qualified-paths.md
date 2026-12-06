@@ -1,1 +1,0 @@
-- Qualified paths in expressions: `<Sq as Shape>::sides()`, `<u8 as Default>::default()`, `<Vec<u8>>::new()`, `<T as Trait>::f` in generic code; and a trait's default method called by the type's name (`Sq::name(&sq)`).

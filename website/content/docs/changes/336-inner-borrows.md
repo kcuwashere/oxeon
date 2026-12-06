@@ -1,2 +1,0 @@
-- A borrow through a reference a struct holds keeps that reference's lifetime: an iterator's `fn next(&mut self) -> Option<&'a str>` returning what its `bag: &'a Bag` field holds was "the result borrows `self`".
-- A method with the name of a field is what a path names: `v.iter().map(Vec::len)`, `S::n` beside a field `n` (the path took the field, "type annotations needed").

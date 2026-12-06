@@ -1,2 +1,0 @@
-- `oxeon check` checks the `#[cfg(test)]` code and the `#[test]` functions too, as `cargo check --all-targets` does, for a file or a package.
-- A test that can't be one (`fn t(x: i32)`) no longer hides the program's other errors: they're reported with it.

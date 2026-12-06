@@ -1,2 +1,0 @@
-- `extend` takes references to `Copy` values, as Rust's `Extend<&T>` does: `v.extend(&other)` and `v.extend(other.iter())` on a `Vec`, `VecDeque`, `HashSet`, `BTreeSet` or `BinaryHeap`. Integer literals still take the elements' type (`Vec<u8>`'s `extend(vec![1, 2])`).
-- `for x in v.iter().copied()` and `for s in v.iter().cloned()` compile (since `Copied<I>` took Rust's one parameter, the loop left out the function).

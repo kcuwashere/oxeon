@@ -1,2 +1,0 @@
-- Lists, arrays and slices have `sort_by_cached_key`, `partition_point`, `select_nth_unstable`, `dedup_by`, `is_sorted`, `is_sorted_by_key`, `rchunks`, `chunk_by` and `split`, and `chunks_exact(n)` has `remainder()`, as in Rust.
-- `is_sorted()` is `false` when two neighbours don't compare (a NaN), as Rust's.

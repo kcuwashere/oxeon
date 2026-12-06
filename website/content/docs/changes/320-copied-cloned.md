@@ -1,2 +1,0 @@
-- `Copied<I>` and `Cloned<I>` have Rust's one parameter, so `std::iter::Copied<std::slice::Iter<'a, u32>>` can be named in a struct or a signature (they were `Copied<I, T>`).
-- An impl's parameter that only a bound decides (`T` in `impl<'a, I: Iterator<Item = &'a T>, T> Iterator for Cp<I>`) is found from the type's arguments: such an impl's methods compile, called directly or through the trait's default methods (`c.sum()`).

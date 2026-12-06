@@ -1,2 +1,0 @@
-- Closures drop what they capture by value, as in Rust: an `Rc`, `Arc` or `String` moved into a closure was never released. A closure that moves a capture out drops the rest when called (even by a panic); one that only uses its captures leaves them to its owner, who drops them with it.
-- A closure that calls an `F: FnOnce` it captured takes it by value, as in Rust.

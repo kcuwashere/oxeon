@@ -1,1 +1,0 @@
-- `oxeon fmt`: a method chain after a call broken over lines, whose last line is only its closing brackets (`App.insert_resource(Settings {` .. `})`), goes on at that line's indent (`.add_systems(..)`), as rustfmt has it; it was indented once more.

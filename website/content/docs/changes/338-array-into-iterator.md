@@ -1,1 +1,0 @@
-- Arrays of any length are `IntoIterator`s, by value and by reference, as in Rust: arrays of arrays can be flattened (`[[1, 2], [3, 4]].into_iter().flatten()`, `grid.iter().flatten()`, `g.iter_mut().flatten()`), and `flat_map` can give arrays (`.flat_map(|x| [x, x * 10])`). An array type's length can be left to infer in a `let` (`let a: [i32; _] = [1, 2, 3];`).

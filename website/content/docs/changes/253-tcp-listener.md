@@ -1,2 +1,0 @@
-- **`std::net::TcpListener`** for programs: `bind`, `accept`, `incoming` and `local_addr`, as in Rust, where the sandbox lists (`net = { listen = ["127.0.0.1:8080", "0.0.0.0:*"] }`, or `oxeon run --net-listen HOST:PORT`). Elsewhere is `PermissionDenied`; a program that listens without a `listen` grant is refused before it runs. `oxeon inspect` shows the grant.
-- `Read` and `Write` for `&mut R`, as in Rust (`BufReader::new(&mut stream)`).

@@ -1,1 +1,0 @@
-- An `if`'s or `while`'s condition drops its temporaries before the branch runs, as in Rust: `if c.borrow().len() < 5 { c.borrow_mut().push(3); }` on a `RefCell` panicked with `already borrowed: BorrowMutError`.

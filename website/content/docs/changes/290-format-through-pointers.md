@@ -1,1 +1,0 @@
-- `Rc`, `Arc`, `Ref`, `RefMut`, `MutexGuard`, `RwLockReadGuard` and `RwLockWriteGuard` print as what they point to, with the placeholder as written: a width, precision, sign, fill and alignment (`{:>8}`, `{:08.3}`, `{:+05}`, `{:*<6}`) and `{:#?}`'s pretty printing were ignored.

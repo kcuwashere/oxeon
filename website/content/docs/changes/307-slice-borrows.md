@@ -1,1 +1,0 @@
-- `&v[a..b]` of a `Vec` or a `String` borrows it, as in Rust: changing it while the slice is used (`v.push(..)`, `s.clear()`) is an error (E0502), and so is returning a slice of a local one (E0515). Both compiled, and the slice could be left pointing at freed memory.

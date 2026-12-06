@@ -1,1 +1,0 @@
-- `HashSet::into_iter`: `set.into_iter().collect()` and `for x in set` give its values.

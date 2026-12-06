@@ -1,1 +1,0 @@
-- `macro_rules!` works: a program's own macros are expanded as Rust expands them (rules in order, every fragment kind, repetitions, recursion, macros that write items), with errors and panics in an expansion shown at the call. Names in a macro aren't hygienic yet.

@@ -1,1 +1,0 @@
-- `Vec::from` an array (its elements moved), a slice (cloned), a `&str` or a `String` (their bytes), and `[1, 2].into()` for a `Vec`.

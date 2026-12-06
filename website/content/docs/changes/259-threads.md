@@ -1,4 +1,0 @@
-- `std::thread`: `spawn`, `join`, `Builder` (name, stack size), `scope`, `current`, `yield_now` and `panicking`, for programs with the new `threads = N` grant (`--threads N`). Each thread is an instance of the program on one shared memory; the threads share its fuel, files and connections, and a deadlock ends the program with an error.
-- `std::sync::Mutex` (with poisoning, `try_lock`, `into_inner`), and `Arc` with atomic counts.
-- Executables' payload format 8 carries the `threads` grant, which `oxeon inspect` shows.
-- `{:?}` of a `Box<dyn Any>` prints `Any { .. }`, as Rust's, so `join().unwrap()` on a thread that may panic compiles.

@@ -1,2 +1,0 @@
-- `std::sync::atomic`: `AtomicBool`, `AtomicU8` to `AtomicU64`, `AtomicI8` to `AtomicI64`, `AtomicUsize`, `AtomicIsize`, `Ordering` and `fence`, with Rust's methods.
-- Code generation for programs whose threads share memory (shared memory, a locked allocator, a stack limit per thread, a shared fuel budget), which `std::thread` will use.

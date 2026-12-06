@@ -1,2 +1,0 @@
-- `split_at_mut` on a `Vec`, a `&mut [T]` and an array.
-- `let v: Vec<_> = it.collect();` decides what's in the `Vec` at once, so the statements after it can call the elements' methods: `let handles: Vec<_> = (0..3).map(|i| thread::spawn(..)).collect();` then `h.join()` in a loop didn't compile.

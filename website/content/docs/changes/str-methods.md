@@ -1,1 +1,0 @@
-- `str` has `rsplit`, `rsplitn`, `rsplit_terminator`, `split_inclusive`, `rmatches`, `rmatch_indices`, `split_ascii_whitespace`, `split_at` (and `split_at_checked`) and `escape_default`, and `char_indices()` and `split()` go from both ends (`s.split(' ').rev()`), as in Rust.

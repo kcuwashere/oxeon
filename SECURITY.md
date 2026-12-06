@@ -15,11 +15,16 @@ source would be: metadata in it that makes the game crash, hang or allocate
 without bound is a security issue too.
 
 Programs (`oxeon run`, and executables `oxeon build` makes) reach the
-operating system through WASI, but only as far as they're granted: the
-arguments, standard input, clocks, the environment variables named and the
-directories granted for reading or writing. A program that reaches anything
-else (another file or directory, an environment variable it wasn't given, the
-network) is a security issue. A mod can't reach the operating system at all.
+operating system only as far as they're granted: the arguments, standard
+input, clocks, the environment variables named, the directories granted for
+reading or writing, connections to and listeners at the hosts and ports
+listed, and up to the number of threads granted. A program that reaches
+anything else (another file or directory, an environment variable it wasn't
+given, another host or port) is a security issue. So is a package or a
+dependency that gets a file from outside its folder into a program when it's
+compiled or built (`include_str!`, `[package] include`), or a `[sandbox]` that
+grants more than folders in its package. A mod can't reach the operating
+system at all.
 
 ## Reporting a vulnerability
 

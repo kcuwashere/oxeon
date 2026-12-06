@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.0.13 (preview)
+
+What 0.0.14's compiler knows, as you type.
+
+- **Run test** above each `#[test]` runs that test alone with `oxeon test`, and **Run tests** above a module runs its tests; **Oxeon: Test Package** runs them all.
+- Go to type definition: from a variable, parameter or expression to its type's declaration, and to each type inside it (`Option<(Player, Enemy)>` offers `Player` and `Enemy`).
+- A diagnostic's labels ("expected due to this", where a value was moved or borrowed) show as related information, in whichever file they are, and each error code links to its section of the error index.
+- In a mod, completion leaves out what mods can't use (`std::fs`, `env`, `net`, `thread`, `process`, and a `Path`'s methods that look at the file system); a package with `kind = "mod"`, and a file with a game's bindings, gets a mod's errors.
+- `Oxeon.toml`: completion and hover for `env`, `fs` and `net`, and git dependencies read from `oxeon`'s cache (a dependency not fetched yet is a warning).
+- Faster: a text is analyzed once, however many requests ask about it (an edit and the requests after it take about 75 ms, where they took up to 1 s).
+- For programs: threads (`std::thread`, `Mutex`, `RwLock`, `Condvar`, `Barrier`, channels, atomics), TCP and UDP sockets, `std::path`, `include_str!` and `include_bytes!`, and `#[cfg(test)]`.
+- The language: `macro_rules!`, items declared in function bodies, `dyn Iterator`, `Cow`, types that hold themselves, statics, wide integers, and many more of `std`'s methods.
+
 ## 0.0.12 (preview)
 
 What 0.0.12's compiler knows, as you type.

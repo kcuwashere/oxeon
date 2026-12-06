@@ -1,6 +1,0 @@
-- **`std::net::TcpStream`** for programs: `connect`, reading and writing (`Read`, `Write`, `BufRead`), timeouts, `shutdown`, `peer_addr` and `local_addr`, as in Rust. It connects only where the sandbox lists: `net = { connect = ["example.com:80", "localhost:*"] }` in `[sandbox]`, or `oxeon run --net-connect HOST:PORT`. A host or an address it doesn't list is `PermissionDenied`, and a program that uses `std::net` without any grant is refused before it runs. `oxeon inspect` shows the grants.
-- `SocketAddr`, `IpAddr`, `Ipv4Addr` and `Ipv6Addr` parse and print as in Rust.
-- A trait can be implemented for a tuple (`impl ToSocketAddrs for (&str, u16)`).
-- `Oxeon.toml`'s `env`, `fs` and `net` keys have completion and hover in the editor.
-- A new reference program, `examples/programs/fetch`, fetches a page over `http://`.
-- `oxeon fmt` matches rustfmt on `-> !`, on a call in a call too wide for one (`return Err(format!(..))`), and on a format string longer than the line.
