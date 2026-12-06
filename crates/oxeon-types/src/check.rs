@@ -511,6 +511,9 @@ pub fn match_ty(pattern: &Ty, ty: &Ty, map: &mut HashMap<DefId, Ty>) -> bool {
         (Ty::Tuple(xs), Ty::Tuple(ys)) => {
             xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| match_ty(x, y, map))
         }
+        (Ty::Dyn(a, xs, _), Ty::Dyn(b, ys, _)) => {
+            a == b && xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| match_ty(x, y, map))
+        }
         (Ty::Ref(m1, x), Ty::Ref(m2, y)) => m1 == m2 && match_ty(x, y, map),
         (Ty::Array(x, a), Ty::Array(y, b)) => lengths_match(*a, *b) && match_ty(x, y, map),
         (Ty::Box(x), Ty::Box(y)) | (Ty::Slice(x), Ty::Slice(y)) | (Ty::Range(x), Ty::Range(y)) => {

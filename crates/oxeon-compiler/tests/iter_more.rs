@@ -580,3 +580,111 @@ fn main() {
         "Some(8) Some(15)\n4 4\n601080390 256\n4 1 10000\n[(0.0, -1.0), (1.0, 2.0), (-3.0, 0.5)] [\"-1.571\", \"1.107\", \"2.976\"] 2.8284\nNone 2432902008176640000 None\n[4, 5, 6, 7, 8] [(12, 1), (11, 2), (10, 3)] [0, 1, 2, 3] [5, 5, 2]\n17 Some(59)\n"
     );
 }
+
+/// `&mut it` is an iterator, as in Rust: passed where one is taken,
+/// `it.by_ref().take(n)` leaving the rest in `it`, adapters on an
+/// `r: &mut I` (it was E0507), and `for x in &mut it`.
+#[test]
+fn iterators_by_reference() {
+    let src = r#"fn total(it: impl Iterator<Item = u32>) -> u32 { it.sum() }
+fn skip_header<I: Iterator<Item = String>>(lines: &mut I) -> Option<String> { lines.next() }
+pub fn main() {
+    let mut it = vec![1u32, 2, 3, 4, 5].into_iter();
+    it.next();
+    let part = total(&mut it.by_ref().take(2));
+    println!("{} {:?}", part, it.collect::<Vec<_>>());
+    let mut r = 1..10;
+    let first3: i32 = r.by_ref().take(3).sum();
+    let evens: Vec<i32> = (&mut r).filter(|x| x % 2 == 0).collect();
+    println!("{} {:?} {:?}", first3, evens, r.next());
+    let mut chars = "hello world".chars();
+    let word: String = chars.by_ref().take_while(|c| *c != ' ').collect();
+    let rest: String = chars.collect();
+    println!("{word}|{rest}");
+    let mut lines = vec!["head".to_string(), "a".into(), "b".into()].into_iter();
+    let h = skip_header(&mut lines);
+    let body: Vec<String> = lines.map(|l| l.to_uppercase()).collect();
+    println!("{:?} {:?}", h, body);
+    let mut nums = [3, 1, 4, 1, 5, 9, 2, 6].iter();
+    let r2 = &mut nums;
+    let big: Vec<i32> = r2.map(|x| x * 10).take(3).collect();
+    println!("{:?} {:?}", big, nums.next());
+    let mut toks = "1 + 2".split(' ');
+    for t in &mut toks { if t == "+" { break; } }
+    println!("{:?}", toks.next());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "5 [4, 5]\n6 [4, 6, 8] None\nhello|world\nSome(\"head\") [\"A\", \"B\"]\n[30, 10, 40] Some(1)\nSome(\"2\")\n"
+    );
+}
+
+/// `Box<dyn Iterator<Item = T>>` and `&mut dyn Iterator<Item = T>`: one of
+/// several iterators returned as one type, `next` through the method
+/// table, adapters (`map`, `sum`, `zip`, `flat_map`) and `for` loops over
+/// them.
+#[test]
+fn dyn_iterators() {
+    let src = r#"fn numbers(evens: bool, n: u32) -> Box<dyn Iterator<Item = u32>> {
+    if evens { Box::new((0..n).filter(|x| x % 2 == 0)) } else { Box::new((0..n).map(|x| x * x)) }
+}
+fn words<'a>(s: &'a str, rev: bool) -> Box<dyn Iterator<Item = &'a str> + 'a> {
+    if rev { Box::new(s.split(' ').collect::<Vec<_>>().into_iter().rev()) } else { Box::new(s.split(' ')) }
+}
+fn total(it: &mut dyn Iterator<Item = u32>) -> u32 { it.sum() }
+fn describe(it: &mut dyn Iterator<Item = &str>) -> String { it.map(|s| format!("{s:?}")).collect::<Vec<_>>().join(" ") }
+struct Pipeline { stages: Vec<Box<dyn Fn(u32) -> u32>> }
+pub fn main() {
+    let a: Vec<u32> = numbers(true, 10).collect();
+    let b: u32 = numbers(false, 5).sum();
+    let c: Vec<String> = numbers(false, 4).map(|x| x.to_string()).collect();
+    println!("{:?} {} {:?}", a, b, c);
+    for w in words("a b c", true) { print!("{w}"); }
+    println!();
+    let mut it = numbers(true, 7);
+    println!("{:?} {} {:?}", it.next(), total(&mut it), it.next());
+    println!("{}", describe(&mut "x y".split(' ')));
+    let mut sources: Vec<Box<dyn Iterator<Item = u32>>> = vec![numbers(true, 4), Box::new(vec![7, 8].into_iter()), Box::new(std::iter::once(9))];
+    let merged: Vec<u32> = sources.iter_mut().flat_map(|s| s.take(2)).collect();
+    println!("{:?}", merged);
+    let add: Box<dyn Fn(u32) -> u32> = Box::new(|x| x + 1);
+    let mul: Box<dyn Fn(u32) -> u32> = Box::new(|x| x * 10);
+    let p = Pipeline { stages: vec![add, mul] };
+    println!("{}", p.stages.iter().fold(4, |acc, f| f(acc)));
+    let mut zipped = numbers(true, 6).zip(words("p q r", false));
+    println!("{:?} {:?}", zipped.next(), zipped.last());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "[0, 2, 4, 6, 8] 30 [\"0\", \"1\", \"4\", \"9\"]\ncba\nSome(0) 12 None\n\"x\" \"y\"\n[0, 2, 7, 8, 9]\n50\nSome((0, \"p\")) Some((4, \"r\"))\n"
+    );
+}
+
+/// A `dyn` trait with an associated type said (`dyn Source<Out = u32>`),
+/// and a boxed iterator of values that need dropping, dropped part used.
+#[test]
+fn dyn_traits_with_associated_types() {
+    let src = r#"struct Noisy(u32);
+impl Drop for Noisy { fn drop(&mut self) { println!("drop {}", self.0); } }
+trait Source { type Out; fn get(&mut self) -> Option<Self::Out>; fn name(&self) -> String { "src".into() } }
+struct Count(u32);
+impl Source for Count { type Out = u32; fn get(&mut self) -> Option<u32> { if self.0 == 0 { None } else { self.0 -= 1; Some(self.0) } } }
+fn drain(s: &mut dyn Source<Out = u32>) -> Vec<u32> { let mut v = vec![]; while let Some(x) = s.get() { v.push(x); } v }
+pub fn main() {
+    let mut it: Box<dyn Iterator<Item = Noisy>> = Box::new(vec![Noisy(1), Noisy(2), Noisy(3)].into_iter());
+    let first = it.next();
+    println!("got {}", first.as_ref().map_or(0, |n| n.0));
+    drop(it);
+    println!("dropped it");
+    let mut c = Count(3);
+    let src: &mut dyn Source<Out = u32> = &mut c;
+    println!("{:?} {}", drain(src), c.name());
+}
+"#;
+    assert_eq!(
+        run(src),
+        "got 1\ndrop 2\ndrop 3\ndropped it\n[2, 1, 0] src\ndrop 1\n"
+    );
+}

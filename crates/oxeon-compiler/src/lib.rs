@@ -1415,13 +1415,15 @@ pub fn main() {
         assert_eq!(call("both", &[I32(3)]), [I32(9 + 3)]);
     }
 
+    /// A method that takes `self` isn't called through a `dyn` (Rust's
+    /// `where Self: Sized`): the trait can still be one.
     #[test]
-    fn dyn_needs_methods_that_take_self_by_reference() {
+    fn dyn_with_methods_that_take_self() {
         let compiled = super::compile(
             "trait Grow { fn grow(self) -> i32; }\n\
              struct Seed { n: i32 }\n\
              impl Grow for Seed { fn grow(self) -> i32 { self.n } }\n\
-             fn sprout(g: &dyn Grow) -> i32 { 0 }\n\
+             fn sprout(_g: &dyn Grow) -> i32 { 0 }\n\
              fn plant(n: i32) -> i32 { sprout(&Seed { n }) }",
         )
         .unwrap();
@@ -1430,12 +1432,7 @@ pub fn main() {
             .iter()
             .map(|w| w.message.as_str())
             .collect();
-        assert!(
-            notes
-                .iter()
-                .any(|n| n.contains("its method `grow` doesn't take `&self` or `&mut self`")),
-            "{notes:?}"
-        );
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]
